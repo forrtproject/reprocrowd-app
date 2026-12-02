@@ -174,5 +174,7 @@ def test_report_claims_use_report_settings(client, pkg):
         desc = client.post(P + "/deposits:preview", json={"creators": ME}).json()["metadata"]["description"]
     assert f"<td>C1</td><td>{claims_['C1']['text']}</td><td>Reproduced {n}/{n}</td>" in desc
 
-    assert client.put(P + "/report", json={}).status_code == 200
+    assert client.put(P + "/report", json={}).status_code == 200  # no parameters: the last report's settings stay
+    assert f"Reproduced {n}/{n}" in section()
+    assert client.put(P + "/report", json={"threshold": 5}).status_code == 200
     assert f"Not reproduced 0/{n}" in section()

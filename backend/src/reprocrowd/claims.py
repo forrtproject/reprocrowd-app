@@ -203,10 +203,10 @@ def _comparison(pkg: Package, st: CompareSettings | None = None) -> Comparison |
 
 
 def settings(pkg: Package) -> CompareSettings:
-    """The comparison settings of claim results when none are given: the last report's, else the defaults."""
-    from .report import report_settings
+    """The comparison settings when none are given: the stored ones, else the last report's, else the defaults."""
+    from .report import report_settings, stored_settings
 
-    return report_settings(pkg) or CompareSettings()
+    return stored_settings(pkg) or report_settings(pkg) or CompareSettings()
 
 
 def record_run(pkg: Package, job_id: str, claim_ids: list[str]) -> None:

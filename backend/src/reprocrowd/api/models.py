@@ -340,8 +340,8 @@ class SyncReport(BaseModel):
 
 
 class ReportRequest(Req):
-    rounding: Literal["reported"] | int = Field(default="reported", description='"reported" or a number of decimals')
-    threshold: float = Field(default=5, ge=0, description="% deviation counted as within tolerance")
+    rounding: Literal["reported"] | int | None = Field(default=None, description='"reported" or a number of decimals; left out: the stored comparison settings')
+    threshold: float | None = Field(default=None, ge=0, description="% deviation counted as within tolerance; left out: the stored comparison settings")
 
 
 class ReportResult(BaseModel):

@@ -813,10 +813,23 @@ def job_stdout(pkg: Pkg, job: str):
                      "was written against). Numbers are rounded to the reported decimals (`rounding=reported`) or to a fixed "
                      "number; a deviation up to `threshold` % counts as within tolerance; tables are compared cell by cell.",
          responses=errors("script_missing", "results_missing"))
-def get_comparison(pkg: Pkg, rounding: Annotated[str, Query(pattern=r"^(reported|\d{1,2})$")] = "reported",
-                   threshold: Annotated[float, Query(ge=0)] = 5):
-    st = CompareSettings(rounding="reported" if rounding == "reported" else int(rounding), threshold=threshold)
-    return run.comparison(pkg, st)
+def get_comparison(pkg: Pkg, rounding: Annotated[str | None, Query(pattern=r"^(reported|\d{1,2})$")] = None,
+                   threshold: Annotated[float | None, Query(ge=0)] = None):
+    return run.comparison(pkg, _settings_for(pkg, rounding, threshold))
+
+
+@api.get("/packages/{pkg}/compare-settings", tags=["comparison"], response_model=CompareSettings, summary="The comparison settings",
+         description="The rounding and tolerance every verdict of the package is graded with: the stored ones, else the last "
+                     "report's, else the defaults.")
+def get_compare_settings(pkg: Pkg):
+    return claims.settings(pkg)
+
+
+@api.put("/packages/{pkg}/compare-settings", tags=["comparison"], response_model=CompareSettings, summary="Store the comparison settings",
+         description="Stores the settings in `compare_settings.json`; claim statuses, the trace, the comparison and the report use "
+                     "them whenever a request leaves `rounding` and `threshold` out.")
+def put_compare_settings(pkg: Pkg, body: CompareSettings):
+    return report.store_settings(pkg, body)
 
 
 def _settings_for(pkg, rounding: str | None, threshold: float | None) -> CompareSettings:
@@ -825,8 +838,8 @@ def _settings_for(pkg, rounding: str | None, threshold: float | None) -> Compare
                            threshold=base.threshold if threshold is None else threshold)
 
 
-CLAIM_SETTINGS = ("`rounding` and `threshold` work as in `GET …/comparison`; left out, they are the last report's settings "
-                  "(the defaults without a report), so the app, the report, the trace and the deposit agree.")
+CLAIM_SETTINGS = ("`rounding` and `threshold` work as in `GET …/comparison`; left out, they are the package's stored settings "
+                  "(`GET …/compare-settings`), so the app, the report, the trace and the deposit agree.")
 
 
 @api.get("/packages/{pkg}/claims:status", tags=["comparison"], response_model=list[ClaimStatus], summary="State and result of every claim",
@@ -907,7 +920,7 @@ def get_figure(pkg: Pkg, target: str):
          responses={201: {"model": M.ReportResult, "description": "created"}, **errors("script_missing", "results_missing", "job_running")})
 def put_report(pkg: Pkg, body: M.ReportRequest, response: Response):
     first = pkg.load().get("report") is None
-    out = report.write_report(pkg, CompareSettings(rounding=body.rounding, threshold=body.threshold))
+    out = report.write_report(pkg, _settings_for(pkg, None if body.rounding is None else str(body.rounding), body.threshold))
     if first:
         created(response, f"/v1/packages/{pkg.id}/report")
     return out

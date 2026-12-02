@@ -28,6 +28,7 @@ from .validation import validate_package
 
 REPORT = "report.html"
 COMPARISON = "comparison.json"
+COMPARE_SETTINGS = "compare_settings.json"
 CLAIMS_TRACE = "claims_trace.json"
 ARCHIVE_DIR = "archive"
 
@@ -47,6 +48,17 @@ def _claims_trace(pkg: Package, st: CompareSettings | None):
 def report_settings(pkg: Package) -> CompareSettings | None:
     """The comparison settings of the last report (stored in comparison.json); None without a report."""
     return CompareSettings.model_validate(pkg.read_json(COMPARISON)["settings"]) if pkg.load().get("comparison") else None
+
+
+def stored_settings(pkg: Package) -> CompareSettings | None:
+    """The package's stored comparison settings (compare_settings.json); None until they are first set."""
+    return CompareSettings.model_validate(pkg.read_json(COMPARE_SETTINGS)) if pkg.load().get("compare-settings") else None
+
+
+def store_settings(pkg: Package, st: CompareSettings) -> CompareSettings:
+    with pkg.edit() as m:
+        pkg.write_json(m, "compare-settings", COMPARE_SETTINGS, st, schema=None, meta=OtherMeta(kind="curation", added_at=now()))
+    return st
 
 
 def _write_trace(pkg: Package, m, trace) -> None:
