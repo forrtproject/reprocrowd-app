@@ -58,3 +58,12 @@ def test_package_without_repository(client, pkg):
     (root / "a.R").write_text("x\n")
     assert not (root / ".git").exists()
     problem(client.get(f"/v1/packages/{pkg}/files/a.R", params={"at": "abc1234"}), 409, "git_unavailable")
+
+
+def test_a_committed_folder_is_not_found(client, pkg):
+    root = _root(client, pkg)
+    (root / "sub").mkdir()
+    (root / "sub" / "a.R").write_text("x\n")
+    (root / "sub" / ".secret").write_text("s")
+    sha = _commit(root, "first")
+    problem(client.get(f"/v1/packages/{pkg}/files/sub", params={"at": sha}), 404, "not_found")

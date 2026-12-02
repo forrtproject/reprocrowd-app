@@ -70,5 +70,5 @@ def show(pkg: Package, commit: str, path: str) -> bytes | None:
     given to git as ``<commit>:<path>`` after the caller has validated it as a package-relative path."""
     if not _COMMIT.fullmatch(commit) or path.startswith("-"):
         return None
-    r = subprocess.run(["git", "show", f"{commit}:{path}"], cwd=pkg.root, capture_output=True, timeout=120)
+    r = subprocess.run(["git", "cat-file", "blob", f"{commit}:{path}"], cwd=pkg.root, capture_output=True, timeout=120)
     return r.stdout if r.returncode == 0 else None
