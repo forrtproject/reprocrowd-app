@@ -12,8 +12,13 @@ from typing import Callable, Iterable
 
 from .schemas.jobs import JobEvent
 
-Raw = tuple[str, str, str | None, bool | None]  # kind, text, tool, is_error
-TOOL_RESULT_MAX = 2000
+Raw = tuple[str, str, str | None, bool | None, str | None, dict[str, str] | None]  # kind, text, tool, is_error, tool_use_id, input
+TOOL_RESULT_MAX = 65536
+INPUT_KEYS = ("file_path", "command", "path", "pattern", "url", "description")
+
+
+def _tool_input(inp: dict) -> dict[str, str]:
+    return {k: inp[k] for k in INPUT_KEYS if isinstance(inp.get(k), str)}
 
 
 def _tool_summary(name: str, inp: dict) -> str:
@@ -35,28 +40,31 @@ def parse_claude(line: str) -> Iterable[Raw]:
     try:
         ev = json.loads(line)
     except ValueError:
-        yield ("log", line, None, None)
+        yield ("log", line, None, None, None, None)
         return
     t = ev.get("type")
     if t == "system" and ev.get("subtype") == "init":
-        yield ("start", f"session started (model {ev.get('model') or 'default'})", None, None)
+        yield ("start", f"session started (model {ev.get('model') or 'default'})", None, None, None, None)
     elif t == "assistant":
         for c in (ev.get("message") or {}).get("content") or []:
             if c.get("type") == "text" and c.get("text", "").strip():
-                yield ("text", c["text"].strip(), None, None)
+                yield ("text", c["text"].strip(), None, None, None, None)
             elif c.get("type") == "tool_use":
-                yield ("tool_use", _tool_summary(c.get("name", "?"), c.get("input") or {}), c.get("name"), None)
+                inp = c.get("input") or {}
+                yield ("tool_use", _tool_summary(c.get("name", "?"), inp), c.get("name"), None, c.get("id"), _tool_input(inp))
     elif t == "user":
         for c in (ev.get("message") or {}).get("content") or []:
             if isinstance(c, dict) and c.get("type") == "tool_result":
                 text = _content_text(c.get("content"))
-                yield ("tool_result", text[:TOOL_RESULT_MAX], None, bool(c.get("is_error")))
+                if len(text) > TOOL_RESULT_MAX:
+                    text = f"{text[:TOOL_RESULT_MAX]}\n… [{len(text) - TOOL_RESULT_MAX} more characters]"
+                yield ("tool_result", text, None, bool(c.get("is_error")), c.get("tool_use_id"), None)
     elif t == "result":
-        yield ("result", str(ev.get("result") or ev.get("subtype") or ""), None, bool(ev.get("is_error")))
+        yield ("result", str(ev.get("result") or ev.get("subtype") or ""), None, bool(ev.get("is_error")), None, None)
 
 
 def parse_text(line: str) -> Iterable[Raw]:
-    yield ("log", line, None, None)
+    yield ("log", line, None, None, None, None)
 
 
 PARSERS: dict[str, Callable[[str], Iterable[Raw]]] = {"claude-stream-json": parse_claude, "text": parse_text}
@@ -83,9 +91,10 @@ class EventReader:
             line = raw.decode("utf-8", errors="replace").rstrip("\r")
             if not line.strip():
                 continue
-            for kind, text, tool, is_error in self.parse(line):
+            for kind, text, tool, is_error, tool_use_id, inp in self.parse(line):
                 self.seq += 1
-                out.append(JobEvent(seq=self.seq, kind=kind, text=text, tool=tool, is_error=is_error))
+                out.append(JobEvent(seq=self.seq, kind=kind, text=text, tool=tool, is_error=is_error,
+                                    tool_use_id=tool_use_id, input=inp))
         return out
 
 

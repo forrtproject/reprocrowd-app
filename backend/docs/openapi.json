@@ -13152,6 +13152,33 @@
               }
             ],
             "title": "Is Error"
+          },
+          "tool_use_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Use Id",
+            "description": "tool_use and the tool_result that answers it share this id"
+          },
+          "input": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input",
+            "description": "tool_use: the string values of the tool's file_path, command, path, pattern, url, description inputs that are present"
           }
         },
         "additionalProperties": false,

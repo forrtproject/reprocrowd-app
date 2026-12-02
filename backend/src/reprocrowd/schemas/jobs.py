@@ -22,6 +22,10 @@ class JobEvent(Model):
     text: str
     tool: str | None = Field(default=None, description="tool name (tool_use)")
     is_error: bool | None = None
+    tool_use_id: str | None = Field(default=None, description="tool_use and the tool_result that answers it share this id")
+    input: dict[str, str] | None = Field(
+        default=None, description="tool_use: the string values of the tool's file_path, command, path, pattern, url, "
+                                  "description inputs that are present")
 
 
 class TodoLine(Model):
