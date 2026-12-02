@@ -24,9 +24,9 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from .. import __version__, acquire, openalex, zenodo, claims, codegen, coordinates, curation, database, figures, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, scripts
+from .. import __version__, gitrepo, acquire, openalex, zenodo, claims, codegen, coordinates, curation, database, figures, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, scripts
 from ..config import settings
-from ..errors import ApiError, not_found
+from ..errors import ApiError, conflict, not_found
 from ..extractions import Scope
 from ..identifiers import parse_identifier
 from ..package import MANIFEST, Package, Registry
@@ -1068,8 +1068,18 @@ def list_files(pkg: Pkg, page: Paged):
 
 @api.get("/packages/{pkg}/files/{path:path}", tags=["packages"], response_class=FileResponse, summary="Download one file of the package",
          description="Any file `GET …/files` lists (not bookkeeping such as jobs/, llm-calls/ or hidden files), e.g. the master "
-                     "script, `AGENT_PROMPT.md`, the run log or a reproduced figure.", responses=errors("not_found"))
-def get_file(pkg: Pkg, path: str):
+                     "script, `AGENT_PROMPT.md`, the run log or a reproduced figure. With `at` (a commit hash from the package's "
+                     "git history) the file is served as it was committed then, which needs git and a repository in the package.",
+         responses=errors("not_found", "git_unavailable"))
+def get_file(pkg: Pkg, path: str, at: Annotated[str | None, Query(description="serve the file as it was at this commit")] = None):
+    if at is not None:
+        if not gitrepo.available() or not gitrepo.has_repo(pkg):
+            raise conflict("git_unavailable", "Git is not available for this package")
+        rel = files.clean_rel(path)
+        data = gitrepo.show(pkg, at, rel) if rel else None
+        if data is None:
+            raise not_found("file", f"{path}@{at}")
+        return Response(data, media_type=files.mediatype(rel))
     p = files.file_path(pkg, path)
     if p is None:
         raise not_found("file", path)

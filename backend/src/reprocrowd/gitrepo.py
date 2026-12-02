@@ -2,6 +2,7 @@
 change made by an agent can be inspected and undone. Optional: without git, jobs still run (with a note)."""
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 
@@ -53,3 +54,21 @@ def changed_files(pkg: Package, a: str | None, b: str | None) -> list[str]:
         return []
     r = _git(pkg, "diff", "--name-only", a, b)
     return [line for line in r.stdout.splitlines() if line]
+
+
+_COMMIT = re.compile(r"[0-9a-fA-F]{4,64}")
+
+
+def has_repo(pkg: Package) -> bool:
+    return (pkg.root / ".git").exists()
+
+
+def show(pkg: Package, commit: str, path: str) -> bytes | None:
+    """The bytes of ``path`` as committed at ``commit`` (a hex hash); None if the commit or the path is unknown.
+
+    Both come from a client: the commit must be hex, so it can never read as an option, and the path is
+    given to git as ``<commit>:<path>`` after the caller has validated it as a package-relative path."""
+    if not _COMMIT.fullmatch(commit) or path.startswith("-"):
+        return None
+    r = subprocess.run(["git", "show", f"{commit}:{path}"], cwd=pkg.root, capture_output=True, timeout=120)
+    return r.stdout if r.returncode == 0 else None

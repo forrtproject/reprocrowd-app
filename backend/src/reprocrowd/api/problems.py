@@ -105,6 +105,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     # jobs
     "job_running": (409, "Another job is running in this package"),
     "job_finished": (409, "The job is not running"),
+    "git_unavailable": (409, "Git is not installed, or the package folder has no repository, so earlier versions of its files are not available"),
     "job_start_failed": (502, "The job's command could not be started"),
     # data & code acquisition (metacheck-style)
     "no_fulltext": (409, "Add a full text (JATS XML) to scan first"),

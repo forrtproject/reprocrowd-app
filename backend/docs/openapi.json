@@ -9561,7 +9561,7 @@
           "packages"
         ],
         "summary": "Download one file of the package",
-        "description": "Any file `GET …/files` lists (not bookkeeping such as jobs/, llm-calls/ or hidden files), e.g. the master script, `AGENT_PROMPT.md`, the run log or a reproduced figure.",
+        "description": "Any file `GET …/files` lists (not bookkeeping such as jobs/, llm-calls/ or hidden files), e.g. the master script, `AGENT_PROMPT.md`, the run log or a reproduced figure. With `at` (a commit hash from the package's git history) the file is served as it was committed then, which needs git and a repository in the package.",
         "operationId": "get_file_v1_packages__pkg__files__path__get",
         "security": [
           {
@@ -9588,6 +9588,24 @@
               "title": "Pkg"
             },
             "description": "package id"
+          },
+          {
+            "name": "at",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "serve the file as it was at this commit",
+              "title": "At"
+            },
+            "description": "serve the file as it was at this commit"
           }
         ],
         "responses": {
@@ -9626,6 +9644,17 @@
               }
             },
             "description": "`not_found`: No such resource"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "`git_unavailable`: Git is not installed, or the package folder has no repository, so earlier versions of its files are not available"
           }
         }
       }

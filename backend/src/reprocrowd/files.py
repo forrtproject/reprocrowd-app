@@ -31,10 +31,18 @@ def disk_files(pkg: Package) -> list[Path]:
     return sorted(p for p in pkg.root.rglob("*") if p.is_file() and not _skipped(p.relative_to(pkg.root).as_posix()))
 
 
-def file_path(pkg: Package, rel: str) -> Path | None:
-    """The file at a package-relative path, if it is one that ``listing`` shows (no traversal, no bookkeeping)."""
+def clean_rel(rel: str) -> str | None:
+    """The normalised package-relative path, or None for traversal and bookkeeping paths (``listing`` never shows them)."""
     rel = rel.strip("/")
     if not rel or "\\" in rel or any(part in ("", ".", "..") for part in rel.split("/")) or _skipped(rel):
+        return None
+    return rel
+
+
+def file_path(pkg: Package, rel: str) -> Path | None:
+    """The file at a package-relative path, if it is one that ``listing`` shows (no traversal, no bookkeeping)."""
+    rel = clean_rel(rel)
+    if rel is None:
         return None
     p = pkg.root / rel
     try:
