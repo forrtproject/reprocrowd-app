@@ -1,18 +1,15 @@
-// The numbered workflow: seven reproduction steps, each backed by the ReproCrowd backend. A step
-// loads what it shows from the backend (load), then draws it (draw); the wizard runs them in that order, drops stale
-// loads, and polls steps that watch long-running jobs. The route in the header shows where you are; Back and Next in
+// The numbered workflow: four reproduction steps (paper, inputs, claims, report), each backed by the ReproCrowd
+// backend. A step loads what it shows from the backend (load), then draws it (draw); the wizard runs them in that
+// order, drops stale loads, and polls steps that watch long-running jobs. The route in the header shows where you are; Back and Next in
 // the footer move between the steps.
 import { isBackendDown, type Info } from "../api";
 import type { UiState } from "../state";
 import type { Document, PackageSummary } from "../types";
 import { $, esc, showError } from "../util";
-import { CodegenStep } from "./codegen";
 import { ClaimsStep } from "./claims";
 import { InputsStep } from "./inputs";
 import { ReportStep } from "./report";
-import { RunStep } from "./run";
 import { TextStep } from "./text";
-import { ScriptStep } from "./script";
 
 export interface AppContext {
   readonly state: UiState;
@@ -54,9 +51,6 @@ export class Wizard {
       new TextStep(this),
       new InputsStep(this),
       new ClaimsStep(this),
-      new ScriptStep(this),
-      new CodegenStep(this),
-      new RunStep(this),
       new ReportStep(this),
     ];
     $("#rp-back").addEventListener("click", () => this.go(this.step - 1));

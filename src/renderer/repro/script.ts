@@ -1,4 +1,4 @@
-// Step 4: the master script. The templates are listed vertically as the backend reports them (GET /v1/templates), so
+// The master script (the Script tab of the old pipeline screens, for packages without claims). The templates are listed vertically as the backend reports them (GET /v1/templates), so
 // templates added to the backend show up here without changes to the plugin. Creating the script writes the
 // resolved plan (load steps → actions → results step), results_schema.json and the template's files.
 import { ApiError, host, pkg } from "../api";
@@ -77,7 +77,7 @@ export class ScriptStep implements Step {
       <section class="card editor">
         <div class="card-head"><h3>${esc(s.master ?? "Master script")}</h3>
           ${s.todo ? `<span class="badge ${s.todo.remaining ? "warn-badge" : "ok-badge"}">${s.todo.remaining} × TODO(LLM)</span>` : ""}<span class="spacer"></span>
-          ${s.master ? `<span class="muted small">read-only here; edit it in your editor or let the agent implement it (step 5)</span>` : ""}</div>
+          ${s.master ? `<span class="muted small">read-only here; edit it in your editor or let the agent implement it (the Code tab)</span>` : ""}</div>
         ${this.master ? `<pre class="code-view"><code>${masterHtml}</code></pre>` : `<p class="muted">No master script yet. Choose a template and create it.</p>`}
       </section>
     </div>`;

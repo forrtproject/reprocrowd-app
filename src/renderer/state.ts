@@ -1,14 +1,12 @@
 // What the window remembers about a package between sessions (in the app's data folder, not in the package).
-import type { CompareSettings } from "./types";
-
 export interface Scope { sections: string[]; items: string[] }
 
-/** Height of the figures in the comparison table of step 6 (px). */
+/** Height of the figures in the comparison table of the Run screen (px). */
 export const FIGURE_HEIGHT = { min: 160, max: 900, default: 320 };
 
 export interface UiState {
-  layout: 2;
-  step: number; // 0: paper, 1: inputs, 2: claims, 3: script, 4: code, 5: run, 6: report
+  layout: 3;
+  step: number; // 0: paper, 1: inputs, 2: claims, 3: report
   /** The targets and analysis steps tables (legacy views): the paper with the items aligned next to it, or the table. */
   curationView: "reader" | "table";
   /** Last scope per "<kind>:<extraction>" chosen in the LLM dialogs. */
@@ -18,7 +16,6 @@ export interface UiState {
   allowExec: boolean;
   agentInstructions: string;
   template: string;
-  compare: CompareSettings;
   figureHeight: number;
   collapsed: string[]; // LLM run groups collapsed in the tables ("targets:run1")
 }
@@ -26,9 +23,8 @@ export interface UiState {
 export function loadUiState(raw: any): UiState {
   const s = raw && typeof raw === "object" ? raw : {};
   return {
-    layout: 2,
-    // Windows saved before layout 2 had the text (with the PDF) as step 0.
-    step: Number.isInteger(s.step) ? Math.max(0, s.layout === 2 ? s.step : s.step - 1) : 0,
+    layout: 3,
+    step: Number.isInteger(s.step) ? stepOf(s.layout, s.step) : 0,
     curationView: s.curationView === "table" ? "table" : "reader",
     scopes: s.scopes && typeof s.scopes === "object" ? s.scopes : {},
     llmProfile: String(s.llmProfile ?? ""),
@@ -36,8 +32,16 @@ export function loadUiState(raw: any): UiState {
     allowExec: s.allowExec !== false,
     agentInstructions: String(s.agentInstructions ?? ""),
     template: String(s.template ?? ""),
-    compare: { rounding: s.compare?.rounding === "reported" || Number.isInteger(s.compare?.rounding) ? s.compare.rounding : "reported", threshold: Number(s.compare?.threshold ?? 5) || 5 },
     figureHeight: Math.max(FIGURE_HEIGHT.min, Math.min(FIGURE_HEIGHT.max, Number(s.figureHeight) || FIGURE_HEIGHT.default)),
     collapsed: Array.isArray(s.collapsed) ? s.collapsed.map(String) : [],
   };
+}
+
+/** The step of a window saved with an older layout. Before layout 2 the text (with the PDF) was step 0. Layout 2 had
+ *  seven steps (paper, inputs, claims, script, code, run, report); script, code and run are now reached from the
+ *  claims step, and the report is step 3. */
+function stepOf(layout: unknown, step: number): number {
+  if (layout === 3) return Math.max(0, step);
+  const two = Math.max(0, layout === 2 ? step : step - 1);
+  return two <= 2 ? two : two <= 5 ? 2 : 3;
 }

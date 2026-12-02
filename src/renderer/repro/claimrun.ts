@@ -1,5 +1,5 @@
-// Running one claim end to end, from the Claims step: write its script files (step 4), let the coding agent implement
-// them (step 5), run the pipeline (step 6) and make the report (step 7). Each stage is a backend call or job, so a
+// Running one claim end to end, from the Claims step: write its script files, let the coding agent implement them, run
+// the pipeline and make the report (with the package's stored comparison settings). Each stage is a backend call or job, so a
 // window closed half-way leaves the package consistent: the claim then shows its real state when the package is
 // opened again.
 import { ApiError, pkg } from "../api";
@@ -73,7 +73,7 @@ export async function runClaim(w: Wizard, claimId: string, template: string, onS
     await refresh();
 
     enter("report");
-    await pkg.put("/report", { rounding: st.compare.rounding, threshold: st.compare.threshold });
+    await pkg.put("/report", {});
     await refresh();
   } catch (e) {
     showError(`Running claim ${claimId}: ${LABEL[stage].toLowerCase()}`, e);

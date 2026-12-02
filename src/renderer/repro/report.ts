@@ -1,9 +1,9 @@
-// Step 7: the report, the package archive, and the deposit on Zenodo. A deposit is uploaded as a draft (with a
+// Step 4: the report, the package archive, and the deposit on Zenodo. A deposit is uploaded as a draft (with a
 // reserved DOI) that you can look at on Zenodo; publishing registers the DOI for good and is a separate step here or
 // on Zenodo. What goes into the upload can be chosen: the paper's own material only when its license allows.
 import { ApiError, DepositPreview, host, pkg, ZenodoAccount, ZenodoRecord } from "../api";
 import { settingsDialog } from "../settings";
-import type { ArchiveInfo, ClaimStatus, Job, PackageSummary, ReportResult, ValidationReport, ZenodoDeposit } from "../types";
+import type { ArchiveInfo, ClaimStatus, CompareSettings, Job, PackageSummary, ReportResult, ValidationReport, ZenodoDeposit } from "../types";
 import { confirmDialog, dataUrl, esc, modal, showError, sizeText, when } from "../util";
 import { pill } from "./claims";
 import { STATUS_LABEL } from "./run";
@@ -39,6 +39,8 @@ export class ReportStep implements Step {
   private lastRun?: Job;
   /** The claims' states (empty for a package without claims: then the deposit is gated as before claims). */
   private claims: ClaimStatus[] = [];
+  /** The package's stored comparison settings, which a new report is made with. */
+  private settings?: CompareSettings;
   private account?: ZenodoAccount;
   private preview?: DepositPreview | Error;
   private records?: ZenodoRecord[] | Error;
@@ -49,14 +51,16 @@ export class ReportStep implements Step {
   constructor(private w: Wizard) {}
 
   async load() {
-    const [manifest, deposits, jobs, validation, report, claims] = await Promise.all([
+    const [manifest, deposits, jobs, validation, report, claims, settings] = await Promise.all([
       pkg.get<any>("/manifest"),
       pkg.get<ZenodoDeposit[]>("/deposits"),
       pkg.get<Job[]>("/jobs"),
       pkg.get<ValidationReport>("/validation").catch(() => undefined),
       pkg.text("/report").catch(() => undefined),
-      pkg.get<ClaimStatus[]>("/claims:status", { rounding: String(this.w.app.state.compare.rounding), threshold: this.w.app.state.compare.threshold }).catch(() => []),
+      pkg.get<ClaimStatus[]>("/claims:status").catch(() => []),
+      pkg.compareSettings().catch(() => undefined),
     ]);
+    this.settings = settings;
     this.claims = claims;
     this.manifest = manifest;
     this.deposits = deposits;
@@ -79,7 +83,6 @@ export class ReportStep implements Step {
   }
 
   draw(body: HTMLElement) {
-    const st = this.w.app.state;
     const archive = this.manifest?.reprocrowd.archive;
     const doi = this.doi();
     const a = this.account;
@@ -89,7 +92,7 @@ export class ReportStep implements Step {
     const newVersion = this.newVersion();
     const checks: [boolean, string, string?][] = [
       [!!doi, doi ? `DOI ${doi}` : "The paper has a DOI (the record links to it, and OpenAlex provides its metadata)"],
-      [this.lastRun?.status === "succeeded", this.lastRun ? `Last run: ${this.lastRun.status}${this.lastRun.status === "succeeded" ? "" : " (step 6)"}` : "The master script ran successfully (step 6)"],
+      [this.lastRun?.status === "succeeded", this.lastRun ? `Last run: ${this.lastRun.status}${this.lastRun.status === "succeeded" ? "" : " (step 3)"}` : "The master script ran successfully (step 3)"],
       ...(this.claims.length ? [[ran.length > 0, ran.length ? `${ran.length} claim${ran.length === 1 ? "" : "s"} run` : "Run at least one claim first."] as [boolean, string]] : []),
       [!!this.report, "Report created"],
       [!!archive, archive ? `ZIP created ${when(archive.created_at)}` : "ZIP created"],
@@ -102,7 +105,7 @@ export class ReportStep implements Step {
     const exNow = [...(this.exclude ?? [])].sort().join();
     const already = archive && this.deposits.find((d) => (d.status === "draft" || d.status === "published") && d.archive_sha256 === archive.sha256 && [...d.exclude].sort().join() === exNow);
     const ready = checks.every(([ok]) => ok) && !!pv && !already && !this.w.running.has("deposit");
-    const c = st.compare;
+    const c = this.settings;
     const others = Array.isArray(this.records) ? this.records.filter((r) => !this.deposits.some((d) => d.deposition_id === Number(r.id))) : [];
     const groups = pv ? Object.entries(pv.contents.groups).filter(([, g]) => g.resources.length) : [];
     const lic = pv?.contents.paper_license;
@@ -111,7 +114,7 @@ export class ReportStep implements Step {
       <div class="col-flex">
         <section class="card">
           <h3>Report</h3>
-          <p class="hint">The comparison (rounding ${c.rounding === "reported" ? "as reported" : `${c.rounding} decimals`}, tolerance ${c.threshold} %, as set in step 6), the provenance of every target, the sources, LLM calls, inputs, plan and every file with its hash.</p>
+          <p class="hint">The comparison (${c ? `rounding ${c.rounding === "reported" ? "as reported" : `${c.rounding} decimals`}, tolerance ${c.threshold} %, ` : ""}as set in step 3 (Claims)), the provenance of every target, the sources, LLM calls, inputs, plan and every file with its hash.</p>
           <div class="actions"><button id="rp-report" class="primary" ${this.w.running.has("report") ? "disabled" : ""}>${this.report ? "Regenerate report" : "Create report"}</button>${this.report ? `<button id="rp-report-show">Show file</button>` : ""}</div>
           ${this.reportResult ? `<p class="ok">✓ ${esc(this.reportResult.reproduced)} reproduced · ${Object.entries(this.reportResult.summary).map(([k, v]) => `${STATUS_LABEL[k as keyof typeof STATUS_LABEL] ?? k}: ${v}`).join(", ")}</p>` : ""}
         </section>
@@ -147,7 +150,7 @@ export class ReportStep implements Step {
     </div>`;
     body.querySelector<HTMLIFrameElement>("#rp-preview")!.srcdoc = this.report ?? `<p style="font:15px 'Source Sans 3',system-ui;color:#6b7280;padding:2em">No report yet.</p>`;
     body.querySelector("#rp-report")!.addEventListener("click", async () => {
-      const r = await this.w.busy("report", "Creating the report", () => pkg.put<ReportResult>("/report", { rounding: c.rounding, threshold: c.threshold }));
+      const r = await this.w.busy("report", "Creating the report", () => pkg.put<ReportResult>("/report", {}));
       if (r) {
         this.reportResult = r.data;
         this.w.draw();

@@ -3,16 +3,25 @@
 // claim's evidence, quotes, sub-claims, notes, the tick that says "reviewed", the last result and the assumptions the
 // coding agent flagged. Four views: Review (this), Reader (the paper with a card per claim), Table, JSON (the claim's
 // trace). Edits of evidence and methods untick the claims using them in the backend, so everything reloads after one.
+// The header holds the package's comparison settings (rounding, tolerance) every verdict is graded with. A package
+// made before claims reaches its old screens from here: the targets and analysis steps tables, and, while it has no
+// claims in use, the script, code and run screens.
 import { host, pkg } from "../api";
-import { type Action, type Claim, type ClaimResult, type ClaimsFile, type ClaimsTrace, type ClaimState, type ClaimStatus, type ClaimTrace, type Document, type ItemOrigin, type LlmProfile, type LlmRun, type Resource, type ScriptState, type Target, type AcquireResult } from "../types";
+import { type Action, type Claim, type ClaimResult, type ClaimsFile, type CompareSettings, type ClaimsTrace, type ClaimState, type ClaimStatus, type ClaimTrace, type Document, type ItemOrigin, type LlmProfile, type LlmRun, type Resource, type ScriptState, type Target, type AcquireResult } from "../types";
 import { choose, confirmDialog, esc, modal, showError, trunc } from "../util";
 import { runClaim, stageLabel } from "./claimrun";
 import { ClaimsReader, saveMethodField } from "./claimsreader";
+import { CodegenStep } from "./codegen";
 import { CurationStep } from "./curation";
 import { methodIndex } from "./methods";
+import { RunStep } from "./run";
+import { ScriptStep } from "./script";
 import type { Step, Wizard } from "./wizard";
 
 type View = "review" | "reader" | "table" | "json";
+type LegacyKind = "targets" | "actions" | "script" | "codegen" | "run";
+/** The old pipeline screens, as tabs of one sub-view. */
+const PIPELINE: [LegacyKind, string][] = [["script", "Script"], ["codegen", "Code"], ["run", "Run"]];
 
 interface Row {
   claim: Claim;
@@ -34,11 +43,12 @@ export const PILL: Record<ClaimState, string> = {
   not_testable: "Not testable",
 };
 export const pill = (s: ClaimState | undefined, stale = false) => (s ? `<span class="pill st-${s}">${PILL[s]}${stale ? " (stale)" : ""}</span>` : "");
+const isPipeline = (k: LegacyKind) => k === "script" || k === "codegen" || k === "run";
 export const modeText = (c: Claim) => (!c.testable ? "Not testable" : c.sub_claims.length ? `${c.sub_claims.length} sub-claim${c.sub_claims.length > 1 ? "s" : ""}` : "Atomic");
 
 export class ClaimsStep implements Step {
   title = "Claims";
-  /** Run the claim (steps 4–7 for it); the button is enabled only for claims that are ready. */
+  /** Run the claim (script, code, run and report for it); the button is enabled only for claims that are ready. */
   onRun?: (claimId: string) => Promise<void> = (id) => this.runOne(id);
 
   private file?: ClaimsFile;
@@ -47,6 +57,7 @@ export class ClaimsStep implements Step {
   private actions = new Map<string, { item: Action; origin: ItemOrigin }>();
   private inputs: Resource[] = [];
   private trace?: ClaimsTrace;
+  private settings: CompareSettings = { rounding: "reported", threshold: 5 };
   private doc?: Document;
   private profiles: LlmProfile[] = [];
   private selected = "";
@@ -56,22 +67,25 @@ export class ClaimsStep implements Step {
   private readerNone = false;
   private openChip = "";
   private reader?: ClaimsReader;
-  /** The old targets or analysis steps table, for packages made before claims; shown in place of the claims. */
-  private legacy?: { kind: "targets" | "actions"; step: CurationStep };
+  /** An old screen, for packages made before claims, shown in place of the claims: the targets or analysis steps
+   *  table, or (only while the package has no claims in use) the script, code or run screen. */
+  legacy?: { kind: LegacyKind; step: Step };
 
   constructor(private w: Wizard) {}
 
   async load() {
-    const [file, status, targets, actions, inputs, trace, doc] = await Promise.all([
+    const [file, status, targets, actions, inputs, trace, doc, settings] = await Promise.all([
       pkg.get<ClaimsFile>("/claims", { view: "raw" }),
-      pkg.get<ClaimStatus[]>("/claims:status", this.compare()),
+      pkg.get<ClaimStatus[]>("/claims:status"),
       pkg.get<{ item: Target }[]>("/targets"),
       // Switched-off steps too: the Reader shows them as switched off, and switching one back on happens there.
       pkg.get<{ item: Action; origin: ItemOrigin }[]>("/actions", { include_disabled: true }),
       pkg.get<Resource[]>("/inputs").catch(() => []),
-      pkg.get<ClaimsTrace>("/claims:trace", this.compare()).catch(() => undefined),
+      pkg.get<ClaimsTrace>("/claims:trace").catch(() => undefined),
       this.w.app.loadDoc(this.w.app.jats()).catch(() => undefined),
+      pkg.compareSettings(),
     ]);
+    this.settings = settings;
     this.file = file;
     this.status = new Map(status.map((s) => [s.claim, s]));
     this.targets = new Map(targets.map((t) => [t.item.id, t.item]));
@@ -80,7 +94,18 @@ export class ClaimsStep implements Step {
     this.trace = trace;
     this.doc = doc;
     if (!this.profiles.length) this.profiles = await host.service<LlmProfile[]>("/v1/llm-profiles").catch(() => []);
+    // The pipeline screens are for packages without claims: once claims are in use, they are gone.
+    if (this.legacy && isPipeline(this.legacy.kind) && this.hasClaims()) this.legacy = undefined;
     if (this.legacy) await this.legacy.step.load();
+  }
+
+  /** Forwarded to the old screen on show (the run and code screens follow their jobs). */
+  pollMs() {
+    return this.legacy?.step.pollMs?.() ?? 3000;
+  }
+
+  async poll() {
+    await this.legacy?.step.poll?.();
   }
 
   // ---------- data ----------
@@ -102,10 +127,15 @@ export class ClaimsStep implements Step {
     return this.w.app.state;
   }
 
-  /** The step-6 comparison settings, so verdicts here agree with the comparison table and the report. */
-  private compare() {
-    const c = this.state.compare;
-    return { rounding: String(c.rounding), threshold: c.threshold };
+  /** Claims in use (not switched off): a package without any is one made before claims. */
+  private hasClaims() {
+    return this.rows().some((r) => !r.off);
+  }
+
+  private openLegacy(kind: LegacyKind) {
+    const step = kind === "targets" || kind === "actions" ? new CurationStep(this.w, kind) : kind === "script" ? new ScriptStep(this.w) : kind === "codegen" ? new CodegenStep(this.w) : new RunStep(this.w);
+    this.legacy = { kind, step };
+    return this.w.render();
   }
 
   /** Claims runs that are switched off: a new extraction waiting for the user's decision. */
@@ -121,15 +151,22 @@ export class ClaimsStep implements Step {
 
   draw(body: HTMLElement) {
     if (this.legacy) {
+      const kind = this.legacy.kind;
       this.legacy.step.draw(body);
       const back = document.createElement("p");
       back.className = "pad";
-      back.innerHTML = `<a href="#" id="cl-back">← Back to the claims</a>`;
+      back.innerHTML = `<a href="#" id="cl-back">← Back to the claims</a>${
+        isPipeline(kind) ? ` <span class="seg" id="cl-legacy-tabs">${PIPELINE.map(([k, label]) => `<button data-legacy="${k}" class="${k === kind ? "on" : ""}">${label}</button>`).join("")}</span>` : ""
+      }`;
       body.prepend(back);
-      back.querySelector("a")!.addEventListener("click", (e) => {
+      back.querySelector("#cl-back")!.addEventListener("click", (e) => {
         e.preventDefault();
         this.legacy = undefined;
         this.w.render();
+      });
+      back.querySelector("#cl-legacy-tabs")?.addEventListener("click", (e) => {
+        const b = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-legacy]");
+        if (b && b.dataset.legacy !== kind) this.openLegacy(b.dataset.legacy as LegacyKind);
       });
       return;
     }
@@ -147,6 +184,8 @@ export class ClaimsStep implements Step {
         <span class="spacer"></span>
         <a href="#" id="cl-targets" title="The flat table of reproduction targets, for packages made before claims">Targets table</a>
         <a href="#" id="cl-actions-table" title="The analysis steps, for packages made before claims">Analysis steps table</a>
+        ${live.length ? "" : `<a href="#" id="cl-pipeline" title="The master script, its code generation and the full run, for packages made before claims">Script, code and run (packages without claims)</a>`}
+        ${this.compareHtml()}
         <button id="cl-extract" class="primary" ${generating ? "disabled" : ""}>${generating ? "Extracting…" : rows.length ? "Extract again…" : "Extract claims…"}</button></div>
       <p class="hint">The paper's claims, broken into testable sub-claims with the values that report them and the method that tests them. Review each claim and tick it when you are happy; only ticked claims are run. Edits to evidence or methods untick the claims that use them.</p>
       ${this.banners()}
@@ -159,12 +198,12 @@ export class ClaimsStep implements Step {
       this.w.draw();
     });
     body.querySelector("#cl-extract")!.addEventListener("click", () => this.extractDialog());
-    for (const kind of ["targets", "actions"] as const)
-      body.querySelector(kind === "targets" ? "#cl-targets" : "#cl-actions-table")!.addEventListener("click", async (e) => {
+    for (const [sel, kind] of [["#cl-targets", "targets"], ["#cl-actions-table", "actions"], ["#cl-pipeline", "script"]] as const)
+      body.querySelector(sel)?.addEventListener("click", (e) => {
         e.preventDefault();
-        this.legacy = { kind, step: new CurationStep(this.w, kind) };
-        await this.w.render();
+        this.openLegacy(kind);
       });
+    this.bindCompare(body);
     this.bindBanners(body);
     const main = body.querySelector<HTMLElement>("#cl-main")!;
     if (!rows.length) {
@@ -178,6 +217,32 @@ export class ClaimsStep implements Step {
     main.innerHTML = `<div class="cl-split"><div class="cl-tree">${this.treeHtml(rows)}<div class="cl-skipped muted small">${skipped} sentence${skipped === 1 ? "" : "s"} passed over as background or study design</div></div>
       <div class="cl-detail">${cur ? this.detailHtml(cur) : `<p class="muted">Select a claim.</p>`}</div></div>`;
     this.bindReview(main);
+  }
+
+  /** The package's comparison settings: how reproduced numbers are rounded, and the tolerance in %. */
+  private compareHtml() {
+    const c = this.settings;
+    const busy = this.w.running.has("compare") ? "disabled" : "";
+    // the backend allows up to 10 decimals: a stored value beyond the usual ones is still shown
+    const decimals = [...new Set([0, 1, 2, 3, 4, 5, 6, ...(typeof c.rounding === "number" ? [c.rounding] : [])])].sort((a, b) => a - b);
+    return `<span class="cl-compare" title="How every verdict of the package is graded: claims, the comparison and the report">
+      <label>Rounding <select id="cl-round" ${busy}><option value="reported" ${c.rounding === "reported" ? "selected" : ""}>as reported</option>${decimals.map((d) => `<option value="${d}" ${c.rounding === d ? "selected" : ""}>${d} decimals</option>`).join("")}</select></label>
+      <label>Tolerance <input id="cl-thr" type="number" min="0" step="0.5" value="${c.threshold}" style="width:5em" ${busy} /> %</label></span>`;
+  }
+
+  /** A change is stored in the package, then everything reloads, so the verdicts follow at once. */
+  private bindCompare(body: HTMLElement) {
+    const save = (next: CompareSettings) => this.w.busy("compare", "Saving the comparison settings", () => pkg.setCompareSettings(next));
+    body.querySelector<HTMLSelectElement>("#cl-round")!.addEventListener("change", (e) => {
+      const v = (e.target as HTMLSelectElement).value;
+      save({ ...this.settings, rounding: v === "reported" ? "reported" : Number(v) });
+    });
+    body.querySelector<HTMLInputElement>("#cl-thr")!.addEventListener("change", (e) => {
+      const raw = (e.target as HTMLInputElement).value.trim();
+      const v = Number(raw);
+      if (raw === "" || !Number.isFinite(v) || v < 0) return void ((e.target as HTMLInputElement).value = String(this.settings.threshold));
+      save({ ...this.settings, threshold: v });
+    });
   }
 
   /** An extraction that returned no claims: say so, with what the LLM left out, and point at the text it read. */
@@ -396,7 +461,7 @@ export class ClaimsStep implements Step {
     });
   }
 
-  /** Steps 4–7 for one claim, with the template already chosen (else Python). */
+  /** Script, code, run and report for one claim, with the template already chosen (else Python). */
   private async runOne(id: string) {
     const key = `claim-${id}`;
     if (this.w.running.has(key)) return;
@@ -436,7 +501,7 @@ export class ClaimsStep implements Step {
       await this.w.render();
     }
     // Ask the backend: the step's own reload may have been dropped, or another step may be on screen by now.
-    const fresh = await pkg.get<ClaimStatus[]>("/claims:status", this.compare()).catch(() => undefined);
+    const fresh = await pkg.get<ClaimStatus[]>("/claims:status").catch(() => undefined);
     const st = fresh?.find((x) => x.claim === id) ?? this.status.get(id);
     const ran = !!st?.ran_at && st.ran_at !== before;
     const r = st?.result;

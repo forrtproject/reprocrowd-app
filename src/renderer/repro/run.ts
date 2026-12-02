@@ -1,8 +1,9 @@
-// Step 6: run the master script (a job of the backend, with its log streaming in), then compare the reproduced
-// results with the targets: numbers by the reported rounding and a tolerance, tables cell by cell, figures side by
-// side with crops of the originals.
+// The Run tab of the old pipeline screens (for packages without claims): run the master script (a job of the backend,
+// with its log streaming in), then compare the reproduced results with the targets: numbers by the reported rounding
+// and a tolerance (the package's stored comparison settings, the same as the Claims step's), tables cell by cell,
+// figures side by side with crops of the originals.
 import { ApiError, pkg } from "../api";
-import type { Comparison, CompareRow, CropOutcome, FigureOriginal, ScriptState, Status } from "../types";
+import type { Comparison, CompareRow, CompareSettings, CropOutcome, FigureOriginal, ScriptState, Status } from "../types";
 import { FIGURE_HEIGHT } from "../state";
 import { blobUrl, esc, showError, trunc, when } from "../util";
 import { appendEvents, JobFollower, statusBadge } from "./jobs";
@@ -16,25 +17,25 @@ export class RunStep implements Step {
   private script?: ScriptState;
   private cmp?: Comparison;
   private cmpError?: string;
+  private settings: CompareSettings = { rounding: "reported", threshold: 5 };
   private originals: FigureOriginal[] = [];
   private urls: string[] = [];
 
   constructor(private w: Wizard) {}
 
   async load() {
-    [this.script] = await Promise.all([pkg.get<ScriptState>("/script"), this.job.load()]);
+    [this.script, this.settings] = await Promise.all([pkg.get<ScriptState>("/script"), pkg.compareSettings(), this.job.load()]);
     await this.loadComparison();
     this.originals = await pkg.get<FigureOriginal[]>("/figures").catch(() => []);
   }
 
   private async loadComparison() {
-    const c = this.w.app.state.compare;
     try {
-      this.cmp = await pkg.get<Comparison>("/comparison", { rounding: String(c.rounding), threshold: c.threshold });
+      this.cmp = await pkg.get<Comparison>("/comparison");
       this.cmpError = undefined;
     } catch (e) {
       this.cmp = undefined;
-      this.cmpError = e instanceof ApiError && e.code === "results_missing" ? "No outputs/results.json yet: run the master script." : e instanceof ApiError && e.code === "script_missing" ? "No master script yet (step 4)." : (e as Error).message;
+      this.cmpError = e instanceof ApiError && e.code === "results_missing" ? "No outputs/results.json yet: run the master script." : e instanceof ApiError && e.code === "script_missing" ? "No master script yet (the Script tab)." : (e as Error).message;
     }
   }
 
@@ -53,7 +54,7 @@ export class RunStep implements Step {
     const j = this.job.job;
     const running = this.job.running;
     const res = j?.result?.type === "run" ? j.result : undefined;
-    const c = st.compare;
+    const c = this.settings;
     body.innerHTML = `
     <div class="card">
       <div class="card-head"><h3>Full run</h3><span class="spacer"></span>
@@ -79,19 +80,14 @@ export class RunStep implements Step {
       await this.w.busy("run-start", "Starting the run", () => this.job.start({}));
     });
     body.querySelector("#rp-stop")!.addEventListener("click", () => this.w.busy("stop", "Stopping the run", () => this.job.cancel()));
-    const recompare = async () => {
-      this.w.app.save();
-      await this.loadComparison();
-      this.w.draw();
-    };
+    // The package's stored settings: every grading view (claims, this comparison, the report) uses the same ones.
+    const recompare = (next: CompareSettings) => this.w.busy("compare", "Saving the comparison settings", () => pkg.setCompareSettings(next));
     body.querySelector<HTMLSelectElement>("#rp-round")!.addEventListener("change", (e) => {
       const v = (e.target as HTMLSelectElement).value;
-      c.rounding = v === "reported" ? "reported" : Number(v);
-      recompare();
+      recompare({ ...c, rounding: v === "reported" ? "reported" : Number(v) });
     });
     body.querySelector<HTMLInputElement>("#rp-thr")!.addEventListener("change", (e) => {
-      c.threshold = Math.max(0, Number((e.target as HTMLInputElement).value) || 0);
-      recompare();
+      recompare({ ...c, threshold: Math.max(0, Number((e.target as HTMLInputElement).value) || 0) });
     });
     // Rescales live, without a redraw (which would load the images again).
     const figsize = body.querySelector<HTMLInputElement>("#rp-figsize");
