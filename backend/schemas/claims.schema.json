@@ -194,6 +194,32 @@
           "title": "Content Hash",
           "type": "string"
         },
+        "prepare_hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "sha256 of the prepare file when the claim ran; absent in older records (unknown, not changed)",
+          "title": "Prepare Hash"
+        },
+        "template": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "id of the script template (the language) the claim ran with; absent in older records",
+          "title": "Template"
+        },
         "result": {
           "anyOf": [
             {

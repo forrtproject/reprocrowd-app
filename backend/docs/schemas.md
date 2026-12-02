@@ -574,6 +574,8 @@ When a claim's breakdown (evidence and method) was last generated, and for which
 | `job` | string | yes |  |
 | `at` | string (date-time) | yes |  |
 | `content_hash` | string | yes |  |
+| `prepare_hash` | string \| null |  | sha256 of the prepare file when the claim ran; absent in older records (unknown, not changed) |
+| `template` | string \| null |  | id of the script template (the language) the claim ran with; absent in older records |
 | `result` | [ClaimResult](#claimresult) \| null |  | the claim's result in that run, kept when the claim is later unticked or edited |
 
 ### EvidenceResult

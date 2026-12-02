@@ -114,8 +114,12 @@ def write(pkg: Package, template_id: str, on_modified: OnModified = "refuse") ->
         raise ApiError(400, "unknown_template", f"no template {template_id!r}; available: {', '.join(tpls)}")
     jobs.ensure_idle(pkg)
     with pkg.locked():
+        prev = current_template(pkg)
         if (scope := claims_mod.claim_scope(pkg)) is not None:
-            return _write_claims(pkg, tpl, scope, on_modified)
+            res = _write_claims(pkg, tpl, scope, on_modified)
+            if prev is not None and prev.id != tpl.id:  # another language: the results of the old one no longer stand
+                pkg.path("outputs/results.json").unlink(missing_ok=True)
+            return res
         targets = [t for t, _ in Curation(pkg, "targets").effective()]
         if not targets or not Curation(pkg, "actions").effective():
             raise invalid("nothing_to_script", "at least one enabled target and one enabled action are needed")

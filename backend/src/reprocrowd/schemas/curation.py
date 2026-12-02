@@ -150,6 +150,8 @@ class ClaimRunRecord(Model):
     job: str
     at: datetime
     content_hash: str
+    prepare_hash: str | None = Field(default=None, description="sha256 of the prepare file when the claim ran; absent in older records (unknown, not changed)")
+    template: str | None = Field(default=None, description="id of the script template (the language) the claim ran with; absent in older records")
     result: ClaimResult | None = Field(default=None, description="the claim's result in that run, kept when the claim is later unticked or edited")
 
 

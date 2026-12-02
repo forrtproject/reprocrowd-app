@@ -209,6 +209,17 @@ def settings(pkg: Package) -> CompareSettings:
     return stored_settings(pkg) or report_settings(pkg) or CompareSettings()
 
 
+def _prepare_state(pkg: Package) -> tuple[str | None, str | None]:
+    """(sha256 of the current prepare file or None when missing, the current template id) -- (None, None) without a script."""
+    from . import scripts
+
+    tpl = scripts.current_template(pkg)
+    if tpl is None or not tpl.claims:
+        return None, None
+    p = pkg.path(tpl.claims["prepare"]["dest"])
+    return (hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None), tpl.id
+
+
 def record_run(pkg: Package, job_id: str, claim_ids: list[str]) -> None:
     """After a run: note the claims it ran (claim_ids: the runner's claims, ticked with an implemented file), with each
     one's result compared with the report's settings. A claim without a result in the comparison is not recorded."""
@@ -222,9 +233,11 @@ def record_run(pkg: Package, job_id: str, claim_ids: list[str]) -> None:
         cur = Curation(pkg, "claims")
         f = cur.load()
         at = now()
+        prep, tpl_id = _prepare_state(pkg)
         for c, _ in cur._effective_of(f, include_disabled=False):
             if c.id in claim_ids and c.id in snap:
-                f.ran[c.id] = ClaimRunRecord(job=job_id, at=at, content_hash=content_hash(pkg, c), result=snap[c.id])
+                f.ran[c.id] = ClaimRunRecord(job=job_id, at=at, content_hash=content_hash(pkg, c), prepare_hash=prep, template=tpl_id,
+                                             result=snap[c.id])
         cur._save(f)
 
 
@@ -247,10 +260,14 @@ def statuses(pkg: Package, st: CompareSettings | None = None) -> list[ClaimStatu
             running = {job.request["claim"]}
     cmp = _comparison(pkg, st)  # the live result of a current claim; None: the report's settings, else the defaults
     live = {r.claim: r for r in results(pkg, cmp)} if cmp else {}
+    prep, tpl_id = _prepare_state(pkg)
     out = []
     for c in claims:
         rec = ran.get(c.id)
-        stale = rec is not None and (rec.content_hash != content_hash(pkg, c) or not c.checked)
+        # a field a record lacks (written before it existed) is unknown, not changed
+        stale = rec is not None and (rec.content_hash != content_hash(pkg, c) or not c.checked
+                                     or (rec.prepare_hash is not None and rec.prepare_hash != prep)
+                                     or (rec.template is not None and rec.template != tpl_id))
         if not c.testable:
             out.append(ClaimStatus(claim=c.id, state="not_testable", stale=False, ran_at=None, result=None))
             continue

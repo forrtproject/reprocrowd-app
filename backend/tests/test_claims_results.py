@@ -85,6 +85,43 @@ def test_status_lifecycle(client, pkg):
     assert st["state"] == "review" and st["stale"] is True and st["result"]["verdict"] == "reproduced"
 
 
+def _ran_c1(client, pkg):
+    P, root, claims_, _ = _claims(client, pkg, tick=("C1",))
+    assert client.put(P + "/script", json={"template": "python"}).status_code == 200
+    (root / "prepare.py").write_text("")
+    _write_claim(root, client, P, "C1", claims_["C1"], lambda t: True)
+    _run(client, P, pkg)
+    assert _status(client, P)["C1"]["state"] == "reproduced"
+    return P, root
+
+
+def test_prepare_change_makes_claim_stale(client, pkg):
+    P, root = _ran_c1(client, pkg)
+    (root / "prepare.py").write_text("# changed\n")
+    st = _status(client, P)["C1"]
+    assert st["stale"] is True and st["result"]["verdict"] == "reproduced"
+
+
+def test_template_switch_makes_claims_stale(client, pkg):
+    P, root = _ran_c1(client, pkg)
+    assert (root / "outputs" / "results.json").exists()
+    assert client.put(P + "/script", json={"template": "r", "on_modified": "overwrite"}).status_code == 200
+    assert not (root / "outputs" / "results.json").exists()
+    st = _status(client, P)["C1"]
+    assert st["stale"] is True and st["result"]["verdict"] == "reproduced"
+
+
+def test_records_without_new_fields_not_stale(client, pkg):
+    P, root = _ran_c1(client, pkg)
+    f = root / "claims.json"
+    data = json.loads(f.read_text())
+    for rec in data["ran"].values():
+        assert rec.pop("prepare_hash") and rec.pop("template") == "python"
+    f.write_text(json.dumps(data))
+    (root / "prepare.py").write_text("# changed\n")
+    assert _status(client, P)["C1"]["stale"] is False
+
+
 def test_unticked_claim_keeps_its_result(client, pkg):
     P, root, claims_, _ = _claims(client, pkg, tick=("C1",))
     assert client.put(P + "/script", json={"template": "python"}).status_code == 200
