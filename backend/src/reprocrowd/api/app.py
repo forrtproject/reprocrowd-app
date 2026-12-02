@@ -839,7 +839,8 @@ def _settings_for(pkg, rounding: str | None, threshold: float | None) -> Compare
 
 
 CLAIM_SETTINGS = ("`rounding` and `threshold` work as in `GET …/comparison`; left out, they are the package's stored settings "
-                  "(`GET …/compare-settings`), so the app, the report, the trace and the deposit agree.")
+                  "(`GET …/compare-settings`). The report, its archive and the deposit use the settings the report was built "
+                  "with, so they follow a change of the stored settings only once the report is rebuilt.")
 
 
 @api.get("/packages/{pkg}/claims:status", tags=["comparison"], response_model=list[ClaimStatus], summary="State and result of every claim",
