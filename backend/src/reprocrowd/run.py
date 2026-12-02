@@ -6,8 +6,9 @@ previous file stays in git history). After the run, new outputs are registered, 
 and everything is committed.
 
 A claim-scoped run (claims mode) runs prepare and one claim only: the runner reads REPROCROWD_CLAIM and merges that
-claim's rows into the existing results.json, keeping every other row. results.json is not removed first; instead, if
-the job fails or leaves a row of the claim's evidence out, the claim's rows are removed from it afterwards.
+claim's rows into the existing results.json, keeping every other row. Instead of removing results.json first, the claim's
+rows are removed from it before the run (so a run that never finishes leaves none of them behind), and again afterwards
+if the job failed or left a row of the claim's evidence out.
 """
 from __future__ import annotations
 
@@ -50,6 +51,8 @@ def start(pkg: Package, claim: str | None = None) -> Job:
     jid = jobs.new_id()
     if claim is None:
         pkg.path(RESULTS).unlink(missing_ok=True)
+    else:
+        _strip_rows(pkg, claim_targets)  # the claim's old rows never outlive a run that doesn't finish
     use_git = gitrepo.available()
     if use_git:
         files.sync(pkg)
@@ -97,22 +100,39 @@ def _claim_targets(pkg: Package, claim: str) -> list[str]:
     return [t for t in claims.evidence(c) if t in scope.targets] if c is not None and scope is not None else []
 
 
-def _drop_incomplete_claim(pkg: Package, job: Job, claim_targets: list[str]) -> None:
-    """After a claim-scoped run: unless the job succeeded and results.json has a row for each of the claim's targets,
-    remove the claim's rows, so it never holds a part of the claim or its rows from before."""
-    path = pkg.path(RESULTS)
-    if not path.exists():
-        return
+def _rows(pkg: Package) -> tuple[dict, list[dict]] | None:
+    """results.json and its well-formed rows (objects with a string id); None when it is missing or not a results file."""
+    if not pkg.path(RESULTS).exists():
+        return None
     try:
         data = pkg.read_json(RESULTS)
-        rows = data["results"]
-        ids = {r["id"] for r in rows}
-    except (ValueError, KeyError, TypeError):
-        return  # not a results file: check_output reports it
-    if job.status == "succeeded" and set(claim_targets) <= ids:
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+        return None  # not a results file: check_output reports it
+    return data, [r for r in data["results"] if isinstance(r, dict) and isinstance(r.get("id"), str)]
+
+
+def _strip_rows(pkg: Package, target_ids: list[str], loaded: tuple[dict, list[dict]] | None = None) -> None:
+    """Remove the rows of these targets from results.json (malformed rows go too, as the runner drops them)."""
+    loaded = loaded or _rows(pkg)
+    if loaded is None:
         return
-    data["results"] = [r for r in rows if r["id"] not in set(claim_targets)]
-    atomic_write(path, json.dumps(data, indent=1).encode())
+    data, rows = loaded
+    drop = set(target_ids)
+    data["results"] = [r for r in rows if r["id"] not in drop]
+    atomic_write(pkg.path(RESULTS), json.dumps(data, indent=1).encode())
+
+
+def _drop_incomplete_claim(pkg: Package, job: Job, claim_targets: list[str]) -> None:
+    """After a claim-scoped run: unless the job succeeded and results.json has a row for each of the claim's targets,
+    remove the claim's rows, so it never holds a part of the claim."""
+    loaded = _rows(pkg)
+    if loaded is None:
+        return
+    if job.status == "succeeded" and set(claim_targets) <= {r["id"] for r in loaded[1]}:
+        return
+    _strip_rows(pkg, claim_targets, loaded)
 
 
 def comparison(pkg: Package, st: CompareSettings) -> Comparison:

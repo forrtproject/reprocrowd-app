@@ -96,6 +96,6 @@ if ONLY:  # keep the rows of the other targets already there; this run's rows re
     except (OSError, ValueError, KeyError, TypeError):
         old = None
     if isinstance(old, list):
-        rows = [r for r in old if isinstance(r, dict) and r.get("id") not in results] + rows
+        rows = [r for r in old if isinstance(r, dict) and isinstance(r.get("id"), str) and r["id"] not in results] + rows
 OUT.parent.mkdir(exist_ok=True)
 OUT.write_text(json.dumps({"results": rows}, indent=1, default=plain))

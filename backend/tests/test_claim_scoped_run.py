@@ -79,6 +79,53 @@ def test_failed_job_removes_the_claims_rows(client, pkg):
     assert set(_evidence(claims_["C1"])) <= set(after)
 
 
+def _good_run_then_slow_prepare(client, pkg):
+    P, root, claims_ = _two_claims(client, pkg)
+    (root / "prepare.py").write_text("")
+    for cid in ("C1", "C2"):
+        _write_claim(root, client, P, cid, claims_[cid], lambda t: True)
+    _run(client, P, pkg)
+    (root / "prepare.py").write_text("import time\ntime.sleep(1.5)\n")
+    return P, root, claims_
+
+
+def test_scoped_run_strips_its_rows_before_running(client, pkg):
+    """The claim's old rows are gone as soon as the run starts: a run that never finishes can't leave them as current."""
+    P, root, claims_ = _good_run_then_slow_prepare(client, pkg)
+    r = client.post(P + "/jobs", json={"type": "run", "claim": "C2"})
+    assert r.status_code == 202, r.text
+    during = _rows(root)
+    assert client.get(f"{P}/jobs/{r.json()['id']}").json()["status"] == "running"
+    assert not set(_evidence(claims_["C2"])) & set(during)
+    assert set(_evidence(claims_["C1"])) <= set(during)
+    assert wait(client, pkg, r.json()["id"])["status"] == "succeeded"
+    assert set(_evidence(claims_["C2"])) <= set(_rows(root))
+
+
+def test_bad_row_does_not_stop_the_strip(client, pkg):
+    """A malformed row (an unhashable id) in an existing results.json is dropped; the claim's rows are still stripped
+    before the run and replaced by it."""
+    P, root, claims_ = _good_run_then_slow_prepare(client, pkg)
+    out = root / "outputs" / "results.json"
+    data = json.loads(out.read_text())
+    data["results"].append({"id": ["x"], "value": 1, "step": "A"})
+    out.write_text(json.dumps(data))
+    before = {r["id"]: r for r in data["results"] if isinstance(r["id"], str)}
+    _write_claim(root, client, P, "C2", claims_["C2"], lambda t: False)
+    r = client.post(P + "/jobs", json={"type": "run", "claim": "C2"})
+    assert r.status_code == 202, r.text
+    during = json.loads(out.read_text())["results"]
+    assert not set(_evidence(claims_["C2"])) & {r["id"] for r in during if isinstance(r["id"], str)}
+    job = wait(client, pkg, r.json()["id"])
+    assert job["status"] == "succeeded", job
+    after = json.loads(out.read_text())["results"]
+    assert all(isinstance(r["id"], str) for r in after)
+    after = {r["id"]: r for r in after}
+    c1 = _evidence(claims_["C1"])
+    assert {t: after[t] for t in c1} == {t: before[t] for t in c1}
+    assert all(after[t] != before[t] for t in _evidence(claims_["C2"]))
+
+
 def test_scoped_run_of_unrunnable_claim_refused(client, pkg):
     P, root, claims_, _ = _claims(client, pkg, tick=("C1",))
     assert client.put(P + "/script", json={"template": "python"}).status_code == 200

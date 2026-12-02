@@ -80,7 +80,8 @@ rows <- unname(results)
 if (nzchar(ONLY)) {  # keep the rows of the other targets already there; this run's rows replace their own
   old <- if (file.exists(OUT)) tryCatch(jsonlite::read_json(OUT, simplifyVector = FALSE)[["results"]], error = function(e) NULL)
   if (is.list(old)) {
-    keep <- Filter(function(r) is.list(r) && !is.null(names(r)) && !(is.character(r[["id"]]) && r[["id"]] %in% names(results)), old)
+    keep <- Filter(function(r) is.list(r) && !is.null(names(r)) && is.character(r[["id"]]) && length(r[["id"]]) == 1 &&
+                     !(r[["id"]] %in% names(results)), old)
     rows <- c(keep, rows)
   }
 }

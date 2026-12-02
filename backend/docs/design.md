@@ -502,8 +502,9 @@ ReproCrowd's own virtualenv, so `python3`/`Rscript` are the user's.
 - `outputs/results.json` is removed before the run: a failed run never leaves stale results (the previous
   file stays in git). The package is committed before and after the run.
 - `{type: "run", claim: "C2"}` (claims mode) runs `prepare` and that claim only: the claim must be one the runner
-  runs (ticked, file implemented), else 409 `claim_not_runnable`. `results.json` is not removed; the job gets
-  `REPROCROWD_CLAIM=C2` (empty for a full run), and the runner keeps the other targets' rows and replaces the claim's.
+  runs (ticked, file implemented), else 409 `claim_not_runnable`. `results.json` is not removed: only the claim's
+  rows are stripped from it before the run (a run that never finishes leaves none of them as current). The job gets
+  `REPROCROWD_CLAIM=C2` (empty for a full run), and the runner keeps the other targets' rows and adds the claim's.
   If the job fails or `results.json` then lacks a row of one of the claim's evidence targets, the claim's rows are
   removed from it. The job's `request.claims` is `["C2"]` and only that claim's run is recorded.
 - After the run, new outputs are registered (kind `output`; `outputs/results.json` with the `results-output`
