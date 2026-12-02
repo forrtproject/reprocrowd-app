@@ -752,7 +752,7 @@ def get_claim_run(pkg: Pkg, claim_run: str):
 
 @api.patch("/packages/{pkg}/claim-runs/{claim_run}", tags=["jobs"], response_model=ClaimRun, summary="End a claim run, or mark it reported",
            description="`status` (`failed` or `stopped`, with `error`) ends a running claim run, e.g. when a step the app runs "
-                       "itself fails; it doesn't cancel a job. `reported: true` sets `reported_at` (the user was told it ended).",
+                       "itself fails; it doesn't cancel a job. `error` too is only accepted while it runs. `reported: true` sets `reported_at` (the user was told it ended).",
            responses=errors("not_found", "claim_run_finished"))
 def patch_claim_run(pkg: Pkg, claim_run: str, body: M.ClaimRunPatch):
     return claimruns.patch(pkg, claim_run, status=body.status, error=body.error, reported=bool(body.reported))

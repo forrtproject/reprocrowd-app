@@ -10,6 +10,7 @@ succeeded with the claim's rows in results.json. The app ends a record itself (P
 A record left "running" with nothing to advance it (the app or the service went away between steps) is reconciled to
 "interrupted" when read: no job is running in the package, its stage's job (if any) has ended, and it hasn't changed for
 INTERRUPTED_GRACE_S (the app starts the next step within seconds; the grace keeps a poll between steps from misfiring).
+A record whose job is being started (attached, but the git commit before it still running) is never reconciled.
 
 Writes hold the package lock (``pkg.locked()``): a job's finish hook and an API PATCH can arrive together.
 """
@@ -18,6 +19,7 @@ from __future__ import annotations
 import logging
 import re
 import secrets
+import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -35,6 +37,12 @@ log = logging.getLogger("reprocrowd.claimruns")
 INTERRUPTED_GRACE_S = 30
 FOLDER = "jobs/claim-runs"
 _ID = re.compile(r"^cr-\d{8}-\d{6}-[0-9a-f]{4}$")
+_starting: set[str] = set()  # "<package root>::<record id>" of records whose job is being started (in memory: a dead service clears it)
+_starting_guard = threading.Lock()
+
+
+def _key(pkg: Package, rid: str) -> str:
+    return f"{pkg.root}::{rid}"
 
 
 def new_id() -> str:
@@ -83,6 +91,9 @@ def _stuck(pkg: Package, rec: ClaimRun) -> bool:
     """Running, but nothing will advance it: see the module docstring."""
     if rec.status != "running" or (now() - rec.updated_at).total_seconds() <= INTERRUPTED_GRACE_S:
         return False
+    with _starting_guard:
+        if _key(pkg, rec.id) in _starting:
+            return False  # its job is being started (git commit, sync…): not registered as active yet, but it will be
     if jobs.active(pkg) is not None:
         return False
     jid = {"codegen": rec.codegen_job, "run": rec.run_job}.get(rec.stage)
@@ -121,9 +132,9 @@ def patch(pkg: Package, rid: str, *, status: Literal["failed", "stopped"] | None
     """The app ends a record (a step it runs itself failed, or the user stopped it), or notes that the user was told."""
     load(pkg, rid)  # reconcile first
     with _edit(pkg, rid) as rec:
+        if (status is not None or error is not None) and rec.status != "running":
+            raise conflict("claim_run_finished", f"claim run {rid} has ended ({rec.status})", {"claim_run": rid})
         if status is not None:
-            if rec.status != "running":
-                raise conflict("claim_run_finished", f"claim run {rid} has ended ({rec.status})", {"claim_run": rid})
             rec.status, rec.finished_at = status, now()
         if error is not None:
             rec.error = error
@@ -165,12 +176,19 @@ def starting(pkg: Package, rid: str | None, claim: str | None, stage: Literal["c
     if rid is None:
         yield
         return
-    attach(pkg, rid, claim, stage, jid)
+    key = _key(pkg, rid)
+    with _starting_guard:
+        _starting.add(key)  # until jobs.start registers the job, the reconcile must not take the record for abandoned
     try:
-        yield
-    except Exception as e:
-        _safely(rid, lambda: _fail(pkg, rid, f"could not start the job: {getattr(e, 'message', None) or e}"))
-        raise
+        attach(pkg, rid, claim, stage, jid)
+        try:
+            yield
+        except Exception as e:
+            _safely(rid, lambda: _fail(pkg, rid, f"could not start the job: {getattr(e, 'message', None) or e}"))
+            raise
+    finally:
+        with _starting_guard:
+            _starting.discard(key)
 
 
 def _fail(pkg: Package, rid: str, error: str) -> None:

@@ -336,7 +336,7 @@ class ClaimRunCreate(Req):
 
 class ClaimRunPatch(Req):
     status: Literal["failed", "stopped"] | None = Field(default=None, description="end the claim run (only while it is running)")
-    error: str | None = Field(default=None, description="why it ended")
+    error: str | None = Field(default=None, description="why it ended (only while it is running)")
     reported: Literal[True] | None = Field(default=None, description="the user was told it ended: sets `reported_at`")
 
 

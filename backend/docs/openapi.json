@@ -6773,7 +6773,7 @@
           "jobs"
         ],
         "summary": "End a claim run, or mark it reported",
-        "description": "`status` (`failed` or `stopped`, with `error`) ends a running claim run, e.g. when a step the app runs itself fails; it doesn't cancel a job. `reported: true` sets `reported_at` (the user was told it ended).",
+        "description": "`status` (`failed` or `stopped`, with `error`) ends a running claim run, e.g. when a step the app runs itself fails; it doesn't cancel a job. `error` too is only accepted while it runs. `reported: true` sets `reported_at` (the user was told it ended).",
         "operationId": "patch_claim_run_v1_packages__pkg__claim_runs__claim_run__patch",
         "security": [
           {
@@ -11659,7 +11659,7 @@
               }
             ],
             "title": "Error",
-            "description": "why it ended"
+            "description": "why it ended (only while it is running)"
           },
           "reported": {
             "anyOf": [

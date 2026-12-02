@@ -140,3 +140,91 @@ def test_list_newest_first_and_patch(client, pkg):
     problem(client.post(P + "/jobs", json={"type": "codegen", "claim": "C1", "claim_run": "cr-nope"}), 404, "not_found")
     # a record is attached to jobs of its own claim only
     problem(client.post(P + "/jobs", json={"type": "codegen", "claim": "C2", "claim_run": b["id"]}), 409, "claim_run_mismatch")
+
+
+def test_record_not_interrupted_while_its_job_is_starting(client, pkg, monkeypatch):
+    """Between attach and jobs.start (sync, git commit) no job is active yet: the reconcile must leave the record alone,
+    so the job's real outcome lands."""
+    import threading
+
+    from reprocrowd import claimruns, files
+
+    P, root, _ = _scripted(client, pkg)
+    cr = _new(client, P)
+    entered, release = threading.Event(), threading.Event()
+    sync = files.sync
+
+    def slow_sync(p):
+        if not release.is_set():
+            entered.set()
+            release.wait(30)
+        return sync(p)
+
+    monkeypatch.setattr(files, "sync", slow_sync)
+    monkeypatch.setattr(claimruns, "INTERRUPTED_GRACE_S", 0)
+    started = {}
+    t = threading.Thread(target=lambda: started.update(r=client.post(P + "/jobs", json={
+        "type": "codegen", "claim": "C1", "profile": "fail", "claim_run": cr["id"]})))
+    t.start()
+    assert entered.wait(30)
+    time.sleep(1.1)  # past the (zero) grace: updated_at has one-second precision
+    rec = _get(client, P, cr["id"])
+    assert rec["status"] == "running" and rec["stage"] == "codegen", rec
+    release.set()
+    t.join(30)
+    assert started["r"].status_code == 202, started["r"].text
+    assert wait(client, pkg, started["r"].json()["id"])["status"] == "failed"
+    rec = _get(client, P, cr["id"])
+    assert rec["status"] == "failed" and rec["error"] == "exit 2", rec
+
+
+def test_patch_error_only_while_running(client, pkg):
+    P, root, _ = _scripted(client, pkg)
+    cr = _new(client, P)
+    job = wait(client, pkg, _start(client, P, {"type": "codegen", "claim": "C1", "profile": "fail", "claim_run": cr["id"]})["id"])
+    assert job["status"] == "failed"
+    problem(client.patch(f"{P}/claim-runs/{cr['id']}", json={"error": "something else"}), 409, "claim_run_finished")
+    assert _get(client, P, cr["id"])["error"] == "exit 2"
+    cr = _new(client, P)
+    r = client.patch(f"{P}/claim-runs/{cr['id']}", json={"error": "noted"})
+    assert r.status_code == 200 and r.json()["error"] == "noted" and r.json()["status"] == "running"
+
+
+def test_job_start_failure_fails_record(client, pkg, monkeypatch):
+    from reprocrowd import jobs
+    from reprocrowd.errors import ApiError
+
+    P, root, _ = _scripted(client, pkg)
+    cr = _new(client, P)
+
+    def broken(*a, **kw):
+        raise ApiError(502, "job_start_failed", "could not start fake-agent: no such file")
+
+    monkeypatch.setattr(jobs, "start", broken)
+    problem(client.post(P + "/jobs", json={"type": "codegen", "claim": "C1", "claim_run": cr["id"]}), 502, "job_start_failed")
+    rec = _get(client, P, cr["id"])
+    assert rec["status"] == "failed" and rec["finished_at"]
+    assert rec["error"] == "could not start the job: could not start fake-agent: no such file"
+
+
+def test_service_death_interrupts_record(client, pkg, monkeypatch):
+    """The service died while the stage's job ran: its job file still says running, with no process."""
+    import json
+
+    from reprocrowd import claimruns
+
+    P, root, _ = _scripted(client, pkg)
+    cr = _new(client, P)
+    jid = "job-20260101-000000-dead"
+    job = {"id": jid, "type": "codegen", "status": "running", "argv": ["x"], "created_at": "2026-01-01T00:00:00Z",
+           "stdout": f"jobs/{jid}/stdout.log", "stderr": f"jobs/{jid}/stderr.log", "events_format": "text"}
+    (root / "jobs" / f"{jid}.json").write_text(json.dumps(job))
+    path = root / "jobs" / "claim-runs" / f"{cr['id']}.json"
+    rec = json.loads(path.read_text())
+    path.write_text(json.dumps(rec | {"stage": "codegen", "codegen_job": jid}))
+    assert _get(client, P, cr["id"])["status"] == "running"  # within the grace
+    monkeypatch.setattr(claimruns, "INTERRUPTED_GRACE_S", 0)
+    time.sleep(1.1)
+    rec = _get(client, P, cr["id"])
+    assert rec["status"] == "interrupted" and rec["stage"] == "codegen" and rec["finished_at"], rec
+    assert client.get(f"{P}/jobs/{jid}").json()["status"] == "interrupted"
