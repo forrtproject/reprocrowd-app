@@ -3,7 +3,7 @@ Must not import from curation.py (which embeds ClaimResult); shared types come f
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import Field
 
@@ -12,6 +12,8 @@ from .comparison import Status
 from .refs import SkippedSentence
 
 Verdict = Literal["reproduced", "partly", "not_reproduced", "not_computed"]
+ClaimRunStatus = Literal["running", "succeeded", "failed", "stopped", "interrupted"]
+ClaimRunStage = Literal["script", "codegen", "run", "done"]
 ClaimState = Literal["review", "ready", "running", "reproduced", "partly", "not_reproduced", "not_computed", "not_testable"]
 
 
@@ -47,6 +49,30 @@ class ClaimStatus(Model):
     stale: bool = Field(description="the claim changed since it last ran; `result` is then the old one")
     ran_at: datetime | None
     result: ClaimResult | None
+
+
+# ---------- claim runs (jobs/claim-runs/<id>.json) ----------
+
+
+class ClaimRun(Model):
+    """One reproduction of a claim from the desktop app: script, code generation, then a run of that claim. Kept up to date
+    by the backend (the jobs' finish hooks), so it is accurate even when no window follows it."""
+
+    id: str = Field(description='"cr-YYYYmmdd-HHMMSS-xxxx"')
+    claim: str
+    status: ClaimRunStatus = Field(description="running until the run succeeds, a step fails or is stopped, or nothing advances it "
+                                               "(interrupted: no job is running and none was started for a while)")
+    stage: ClaimRunStage = Field(description="the step it is at (or ended in): script, codegen, run; done after a successful run")
+    settings: dict[str, Any] = Field(description="template, profile, allow_exec, instructions as launched")
+    codegen_job: str | None = None
+    run_job: str | None = None
+    commit: str | None = Field(default=None, description="the commit the code generation left (its commit_after, or commit_before when it changed "
+                                           "nothing); the claim's files are read at it")
+    error: str | None = None
+    created_at: datetime
+    updated_at: datetime
+    finished_at: datetime | None = None
+    reported_at: datetime | None = Field(default=None, description="when the user was told it ended (set with PATCH reported)")
 
 
 # ---------- the claims trace (one object per broad claim) ----------

@@ -16,7 +16,7 @@ import json
 import logging
 from typing import Any
 
-from . import claims, files, gitrepo, jobs
+from . import claimruns, claims, files, gitrepo, jobs
 from .compare import check_output, compare
 from .config import settings
 from .errors import conflict
@@ -25,7 +25,7 @@ from .schemas.comparison import Comparison, CompareSettings
 from .schemas.curation import Target
 from .schemas.exports import ResultsSchema
 from .schemas.jobs import Job, RunResult
-from .scripts import current_template, refresh_runner
+from .scripts import Template, current_template, refresh_runner
 
 RESULTS = "outputs/results.json"
 
@@ -37,8 +37,11 @@ def frozen_targets(pkg: Package) -> list[Target]:
     return ResultsSchema.model_validate(pkg.read_json("results_schema.json")).results
 
 
-def start(pkg: Package, claim: str | None = None) -> Job:
-    """claim: run only this claim (claims mode; it must be among the claims the runner runs) and merge its rows."""
+def start(pkg: Package, claim: str | None = None, claim_run: str | None = None) -> Job:
+    """claim: run only this claim (claims mode; it must be among the claims the runner runs) and merge its rows.
+    claim_run: the claim run (claimruns) this job is a step of; it moves to stage run, and the job's end updates it."""
+    if claim_run is not None:
+        claimruns.check(pkg, claim_run, claim)
     tpl = current_template(pkg)
     if tpl is None:
         raise conflict("script_missing", "create the master script first (PUT …/script)")
@@ -49,6 +52,12 @@ def start(pkg: Package, claim: str | None = None) -> Job:
     targets = frozen_targets(pkg)
     claim_targets = _claim_targets(pkg, claim) if claim is not None else []
     jid = jobs.new_id()
+    with claimruns.starting(pkg, claim_run, claim, "run", jid):
+        return _start(pkg, jid, tpl, ran, targets, claim, claim_targets, claim_run)
+
+
+def _start(pkg: Package, jid: str, tpl: Template, ran: list[str] | None, targets: list[Target], claim: str | None,
+           claim_targets: list[str], claim_run: str | None) -> Job:
     if claim is None:
         pkg.path(RESULTS).unlink(missing_ok=True)
     else:
@@ -78,10 +87,15 @@ def start(pkg: Package, claim: str | None = None) -> Job:
         after = gitrepo.commit(pkg, f"Run ({jid}, {job.status}, exit {job.exit_code})") if use_git else None
         return RunResult(command=tpl.command, log=job.stdout, results_file=exists, output_errors=errors, output_warnings=warnings, commit_after=after)
 
+    def record(job: Job, result: RunResult | None) -> None:
+        loaded = _rows(pkg)
+        missing = [t for t in claim_targets if loaded is None or t not in {r["id"] for r in loaded[1]}]
+        claimruns.run_finished(pkg, claim_run, job, rows_present=not missing, missing=missing)
+
     # REPROCROWD_CLAIM is always set, empty for a full run, so one set in the service's own environment never scopes it
     env = {"PYTHONUNBUFFERED": "1", "REPROCROWD_CLAIM": claim or ""}  # PYTHONUNBUFFERED: live, ordered log lines from Python pipelines
     return jobs.start(pkg, jid=jid, type="run", argv=["bash", "-c", tpl.command], stdin="", timeout_s=settings().run_timeout_s,
-                      events_format="text", profile=None, request={"template": tpl.id, "command": tpl.command} | ({"claims": ran} if ran is not None else {}), finish=finish, merge_stderr=True,
+                      events_format="text", profile=None, request={"template": tpl.id, "command": tpl.command} | ({"claims": ran} if ran is not None else {}), finish=claimruns.hooked(claim_run, finish, record), merge_stderr=True,
                       env=env)
 
 

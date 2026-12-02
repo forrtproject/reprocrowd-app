@@ -920,6 +920,31 @@ Actionable TODO(LLM): markers left in the template's files. The header line that
 | `remaining` | integer | yes |  |
 | `files` | list of [TodoFile](#todofile) | yes |  |
 
+## `claim-run`: jobs/claim-runs/<id>.json
+
+File: `schemas/claim-run.schema.json`
+
+### Root
+
+One reproduction of a claim from the desktop app: script, code generation, then a run of that claim. Kept up to date
+by the backend (the jobs' finish hooks), so it is accurate even when no window follows it.
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `id` | string | yes | "cr-YYYYmmdd-HHMMSS-xxxx" |
+| `claim` | string | yes |  |
+| `status` | `"running"` \| `"succeeded"` \| `"failed"` \| `"stopped"` \| `"interrupted"` | yes | running until the run succeeds, a step fails or is stopped, or nothing advances it (interrupted: no job is running and none was started for a while) |
+| `stage` | `"script"` \| `"codegen"` \| `"run"` \| `"done"` | yes | the step it is at (or ended in): script, codegen, run; done after a successful run |
+| `settings` | object | yes | template, profile, allow_exec, instructions as launched |
+| `codegen_job` | string \| null |  |  |
+| `run_job` | string \| null |  |  |
+| `commit` | string \| null |  | the commit the code generation left (its commit_after, or commit_before when it changed nothing); the claim's files are read at it |
+| `error` | string \| null |  |  |
+| `created_at` | string (date-time) | yes |  |
+| `updated_at` | string (date-time) | yes |  |
+| `finished_at` | string (date-time) \| null |  |  |
+| `reported_at` | string (date-time) \| null |  | when the user was told it ended (set with PATCH reported) |
+
 ## `comparison`: comparison.json (written with the report; also GET …/comparison)
 
 File: `schemas/comparison.schema.json`

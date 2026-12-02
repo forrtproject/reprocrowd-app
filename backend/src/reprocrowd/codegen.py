@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-from . import files, gitrepo, jobs
+from . import claimruns, files, gitrepo, jobs
 from .config import AgentProfile, expand_argv, settings
 from .errors import ApiError, conflict
 from .package import Package
@@ -45,10 +45,21 @@ def plan(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: s
     return Plan(name, prof, tpl, tools, argv, agent_prompt(pkg, tpl, instructions, claim))
 
 
-def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: str, claim: str | None = None) -> Job:
+def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: str, claim: str | None = None,
+          claim_run: str | None = None) -> Job:
+    """claim_run: the claim run (claimruns) this job is a step of; it moves to stage codegen, and the job's end updates it."""
+    if claim_run is not None:
+        claimruns.check(pkg, claim_run, claim)
     name, prof, tpl, tools, argv, prompt = plan(pkg, profile=profile, allow_exec=allow_exec, instructions=instructions, claim=claim)
     jobs.ensure_idle(pkg)
     jid = jobs.new_id()
+    with claimruns.starting(pkg, claim_run, claim, "codegen", jid):
+        return _start(pkg, jid, name, prof, tpl, tools, argv, prompt, allow_exec=allow_exec, instructions=instructions, claim=claim,
+                      claim_run=claim_run)
+
+
+def _start(pkg: Package, jid: str, name: str, prof: AgentProfile, tpl: Template, tools: list[str], argv: list[str], prompt: str, *,
+           allow_exec: bool, instructions: str, claim: str | None, claim_run: str | None) -> Job:
     revising = outdated_claims(pkg, tpl, claim)  # claim files the prompt asks to revise
 
     git_note, before = None, None
@@ -72,5 +83,9 @@ def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: 
                "template": tpl.id, "tools": tools}
     if claim:
         request["claim"] = claim
+
+    def record(job: Job, result: CodegenResult | None) -> None:
+        claimruns.codegen_finished(pkg, claim_run, job, result.commit_before if result else before, result.commit_after if result else None)
+
     return jobs.start(pkg, jid=jid, type="codegen", argv=argv, stdin=prompt, timeout_s=prof.timeout_s, events_format=prof.events,
-                      profile=name, request=request, finish=finish)
+                      profile=name, request=request, finish=claimruns.hooked(claim_run, finish, record))

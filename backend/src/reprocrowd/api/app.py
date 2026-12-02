@@ -24,7 +24,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from .. import __version__, gitrepo, acquire, openalex, zenodo, claims, codegen, coordinates, curation, database, figures, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, scripts
+from .. import __version__, gitrepo, acquire, openalex, zenodo, claimruns, claims, codegen, coordinates, curation, database, figures, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, scripts
 from ..config import settings
 from ..errors import ApiError, conflict, not_found
 from ..extractions import Scope
@@ -32,7 +32,7 @@ from ..identifiers import parse_identifier
 from ..package import MANIFEST, Package, Registry
 from ..events import EventReader, read_events
 from ..schemas.document import Document
-from ..schemas.claims import ClaimStatus, ClaimsTrace
+from ..schemas.claims import ClaimRun, ClaimStatus, ClaimsTrace
 from ..schemas.comparison import Comparison, CompareSettings
 from ..schemas.jobs import Job, JobEvent
 from ..schemas.manifest import ArchiveInfo, Resource, Submission, ZenodoDeposit
@@ -708,17 +708,54 @@ def agent_profiles():
                       "`TODO(LLM):` markers. `type: run` runs the master script with the template's command (output and "
                       "errors as `log` events), then checks `outputs/results.json`; with `claim` it runs prepare and that claim only "
                       "and merges the claim's rows into `outputs/results.json` instead of replacing it. The package is committed to git before "
-                      "and after. Returns 202 at once; follow the job at its `Location`, its progress at `…/events`.",
+                      "and after. With `claim_run` the job is a step of that claim run (`…/claim-runs`). Returns 202 at once; follow "
+                      "the job at its `Location`, its progress at `…/events`.",
           responses=errors("script_missing", "job_running", "unknown_profile", "job_start_failed", "not_found", "claim_not_checked",
-                           "claim_not_testable", "claim_no_evidence", "claim_not_runnable"))
+                           "claim_not_testable", "claim_no_evidence", "claim_not_runnable", "claim_run_finished", "claim_run_mismatch"))
 def create_job(pkg: Pkg, body: Annotated[M.JobCreate, Body()], response: Response):
     if isinstance(body, M.RunJobCreate):
-        job = run.start(pkg, claim=body.claim)
+        job = run.start(pkg, claim=body.claim, claim_run=body.claim_run)
     else:
         job = codegen.start(pkg, profile=body.profile, allow_exec=body.allow_exec, instructions=body.instructions,
-                             claim=body.claim)
+                             claim=body.claim, claim_run=body.claim_run)
     response.headers["Location"] = f"/v1/packages/{pkg.id}/jobs/{job.id}"
     return job
+
+
+CLAIM_RUN = ("A claim run is one reproduction of a claim from the app: its record links the steps (script, a code-generation job "
+             "and a run job scoped to the claim, each started with `claim_run`) and is kept up to date by the service: a job "
+             "that doesn't succeed ends it (`failed`; `stopped` when cancelled), a run that succeeds with the claim's results "
+             "ends it `succeeded` (stage `done`). One still `running` when no job is running in the package, its step's job has "
+             "ended and it hasn't changed for 30 seconds is `interrupted`. Files of the claim run are read at `commit`.")
+
+
+@api.post("/packages/{pkg}/claim-runs", tags=["jobs"], status_code=201, response_model=ClaimRun, summary="Start a claim run",
+          description="Creates the record, `running` at stage `script`. Nothing runs: the app writes the script and starts the "
+                      "jobs with `claim_run`. " + CLAIM_RUN, responses=errors("not_found"))
+def create_claim_run(pkg: Pkg, body: M.ClaimRunCreate, response: Response):
+    rec = claimruns.create(pkg, body.claim, body.settings)
+    created(response, f"/v1/packages/{pkg.id}/claim-runs/{rec.id}")
+    return rec
+
+
+@api.get("/packages/{pkg}/claim-runs", tags=["jobs"], response_model=list[ClaimRun], summary="List claim runs (newest first)",
+         description=CLAIM_RUN)
+def list_claim_runs(pkg: Pkg, page: Paged, claim: Annotated[str | None, Query(pattern=r"^C\d+$", description="only this claim's")] = None):
+    return page(claimruns.list_runs(pkg, claim))
+
+
+@api.get("/packages/{pkg}/claim-runs/{claim_run}", tags=["jobs"], response_model=ClaimRun, summary="Get a claim run",
+         responses=errors("not_found"))
+def get_claim_run(pkg: Pkg, claim_run: str):
+    return claimruns.load(pkg, claim_run)
+
+
+@api.patch("/packages/{pkg}/claim-runs/{claim_run}", tags=["jobs"], response_model=ClaimRun, summary="End a claim run, or mark it reported",
+           description="`status` (`failed` or `stopped`, with `error`) ends a running claim run, e.g. when a step the app runs "
+                       "itself fails; it doesn't cancel a job. `reported: true` sets `reported_at` (the user was told it ended).",
+           responses=errors("not_found", "claim_run_finished"))
+def patch_claim_run(pkg: Pkg, claim_run: str, body: M.ClaimRunPatch):
+    return claimruns.patch(pkg, claim_run, status=body.status, error=body.error, reported=bool(body.reported))
 
 
 @api.get("/jobs", tags=["jobs"], response_model=list[M.RunningJob], summary="Jobs running now, in all packages",

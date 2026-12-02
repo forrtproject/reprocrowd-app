@@ -311,6 +311,8 @@ class CodegenJobCreate(Req):
     instructions: str = Field(default="", description="added to the agent prompt")
     claim: str | None = Field(default=None, pattern=r"^C\d+$",
                               description="implement only this claim's file (claims mode); it must be ticked, testable and have evidence")
+    claim_run: str | None = Field(default=None, description="the claim run (`POST …/claim-runs`) this job is a step of: it must be running and "
+                                                           "for the same `claim`; the job moves it to this stage and its end updates it")
 
 
 class RunJobCreate(Req):
@@ -320,9 +322,22 @@ class RunJobCreate(Req):
     claim: str | None = Field(default=None, pattern=r"^C\d+$",
                               description="run only this claim (claims mode), after prepare, and merge its rows into outputs/results.json; "
                                           "it must be ticked with an implemented file. Without it every such claim runs and results.json is replaced")
+    claim_run: str | None = Field(default=None, description="the claim run (`POST …/claim-runs`) this job is a step of: it must be running and "
+                                                           "for the same `claim`; the job moves it to this stage and its end updates it")
 
 
 JobCreate = Annotated[Union[CodegenJobCreate, RunJobCreate], Field(discriminator="type")]
+
+
+class ClaimRunCreate(Req):
+    claim: str = Field(pattern=r"^C\d+$")
+    settings: dict[str, Any] = Field(default_factory=dict, description="as launched: template, profile, allow_exec, instructions")
+
+
+class ClaimRunPatch(Req):
+    status: Literal["failed", "stopped"] | None = Field(default=None, description="end the claim run (only while it is running)")
+    error: str | None = Field(default=None, description="why it ended")
+    reported: Literal[True] | None = Field(default=None, description="the user was told it ended: sets `reported_at`")
 
 
 class FileEntry(BaseModel):

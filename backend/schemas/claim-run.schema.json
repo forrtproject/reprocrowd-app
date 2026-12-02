@@ -1,0 +1,143 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/claim-run.schema.json",
+  "title": "ClaimRun (jobs/claim-runs/<id>.json)",
+  "additionalProperties": false,
+  "description": "One reproduction of a claim from the desktop app: script, code generation, then a run of that claim. Kept up to date\nby the backend (the jobs' finish hooks), so it is accurate even when no window follows it.",
+  "properties": {
+    "id": {
+      "description": "\"cr-YYYYmmdd-HHMMSS-xxxx\"",
+      "title": "Id",
+      "type": "string"
+    },
+    "claim": {
+      "title": "Claim",
+      "type": "string"
+    },
+    "status": {
+      "description": "running until the run succeeds, a step fails or is stopped, or nothing advances it (interrupted: no job is running and none was started for a while)",
+      "enum": [
+        "running",
+        "succeeded",
+        "failed",
+        "stopped",
+        "interrupted"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "stage": {
+      "description": "the step it is at (or ended in): script, codegen, run; done after a successful run",
+      "enum": [
+        "script",
+        "codegen",
+        "run",
+        "done"
+      ],
+      "title": "Stage",
+      "type": "string"
+    },
+    "settings": {
+      "additionalProperties": true,
+      "description": "template, profile, allow_exec, instructions as launched",
+      "title": "Settings",
+      "type": "object"
+    },
+    "codegen_job": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Codegen Job"
+    },
+    "run_job": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Run Job"
+    },
+    "commit": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "the commit the code generation left (its commit_after, or commit_before when it changed nothing); the claim's files are read at it",
+      "title": "Commit"
+    },
+    "error": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Error"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "title": "Updated At",
+      "type": "string"
+    },
+    "finished_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Finished At"
+    },
+    "reported_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "when the user was told it ended (set with PATCH reported)",
+      "title": "Reported At"
+    }
+  },
+  "required": [
+    "id",
+    "claim",
+    "status",
+    "stage",
+    "settings",
+    "created_at",
+    "updated_at"
+  ],
+  "type": "object"
+}
