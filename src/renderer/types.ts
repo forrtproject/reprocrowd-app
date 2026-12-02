@@ -146,7 +146,36 @@ export interface Job {
     | null;
   error?: string | null;
 }
-export interface JobEvent { seq: number; kind: "start" | "text" | "tool_use" | "tool_result" | "result" | "log"; text: string; tool?: string | null; is_error?: boolean | null }
+export interface JobEvent {
+  seq: number;
+  kind: "start" | "text" | "tool_use" | "tool_result" | "result" | "log";
+  text: string;
+  tool?: string | null;
+  is_error?: boolean | null;
+  /** tool_use and the tool_result answering it carry the same id. */
+  tool_use_id?: string | null;
+  /** tool_use: the string values of file_path, command, path, pattern, url and description in the tool's input. */
+  input?: Record<string, string> | null;
+}
+
+/** One reproduction of a claim (script, coding agent, run), kept up to date by the backend (`…/claim-runs`). */
+export type ClaimRunStatus = "running" | "succeeded" | "failed" | "stopped" | "interrupted";
+export interface ClaimRun {
+  id: string;
+  claim: string;
+  status: ClaimRunStatus;
+  stage: "script" | "codegen" | "run" | "done";
+  settings: Record<string, unknown>;
+  codegen_job: string | null;
+  run_job: string | null;
+  /** The commit the code generation left: the claim's files are read at it. */
+  commit: string | null;
+  error: string | null;
+  created_at: string;
+  updated_at: string;
+  finished_at: string | null;
+  reported_at: string | null;
+}
 
 export type Status = "match" | "within" | "deviation" | "missing" | "figure" | "unparsable";
 export interface Cell { expected: string; reproduced: string; status: Status; deviation?: number | null }

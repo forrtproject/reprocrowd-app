@@ -563,6 +563,63 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   assert.ok(fs.existsSync(path.join(folder, "claims", "C1.py")) && fs.existsSync(path.join(folder, "analysis.pre-claims.py")));
   await shot("04e-claim-ran");
 
+  step("claims run view: a claim run's tab, its agent and code panels, its terminals and earlier runs");
+  // No launcher yet: the claim runs are made through the API, as the setup above makes its jobs.
+  const settled = async (id) => {
+    for (let i = 0; i < 360; i++) {
+      const j = (await P(`/jobs/${id}`)).data;
+      if (j.status !== "running" && j.status !== "queued") return j;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    assert.fail(`job ${id} did not finish`);
+  };
+  const claimRun = async () => {
+    const cr = (await P("/claim-runs", "POST", { claim: "C1", settings: { template: "python", profile: "", allow_exec: false, instructions: "" } })).data;
+    await P("/script", "PUT", { template: "python" });
+    const cg = (await P("/jobs", "POST", { type: "codegen", claim: "C1", allow_exec: false, claim_run: cr.id })).data;
+    const cgDone = await settled(cg.id);
+    assert.equal(cgDone.status, "succeeded", JSON.stringify(cgDone));
+    const rj = (await P("/jobs", "POST", { type: "run", claim: "C1", claim_run: cr.id })).data;
+    const rjDone = await settled(rj.id);
+    assert.equal(rjDone.status, "succeeded", JSON.stringify(rjDone));
+    const rec = (await P(`/claim-runs/${cr.id}`)).data;
+    assert.equal(rec.status, "succeeded", JSON.stringify(rec));
+    assert.ok(rec.commit, "the record has the commit its files are read at");
+    return { rec, c1: fs.readFileSync(path.join(folder, "claims", "C1.py"), "utf8") };
+  };
+  const codeText = () => win.evaluate(() => [...document.querySelectorAll("#rv-code .ln")].map((e) => e.textContent).join("\n"));
+  const first = await claimRun();
+  await win.locator("#route button").nth(0).click(); // reload the claims step
+  await win.locator("#route button").nth(2).click();
+  await win.click("#cl-view [data-view=runs]");
+  await win.click(`#rv-runs-list [data-open-run="${first.rec.id}"]`);
+  await win.waitForSelector(`#rv-tabs .rv-tab.on[data-run="${first.rec.id}"] .rv-dot.d-ok`);
+  assert.equal(await win.locator("#rv-tabs .rv-tab[data-run]").count(), 1);
+  assert.equal((await win.locator("#rv-tabs .rv-new").innerText()).trim(), "+ Run claims…");
+  assert.match(await win.locator(".rv-stages").innerText(), /Script[\s\S]*Coding agent[\s\S]*Run[\s\S]*Report/);
+  await win.waitForFunction(() => document.querySelector("#rv-agent")?.textContent?.includes("I will implement the steps."));
+  await win.waitForSelector('#rv-ftabs [data-path="claims/C1.py"].on');
+  await until("claims/C1.py as committed, in the code panel", async () => (await codeText()).trimEnd() === first.c1.trimEnd());
+  await win.waitForSelector("#rv-pipe-term");
+  assert.equal(await win.locator("#rv-agent-term").count(), 0, "the fake agent ran no Bash command, so its terminal never appears");
+  await shot("04f-run-view");
+
+  // Review Focus 4: a second run of C1; the tab's Earlier runs menu lists both records, and each shows its own files.
+  const second = await claimRun();
+  assert.notEqual(second.c1, first.c1, "the second run changed the claim's file again");
+  await win.click("#rv-earlier summary");
+  await win.waitForFunction(() => document.querySelectorAll("#rv-earlier [data-earlier]").length === 2);
+  assert.deepEqual(await win.locator("#rv-earlier [data-earlier]").evaluateAll((els) => els.map((e) => e.dataset.earlier)), [second.rec.id, first.rec.id], "newest first");
+  await win.click(`#rv-earlier [data-earlier="${second.rec.id}"]`);
+  await win.waitForSelector(`#rv-tabs .rv-tab.on[data-run="${second.rec.id}"] .rv-dot.d-ok`);
+  await until("the second run's claims/C1.py", async () => (await codeText()).trimEnd() === second.c1.trimEnd());
+  await win.click("#rv-earlier summary");
+  await win.click(`#rv-earlier [data-earlier="${first.rec.id}"]`);
+  await win.waitForSelector(`#rv-tabs .rv-tab.on[data-run="${first.rec.id}"]`);
+  await until("the first run's claims/C1.py, as it was when it ran", async () => (await codeText()).trimEnd() === first.c1.trimEnd());
+  await win.click("#cl-view [data-view=review]");
+  await win.waitForSelector(".cl-tree .cl-item[data-id=C1]");
+
   await win.locator("#route button").nth(3).click();
   await win.waitForSelector("#rp-report");
   step("report, ZIP and deposit (step 4)");

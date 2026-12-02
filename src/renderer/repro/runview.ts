@@ -1,0 +1,508 @@
+// The run view of the Claims step: one tab per claim run (a record of …/claim-runs), live or finished. Inside a tab, the
+// coding agent's messages and tool calls on the left and the code it writes on the right; a terminal opens in the bottom
+// half of a panel when something first runs there (the agent's Bash calls; the claim's pipeline run). A live run's files
+// are fetched from disk after each edit, with the lines that changed tinted; a finished run shows its files as they were
+// committed when it ran. Everything comes from stored records and job events, so a finished run reopens as it was.
+import { ApiError, host, pkg } from "../api";
+import type { UiState } from "../state";
+import type { Claim, ClaimRun, Job, JobEvent } from "../types";
+import { esc, nearEnd, showError, trunc, when } from "../util";
+import { changedLines } from "./linediff";
+
+export interface RunViewCtx {
+  claims(): Claim[];
+  state: UiState;
+  launch(claimIds: string[]): void;
+  stop(runId: string): Promise<void>;
+  stopQueue(): Promise<void>;
+}
+
+const NO_GIT = "This package has no git history, so these are the files as they are now.";
+const NO_COMMIT = "No commit was recorded for this run, so these are the files as they are now.";
+const EDITS = new Set(["Write", "Edit", "MultiEdit"]);
+const STAGES = [["script", "Script"], ["codegen", "Coding agent"], ["run", "Run"], ["report", "Report"]] as const;
+const STAGE_INDEX: Record<ClaimRun["stage"], number> = { script: 0, codegen: 1, run: 2, done: 3 };
+
+/** A job of the run: its record, and its events fetched incrementally (…/events?after=N). */
+class Follow {
+  job?: Job;
+  events: JobEvent[] = [];
+  /** All events are in: they were fetched after the job had ended. */
+  complete = false;
+  constructor(readonly id: string) {}
+
+  get live() {
+    return !this.job || this.job.status === "running";
+  }
+
+  /** Fetch the job and its new events; true if anything changed. */
+  async poll(): Promise<boolean> {
+    if (this.complete) return false;
+    const before = this.job?.status;
+    this.job = await pkg.get<Job>(`/jobs/${this.id}`);
+    const ended = this.job.status !== "running";
+    const fresh = await pkg.get<JobEvent[]>(`/jobs/${this.id}/events`, { after: this.events.at(-1)?.seq ?? 0 });
+    this.events.push(...fresh);
+    this.complete = ended;
+    return fresh.length > 0 || this.job.status !== before;
+  }
+}
+
+/** What a tab knows about its run. */
+class RunTab {
+  rec?: ClaimRun;
+  error?: string;
+  codegen?: Follow;
+  run?: Follow;
+  /** The files the agent's edits touched, in the order first touched (package-relative paths). */
+  files: string[] = [];
+  text = new Map<string, string>();
+  changed = new Map<string, Set<number>>();
+  fileError = new Map<string, string>();
+  activeFile = "";
+  /** codegen events already looked at for edits. */
+  seen = 0;
+  /** The files are the run's final ones: read at this commit ("disk" without one). */
+  settled = "";
+  note = "";
+  /** This claim's records (the Earlier runs menu), newest first. */
+  earlier?: ClaimRun[];
+  constructor(readonly id: string) {}
+}
+
+export class RunView {
+  private tabs = new Map<string, RunTab>();
+  /** The package's runs, listed while no tab is open. */
+  private recent?: ClaimRun[];
+  private menuOpen = false;
+  private openTools = new Set<string>();
+  private folder?: string;
+  private polling?: Promise<boolean>;
+  private again = false;
+  private scroll = new Map<string, { top: number; end: boolean }>();
+
+  /** onChange: the open tabs changed (the window saves its state). */
+  constructor(private host: HTMLElement, private ctx: RunViewCtx, private onChange: () => void = () => {}) {}
+
+  private get st() {
+    return this.ctx.state;
+  }
+
+  private tab(id: string) {
+    let t = this.tabs.get(id);
+    if (!t) this.tabs.set(id, (t = new RunTab(id)));
+    return t;
+  }
+
+  private get active(): RunTab | undefined {
+    const ids = this.st.openRuns;
+    if (!ids.length) return undefined;
+    if (!ids.includes(this.st.activeRun)) this.st.activeRun = ids[0];
+    return this.tab(this.st.activeRun);
+  }
+
+  /** Show the run's tab (adding it if it isn't open). */
+  open(runId: string) {
+    if (!this.st.openRuns.includes(runId)) this.st.openRuns.push(runId);
+    this.activate(runId);
+  }
+
+  private activate(runId: string) {
+    this.st.activeRun = runId;
+    this.menuOpen = false;
+    this.onChange();
+    this.draw();
+    this.refresh();
+  }
+
+  /** Hide a tab: the run stays, and reopens from its claim or the Earlier runs menu. */
+  private hide(runId: string) {
+    const ids = this.st.openRuns;
+    const i = ids.indexOf(runId);
+    if (i < 0) return;
+    ids.splice(i, 1);
+    if (this.st.activeRun === runId) this.st.activeRun = ids[Math.min(i, ids.length - 1)] ?? "";
+    this.tabs.delete(runId);
+    this.onChange();
+    this.draw();
+    this.refresh();
+  }
+
+  /** Show another run of the claim in this tab (or its own tab, when it is open already). */
+  private switchTo(runId: string) {
+    const ids = this.st.openRuns;
+    if (!ids.includes(runId)) {
+      const i = ids.indexOf(this.st.activeRun);
+      if (i >= 0) {
+        this.tabs.delete(ids[i]);
+        ids[i] = runId;
+      } else ids.push(runId);
+    }
+    this.activate(runId);
+  }
+
+  private refresh() {
+    this.poll()
+      .then(() => this.draw())
+      .catch(() => {});
+  }
+
+  // ---------- data ----------
+
+  /** Fetch what changed: the open runs' records, the shown run's jobs and files. True if anything did. */
+  poll(): Promise<boolean> {
+    if (this.polling) {
+      this.again = true;
+      return this.polling;
+    }
+    this.polling = (async () => {
+      let any = false;
+      do {
+        this.again = false;
+        any = (await this.pollOnce()) || any;
+      } while (this.again);
+      return any;
+    })().finally(() => (this.polling = undefined));
+    return this.polling;
+  }
+
+  private async pollOnce(): Promise<boolean> {
+    let changed = false;
+    if (!this.st.openRuns.length) {
+      // a failed listing shows none, rather than asking again at every draw
+      const runs = await pkg.get<ClaimRun[]>("/claim-runs").catch(() => this.recent ?? []);
+      if (JSON.stringify(runs) !== JSON.stringify(this.recent)) {
+        this.recent = runs;
+        changed = true;
+      }
+      return changed;
+    }
+    for (const id of this.st.openRuns) {
+      const t = this.tab(id);
+      // an ended run changes no more, except the shown one being marked reported
+      if (t.rec && t.rec.status !== "running" && (id !== this.st.activeRun || t.rec.reported_at || t.rec.status !== "succeeded")) continue;
+      try {
+        const rec = await pkg.get<ClaimRun>(`/claim-runs/${encodeURIComponent(id)}`);
+        if (rec.updated_at !== t.rec?.updated_at || rec.status !== t.rec?.status) changed = true;
+        t.rec = rec;
+        t.error = undefined;
+      } catch (e) {
+        if (t.error !== (e as Error).message) changed = true;
+        t.error = (e as Error).message;
+      }
+    }
+    const t = this.active;
+    if (t?.rec) changed = (await this.follow(t)) || changed;
+    return changed;
+  }
+
+  private async follow(t: RunTab): Promise<boolean> {
+    const rec = t.rec!;
+    let changed = false;
+    if (rec.codegen_job && t.codegen?.id !== rec.codegen_job) t.codegen = new Follow(rec.codegen_job);
+    if (rec.run_job && t.run?.id !== rec.run_job) t.run = new Follow(rec.run_job);
+    for (const f of [t.codegen, t.run]) if (f) changed = (await f.poll().catch(() => false)) || changed;
+    if (t.codegen) changed = (await this.edits(t)) || changed;
+    if (t.earlier === undefined) changed = (await this.loadEarlier(t)) || changed;
+    return changed;
+  }
+
+  private async loadEarlier(t: RunTab): Promise<boolean> {
+    if (!t.rec) return false;
+    const list = await pkg.get<ClaimRun[]>("/claim-runs", { claim: t.rec.claim }).catch(() => undefined);
+    if (!list) return false;
+    t.earlier = list;
+    return true;
+  }
+
+  /** The agent's edits: a file tab per path; while the agent works, each file is read from disk after an edit of it.
+   *  Once its job has ended, the files are read at the run's commit. */
+  private async edits(t: RunTab): Promise<boolean> {
+    const cg = t.codegen!;
+    const events = cg.events;
+    let changed = false;
+    const paths = new Map<string, string>();
+    for (const e of events) if (e.kind === "tool_use" && e.tool && EDITS.has(e.tool) && e.tool_use_id && e.input?.file_path) paths.set(e.tool_use_id, e.input.file_path);
+    const live = cg.live && !t.settled;
+    for (; t.seen < events.length; t.seen++) {
+      const e = events[t.seen];
+      const raw = e.tool_use_id ? paths.get(e.tool_use_id) : undefined;
+      if (!raw) continue;
+      const path = await this.rel(raw);
+      if (e.kind === "tool_use") {
+        if (!t.files.includes(path)) t.files.push(path);
+        t.activeFile = path;
+        changed = true;
+      } else if (e.kind === "tool_result" && live && !e.is_error) {
+        changed = (await this.readLive(t, path)) || changed;
+      }
+    }
+    const rec = t.rec!;
+    // the record has its commit once the code generation's end is written to it
+    const final = !cg.live && (!!rec.commit || rec.status !== "running" || rec.stage !== "codegen");
+    const at = rec.commit ?? "disk";
+    if (final && t.settled !== at && t.files.length) {
+      await this.readFinal(t, at);
+      changed = true;
+    }
+    return changed;
+  }
+
+  /** A package-relative path: the agent may name files by their absolute path in the package folder. */
+  private async rel(p: string): Promise<string> {
+    if (!p.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(p)) return p.replace(/^\.\//, "");
+    this.folder ??= await host.info().then((i) => i.folder.replace(/[\\/]+$/, "")).catch(() => "");
+    const f = this.folder;
+    return f && (p.startsWith(f + "/") || p.startsWith(f + "\\")) ? p.slice(f.length + 1).replace(/\\/g, "/") : p;
+  }
+
+  private fileUrl(path: string) {
+    return `/files/${path.split("/").map(encodeURIComponent).join("/")}`;
+  }
+
+  private async readLive(t: RunTab, path: string): Promise<boolean> {
+    try {
+      const text = await pkg.text(this.fileUrl(path));
+      const prev = t.text.get(path);
+      if (prev === text) return false;
+      t.changed.set(path, prev === undefined ? new Set() : changedLines(prev, text));
+      t.text.set(path, text);
+      t.fileError.delete(path);
+    } catch (e) {
+      t.fileError.set(path, (e as Error).message);
+    }
+    return true;
+  }
+
+  /** The run's files at its commit, the lines it changed tinted (against the commit the agent started from). */
+  private async readFinal(t: RunTab, at: string) {
+    const before = t.codegen?.job?.result?.type === "codegen" ? t.codegen.job.result.commit_before : null;
+    let disk = at === "disk";
+    t.note = disk ? NO_COMMIT : "";
+    for (const path of t.files) {
+      let text: string | undefined;
+      try {
+        if (!disk) {
+          try {
+            text = await pkg.text(this.fileUrl(path), { at });
+          } catch (e) {
+            if (!(e instanceof ApiError && e.code === "git_unavailable")) throw e;
+            disk = true;
+            t.note = NO_GIT;
+          }
+        }
+        text ??= await pkg.text(this.fileUrl(path));
+        t.fileError.delete(path);
+      } catch (e) {
+        t.fileError.set(path, e instanceof ApiError && e.code === "not_found" ? "This file is not in the run's commit (the agent may have removed it)." : (e as Error).message);
+        t.text.delete(path);
+        continue;
+      }
+      if (!disk && before && before !== at) {
+        const old = await pkg.text(this.fileUrl(path), { at: before }).catch((e) => (e instanceof ApiError && e.code === "not_found" ? "" : undefined));
+        if (old !== undefined) t.changed.set(path, old === "" ? changedLines("", text) : changedLines(old, text));
+      } else if (t.text.get(path) !== text) t.changed.set(path, new Set());
+      t.text.set(path, text);
+    }
+    t.settled = at;
+  }
+
+  // ---------- drawing ----------
+
+  draw() {
+    this.keepScroll();
+    const ids = this.st.openRuns;
+    const t = this.active;
+    const tabs = ids.map((id) => this.tabHtml(this.tab(id), id === t?.id)).join("");
+    this.host.innerHTML = `<div class="rv">
+      <div class="rv-tabs" id="rv-tabs">${tabs}<button class="rv-tab rv-new" type="button">+ Run claims…</button></div>
+      ${t ? this.runHtml(t) : this.emptyHtml()}</div>`;
+    this.bind();
+    this.restoreScroll();
+    if (!ids.length && this.recent === undefined) this.refresh();
+  }
+
+  private claimText(id: string) {
+    return this.ctx.claims().find((c) => c.id === id)?.text ?? "";
+  }
+
+  private dot(rec?: ClaimRun) {
+    const cls = !rec ? "d-q" : rec.status === "running" ? "d-run" : rec.status === "succeeded" ? "d-ok" : "d-bad";
+    return `<span class="rv-dot ${cls}" title="${esc(rec?.status ?? "queued")}"></span>`;
+  }
+
+  private tabHtml(t: RunTab, on: boolean) {
+    const rec = t.rec;
+    const label = rec ? `${rec.claim} · ${trunc(this.claimText(rec.claim), 40)}` : t.error ? "Run not found" : "…";
+    return `<div class="rv-tab ${on ? "on" : ""}" data-run="${esc(t.id)}" title="${esc(rec ? this.claimText(rec.claim) : t.id)}">
+      ${this.dot(rec)}<span class="rv-label">${esc(label)}</span><button class="rv-x" type="button" title="Hide this tab">×</button></div>`;
+  }
+
+  private emptyHtml() {
+    const runs = this.recent;
+    return `<div class="rv-empty"><p class="muted">No claim runs open. Start one with <b>+ Run claims…</b>${runs?.length ? ", or open an earlier run" : ""}.</p>
+      ${runs === undefined ? `<p class="muted small">Loading the runs…</p>` : runs.length ? `<ul id="rv-runs-list" class="rv-list">${runs.slice(0, 30).map((r) => `<li>${this.runButton(r, "data-open-run")}</li>`).join("")}</ul>` : ""}</div>`;
+  }
+
+  private runButton(r: ClaimRun, attr: string, current = false) {
+    return `<button type="button" class="link ${current ? "on" : ""}" ${attr}="${esc(r.id)}">${this.dot(r)} <b>${esc(r.claim)}</b> ${esc(when(r.created_at))} · ${esc(r.status)}${current ? " (shown)" : ""}</button>`;
+  }
+
+  private stagesHtml(rec: ClaimRun) {
+    const cur = STAGE_INDEX[rec.stage];
+    return STAGES.map(([, label], i) => {
+      let cls = "";
+      let mark = "";
+      if (i === 3) {
+        if (rec.reported_at) (cls = "done"), (mark = "✓ ");
+      } else if (i < cur || (rec.status === "succeeded" && i <= 2)) (cls = "done"), (mark = "✓ ");
+      else if (i === cur) {
+        if (rec.status === "running") (cls = "now"), (mark = "● ");
+        else (cls = "fail"), (mark = "✗ ");
+      }
+      return `<span class="stg ${cls}">${mark}${label}</span>`;
+    }).join("");
+  }
+
+  private runHtml(t: RunTab) {
+    const rec = t.rec;
+    if (!rec) return `<div class="rv-head">${t.error ? `<span class="warn">Couldn't load the run ${esc(t.id)}: ${esc(t.error)}</span>` : `<span class="muted">Loading…</span>`}</div>`;
+    const live = rec.status === "running";
+    const text = this.claimText(rec.claim);
+    const earlier = t.earlier;
+    return `<div class="rv-head">
+        <b>${esc(rec.claim)}</b>${text ? `<span class="rv-claim">“${esc(trunc(text, 160))}”</span>` : ""}
+        <details id="rv-earlier" class="rv-menu" ${this.menuOpen ? "open" : ""}><summary>Earlier runs</summary>
+          <div class="rv-menu-body">${earlier === undefined ? `<p class="muted small">Loading…</p>` : `<ul class="rv-list">${earlier.map((r) => `<li>${this.runButton(r, "data-earlier", r.id === rec.id)}</li>`).join("")}</ul>`}</div></details>
+        <span class="spacer"></span>
+        ${live ? `<button type="button" id="rv-stop">Stop this claim</button><button type="button" id="rv-stop-queue">Stop queue</button>` : ""}
+        <div class="rv-stages">${this.stagesHtml(rec)}</div>
+      </div>
+      ${rec.error ? `<div class="rv-error">${esc(rec.status)}: ${esc(rec.error)}</div>` : ""}
+      <div class="rv-body">${this.agentPaneHtml(t)}${this.codePaneHtml(t)}</div>`;
+  }
+
+  private agentPaneHtml(t: RunTab) {
+    const events = t.codegen?.events ?? [];
+    const results = new Map<string, JobEvent>();
+    for (const e of events) if (e.kind === "tool_result" && e.tool_use_id) results.set(e.tool_use_id, e);
+    const items: string[] = [];
+    const bash: string[] = [];
+    for (const e of events) {
+      if (e.kind === "text") items.push(`<div class="rv-msg">${esc(e.text)}</div>`);
+      else if (e.kind === "tool_use") {
+        const res = e.tool_use_id ? results.get(e.tool_use_id) : undefined;
+        const what = e.input?.file_path ?? e.input?.command ?? e.input?.path ?? e.input?.pattern ?? e.input?.url ?? e.input?.description ?? e.text;
+        const key = e.tool_use_id ?? `seq${e.seq}`;
+        const state = !res ? "pending" : res.is_error ? "err" : "ok";
+        items.push(`<details class="rv-tool ${state}" data-tool="${esc(key)}" ${this.openTools.has(key) ? "open" : ""}>
+          <summary><span class="t">${esc(e.tool ?? "tool")}</span> ${esc(trunc(what ?? "", 300))}</summary>
+          ${res ? `<pre>${esc(res.text)}</pre>` : `<p class="muted small">${t.codegen?.live ? "Running…" : "No result."}</p>`}</details>`);
+        if (e.tool === "Bash")
+          bash.push(`<div class="rv-cmd">$ ${esc(e.input?.command ?? e.text)}</div>${res ? `<div class="${res.is_error ? "rv-term-err" : ""}">${esc(res.text)}</div>` : ""}`);
+      } else if (e.kind === "result") items.push(`<div class="rv-msg rv-final ${e.is_error ? "err" : ""}">${e.is_error ? "✗" : "✓"} ${esc(e.text)}</div>`);
+      else if (e.kind === "log") items.push(`<div class="rv-log">${esc(e.text)}</div>`);
+    }
+    const job = t.codegen?.job;
+    const head = !t.codegen ? "" : job ? ` <span class="muted">· ${esc(job.status)}${job.exit_code != null ? `, exit ${job.exit_code}` : ""}</span>` : "";
+    const empty = !t.codegen ? (t.rec!.stage === "script" && t.rec!.status === "running" ? "Writing the script files…" : "The coding agent did not start.") : "Waiting for the agent…";
+    return `<div class="rv-pane">
+      <div class="rv-pane-title">Coding agent${head}</div>
+      <div class="rv-top" id="rv-agent" data-scroll="agent" data-follow="1">${items.join("") || `<p class="muted small">${empty}</p>`}</div>
+      ${bash.length ? `<div class="rv-term" id="rv-agent-term" data-scroll="agent-term" data-follow="1"><div class="rv-term-title">Terminal · the agent's commands</div>${bash.join("")}</div>` : ""}
+    </div>`;
+  }
+
+  private codePaneHtml(t: RunTab) {
+    const path = t.files.includes(t.activeFile) ? t.activeFile : t.files.at(-1) ?? "";
+    const ftabs = t.files.map((p) => `<button type="button" class="rv-ftab ${p === path ? "on" : ""}" data-path="${esc(p)}">${esc(p)}</button>`).join("");
+    let body: string;
+    if (!path) body = `<p class="muted small pad">${t.codegen && !t.codegen.live ? "The agent edited no files." : "The agent has not written a file yet."}</p>`;
+    else if (t.fileError.has(path)) body = `<p class="warn small pad">${esc(t.fileError.get(path))}</p>`;
+    else if (!t.text.has(path)) body = `<p class="muted small pad">Loading…</p>`;
+    else {
+      const text = t.text.get(path)!;
+      const lines = text.split("\n");
+      if (lines.length > 1 && lines.at(-1) === "") lines.pop();
+      const chg = t.changed.get(path) ?? new Set<number>();
+      body = `<pre class="code-view rv-code" id="rv-code">${lines.map((l, i) => `<span class="ln${chg.has(i) ? " chg" : ""}" data-n="${i + 1}">${esc(l)}</span>`).join("")}</pre>`;
+    }
+    const run = t.run;
+    let term = "";
+    if (t.rec!.run_job) {
+      const logs = (run?.events ?? []).filter((e) => e.kind === "log").map((e) => `<div>${esc(e.text)}</div>`).join("");
+      const j = run?.job;
+      const end = j && j.status !== "running" ? `<div class="${j.status === "succeeded" ? "rv-term-ok" : "rv-term-err"}">${esc(j.status)}${j.exit_code != null ? ` · exit ${j.exit_code}` : ""}${j.error ? ` · ${esc(j.error)}` : ""}</div>` : "";
+      term = `<div class="rv-term" id="rv-pipe-term" data-scroll="pipe-term" data-follow="1"><div class="rv-term-title">Terminal · the claim's pipeline run</div>${logs || (j?.status === "running" || !j ? `<div class="rv-term-mut">Starting…</div>` : "")}${end}</div>`;
+    }
+    return `<div class="rv-pane">
+      <div class="rv-pane-title">Code</div>
+      ${ftabs ? `<div class="rv-ftabs" id="rv-ftabs">${ftabs}</div>` : ""}
+      ${t.note && path ? `<p class="rv-note">${esc(t.note)}</p>` : ""}
+      <div class="rv-top" data-scroll="code:${esc(path)}">${body}</div>
+      ${term}
+    </div>`;
+  }
+
+  private bind() {
+    const h = this.host;
+    h.querySelector("#rv-tabs")!.addEventListener("click", (e) => {
+      const el = e.target as HTMLElement;
+      if (el.closest(".rv-new")) return this.ctx.launch([]);
+      const tab = el.closest<HTMLElement>(".rv-tab[data-run]");
+      if (!tab) return;
+      if (el.closest(".rv-x")) return this.hide(tab.dataset.run!);
+      if (tab.dataset.run !== this.st.activeRun) this.activate(tab.dataset.run!);
+    });
+    h.querySelector("#rv-runs-list")?.addEventListener("click", (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLElement>("[data-open-run]");
+      if (b) this.open(b.dataset.openRun!);
+    });
+    const menu = h.querySelector<HTMLDetailsElement>("#rv-earlier");
+    menu?.addEventListener("toggle", () => {
+      // drawing the menu open fires a toggle too: only the user's own toggles count
+      if (menu.open === this.menuOpen) return;
+      this.menuOpen = menu.open;
+      const t = this.active;
+      if (menu.open && t) this.loadEarlier(t).then((c) => c && this.draw());
+    });
+    menu?.addEventListener("click", (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLElement>("[data-earlier]");
+      if (!b) return;
+      if (b.dataset.earlier === this.st.activeRun) {
+        this.menuOpen = false;
+        return this.draw();
+      }
+      this.switchTo(b.dataset.earlier!);
+    });
+    h.querySelector("#rv-ftabs")?.addEventListener("click", (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLElement>("[data-path]");
+      const t = this.active;
+      if (b && t) {
+        t.activeFile = b.dataset.path!;
+        this.draw();
+      }
+    });
+    h.querySelectorAll<HTMLDetailsElement>("details[data-tool]").forEach((d) =>
+      d.addEventListener("toggle", () => (d.open ? this.openTools.add(d.dataset.tool!) : this.openTools.delete(d.dataset.tool!))),
+    );
+    const id = this.st.activeRun;
+    h.querySelector("#rv-stop")?.addEventListener("click", () => this.ctx.stop(id).catch((e) => showError("Stopping the claim", e)));
+    h.querySelector("#rv-stop-queue")?.addEventListener("click", () => this.ctx.stopQueue().catch((e) => showError("Stopping the queue", e)));
+  }
+
+  /** Scroll positions survive a redraw; a log or the agent's messages follow their end unless scrolled up. */
+  private keepScroll() {
+    const run = this.st.activeRun;
+    this.host.querySelectorAll<HTMLElement>("[data-scroll]").forEach((el) => this.scroll.set(`${run}|${el.dataset.scroll}`, { top: el.scrollTop, end: nearEnd(el) }));
+  }
+
+  private restoreScroll() {
+    const run = this.st.activeRun;
+    this.host.querySelectorAll<HTMLElement>("[data-scroll]").forEach((el) => {
+      const k = this.scroll.get(`${run}|${el.dataset.scroll}`);
+      const follow = !!el.dataset.follow;
+      el.scrollTop = k ? (follow && k.end ? el.scrollHeight : k.top) : follow ? el.scrollHeight : 0;
+    });
+  }
+}

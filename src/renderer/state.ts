@@ -18,6 +18,9 @@ export interface UiState {
   template: string;
   figureHeight: number;
   collapsed: string[]; // LLM run groups collapsed in the tables ("targets:run1")
+  /** The claim runs open as tabs in the Claims step's run view (record ids, in tab order), and the one shown. */
+  openRuns: string[];
+  activeRun: string;
 }
 
 export function loadUiState(raw: any): UiState {
@@ -34,6 +37,8 @@ export function loadUiState(raw: any): UiState {
     template: String(s.template ?? ""),
     figureHeight: Math.max(FIGURE_HEIGHT.min, Math.min(FIGURE_HEIGHT.max, Number(s.figureHeight) || FIGURE_HEIGHT.default)),
     collapsed: Array.isArray(s.collapsed) ? s.collapsed.map(String) : [],
+    openRuns: Array.isArray(s.openRuns) ? [...new Set(s.openRuns.filter((x: unknown) => typeof x === "string" && x))] as string[] : [],
+    activeRun: typeof s.activeRun === "string" ? s.activeRun : "",
   };
 }
 

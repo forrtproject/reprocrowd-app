@@ -1,8 +1,9 @@
 // Step 3: claims. The paper's claims as a tree (claim → sub-claims → evidence values and the method that tests them),
 // reviewed by the user before anything is run. Left: the tree with a status pill per claim. Right: the selected
 // claim's evidence, quotes, sub-claims, notes, the tick that says "reviewed", the last result and the assumptions the
-// coding agent flagged. Four views: Review (this), Reader (the paper with a card per claim), Table, JSON (the claim's
-// trace). Edits of evidence and methods untick the claims using them in the backend, so everything reloads after one.
+// coding agent flagged. Five views: Review (this), Reader (the paper with a card per claim), Table, JSON (the claim's
+// trace), Runs (a tab per claim run: the coding agent and the code it writes, see runview.ts). Edits of evidence and
+// methods untick the claims using them in the backend, so everything reloads after one.
 // The header holds the package's comparison settings (rounding, tolerance) every verdict is graded with. A package
 // made before claims reaches its old screens from here: the targets and analysis steps tables, and, while it has no
 // claims in use, the script, code and run screens.
@@ -15,10 +16,11 @@ import { CodegenStep } from "./codegen";
 import { CurationStep } from "./curation";
 import { methodIndex } from "./methods";
 import { RunStep } from "./run";
+import { RunView } from "./runview";
 import { ScriptStep } from "./script";
 import type { Step, Wizard } from "./wizard";
 
-type View = "review" | "reader" | "table" | "json";
+type View = "review" | "reader" | "table" | "json" | "runs";
 type LegacyKind = "targets" | "actions" | "script" | "codegen" | "run";
 /** The old pipeline screens, as tabs of one sub-view. */
 const PIPELINE: [LegacyKind, string][] = [["script", "Script"], ["codegen", "Code"], ["run", "Run"]];
@@ -71,7 +73,27 @@ export class ClaimsStep implements Step {
    *  table, or (only while the package has no claims in use) the script, code or run screen. */
   legacy?: { kind: LegacyKind; step: Step };
 
-  constructor(private w: Wizard) {}
+  /** The Runs view: a tab per claim run. Its element is kept between draws, so its panels keep their state. */
+  private runsHost = document.createElement("div");
+  readonly runs: RunView;
+
+  constructor(private w: Wizard) {
+    const step = this;
+    this.runs = new RunView(
+      this.runsHost,
+      {
+        claims: () => (step.file ? step.rows().map((r) => r.claim) : []),
+        get state() {
+          return w.app.state;
+        },
+        // the launcher and the queue (Task 9) supply these
+        launch: () => {},
+        stop: async () => {},
+        stopQueue: async () => {},
+      },
+      () => w.app.save(),
+    );
+  }
 
   async load() {
     const [file, status, targets, actions, inputs, trace, doc, settings] = await Promise.all([
@@ -101,11 +123,13 @@ export class ClaimsStep implements Step {
 
   /** Forwarded to the old screen on show (the run and code screens follow their jobs). */
   pollMs() {
-    return this.legacy?.step.pollMs?.() ?? 3000;
+    return this.legacy?.step.pollMs?.() ?? (this.view === "runs" ? 1500 : 3000);
   }
 
+  /** The old screen, when one is open; or the Runs view, which follows its live runs. */
   async poll() {
-    await this.legacy?.step.poll?.();
+    if (this.legacy) return void (await this.legacy.step.poll?.());
+    if (this.view === "runs" && this.runsHost.isConnected && (await this.runs.poll())) this.runs.draw();
   }
 
   // ---------- data ----------
@@ -177,7 +201,7 @@ export class ClaimsStep implements Step {
     const generating = this.w.running.has("llm-claims");
     const checked = live.filter((r) => r.claim.checked).length;
     const skipped = this.skippedCount();
-    const seg = (["review", "reader", "table", "json"] as View[]).map((v) => `<button data-view="${v}" class="${this.view === v ? "on" : ""}">${{ review: "Review", reader: "Reader", table: "Table", json: "JSON" }[v]}</button>`).join("");
+    const seg = (["review", "reader", "table", "json", "runs"] as View[]).map((v) => `<button data-view="${v}" class="${this.view === v ? "on" : ""}">${{ review: "Review", reader: "Reader", table: "Table", json: "JSON", runs: "Runs" }[v]}</button>`).join("");
     body.innerHTML = `<div class="card ${this.view === "reader" ? "cur-reader" : ""}">
       <div class="card-head"><h3>Claims</h3><span class="muted">${live.length} in use, ${checked} reviewed</span>
         <div class="seg" id="cl-view">${seg}</div>
@@ -210,6 +234,10 @@ export class ClaimsStep implements Step {
       const last = this.file!.llm_runs.filter((r) => !r.disabled).at(-1);
       main.innerHTML = last ? `<div class="warn-soft">${this.emptyRunHtml(last)}</div>` : `<p class="muted">No claims yet. Extract them from the paper's text with an LLM.</p>`;
       return;
+    }
+    if (this.view === "runs") {
+      main.replaceChildren(this.runsHost);
+      return this.runs.draw();
     }
     if (this.view === "reader") return this.drawReader(main);
     if (this.view === "table") return this.drawTable(main, rows);

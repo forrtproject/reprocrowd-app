@@ -101,7 +101,7 @@ export const pkg = {
   /** The article's supplementary files are still being fetched in the background (a new package). */
   supplementsPending: () => call<boolean>("supplementsPending"),
   awaitSupplements: () => call<void>("awaitSupplements"),
-  text: (sub: string) => call<string>("pkgText", sub),
+  text: (sub: string, query?: Record<string, string>) => call<string>("pkgText", sub, query),
   upload: async <T>(kind: "inputs", file: File, fields: Record<string, string | boolean | undefined> = {}) => call<T>("upload", kind, await fileArg(file), fields),
   /** Scan a full text for data/code repository links (Zenodo, GitHub, GitLab, OSF, Figshare) and fetch them as inputs. */
   acquire: (opts: { fulltext?: string; role?: string; note?: string; unpack?: boolean; repos?: string[] } = {}) => pkg.post<AcquireResult>("/acquire", opts),

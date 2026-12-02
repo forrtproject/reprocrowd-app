@@ -325,7 +325,7 @@ export function makeApi(wc: WebContents) {
       await supplementFetches.get(pkgId(wc));
     },
     pkgBytes: async (sub: string) => (await pkg("GET", sub, undefined, undefined, "bytes")).data as ArrayBuffer,
-    pkgText: async (sub: string) => (await pkg("GET", sub, undefined, undefined, "text")).data as string,
+    pkgText: async (sub: string, query?: Record<string, string>) => (await pkg("GET", sub, undefined, query, "text")).data as string,
     service: async <T>(p: string, query?: Record<string, string>) => {
       if (!GLOBAL_GETS.has(p)) throw new Error(`not allowed: ${p}`);
       return get<T>(p, query);
