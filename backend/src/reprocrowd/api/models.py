@@ -317,6 +317,9 @@ class RunJobCreate(Req):
     """Run the master script with the template's command."""
 
     type: Literal["run"]
+    claim: str | None = Field(default=None, pattern=r"^C\d+$",
+                              description="run only this claim (claims mode), after prepare, and merge its rows into outputs/results.json; "
+                                          "it must be ticked with an implemented file. Without it every such claim runs and results.json is replaced")
 
 
 JobCreate = Annotated[Union[CodegenJobCreate, RunJobCreate], Field(discriminator="type")]

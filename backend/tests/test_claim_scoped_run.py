@@ -1,0 +1,136 @@
+"""A run of one claim: prepare plus that claim only, merged into outputs/results.json."""
+import json
+import shutil
+
+import pytest
+
+from test_api import problem  # noqa: F401
+from test_claims_results import _run, _status, _write_claim
+from test_claims_script import _claims, _evidence
+from test_jobs import wait
+
+
+def _rows(root):
+    return {r["id"]: r for r in json.loads((root / "outputs" / "results.json").read_text())["results"]}
+
+
+def _run_claim(client, P, pkg, cid):
+    r = client.post(P + "/jobs", json={"type": "run", "claim": cid})
+    assert r.status_code == 202, r.text
+    return wait(client, pkg, r.json()["id"])
+
+
+def _two_claims(client, pkg, template="python"):
+    P, root, claims_, _ = _claims(client, pkg, tick=("C1", "C2"))
+    assert client.put(P + "/script", json={"template": template}).status_code == 200
+    assert not set(_evidence(claims_["C1"])) & set(_evidence(claims_["C2"]))  # the tests below rely on it
+    return P, root, claims_
+
+
+def test_scoped_run_runs_one_claim(client, pkg):
+    P, root, claims_ = _two_claims(client, pkg)
+    (root / "prepare.py").write_text("")
+    for cid in ("C1", "C2"):
+        _write_claim(root, client, P, cid, claims_[cid], lambda t: True)
+    _run(client, P, pkg)
+    before = _rows(root)
+    c1, c2 = _evidence(claims_["C1"]), _evidence(claims_["C2"])
+
+    _write_claim(root, client, P, "C2", claims_["C2"], lambda t: False)
+    job = _run_claim(client, P, pkg, "C2")
+    assert job["status"] == "succeeded", job
+    assert job["request"]["claims"] == ["C2"]
+    after = _rows(root)
+    assert {t: after[t] for t in c1} == {t: before[t] for t in c1}
+    assert all(after[t] != before[t] for t in c2)
+    assert set(after) == set(before)
+    st = _status(client, P)
+    assert st["C1"]["state"] == "reproduced" and st["C2"]["state"] == "not_reproduced"
+
+
+def test_failed_scoped_run_drops_its_rows(client, pkg):
+    P, root, claims_ = _two_claims(client, pkg)
+    (root / "prepare.py").write_text("")
+    for cid in ("C1", "C2"):
+        _write_claim(root, client, P, cid, claims_[cid], lambda t: True)
+    _run(client, P, pkg)
+    before = _rows(root)
+
+    (root / "claims" / "C2.py").write_text("raise RuntimeError('boom')\n")
+    _run_claim(client, P, pkg, "C2")
+    after = _rows(root)
+    assert {t: after[t] for t in _evidence(claims_["C1"])} == {t: before[t] for t in _evidence(claims_["C1"])}
+    for t in _evidence(claims_["C2"]):
+        assert t not in after or after[t].get("value", after[t].get("table", after[t].get("file"))) is None
+
+
+def test_failed_job_removes_the_claims_rows(client, pkg):
+    """A scoped run whose job fails (prepare.py exits the interpreter here) leaves no row of the claim behind."""
+    P, root, claims_ = _two_claims(client, pkg)
+    (root / "prepare.py").write_text("")
+    for cid in ("C1", "C2"):
+        _write_claim(root, client, P, cid, claims_[cid], lambda t: True)
+    _run(client, P, pkg)
+    (root / "prepare.py").write_text("import os\nos._exit(3)\n")
+    job = _run_claim(client, P, pkg, "C2")
+    assert job["status"] == "failed", job
+    after = _rows(root)
+    assert not set(_evidence(claims_["C2"])) & set(after)
+    assert set(_evidence(claims_["C1"])) <= set(after)
+
+
+def test_scoped_run_of_unrunnable_claim_refused(client, pkg):
+    P, root, claims_, _ = _claims(client, pkg, tick=("C1",))
+    assert client.put(P + "/script", json={"template": "python"}).status_code == 200
+    (root / "prepare.py").write_text("")
+    _write_claim(root, client, P, "C1", claims_["C1"], lambda t: True)
+    r = client.post(P + "/jobs", json={"type": "run", "claim": "C2"})
+    problem(r, 409, "claim_not_runnable")
+
+
+def test_unscoped_run_replaces_results(client, pkg):
+    """Without a claim a run still starts from an empty results.json."""
+    P, root, claims_ = _two_claims(client, pkg)
+    (root / "prepare.py").write_text("")
+    _write_claim(root, client, P, "C1", claims_["C1"], lambda t: True)
+    (root / "outputs").mkdir(exist_ok=True)
+    (root / "outputs" / "results.json").write_text(json.dumps({"results": [{"id": "stale", "value": 1, "step": "A"}]}))
+    job = _run(client, P, pkg)
+    assert "claims" in job["request"] and job["request"]["claims"] == ["C1"]
+    assert "stale" not in _rows(root)
+
+
+def test_r_runner_reads_the_claim_and_merges(client, pkg):
+    P, root, claims_ = _two_claims(client, pkg, template="r")
+    text = (root / "analysis.R").read_text()
+    assert "REPROCROWD_CLAIM" in text and 'Sys.getenv("REPROCROWD_CLAIM"' in text
+    assert "jsonlite::read_json" in text or "jsonlite::fromJSON" in text  # an existing results.json is read, then merged
+
+
+@pytest.mark.skipif(shutil.which("Rscript") is None, reason="needs Rscript")
+def test_r_runner_scoped(client, pkg):
+    P, root, claims_ = _two_claims(client, pkg, template="r")
+    (root / "prepare.R").write_text("")
+    targets = {i["item"]["id"]: i["item"] for i in client.get(P + "/targets").json()}
+
+    def write(cid, good):
+        lines = []
+        for t in _evidence(claims_[cid]):
+            exp = targets[t]["expected"]
+            val = exp if good else (exp * 3 + 100 if isinstance(exp, (int, float)) else "zzz")
+            lines.append(f"record({json.dumps(t)}, {json.dumps(val)}, \"A\")")
+        (root / "claims" / f"{cid}.R").write_text("\n".join(lines) + "\n")
+
+    write("C1", True), write("C2", True)
+    _run(client, P, pkg)
+    before = _rows(root)
+    write("C2", False)
+    job = _run_claim(client, P, pkg, "C2")
+    assert job["status"] == "succeeded", job
+    assert job["request"]["claims"] == ["C2"]
+    after = _rows(root)
+    c1 = _evidence(claims_["C1"])
+    assert {t: after[t] for t in c1} == {t: before[t] for t in c1}
+    assert all(after[t] != before[t] for t in _evidence(claims_["C2"]))
+    st = _status(client, P)
+    assert st["C1"]["state"] == "reproduced" and st["C2"]["state"] == "not_reproduced"

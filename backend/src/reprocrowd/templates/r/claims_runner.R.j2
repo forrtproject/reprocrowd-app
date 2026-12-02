@@ -5,6 +5,8 @@
 # claim file calls record(target id, value, step id). An error in a claim file marks that claim's results as not
 # computed and the other claims still run. A claim whose file still has implementation markers is not run.
 # (A quit() or q() in a claim file still ends the whole run: R can't catch it.)
+# With REPROCROWD_CLAIM set (ReproCrowd's run of one claim) it runs prepare.R and that claim only, and merges the
+# claim's rows into the existing outputs/results.json; otherwise it writes outputs/results.json afresh.
 
 # claim id -> c(evidence target id = the step that computes it): the ticked claims whose file is implemented
 CLAIMS <- list(
@@ -38,6 +40,9 @@ implemented <- function(claim) {
 }
 RUN <- c(CLAIMS, Filter(Negate(is.null), lapply(setNames(names(PENDING), names(PENDING)), function(id) if (implemented(id)) PENDING[[id]])))
 RUN <- RUN[order(as.integer(substring(names(RUN), 2)))]
+# the one claim to run (empty: every claim)
+ONLY <- Sys.getenv("REPROCROWD_CLAIM", "")
+if (nzchar(ONLY)) RUN <- RUN[names(RUN) == ONLY]
 
 not_computed <- function(claim, note) {
   steps <- RUN[[claim]]
@@ -70,6 +75,15 @@ for (claim in names(RUN)) {
   }
 }
 
+OUT <- "outputs/results.json"
+rows <- unname(results)
+if (nzchar(ONLY)) {  # keep the rows of the other targets already there; this run's rows replace their own
+  old <- if (file.exists(OUT)) tryCatch(jsonlite::read_json(OUT, simplifyVector = FALSE)[["results"]], error = function(e) NULL)
+  if (is.list(old)) {
+    keep <- Filter(function(r) is.list(r) && !is.null(names(r)) && !(is.character(r[["id"]]) && r[["id"]] %in% names(results)), old)
+    rows <- c(keep, rows)
+  }
+}
 dir.create("outputs", showWarnings = FALSE)
-jsonlite::write_json(list(results = unname(results)), "outputs/results.json",
+jsonlite::write_json(list(results = rows), OUT,
                      auto_unbox = TRUE, null = "null", na = "null", digits = NA, pretty = TRUE)

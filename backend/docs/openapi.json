@@ -6268,7 +6268,7 @@
           "jobs"
         ],
         "summary": "Start a job",
-        "description": "`type: codegen` runs the configured coding agent in the package folder to implement the master script's `TODO(LLM):` markers. `type: run` runs the master script with the template's command (output and errors as `log` events), then checks `outputs/results.json`. The package is committed to git before and after. Returns 202 at once; follow the job at its `Location`, its progress at `…/events`.",
+        "description": "`type: codegen` runs the configured coding agent in the package folder to implement the master script's `TODO(LLM):` markers. `type: run` runs the master script with the template's command (output and errors as `log` events), then checks `outputs/results.json`; with `claim` it runs prepare and that claim only and merges the claim's rows into `outputs/results.json` instead of replacing it. The package is committed to git before and after. Returns 202 at once; follow the job at its `Location`, its progress at `…/events`.",
         "operationId": "create_job_v1_packages__pkg__jobs_post",
         "security": [
           {
@@ -6355,7 +6355,7 @@
                 }
               }
             },
-            "description": "`script_missing`: Create the master script first; `job_running`: Another job is running in this package; `claim_not_checked`: The claim is not ticked (or the package has no ticked claims); `claim_not_testable`: The claim is not testable; there is nothing to implement; `claim_no_evidence`: The claim has no evidence targets to reproduce"
+            "description": "`script_missing`: Create the master script first; `job_running`: Another job is running in this package; `claim_not_checked`: The claim is not ticked (or the package has no ticked claims); `claim_not_testable`: The claim is not testable; there is nothing to implement; `claim_no_evidence`: The claim has no evidence targets to reproduce; `claim_not_runnable`: The claim is not run by the master script (not ticked, or its file is not implemented)"
           },
           "400": {
             "content": {
@@ -14568,6 +14568,19 @@
             "type": "string",
             "const": "run",
             "title": "Type"
+          },
+          "claim": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^C\\d+$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Claim",
+            "description": "run only this claim (claims mode), after prepare, and merge its rows into outputs/results.json; it must be ticked with an implemented file. Without it every such claim runs and results.json is replaced"
           }
         },
         "additionalProperties": false,

@@ -706,13 +706,14 @@ def agent_profiles():
 @api.post("/packages/{pkg}/jobs", tags=["jobs"], status_code=202, response_model=Job, summary="Start a job",
           description="`type: codegen` runs the configured coding agent in the package folder to implement the master script's "
                       "`TODO(LLM):` markers. `type: run` runs the master script with the template's command (output and "
-                      "errors as `log` events), then checks `outputs/results.json`. The package is committed to git before "
+                      "errors as `log` events), then checks `outputs/results.json`; with `claim` it runs prepare and that claim only "
+                      "and merges the claim's rows into `outputs/results.json` instead of replacing it. The package is committed to git before "
                       "and after. Returns 202 at once; follow the job at its `Location`, its progress at `…/events`.",
           responses=errors("script_missing", "job_running", "unknown_profile", "job_start_failed", "not_found", "claim_not_checked",
-                           "claim_not_testable", "claim_no_evidence"))
+                           "claim_not_testable", "claim_no_evidence", "claim_not_runnable"))
 def create_job(pkg: Pkg, body: Annotated[M.JobCreate, Body()], response: Response):
     if isinstance(body, M.RunJobCreate):
-        job = run.start(pkg)
+        job = run.start(pkg, claim=body.claim)
     else:
         job = codegen.start(pkg, profile=body.profile, allow_exec=body.allow_exec, instructions=body.instructions,
                              claim=body.claim)

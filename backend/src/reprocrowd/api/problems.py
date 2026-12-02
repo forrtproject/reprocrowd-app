@@ -72,6 +72,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "claim_not_checked": (409, "The claim is not ticked (or the package has no ticked claims)"),
     "claim_not_testable": (409, "The claim is not testable; there is nothing to implement"),
     "claim_no_evidence": (409, "The claim has no evidence targets to reproduce"),
+    "claim_not_runnable": (409, "The claim is not run by the master script (not ticked, or its file is not implemented)"),
     "results_missing": (409, "outputs/results.json doesn't exist; run the master script first"),
     "package_invalid": (409, "The package doesn't validate"),
     "report_missing": (409, "Create the report first"),
