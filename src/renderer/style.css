@@ -256,6 +256,20 @@ dialog pre { max-height: 300px; overflow: auto; white-space: pre-wrap; font-size
 .dlg-settings { width: 640px; }
 .dlg-settings fieldset { border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px 10px; display: flex; flex-direction: column; gap: 6px; }
 .dlg-wide { width: min(1150px, 95vw); }
+.dlg-launch { width: min(600px, 95vw); }
+.dlg-launch .rl-grp { border-top: 1px solid var(--border); padding: 8px 0; display: flex; flex-direction: column; gap: 6px; }
+.dlg-launch .rl-grp h4 { margin: 0; font-size: 11px; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); }
+.dlg-launch .rl-grp p { margin: 0; }
+.dlg-launch .rl-claims { display: flex; flex-direction: column; gap: 2px; max-height: 40vh; overflow: auto; }
+.dlg-launch label.rl-claim { flex-direction: row; align-items: center; gap: 8px; padding: 3px 0; cursor: pointer; }
+.dlg-launch label.rl-claim.off { color: var(--muted); cursor: default; }
+.dlg-launch .rl-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dlg-launch .rl-mode { display: flex; }
+.dlg-launch .rl-mode button { flex: 1; padding: 7px 10px; }
+.dlg-launch .rl-mode button small { display: block; font-weight: 400; font-size: 11px; opacity: .8; }
+.dlg-launch select { align-self: flex-start; min-width: 200px; }
+.dlg-launch .rl-side button.link { border: 0; background: none; padding: 0; color: var(--accent); cursor: pointer; font: inherit; }
+.dlg-launch .rl-side button.link:disabled { color: var(--muted); cursor: default; }
 .dlg-sources { width: min(1100px, 95vw); }
 .grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
 .grid2 > section { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
@@ -570,6 +584,7 @@ body.view-library .lib-header { padding-right: 96px; }
 .rv-tabs { display: flex; align-items: flex-end; gap: 2px; padding: 8px 8px 0; background: var(--surface-3); border-bottom: 1px solid var(--border); overflow-x: auto; }
 .rv-tab { display: flex; align-items: center; gap: 7px; padding: 6px 10px; border: 0; border-radius: 8px 8px 0 0; background: var(--surface-2); color: var(--ink-soft); max-width: 260px; white-space: nowrap; cursor: pointer; font: inherit; }
 .rv-tab.on { background: var(--panel); color: var(--ink); font-weight: 600; }
+.rv-tab.queued { cursor: default; opacity: .75; }
 .rv-label { overflow: hidden; text-overflow: ellipsis; }
 .rv-x { border: 0; background: none; padding: 0 2px; color: var(--muted); cursor: pointer; font: inherit; }
 .rv-tab.rv-new { background: transparent; color: var(--accent); font-weight: 600; }

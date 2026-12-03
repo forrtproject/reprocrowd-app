@@ -8,14 +8,15 @@
 // made before claims reaches its old screens from here: the targets and analysis steps tables, and, while it has no
 // claims in use, the script, code and run screens.
 import { host, pkg } from "../api";
-import { type Action, type Claim, type ClaimResult, type ClaimsFile, type CompareSettings, type ClaimsTrace, type ClaimState, type ClaimStatus, type ClaimTrace, type Document, type ItemOrigin, type LlmProfile, type LlmRun, type Resource, type ScriptState, type Target, type AcquireResult } from "../types";
+import { type Action, type Claim, type ClaimResult, type ClaimRun, type ClaimsFile, type CompareSettings, type ClaimsTrace, type ClaimState, type ClaimStatus, type ClaimTrace, type Document, type ItemOrigin, type LlmProfile, type LlmRun, type Resource, type Target } from "../types";
 import { choose, confirmDialog, esc, modal, showError, trunc } from "../util";
-import { runClaim, stageLabel } from "./claimrun";
 import { ClaimsReader, saveMethodField } from "./claimsreader";
 import { CodegenStep } from "./codegen";
 import { CurationStep } from "./curation";
 import { methodIndex } from "./methods";
 import { RunStep } from "./run";
+import { openLauncher } from "./runlauncher";
+import { queuedClaims, queueRunning, runQueue, stopQueue, stopRun } from "./runqueue";
 import { RunView } from "./runview";
 import { ScriptStep } from "./script";
 import type { Step, Wizard } from "./wizard";
@@ -50,14 +51,16 @@ export const modeText = (c: Claim) => (!c.testable ? "Not testable" : c.sub_clai
 
 export class ClaimsStep implements Step {
   title = "Claims";
-  /** Run the claim (script, code, run and report for it); the button is enabled only for claims that are ready. */
-  onRun?: (claimId: string) => Promise<void> = (id) => this.runOne(id);
+  /** Run claims: the launcher, then the queue, with these claims ticked in the launcher. */
+  onRun?: (claimIds: string[]) => Promise<void> = (ids) => this.launch(ids);
 
   private file?: ClaimsFile;
   private status = new Map<string, ClaimStatus>();
   private targets = new Map<string, Target>();
   private actions = new Map<string, { item: Action; origin: ItemOrigin }>();
   private inputs: Resource[] = [];
+  /** Each claim's newest claim run (the View last run action). */
+  private lastRun = new Map<string, ClaimRun>();
   private trace?: ClaimsTrace;
   private settings: CompareSettings = { rounding: "reported", threshold: 5 };
   private doc?: Document;
@@ -90,10 +93,10 @@ export class ClaimsStep implements Step {
         get state() {
           return w.app.state;
         },
-        // the launcher and the queue (Task 9) supply these
-        launch: () => {},
-        stop: async () => {},
-        stopQueue: async () => {},
+        launch: (ids) => void step.onRun?.(ids),
+        queued: () => queuedClaims(),
+        stop: (id) => stopRun(id),
+        stopQueue: () => stopQueue(),
       },
       // a tab opened or shown: save the window's state, and poll fast at once if it is a live run
       () => {
@@ -107,7 +110,7 @@ export class ClaimsStep implements Step {
     // a load comes before every draw of the step after another step was shown: the Runs view, if it is selected,
     // then counts as newly shown (its list and shown record are fetched again, e.g. reported in step 4)
     this.runsShown = false;
-    const [file, status, targets, actions, inputs, trace, doc, settings] = await Promise.all([
+    const [file, status, targets, actions, inputs, trace, doc, settings, runs] = await Promise.all([
       pkg.get<ClaimsFile>("/claims", { view: "raw" }),
       pkg.get<ClaimStatus[]>("/claims:status"),
       pkg.get<{ item: Target }[]>("/targets"),
@@ -117,7 +120,10 @@ export class ClaimsStep implements Step {
       pkg.get<ClaimsTrace>("/claims:trace").catch(() => undefined),
       this.w.app.loadDoc(this.w.app.jats()).catch(() => undefined),
       pkg.compareSettings(),
+      pkg.get<ClaimRun[]>("/claim-runs").catch(() => [] as ClaimRun[]),
     ]);
+    this.lastRun = new Map();
+    for (const r of runs) if (!this.lastRun.has(r.claim)) this.lastRun.set(r.claim, r); // newest first
     this.settings = settings;
     this.file = file;
     this.status = new Map(status.map((s) => [s.claim, s]));
@@ -433,7 +439,9 @@ export class ClaimsStep implements Step {
       : c.testable
         ? this.methodHtml(c.method, c.id)
         : `<p class="muted small">This claim is not testable by computation, so it is not run.</p>`;
-    const ready = st?.state === "ready";
+    const runnable = c.testable && c.checked && !r.off && st?.state !== "running";
+    const queue = queueRunning();
+    const last = this.lastRun.get(c.id);
     const result = st?.result;
     return `<div class="cl-detail-head"><h4>${esc(c.id)}</h4><span class="badge">${esc(c.mode)}</span>${pill(st?.state, st?.stale)}<span class="spacer"></span>
         <button data-act="switch" data-claim="${esc(c.id)}" ${r.run?.disabled ? "disabled" : ""} title="${r.off ? "Use this claim again" : "Leave this claim out"}">${r.off ? "Switch on" : "Switch off"}</button></div>
@@ -442,7 +450,8 @@ export class ClaimsStep implements Step {
       <section><h5>${c.sub_claims.length ? "Sub-claims and methods" : "Method"}</h5>${subs}</section>
       <section><label class="small muted">Notes<textarea rows="2" data-claim="${esc(c.id)}" data-f="notes" placeholder="Your notes; they do not untick the claim">${esc(c.notes)}</textarea></label></section>
       <section class="cl-actions"><label><input type="checkbox" data-claim="${esc(c.id)}" data-f="checked" ${c.checked ? "checked" : ""} ${c.testable ? "" : "disabled"} /> Reviewed (ticked claims are run)</label>
-        <span class="spacer"></span><button data-act="run" data-claim="${esc(c.id)}" class="primary" ${ready && ![...this.w.running].some((k) => k.startsWith("claim-")) ? "" : "disabled"} title="${ready ? "Generate and run the code for this claim" : "Tick the claim first"}">Run this claim</button></section>
+        <span class="spacer"></span>${last ? `<button data-act="last-run" data-claim="${esc(c.id)}" data-run="${esc(last.id)}" title="Its newest run (${esc(last.status)}), in the Runs view">View last run</button>` : ""}
+        <button data-act="run" data-claim="${esc(c.id)}" class="primary" ${runnable && !queue ? "" : "disabled"} title="${queue ? "Claims are running: wait for the queue or stop it" : runnable ? "Generate and run the code for this claim" : "Tick the claim first"}">Run this claim</button></section>
       ${result ? `<section><h5>Last result ${st!.stale ? `<span class="pill st-stale">stale: ${c.checked ? "the claim changed since" : "unticked or changed since"}</span>` : ""}</h5>${this.resultHtml(result)}</section>` : ""}
       ${tr?.assumptions.length ? `<section><h5>Assumptions made by the coding agent</h5><ul class="cl-assume">${tr.assumptions.map((a) => `<li>${esc(a)}</li>`).join("")}</ul></section>` : ""}`;
   }
@@ -500,7 +509,12 @@ export class ClaimsStep implements Step {
       const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-act]");
       if (!b) return;
       const id = b.dataset.claim!;
-      if (b.dataset.act === "run") return void this.onRun?.(id);
+      if (b.dataset.act === "run") return void this.onRun?.([id]);
+      if (b.dataset.act === "last-run") {
+        this.view = "runs";
+        this.w.draw();
+        return this.runs.open(b.dataset.run!);
+      }
       if (b.dataset.act === "switch") {
         const r = this.rows().find((x) => x.claim.id === id);
         if (!r) return;
@@ -510,52 +524,18 @@ export class ClaimsStep implements Step {
     });
   }
 
-  /** Script, code, run and report for one claim, with the template already chosen (else Python). */
-  private async runOne(id: string) {
-    const key = `claim-${id}`;
-    if (this.w.running.has(key)) return;
-    // Without the study's data the agent can only report every value as not computed: say so before an agent run,
-    // and offer the article's own supplementary files (often the data) in one click.
-    if (await pkg.supplementsPending().catch(() => false)) {
-      this.w.setStatus("⏳ Waiting for the article's supplementary files (being fetched in the background)…");
-      await pkg.awaitSupplements().catch(() => {});
-    }
-    const dataFiles = () => pkg.get<Resource[]>("/inputs").then((rs) => rs.filter((r) => r.reprocrowd.kind === "input" && r.reprocrowd.used && r.reprocrowd.role === "data")).catch(() => undefined);
-    const data = await dataFiles();
-    if (data && !data.length) {
-      const choice = await choose("No data to analyse",
-        `Step 2 (Inputs) has no data files in use, so the coding agent can't compute claim <b>${esc(id)}</b>'s values: they would all come back "not computed".<br><br>
-         The article's own supplementary files (such as an "S1 Data" spreadsheet) often hold the data. You can also add files, or fetch linked repositories, in step 2.`,
-        [["cancel", "Cancel"], ["anyway", "Run anyway"], ["fetch", "Fetch supplementary files", "primary"]]);
-      if (choice === "cancel" || !choice) return;
-      if (choice === "fetch") {
-        const r = await this.w.busy("fetch", "Fetching the article's supplementary files", () => pkg.post<AcquireResult>("/acquire", { repos: ["supplementary"] }));
-        if (!r) return;
-        if (!(await dataFiles())?.length) {
-          this.w.setStatus(r.links.length ? "The supplementary files hold no data file: add the study's data in step 2" : "The article lists no supplementary files: add the study's data in step 2", "error");
-          return;
-        }
-        this.w.setStatus(`Fetched ${r.resources.length} supplementary file(s); running claim ${id}`);
-      }
-    }
-    const before = this.status.get(id)?.ran_at;
-    this.w.running.add(key);
-    this.w.draw();
+  /** The launcher (these claims ticked), then the queue, followed in the Runs view. */
+  private async launch(ids: string[]) {
+    if (queueRunning()) return this.w.setStatus("Claims are running: wait for the queue or stop it before starting more", "error");
+    const opts = await openLauncher(this.w, ids);
+    if (!opts) return;
+    this.view = "runs";
+    if (this.w.step === 2) this.w.draw();
     try {
-      const script = await pkg.get<ScriptState>("/script").catch(() => undefined);
-      const template = script?.template || this.state.template || "python";
-      await runClaim(this.w, id, template, (s) => this.w.setStatus(`⏳ Claim ${id}: ${stageLabel(s).toLowerCase()}…`));
-    } finally {
-      this.w.running.delete(key);
-      await this.w.render();
+      await runQueue(this.w, opts, this.runs);
+    } catch (e) {
+      showError("Running claims", e);
     }
-    // Ask the backend: the step's own reload may have been dropped, or another step may be on screen by now.
-    const fresh = await pkg.get<ClaimStatus[]>("/claims:status").catch(() => undefined);
-    const st = fresh?.find((x) => x.claim === id) ?? this.status.get(id);
-    const ran = !!st?.ran_at && st.ran_at !== before;
-    const r = st?.result;
-    const words = r ? `${PILL[r.verdict]} ${r.matched}/${r.tested}${r.verdict === "not_computed" ? " (no value was computed; see each value's note, and check the data in step 2)" : ""}` : "ran";
-    this.w.setStatus(ran ? `Claim ${id}: ${words}` : `Claim ${id} did not run`, ran && r?.verdict !== "not_computed" ? "info" : "error");
   }
 
   // ---------- other views ----------

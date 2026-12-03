@@ -93,6 +93,10 @@ default_profile = "fake"
 [agent.profiles.fake]
 argv = ["${py}", "${path.join(CLI_TESTS, "fake_agent.py")}", "ok", "--tools", "{tools}"]
 model = "fake-agent-1"
+
+[agent.profiles.slow]
+argv = ["${py}", "${path.join(CLI_TESTS, "fake_agent.py")}", "slow", "--tools", "{tools}"]
+model = "fake-agent-1"
 `);
 fs.writeFileSync(path.join(userData, "settings.json"), JSON.stringify({ packagesRoot, checkUpdates: false, zenodo: { sandbox: true, creator: { name: "Doe, Jane", orcid: "0000-0002-1825-0097", affiliation: "" } } }));
 
@@ -537,6 +541,17 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await win.waitForSelector(".cl-detail button[data-act=run][data-claim=C1]:not([disabled])");
   await shot("04d-claims-ticked");
   await win.click(".cl-detail button[data-act=run][data-claim=C1]");
+  // The launcher opens with C1 ticked; running claims in parallel is not offered yet.
+  await win.waitForSelector(".dlg-launch");
+  assert.equal((await win.locator(".dlg-launch h3").innerText()).trim(), "Run claims");
+  assert.ok(await win.locator(".dlg-launch input[data-claim=C1]").isChecked(), "the claim it was opened from is ticked");
+  assert.ok(await win.locator(".dlg-launch [data-mode=parallel]").isDisabled(), "In parallel is disabled");
+  assert.match(await win.locator(".dlg-launch").innerText(), /Running claims in parallel is coming soon\./);
+  assert.match(await win.locator(".dlg-launch").innerText(), /Chosen for this package on its first run\. Changing it later rewrites every claim's code\./);
+  assert.deepEqual(await win.locator(".dlg-launch select[name=template] option").evaluateAll((os) => os.map((o) => o.value)), ["python", "r"]);
+  assert.equal((await win.locator(".dlg-launch #rl-run").innerText()).trim(), "Run 1 claim");
+  await shot("04d-launcher");
+  await win.click(".dlg-launch #rl-run");
   // No data files in step 2 (the paper's supplementary file, fetched at creation, is a .docx): the app warns first and
   // offers the supplementary files; the fake agent records values anyway, so run anyway.
   await win.waitForSelector(".dlg-confirm button[value=anyway]", { timeout: 30_000 });
@@ -546,25 +561,33 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   // The monolithic analysis.py written above was edited after it was generated: keep it (moved aside).
   await win.waitForSelector(".dlg-confirm button[value=keep]", { timeout: 30_000 });
   await win.click(".dlg-confirm button[value=keep]");
+  // The run view shows the claim's tab; it ends green (a red tab fails at once, with its error).
+  await win.waitForSelector("#rv-tabs .rv-tab[data-run] .rv-dot", { timeout: 30_000 });
+  await win.waitForFunction(() => !!document.querySelector("#rv-tabs .rv-tab[data-run] .rv-dot:is(.d-ok, .d-bad)"), undefined, { timeout: 180_000 });
+  assert.equal(await win.locator("#rv-tabs .rv-tab[data-run] .rv-dot.d-bad").count(), 0, (await win.locator(".rv-error").allInnerTexts()).join(" "));
+  const c1Run = (await P("/claim-runs", "GET", undefined)).data.find((r) => r.claim === "C1");
+  assert.equal(c1Run.status, "succeeded", JSON.stringify(c1Run));
+  assert.ok(await win.locator(`#rv-tabs .rv-tab[data-run="${c1Run.id}"] .rv-dot.d-ok`).count(), "the C1 tab is green");
+  await until("the run marked reported", async () => !!(await P(`/claim-runs/${c1Run.id}`)).data.reported_at, 600);
+  await win.click("#cl-view [data-view=review]");
   const VERDICT = /^(Reproduced|Partly reproduced|Not reproduced)$/;
-  // The verdict, or the error pop-up of a failed stage (fails at once, with its message).
-  await win.waitForFunction(
-    () => /Reproduced|Partly reproduced|Not reproduced/.test(document.querySelector(".cl-tree .cl-item[data-id=C1] .pill")?.textContent ?? "") || !!document.querySelector("dialog[open] h3")?.textContent?.startsWith("Running claim"),
-    undefined,
-    { timeout: 180_000 },
-  );
-  const failed = await win.locator("dialog[open]").count();
-  assert.equal(failed, 0, failed ? await win.locator("dialog[open]").innerText() : "");
+  await win.waitForFunction(() => /Reproduced|Partly reproduced|Not reproduced/.test(document.querySelector(".cl-tree .cl-item[data-id=C1] .pill")?.textContent ?? ""), undefined, { timeout: 30_000 });
   const verdict = await win.locator(".cl-tree .cl-item[data-id=C1] .pill").innerText();
   assert.match(verdict, VERDICT, verdict);
   console.log(`  C1: ${verdict}`);
   const st = (await P("/claims:status")).data;
   assert.ok(st.find((x) => x.claim === "C1").ran_at, "C1 has run");
   assert.ok(fs.existsSync(path.join(folder, "claims", "C1.py")) && fs.existsSync(path.join(folder, "analysis.pre-claims.py")));
+  // Back in Review, View last run opens that run's tab.
+  await win.locator(".cl-tree .cl-item[data-id=C1]").click();
+  await win.click(".cl-detail button[data-act=last-run][data-claim=C1]");
+  await win.waitForSelector(`#rv-tabs .rv-tab.on[data-run="${c1Run.id}"] .rv-dot.d-ok`);
+  await win.click("#cl-view [data-view=review]");
+  await win.waitForSelector(".cl-tree .cl-item[data-id=C1]");
   await shot("04e-claim-ran");
 
   step("claims run view: a claim run's tab, its agent and code panels, its terminals and earlier runs");
-  // No launcher yet: the claim runs are made through the API, as the setup above makes its jobs.
+  // These claim runs are made through the API, as the setup above makes its jobs.
   const settled = async (id) => {
     for (let i = 0; i < 360; i++) {
       const j = (await P(`/jobs/${id}`)).data;
@@ -593,6 +616,8 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await win.locator("#route button").nth(0).click(); // reload the claims step
   await win.locator("#route button").nth(2).click();
   await win.click("#cl-view [data-view=runs]");
+  // hide the tabs the launcher opened: with none open, the view lists the package's runs
+  while (await win.locator("#rv-tabs .rv-tab[data-run] .rv-x").count()) await win.locator("#rv-tabs .rv-tab[data-run] .rv-x").first().click();
   await win.click(`#rv-runs-list [data-open-run="${first.rec.id}"]`);
   await win.waitForSelector(`#rv-tabs .rv-tab.on[data-run="${first.rec.id}"] .rv-dot.d-ok`);
   assert.equal(await win.locator("#rv-tabs .rv-tab[data-run]").count(), 1);
@@ -606,12 +631,13 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   assert.ok((await win.locator("#rv-code .ln.chg").count()) > 0, "the lines the agent wrote are tinted");
   await shot("04f-run-view");
 
-  // Review Focus 4: a second run of C1; the tab's Earlier runs menu lists both records, and each shows its own files.
+  // Review Focus 4: a second run of C1; the tab's Earlier runs menu lists all its records, and each shows its own files.
   const second = await claimRun();
   assert.notEqual(second.c1, first.c1, "the second run changed the claim's file again");
   await win.click("#rv-earlier summary");
-  await win.waitForFunction(() => document.querySelectorAll("#rv-earlier [data-earlier]").length === 2);
-  assert.deepEqual(await win.locator("#rv-earlier [data-earlier]").evaluateAll((els) => els.map((e) => e.dataset.earlier)), [second.rec.id, first.rec.id], "newest first");
+  // C1's three runs: the two above, and the launcher's from the step before
+  await win.waitForFunction(() => document.querySelectorAll("#rv-earlier [data-earlier]").length === 3);
+  assert.deepEqual(await win.locator("#rv-earlier [data-earlier]").evaluateAll((els) => els.map((e) => e.dataset.earlier)), [second.rec.id, first.rec.id, c1Run.id], "newest first");
   // the first run's code, scrolled down: the second run opens at its own top, and the first comes back where it was
   const firstTop = await win.evaluate(() => {
     const el = document.querySelector("#rv-code").parentElement;
@@ -634,6 +660,60 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await win.waitForSelector(`#rv-tabs .rv-tab.on[data-run="${first.rec.id}"]`);
   await until("the first run's claims/C1.py, as it was when it ran", async () => (await codeText()).trimEnd() === first.c1.trimEnd());
   assert.ok(Math.abs((await codeScroll()) - firstTop) <= 2, `the first run is back at its own scroll position (${await codeScroll()} vs ${firstTop})`);
+
+  step("the launcher: two claims, one after another");
+  await P("/claims/C2", "PATCH", { checked: true });
+  await win.locator("#route button").nth(0).click(); // reload the claims step (C2 is ticked now)
+  await win.locator("#route button").nth(2).click();
+  await win.click("#cl-view [data-view=runs]");
+  await win.click("#rv-tabs .rv-new");
+  await win.waitForSelector(".dlg-launch");
+  await win.check(".dlg-launch input[data-claim=C1]");
+  await win.check(".dlg-launch input[data-claim=C2]");
+  assert.equal((await win.locator(".dlg-launch #rl-run").innerText()).trim(), "Run 2 claims");
+  const beforeQ = new Set((await P("/claim-runs")).data.map((r) => r.id));
+  await win.click(".dlg-launch #rl-run");
+  await win.waitForSelector(".dlg-confirm button[value=anyway]", { timeout: 30_000 });
+  await win.click(".dlg-confirm button[value=anyway]");
+  // both tabs at once: C1 running, C2 queued (grey) until its turn
+  await win.waitForFunction(() => !!document.querySelector("#rv-tabs .rv-tab[data-run] .rv-dot.d-run") && !!document.querySelector('#rv-tabs .rv-tab[data-queued="C2"] .rv-dot.d-q'), undefined, { timeout: 30_000 });
+  await shot("04g-queue");
+  const queueRuns = async () => (await P("/claim-runs")).data.filter((r) => !beforeQ.has(r.id));
+  await until("both runs of the queue ended", async () => {
+    const rs = await queueRuns();
+    return rs.length === 2 && rs.every((r) => r.status !== "running");
+  }, 1800);
+  const [q2, q1] = await queueRuns(); // newest first
+  assert.deepEqual([q1.claim, q2.claim], ["C1", "C2"]);
+  assert.equal(q1.status, "succeeded", JSON.stringify(q1));
+  assert.equal(q2.status, "succeeded", JSON.stringify(q2));
+  const c1RunJob = (await P(`/jobs/${q1.run_job}`)).data;
+  const c2Codegen = (await P(`/jobs/${q2.codegen_job}`)).data;
+  assert.ok(new Date(c2Codegen.created_at) >= new Date(c1RunJob.finished_at), `C2's agent started (${c2Codegen.created_at}) after C1's run ended (${c1RunJob.finished_at})`);
+  for (const r of [q1, q2]) await win.waitForSelector(`#rv-tabs .rv-tab[data-run="${r.id}"] .rv-dot.d-ok`, { timeout: 30_000 });
+  assert.equal(await win.locator("#rv-tabs .rv-tab[data-queued]").count(), 0, "no queued tab is left");
+  await until("both runs marked reported", async () => (await queueRuns()).every((r) => r.reported_at), 600);
+
+  step("the launcher: a claim whose first step is refused ends red, with the reason");
+  // Review Focus 5: another claim's job is running in the package, so C1's first step is refused (job_running).
+  const busy = (await P("/jobs", "POST", { type: "codegen", claim: "C2", profile: "slow", allow_exec: false })).data;
+  await win.click("#rv-tabs .rv-new");
+  await win.waitForSelector(".dlg-launch");
+  await win.check(".dlg-launch input[data-claim=C1]");
+  assert.ok(await win.locator(".dlg-launch input[data-claim=C2]").isDisabled(), "a claim whose job is running can't be picked");
+  const before5 = new Set((await P("/claim-runs")).data.map((r) => r.id));
+  await win.click(".dlg-launch #rl-run");
+  await win.waitForSelector(".dlg-confirm button[value=anyway]", { timeout: 30_000 });
+  await win.click(".dlg-confirm button[value=anyway]");
+  await until("the refused run ended", async () => (await P("/claim-runs")).data.some((r) => !before5.has(r.id) && r.status !== "running"));
+  const refused = (await P("/claim-runs")).data.find((r) => !before5.has(r.id));
+  assert.equal(refused.status, "failed", JSON.stringify(refused));
+  assert.match(refused.error ?? "", /job_running/);
+  await win.waitForSelector(`#rv-tabs .rv-tab.on[data-run="${refused.id}"] .rv-dot.d-bad`, { timeout: 30_000 });
+  assert.match(await win.locator(".rv-error").innerText(), /job_running/);
+  await P(`/jobs/${busy.id}`, "DELETE");
+  await settled(busy.id);
+
   await win.click("#cl-view [data-view=review]");
   await win.waitForSelector(".cl-tree .cl-item[data-id=C1]");
 

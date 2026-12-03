@@ -13,6 +13,8 @@ export interface RunViewCtx {
   claims(): Claim[];
   state: UiState;
   launch(claimIds: string[]): void;
+  /** Claims waiting their turn in the queue: they have no record yet, so they show as grey tabs. */
+  queued(): string[];
   stop(runId: string): Promise<void>;
   stopQueue(): Promise<void>;
 }
@@ -399,7 +401,7 @@ export class RunView {
     this.keepScroll();
     const ids = this.st.openRuns;
     const t = this.active;
-    const tabs = ids.map((id) => this.tabHtml(this.tab(id), id === t?.id)).join("");
+    const tabs = ids.map((id) => this.tabHtml(this.tab(id), id === t?.id)).join("") + this.ctx.queued().map((c) => this.queuedHtml(c)).join("");
     this.host.innerHTML = `<div class="rv">
       <div class="rv-tabs" id="rv-tabs">${tabs}<button class="rv-tab rv-new" type="button">+ Run claims…</button></div>
       ${t ? this.runHtml(t) : this.emptyHtml()}</div>`;
@@ -422,6 +424,11 @@ export class RunView {
     const label = rec ? `${rec.claim} · ${trunc(this.claimText(rec.claim), 40)}` : t.error ? "Run not found" : "…";
     return `<div class="rv-tab ${on ? "on" : ""}" data-run="${esc(t.id)}" title="${esc(rec ? this.claimText(rec.claim) : t.id)}">
       ${this.dot(rec)}<span class="rv-label">${esc(label)}</span><button class="rv-x" type="button" title="Hide this tab">×</button></div>`;
+  }
+
+  private queuedHtml(claim: string) {
+    return `<div class="rv-tab queued" data-queued="${esc(claim)}" title="Queued: ${esc(claim)} runs when the claims before it have run">
+      ${this.dot()}<span class="rv-label">${esc(`${claim} · ${trunc(this.claimText(claim), 40)}`)}</span></div>`;
   }
 
   private emptyHtml() {
