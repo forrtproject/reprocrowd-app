@@ -297,6 +297,11 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await win.click("#cl-legacy-tabs [data-legacy=run]");
   await win.waitForSelector("#rp-run");
   await win.waitForSelector("#rp-compare .tbl-compare");
+  {
+    const all = (await P("/comparison")).data.rows.map((r) => r.target);
+    assert.ok(all.length >= 3, "the package has several targets");
+    assert.deepEqual(await win.locator("#rp-compare .tbl-compare tbody > tr > td:first-child > b").allInnerTexts(), all, "the legacy Run screen still shows every target");
+  }
   await shot("04c-legacy-run");
   await win.click("#cl-legacy-tabs [data-legacy=script]");
   await win.waitForSelector("#cl-legacy-tabs [data-legacy=script].on");
@@ -582,6 +587,18 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await win.locator(".cl-tree .cl-item[data-id=C1]").click();
   await win.click(".cl-detail button[data-act=last-run][data-claim=C1]");
   await win.waitForSelector(`#rv-tabs .rv-tab.on[data-run="${c1Run.id}"] .rv-dot.d-ok`);
+  {
+    // The finished tab compares the claim's own values only: its evidence, with its sub-claims' evidence.
+    const c1 = (await P("/claims/C1")).data.item;
+    const ev = new Set([...(c1.evidence ?? []), ...(c1.sub_claims ?? []).flatMap((s) => s.evidence ?? [])]);
+    const allRows = (await P("/comparison")).data.rows.map((r) => r.target);
+    const want = allRows.filter((t) => ev.has(t));
+    assert.ok(want.length > 0, `C1 has evidence targets: ${JSON.stringify([...ev])}`);
+    await win.waitForSelector("#rv-compare .tbl-compare");
+    assert.deepEqual(await win.locator("#rv-compare .tbl-compare tbody > tr > td:first-child > b").allInnerTexts(), want, "the tab's comparison rows are exactly C1's evidence targets");
+    assert.equal(await win.locator("#rv-compare #rp-crop").count(), 1, "the figure originals button is with the comparison");
+    assert.equal(await win.locator("#rv-compare #rp-round").count(), 0, "the rounding control stays on the legacy screen");
+  }
   await win.click("#cl-view [data-view=review]");
   await win.waitForSelector(".cl-tree .cl-item[data-id=C1]");
   await shot("04e-claim-ran");

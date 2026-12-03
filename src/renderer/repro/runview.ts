@@ -5,11 +5,15 @@
 // committed when it ran. Everything comes from stored records and job events, so a finished run reopens as it was.
 import { ApiError, host, pkg } from "../api";
 import type { UiState } from "../state";
-import type { Claim, ClaimRun, Job, JobEvent } from "../types";
+import type { Claim, ClaimRun, Comparison, FigureOriginal, Job, JobEvent } from "../types";
 import { esc, nearEnd, showError, trunc, when } from "../util";
+import { bindComparison, comparisonHtml } from "./claimresults";
 import { changedLines } from "./linediff";
+import type { Wizard } from "./wizard";
 
 export interface RunViewCtx {
+  /** The window, for the comparison's figure controls. */
+  wizard: Wizard;
   claims(): Claim[];
   state: UiState;
   launch(claimIds: string[]): void;
@@ -78,6 +82,8 @@ class RunTab {
   baseAtCodegen = false;
   /** The package's files when the agent started: a path not among them is new, so all its lines tint. */
   existing?: Set<string>;
+  /** A finished run's results against the paper: the claim's own targets, read once per record version. */
+  results?: { key: string; cmp?: Comparison; originals: FigureOriginal[]; only: Set<string>; error?: string };
   constructor(readonly id: string) {}
 }
 
@@ -130,6 +136,8 @@ export class RunView {
   shown() {
     this.recent = undefined;
     if (this.st.activeRun) this.refetch.add(this.st.activeRun);
+    // the comparison may have changed (settings, original figures): read it again
+    for (const t of this.tabs.values()) t.results = undefined;
     this.draw();
     this.refresh();
   }
@@ -240,7 +248,26 @@ export class RunView {
     for (const f of [t.codegen, t.run]) if (f) changed = (await f.poll().catch(() => false)) || changed;
     changed = (await this.edits(t)) || changed;
     if (t.earlier === undefined) changed = (await this.loadEarlier(t)) || changed;
+    if (rec.stage === "done" && t.results?.key !== rec.updated_at) changed = (await this.loadResults(t)) || changed;
     return changed;
+  }
+
+  /** The comparison with the stored settings (as the verdicts of the Claims view), the figure originals, and the
+   *  claim's evidence target ids: its own and its sub-claims'. */
+  private async loadResults(t: RunTab): Promise<boolean> {
+    const rec = t.rec!;
+    const key = rec.updated_at;
+    const [claim, cmp, originals] = await Promise.all([
+      pkg.get<{ item: Claim }>(`/claims/${encodeURIComponent(rec.claim)}`).then((r) => r.item).catch(() => undefined),
+      pkg.get<Comparison>("/comparison").then(
+        (c) => ({ c }),
+        (e) => ({ e: e instanceof ApiError && e.code === "results_missing" ? "No outputs/results.json yet." : (e as Error).message }),
+      ),
+      pkg.get<FigureOriginal[]>("/figures").catch(() => [] as FigureOriginal[]),
+    ]);
+    const only = new Set<string>([...(claim?.evidence ?? []), ...(claim?.sub_claims ?? []).flatMap((s) => s.evidence)]);
+    t.results = { key, cmp: "c" in cmp ? cmp.c : undefined, originals, only, error: "e" in cmp ? cmp.e : claim ? undefined : "The claim could not be read." };
+    return true;
   }
 
   private async loadEarlier(t: RunTab): Promise<boolean> {
@@ -472,7 +499,16 @@ export class RunView {
         <div class="rv-stages">${this.stagesHtml(rec)}</div>
       </div>
       ${rec.error ? `<div class="rv-error">${esc(rec.status)}: ${esc(rec.error)}</div>` : ""}
-      <div class="rv-body">${this.agentPaneHtml(t)}${this.codePaneHtml(t)}</div>`;
+      <div class="rv-body">${this.agentPaneHtml(t)}${this.codePaneHtml(t)}</div>
+      ${this.resultsHtml(t)}`;
+  }
+
+  /** A finished run: this claim's values against the paper. */
+  private resultsHtml(t: RunTab) {
+    const r = t.results;
+    if (t.rec!.stage !== "done" || !r) return "";
+    return `<div class="card rv-results" id="rv-compare"><div class="card-head"><h3>Results against the paper</h3></div>
+      ${r.error ? `<p class="hint">${esc(r.error)}</p>` : r.cmp ? comparisonHtml(r.cmp, r.originals, r.only) : ""}</div>`;
   }
 
   private agentPaneHtml(t: RunTab) {
@@ -579,6 +615,8 @@ export class RunView {
     h.querySelectorAll<HTMLDetailsElement>("details[data-tool]").forEach((d) =>
       d.addEventListener("toggle", () => (d.open ? this.openTools.add(d.dataset.tool!) : this.openTools.delete(d.dataset.tool!))),
     );
+    const cmp = h.querySelector<HTMLElement>("#rv-compare");
+    if (cmp) bindComparison(cmp, this.ctx.wizard);
     const id = this.st.activeRun;
     h.querySelector("#rv-stop")?.addEventListener("click", () => this.ctx.stop(id).catch((e) => showError("Stopping the claim", e)));
     h.querySelector("#rv-stop-queue")?.addEventListener("click", () => this.ctx.stopQueue().catch((e) => showError("Stopping the queue", e)));

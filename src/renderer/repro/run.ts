@@ -3,13 +3,13 @@
 // and a tolerance (the package's stored comparison settings, the same as the Claims step's), tables cell by cell,
 // figures side by side with crops of the originals.
 import { ApiError, pkg } from "../api";
-import type { Comparison, CompareRow, CompareSettings, CropOutcome, FigureOriginal, ScriptState, Status } from "../types";
-import { FIGURE_HEIGHT } from "../state";
-import { blobUrl, esc, showError, trunc, when } from "../util";
+import type { Comparison, CompareSettings, FigureOriginal, ScriptState } from "../types";
+import { esc, when } from "../util";
+import { bindComparison, comparisonHtml, STATUS_LABEL } from "./claimresults";
 import { appendEvents, JobFollower, statusBadge } from "./jobs";
 import type { Step, Wizard } from "./wizard";
 
-export const STATUS_LABEL: Record<Status, string> = { match: "match", within: "within tolerance", deviation: "deviation", missing: "missing", figure: "compare visually", unparsable: "unparsable" };
+export { STATUS_LABEL };
 
 export class RunStep implements Step {
   title = "Run & compare";
@@ -19,7 +19,6 @@ export class RunStep implements Step {
   private cmpError?: string;
   private settings: CompareSettings = { rounding: "reported", threshold: 5 };
   private originals: FigureOriginal[] = [];
-  private urls: string[] = [];
 
   constructor(private w: Wizard) {}
 
@@ -66,13 +65,11 @@ export class RunStep implements Step {
       ${res?.output_warnings.length ? `<details class="warn-soft"><summary>${res.output_warnings.length} warning(s)</summary><ul>${res.output_warnings.map((e) => `<li>${esc(e)}</li>`).join("")}</ul></details>` : ""}
       ${j ? `<details ${running || (j.status !== "succeeded") ? "open" : ""}><summary>Run log</summary><div id="rp-log" class="log"></div></details>` : ""}
     </div>
-    <div class="card" id="rp-compare" style="--fig-h:${st.figureHeight}px">
+    <div class="card" id="rp-compare">
       <div class="card-head"><h3>Comparison</h3><span class="spacer"></span>
-        ${this.cmp?.rows.some((r) => r.type === "figure") ? `<label title="Height of the figures in the table; they never get wider than their column">Figure size <input id="rp-figsize" type="range" min="${FIGURE_HEIGHT.min}" max="${FIGURE_HEIGHT.max}" step="20" value="${st.figureHeight}" /></label>` : ""}
         <label>Rounding <select id="rp-round"><option value="reported" ${c.rounding === "reported" ? "selected" : ""}>as reported</option>${[0, 1, 2, 3, 4, 5, 6].map((d) => `<option value="${d}" ${c.rounding === d ? "selected" : ""}>${d} decimals</option>`).join("")}</select></label>
-        <label>Within tolerance up to <input id="rp-thr" type="number" min="0" step="0.5" value="${c.threshold}" style="width:5em" /> %</label>
-        <button id="rp-crop" title="Get the original figures of figure targets: as published where possible, otherwise from the PDF">Get original figures</button></div>
-      ${this.cmpError ? `<p class="hint">${esc(this.cmpError)}</p>` : this.cmp ? compareHtml(this.cmp, this.originals) : ""}
+        <label>Within tolerance up to <input id="rp-thr" type="number" min="0" step="0.5" value="${c.threshold}" style="width:5em" /> %</label></div>
+      ${this.cmpError ? `<p class="hint">${esc(this.cmpError)}</p>` : this.cmp ? comparisonHtml(this.cmp, this.originals) : ""}
     </div>`;
     const log = body.querySelector<HTMLElement>("#rp-log");
     if (log) appendEvents(log, this.job.events, true);
@@ -89,57 +86,6 @@ export class RunStep implements Step {
     body.querySelector<HTMLInputElement>("#rp-thr")!.addEventListener("change", (e) => {
       recompare({ ...c, threshold: Math.max(0, Number((e.target as HTMLInputElement).value) || 0) });
     });
-    // Rescales live, without a redraw (which would load the images again).
-    const figsize = body.querySelector<HTMLInputElement>("#rp-figsize");
-    figsize?.addEventListener("input", () => {
-      st.figureHeight = Number(figsize.value);
-      body.querySelector<HTMLElement>("#rp-compare")!.style.setProperty("--fig-h", `${st.figureHeight}px`);
-    });
-    figsize?.addEventListener("change", () => this.w.app.save());
-    body.querySelector("#rp-crop")!.addEventListener("click", async () => {
-      const out = await this.w.busy("crop", "Getting the original figures", () => pkg.put<CropOutcome[]>("/figures", {}));
-      const bad = out?.data.filter((o) => !o.ok) ?? [];
-      if (bad.length) showError("Getting some figures", new Error(bad.map((o) => `${o.target}: ${o.error}`).join("\n")));
-      const count = (method: CropOutcome["method"]) => out?.data.filter((o) => o.ok && o.method === method).length ?? 0;
-      const kinds = [[count("published"), "published"], [count("crop"), "cropped from the PDF"], [count("page"), "full page"]].filter(([n]) => n).map(([n, kind]) => `${n} ${kind}`);
-      const note = out?.data.find((o) => o.note)?.note;
-      if (kinds.length) this.w.setStatus(`Original figures: ${kinds.join(", ")}${note ? ` (${note})` : ""}`);
-    });
-    this.loadImages(body);
+    bindComparison(body, this.w);
   }
-
-  private async loadImages(body: HTMLElement) {
-    this.urls.forEach(URL.revokeObjectURL);
-    this.urls = [];
-    for (const img of body.querySelectorAll<HTMLImageElement>("img[data-src]")) {
-      try {
-        const url = blobUrl(await pkg.bytes(img.dataset.src!), "image/png");
-        this.urls.push(url);
-        img.src = url;
-      } catch {
-        img.replaceWith(Object.assign(document.createElement("span"), { className: "muted", textContent: img.alt }));
-      }
-    }
-  }
-}
-
-export function compareHtml(cmp: Comparison, originals: FigureOriginal[] = []): string {
-  const summary = `<p class="summary">${Object.entries(cmp.summary).map(([k, v]) => `<span class="st st-${k}">${STATUS_LABEL[k as Status] ?? k}: ${v}</span>`).join(" ")}</p>`;
-  const problems = cmp.output_errors.length ? `<div class="warn"><ul>${cmp.output_errors.map((e) => `<li>${esc(e)}</li>`).join("")}</ul></div>` : "";
-  const rows = cmp.rows.map((r) => rowHtml(r, originals.find((o) => o.target === r.target))).join("");
-  return problems + summary + `<table class="tbl-list tbl-compare"><colgroup><col class="c-id" /><col /><col class="c-reported" /><col class="c-reproduced" /><col class="c-dev" /><col class="c-status" /></colgroup><thead><tr><th>ID</th><th>Result</th><th>Reported</th><th>Reproduced</th><th>Dev.</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table>`;
-}
-
-function rowHtml(r: CompareRow, original?: FigureOriginal): string {
-  const main = `<tr><td><b>${esc(r.target)}</b></td><td>${esc(trunc(r.description, 200))}</td><td>${esc(r.expected_text)}</td>
-    <td>${esc(trunc(r.reproduced_text, 60))}${r.note ? `<div class="muted small">${esc(r.note)}</div>` : ""}</td>
-    <td>${r.deviation != null && Number.isFinite(r.deviation) ? `${r.deviation.toFixed(2)}%` : ""}</td><td class="st st-${r.status}">${STATUS_LABEL[r.status]}</td></tr>`;
-  if (r.type === "figure") {
-    const rep = r.status === "figure" ? `<img data-src="/files/${r.reproduced_text.split("/").map(encodeURIComponent).join("/")}" alt="(reproduced figure not readable)" />` : `<span class="muted">not produced</span>`;
-    const kind = original?.method === "published" ? "published image" : original?.method === "page" ? `full page ${original.page}, no exact crop` : "";
-    return main + `<tr><td></td><td colspan="5"><div class="figs"><figure><figcaption>Original${kind ? ` <span class="muted">(${kind})</span>` : ""}</figcaption><img data-src="/figures/${encodeURIComponent(r.target)}" alt="(not yet: Get original figures)" /></figure><figure><figcaption>Reproduced</figcaption>${rep}</figure></div></td></tr>`;
-  }
-  if (r.cells)
-    return main + `<tr><td></td><td colspan="5"><details><summary>Cells (${r.matched ?? 0}/${r.total ?? 0})</summary><div class="tbl-wrap"><table class="cells">${r.cells.map((row) => `<tr>${row.map((c) => `<td class="st-${c.status}" title="reported ${esc(c.expected)}${c.deviation != null ? ` · dev ${c.deviation.toFixed(2)}%` : ""}">${esc(c.reproduced)}<br><small>${esc(c.expected)}</small></td>`).join("")}</tr>`).join("")}</table></div></details></td></tr>`;
-  return main;
 }

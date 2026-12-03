@@ -633,3 +633,5 @@ pre.code-view .ln.chg { background: var(--ok-soft); }
 .rv-term-title { position: sticky; top: -6px; background: #1e1f1c; color: #a8a29e; font-family: inherit; text-transform: uppercase; letter-spacing: .06em; font-size: 10.5px; padding: 2px 0 4px; }
 .rv-cmd { color: #fbbf24; margin-top: 4px; }
 .rv-term-err { color: #fca5a5; } .rv-term-ok { color: #86efac; } .rv-term-mut { color: #a8a29e; }
+.rv-results { margin: 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; }
+.cmp-bar { display: flex; gap: 12px; align-items: center; justify-content: flex-end; margin-bottom: 6px; }

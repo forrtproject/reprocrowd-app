@@ -89,6 +89,7 @@ export class ClaimsStep implements Step {
     this.runs = new RunView(
       this.runsHost,
       {
+        wizard: w,
         claims: () => (step.file ? step.rows().map((r) => r.claim) : []),
         get state() {
           return w.app.state;
