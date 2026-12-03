@@ -249,6 +249,26 @@
           "title": "Flavor",
           "type": "string"
         },
+        "document_role": {
+          "anyOf": [
+            {
+              "enum": [
+                "article",
+                "supplement",
+                "codebook",
+                "preregistration",
+                "other"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "what the document is; null: not stated",
+          "title": "Document Role"
+        },
         "origin": {
           "discriminator": {
             "mapping": {
@@ -716,7 +736,10 @@
         "track": {
           "anyOf": [
             {
-              "const": "recreation",
+              "enum": [
+                "recreation",
+                "original_code"
+              ],
               "type": "string"
             },
             {

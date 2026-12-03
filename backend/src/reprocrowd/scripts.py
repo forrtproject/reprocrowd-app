@@ -15,12 +15,12 @@ from typing import Any, Literal
 from jinja2 import Environment, PackageLoader, StrictUndefined
 
 from . import jobs
-from .curation import Curation
+from .curation import Curation, paper_of
 from .errors import ApiError, conflict, invalid
 from .extractions import Passages
 from .package import Package, atomic_write, sha256_file, slug
 from .schemas.common import now
-from .schemas.exports import AnalysisPlan, Paper, PlanStep, ResultsSchema
+from .schemas.exports import AnalysisPlan, PlanStep, ResultsSchema
 from .schemas.jobs import TodoFile, TodoLine, TodoStatus
 from .schemas.manifest import CONTROL_CHARS, OtherMeta, ScriptMeta
 
@@ -120,6 +120,8 @@ def write(pkg: Package, template_id: str, on_modified: OnModified = "refuse") ->
 
     Files edited since they were generated (e.g. implemented by the agent): ``refuse`` (409), ``keep`` them and
     regenerate everything else (e.g. to update the exports after targets changed), or ``overwrite`` them."""
+    if pkg.load().reprocrowd.track == "original_code":
+        raise conflict("track_mismatch", "an original-code package runs the authors' own code; master scripts are for recreation packages")
     tpls = templates()
     tpl = tpls.get(template_id)
     if tpl is None:
@@ -131,8 +133,7 @@ def write(pkg: Package, template_id: str, on_modified: OnModified = "refuse") ->
             raise invalid("nothing_to_script", "at least one enabled target and one enabled action are needed")
         m = pkg.load()
         plan = resolve_plan(pkg)
-        paper = Paper(doi=m.reprocrowd.identifiers.get("doi") or (m.reprocrowd.identifier.value if m.reprocrowd.identifier and m.reprocrowd.identifier.scheme == "doi" else None),
-                      title=m.title, identifier=m.reprocrowd.identifier, identifiers=m.reprocrowd.identifiers)
+        paper = paper_of(m)
         dests = {f["dest"] for f in tpl.files} | {"README.md"}
 
         dests.add(AGENT_PROMPT)

@@ -77,6 +77,7 @@ class TargetFields(Referenced):
     comparator: Comparator | None = Field(default=None, description='for numbers: how the paper states it ("p < .001" -> "<"); null means "="')
     decimals: int | None = Field(default=None, ge=0, description="decimals as printed")
     unit: str | None = None
+    external_id: str | None = Field(default=None, min_length=1, description="id of this result in the source it was imported from (namespace:id)")
 
     @model_validator(mode="after")
     def _expected_matches_type(self):
@@ -176,6 +177,7 @@ class TargetLlmItem(_LlmItem):
     comparator: Comparator | None = None
     decimals: int | None = None
     unit: str | None = None
+    external_id: str | None = Field(default=None, min_length=1, description="leave null unless the document itself labels its results with ids")
     refs: list[str] = Field(min_length=1, description="ids in brackets the result comes from")
 
 

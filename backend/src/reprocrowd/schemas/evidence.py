@@ -16,7 +16,7 @@ class TargetEvidence(Model):
 
 class ExecutionEvidence(Model):
     schema_version: Literal["1"] = "1"
-    track: Literal["recreation"] | None = None
+    track: Literal["recreation", "original_code"] | None = None
     run: dict[str, Any] | None = None
     stale: list[str] | None = None
     stale_reason: str | None = None

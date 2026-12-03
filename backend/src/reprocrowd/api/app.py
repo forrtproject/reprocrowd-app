@@ -25,8 +25,10 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ..schemas.evidence import ExecutionEvidence
+from ..schemas.exports import ResultsSchema
+from ..schemas.original_code import DiscoveryReport, OriginalCodeSpec, RepairPatch, RepairsFile
 from .. import evidence, lint, providers
-from .. import __version__, acquire, openalex, pilots, zenodo, codegen, coordinates, curation, database, figures, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, scripts
+from .. import __version__, acquire, openalex, pilots, zenodo, codegen, coordinates, curation, database, discovery, figures, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, repairs, scripts
 from ..config import settings
 from ..errors import ApiError, not_found
 from ..extractions import Scope
@@ -51,6 +53,7 @@ TAGS = [
     {"name": "extractions", "description": "Full texts in the common document schema: parsed, or reconciled by an LLM."},
     {"name": "inputs", "description": "Input files of the reproduction (data / code / other)."},
     {"name": "targets", "description": "Results to reproduce: added by hand or extracted by an LLM, with non-destructive edits."},
+    {"name": "original-code", "description": "Track A: the authors' own code. Static discovery, entrypoints and extraction mappings, and repairs."},
     {"name": "actions", "description": "Analysis steps described in the paper (the former analysis plan)."},
     {"name": "script", "description": "Master-script templates rendered from targets and actions."},
     {"name": "jobs", "description": "Long-running work (coding agent, pipeline run) followed asynchronously, with live progress events."},
@@ -318,12 +321,13 @@ def list_templates():
 @api.post("/packages", tags=["packages"], status_code=201, response_model=M.PackageSummary, summary="Create a package",
           description="Creates the folder with a minimal `datapackage.json`, schema copies and empty targets/actions, "
                       "and registers it. With `fetch_metadata`, OpenAlex is queried with the identifier.",
-          responses=errors("track_unavailable", "package_exists", "folder_not_empty", "path_not_allowed", "invalid_identifier", "openalex_not_found", "openalex_failed"))
+          responses=errors("track_unavailable", "track_mismatch", "package_exists", "folder_not_empty", "path_not_allowed", "invalid_identifier", "openalex_not_found", "openalex_failed"))
 def create_package(body: M.PackageCreate, response: Response):
     if body.track == "original_code":
         raise ApiError(422, "track_unavailable", "Original-code reproduction (Track A) is deferred; see issue #45. Use recreation (Track B).")
     ident = parse_identifier(body.identifier) if body.identifier else None
-    pkg = Registry().create(FsPath(body.path), ident, adopt=body.adopt)
+    pkg = Registry().create(FsPath(body.path), ident, adopt=body.adopt,
+                            track=body.track if "track" in body.model_fields_set else None)
     if body.fetch_metadata:
         if ident is None:
             raise ApiError(400, "no_identifier", "fetch_metadata needs an identifier")
@@ -535,7 +539,7 @@ def list_inputs(pkg: Pkg, page: Paged):
 
 @api.post("/packages/{pkg}/inputs", tags=["inputs"], status_code=201, response_model=list[Resource], summary="Add input files",
           description="JSON: a local `path` (on the service's machine): a file, or a directory (every regular file in it; hidden "
-                      "files and symlinks skipped). multipart/form-data: an uploaded `file`. Files go into `inputs/`; zip archives "
+                      "files, except `.here`, and symlinks skipped). multipart/form-data: an uploaded `file`. Files go into `inputs/`; zip archives "
                       "are unpacked, the archive and every member become resources.",
           openapi_extra=json_or_multipart("InputCreate", M.InputCreate, M.InputUploadForm),
           responses=errors("not_a_file", "path_not_allowed", "invalid_archive", "archive_too_large", "directory_too_large", "directory_empty", "invalid_filename", "upload_too_large"))
@@ -597,20 +601,25 @@ def acquire_preview(pkg: Pkg, body: M.AcquireCreate):
 # ---------- targets and actions (same routes, different models) ----------
 
 
-def curation_routes(kind: str, fields: type, view: type, patch_model: type) -> None:
+def curation_routes(kind: str, fields: type, view: type, patch_model: type, blinded_view: type | None = None) -> None:
     noun = kind[:-1]
     base = f"/packages/{{pkg}}/{kind}"
     run_errors = errors("not_found", "unknown_ids", "unknown_profile", "llm_call_failed", "llm_timeout", "llm_output_invalid")
     LlmRunModel = curation.LlmRun[curation.CURATIONS[kind].item]
     FileModel = curation.CURATIONS[kind].file_model
+    Views = Literal["effective", "raw", "blinded"] if blinded_view else Literal["effective", "raw"]
+    Listing = list[view] | list[blinded_view] | FileModel if blinded_view else list[view] | FileModel  # type: ignore[valid-type]
 
-    @api.get(base, tags=[kind], response_model=list[view] | FileModel, summary=f"List {kind}",
+    @api.get(base, tags=[kind], response_model=Listing, summary=f"List {kind}",
              description=f"`view=effective` (default): manual {kind} and enabled LLM entries with edits applied, with their origin. "
-                         f"`view=raw`: the stored {kind}.json (LLM versions, edits, runs).")
-    def list_items(pkg: Pkg, page: Paged, view_: Annotated[Literal["effective", "raw"], Query(alias="view")] = "effective", include_disabled: bool = False):
+                         f"`view=raw`: the stored {kind}.json (LLM versions, edits, runs)."
+                         + (" `view=blinded`: effective targets without reported values and notes." if blinded_view else ""))
+    def list_items(pkg: Pkg, page: Paged, view_: Annotated[Views, Query(alias="view")] = "effective", include_disabled: bool = False):
         cur = curation.Curation(pkg, kind)
         if view_ == "raw":
             return cur.load()
+        if view_ == "blinded":
+            return page([{"item": curation.blinded(i), "origin": o} for i, o in cur.effective(include_disabled)])
         return page([{"item": i, "origin": o} for i, o in cur.effective(include_disabled)])
 
     @api.post(base, tags=[kind], status_code=201, response_model=curation.CURATIONS[kind].item, summary=f"Add a {noun} by hand",
@@ -683,8 +692,84 @@ def curation_routes(kind: str, fields: type, view: type, patch_model: type) -> N
         curation.Curation(pkg, kind).delete(item_id)
 
 
-curation_routes("targets", curation.TargetFields, M.TargetView, M.TargetPatch)
+curation_routes("targets", curation.TargetFields, M.TargetView, M.TargetPatch, M.BlindedTargetView)
 curation_routes("actions", curation.ActionFields, M.ActionView, M.ActionPatch)
+
+
+@api.post("/packages/{pkg}/targets:import", tags=["targets"], response_model=M.TargetsImported, summary="Import targets that have ids elsewhere",
+          description="All or nothing. Importing the same items again changes nothing; an external id that is repeated, or already "
+                      "stands for different content, is refused.",
+          responses=errors("duplicate_external_id", "schema_invalid", "target_contradiction"))
+def import_targets(pkg: Pkg, body: M.TargetsImport):
+    return curation.import_targets(pkg, [i.model_dump(exclude_unset=True) for i in body.items], body.source_namespace)
+
+
+@api.post("/packages/{pkg}/targets:freeze", tags=["targets"], response_model=ResultsSchema, summary="Freeze the enabled targets",
+          description="Writes `results_schema.json` from the enabled targets, without actions or a master script. In an original-code "
+                      "package, confirmations of extraction mappings that were given for other targets are cleared.",
+          responses=errors("job_running"))
+def freeze_targets(pkg: Pkg):
+    return curation.freeze_targets(pkg)
+
+
+# ---------- original code (Track A) ----------
+
+
+@api.post("/packages/{pkg}/original-code:discover", tags=["original-code"], response_model=DiscoveryReport, summary="Scan the inputs for the authors' code",
+          description="Static and read-only: scripts, what they call, read and write, shipped outputs, packages, runtimes on this machine, hazards "
+                      "and suggested blockers. Runs no author code and stores nothing.")
+def discover_original_code(pkg: Pkg):
+    return discovery.discover(pkg)
+
+
+@api.get("/packages/{pkg}/original-code", tags=["original-code"], response_model=OriginalCodeSpec, summary="Entrypoints, extraction mappings and blockers",
+         responses=errors("not_found"))
+def get_original_code(pkg: Pkg):
+    return original_code.get_spec(pkg)
+
+
+@api.put("/packages/{pkg}/original-code", tags=["original-code"], response_model=OriginalCodeSpec, summary="Create or replace original_code.json",
+         description="Fingerprints are computed by the server. The targets are frozen if they weren't. A mapping whose content changed loses its "
+                     "confirmation, unless it comes with a new one: `confirmed_by` alone, or with the `mapping_fingerprint` of the new content. "
+                     "201 the first time, 200 when replacing.",
+         responses={201: {"model": OriginalCodeSpec, "description": "created"}, **errors("track_mismatch", "invalid_reference", "staging_collision", "job_running")})
+def put_original_code(pkg: Pkg, body: OriginalCodeSpec, response: Response):
+    first = original_code.load_spec(pkg) is None
+    out = original_code.save_spec(pkg, body)
+    if first:
+        created(response, f"/v1/packages/{pkg.id}/original-code")
+    return out
+
+
+@api.get("/packages/{pkg}/repairs", tags=["original-code"], response_model=RepairsFile, summary="Repairs of author code",
+         description="Local to this machine: repairs quote the authors' code and are never archived. Open proposals carry the composed "
+                     "fingerprint as it is now.")
+def list_repairs(pkg: Pkg):
+    return repairs.list_repairs(pkg)
+
+
+@api.post("/packages/{pkg}/repairs", tags=["original-code"], status_code=201, response_model=RepairPatch, summary="Propose a repair",
+          description="Nothing in `inputs/` is changed. `path_portability` counts as not changing outputs only if nothing but paths of reading "
+                      "calls changes and each names the same file, now as a used input.",
+          responses=errors("track_mismatch", "invalid_reference", "schema_invalid", "patch_apply_failed", "patch_requires_output_changing", "staging_collision"))
+def propose_repair(pkg: Pkg, body: M.RepairCreate, response: Response):
+    p = repairs.propose_repair(pkg, body.model_dump())
+    created(response, f"/v1/packages/{pkg.id}/repairs")
+    return p
+
+
+@api.post("/packages/{pkg}/repairs/{patch_id}:approve", tags=["original-code"], response_model=RepairPatch, summary="Approve a repair",
+          description="Takes the fingerprints the person saw; refused if the file, the inputs, the patch or the other approved patches to the file "
+                      "changed since. Updates `REPRODUCTION-NOTES.txt`.",
+          responses=errors("track_mismatch", "not_found", "patch_stale", "patch_apply_failed", "patch_requires_output_changing", "staging_collision", "job_running"))
+def approve_repair(pkg: Pkg, patch_id: str, body: M.RepairApproval):
+    return repairs.approve_repair(pkg, patch_id, **body.model_dump())
+
+
+@api.post("/packages/{pkg}/repairs/{patch_id}:reject", tags=["original-code"], response_model=RepairPatch, summary="Reject a repair, or withdraw its approval",
+          responses=errors("track_mismatch", "not_found", "patch_stale", "job_running"))
+def reject_repair(pkg: Pkg, patch_id: str):
+    return repairs.reject_repair(pkg, patch_id)
 
 
 # ---------- script ----------
@@ -704,7 +789,7 @@ def get_script(pkg: Pkg):
                      "`analysis_plan.json`, `results_schema.json`, the template's files and README.md. Returns 201 the first "
                      "time, 200 when replacing. Files edited since they were generated (e.g. by the agent) are "
                      "protected: `on_modified` = refuse (409), keep (regenerate the rest) or overwrite.",
-         responses={201: {"model": M.ScriptResult, "description": "created"}, **errors("unknown_template", "nothing_to_script", "script_modified")})
+         responses={201: {"model": M.ScriptResult, "description": "created"}, **errors("track_mismatch", "unknown_template", "nothing_to_script", "script_modified")})
 def put_script(pkg: Pkg, body: M.ScriptRequest, response: Response):
     out = scripts.write(pkg, body.template, body.on_modified)
     if out["created"]:
@@ -729,7 +814,7 @@ def agent_profiles():
                       "`TODO(LLM):` markers. `type: run` runs the master script with the template's command (output and "
                       "errors as `log` events), then checks `outputs/results.json`. The package is committed to git before "
                       "and after. Returns 202 at once; follow the job at its `Location`, its progress at `…/events`.",
-          responses=errors("script_missing", "job_running", "unknown_profile", "exec_restriction_unsupported", "job_start_failed", "program_not_found"))
+          responses=errors("script_missing", "track_exec_disallowed", "job_running", "unknown_profile", "exec_restriction_unsupported", "job_start_failed", "program_not_found"))
 def create_job(pkg: Pkg, body: Annotated[M.JobCreate, Body()], response: Response):
     if isinstance(body, M.RunJobCreate):
         job = run.start(pkg, runs=body.runs)
@@ -757,7 +842,7 @@ def running_jobs(page: Paged):
 
 @api.post("/packages/{pkg}/jobs:preview", tags=["jobs"], response_model=M.PromptPreview, summary="Show the prompt of a code-generation job",
           description="Takes the body of `POST …/jobs` with `type: codegen` and returns what would be sent. Runs nothing and stores nothing.",
-          responses=errors("script_missing", "unknown_profile", "exec_restriction_unsupported"))
+          responses=errors("script_missing", "track_exec_disallowed", "unknown_profile", "exec_restriction_unsupported"))
 def preview_codegen(pkg: Pkg, body: M.CodegenJobCreate):
     p = codegen.plan(pkg, profile=body.profile, allow_exec=body.allow_exec, instructions=body.instructions, model=body.model)
     return M.PromptPreview(prompt=p.prompt, argv=p.argv, profile=p.name, model=body.model or p.profile.model, effort=p.profile.effort, env=p.env,

@@ -67,6 +67,17 @@ CATALOG: dict[str, tuple[int, str]] = {
     "invalid_reference": (422, "References (text, inputs, targets, actions) don't resolve"),
     "llm_entry": (409, "LLM entries are disabled, not deleted"),
     "manual_item": (409, "Not applicable to items added by hand"),
+    "duplicate_external_id": (409, "The external id is repeated, or already stands for another target"),
+    # original code (Track A)
+    "track_mismatch": (409, "Not available in this package's track"),
+    "track_exec_disallowed": (409, "Agents may not execute code in original-code packages"),
+    "patch_stale": (409, "The file, the inputs or other patches changed since the patch was proposed"),
+    "patch_apply_failed": (422, "The patch doesn't apply to the file"),
+    "patch_requires_output_changing": (422, "The patch must be marked as changing outputs"),
+    "isolation_unavailable": (409, "The required sandbox isn't available on this machine"),
+    "original_code_blocked": (409, "The authors' code can't be run; see the blockers"),
+    "staging_collision": (409, "Two inputs would be staged at the same path"),
+    "redistribution_restricted": (409, "The source's licence doesn't allow redistributing the inputs"),
     # scripts
     "unknown_template": (400, "No such master-script template"),
     "nothing_to_script": (422, "At least one enabled target and one enabled action are needed"),

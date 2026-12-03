@@ -390,6 +390,20 @@
           "default": null,
           "title": "Unit"
         },
+        "external_id": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "id of this result in the source it was imported from (namespace:id)",
+          "title": "External Id"
+        },
         "id": {
           "pattern": "^T\\d{3,}$",
           "title": "Id",

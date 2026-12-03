@@ -1,0 +1,354 @@
+"""Track A (``original_code``): what is needed to run the authors' own code unchanged and to look up the reported results
+in its outputs.
+
+- original_code.json: the source bundle, entrypoints, declarative extraction mappings and declared blockers
+- repairs.json: proposed and approved patches to author code. Local only: it holds author source lines, so it is never a
+  resource and never archived. REPRODUCTION-NOTES.txt discloses the approved patches without source lines
+- attestations.json: figure comparisons made by a person after a run
+- DiscoveryReport: what a static scan of the inputs found (an API response; not stored)
+"""
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import Field, field_validator, model_validator
+
+from .common import Model
+from .manifest import CONTROL_CHARS, unsafe_parts
+
+SHA256 = r"^sha256:[0-9a-f]{64}$"
+
+ProvenanceClass = Literal["original_verbatim", "original_compat_patch", "original_semantic_patch", "ported", "reconstructed"]
+BlockerCode = Literal[
+    "no_author_code", "unsupported_language", "missing_runtime", "missing_dependency", "missing_input", "private_data",
+    "license_restricted", "entrypoint_failed", "inaccessible_output", "isolation_unavailable", "rds_requires_sandbox",
+    "unverified_extraction",
+]
+RunnerKind = Literal["r_script", "r_markdown", "python_script", "stata_do", "quarto", "jupyter"]
+
+#: The file types each runner can start.
+RUNNER_SUFFIXES: dict[str, tuple[str, ...]] = {
+    "r_script": (".r",), "r_markdown": (".rmd",), "python_script": (".py",), "stata_do": (".do",),
+    "quarto": (".qmd", ".rmd", ".ipynb"), "jupyter": (".ipynb",),
+}
+
+_CONTROL = re.compile(f"[{CONTROL_CHARS}]")
+_SHELL_META = re.compile(r"""[;&|<>$`"'\\(){}\[\]*?!~#^%]""")
+
+
+def safe_relative(value: str, *, allow_dot: bool = False) -> str:
+    """A /-separated path that stays inside the folder it is relative to; normalized (no empty or ``.`` parts)."""
+    parts = [p for p in value.split("/") if p not in ("", ".")]
+    if value.startswith(("/", "~", "-")) or unsafe_parts(parts) or _CONTROL.search(value):
+        raise ValueError(f"not a safe relative path: {value!r}")
+    if not parts:
+        if allow_dot:
+            return "."
+        raise ValueError("an empty path")
+    return "/".join(parts)
+
+
+# ---------- source bundle ----------
+
+
+class SourceLicenseInfo(Model):
+    declared_license: str | None = Field(default=None, description="licence the source states for the code/data, as found")
+    redistribution_allowed: Literal["yes", "no", "restricted", "unknown"] = "unknown"
+    license_source_file: str | None = Field(default=None, description="file or page the licence was read from")
+
+
+class InputDisclosure(Model):
+    kind: Literal["private_data", "redaction", "missing_input", "inaccessible_output", "shipped_intermediate"]
+    path: str | None = None
+    columns: list[str] = Field(default_factory=list)
+    detail: str
+
+
+class SourceBundle(Model):
+    """Where the authors' code and data came from. The two fingerprints are computed by the server on every save."""
+
+    source_url: str | None = None
+    repository: str | None = None
+    record_id: str | None = None
+    commit: str | None = None
+    archive_name: str | None = None
+    archive_sha256: str | None = None
+    bundle_fingerprint: str | None = Field(default=None, description="hash over path and content of every used input")
+    article_bundle_sha256: str | None = Field(default=None, description="hash over the full texts and their roles")
+    license_info: SourceLicenseInfo = Field(default_factory=SourceLicenseInfo)
+    disclosures: list[InputDisclosure] = Field(default_factory=list)
+
+
+# ---------- entrypoints ----------
+
+
+class EntrypointSpec(Model):
+    id: str = Field(pattern=r"^E\d{2,}$")
+    path: str = Field(description="the script: package-relative path of a used input, or its path in the staged workspace")
+    working_dir: str = Field(default=".", description="relative to the staged workspace")
+    runner: RunnerKind
+    args: list[str] = Field(default_factory=list, description="passed as separate arguments, never through a shell")
+    depends_on: list[str] = Field(default_factory=list, description="entrypoints that must run first")
+    produces_targets: list[str] = Field(default_factory=list)
+    required: bool = True
+    enabled: bool = True
+
+    @field_validator("path")
+    @classmethod
+    def _path(cls, v: str) -> str:
+        return safe_relative(v)
+
+    @field_validator("working_dir")
+    @classmethod
+    def _working_dir(cls, v: str) -> str:
+        return safe_relative(v, allow_dot=True)
+
+    @field_validator("args")
+    @classmethod
+    def _args(cls, v: list[str]) -> list[str]:
+        for a in v:
+            if _CONTROL.search(a) or _SHELL_META.search(a):
+                raise ValueError(f"control characters and shell metacharacters are not allowed in args: {a!r}")
+        return v
+
+    @model_validator(mode="after")
+    def _runner_matches_file(self):
+        suffixes = RUNNER_SUFFIXES[self.runner]
+        if not self.path.lower().endswith(suffixes):
+            raise ValueError(f"{self.id}: runner {self.runner} starts {', '.join(suffixes)} files, not {self.path!r}")
+        return self
+
+
+# ---------- extraction ----------
+
+ExtractionKind = Literal["csv_cell", "tsv_cell", "csv_table", "tsv_table", "json_pointer", "xlsx_cell", "xlsx_table", "html_table",
+                         "log_regex", "rds_path", "figure_file"]
+
+
+class ExtractionMapping(Model):
+    """Where one target's value is in the outputs of an entrypoint. A lookup, never code."""
+
+    target_id: str
+    entrypoint: str
+    artifact_relpath: str = Field(description="file the entrypoint writes, relative to the staged workspace")
+    kind: ExtractionKind
+    selector: dict[str, Any]
+    unit: Literal["%", "proportion"] | None = None
+    specification_status: Literal["same", "different"] = "same"
+    specification_note: str | None = Field(default=None, description="required when the specification differs from the article's")
+    uses_shipped_intermediate: bool = False
+    author: Literal["human", "llm"] = "human"
+    outputs_seen: bool = Field(default=False, description="the outputs or reported values were visible when the mapping was written")
+    confirmed_by: str | None = None
+    confirmed_at: datetime | None = None
+    target_freeze_sha256: str | None = Field(default=None, description="set by the server: the frozen targets the confirmation was given for")
+    mapping_fingerprint: str | None = Field(default=None, description="set by the server: hash of everything a confirmation covers")
+
+    @field_validator("artifact_relpath")
+    @classmethod
+    def _artifact(cls, v: str) -> str:
+        return safe_relative(v)
+
+    @field_validator("selector")
+    @classmethod
+    def _finite(cls, v: dict[str, Any]) -> dict[str, Any]:
+        json.dumps(v, allow_nan=False)  # ValueError for NaN and infinities, which aren't JSON
+        return v
+
+    @model_validator(mode="after")
+    def _difference_has_a_reason(self):
+        if self.specification_status == "different" and not (self.specification_note or "").strip():
+            raise ValueError(f"{self.target_id}: a different specification needs a specification_note")
+        return self
+
+
+class Blocker(Model):
+    code: BlockerCode
+    detail: str
+    entrypoint: str | None = None
+    target_ids: list[str] = Field(default_factory=list)
+    origin: Literal["backend", "declared"] = "declared"
+
+
+class OriginalCodeSpec(Model):
+    """original_code.json"""
+
+    schema_version: Literal["1.0"] = "1.0"
+    author_root: str = Field(default="inputs", description="package folder that becomes the root of the staged workspace")
+    staged_paths: dict[str, str] = Field(default_factory=dict, description="package-relative input path → path in the staged workspace, where the default is wrong")
+    source_bundle: SourceBundle
+    entrypoints: list[EntrypointSpec] = Field(default_factory=list)
+    quarantine_preexisting: list[str] = Field(default_factory=list, description="package-relative paths of author outputs shipped with the code; never staged")
+    mappings: list[ExtractionMapping] = Field(default_factory=list)
+    blockers: list[Blocker] = Field(default_factory=list)
+    allow_localhost: bool = False
+
+    @field_validator("author_root")
+    @classmethod
+    def _root(cls, v: str) -> str:
+        v = safe_relative(v)
+        if v != "inputs" and not v.startswith("inputs/"):
+            raise ValueError("author_root must be inputs or a folder below it")
+        return v
+
+    @field_validator("staged_paths")
+    @classmethod
+    def _staged(cls, v: dict[str, str]) -> dict[str, str]:
+        return {safe_relative(k): safe_relative(d) for k, d in v.items()}
+
+    @field_validator("quarantine_preexisting")
+    @classmethod
+    def _quarantine(cls, v: list[str]) -> list[str]:
+        return list(dict.fromkeys(safe_relative(p) for p in v))
+
+    @model_validator(mode="after")
+    def _unique(self):
+        for what, vals in (("entrypoint id", [e.id for e in self.entrypoints]), ("mapping for target", [x.target_id for x in self.mappings])):
+            dup = sorted({v for v in vals if vals.count(v) > 1})
+            if dup:
+                raise ValueError(f"duplicate {what}: {', '.join(dup)}")
+        return self
+
+
+# ---------- repairs ----------
+
+PatchCategory = Literal["path_portability", "encoding", "non_interactive", "output_dir_creation", "dependency_compat", "bugfix",
+                        "seed_added", "estimator_change", "data_filter_change", "dependency_substitution"]
+#: The only categories that may claim not to change the outputs.
+MECHANICAL: frozenset[str] = frozenset({"path_portability", "encoding", "non_interactive", "output_dir_creation"})
+
+
+class LineEdit(Model):
+    """Replaces lines ``start_line``–``end_line`` (1-based, inclusive, of the unpatched file)."""
+
+    start_line: int = Field(ge=1)
+    end_line: int = Field(ge=1)
+    expected_lines: list[str] = Field(description="the lines now there, without line ends")
+    replacement_lines: list[str]
+
+    @model_validator(mode="after")
+    def _range(self):
+        if self.end_line < self.start_line:
+            raise ValueError("end_line is before start_line")
+        if len(self.expected_lines) != self.end_line - self.start_line + 1:
+            raise ValueError("expected_lines must hold exactly the lines start_line to end_line")
+        for line in (*self.expected_lines, *self.replacement_lines):
+            if "\n" in line or "\r" in line:
+                raise ValueError("lines must not contain line breaks")
+        return self
+
+
+class RepairPatch(Model):
+    id: str = Field(pattern=r"^P\d{2,}$")
+    target_file: str = Field(description="package-relative path of the author's file; the file itself is never changed")
+    file_sha256: str = Field(pattern=SHA256)
+    bundle_fingerprint: str = Field(pattern=SHA256)
+    working_dir: str = "."
+    target_input_resource: str | None = Field(default=None, description="path_portability: name of the input the new path points to")
+    target_input_sha256: str | None = Field(default=None, pattern=SHA256)
+    edits: list[LineEdit] = Field(min_length=1)
+    category: PatchCategory
+    output_changing: bool
+    resulting_sha256: str = Field(pattern=SHA256, description="the file with this patch alone")
+    plan_fingerprint: str = Field(pattern=SHA256, description="hash of everything the approval covers")
+    composed_plan_fingerprint: str | None = Field(default=None, pattern=SHA256, description="hash of all patches to the file together (the approved ones and this one)")
+    rationale: str = Field(min_length=1)
+    status: Literal["proposed", "approved", "rejected", "superseded"] = "proposed"
+    attested_by: str | None = None
+    attested_at: datetime | None = None
+    created_at: datetime
+
+    @field_validator("target_file")
+    @classmethod
+    def _target_file(cls, v: str) -> str:
+        return safe_relative(v)
+
+    @field_validator("working_dir")
+    @classmethod
+    def _working_dir(cls, v: str) -> str:
+        return safe_relative(v, allow_dot=True)
+
+    @model_validator(mode="after")
+    def _honest_category(self):
+        if not self.output_changing and self.category not in MECHANICAL:
+            raise ValueError(f"a {self.category} patch must be marked output_changing")
+        return self
+
+
+class RepairsFile(Model):
+    """repairs.json (local; never archived)"""
+
+    schema_version: Literal["1.0"] = "1.0"
+    patches: list[RepairPatch] = Field(default_factory=list)
+    last_patch: int = Field(default=0, ge=0, description="highest patch number ever issued")
+
+
+# ---------- discovery ----------
+
+
+class DiscoveryEdge(Model):
+    source_file: str
+    target_expr: str = Field(description="the path or expression as written")
+    resolved_path: str | None
+    kind: Literal["script", "data", "output"]
+    confidence: Literal["resolved", "ambiguous", "unresolved"]
+    candidates: list[str] = Field(default_factory=list)
+
+
+class RuntimeProbe(Model):
+    name: str = Field(description="Rscript, python3, pandoc, quarto, jupyter or stata")
+    available: bool
+    path: str | None = None
+
+
+class DiscoveryHazard(Model):
+    rule: str
+    severity: Literal["warning", "info"] = "warning"
+    file: str | None = None
+    line: int | None = Field(default=None, ge=1)
+    message: str
+    suggestion: str | None = None
+
+
+class DiscoveryReport(Model):
+    """Result of a static scan of the used inputs. No author code is run."""
+
+    author_root_candidates: list[str] = Field(default_factory=list, description="package folders, best first")
+    executable_entrypoints: list[EntrypointSpec] = Field(default_factory=list, description="every runnable script; those another script calls are disabled")
+    metadata_code_files: list[str] = Field(default_factory=list, description="dependency declarations, build files and support code")
+    unsupported_language_files: list[str] = Field(default_factory=list)
+    dependency_edges: list[DiscoveryEdge] = Field(default_factory=list)
+    preexisting_outputs: list[str] = Field(default_factory=list, description="author outputs shipped with the code")
+    detected_libraries: dict[str, list[str]] = Field(default_factory=lambda: {"r": [], "python": []})
+    installed_libraries: dict[str, list[str]] = Field(default_factory=lambda: {"r": [], "python": []}, description="detected libraries that are installed")
+    missing_libraries: dict[str, list[str]] = Field(default_factory=lambda: {"r": [], "python": []})
+    runtimes: list[RuntimeProbe] = Field(default_factory=list)
+    renv_lock_detected: bool = False
+    hazards: list[DiscoveryHazard] = Field(default_factory=list)
+    suggested_blockers: list[Blocker] = Field(default_factory=list)
+    bundle_fingerprint: str
+    article_bundle_sha256: str
+
+
+# ---------- attestations ----------
+
+
+class FigureAttestation(Model):
+    target_id: str
+    attempt_job_id: str
+    original_figure_sha256: str | None = None
+    reproduced_figure_sha256: str
+    verdict: Literal["match", "mismatch"]
+    attested_by: str
+    attested_at: datetime
+    note: str = ""
+
+
+class AttestationsFile(Model):
+    """attestations.json"""
+
+    schema_version: Literal["1.0"] = "1.0"
+    figures: list[FigureAttestation] = Field(default_factory=list)

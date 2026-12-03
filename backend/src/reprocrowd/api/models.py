@@ -7,9 +7,10 @@ from typing import Annotated, Any, Literal, Optional, Union
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, create_model
 
 from ..schemas.common import Identifier, Model
-from ..schemas.curation import Action, ActionFields, Target, TargetFields
+from ..schemas.curation import Action, ActionFields, Comparator, Ref, Target, TargetFields, TargetType
 from ..schemas.jobs import Job, TodoStatus
 from ..schemas.manifest import ZenodoCreator, Resource, Role
+from ..schemas.original_code import LineEdit, PatchCategory
 
 
 class Req(Model):
@@ -80,7 +81,7 @@ class PackageCreate(Req):
 
 
 class PackageSummary(BaseModel):
-    track: Literal["recreation"] | None = None
+    track: Literal["recreation", "original_code"] | None = None
     id: str
     path: str
     title: str | None
@@ -270,6 +271,59 @@ class Origin(BaseModel):
 class TargetView(BaseModel):
     item: Target
     origin: Origin
+
+
+class BlindedTarget(Model):
+    """A target without its reported value (expected, printed) or note. ``refs`` are ids; no passage text is included."""
+
+    blinded: Literal[True]
+    id: str
+    external_id: str | None = None
+    type: TargetType
+    description: str
+    comparator: Comparator | None = None
+    decimals: int | None = None
+    unit: str | None = None
+    refs: list[Ref]
+    unreferenced: bool = False
+
+
+class BlindedTargetView(BaseModel):
+    item: BlindedTarget
+    origin: Origin
+
+
+class TargetsImport(Req):
+    source_namespace: str = Field(default="", pattern=r"^[A-Za-z0-9._/-]*$", description="where the ids come from; stored as a prefix of external_id (namespace:id), so two sources may use the same ids")
+    items: list[TargetFields] = Field(min_length=1, description="targets, each with an external_id")
+
+
+class TargetsImported(BaseModel):
+    imported: int = Field(description="targets added; items imported before with the same content are not added again")
+    id_map: dict[str, str] = Field(description="external_id as sent → target id in this package")
+
+
+# ---------- original code (Track A) ----------
+
+
+class RepairCreate(Req):
+    target_file: str = Field(description="package-relative path of the author's code file")
+    edits: list[LineEdit] = Field(min_length=1)
+    category: PatchCategory
+    output_changing: bool | None = Field(default=None, description="default: false for path_portability, encoding, non_interactive and output_dir_creation, true otherwise")
+    working_dir: str = Field(default=".", description="folder of the staged workspace the script is run in")
+    target_input_resource: str | None = Field(default=None, description="path_portability: name of the input the new path points to")
+    rationale: str = Field(min_length=1)
+
+
+class RepairApproval(Req):
+    """The fingerprints as the person saw them; any drift is refused."""
+
+    expected_file_sha256: str
+    expected_bundle_fingerprint: str
+    expected_plan_fingerprint: str
+    expected_composed_plan_fingerprint: str
+    attested_by: str = Field(min_length=1, description="who takes responsibility for the approval")
 
 
 class ActionView(BaseModel):
