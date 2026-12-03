@@ -402,7 +402,7 @@ class ReportResult(BaseModel):
     path: str
     comparison: str
     summary: dict[str, int]
-    reproduced: str = Field(description="non-figure targets that match or are within tolerance, e.g. 12/20")
+    reproduced: str = Field(description="non-figure targets that match, e.g. 12/20")
 
 
 # ---------- package database ----------

@@ -2,7 +2,7 @@ import pytest
 from decimal import Decimal
 
 from reprocrowd.numbers import parse_printed, round_to
-from reprocrowd.compare import compare_target
+from reprocrowd.compare import compare, compare_target
 from reprocrowd.schemas.curation import Target
 from reprocrowd.schemas.exports import OutputResult
 from reprocrowd.schemas.comparison import CompareSettings
@@ -180,3 +180,39 @@ def test_llm_entry_type_change_preserves_base(client, pkg):
     assert stored["base"] == entry
     r = client.patch(f"{url}/{entry['id']}", json={"type": "figure", "expected": None})
     assert r.status_code == 200 and r.json()["item"]["expected"] is None, r.text
+
+
+def test_percentages_and_criteria():
+    for expected, value, unit, wanted in (("0.06", .0632, None, "unparsable"), ("0.06", .0632, "proportion", "deviation"),
+                                          ("6.32", .0632, "proportion", "match"), ("81.8", 81.82, None, "match")):
+        t = Target(id="T001", type="number", description="share", expected=expected, unit="%", unreferenced=True, note="test")
+        assert compare_target(t, OutputResult(id=t.id, value=value, unit=unit), CompareSettings()).status == wanted
+    assert row("20.77", 20.768, unit="years").status == "match"
+    assert row("<=.050", .052).status == "deviation"
+    for value, wanted in ((13036.5, "deviation"), (13131.2, "match")):
+        t = Target(id="T001", type="number", description="AIC for model 1", expected="13131", unreferenced=True, note="test")
+        assert compare_target(t, OutputResult(id=t.id, value=value), CompareSettings()).status == wanted
+
+
+@pytest.mark.parametrize("expected,observed,matched", [
+    ([["0.91", "0.92"], ["0.50", "0.52"], ["0.51", "0.53"]], [[.50, .52], [.51, .53]], 4),  # first row missing
+    ([["0.91", "0.92"], ["0.50", "0.52"], ["0.51", "0.53"]], [[.91, .92], [.50, .52]], 4),  # last row missing
+    ([["0.91", "0.92"], ["0.50", "0.52"]], [[.92], [.52]], 2),                              # first column missing
+])
+def test_omitted_numbers_are_missing(expected, observed, matched):
+    t = Target(id="T001", type="table", description="table", expected=expected, unreferenced=True, note="test")
+    r = compare_target(t, OutputResult(id=t.id, table=observed), CompareSettings())
+    assert r.status == "deviation" and r.matched == matched and r.total == sum(map(len, expected))
+
+
+def test_omitted_header_and_labels_still_match():
+    t = Target(id="T001", type="table", description="table", unreferenced=True, note="test",
+               expected=[["", "M", "SD"], ["Age", "0.20", "0.10"], ["", "(0.05)", ""], ["Sex", "0.30", "0.20"]])
+    for table in ([["Age", .2, .1], ["", "(0.05)", ""], ["Sex", .3, .2]], [[.2, .1], ["(0.05)", ""], [.3, .2]]):
+        assert compare_target(t, OutputResult(id=t.id, table=table), CompareSettings()).status == "match"
+
+
+def test_duplicate_result_is_not_scored():
+    t = Target(id="T001", type="number", description="value", expected=".17", unreferenced=True, note="test")
+    out = {"results": [{"id": "T001", "value": .4}, {"id": "T001", "value": .17}]}
+    assert compare([t], out, CompareSettings()).summary == {"missing": 1}

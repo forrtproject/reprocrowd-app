@@ -90,7 +90,7 @@ def write_report(pkg: Package, st: CompareSettings) -> dict[str, Any]:
         atomic_write(pkg.path(REPORT), html.encode())
         pkg.put(m, pkg.describe("report", REPORT, type="file", format="html", mediatype="text/html", meta=OtherMeta(kind="report", added_at=now())))
         pkg.write_json(m, "comparison", COMPARISON, cmp, schema="comparison", meta=OtherMeta(kind="report", added_at=now()))
-    return {"path": REPORT, "comparison": COMPARISON, "summary": cmp.summary, "matched": cmp.summary.get("match", 0), "within": cmp.summary.get("within", 0), "reproduced": f"{sum(r.status in ('match', 'within') for r in numeric)}/{len(numeric)}"}
+    return {"path": REPORT, "comparison": COMPARISON, "summary": cmp.summary, "matched": cmp.summary.get("match", 0), "within": cmp.summary.get("within", 0), "reproduced": f"{cmp.summary.get('match', 0)}/{len(numeric)}"}
 
 
 def write_archive(pkg: Package) -> ArchiveInfo:

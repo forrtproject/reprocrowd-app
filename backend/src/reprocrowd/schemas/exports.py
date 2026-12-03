@@ -47,6 +47,7 @@ class OutputResult(Model):
     id: str = Field(description="target id")
     value: float | int | str | None = Field(default=None, description="number/categorical targets; unrounded")
     table: list[list[str | float | int | None]] | None = Field(default=None, description="table targets; same layout as expected")
+    unit: Literal["%", "proportion"] | None = Field(default=None, description="number targets reported in %: the scale of value")
     file: str | None = Field(default=None, description="figure targets: package-relative image path")
     step: str | None = Field(default=None, description="plan step that produced it")
     note: str | None = None

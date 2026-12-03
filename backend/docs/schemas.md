@@ -798,6 +798,7 @@ outputs/results.json, written by the reproduction code.
 | `id` | string | yes | target id |
 | `value` | number \| integer \| string \| null |  | number/categorical targets; unrounded |
 | `table` | list of list of string \| number \| integer \| null \| null |  | table targets; same layout as expected |
+| `unit` | `"%"` \| `"proportion"` \| null |  | number targets reported in %: the scale of value |
 | `file` | string \| null |  | figure targets: package-relative image path |
 | `step` | string \| null |  | plan step that produced it |
 | `note` | string \| null |  |  |
@@ -904,7 +905,7 @@ GET …/comparison, and comparison.json written with the report.
 
 | Field | Type | Req. | Description |
 |---|---|---|---|
-| `policy` | `"reprocrowd-compare/3"` \| `"reprocrowd-compare/2"` \| null |  | null: an older comparison.json that recorded no policy |
+| `policy` | `"reprocrowd-compare/4"` \| `"reprocrowd-compare/3"` \| `"reprocrowd-compare/2"` \| null |  | null: an older comparison.json that recorded no policy |
 | `rounding_mode` | `"either_direction_at_ties"` \| `"half_even_exact_binary"` \| null |  |  |
 | `basis` | [ComparisonBasis](#comparisonbasis) \| null |  |  |
 | `settings` | [CompareSettings](#comparesettings) | yes |  |
@@ -958,4 +959,4 @@ GET …/comparison, and comparison.json written with the report.
 | `results_sha256` | string | yes |  |
 | `results_schema_sha256` | string | yes |  |
 | `created_at` | string (date-time) | yes |  |
-| `policy` | `"reprocrowd-compare/3"` \| `"reprocrowd-compare/2"` |  | default `reprocrowd-compare/3` |
+| `policy` | `"reprocrowd-compare/4"` \| `"reprocrowd-compare/3"` \| `"reprocrowd-compare/2"` |  | default `reprocrowd-compare/4` |

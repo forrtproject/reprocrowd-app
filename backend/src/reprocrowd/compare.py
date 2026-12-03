@@ -2,9 +2,11 @@
 
 Rules (as in the MetaReader plugin):
 - numbers are rounded to the decimals reported in the paper (or a fixed number) before comparing; the
-  comparator applies (< and > compare unrounded); a deviation up to ``threshold`` % is "within tolerance";
+  comparator applies (< and > compare unrounded); a deviation up to ``threshold`` % is "within tolerance",
+  except for bounds and likelihood-based criteria (AIC, BIC, log-likelihood), whose scale is arbitrary;
+- for a target in %, an output between -1 and 1 that doesn't declare its unit could be a proportion: not comparable;
 - table targets are compared cell by cell (numeric cells as numbers, text cells as normalized text); a
-  reproduced table may omit the header row and/or the label column;
+  reproduced table may omit the header row and/or the label column, but omitted numbers are missing;
 - categorical targets match on normalized text; figure targets can only be compared visually.
 """
 from __future__ import annotations
@@ -57,17 +59,33 @@ def _finite(x: float | None) -> float | None:
     return x if x is not None and math.isfinite(x) else None
 
 
+# Relative tolerance says nothing about these: their size depends on the sample and the likelihood used.
+_CRITERION = re.compile(r"\b(?:AICc?|BIC|DIC|WAIC|Akaike|Bayesian information criterion|log[- ]?likelihood)\b", re.I)
+_PERCENT = {"%", "percent", "per cent", "percentage"}
+
+
+def _threshold(text: str, st: CompareSettings) -> float:
+    return 0 if _CRITERION.search(text) else st.threshold
+
+
 def _compare_table(exp: list[list[str]], rep: list[list[Any]], st: CompareSettings) -> tuple[list[list[Cell]], int, int]:
-    row_off = 1 if len(rep) == len(exp) - 1 else 0
-    col_off = 1 if rep and exp and len(rep[0]) == len(exp[0]) - 1 else 0
+    """Compare in the alignment with most matches: a table one row/column short may lack its header/labels or its last row/column."""
+    rows = (1, 0) if len(rep) == len(exp) - 1 else (0,)
+    cols = (1, 0) if rep and exp and len(rep[0]) == len(exp[0]) - 1 else (0,)
+    return max((_compare_cells(exp, rep, r, c, st) for r in rows for c in cols), key=lambda result: result[1])
+
+
+def _compare_cells(exp: list[list[str]], rep: list[list[Any]], row_off: int, col_off: int,
+                   st: CompareSettings) -> tuple[list[list[Cell]], int, int]:
     matched = total = 0
     cells: list[list[Cell]] = []
     for i, row in enumerate(exp):
         out_row = []
         for j, e in enumerate(row):
-            given = i < row_off or j < col_off  # header / label cells are taken as given
-            rv = e if given else (rep[i - row_off][j - col_off] if i - row_off < len(rep) and j - col_off < len(rep[i - row_off]) else None)
-            en, rn = parse_num(e), parse_num(rv)
+            en = parse_num(e)
+            given = i < row_off or j < col_off  # omitted header / label cells are taken as given, numbers are missing
+            rv = (e if en is None else None) if given else (rep[i - row_off][j - col_off] if i - row_off < len(rep) and j - col_off < len(rep[i - row_off]) else None)
+            rn = parse_num(rv)
             deviation = None
             if en is not None:
                 total += 1
@@ -76,7 +94,8 @@ def _compare_table(exp: list[list[str]], rep: list[list[Any]], st: CompareSettin
                 else:
                     printed = parse_printed(e)
                     status, deviation = compare_num(printed.value, reproduced_decimal(rv), printed.comparator or "=",
-                                                    printed.quantum if st.rounding == "reported" else -st.rounding, st.threshold)
+                                                    printed.quantum if st.rounding == "reported" else -st.rounding,
+                                                    _threshold(f"{row[0]} {exp[0][j] if j < len(exp[0]) else ''}", st))
                 if status == "match":
                     matched += 1
             else:
@@ -148,8 +167,16 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
     printed = parse_printed(t.printed if t.printed is not None else repr(t.expected))
     exponent = printed.quantum if t.printed is not None or t.decimals is None else -t.decimals
     used_exponent = exponent if st.rounding == "reported" else -st.rounding
-    status, dev = compare_num(printed.value, reproduced_decimal(out.value), t.comparator or "=", used_exponent, st.threshold)
-    down, up = rounded_both(reproduced_decimal(out.value), used_exponent)
+    value = reproduced_decimal(out.value)
+    if (t.unit or "").strip().lower() in _PERCENT:
+        if out.unit == "proportion":
+            value *= 100
+        elif out.unit is None and 0 < abs(value) <= 1:
+            problem = 'could be a percentage or a proportion; set "unit" in the output'
+            base["note"] = f"{out.note}; {problem}" if out.note else problem
+            return CompareRow(**base, status="unparsable", reproduced_text=_fmt(out.value))
+    status, dev = compare_num(printed.value, value, t.comparator or "=", used_exponent, _threshold(t.description, st))
+    down, up = rounded_both(value, used_exponent)
     rounded = f"{down:f}" if down == up else f"{down:f} or {up:f} (tie)"
     suffix = "" if st.rounding == "reported" else f"; rounded to {st.rounding} decimals (setting)"
     return CompareRow(**base, status=status, deviation=_finite(dev), reproduced_text=f"{rounded}  ({_fmt(out.value)}){suffix}",
@@ -196,10 +223,12 @@ def check_output(raw: Any, targets: list[Target], plan=None, root: Path | None =
 
 def compare(targets: list[Target], raw_output: Any, st: CompareSettings, root: Path | None = None) -> Comparison:
     errors, warnings, output = check_output(raw_output, targets, root=root)
-    outs = {r.id: r for r in (output.results if output else [])}
+    results = output.results if output else []
+    ids = [r.id for r in results]
+    outs = {r.id: r for r in results if ids.count(r.id) == 1}  # duplicates are an output error, not a choice
     rows = [compare_target(t, outs.get(t.id), st, root) for t in targets]
     summary: dict[str, int] = {}
     for r in rows:
         summary[r.status] = summary.get(r.status, 0) + 1
-    return Comparison(policy="reprocrowd-compare/3", rounding_mode="either_direction_at_ties", settings=st, summary=summary, rows=rows,
+    return Comparison(policy="reprocrowd-compare/4", rounding_mode="either_direction_at_ties", settings=st, summary=summary, rows=rows,
                       output_errors=errors, output_warnings=warnings)

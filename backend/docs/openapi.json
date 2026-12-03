@@ -10863,6 +10863,7 @@
               {
                 "type": "string",
                 "enum": [
+                  "reprocrowd-compare/4",
                   "reprocrowd-compare/3",
                   "reprocrowd-compare/2"
                 ]
@@ -10964,11 +10965,12 @@
           "policy": {
             "type": "string",
             "enum": [
+              "reprocrowd-compare/4",
               "reprocrowd-compare/3",
               "reprocrowd-compare/2"
             ],
             "title": "Policy",
-            "default": "reprocrowd-compare/3"
+            "default": "reprocrowd-compare/4"
           }
         },
         "additionalProperties": false,
@@ -14679,7 +14681,7 @@
           "reproduced": {
             "type": "string",
             "title": "Reproduced",
-            "description": "non-figure targets that match or are within tolerance, e.g. 12/20"
+            "description": "non-figure targets that match, e.g. 12/20"
           }
         },
         "type": "object",
