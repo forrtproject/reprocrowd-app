@@ -221,3 +221,17 @@ export class CodegenStep implements Step {
     this.w.repoll();
   }
 }
+
+export class LookupMappingsStep implements Step {
+  title = "Lookup mappings";
+
+  async load() {}
+
+  draw(body: HTMLElement) {
+    body.innerHTML = `<section class="card">
+      <h3>Lookup mappings</h3>
+      <p>Original-code packages run the authors' scripts in step 6. The backend uses the mappings in <code>original_code.json</code> to look up each frozen target in the files or logs the scripts produce.</p>
+      <p class="hint">Add or review the mappings in Original code (step 4). Code generation and agent execution are unavailable for this track.</p>
+    </section>`;
+  }
+}

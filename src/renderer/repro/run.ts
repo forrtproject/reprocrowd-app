@@ -1,11 +1,13 @@
 // Step 6: run the master script (a job of the backend, with its log streaming in), then compare the reproduced
 // results with the targets: numbers by the reported rounding and a tolerance, tables cell by cell, figures side by
 // side with crops of the originals.
-import { ApiError, pkg } from "../api";
-import type { CodeCheckReport, Comparison, CompareRow, CropOutcome, DeterminismCheck, FailureHint, FigureOriginal, RunIsolation, ScriptState, Status } from "../types";
+import { ApiError, host, pkg } from "../api";
+import { sandboxControls, sandboxPlatform } from "../isolation";
+import type { CodeCheckReport, Comparison, CompareRow, CropOutcome, DeterminismCheck, FailureHint, FigureAttestation, FigureOriginal, PackageVerdict, RunIsolation, RunIsolationStatus, ScriptState, Status } from "../types";
 import { FIGURE_HEIGHT } from "../state";
-import { blobUrl, esc, showError, trunc, when } from "../util";
+import { blobUrl, dataUrl, esc, showError, trunc, when } from "../util";
 import { appendEvents, JobFollower, statusBadge } from "./jobs";
+import { blockersHtml, claimCountsHtml, claimLabel, reviewDecision, verdictBadge } from "./original-code";
 import type { Step, Wizard } from "./wizard";
 
 const IMAGE_TYPES: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml", bmp: "image/bmp", avif: "image/avif" };
@@ -39,11 +41,29 @@ export class RunStep implements Step {
   private originals: FigureOriginal[] = [];
   private urls: string[] = [];
   private codeChecksSeq = 0;
-  private runTwice = false;
+  private runTwice?: boolean;
+  private allowUnconfined = false;
+  private isolation?: RunIsolationStatus;
+  private verdict?: PackageVerdict;
+  private hasEntrypoints = false;
 
   constructor(private w: Wizard) {}
 
   async load() {
+    if (this.w.originalCode) {
+      // Start following any active job before reading verdict and comparison, so its completion triggers a reload.
+      await this.job.load();
+      const [spec, isolation, verdict, originals] = await Promise.all([
+        pkg.originalCode(), host.runIsolation(), pkg.verdict(), pkg.get<FigureOriginal[]>("/figures"),
+        this.loadComparison(),
+      ]);
+      this.hasEntrypoints = !!spec?.entrypoints.some((e) => e.enabled);
+      this.isolation = isolation;
+      this.verdict = verdict;
+      this.originals = originals;
+      if (!sandboxControls(isolation).allowUnconfined) this.allowUnconfined = false;
+      return;
+    }
     [this.script] = await Promise.all([pkg.get<ScriptState>("/script"), this.job.load()]);
     // Load advisory static checks asynchronously so large text inputs never block Step 6 or /comparison.
     const seq = ++this.codeChecksSeq;
@@ -70,7 +90,11 @@ export class RunStep implements Step {
       this.cmpError = undefined;
     } catch (e) {
       this.cmp = undefined;
-      this.cmpError = e instanceof ApiError && e.code === "results_missing" ? "No outputs/results.json yet: run the master script." : e instanceof ApiError && e.code === "script_missing" ? "No master script yet (step 4)." : (e as Error).message;
+      this.cmpError = e instanceof ApiError && e.code === "results_missing"
+        ? this.w.originalCode ? "No reproduced results are available." : "No outputs/results.json yet: run the master script."
+        : e instanceof ApiError && e.code === "script_missing"
+          ? this.w.originalCode ? "Freeze the targets in step 4 to compare results." : "No master script yet (step 4)."
+          : (e as Error).message;
     }
   }
 
@@ -90,29 +114,39 @@ export class RunStep implements Step {
     const running = this.job.running;
     const res = j?.result?.type === "run" ? j.result : undefined;
     const c = st.compare;
+    const original = this.w.originalCode;
+    const twice = this.runTwice ?? original;
+    const unconfined = sandboxControls(this.isolation).allowUnconfined;
+    const busy = ["run-start", "stop", "attest", "crop"].some((key) => this.w.running.has(key));
+    const det = original ? res?.claim_determinism : res?.determinism;
+    const attesting = original ? {
+      disabled: !!running || busy,
+      recorded: new Map(this.verdict?.claims.flatMap((c) => c.figure_attestation ? [[c.target_id, c.figure_attestation] as const] : [])),
+    } : undefined;
     body.innerHTML = `
     <div class="card">
-      <div class="card-head"><h3>Full run</h3><span class="spacer"></span>
-        <label class="inline small" title="Run the master script twice sequentially and compare outputs/results.json and produced output files for determinism"><input id="rp-twice" type="checkbox" ${this.runTwice ? "checked" : ""} ${running ? "disabled" : ""} /> Verify determinism (2 runs)</label>
-        <button id="rp-run" class="primary" ${running || !this.script?.template ? "disabled" : ""}>${running ? "Running…" : this.runTwice ? "Run twice" : "Run master script"}</button>
-        <button id="rp-stop" ${running ? "" : "disabled"}>Stop</button></div>
-      <p class="hint">Runs <code>${esc(this.script?.command ?? "(no master script yet)")}</code> in the package folder, as configured in the template. The previous <code>outputs/results.json</code> is removed first, so a failed run never leaves stale results.</p>
+      <div class="card-head"><h3>${original ? "Authors' scripts" : "Full run"}</h3><span class="spacer"></span>
+        <label class="inline small" title="${original ? "Run in two independent staged workspaces and compare the extracted claims" : "Run the master script twice sequentially and compare outputs/results.json and produced output files for determinism"}"><input id="rp-twice" type="checkbox" ${twice ? "checked" : ""} ${running || (original && busy) ? "disabled" : ""} /> Verify determinism (2 runs)</label>
+        <button id="rp-run" class="primary" ${running || (original ? busy || !this.isolation || !this.hasEntrypoints || (unconfined && !this.allowUnconfined) : !this.script?.template) ? "disabled" : ""}>${running ? "Running…" : original ? "Run original code" : twice ? "Run twice" : "Run master script"}</button>
+        <button id="rp-stop" ${running && (!original || !busy) ? "" : "disabled"}>Stop</button></div>
+      ${original ? this.originalRunHint(unconfined, !!running || busy) : `<p class="hint">Runs <code>${esc(this.script?.command ?? "(no master script yet)")}</code> in the package folder, as configured in the template. The previous <code>outputs/results.json</code> is removed first, so a failed run never leaves stale results.</p>`}
       ${j ? `<p>${statusBadge(j)} · ${esc(when(j.created_at))}${res ? ` · results file ${res.results_file ? "✓" : "✗ missing"}` : ""}</p>` : ""}
       ${res?.isolation ? isolationHtml(res.isolation) : ""}
       ${res?.failure_hints?.length ? failureHintsHtml(res.failure_hints) : ""}
-      ${res?.determinism ? determinismHtml(res.determinism) : ""}
+      ${det ? determinismHtml(det, original) : ""}
       ${res?.output_errors.length ? `<div class="warn"><b>outputs/results.json has problems:</b><ul>${res.output_errors.map((e) => `<li>${esc(e)}</li>`).join("")}</ul></div>` : ""}
       ${res?.output_warnings.length ? `<details class="warn-soft"><summary>${res.output_warnings.length} warning(s)</summary><ul>${res.output_warnings.map((e) => `<li>${esc(e)}</li>`).join("")}</ul></details>` : ""}
       ${this.codeChecks ? codeChecksHtml(this.codeChecks) : ""}
       ${j ? `<details ${running || (j.status !== "succeeded") ? "open" : ""}><summary>Run log</summary><div id="rp-log" class="log"></div></details>` : ""}
     </div>
+    ${this.verdict ? verdictHtml(this.verdict) : ""}
     <div class="card" id="rp-compare" style="--fig-h:${st.figureHeight}px">
-      <div class="card-head"><h3>Comparison</h3><span class="spacer"></span>
+      <div class="card-head"><h3>${original ? "Exploratory comparison" : "Comparison"}</h3><span class="spacer"></span>
         ${this.cmp?.rows.some((r) => r.type === "figure") ? `<label title="Height of the figures in the table; they never get wider than their column">Figure size <input id="rp-figsize" type="range" min="${FIGURE_HEIGHT.min}" max="${FIGURE_HEIGHT.max}" step="20" value="${st.figureHeight}" /></label>` : ""}
         <label>Rounding <select id="rp-round"><option value="reported" ${c.rounding === "reported" ? "selected" : ""}>as reported</option>${[0, 1, 2, 3, 4, 5, 6].map((d) => `<option value="${d}" ${c.rounding === d ? "selected" : ""}>${d} decimals</option>`).join("")}</select></label>
         <label>Exploratory tolerance up to <input id="rp-thr" type="number" min="0" step="0.5" value="${c.threshold}" style="width:5em" /> %</label>
-        <button id="rp-crop" title="Get the original figures of figure targets: as published where possible, otherwise from the PDF">Get original figures</button></div>
-      ${this.cmpError ? `<p class="hint">${esc(this.cmpError)}</p>` : this.cmp ? compareHtml(this.cmp, this.originals) : ""}
+        <button id="rp-crop" title="Get the original figures of figure targets: as published where possible, otherwise from the PDF" ${original && (running || busy) ? "disabled" : ""}>Get original figures</button></div>
+      ${this.cmpError ? `<p class="hint">${esc(this.cmpError)}</p>` : this.cmp ? compareHtml(this.cmp, this.originals, attesting) : ""}
     </div>`;
     const log = body.querySelector<HTMLElement>("#rp-log");
     if (log) appendEvents(log, this.job.events, true);
@@ -121,13 +155,24 @@ export class RunStep implements Step {
       this.w.draw();
     });
     body.querySelector("#rp-run")!.addEventListener("click", async () => {
-      await this.w.busy("run-start", this.runTwice ? "Starting 2-run determinism check" : "Starting the run", () => this.job.start({ runs: this.runTwice ? 2 : 1 }));
+      const options = {
+        runs: twice ? 2 : 1,
+        ...(original ? { allow_unconfined: unconfined && this.allowUnconfined } : {}),
+      } satisfies { runs: 1 | 2; allow_unconfined?: boolean };
+      await this.w.busy("run-start", twice ? "Starting 2-run determinism check" : "Starting the run", async () => {
+        await this.job.start(options);
+        this.allowUnconfined = false;
+      });
+    });
+    body.querySelector<HTMLInputElement>("#rp-unconfined")?.addEventListener("change", (e) => {
+      this.allowUnconfined = (e.target as HTMLInputElement).checked;
+      body.querySelector<HTMLButtonElement>("#rp-run")!.disabled = !!running || busy || !this.hasEntrypoints || !this.allowUnconfined;
     });
     body.querySelector("#rp-stop")!.addEventListener("click", () => this.w.busy("stop", "Stopping the run", () => this.job.cancel()));
     const recompare = async () => {
       this.w.app.save();
       await this.loadComparison();
-      this.w.draw();
+      if (!original || this.w.steps[this.w.step] === this) this.w.draw();
     };
     body.querySelector<HTMLSelectElement>("#rp-round")!.addEventListener("change", (e) => {
       const v = (e.target as HTMLSelectElement).value;
@@ -154,7 +199,55 @@ export class RunStep implements Step {
       const note = out?.data.find((o) => o.note)?.note;
       if (kinds.length) this.w.setStatus(`Original figures: ${kinds.join(", ")}${note ? ` (${note})` : ""}`);
     });
+    body.querySelectorAll<HTMLButtonElement>("[data-attest]").forEach((b) => b.addEventListener("click", () => {
+      const row = this.cmp?.rows.find((r) => r.target === b.dataset.attest);
+      if (row?.type === "figure" && row.status === "figure") void this.attest(row, b);
+    }));
     this.loadImages(body);
+  }
+
+  private originalRunHint(unconfined: boolean, disabled: boolean) {
+    const iso = this.isolation;
+    if (!iso) return `<p class="hint">Checking OS sandbox availability…</p>`;
+    const status = !iso.active_on_platform ? `OS sandbox enforcement is inactive on ${sandboxPlatform(iso.platform)}.`
+      : !iso.enforce_sandbox ? "OS sandbox enforcement is off in Settings."
+        : iso.available ? `OS sandbox available (${iso.backend}).` : iso.detail;
+    return `<p class="hint">Runs enabled entrypoints from <code>original_code.json</code> in a staged copy and looks up the frozen targets in the new outputs.
+      ${this.hasEntrypoints ? "" : "Configure an enabled entrypoint in step 4."}</p>
+      <p class="small ${iso.available && iso.enforce_sandbox ? "muted" : "warn-inline"}">${esc(status)}</p>
+      ${unconfined ? `<label class="inline"><input id="rp-unconfined" type="checkbox" ${this.allowUnconfined ? "checked" : ""} ${disabled ? "disabled" : ""} /> Allow unconfined run</label>
+        <p class="hint">${esc(iso.residual_risks.join(" "))}</p>` : ""}`;
+  }
+
+  private async attest(row: CompareRow, button: HTMLButtonElement) {
+    button.disabled = true;
+    try {
+      const [reproduced, original] = await Promise.all([
+        reviewImage(`/files/${row.reproduced_text.split("/").map(encodeURIComponent).join("/")}`),
+        reviewImage(`/figures/${encodeURIComponent(row.target)}`).catch((e) => {
+          if (e instanceof ApiError && e.code === "not_found") return undefined;
+          throw e;
+        }),
+      ]);
+      if (!button.isConnected) return;
+      const review = await reviewDecision(`Attest figure ${row.target}`, `<div class="figs attestation-figures">
+        <figure><figcaption>Original</figcaption>${original ? `<img src="${esc(original.url)}" alt="Original figure" />` :
+          `<p class="hint">Compare with the figure in the paper. To see it here, use Get original figures first.</p>`}</figure>
+        <figure><figcaption>Reproduced</figcaption><img src="${esc(reproduced.url)}" alt="Reproduced figure" /></figure>
+      </div>`, [["match", "Match"], ["mismatch", "Mismatch"]], true);
+      if (!review) return;
+      await this.w.busy("attest", "Recording figure attestation", () => pkg.attestFigure(row.target, {
+        verdict: review.decision,
+        attested_by: review.name,
+        note: review.note,
+        expected_reproduced_figure_sha256: reproduced.sha256,
+        expected_original_figure_sha256: original?.sha256 ?? null,
+      }));
+    } catch (e) {
+      showError("Reviewing figure", e);
+    } finally {
+      button.disabled = false;
+    }
   }
 
   private async loadImages(body: HTMLElement) {
@@ -173,6 +266,37 @@ export class RunStep implements Step {
   }
 }
 
+async function reviewImage(path: string) {
+  const { data, type } = await packageImage(path);
+  const [url, digest] = await Promise.all([dataUrl(data, type), crypto.subtle.digest("SHA-256", data)]);
+  const image = new Image();
+  image.src = url;
+  await image.decode();
+  return { url, sha256: `sha256:${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")}` };
+}
+
+function verdictHtml(v: PackageVerdict) {
+  return `<section class="card original-verdict">
+    <div class="card-head"><h3>Fail-Closed Verification Verdict</h3>${verdictBadge(v.package_status)}</div>
+    <p>${esc(v.reason)}</p>
+    ${claimCountsHtml(v.counts)}
+    <p class="summary">
+      <span class="badge ${v.confined === true ? "ok-badge" : v.confined === false ? "warn-badge" : ""}">${v.confined === true ? "OS confined" : v.confined === false ? "Unconfined" : "OS confinement unverified"}</span>
+      <span class="badge ${v.claim_determinism_status === "identical" ? "ok-badge" : ""}">2-run claim determinism · ${esc(v.claim_determinism_status?.replaceAll("_", " ") ?? "unverified")}</span>
+    </p>
+    ${v.blockers.length ? `<h4>Blockers</h4>${blockersHtml(v.blockers)}` : ""}
+    ${v.claims.length ? `<div class="tbl-wrap"><table class="tbl-list verdict-table">
+      <thead><tr><th>Target</th><th>Claim verdict</th><th>Provenance</th><th>Match basis</th><th>Artifact SHA-256</th></tr></thead>
+      <tbody>${v.claims.map((c) => `<tr>
+        <td><b>${esc(c.target_id)}</b>${c.external_id ? `<div class="muted small">${esc(c.external_id)}</div>` : ""}</td>
+        <td><b>${esc(claimLabel(c.status))}</b><div class="small">${esc(c.reason)}</div></td>
+        <td>${esc(c.provenance?.replaceAll("_", " ") ?? "—")}</td><td>${esc(c.match_basis?.replaceAll("_", " ") ?? "—")}</td>
+        <td>${c.artifact_sha256 ? `<code title="${esc(c.artifact_relpath)}">${esc(c.artifact_sha256)}</code>` : "—"}</td>
+      </tr>`).join("")}</tbody>
+    </table></div>` : `<p class="hint">No frozen targets to verify.</p>`}
+  </section>`;
+}
+
 function isolationHtml(iso: RunIsolation): string {
   const caches = iso.runtime_caches.length ? ` · <span class="warn-inline">caches left: ${esc(iso.runtime_caches.join(", "))}</span>` : "";
   const net = iso.network_denied_by === "proxy"
@@ -186,10 +310,10 @@ function failureHintsHtml(hints: FailureHint[]): string {
   return `<div class="warn"><b>Likely cause${hints.length > 1 ? "s" : ""}:</b><ul>${items}</ul></div>`;
 }
 
-function determinismHtml(det: DeterminismCheck): string {
+function determinismHtml(det: DeterminismCheck, original: boolean): string {
   const cls = det.status === "identical" ? "ok-badge" : det.status === "numerically_close" ? "badge" : "warn-badge";
   const label = det.status.replace("_", " ");
-  const header = `<span class="badge ${cls}">Determinism: ${esc(label)}</span> ${esc(det.summary)}`;
+  const header = `<span class="badge ${cls}">${original ? "Claim determinism" : "Determinism"}: ${esc(label)}</span> ${esc(det.summary)}`;
   if (!det.differences.length) return `<p class="small">${header}</p>`;
   const items = det.differences.map((d) => {
     const loc = d.target ?? d.path ?? d.kind;
@@ -211,21 +335,28 @@ function codeChecksHtml(cc: CodeCheckReport): string {
   return `<details class="warn-soft"><summary>Static code checks: ${cc.findings.length} advisory warning${cc.findings.length === 1 ? "" : "s"}</summary><ul>${items}</ul></details>`;
 }
 
-export function compareHtml(cmp: Comparison, originals: FigureOriginal[] = []): string {
+interface FigureReview { disabled: boolean; recorded: Map<string, FigureAttestation> }
+
+export function compareHtml(cmp: Comparison, originals: FigureOriginal[] = [], review?: FigureReview): string {
   const summary = `<p class="small">Exact matches and exploratory within-tolerance results are separate; tolerance ${cmp.settings.threshold}%. Policy ${esc(cmp.policy ?? "not recorded")}, rounding ${esc(cmp.rounding_mode ?? "not recorded")}.</p><p class="summary">${Object.entries(cmp.summary).map(([k, v]) => `<span class="st st-${k}">${STATUS_LABEL[k as Status] ?? k}: ${v}</span>`).join(" ")}</p>`;
   const problems = cmp.output_errors.length ? `<div class="warn"><ul>${cmp.output_errors.map((e) => `<li>${esc(e)}</li>`).join("")}</ul></div>` : "";
-  const rows = cmp.rows.map((r) => rowHtml(r, originals.find((o) => o.target === r.target))).join("");
+  const rows = cmp.rows.map((r) => rowHtml(r, originals.find((o) => o.target === r.target), review)).join("");
   return problems + summary + `<table class="tbl-list tbl-compare"><colgroup><col class="c-id" /><col /><col class="c-reported" /><col class="c-reproduced" /><col class="c-dev" /><col class="c-status" /></colgroup><thead><tr><th>ID</th><th>Result</th><th>Reported</th><th>Reproduced</th><th>Dev.</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 
-function rowHtml(r: CompareRow, original?: FigureOriginal): string {
+function rowHtml(r: CompareRow, original?: FigureOriginal, review?: FigureReview): string {
   const main = `<tr><td><b>${esc(r.target)}</b></td><td>${esc(trunc(r.description, 200))}</td><td>${esc(r.expected_text)}</td>
     <td>${esc(trunc(r.reproduced_text, 60))}${r.note ? `<div class="muted small">${esc(r.note)}</div>` : ""}</td>
     <td>${r.deviation != null && Number.isFinite(r.deviation) ? `${r.deviation.toFixed(2)}%` : ""}</td><td class="st st-${r.status}">${STATUS_LABEL[r.status]}</td></tr>`;
   if (r.type === "figure") {
     const rep = r.status === "figure" ? `<img data-src="/files/${r.reproduced_text.split("/").map(encodeURIComponent).join("/")}" alt="(reproduced figure not readable)" />` : `<span class="muted">not produced</span>`;
     const kind = original?.method === "published" ? "published image" : original?.method === "page" ? `full page ${original.page}, no exact crop` : "";
-    return main + `<tr><td></td><td colspan="5"><div class="figs"><figure><figcaption>Original${kind ? ` <span class="muted">(${kind})</span>` : ""}</figcaption><img data-src="/figures/${encodeURIComponent(r.target)}" alt="(not yet: Get original figures)" /></figure><figure><figcaption>Reproduced</figcaption>${rep}</figure></div></td></tr>`;
+    const recorded = review?.recorded.get(r.target);
+    const actions = review && r.status === "figure" ? `<div class="actions">
+      <button data-attest="${esc(r.target)}" ${review.disabled ? "disabled" : ""}>Attest figure (Match / Mismatch)</button>
+      ${recorded ? `<span class="small">${recorded.verdict === "match" ? "Match" : "Mismatch"} · ${esc(recorded.attested_by)}</span>` : ""}
+    </div>` : "";
+    return main + `<tr><td></td><td colspan="5"><div class="figs"><figure><figcaption>Original${kind ? ` <span class="muted">(${kind})</span>` : ""}</figcaption><img data-src="/figures/${encodeURIComponent(r.target)}" alt="(not yet: Get original figures)" /></figure><figure><figcaption>Reproduced</figcaption>${rep}</figure></div>${actions}</td></tr>`;
   }
   if (r.cells)
     return main + `<tr><td></td><td colspan="5"><details><summary>Cells (${r.matched ?? 0}/${r.total ?? 0})</summary><div class="tbl-wrap"><table class="cells">${r.cells.map((row) => `<tr>${row.map((c) => `<td class="st-${c.status}" title="reported ${esc(c.expected)}${c.deviation != null ? ` · dev ${c.deviation.toFixed(2)}%` : ""}">${esc(c.reproduced)}<br><small>${esc(c.expected)}</small></td>`).join("")}</tr>`).join("")}</table></div></details></td></tr>`;

@@ -119,6 +119,7 @@ export class InputsStep implements Step {
   /** Imported code can be run by the coding agent while running the analysis is allowed (#91): say so, and offer to
    * turn running off. Nothing is shown when running is already off or no code came in. */
   private async warnAboutCode(added: unknown, source: string) {
+    if (this.w.originalCode) return;
     const st = this.w.app.state;
     const code = (Array.isArray(added) ? added.flat(2) : []).filter((r): r is InputRes => (r as InputRes)?.reprocrowd?.role === "code");
     if (!st.allowExec || !code.length) return;
@@ -249,6 +250,7 @@ export class InputsStep implements Step {
     const unusedCount = unusedTops.reduce((n, r) => n + (deadArchives.includes(r) ? members(r).length : 1), 0);
     const keptUnused = archives.filter((a) => !deadArchives.includes(a)).reduce((n, a) => n + members(a).filter((m) => !m.reprocrowd.used).length, 0);
     const files = this.inputs.filter((r) => !archives.includes(r));
+    const authorCode = this.w.originalCode ? files.filter((r) => r.reprocrowd.role === "code") : [];
     const keptNote = keptUnused ? ` ${keptUnused} unticked file(s) in partly used archives stay: files can't be removed from an archive, only left out.` : "";
     const bulkButtons = `<button id="rp-del-unused" ${locked || !unusedCount ? "disabled" : ""} title="Delete the files that aren't ticked as used; an archive goes when none of its files is used.${keptNote}">Delete unselected${unusedCount ? ` (${unusedCount})` : ""}</button>
          <button id="rp-del-all" ${locked ? "disabled" : ""} title="Delete every input file from the package">Delete all</button>`;
@@ -266,7 +268,9 @@ export class InputsStep implements Step {
       <div class="card-head"><h3>Input files</h3><span class="muted">${counts}</span><span class="spacer"></span>
         <button id="rp-fetch" ${busy ? "disabled" : ""} title="Find data/code repository links in the manuscript and download them here">Fetch supplemental materials…</button>
         <label class="btn primary ${busy ? "disabled" : ""}">Add files…<input type="file" multiple hidden id="rp-add-files" /></label><button id="rp-add-dir" ${busy ? "disabled" : ""}>Add a folder…</button></div>
-      <p class="hint">The study's published data. The analysis is rebuilt from the procedures described in the paper, so the authors' code isn't needed. The backend guesses the role from the file type; notes are passed on to the LLM and the report. Zip archives are unpacked; files in an archive can be left out (unticked) without changing it. You can also drop files here. <b>Fetch supplemental materials…</b> looks for data/code links (Zenodo, GitHub, GitLab, OSF, Figshare) in the manuscript and downloads them here.</p>
+      <p class="hint">${this.w.originalCode ? "Add the data and the authors' analysis scripts. Keep the files needed for the run ticked so Original code (step 4) can scan them." : "The study's published data. The analysis is rebuilt from the procedures described in the paper, so the authors' code isn't needed."} The backend guesses the role from the file type; notes are passed on to the LLM and the report. Zip archives are unpacked; files in an archive can be left out (unticked) without changing it. You can also drop files here. <b>Fetch supplemental materials…</b> looks for data/code links (Zenodo, GitHub, GitLab, OSF, Figshare) in the manuscript and downloads them here.</p>
+      ${this.w.originalCode ? `<div class="original-note">${authorCode.length ? `<details><summary>${authorCode.length} file${authorCode.length === 1 ? "" : "s"} marked as code · ${authorCode.filter((r) => r.reprocrowd.used).length} in use</summary>
+        <ul class="original-findings">${authorCode.map((r) => `<li><code>${esc(r.path)}</code>${r.reprocrowd.used ? "" : " (unticked)"}</li>`).join("")}</ul></details>` : "No files marked as code yet."}</div>` : ""}
       ${toolbar}
       <table class="tbl-list rp-inputs"><thead><tr><th title="Used">Use</th><th>File</th><th>Role</th><th>Note</th><th>Size</th><th></th></tr></thead>
         <tbody>${rows || `<tr><td colspan="6" class="muted">No input files yet.</td></tr>`}</tbody></table>

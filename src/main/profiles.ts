@@ -1,6 +1,6 @@
 // Pure validation/serialization for the trusted local profile editor. No IPC or process access here.
 import { isDeepStrictEqual } from "node:util";
-import { parse, stringify } from "smol-toml";
+import { parse, stringify, type TomlTable } from "smol-toml";
 
 export type ProfileKind = "llm" | "agent";
 export type Profile = {
@@ -85,17 +85,57 @@ export function configuredProfiles(text: string): Record<ProfileKind, Record<str
   return { llm: group("llm"), agent: group("agent") };
 }
 
+/** Change one boolean and keep the original text around it. Verify every candidate against the parsed TOML. */
+export function replaceSandboxEnforcement(text: string, enforce: boolean): string {
+  if (typeof enforce !== "boolean") throw new Error("Sandbox enforcement must be true or false.");
+  const expected = parse(text);
+  const run = expected.run ?? (expected.run = Object.create(null) as TomlTable);
+  if (typeof run !== "object" || Array.isArray(run) || run instanceof Date) throw new Error("Expected a run table in backend.toml.");
+  if (run.enforce_sandbox === enforce) return text;
+  const hadKey = Object.hasOwn(run, "enforce_sandbox");
+  run.enforce_sandbox = enforce;
+  const matches = (candidate: string) => {
+    try { return isDeepStrictEqual(parse(candidate), expected); } catch { return false; }
+  };
+  if (hadKey) {
+    // Works for table entries, dotted keys and inline tables, including quoted keys.
+    for (const match of text.matchAll(/(?:\benforce_sandbox|"enforce_sandbox"|'enforce_sandbox')\s*=\s*(true|false)\b/g)) {
+      const end = match.index + match[0].length;
+      const candidate = text.slice(0, end - match[1].length) + enforce + text.slice(end);
+      if (matches(candidate)) return candidate;
+    }
+  } else {
+    const eol = text.includes("\r\n") ? "\r\n" : "\n";
+    const setting = `enforce_sandbox = ${enforce}`;
+    const candidates = [
+      `${text}${text && !text.endsWith("\n") ? eol : ""}${eol}[run]${eol}${setting}${eol}`,
+      `run.${setting}${eol}${text}`,
+    ];
+    for (const header of text.matchAll(/^[ \t]*\[[ \t]*(?:run|"run"|'run')[ \t]*\][^\r\n]*(?:\r?\n|$)/gm)) {
+      const end = header.index + header[0].length;
+      candidates.unshift(text.slice(0, end) + (header[0].endsWith("\n") ? "" : eol) + setting + eol + text.slice(end));
+    }
+    for (const inline of text.matchAll(/(?:\brun|"run"|'run')\s*=\s*\{/g)) {
+      const end = inline.index + inline[0].length;
+      candidates.push(text.slice(0, end) + ` ${setting}${/^\s*\}/.test(text.slice(end)) ? " " : ","}` + text.slice(end));
+    }
+    const edited = candidates.find(matches);
+    if (edited !== undefined) return edited;
+  }
+  throw new Error("Couldn't edit sandbox enforcement in place. Set enforce_sandbox in the run table in the raw editor.");
+}
+
 /** The local settings transaction; injected I/O keeps rollback testable without Electron. */
 export async function applyProfileChange(previous: string, next: string, io: {
   backup(text: string): void; write(text: string): void; restart(): Promise<unknown>;
-}): Promise<string> {
+}, subject = "profile"): Promise<string> {
   io.backup(previous);
   try {
     io.write(next); // inside try: a failed or partial write is rolled back too
     await io.restart();
     return next;
   } catch (e) {
-    const reason = `The profile was not saved: ${(e as Error).message}.`;
+    const reason = `The ${subject} was not saved: ${(e as Error).message}.`;
     try {
       io.write(previous);
     } catch (err) {

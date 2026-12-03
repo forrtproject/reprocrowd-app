@@ -5,8 +5,8 @@ import { backendProblem } from "./backend";
 import { brandHtml } from "./brand";
 import { withProgress } from "./progress";
 import { settingsDialog } from "./settings";
-import type { ZenodoDeposit } from "./types";
-import { $, confirmDialog, esc, modal, pilotLabel, showError } from "./util";
+import type { PackageTrack, ZenodoDeposit } from "./types";
+import { $, confirmDialog, esc, modal, pilotLabel, showError, trackBadge } from "./util";
 import sticker from "../../resources/hex-sticker.gif";
 
 const STEPS: [string, string][] = [
@@ -332,7 +332,7 @@ function card(p: LibraryEntry) {
     <h3 class="pkg-title">${esc(p.title ?? p.path.split(/[\\/]/).pop())}${p.example ? ` <span class="badge example-badge" title="A bundled example reproduction">example</span>` : ""}</h3>
     ${doi ? `<p class="small"><a href="#" data-doi="${esc(doi)}">doi:${esc(doi)}</a></p>` : `<p class="small muted">No DOI</p>`}
     <p class="small muted mono path" title="${esc(p.path)}">${esc(p.path)}</p>
-    <p class="small">${p.missing ? `<span class="warn-inline">The folder is missing.</span>` : esc(counts || "Empty so far")}</p>
+    <p class="small">${trackBadge(p.track)} ${p.missing ? `<span class="warn-inline">The folder is missing.</span>` : esc(counts || "Empty so far")}</p>
     <p class="small deposit-line" data-dep-for="${esc(p.id)}"></p>
     <div class="actions">${p.missing ? "" : `<button class="btn-primary small-btn" data-open="${esc(p.id)}">Open</button><button data-reveal="${esc(p.id)}">Show folder</button>`}<button data-remove="${esc(p.id)}" title="Remove from the list (the files stay on disk)">Remove</button></div>
   </article>`;
@@ -469,6 +469,13 @@ async function creating<T>(dlg: HTMLDialogElement, run: () => Promise<T>): Promi
   }
 }
 
+const TRACK_CHOICES = `<fieldset class="track-choices"><legend>Reproduction track</legend>
+  <label class="inline"><input type="radio" name="track" value="recreation" aria-describedby="track-recreation-help" checked /> <b>Recreation (from paper &amp; data)</b></label>
+  <p id="track-recreation-help" class="hint">Rebuild the analysis from the methods in the paper and the study data.</p>
+  <label class="inline"><input type="radio" name="track" value="original_code" aria-describedby="track-original-help" /> <b>Original code (run authors' scripts)</b></label>
+  <p id="track-original-help" class="hint">Run the authors' scripts on their data and verify the reported results.</p>
+</fieldset>`;
+
 function newDialog() {
   const dlg = modal("dlg-new", `<form method="dialog">
     <h3>New from DOI</h3>
@@ -476,6 +483,7 @@ function newDialog() {
     <div id="nd-work" class="work-box" hidden></div>
     <div id="nd-jats" hidden></div>
     <div id="nd-records" hidden></div>
+    ${TRACK_CHOICES}
     <label>Folder <span class="row"><input name="folder" spellcheck="false" /><button type="button" id="nd-folder">Choose…</button></span></label>
     <p class="hint">The package is a folder of plain files (a Frictionless data package); the folder must be new or empty.</p>
     <div class="nd-progress" hidden></div>
@@ -595,7 +603,8 @@ function newDialog() {
     create.textContent = "Creating…";
     err("");
     try {
-      const r = await creating(dlg, () => host.createPackage({ doi: work!.doi, folder: folderIn.value.trim() }));
+      const track = q("[name=track]:checked").value as PackageTrack;
+      const r = await creating(dlg, () => host.createPackage({ doi: work!.doi, folder: folderIn.value.trim(), track }));
       dlg.close("create");
       openPackage(r.id);
     } catch (e2) {
@@ -614,6 +623,7 @@ function newFileDialog() {
     <p class="hint">Point ReproCrowd at a paper you already have. The text is extracted (PDF, DOCX and Markdown) and you work from it; no DOI or JATS XML is needed.</p>
     <p class="warn-soft small">A reproduction from a local file stays on your computer: it can't be deposited on Zenodo, since the file may be unpublished research (a draft or a manuscript under review). For a published paper, start from its DOI.</p>
     <label>Paper file <span class="row"><input name="file" placeholder="paper.pdf, paper.docx or paper.md" spellcheck="false" /><button type="button" id="nf-file">Choose…</button></span></label>
+    ${TRACK_CHOICES}
     <label>Folder <span class="row"><input name="folder" spellcheck="false" /><button type="button" id="nf-folder">Choose…</button></span></label>
     <p class="hint">The package is a folder of plain files (a Frictionless data package); the folder must be new or empty.</p>
     <div class="nd-progress" hidden></div>
@@ -659,7 +669,8 @@ function newFileDialog() {
     create.textContent = "Creating…";
     err("");
     try {
-      const r = await creating(dlg, () => host.createPackageFromFile({ path: fileIn.value.trim(), folder: folderIn.value.trim() }));
+      const track = q("[name=track]:checked").value as PackageTrack;
+      const r = await creating(dlg, () => host.createPackageFromFile({ path: fileIn.value.trim(), folder: folderIn.value.trim(), track }));
       dlg.close("create");
       openPackage(r.id);
     } catch (e2) {

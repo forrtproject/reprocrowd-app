@@ -2,6 +2,8 @@
 // the app's backend (status, output, its configuration: LLM and agent profiles, OpenAlex), and updates.
 import { profileEditor } from "./profiles";
 import { Config, host, UpdateStatus } from "./api";
+import { sandboxControls, sandboxPlatform } from "./isolation";
+import type { RunIsolationStatus } from "./types";
 import { confirmDialog, esc, modal, showError } from "./util";
 
 const ZENODO = { zenodo: "https://zenodo.org", sandbox: "https://sandbox.zenodo.org" } as const;
@@ -66,6 +68,10 @@ export async function settingsDialog(onSaved: (changed: boolean) => void, focus?
       <p class="backend-line small"></p>
       <div class="actions"><button type="button" id="be-restart">Restart</button><button type="button" id="be-log">Show output</button><button type="button" id="be-profiles">Coding and extraction profiles…</button></div>
       <pre class="log" id="be-log-text" hidden></pre>
+      <div class="sandbox-setting">
+        <label class="inline"><input type="checkbox" id="be-enforce-sandbox" aria-describedby="be-isolation" disabled /> Enforce OS sandbox for original-code runs</label>
+        <p id="be-isolation" class="hint" aria-live="polite">Checking OS sandbox availability…</p>
+      </div>
       <details ${focus === "backend" ? "open" : ""}><summary>Configuration: LLM and coding-agent profiles, OpenAlex</summary>
         <p class="hint">TOML, as in the backend's <code>config.example.toml</code>, without <code>[server]</code> and <code>[database]</code> (the app sets those). LLM calls and the coding agent run the commands configured here, e.g. Claude Code (<code>claude</code>) on your PATH.</p>
         <textarea class="mono big" name="becfg" spellcheck="false">${esc(cfg.backendConfig)}</textarea>
@@ -171,6 +177,41 @@ export async function settingsDialog(onSaved: (changed: boolean) => void, focus?
   });
 
   // ---------- backend ----------
+  const rawConfig = q<HTMLTextAreaElement>("[name=becfg]");
+  const enforce = q<HTMLInputElement>("#be-enforce-sandbox");
+  let isolation: RunIsolationStatus | undefined;
+  let isolationError = "";
+  let savingIsolation = false;
+  let isolationChanged = false;
+  let isolationSeq = 0;
+  const rawConfigEdited = () => rawConfig.value !== cfg.backendConfig.replace(/\r\n?/g, "\n");
+  const showIsolation = () => {
+    const controls = sandboxControls(isolation);
+    enforce.checked = controls.checked;
+    enforce.disabled = savingIsolation || !controls.editable || rawConfigEdited();
+    const line = q("#be-isolation");
+    if (!isolation) {
+      line.textContent = isolationError || "Checking OS sandbox availability…";
+      return;
+    }
+    const platform = sandboxPlatform(isolation.platform);
+    const capability = !controls.editable ? `Inactive on ${platform}` : isolation.available ? "Sandbox available" : "Sandbox unavailable";
+    line.innerHTML = `<span class="badge ${isolation.available ? "ok-badge" : "warn-badge"}">${esc(capability)}</span>
+      ${controls.editable ? `${esc(platform)} · ` : ""}<code>${esc(isolation.backend)}</code> · enforcement setting ${isolation.enforce_sandbox ? "on" : "off"}.
+      ${esc(isolation.detail)}
+      ${!controls.editable ? "" : rawConfigEdited() ? "Save or undo edits in the raw configuration to use this toggle." : "Changing this setting saves it and restarts the backend."}`;
+  };
+  const refreshIsolation = async (running: boolean) => {
+    const seq = ++isolationSeq;
+    isolation = undefined;
+    isolationError = "";
+    showIsolation();
+    const result = running ? await host.runIsolation().catch((e) => e as Error) : new Error("Start the backend to check the OS sandbox.");
+    if (seq !== isolationSeq) return;
+    if (result instanceof Error) isolationError = result.message;
+    else isolation = result;
+    showIsolation();
+  };
   const showBackend = async () => {
     const st = await host.backendStatus().catch(() => cfg.backend);
     const where = { bundled: "bundled with the app", development: "development checkout", custom: "custom start command" } as const;
@@ -180,8 +221,30 @@ export async function settingsDialog(onSaved: (changed: boolean) => void, focus?
         : st.state === "starting"
           ? "Starting…"
           : `<span class="warn-inline">${st.state === "failed" ? "Couldn't start" : "Not running"}</span>${st.message ? `: ${esc(st.message.split("\n")[0])}` : ""}`;
+    await refreshIsolation(st.state === "running");
   };
   showBackend();
+  rawConfig.addEventListener("input", showIsolation);
+  enforce.addEventListener("change", async () => {
+    const checked = enforce.checked;
+    if (savingIsolation || !sandboxControls(isolation).editable || rawConfigEdited()) return showIsolation();
+    savingIsolation = true;
+    enforce.disabled = true;
+    try {
+      if ((await host.runningJobs()).length && !(await confirmDialog("Restart the backend?", "<p>Running jobs will stop and be recorded as interrupted.</p>", "Stop jobs and save"))) return;
+      q("#be-isolation").textContent = "Saving and restarting…";
+      const text = await host.saveSandboxEnforcement(checked);
+      if (!rawConfigEdited()) rawConfig.value = text;
+      cfg.backendConfig = text;
+      if (dlg.open) isolationChanged = true;
+      else onSaved(false);
+    } catch (e) {
+      showError("Saving OS sandbox enforcement", e);
+    } finally {
+      savingIsolation = false;
+      if (dlg.open) await showBackend();
+    }
+  });
   q("#be-restart").addEventListener("click", async (e) => {
     const b = e.target as HTMLButtonElement;
     b.disabled = true;
@@ -197,6 +260,7 @@ export async function settingsDialog(onSaved: (changed: boolean) => void, focus?
   });
   q("#be-reset").addEventListener("click", () => {
     q<HTMLTextAreaElement>("[name=becfg]").value = cfg.defaultBackendConfig;
+    showIsolation();
   });
   q("#be-save").addEventListener("click", async (e) => {
     const b = e.target as HTMLButtonElement;
@@ -278,6 +342,9 @@ export async function settingsDialog(onSaved: (changed: boolean) => void, focus?
   upd.install.addEventListener("click", () => host.installUpdate().catch((err) => showError("Installing the update", err)));
   upd.page.addEventListener("click", () => updUrl && host.openUrl(updUrl).catch((err) => showError("Opening the release page", err)));
   dlg.addEventListener("close", () => window.clearTimeout(updPoll));
+  dlg.addEventListener("close", () => {
+    if (isolationChanged && dlg.returnValue !== "save") onSaved(false);
+  });
 
   if (focus) dlg.querySelector(`#set-${focus === "zenodo" ? "you" : focus}`)?.scrollIntoView();
 
