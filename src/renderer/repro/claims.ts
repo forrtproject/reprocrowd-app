@@ -76,6 +76,10 @@ export class ClaimsStep implements Step {
   /** The Runs view: a tab per claim run. Its element is kept between draws, so its panels keep their state. */
   private runsHost = document.createElement("div");
   readonly runs: RunView;
+  /** The Runs view was on screen at the last draw (showing it again refreshes the list and the shown record). */
+  private runsShown = false;
+  /** The poll interval the wizard last armed. */
+  private armedMs = 0;
 
   constructor(private w: Wizard) {
     const step = this;
@@ -123,13 +127,20 @@ export class ClaimsStep implements Step {
 
   /** Forwarded to the old screen on show (the run and code screens follow their jobs). */
   pollMs() {
-    return this.legacy?.step.pollMs?.() ?? (this.view === "runs" ? 1500 : 3000);
+    return (this.armedMs = this.rate());
+  }
+
+  /** Fast only while the Runs view follows a live run; otherwise polling does nothing. */
+  private rate() {
+    return this.legacy?.step.pollMs?.() ?? (this.view === "runs" && this.runs.live ? 1500 : 3000);
   }
 
   /** The old screen, when one is open; or the Runs view, which follows its live runs. */
   async poll() {
     if (this.legacy) return void (await this.legacy.step.poll?.());
-    if (this.view === "runs" && this.runsHost.isConnected && (await this.runs.poll())) this.runs.draw();
+    if (this.view !== "runs" || !this.runsHost.isConnected) return;
+    if (this.runs.live && (await this.runs.poll())) this.runs.draw();
+    if (this.rate() !== this.armedMs) this.w.repoll();
   }
 
   // ---------- data ----------
@@ -174,6 +185,8 @@ export class ClaimsStep implements Step {
   // ---------- drawing ----------
 
   draw(body: HTMLElement) {
+    const wasRuns = this.runsShown;
+    this.runsShown = false;
     if (this.legacy) {
       const kind = this.legacy.kind;
       this.legacy.step.draw(body);
@@ -236,8 +249,9 @@ export class ClaimsStep implements Step {
       return;
     }
     if (this.view === "runs") {
+      this.runsShown = true;
       main.replaceChildren(this.runsHost);
-      return this.runs.draw();
+      return wasRuns ? this.runs.draw() : this.runs.shown();
     }
     if (this.view === "reader") return this.drawReader(main);
     if (this.view === "table") return this.drawTable(main, rows);

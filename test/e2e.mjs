@@ -587,6 +587,7 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
     assert.ok(rec.commit, "the record has the commit its files are read at");
     return { rec, c1: fs.readFileSync(path.join(folder, "claims", "C1.py"), "utf8") };
   };
+  const codeScroll = () => win.evaluate(() => document.querySelector("#rv-code")?.parentElement?.scrollTop ?? -1);
   const codeText = () => win.evaluate(() => [...document.querySelectorAll("#rv-code .ln")].map((e) => e.textContent).join("\n"));
   const first = await claimRun();
   await win.locator("#route button").nth(0).click(); // reload the claims step
@@ -602,6 +603,7 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await until("claims/C1.py as committed, in the code panel", async () => (await codeText()).trimEnd() === first.c1.trimEnd());
   await win.waitForSelector("#rv-pipe-term");
   assert.equal(await win.locator("#rv-agent-term").count(), 0, "the fake agent ran no Bash command, so its terminal never appears");
+  assert.ok((await win.locator("#rv-code .ln.chg").count()) > 0, "the lines the agent wrote are tinted");
   await shot("04f-run-view");
 
   // Review Focus 4: a second run of C1; the tab's Earlier runs menu lists both records, and each shows its own files.
@@ -610,13 +612,23 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await win.click("#rv-earlier summary");
   await win.waitForFunction(() => document.querySelectorAll("#rv-earlier [data-earlier]").length === 2);
   assert.deepEqual(await win.locator("#rv-earlier [data-earlier]").evaluateAll((els) => els.map((e) => e.dataset.earlier)), [second.rec.id, first.rec.id], "newest first");
+  // the first run's code, scrolled down: the second run opens at its own top, and the first comes back where it was
+  const firstTop = await win.evaluate(() => {
+    const el = document.querySelector("#rv-code").parentElement;
+    el.scrollTop = el.scrollHeight;
+    return el.scrollTop;
+  });
+  assert.ok(firstTop > 0, "the claim file is longer than its panel");
   await win.click(`#rv-earlier [data-earlier="${second.rec.id}"]`);
   await win.waitForSelector(`#rv-tabs .rv-tab.on[data-run="${second.rec.id}"] .rv-dot.d-ok`);
   await until("the second run's claims/C1.py", async () => (await codeText()).trimEnd() === second.c1.trimEnd());
+  assert.equal(await codeScroll(), 0, "a tab does not take over another tab's scroll position");
+  assert.ok((await win.locator("#rv-code .ln.chg").count()) > 0, "the second run's lines are tinted");
   await win.click("#rv-earlier summary");
   await win.click(`#rv-earlier [data-earlier="${first.rec.id}"]`);
   await win.waitForSelector(`#rv-tabs .rv-tab.on[data-run="${first.rec.id}"]`);
   await until("the first run's claims/C1.py, as it was when it ran", async () => (await codeText()).trimEnd() === first.c1.trimEnd());
+  assert.ok(Math.abs((await codeScroll()) - firstTop) <= 2, `the first run is back at its own scroll position (${await codeScroll()} vs ${firstTop})`);
   await win.click("#cl-view [data-view=review]");
   await win.waitForSelector(".cl-tree .cl-item[data-id=C1]");
 

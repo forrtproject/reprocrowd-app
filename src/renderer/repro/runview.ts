@@ -19,6 +19,7 @@ export interface RunViewCtx {
 
 const NO_GIT = "This package has no git history, so these are the files as they are now.";
 const NO_COMMIT = "No commit was recorded for this run, so these are the files as they are now.";
+const OUTSIDE = "This file is outside the package, so it is not shown.";
 const EDITS = new Set(["Write", "Edit", "MultiEdit"]);
 const STAGES = [["script", "Script"], ["codegen", "Coding agent"], ["run", "Run"], ["report", "Report"]] as const;
 const STAGE_INDEX: Record<ClaimRun["stage"], number> = { script: 0, codegen: 1, run: 2, done: 3 };
@@ -67,6 +68,14 @@ class RunTab {
   note = "";
   /** This claim's records (the Earlier runs menu), newest first. */
   earlier?: ClaimRun[];
+  /** Paths the agent named outside the package: a tab with a note, never fetched. */
+  outside = new Set<string>();
+  /** A live run's files as they were before the agent touched them (the claim's and the prepare file), the first
+   *  version the tint compares with; read during the script stage and once when the agent starts. */
+  base = new Map<string, string>();
+  baseAtCodegen = false;
+  /** The package's files when the agent started: a path not among them is new, so all its lines tint. */
+  existing?: Set<string>;
   constructor(readonly id: string) {}
 }
 
@@ -80,6 +89,10 @@ export class RunView {
   private polling?: Promise<boolean>;
   private again = false;
   private scroll = new Map<string, { top: number; end: boolean }>();
+  /** The run whose panels are in the DOM (their scroll positions are saved under it). */
+  private drawnRun = "";
+  /** Records to fetch at the next poll although they have ended (a tab just shown: it may have been reported since). */
+  private refetch = new Set<string>();
 
   /** onChange: the open tabs changed (the window saves its state). */
   constructor(private host: HTMLElement, private ctx: RunViewCtx, private onChange: () => void = () => {}) {}
@@ -101,6 +114,24 @@ export class RunView {
     return this.tab(this.st.activeRun);
   }
 
+  /** Something to follow: an open run still running (or not loaded yet), or the shown run's jobs not fully read. */
+  get live(): boolean {
+    const a = this.active;
+    if (a && ((a.codegen && !a.codegen.complete) || (a.run && !a.run.complete))) return true;
+    return this.st.openRuns.some((id) => {
+      const t = this.tabs.get(id);
+      return t?.rec ? t.rec.status === "running" : !t?.error;
+    });
+  }
+
+  /** The view was brought on screen: list the runs again and refresh the shown record (it may have been reported). */
+  shown() {
+    this.recent = undefined;
+    if (this.st.activeRun) this.refetch.add(this.st.activeRun);
+    this.draw();
+    this.refresh();
+  }
+
   /** Show the run's tab (adding it if it isn't open). */
   open(runId: string) {
     if (!this.st.openRuns.includes(runId)) this.st.openRuns.push(runId);
@@ -109,6 +140,7 @@ export class RunView {
 
   private activate(runId: string) {
     this.st.activeRun = runId;
+    this.refetch.add(runId);
     this.menuOpen = false;
     this.onChange();
     this.draw();
@@ -123,6 +155,7 @@ export class RunView {
     ids.splice(i, 1);
     if (this.st.activeRun === runId) this.st.activeRun = ids[Math.min(i, ids.length - 1)] ?? "";
     this.tabs.delete(runId);
+    if (!ids.length) this.recent = undefined;
     this.onChange();
     this.draw();
     this.refresh();
@@ -179,8 +212,9 @@ export class RunView {
     }
     for (const id of this.st.openRuns) {
       const t = this.tab(id);
-      // an ended run changes no more, except the shown one being marked reported
-      if (t.rec && t.rec.status !== "running" && (id !== this.st.activeRun || t.rec.reported_at || t.rec.status !== "succeeded")) continue;
+      // an ended run changes no more, except being marked reported: refetched when its tab or the view is shown
+      if (t.rec && t.rec.status !== "running" && !this.refetch.has(id)) continue;
+      this.refetch.delete(id);
       try {
         const rec = await pkg.get<ClaimRun>(`/claim-runs/${encodeURIComponent(id)}`);
         if (rec.updated_at !== t.rec?.updated_at || rec.status !== t.rec?.status) changed = true;
@@ -202,7 +236,7 @@ export class RunView {
     if (rec.codegen_job && t.codegen?.id !== rec.codegen_job) t.codegen = new Follow(rec.codegen_job);
     if (rec.run_job && t.run?.id !== rec.run_job) t.run = new Follow(rec.run_job);
     for (const f of [t.codegen, t.run]) if (f) changed = (await f.poll().catch(() => false)) || changed;
-    if (t.codegen) changed = (await this.edits(t)) || changed;
+    changed = (await this.edits(t)) || changed;
     if (t.earlier === undefined) changed = (await this.loadEarlier(t)) || changed;
     return changed;
   }
@@ -215,29 +249,35 @@ export class RunView {
     return true;
   }
 
-  /** The agent's edits: a file tab per path; while the agent works, each file is read from disk after an edit of it.
-   *  Once its job has ended, the files are read at the run's commit. */
+  /** The agent's edits: a file tab per path; while the agent works, each file is read from disk after an edit of it
+   *  (once per poll, however many edits came in). Once its job has ended, the files are read at the run's commit. */
   private async edits(t: RunTab): Promise<boolean> {
-    const cg = t.codegen!;
-    const events = cg.events;
+    const rec = t.rec!;
+    const cg = t.codegen;
+    const events = cg?.events ?? [];
     let changed = false;
     const paths = new Map<string, string>();
     for (const e of events) if (e.kind === "tool_use" && e.tool && EDITS.has(e.tool) && e.tool_use_id && e.input?.file_path) paths.set(e.tool_use_id, e.input.file_path);
-    const live = cg.live && !t.settled;
+    const live = rec.status === "running" && (rec.stage === "script" || rec.stage === "codegen") && (!cg || cg.live) && !t.settled;
+    const toRead = new Set<string>();
     for (; t.seen < events.length; t.seen++) {
       const e = events[t.seen];
       const raw = e.tool_use_id ? paths.get(e.tool_use_id) : undefined;
       if (!raw) continue;
-      const path = await this.rel(raw);
+      const { path, outside } = await this.rel(raw);
       if (e.kind === "tool_use") {
         if (!t.files.includes(path)) t.files.push(path);
+        if (outside) {
+          t.outside.add(path);
+          t.fileError.set(path, OUTSIDE);
+        }
         t.activeFile = path;
         changed = true;
-      } else if (e.kind === "tool_result" && live && !e.is_error) {
-        changed = (await this.readLive(t, path)) || changed;
-      }
+      } else if (e.kind === "tool_result" && live && !e.is_error && !outside) toRead.add(path);
     }
-    const rec = t.rec!;
+    if (live) await this.readBases(t);
+    for (const path of toRead) changed = (await this.readLive(t, path)) || changed;
+    if (!cg) return changed;
     // the record has its commit once the code generation's end is written to it
     const final = !cg.live && (!!rec.commit || rec.status !== "running" || rec.stage !== "codegen");
     const at = rec.commit ?? "disk";
@@ -248,12 +288,43 @@ export class RunView {
     return changed;
   }
 
-  /** A package-relative path: the agent may name files by their absolute path in the package folder. */
-  private async rel(p: string): Promise<string> {
-    if (!p.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(p)) return p.replace(/^\.\//, "");
-    this.folder ??= await host.info().then((i) => i.folder.replace(/[\\/]+$/, "")).catch(() => "");
-    const f = this.folder;
-    return f && (p.startsWith(f + "/") || p.startsWith(f + "\\")) ? p.slice(f.length + 1).replace(/\\/g, "/") : p;
+  /** The first versions of a live run's files, before the agent edits them: the claim's file and the prepare file
+   *  (written by the script stage, so read again while it lasts), and which files exist when the agent starts. */
+  private async readBases(t: RunTab) {
+    const rec = t.rec!;
+    if (rec.stage === "codegen" && t.baseAtCodegen) return;
+    const ext = String(rec.settings?.template ?? "").toLowerCase() === "r" ? "R" : "py";
+    for (const path of [`claims/${rec.claim}.${ext}`, `prepare.${ext}`]) {
+      if (t.files.includes(path)) continue; // the agent has touched it: too late to read its first version
+      const text = await pkg.text(this.fileUrl(path)).catch((e) => (e instanceof ApiError && e.code === "not_found" ? "" : undefined));
+      if (text === undefined) t.base.delete(path);
+      else t.base.set(path, text);
+    }
+    if (rec.stage === "codegen") {
+      const files = await pkg.get<{ path: string }[]>("/files").catch(() => undefined);
+      if (files) t.existing = new Set(files.map((f) => f.path));
+      t.baseAtCodegen = true;
+    }
+  }
+
+  /** A package-relative path, or `outside` when it does not resolve inside the package (it is then never fetched). The
+   *  agent may name files by their absolute path in the package folder. */
+  private async rel(p: string): Promise<{ path: string; outside: boolean }> {
+    let s = p.replace(/\\/g, "/");
+    if (s.startsWith("/") || /^[A-Za-z]:\//.test(s)) {
+      this.folder ??= await host.info().then((i) => i.folder.replace(/\\/g, "/").replace(/\/+$/, "")).catch(() => "");
+      const f = this.folder;
+      if (!f || !s.startsWith(f + "/")) return { path: p, outside: true };
+      s = s.slice(f.length + 1);
+    }
+    const parts: string[] = [];
+    for (const seg of s.split("/")) {
+      if (!seg || seg === ".") continue;
+      if (seg !== "..") parts.push(seg);
+      else if (!parts.length) return { path: p, outside: true };
+      else parts.pop();
+    }
+    return parts.length ? { path: parts.join("/"), outside: false } : { path: p, outside: true };
   }
 
   private fileUrl(path: string) {
@@ -263,8 +334,9 @@ export class RunView {
   private async readLive(t: RunTab, path: string): Promise<boolean> {
     try {
       const text = await pkg.text(this.fileUrl(path));
-      const prev = t.text.get(path);
-      if (prev === text) return false;
+      // the previous version: the last one read, else the one from before the agent started (a new file: empty)
+      const prev = t.text.get(path) ?? t.base.get(path) ?? (t.existing && !t.existing.has(path) ? "" : undefined);
+      if (t.text.get(path) === text) return false;
       t.changed.set(path, prev === undefined ? new Set() : changedLines(prev, text));
       t.text.set(path, text);
       t.fileError.delete(path);
@@ -278,8 +350,9 @@ export class RunView {
   private async readFinal(t: RunTab, at: string) {
     const before = t.codegen?.job?.result?.type === "codegen" ? t.codegen.job.result.commit_before : null;
     let disk = at === "disk";
-    t.note = disk ? NO_COMMIT : "";
+    t.note = disk ? ((await this.noGit(t)) ? NO_GIT : NO_COMMIT) : "";
     for (const path of t.files) {
+      if (t.outside.has(path)) continue;
       let text: string | undefined;
       try {
         if (!disk) {
@@ -305,6 +378,19 @@ export class RunView {
       t.text.set(path, text);
     }
     t.settled = at;
+  }
+
+  /** A run without a commit: is that because the package has no git? The code generation says so (its git note);
+   *  without it, asking for a file at a commit answers git_unavailable only in a package without git. */
+  private async noGit(t: RunTab): Promise<boolean> {
+    const r = t.codegen?.job?.result;
+    if (r?.type === "codegen" && r.git_note) return true;
+    const path = t.files.find((p) => !t.outside.has(p));
+    if (!path) return false;
+    return pkg.text(this.fileUrl(path), { at: "0".repeat(40) }).then(
+      () => false,
+      (e) => e instanceof ApiError && e.code === "git_unavailable",
+    );
   }
 
   // ---------- drawing ----------
@@ -493,12 +579,12 @@ export class RunView {
 
   /** Scroll positions survive a redraw; a log or the agent's messages follow their end unless scrolled up. */
   private keepScroll() {
-    const run = this.st.activeRun;
+    const run = this.drawnRun;
     this.host.querySelectorAll<HTMLElement>("[data-scroll]").forEach((el) => this.scroll.set(`${run}|${el.dataset.scroll}`, { top: el.scrollTop, end: nearEnd(el) }));
   }
 
   private restoreScroll() {
-    const run = this.st.activeRun;
+    const run = (this.drawnRun = this.active?.id ?? "");
     this.host.querySelectorAll<HTMLElement>("[data-scroll]").forEach((el) => {
       const k = this.scroll.get(`${run}|${el.dataset.scroll}`);
       const follow = !!el.dataset.follow;
