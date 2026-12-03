@@ -268,6 +268,16 @@ def test_results_are_needed_unless_blocked(confined, pkg_a, tmp_path):
     problem(confined.put(url + "/report", json={}), 409, "results_missing")
 
 
+def test_all_failed_entrypoints_block_unmapped_targets(confined, pkg_a, tmp_path):
+    """When every enabled script fails or blocks, unmapped targets are still blocked without listing produces_targets."""
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": "raise RuntimeError('boom')\n"}, mappings=[])
+    assert run_job(confined, pkg_a, url, runs=1)["status"] == "failed"
+    v = verdict_of(confined, url)
+    assert (v["package_status"], claim(v)["status"], claim(v)["blocker_code"]) == ("blocked", "unverifiable_blocked", "entrypoint_failed")
+    assert report(confined, url)["comparison"] is None
+    assert confined.put(url + "/archive").status_code == 201
+
+
 # ---------- repairs ----------
 
 

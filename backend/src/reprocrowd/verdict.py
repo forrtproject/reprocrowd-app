@@ -426,8 +426,13 @@ class _Context:
 def _blocker_for(c: _Context, t: Target, entrypoints: set[str]) -> tuple[str, str] | None:
     if c.no_code:
         return c.no_code
-    if c.run is not None:
-        for e in sorted(entrypoints):
+    if c.run is not None and c.spec is not None:
+        check = sorted(entrypoints)
+        if not check:
+            enabled = [e.id for e in c.spec.entrypoints if e.enabled]
+            if enabled and not any(c.records.get(e) and c.records[e].status == "succeeded" for e in enabled):
+                check = sorted(enabled)
+        for e in check:
             rec, ep = c.records.get(e), next((x for x in c.spec.entrypoints if x.id == e), None)
             if ep is None or not ep.enabled:
                 continue
