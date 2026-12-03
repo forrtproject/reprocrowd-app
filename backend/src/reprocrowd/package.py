@@ -29,6 +29,7 @@ MANIFEST = "datapackage.json"
 CONTROL = re.compile(f"[{CONTROL_CHARS}]")
 _locks: dict[str, threading.RLock] = {}
 _locks_guard = threading.Lock()
+_saved: dict[str, bytes] = {}  # package folder → its manifest as this service last wrote it
 
 
 def slug(s: str, max_len: int = 48) -> str:
@@ -77,7 +78,13 @@ class Package:
             raise ApiError(410, "package_missing", f"{self.root / MANIFEST} no longer exists")
 
     def save(self, m: Manifest) -> None:
-        atomic_write(self.root / MANIFEST, dump_json(m))
+        data = dump_json(m)
+        atomic_write(self.root / MANIFEST, data)
+        _saved[str(self.root)] = data
+
+    def last_saved(self) -> bytes | None:
+        """The manifest as this service last wrote it: anything else on disk was written by something else (an agent)."""
+        return _saved.get(str(self.root))
 
     @contextmanager
     def edit(self) -> Iterator[Manifest]:

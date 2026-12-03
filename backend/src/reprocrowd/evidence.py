@@ -18,10 +18,14 @@ def digest(pkg: Package, path: str) -> str | None:
 def snapshot(pkg: Package) -> dict[str, str]:
     m = pkg.load()
     if m.reprocrowd.track == "original_code":
-        from .original_code import used_inputs
+        from .original_code import load_spec, ported_paths, used_inputs
 
         paths = {"results_schema.json", "original_code.json", "repairs.json", "REPRODUCTION-NOTES.txt"}
         paths.update(r.path for r in used_inputs(m))
+        try:  # only the translations a run would stage: an unused draft under ports/ changes nothing
+            paths.update(ported_paths(load_spec(pkg), enabled_only=True))
+        except ValueError:
+            pass  # an unreadable original_code.json has another hash than the run's, and the verdict reports it
         return {p: h for p in sorted(paths) if (h := digest(pkg, p)) is not None}
     paths = {"results_schema.json", "analysis_plan.json"}
     paths |= {r.path for r in m.resources if (r.reprocrowd.kind in ("script", "code") or

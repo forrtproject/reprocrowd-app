@@ -1,0 +1,469 @@
+"""The assistant of an original-code package: a coding agent that looks for what stops the authors' code from running, and prepares
+what a person then reviews: repairs, translations of scripts whose runtime is missing (ports/), settings.
+
+The agent works in the package folder, so it could write anything there. Nothing depends on it behaving: when it has ended, the server
+undoes every change to what it may not change (inputs, outputs, records, frozen targets, the manifest …) and fails the job, and
+admits the rest only through the server's own checks, as proposals. An agent approves nothing: not a repair, not a translation,
+not a mapping. What was undone is kept in jobs/<id>/rejected/.
+
+Without ``allow_install`` the agent can only read and edit. With it, it gets the profile's command-running tools to install packages;
+that is not a sandbox, which is why it is asked for explicitly.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, NamedTuple
+
+from pydantic import ValidationError
+
+from . import curation, deps, discovery, evidence, files, gitrepo, jobs, original_code, repairs, verdict
+from .codegen import agent_profile, command
+from .config import AgentProfile, settings
+from .errors import ApiError, conflict
+from .package import MANIFEST, Package, atomic_write, sha256_file
+from .providers import exec_restriction, terminal_error
+from .schemas.jobs import Job, OriginalCodeAssistResult, RunResult
+from .schemas.manifest import Manifest
+from .schemas.original_code import PORTS, ExtractionMapping, OriginalCodeSpec, RepairPatch
+from .scripts import _env
+
+#: Folders whose every file is checked, hidden and unregistered ones too, and which git holds completely.
+_TREES = ("inputs", "outputs")
+#: What an agent says about a repair; everything else in repairs.json is the server's.
+_PROPOSAL = ("target_file", "edits", "category", "output_changing", "working_dir", "target_input_resource", "rationale")
+_MAX_JSON = 60_000
+
+
+# ---------- the prompt ----------
+
+
+def _clip(text: str) -> str:
+    return text if len(text) <= _MAX_JSON else text[:_MAX_JSON] + "\n… (cut; read the file)"
+
+
+def agent_prompt(pkg: Package, *, allow_install: bool, instructions: str = "") -> str:
+    report = discovery.discover(pkg)
+    frozen = curation.load_frozen(pkg)
+    targets = frozen.results if frozen else [t for t, _ in curation.Curation(pkg, "targets").effective()]
+    run = evidence.latest_run(pkg)
+    records = run.result.entrypoints if run and isinstance(run.result, RunResult) else []
+    spec, stored = pkg.path(original_code.FILE), pkg.path(repairs.FILE)
+    scope = settings().run_dependency_install_scope
+    root = pkg.root.resolve()
+    return _env().get_template("_ORIGINAL_CODE_AGENT.md.j2").render(
+        report=report, unavailable=[r.name for r in report.runtimes if not r.available], run=run,
+        run_error=verdict.public_text(pkg, run.error) if run else "", records=[e.model_copy(update={"error": verdict.public_text(pkg, e.error) if e.error else None}) for e in records],
+        targets=[curation.blinded(t) for t in targets], allow_install=allow_install, scope=scope, repository=deps.R_REPOSITORY,
+        r_lib=root / deps.LIBS["r"], py_lib=root / deps.LIBS["python"], instructions=instructions.strip(),
+        spec=_clip(spec.read_text(encoding="utf-8")) if spec.is_file() else "(none yet)",
+        repairs=_clip(stored.read_text(encoding="utf-8")) if stored.is_file() else "(none yet)")
+
+
+class Plan(NamedTuple):
+    name: str
+    profile: AgentProfile
+    tools: list[str]
+    argv: list[str]
+    prompt: str
+    env: dict[str, str]
+
+
+def plan(pkg: Package, *, profile: str | None = None, model: str | None = None, allow_install: bool = False, instructions: str = "") -> Plan:
+    """What the job would run; nothing is written."""
+    original_code.require_track(pkg)
+    name, prof = agent_profile(profile)
+    tools, argv, env = command(name, prof, allow_exec=allow_install, model=model)
+    return Plan(name, prof, tools, argv, agent_prompt(pkg, allow_install=allow_install, instructions=instructions), env)
+
+
+# ---------- the state before the agent ----------
+
+
+def _tree(root: Path) -> dict[str, str]:
+    """relative path → what is there, of everything but folders below ``root``; links are never followed."""
+    out: dict[str, str] = {}
+    if root.is_symlink() or not root.is_dir():
+        return out
+    for current, dirs, names in os.walk(root):
+        for name in [*dirs, *names]:
+            p = Path(current) / name
+            rel = p.relative_to(root).as_posix()
+            if p.is_symlink():
+                out[rel] = f"link:{os.readlink(p)}"
+            elif p.is_file():
+                out[rel] = f"sha256:{sha256_file(p)}"
+            elif not p.is_dir():
+                out[rel] = "special"
+    return out
+
+
+def _sizes(root: Path) -> dict[str, tuple[int, int]]:
+    return {p.relative_to(root).as_posix(): (st.st_size, st.st_mtime_ns) for p in root.rglob("*") if not p.is_dir() and (st := p.lstat())}
+
+
+def _records(pkg: Package, jid: str) -> dict[str, bytes]:
+    """The records of the package's jobs (not of this one): what a verdict rests on. They are not in git."""
+    found = [p for pattern in ("job-*.json", "job-*/attempt.json", "job-*/extraction*.json") for p in pkg.path("jobs").glob(pattern)]
+    return {p.relative_to(pkg.root).as_posix(): p.read_bytes() for p in found
+            if jid not in (p.stem, p.parent.name) and p.is_file() and not p.is_symlink()}
+
+
+def _read(path: Path) -> bytes | None:
+    return path.read_bytes() if path.is_file() and not path.is_symlink() else None
+
+
+def _git_state(pkg: Package) -> dict[str, bytes]:
+    """What git needs to find its objects (not the index, which a CLI's own git status may rewrite)."""
+    dot = pkg.root / ".git"
+    if dot.is_symlink():
+        return {}
+    found = [dot / "HEAD", dot / "config", dot / "packed-refs", *(dot / "refs").rglob("*")]
+    return {p.relative_to(pkg.root).as_posix(): p.read_bytes() for p in found if p.is_file() and not p.is_symlink()}
+
+
+def _used(m: Manifest) -> list[tuple[str, str]]:
+    return [(r.path, r.hash) for r in original_code.used_inputs(m)]
+
+
+@dataclass
+class Before:
+    """What the package was when the agent started, and what the server found afterwards."""
+
+    jid: str
+    commit: str
+    manifest: Manifest
+    fingerprint: str
+    trees: dict[str, dict[str, str]]
+    records: dict[str, bytes]
+    git: dict[str, bytes]
+    libs: dict[str, tuple[int, int]]
+    ports: set[str]
+    spec: bytes | None
+    repairs: bytes | None
+    violations: list[str] = field(default_factory=list)
+    rejected: list[str] = field(default_factory=list)
+    proposed: list[str] = field(default_factory=list)
+
+
+def _ports(pkg: Package) -> set[str]:
+    return {PORTS + rel for rel in _tree(pkg.path("ports"))}
+
+
+def _snapshot(pkg: Package, jid: str, commit: str) -> Before:
+    trees = {t: _tree(pkg.path(t)) for t in _TREES}
+    for tree in _TREES:
+        held = gitrepo.blob_ids(pkg, commit, tree)
+        lost = [rel for rel, state in trees[tree].items() if state.startswith("sha256:")
+                and ((known := held.get(f"{tree}/{rel}")) is None or known != gitrepo.blob_id(pkg.path(f"{tree}/{rel}"), known))]
+        if lost:
+            raise conflict("package_invalid", f"git doesn't hold the exact bytes of {tree}/{lost[0]}, so a change couldn't be undone", {"files": lost[:50]})
+    libs = pkg.path(deps.FOLDER)
+    return Before(jid=jid, commit=commit, manifest=pkg.load(), fingerprint=original_code.bundle_fingerprint(pkg), trees=trees,
+                  records=_records(pkg, jid), git=_git_state(pkg), libs=_sizes(libs) if libs.is_dir() else {}, ports=_ports(pkg),
+                  spec=_read(pkg.path(original_code.FILE)), repairs=_read(pkg.path(repairs.FILE)))
+
+
+# ---------- undoing what an agent may not change ----------
+
+
+def _set_aside(pkg: Package, b: Before, rel: str) -> None:
+    """Move a file out of the way, to jobs/<id>/rejected/; links are just removed."""
+    p = pkg.path(rel)
+    if p.is_symlink():
+        p.unlink()
+    elif p.exists():
+        dest = pkg.path(f"jobs/{b.jid}/rejected/{rel}")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(p, dest)
+
+
+def _restore(pkg: Package, b: Before, rel: str, digest: str) -> None:
+    """Put back a file as the commit before the job has it; a violation if that isn't possible."""
+    data = gitrepo.blob(pkg, b.commit, rel)
+    if data is None or repairs._sha(data) != digest:
+        b.violations.append(f"{rel} could not be restored; restore it before anything else")
+        return
+    p = pkg.path(rel)
+    for parent in reversed(p.parents):  # a file or a link where a folder was
+        if parent.is_relative_to(pkg.root) and parent != pkg.root and (parent.is_symlink() or (parent.exists() and not parent.is_dir())):
+            parent.unlink()
+    if p.is_dir() and not p.is_symlink():
+        shutil.rmtree(p)
+    atomic_write(p, data)
+
+
+def _undo_git(pkg: Package, b: Before) -> None:
+    """First of all: everything else is restored from git. Its objects are named by their content, so they can be lost, not forged."""
+    dot = pkg.root / ".git"
+    if dot.is_symlink():
+        dot.unlink()
+    if not (dot / "objects").is_dir():
+        b.violations.append(".git was removed")
+        return
+    now = _git_state(pkg)
+    for rel in sorted(b.git.keys() | now.keys()):
+        if b.git.get(rel) != now.get(rel):
+            b.violations.append(f"{rel} was changed")
+            _put_back(pkg, rel, b.git.get(rel))
+
+
+def _undo_manifest(pkg: Package, b: Before) -> Manifest:
+    """The server writes the manifest, the agent doesn't: what the server last wrote counts (it may have changed the package
+    meanwhile, when the user asked for it)."""
+    trusted = pkg.last_saved()
+    if trusted is not None and _read(pkg.path(MANIFEST)) != trusted:
+        b.violations.append(f"{MANIFEST} was changed")
+        _set_aside(pkg, b, MANIFEST)
+        atomic_write(pkg.path(MANIFEST), trusted)
+    return pkg.load()
+
+
+def _undo_tree(pkg: Package, b: Before, m: Manifest, tree: str) -> None:
+    root = pkg.path(tree)
+    if root.is_symlink() or (root.exists() and not root.is_dir()):
+        root.unlink()
+    before, after = b.trees[tree], _tree(root)
+    registered, was = {r.path: r.hash for r in m.resources}, {r.path for r in b.manifest.resources}
+    wrong = []
+    for rel in sorted(before.keys() | after.keys()):
+        path = f"{tree}/{rel}"
+        if before.get(rel) == after.get(rel):
+            continue
+        if rel not in before and registered.get(path) == after[rel]:
+            continue  # added through the app while the agent worked
+        if rel not in after and path in was and path not in registered:
+            continue  # deleted through the app
+        wrong.append(rel)
+    for rel in wrong:
+        b.violations.append(f"{tree}/{rel} was {'created' if rel not in before else 'deleted' if rel not in after else 'changed'}")
+        if rel in after:
+            _set_aside(pkg, b, f"{tree}/{rel}")
+    for rel in wrong:
+        if rel in before:
+            if before[rel].startswith("link:"):
+                os.symlink(before[rel].removeprefix("link:"), pkg.path(f"{tree}/{rel}"))
+            else:
+                _restore(pkg, b, f"{tree}/{rel}", before[rel])
+
+
+def _undo_resources(pkg: Package, b: Before, m: Manifest) -> None:
+    """Every registered file that isn't code or the two files the agent may propose in is as the manifest says."""
+    for r in m.resources:
+        if r.reprocrowd.kind in ("code", "script") or r.path == original_code.FILE or r.path.startswith(tuple(f"{t}/" for t in _TREES)):
+            continue
+        p = pkg.path(r.path)
+        if _read(p) is not None and original_code.file_digest(pkg, r.path) == r.hash:
+            continue
+        if b.manifest.get(r.name) and b.manifest.get(r.name).hash != r.hash:
+            b.violations.append(f"{r.path} was changed, and is newer than the commit before the job")
+            continue
+        b.violations.append(f"{r.path} was changed")
+        _set_aside(pkg, b, r.path)
+        _restore(pkg, b, r.path, r.hash)
+
+
+def _undo_records(pkg: Package, b: Before) -> None:
+    now = _records(pkg, b.jid)
+    for rel in sorted(b.records.keys() | now.keys()):
+        if b.records.get(rel) == now.get(rel):
+            continue
+        b.violations.append(f"{rel} was {'created' if rel not in b.records else 'changed'}")
+        _set_aside(pkg, b, rel)
+        if rel in b.records:
+            atomic_write(pkg.path(rel), b.records[rel])
+
+
+def _undo_libraries(pkg: Package, b: Before) -> None:
+    folder = pkg.path(deps.FOLDER)
+    if folder.is_symlink():
+        b.violations.append(f"{deps.FOLDER} was replaced by a link")
+        folder.unlink()
+    elif (_sizes(folder) if folder.is_dir() else {}) != b.libs:
+        # they aren't in git, so they can't be put back; runs must not use them either
+        b.violations.append(f"{deps.FOLDER} was changed without permission to install packages; it was moved away, so install the packages again")
+        _set_aside(pkg, b, deps.FOLDER)
+
+
+# ---------- admitting what it proposes ----------
+
+
+def _put_back(pkg: Package, rel: str, data: bytes | None) -> None:
+    p = pkg.path(rel)
+    if p.is_dir() and not p.is_symlink():
+        shutil.rmtree(p)
+    if data is None or p.is_symlink():
+        p.unlink(missing_ok=True)
+    if data is not None:
+        atomic_write(p, data)
+
+
+def _problem(e: Exception) -> str:
+    text = getattr(e, "message", None) or str(e) or type(e).__name__
+    details = getattr(e, "details", None)
+    errors = details.get("errors") if isinstance(details, dict) else None
+    return " ".join(f"{text}{': ' + '; '.join(map(str, errors[:5])) if errors else ''}".split())[:500]
+
+
+def _admit_repairs(pkg: Package, b: Before) -> None:
+    """The agent's entries of repairs.json, proposed again through the server's checks. The stored ones stay as they were."""
+    data = _read(pkg.path(repairs.FILE))
+    if data == b.repairs and not pkg.path(repairs.FILE).is_symlink():
+        return
+    _put_back(pkg, repairs.FILE, b.repairs)
+    stored = {p.id: p for p in repairs.load(pkg).patches}
+    try:
+        entries = json.loads(data or b"{}").get("patches", [])
+        if not isinstance(entries, list):
+            raise ValueError("patches is not a list")
+    except (ValueError, AttributeError) as e:
+        b.rejected.append(f"{repairs.FILE} can't be read: {_problem(e)}")
+        return
+    for raw in entries:
+        if not isinstance(raw, dict):
+            b.rejected.append(f"{repairs.FILE}: an entry is not an object")
+            continue
+        label = str(raw.get("id") or raw.get("target_file") or "an entry")[:100]
+        old = stored.get(raw["id"]) if isinstance(raw.get("id"), str) else None
+        if old is not None:
+            try:
+                if RepairPatch.model_validate(raw) == old:
+                    continue
+            except ValidationError:
+                pass
+        approved = raw.get("status") == "approved" or bool(raw.get("attested_by"))
+        if old is not None and {k: raw.get(k) for k in _PROPOSAL} == {k: old.model_dump(mode="json").get(k) for k in _PROPOSAL}:
+            if approved and old.status != "approved":
+                b.violations.append(f"{repairs.FILE}: the agent approved {label}; only a person can")
+            else:
+                b.rejected.append(f"{repairs.FILE}: the server's fields of {label} were changed")
+            continue
+        if approved:
+            b.violations.append(f"{repairs.FILE}: the agent approved {label}; only a person can. It was recorded as a proposal")
+        try:
+            changing = raw.get("output_changing")
+            if changing is not None and not isinstance(changing, bool):
+                raise ValueError("output_changing must be true or false")
+            p = repairs.propose_repair(pkg, {k: raw[k] for k in _PROPOSAL if k in raw} | {"category": str(raw.get("category"))})
+            b.proposed.append(p.id)
+        except (ApiError, ValueError, TypeError, KeyError) as e:
+            b.rejected.append(f"repair of {label}: {_problem(e)}")
+
+
+def _mapping(x: ExtractionMapping, old: ExtractionMapping | None) -> ExtractionMapping:
+    """The stored mapping if the agent left its content alone, else the agent's, unconfirmed and as one a model wrote."""
+    new = x.model_copy(update={"author": "llm", "outputs_seen": True, "confirmed_by": None, "confirmed_at": None, "target_freeze_sha256": None,
+                               "mapping_fingerprint": None})
+    if old is not None and original_code.mapping_fingerprint(new) == original_code.mapping_fingerprint(old.model_copy(update={"target_freeze_sha256": None})):
+        return old
+    return new
+
+
+def _admit_spec(pkg: Package, b: Before) -> None:
+    """The agent's entrypoints and mappings (and, in a package without settings, where the code is), saved through the server's
+    checks: they keep the stored approvals and confirmations that still hold, and accept no new ones."""
+    p = pkg.path(original_code.FILE)
+    data, linked = _read(p), p.is_symlink()
+    _put_back(pkg, original_code.FILE, b.spec)
+    old = original_code.load_spec(pkg)
+    merged = old
+    if data is not None and data != b.spec and not linked:
+        try:
+            new = OriginalCodeSpec.model_validate_json(data)
+        except ValidationError as e:
+            b.rejected.append(f"{original_code.FILE}: {_problem(e)}")
+        else:
+            stored = {e.id: e for e in old.entrypoints} if old else {}
+            confirmed = {x.target_id: x for x in old.mappings} if old else {}
+            for e in new.entrypoints:
+                given = [getattr(e, f) for f in original_code._PORT_APPROVAL]
+                if any(given) and given != [getattr(stored.get(e.id), f, None) for f in original_code._PORT_APPROVAL]:
+                    b.violations.append(f"{original_code.FILE}: the agent approved the translation {e.path}; only a person can")
+            mappings = [_mapping(x, confirmed.get(x.target_id)) for x in new.mappings]
+            for x, admitted in zip(new.mappings, mappings):
+                before = confirmed.get(x.target_id)
+                if x.confirmed_by and not admitted.confirmed_by and not (before and before.confirmed_by == x.confirmed_by):
+                    b.violations.append(f"{original_code.FILE}: the agent confirmed the mapping of {x.target_id}; only a person can")
+            base = old or new.model_copy(update={"source_bundle": OriginalCodeSpec(source_bundle={}).source_bundle, "allow_localhost": False})
+            # the authors' bundle, its licence, quarantined outputs, declared blockers: the user's
+            merged = base.model_copy(update={"entrypoints": new.entrypoints, "mappings": mappings})
+    elif data is None and b.spec is not None:
+        b.rejected.append(f"{original_code.FILE} was deleted")
+    stale = merged is not None and any(e.port_approved_by and original_code.port_problem(pkg, e) for e in merged.entrypoints)
+    if merged is not None and (merged != old or stale):
+        try:
+            original_code.save_spec(pkg, merged, within_job=True)
+        except ApiError as e:
+            b.rejected.append(f"{original_code.FILE}: {_problem(e)}")
+
+
+def check(pkg: Package, b: Before, *, allow_install: bool) -> None:
+    """Undo, then admit. The order matters: nothing is admitted on top of a file the agent may not change."""
+    with pkg.locked():
+        _undo_git(pkg, b)
+        m = _undo_manifest(pkg, b)
+        for tree in _TREES:
+            _undo_tree(pkg, b, m, tree)
+        _undo_resources(pkg, b, m)
+        _undo_records(pkg, b)
+        if not allow_install:
+            _undo_libraries(pkg, b)
+        if _used(m) == _used(b.manifest) and original_code.bundle_fingerprint(pkg) != b.fingerprint:
+            b.violations.append("the authors' bundle is not the one the agent started from")
+        _admit_repairs(pkg, b)
+        _admit_spec(pkg, b)
+
+
+# ---------- the job ----------
+
+
+def start(pkg: Package, *, profile: str | None = None, model: str | None = None, allow_install: bool = False, instructions: str = "") -> Job:
+    p = plan(pkg, profile=profile, model=model, allow_install=allow_install, instructions=instructions)
+    jobs.ensure_idle(pkg)
+    if not gitrepo.available():
+        raise conflict("program_not_found", "git isn't installed or can't be found; without it, changes an agent may not make couldn't be undone", {"program": "git"})
+    scope = settings().run_dependency_install_scope
+    if allow_install and scope == "isolated":
+        for lang in deps.LIBS:
+            deps.make_isolated_lib(pkg, lang)
+    jid = jobs.new_id(pkg)
+    with pkg.locked():
+        files.sync(pkg)
+        short = gitrepo.commit(pkg, f"Before the original-code assistant ({jid})", force=_TREES) or gitrepo.head(pkg)
+        commit = gitrepo.full_head(pkg)
+        if commit is None:
+            raise conflict("package_invalid", "the package's git repository has no commit to return to")
+        before = _snapshot(pkg, jid, commit)
+
+    def finish(job: Job) -> OriginalCodeAssistResult:
+        if job.status == "succeeded":
+            with pkg.path(job.stdout).open(encoding="utf-8", errors="replace") as log:
+                failure = terminal_error(log, p.profile.events)
+            if failure:
+                job.status, job.error = "failed", f"the agent reported an error: {failure}"
+        try:
+            check(pkg, before, allow_install=allow_install)
+        except Exception as e:  # the result still says what was found until then
+            before.violations.append(f"the package could not be checked completely: {type(e).__name__}: {_problem(e)}")
+        if before.violations:
+            job.status = "failed"
+            job.error = "the agent made changes it may not make (undone): " + "; ".join(before.violations[:20])
+        after, changed, note = None, [], None
+        files.sync(pkg)
+        try:
+            after = gitrepo.commit(pkg, f"Original-code assistant ({jid}, {job.status}, exit {job.exit_code})")
+            changed = gitrepo.changed_files(pkg, short, after)
+        except RuntimeError as e:
+            note = str(e)
+        return OriginalCodeAssistResult(commit_before=short, commit_after=after, changed_files=changed, ports_created=sorted(_ports(pkg) - before.ports),
+                                        repairs_proposed=before.proposed, rejected=before.rejected, violations=before.violations,
+                                        allow_install=allow_install, git_note=note)
+
+    request: dict[str, Any] = {"profile": p.name, "model": model or p.profile.model, "effort": p.profile.effort, "allow_install": allow_install,
+                               "instructions": instructions, "tools": p.tools, "env": p.env, "scope": scope,
+                               "exec_restriction": "none" if allow_install else exec_restriction(p.profile, p.tools)}
+    return jobs.start(pkg, jid=jid, type="original_code_assist", argv=p.argv, stdin=p.prompt, timeout_s=p.profile.timeout_s,
+                      events_format=p.profile.events, profile=p.name, request=request, finish=finish, env=p.env, env_pass=p.profile.env_pass)

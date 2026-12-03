@@ -19,12 +19,12 @@ from . import jobs
 from .curation import canonical_sha256
 from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
 from .inputs import guess_role
-from .original_code import bundle_fingerprint, file_digest, load_spec, require_track, resolve_entrypoint, staging_map, used_inputs
+from .original_code import bundle_fingerprint, file_digest, load_spec, require_track, resolve_script, staging_map, used_inputs
 from .package import Package, atomic_write, dump_json
 from .portability import NotMechanical, PathChange, path_changes, verify_mechanical
 from .schemas.common import now
 from .schemas.manifest import CONTROL_CHARS, OtherMeta, Resource
-from .schemas.original_code import MECHANICAL, LineEdit, RepairPatch, RepairsFile
+from .schemas.original_code import MECHANICAL, LineEdit, OriginalCodeSpec, RepairPatch, RepairsFile
 
 FILE = "repairs.json"
 NOTES = "REPRODUCTION-NOTES.txt"
@@ -201,7 +201,7 @@ def verify_path_portability(pkg: Package, target_file: str, old: bytes, new: byt
     if dest is None:
         raise _requires(f"{target.path} is not staged")
     for e in spec.entrypoints if spec else []:
-        if resolve_entrypoint(staged, e.path) == target_file and e.working_dir != working_dir:
+        if resolve_script(staged, e) == target_file and e.working_dir != working_dir:
             raise _requires(f"entrypoint {e.id} runs this file in {e.working_dir}, not in {working_dir}")
     root = _project_root(set(staged.values()), working_dir)
     if found.dir_changes > 1 or (found.dir_changes and any(c.kind == "file" for c in found.paths)):
@@ -372,21 +372,38 @@ def reject_repair(pkg: Package, patch_id: str) -> RepairPatch:
 # ---------- REPRODUCTION-NOTES.txt ----------
 
 
-def _prose(text: str, patches: list[RepairPatch]) -> str:
-    """One line, without any line of code a patch removes or adds (the notes are archived; the authors' code is not ours)."""
+def _prose(text: str, lines: list[str]) -> str:
+    """One line, without any of these lines of code (the notes are archived; the authors' code is not ours)."""
     out = re.sub(rf"[{CONTROL_CHARS}\s]+", " ", text).strip()
-    code = {re.sub(r"\s+", " ", line).strip() for p in patches for e in p.edits for line in (*e.expected_lines, *e.replacement_lines)}
+    code = {re.sub(r"\s+", " ", line).strip() for line in lines}
     for line in sorted((c for c in code if len(c) >= 6), key=len, reverse=True):
         out = out.replace(line, "[code omitted]")
     return out
 
 
+def _port_notes(pkg: Package, spec: OriginalCodeSpec | None) -> list[str]:
+    """Every approved translation. Without source lines of the original or of the translation, which can repeat them."""
+    ports = [e for e in spec.entrypoints if e.ported_from and e.port_approved_by] if spec else []
+    if not ports:
+        return []
+    out = ["PORTED SCRIPTS", "", "Translations that were run instead of an author script whose runtime wasn't available. Each was reviewed and approved",
+           "by a person; the translations are in ports/, the originals in inputs/ are unchanged.", ""]
+    for e in ports:
+        lines = [line for rel in (e.ported_from, e.path) if pkg.path(rel).is_file() for line in decode(pkg.path(rel).read_bytes())[0].splitlines()]
+        out += [f"{e.id}  {e.path}", f"  original: {e.ported_from} {e.port_source_sha256}", f"  translation: {e.path} {e.port_sha256}",
+                f"  rationale: {_prose(e.port_rationale or '', lines)}",
+                f"  approved by: {_prose(e.port_approved_by or '', lines)}, {e.port_approved_at.isoformat() if e.port_approved_at else ''}", ""]
+    return out
+
+
 def write_reproduction_notes(pkg: Package) -> str | None:
-    """Write (and register) the disclosure of the approved patches; None if there is nothing to disclose."""
+    """Write (and register) the disclosure of the approved patches and ported scripts; None if there is nothing to disclose."""
     f = load(pkg)
     approved = [p for p in f.patches if p.status == "approved"]
-    if not approved and not pkg.path(NOTES).exists():
+    ports = _port_notes(pkg, load_spec(pkg))
+    if not approved and not ports and not pkg.path(NOTES).exists():
         return None
+    code = [line for p in f.patches for e in p.edits for line in (*e.expected_lines, *e.replacement_lines)]
     lines = ["REPRODUCTION NOTES", "", "Changes made to copies of the authors' code before it was run. The files in inputs/ are unchanged.",
              "Source lines are not quoted here: line numbers refer to the authors' file with the first hash.", ""]
     if not approved:
@@ -395,9 +412,11 @@ def write_reproduction_notes(pkg: Package) -> str | None:
         ranges = ", ".join(str(e.start_line) if e.start_line == e.end_line else f"{e.start_line}-{e.end_line}"
                            for e in sorted(p.edits, key=lambda e: e.start_line))
         lines += [f"{p.id}  {p.target_file}", f"  lines: {ranges}", f"  file: {p.file_sha256} -> {p.resulting_sha256}", f"  category: {p.category}",
-                  f"  output_changing: {'yes' if p.output_changing else 'no'}", f"  rationale: {_prose(p.rationale, f.patches)}",
-                  f"  attested by: {_prose(p.attested_by or '', f.patches)}, {p.attested_at.isoformat() if p.attested_at else ''}", ""]
-    text = "\n".join(lines)
+                  f"  output_changing: {'yes' if p.output_changing else 'no'}", f"  rationale: {_prose(p.rationale, code)}",
+                  f"  attested by: {_prose(p.attested_by or '', code)}, {p.attested_at.isoformat() if p.attested_at else ''}", ""]
+    text = "\n".join(lines + ports)
+    if pkg.path(NOTES).is_file() and pkg.path(NOTES).read_bytes() == text.encode() and pkg.load().get("reproduction-notes"):
+        return text
     with pkg.edit() as m:
         atomic_write(pkg.path(NOTES), text.encode())
         pkg.put(m, pkg.describe("reproduction-notes", NOTES, type="file", format="txt", mediatype="text/plain", meta=OtherMeta(kind="export", added_at=now())))

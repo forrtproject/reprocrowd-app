@@ -66,6 +66,7 @@
     },
     "EntrypointSpec": {
       "additionalProperties": false,
+      "description": "A script to run: the authors' own, or (``ported_from``) a translation of one whose runtime isn't available, kept under\nports/. The four ``port_approved_*``/``port_*sha256`` fields are the server's: only POST …/ports/{id}:approve sets them, and\nsaving the configuration keeps them only while the translation, the original and the rationale are the approved ones.",
       "properties": {
         "id": {
           "pattern": "^E\\d{2,}$",
@@ -73,7 +74,7 @@
           "type": "string"
         },
         "path": {
-          "description": "the script: package-relative path of a used input, or its path in the staged workspace",
+          "description": "the script: package-relative path of a used input, or its path in the staged workspace; ported: a file under ports/",
           "title": "Path",
           "type": "string"
         },
@@ -127,6 +128,87 @@
           "default": true,
           "title": "Enabled",
           "type": "boolean"
+        },
+        "ported_from": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "ported: package-relative path of the author script that was translated",
+          "title": "Ported From"
+        },
+        "port_rationale": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "ported: why a translation is needed and what differs; required",
+          "title": "Port Rationale"
+        },
+        "port_approved_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "set by the server: who reviewed and approved the translation",
+          "title": "Port Approved By"
+        },
+        "port_approved_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "set by the server",
+          "title": "Port Approved At"
+        },
+        "port_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "set by the server: the translation as approved",
+          "title": "Port Sha256"
+        },
+        "port_source_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "set by the server: the original as approved",
+          "title": "Port Source Sha256"
         }
       },
       "required": [

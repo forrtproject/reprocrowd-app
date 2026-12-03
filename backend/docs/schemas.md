@@ -79,7 +79,7 @@ One difference observed between two consecutive runs of the master script.
 | `log_path` | string \| null |  |  |
 | `artifacts` | map of string |  |  |
 | `copied_from_workspace` | list of string |  |  |
-| `provenance` | `"original_verbatim"` \| `"original_compat_patch"` \| `"original_semantic_patch"` \| null |  |  |
+| `provenance` | `"original_verbatim"` \| `"original_compat_patch"` \| `"original_semantic_patch"` \| `"ported"` \| null |  |  |
 | `applied_patch_ids` | list of string |  |  |
 
 ### Ref
@@ -860,9 +860,9 @@ jobs/<id>.json
 | Field | Type | Req. | Description |
 |---|---|---|---|
 | `id` | string | yes | pattern `^job-[0-9a-z-]+$` |
-| `type` | `"codegen"` \| `"run"` | yes |  |
+| `type` | `"codegen"` \| `"run"` \| `"install_deps"` \| `"original_code_assist"` | yes |  |
 | `status` | `"running"` \| `"succeeded"` \| `"failed"` \| `"cancelled"` \| `"timeout"` \| `"interrupted"` | yes |  |
-| `profile` | string \| null |  | agent profile (codegen) |
+| `profile` | string \| null |  | agent profile (codegen, original_code_assist) |
 | `argv` | list of string | yes | the command that runs (configured, never caller-supplied) |
 | `request` | object |  |  |
 | `created_at` | string (date-time) | yes |  |
@@ -872,7 +872,7 @@ jobs/<id>.json
 | `stdout` | string | yes | package-relative path of the raw stdout |
 | `stderr` | string | yes |  |
 | `events_format` | `"claude-stream-json"` \| `"opencode-json"` \| `"codex-json"` \| `"text"` | yes |  |
-| `result` | [CodegenResult](#codegenresult) \| [RunResult](#runresult) \| null |  |  |
+| `result` | [CodegenResult](#codegenresult) \| [RunResult](#runresult) \| [InstallDepsResult](#installdepsresult) \| [OriginalCodeAssistResult](#originalcodeassistresult) \| null |  |  |
 | `error` | string \| null |  |  |
 
 ### CodegenResult
@@ -895,6 +895,38 @@ Actionable hint parsed from a failed run's log.
 | `kind` | `"missing_package"` \| `"path"` \| `"network"` \| `"encoding"` \| `"session_state"` \| `"permission"` \| `"syntax"` \| `"memory"` | yes |  |
 | `detail` | string | yes |  |
 | `suggestion` | string | yes |  |
+
+### InstallDepsResult
+
+What an install job did. Packages that don't exist or don't install are listed, and don't make the job fail: it fails only
+if the installer itself couldn't do its work (no network, no pip, a Python that refuses user installs).
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `type` | `"install_deps"` |  | default `install_deps` |
+| `scope` | `"isolated"` \| `"global"` | yes |  |
+| `r_lib_path` | string \| null |  | library the R packages went to; null: no R packages were asked for |
+| `python_lib_path` | string \| null |  |  |
+| `installed` | map of map of string |  | language → package → version, of the packages this job installed |
+| `already_installed` | map of list of string |  |  |
+| `unavailable` | list of [UnavailableDependency](#unavailabledependency) |  | packages that don't exist or couldn't be installed, and why |
+
+### OriginalCodeAssistResult
+
+What the assistant of an original-code package left behind, after the server's checks.
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `type` | `"original_code_assist"` |  | default `original_code_assist` |
+| `commit_before` | string \| null |  | package git commit before the agent ran |
+| `commit_after` | string \| null |  | commit of the agent's admitted changes (null: nothing changed) |
+| `changed_files` | list of string |  |  |
+| `ports_created` | list of string |  | new files under ports/; each needs a person's approval before it can run |
+| `repairs_proposed` | list of string |  | ids of the repairs the agent proposed; none is approved |
+| `rejected` | list of string |  | proposals and settings that didn't pass the server's checks, and why |
+| `violations` | list of string |  | changes the agent may not make, undone by the server; any makes the job fail |
+| `allow_install` | boolean | yes |  |
+| `git_note` | string \| null |  |  |
 
 ### RunResult
 
@@ -947,6 +979,14 @@ Actionable TODO(LLM): markers left in the template's files. The header line that
 |---|---|---|---|
 | `remaining` | integer | yes |  |
 | `files` | list of [TodoFile](#todofile) | yes |  |
+
+### UnavailableDependency
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `language` | `"r"` \| `"python"` | yes |  |
+| `package` | string | yes |  |
+| `reason` | string | yes |  |
 
 ## `comparison`: comparison.json (written with the report; also GET …/comparison)
 
@@ -1046,10 +1086,14 @@ original_code.json
 
 ### EntrypointSpec
 
+A script to run: the authors' own, or (``ported_from``) a translation of one whose runtime isn't available, kept under
+ports/. The four ``port_approved_*``/``port_*sha256`` fields are the server's: only POST …/ports/{id}:approve sets them, and
+saving the configuration keeps them only while the translation, the original and the rationale are the approved ones.
+
 | Field | Type | Req. | Description |
 |---|---|---|---|
 | `id` | string | yes | pattern `^E\d{2,}$` |
-| `path` | string | yes | the script: package-relative path of a used input, or its path in the staged workspace |
+| `path` | string | yes | the script: package-relative path of a used input, or its path in the staged workspace; ported: a file under ports/ |
 | `working_dir` | string |  | relative to the staged workspace; default `.` |
 | `runner` | `"r_script"` \| `"r_markdown"` \| `"python_script"` \| `"stata_do"` \| `"quarto"` \| `"jupyter"` | yes |  |
 | `args` | list of string |  | passed as separate arguments, never through a shell |
@@ -1057,6 +1101,12 @@ original_code.json
 | `produces_targets` | list of string |  |  |
 | `required` | boolean |  | default `True` |
 | `enabled` | boolean |  | default `True` |
+| `ported_from` | string \| null |  | ported: package-relative path of the author script that was translated |
+| `port_rationale` | string \| null |  | ported: why a translation is needed and what differs; required |
+| `port_approved_by` | string \| null |  | set by the server: who reviewed and approved the translation |
+| `port_approved_at` | string (date-time) \| null |  | set by the server |
+| `port_sha256` | string \| null |  | set by the server: the translation as approved |
+| `port_source_sha256` | string \| null |  | set by the server: the original as approved |
 
 ### ExtractionMapping
 
@@ -1202,7 +1252,7 @@ exploratory comparison is kept apart from it, in comparison.json.
 | `schema_version` | `"1.0"` |  | default `1.0` |
 | `policy` | `"reprocrowd-verdict/1"` |  | default `reprocrowd-verdict/1` |
 | `track` | `"original_code"` |  | default `original_code` |
-| `package_status` | `"reproduced_original"` \| `"reproduced_with_compat_patches"` \| `"partial_reproduction"` \| `"blocked"` \| `"failed_reproduction"` \| `"inconclusive"` \| `"stale_or_invalid"` | yes |  |
+| `package_status` | `"reproduced_original"` \| `"reproduced_with_compat_patches"` \| `"reproduced_with_documented_fixes"` \| `"partial_reproduction"` \| `"blocked"` \| `"failed_reproduction"` \| `"inconclusive"` \| `"stale_or_invalid"` | yes |  |
 | `reason` | string | yes |  |
 | `basis` | [VerdictBasis](#verdictbasis) | yes |  |
 | `total_targets` | integer | yes |  |

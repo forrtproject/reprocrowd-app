@@ -34,7 +34,7 @@
 <h2>Entrypoints</h2>
 {% if spec and spec.entrypoints %}{% set ran = {} %}{% for r in evidence.entrypoints %}{% if ran.update({r.id: r}) %}{% endif %}{% endfor %}
 <table><tr><th>ID</th><th>Script</th><th>Runner</th><th>Depends on</th><th>Status</th><th>Provenance</th><th>Patches</th></tr>
-{% for e in spec.entrypoints %}{% set r = ran.get(e.id) %}<tr><td><b>{{ e.id }}</b></td><td><code>{{ e.path }}</code>{% if e.args %} <code>{{ e.args|join(" ") }}</code>{% endif %}<br>in <code>{{ e.working_dir }}</code></td><td>{{ e.runner }}</td><td>{{ e.depends_on|join(", ") }}</td><td>{% if not e.enabled %}disabled{% elif r %}{{ r.status }}{% if r.exit_code is not none %} (exit {{ r.exit_code }}){% endif %}{% if r.blocker_code %}, <code>{{ r.blocker_code }}</code>{% endif %}{% if r.error %}<div class="source">{{ trunc(r.error, 300) }}</div>{% endif %}{% else %}not run{% endif %}</td><td>{{ (r.provenance if r else "") or "" }}</td><td>{{ r.applied_patch_ids|join(", ") if r else "" }}</td></tr>{% endfor %}
+{% for e in spec.entrypoints %}{% set r = ran.get(e.id) %}<tr><td><b>{{ e.id }}</b></td><td><code>{{ e.path }}</code>{% if e.args %} <code>{{ e.args|join(" ") }}</code>{% endif %}{% if e.ported_from %}<br>translated from <code>{{ e.ported_from }}</code>{% if not e.port_approved_by %} <span class="warn">(not approved)</span>{% endif %}{% endif %}<br>in <code>{{ e.working_dir }}</code></td><td>{{ e.runner }}</td><td>{{ e.depends_on|join(", ") }}</td><td>{% if not e.enabled %}disabled{% elif r %}{{ r.status }}{% if r.exit_code is not none %} (exit {{ r.exit_code }}){% endif %}{% if r.blocker_code %}, <code>{{ r.blocker_code }}</code>{% endif %}{% if r.error %}<div class="source">{{ trunc(r.error, 300) }}</div>{% endif %}{% else %}not run{% endif %}</td><td>{{ (r.provenance if r else "") or "" }}</td><td>{{ r.applied_patch_ids|join(", ") if r else "" }}</td></tr>{% endfor %}
 </table>{% else %}<p>None.</p>{% endif %}
 {% if spec and spec.quarantine_preexisting %}<p>Outputs shipped by the authors were kept out of the workspace: {% for q in spec.quarantine_preexisting %}<code>{{ q }}</code>{{ ", " if not loop.last }}{% endfor %}.</p>{% endif %}
 
@@ -42,11 +42,16 @@
 {% if evidence.environment_snapshot %}{% set env = evidence.environment_snapshot %}
 <p>{{ env.platform }}{% if env.r_version %} · {{ env.r_version }}{% endif %}{% if env.python_version %} · Python {{ env.python_version }}{% endif %} · Pandoc {{ "available" if env.pandoc_available else "not available" }} · Stata {{ "available" if env.stata_cli_available else "not available" }}.</p>
 {% if env.renv_lock_detected %}<p class="warn"><code>renv.lock</code> is part of the authors' code, but the packages it pins were not restored: installed versions were used. {{ env.renv_note }}</p>{% endif %}
+{% for lang, libs in (env.isolated_libraries or {}).items() %}{% if libs %}<p>{{ lang }} packages installed for this package only (<code>.reprocrowd/libs</code>, not archived): {% for k, v in libs.items() %}{{ k }} {{ v }}{{ ", " if not loop.last }}{% endfor %}.</p>{% endif %}{% endfor %}
 {% for lang, libs in env.installed_libraries.items() %}{% if libs %}<p>{{ lang }} packages: {% for k, v in libs.items() %}{{ k }} {{ v }}{{ ", " if not loop.last }}{% endfor %}.</p>{% endif %}{% endfor %}
 {% else %}<p>No run, so no environment was recorded.</p>{% endif %}
 
-<h2>Approved repairs</h2>
+<h2>Approved repairs and ported scripts</h2>
 {% if original.notes %}<pre>{{ original.notes }}</pre>{% else %}<p>None: the authors' code was not changed.</p>{% endif %}
+{% if original.ports %}<h3>Approved ported scripts</h3>
+<table><tr><th>ID</th><th>Translation</th><th>Original</th><th>Approved by</th></tr>
+{% for e in original.ports %}<tr><td><b>{{ e.id }}</b></td><td><a href="{{ e.path }}"><code>{{ e.path }}</code></a><br><code class="hash">{{ e.port_sha256[7:] }}</code></td><td><code>{{ e.ported_from }}</code><br><code class="hash">{{ e.port_source_sha256[7:] }}</code></td><td>{{ e.port_approved_by }}, {{ e.port_approved_at.isoformat() }}</td></tr>{% endfor %}
+</table>{% endif %}
 
 <h2>Verdict per target</h2>
 <table><tr><th>ID</th><th>Result</th><th>Reported</th><th>Observed</th><th>Deviation</th><th>Verdict</th><th>Match basis</th><th>Provenance</th><th>Read from</th></tr>

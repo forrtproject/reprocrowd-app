@@ -464,8 +464,35 @@ def summarize(job: dict) -> None:
     if res.get("type") == "codegen":
         typer.echo(f"TODO(LLM): markers left: {res['todo']['remaining']}; changed: {', '.join(res['changed_files']) or '—'}; "
                    f"commit {res.get('commit_after') or '—'}", err=True)
+    elif res.get("type") == "install_deps":
+        for lang, libs in res["installed"].items():
+            for name, version in libs.items():
+                typer.echo(f"installed ({lang}, {res['scope']}): {name} {version}", err=True)
+        for lang, names in res["already_installed"].items():
+            if names:
+                typer.echo(f"already installed ({lang}): {', '.join(names)}", err=True)
+        for u in res["unavailable"]:
+            typer.echo(f"not installed ({u['language']}): {u['package']}: {u['reason']}", err=True)
+    elif res.get("type") == "original_code_assist":
+        typer.echo(f"changed: {', '.join(res['changed_files']) or '—'}; commit {res.get('commit_after') or '—'}", err=True)
+        for label, key in (("translations to review", "ports_created"), ("repairs to review", "repairs_proposed"), ("not accepted", "rejected"), ("undone", "violations")):
+            if res[key]:
+                typer.echo(f"{label}: {'; '.join(res[key])}", err=True)
     if job.get("error"):
         typer.echo(f"error: {job['error']}", err=True)
+
+
+def start_job(pkg: str, body: dict, follow_: bool) -> None:
+    """Start a job; print it, or follow it to its end (exit code 1 unless it succeeds)."""
+    job = call("POST", f"/packages/{pkg}/jobs", body, timeout=300)
+    if not follow_:
+        out(job)
+        return
+    typer.echo(f"{job['id']} started; Ctrl+C detaches (it keeps running; `rc job cancel` stops it)", err=True)
+    final = follow(pkg, job["id"]) or call("GET", f"/packages/{pkg}/jobs/{job['id']}")
+    summarize(final)
+    if final["status"] != "succeeded":
+        raise typer.Exit(1)
 
 
 @app.command()
@@ -630,6 +657,34 @@ def original_code_get(pkg: str):
 def original_code_set(pkg: str, json_file: Path = typer.Argument(..., help="original_code.json ('-' = stdin)")):
     """Create or replace original_code.json. Freezes the targets, and makes earlier runs out of date."""
     out(call("PUT", f"/packages/{pkg}/original-code", json.loads(read_text(json_file))))
+
+
+@oc.command("install-deps")
+def original_code_install_deps(pkg: str, r: str = typer.Option("", "--r", help="R packages, separated by commas"),
+                               python: str = typer.Option("", "--python", help="Python packages, separated by commas (e.g. pandas,numpy==1.26.4)"),
+                               from_discovery: bool = typer.Option(False, "--from-discovery", help="also what a scan of the inputs reports as missing"),
+                               scope: Optional[str] = typer.Option(None, help="isolated (the package's own library) or global (your libraries); default: the service's setting"),
+                               follow_: bool = typer.Option(True, "--follow/--detach", help="print the log until it ends")):
+    """Install R and Python packages the authors' code needs (a job). Runs no author code; reports packages that don't exist."""
+    names = {lang: [n.strip() for n in text.split(",") if n.strip()] for lang, text in (("r", r), ("python", python))}
+    start_job(pkg, {"type": "install_deps", **names, "from_discovery": from_discovery} | ({"scope": scope} if scope else {}), follow_)
+
+
+@oc.command("assist")
+def original_code_assist(pkg: str, profile: Optional[str] = typer.Option(None, help="agent profile (rc agents)"), model: Optional[str] = typer.Option(None),
+                         allow_install: bool = typer.Option(False, "--allow-install", help="let the agent run commands to install packages (outside the sandbox)"),
+                         instructions: str = "", follow_: bool = typer.Option(True, "--follow/--detach", help="print progress until the agent ends")):
+    """Let a coding agent find what stops the authors' code, and propose repairs and translations for you to review (a job)."""
+    start_job(pkg, {"type": "original_code_assist", "profile": profile, "model": model, "allow_install": allow_install, "instructions": instructions}, follow_)
+
+
+@oc.command("approve-port")
+def original_code_approve_port(pkg: str, entrypoint: str, by: str = typer.Option(..., "--by", help="who takes responsibility"),
+                               port_sha256: str = typer.Option(..., help="hash of the translation, as reviewed (sha256:…)"),
+                               source_sha256: str = typer.Option(..., help="hash of the author script it translates, as reviewed (sha256:…)")):
+    """Approve exactly the translated script you reviewed: any other file is refused."""
+    out(call("POST", f"/packages/{pkg}/original-code/ports/{entrypoint}:approve",
+             {"attested_by": by, "expected_port_sha256": port_sha256, "expected_source_sha256": source_sha256}))
 
 
 rp = typer.Typer(help="Original code: repairs, applied to copies of the authors' files.", no_args_is_help=True)

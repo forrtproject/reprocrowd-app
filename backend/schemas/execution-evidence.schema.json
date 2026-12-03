@@ -261,7 +261,8 @@
               "enum": [
                 "original_verbatim",
                 "original_compat_patch",
-                "original_semantic_patch"
+                "original_semantic_patch",
+                "ported"
               ],
               "type": "string"
             },

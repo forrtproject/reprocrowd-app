@@ -1,0 +1,419 @@
+"""Dependencies of original-code packages: names, the install job (with a fake installer: no network), and isolated libraries."""
+import json
+import os
+import subprocess
+import zipfile
+
+import pytest
+
+from reprocrowd import deps, discovery, files, gitrepo, lint, sandbox
+from reprocrowd.config import load_settings, settings
+from reprocrowd.mcp_files import SKIP
+from reprocrowd.run import find_program
+from test_api import problem
+from test_jobs import wait
+from test_original_code_e2e import cell, confined, py, report, verdict_of, writes  # noqa: F401
+from test_original_code_run import configure, read, require_r, run_job
+from test_original_code_stage1 import FakeProbe, add_inputs, entry, pkg_a, target  # noqa: F401
+
+
+# ---------- settings ----------
+
+
+def test_scope_setting(client, tmp_path, monkeypatch):
+    config = tmp_path / "run.toml"
+    assert load_settings(config).run_dependency_install_scope == "isolated"
+    config.write_text('[run]\ndependency_install_scope = "global"\n')
+    assert load_settings(config).run_dependency_install_scope == "global"
+    config.write_text('[run]\ndependency_install_scope = "everywhere"\n')
+    with pytest.raises(ValueError):
+        load_settings(config)
+    assert client.get("/v1/run-isolation").json()["dependency_install_scope"] == "isolated"
+    monkeypatch.setattr(settings(), "run_dependency_install_scope", "global")
+    assert client.get("/v1/run-isolation").json()["dependency_install_scope"] == "global"
+
+
+# ---------- names ----------
+
+
+@pytest.mark.parametrize("language,bad", [
+    *[("r", n) for n in ("", "car; rm -rf /", "car|x", "$(x)", "../car", "/tmp/car", "https://x.org/car.tar.gz", "--no-lock", "-e", "car\n", "car ", "car\tx", "1car", "car.", "c_ar", "car==1", "github::a/b")],
+    *[("python", n) for n in ("", "a b", "a;b", "a&&b", "`a`", "git+https://x.org/a", "https://x.org/a.whl", "./a", "../a", "/tmp/a", "a.whl", "a-1.0.tar.gz", "-r", "--index-url", "a\n",
+                              "a[extra]", "a @ https://x", "a==1;python_version>'3'", "a>=1,<2", "~a")],
+])
+def test_bad_names_are_refused(client, pkg_a, language, bad):
+    with pytest.raises(ValueError):
+        deps.check_names(language, [bad])
+    problem(client.post(f"/v1/packages/{pkg_a.id}/jobs", json={"type": "install_deps", language: [bad]}), 422, "request_invalid")
+    assert not pkg_a.path("jobs").exists() and not pkg_a.path(".reprocrowd").exists()
+
+
+def test_good_names():
+    assert deps.check_names("r", ["car", "R", "data.table", "car", "ggplot2"]) == ["car", "R", "data.table", "ggplot2"]
+    assert deps.check_names("python", ["numpy==1.26.4", "scikit-learn", "Scikit_Learn", "pandas>=2", "x~=1.0"]) == ["numpy==1.26.4", "scikit-learn", "pandas>=2", "x~=1.0"]
+
+
+def test_requests_are_checked(client, pkg, pkg_a):
+    url = f"/v1/packages/{pkg_a.id}/jobs"
+    problem(client.post(url, json={"type": "install_deps"}), 422, "request_invalid")
+    problem(client.post(url, json={"type": "install_deps", "r": ["car"], "scope": "system"}), 422, "request_invalid")
+    problem(client.post(url, json={"type": "install_deps", "r": ["car"], "repos": "https://x"}), 422, "request_invalid")
+    problem(client.post(f"/v1/packages/{pkg}/jobs", json={"type": "install_deps", "r": ["car"]}), 409, "track_mismatch")
+
+
+def test_missing_interpreter(client, pkg_a, monkeypatch):
+    monkeypatch.setattr("reprocrowd.run.find_program", lambda name: None)
+    problem(client.post(f"/v1/packages/{pkg_a.id}/jobs", json={"type": "install_deps", "r": ["car"]}), 409, "program_not_found")
+
+
+# ---------- the job ----------
+
+
+class Installer:
+    """R, Python and pip as far as deps uses them, with a CRAN and a PyPI of its own."""
+
+    def __init__(self, have=(), cran=(), pypi=(), broken=()):
+        self.have = {"r": {n: "1.0" for n in have}, "python": {n: "1.0" for n in have}}
+        self.cran, self.pypi, self.broken, self.calls, self.fail = set(cran), set(pypi), set(broken), [], None
+
+    def __call__(self, ctx, argv, cwd, env):
+        assert os.listdir(cwd) == [] and not any(c in " ".join(argv[-1:]) for c in ";|&")
+        self.calls.append((argv, env))
+        ctx.stdout.write(b"installer output\n")
+        if self.fail and ("install.packages" in str(argv) or "pip" in argv):
+            return self.fail
+        if "-e" in argv:
+            assert argv[1:3] == ["--vanilla", "-e"] and env["R_PROFILE_USER"] != os.environ.get("R_PROFILE_USER")
+            if argv[3] == deps._R_STATE:
+                return 0, "".join(f"\nRC-VERSION\t{n}\t{self.have['r'][n]}" for n in argv[4:] if n in self.have["r"]) + "\n"
+            assert argv[3] == deps._R_INSTALL and argv[4] == "https://cloud.r-project.org"
+            lib, wanted = argv[5] or "/user/R", argv[6:]
+            self.have["r"] |= {n: "2.0" for n in wanted if n in self.cran - self.broken}
+            return 0, f"\nRC-LIB\t{lib}" + "".join(f"\nRC-MISSING\t{n}" for n in wanted if n not in self.cran) + "\n"
+        if "-c" in argv:
+            names, lib = json.loads(argv[-1])
+            return 0, "\nRC-STATE\t" + json.dumps([{n: self.have["python"][n] for n in names if n in self.have["python"]}, "/user/python"]) + "\n"
+        assert argv[1:4] == ["-m", "pip", "install"]
+        specs = argv[argv.index("--") + 1:]
+        if any(deps.python_name(s) not in self.pypi for s in specs):
+            return 1, "ERROR: No matching distribution found"
+        self.have["python"] |= {deps.python_name(s): "3.0" for s in specs}
+        return 0, ""
+
+
+@pytest.fixture
+def install(client, pkg_a, monkeypatch):
+    monkeypatch.setattr("reprocrowd.run.find_program", lambda name: [f"/fake/{name}"])
+
+    def go(installer, **body):
+        monkeypatch.setattr(deps, "_run", installer)
+        r = client.post(f"/v1/packages/{pkg_a.id}/jobs", json={"type": "install_deps"} | body)
+        assert r.status_code == 202, r.text
+        return wait(client, pkg_a.id, r.json()["id"])
+    return go
+
+
+def test_installs_what_exists_and_reports_the_rest(install, pkg_a):
+    i = Installer(have=["lme4"], cran=["car", "effects"], pypi=["pandas", "scikit-learn"], broken=["effects"])
+    job = install(i, r=["car", "carEx", "lme4", "effects"], python=["pandas", "no-such-thing", "scikit_learn"])
+    assert job["status"] == "succeeded" and job["exit_code"] == 0 and job["type"] == "install_deps", job
+    res = job["result"]
+    libs = {lang: str(pkg_a.root.resolve() / f".reprocrowd/libs/{lang}") for lang in ("r", "python")}
+    assert (res["type"], res["scope"], res["r_lib_path"], res["python_lib_path"]) == ("install_deps", "isolated", libs["r"], libs["python"])
+    assert res["installed"] == {"r": {"car": "2.0"}, "python": {"pandas": "3.0", "scikit-learn": "3.0"}}
+    assert res["already_installed"] == {"r": ["lme4"], "python": []}
+    assert [(u["language"], u["package"]) for u in res["unavailable"]] == [("r", "carEx"), ("r", "effects"), ("python", "no-such-thing")]
+    assert "no package of this name" in res["unavailable"][0]["reason"] and "installation failed" in res["unavailable"][1]["reason"]
+    pip = [argv for argv, _ in i.calls if "pip" in argv]
+    assert all(argv[argv.index("--target") + 1] == libs["python"] and "--user" not in argv for argv in pip)
+    assert [argv[argv.index("--") + 1:] for argv in pip] == [["pandas", "no-such-thing", "scikit_learn"], ["pandas"], ["no-such-thing"], ["scikit_learn"]]
+    assert all(env["R_LIBS"].split(os.pathsep)[0] == libs["r"] and "PYTHONPATH" not in env for _, env in i.calls)
+    assert "installer output" in pkg_a.path(job["stdout"]).read_text()
+    assert job["request"]["r"] == ["car", "carEx", "lme4", "effects"]
+
+
+def test_only_unavailable_packages_still_succeeds(install):
+    job = install(Installer(), r=["carEx"])
+    assert job["status"] == "succeeded" and [u["package"] for u in job["result"]["unavailable"]] == ["carEx"]
+    assert job["result"]["installed"] == {"r": {}, "python": {}} and job["result"].get("python_lib_path") is None
+
+
+def test_global_scope(install, pkg_a, monkeypatch):
+    i = Installer(cran=["car"], pypi=["pandas"])
+    res = install(i, r=["car"], python=["pandas"], scope="global")["result"]
+    assert (res["scope"], res["r_lib_path"], res["python_lib_path"]) == ("global", "/user/R", "/user/python")
+    assert not pkg_a.path(".reprocrowd").exists()
+    argv = next(argv for argv, _ in i.calls if "pip" in argv)
+    assert "--user" in argv and "--target" not in argv
+    monkeypatch.setattr(settings(), "run_dependency_install_scope", "global")
+    assert install(Installer(cran=["x"]), r=["x"])["result"]["scope"] == "global"
+    assert install(Installer(cran=["x"]), r=["x"], scope="isolated")["result"]["scope"] == "isolated"
+
+
+def test_pinned_versions_are_left_to_pip(install):
+    i = Installer(have=["numpy"], pypi=["numpy"])
+    res = install(i, python=["numpy==1.26.4"])["result"]
+    assert res["installed"]["python"] == {"numpy": "3.0"} and res["already_installed"]["python"] == []
+    assert "--upgrade" in next(argv for argv, _ in i.calls if "pip" in argv)
+
+
+def test_only_the_installed_version_is_described(pkg_a):
+    lib = python_library(pkg_a, version="1.2")
+    (lib / "rcdemo-1.10.dist-info").mkdir()
+    (lib / "rcdemo-1.10.dist-info/METADATA").write_text("Name: rcdemo\nVersion: 1.10\n")
+    os.utime(lib / "rcdemo-1.2.dist-info", ns=(1, 1))
+    deps.drop_replaced(lib)
+    assert deps.library_versions("python", lib) == {"rcdemo": "1.10"}
+
+
+@pytest.mark.parametrize("output,body,text", [
+    ((1, "error: externally-managed-environment\n"), {"python": ["six"], "scope": "global"}, "PEP 668"),
+    ((1, "/fake/python3: No module named pip\n"), {"python": ["six"]}, "no pip"),
+    ((1, "WARNING: Retrying: NewConnectionError('nodename nor servname provided')\nERROR: No matching distribution"), {"python": ["six"]}, "can't be reached"),
+    ((3, "\nRC-LIB\t/x\nRC-NOINDEX\n"), {"r": ["car"]}, "package index"),
+    ((1, "Segmentation fault"), {"r": ["car"]}, "status 1"),
+])
+def test_an_installer_that_cant_work_fails_the_job(install, output, body, text):
+    i = Installer(cran=["car"], pypi=["six"])
+    i.fail = output
+    job = install(i, **body)
+    assert job["status"] == "failed" and text in job["error"]
+    assert job["result"]["unavailable"] == []  # nothing follows about the packages
+
+
+def test_from_discovery(client, install, pkg_a, tmp_path, monkeypatch):
+    add_inputs(client, pkg_a, tmp_path, {"a.R": "library(carEx)\nlibrary(car)\n", "b.py": "import sklearn\nimport os\n"})
+    monkeypatch.setattr(discovery, "LocalProbe", lambda libs=None: FakeProbe())
+    i = Installer(cran=["car", "extra"], pypi=["scikit-learn"])
+    job = install(i, r=["extra"], from_discovery=True)
+    assert job["request"]["r"] == ["extra", "car", "carEx"] and job["request"]["python"] == ["scikit-learn"]  # import name → distribution
+    assert job["result"]["installed"] == {"r": {"extra": "2.0", "car": "2.0"}, "python": {"scikit-learn": "3.0"}}
+    assert [u["package"] for u in job["result"]["unavailable"]] == ["carEx"]
+
+
+def test_names_from_author_code_are_checked_too(client, install, pkg_a, monkeypatch):
+    report_ = discovery.discover(pkg_a, FakeProbe()).model_copy(update={"missing_libraries": {"r": ["--bad", "car"], "python": []}})
+    monkeypatch.setattr(discovery, "discover", lambda pkg: report_)
+    i = Installer(cran=["car"])
+    res = install(i, from_discovery=True)["result"]
+    assert res["installed"]["r"] == {"car": "2.0"} and [(u["package"], u["reason"]) for u in res["unavailable"]] == [("--bad", "not a valid package name")]
+    assert not any("--bad" in argv for argv, _ in i.calls)
+
+
+def test_nothing_missing(client, install, pkg_a):
+    job = install(Installer(), from_discovery=True)
+    assert job["status"] == "succeeded" and job["result"]["unavailable"] == [] and not pkg_a.path(".reprocrowd").exists()
+
+
+def test_cancelling_an_install(client, pkg_a, monkeypatch):
+    monkeypatch.setattr("reprocrowd.run.find_program", lambda name: ["/bin/sh", "-c", "echo started; sleep 60"])
+    url = f"/v1/packages/{pkg_a.id}/jobs"
+    jid = client.post(url, json={"type": "install_deps", "r": ["car"]}).json()["id"]
+    import time
+    end = time.monotonic() + 10
+    while "started" not in pkg_a.path(f"jobs/{jid}/stdout.log").read_text() and time.monotonic() < end:
+        time.sleep(0.05)
+    problem(client.post(url, json={"type": "run"}), 409, "job_running")
+    assert client.delete(f"{url}/{jid}").status_code == 202
+    assert wait(client, pkg_a.id, jid)["status"] == "cancelled"
+
+
+def test_a_linked_library_folder_is_refused(client, pkg_a, tmp_path):
+    (tmp_path / "elsewhere").mkdir()
+    pkg_a.path(".reprocrowd").symlink_to(tmp_path / "elsewhere")
+    assert deps.isolated_libs(pkg_a) == {}
+    if find_program("Rscript"):
+        problem(client.post(f"/v1/packages/{pkg_a.id}/jobs", json={"type": "install_deps", "r": ["car"], "scope": "isolated"}), 409, "library_unusable")
+    assert list((tmp_path / "elsewhere").iterdir()) == []
+
+
+# ---------- isolated libraries ----------
+
+
+def python_library(pkg, name="rcdemo", version="1.2"):
+    lib = deps.make_isolated_lib(pkg, "python")
+    (lib / name).mkdir(parents=True)
+    (lib / name / "__init__.py").write_text(f"VALUE = 42\nVERSION = {version!r}\n")
+    (lib / f"{name}-{version}.dist-info").mkdir()
+    (lib / f"{name}-{version}.dist-info/METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n\nbody\n")
+    (lib / f"{name}-{version}.dist-info/top_level.txt").write_text(name + "\n")
+    return lib
+
+
+def r_library(pkg, tmp_path, name="rcdemo", version="1.2"):
+    """A real R package, built and installed offline."""
+    require_r()
+    src = tmp_path / "rsrc" / name
+    (src / "R").mkdir(parents=True)
+    (src / "DESCRIPTION").write_text(f"Package: {name}\nVersion: {version}\nTitle: T\nDescription: D.\nAuthor: A\nMaintainer: A <a@example.org>\nLicense: MIT\n")
+    (src / "NAMESPACE").write_text("export(answer)\n")
+    (src / "R/a.R").write_text("answer <- function() 42\n")
+    lib = deps.make_isolated_lib(pkg, "r")
+    r = subprocess.run([find_program("Rscript")[0], "--vanilla", "-e", f'install.packages("{src}", lib = "{lib}", repos = NULL, type = "source")'],
+                       capture_output=True, text=True, timeout=110, cwd=tmp_path)
+    assert (lib / name / "DESCRIPTION").is_file(), r.stdout + r.stderr
+    return lib
+
+
+def test_libraries_are_bookkeeping(confined, pkg_a, tmp_path):
+    lib = python_library(pkg_a)
+    (lib / "sitecustomize.py").write_text("raise SystemExit(1)\n")
+    (lib / "data.csv").write_text("x\n")
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": "import rcdemo\n" + writes(res__csv="n\n42\n")}, mappings=[cell()])
+    assert files.sync(pkg_a) == {"added": [], "updated": [], "removed": []}
+    assert not any(".reprocrowd" in f["path"] for f in confined.get(url + "/files").json())
+    assert confined.get(f"{url}/files/.reprocrowd/libs/python/data.csv").status_code == 404
+    v = confined.get(url + "/validation").json()
+    assert v["valid"] and not any(".reprocrowd" in w["message"] for w in v["warnings"])
+    assert not any(".reprocrowd" in (f.file or "") for f in lint.check_package(pkg_a).findings) and "rcdemo" not in lint._local_py_modules(pkg_a.root, [])
+    assert ".reprocrowd" in SKIP
+
+    pkg_a.path(".gitignore").write_text("jobs/\n")  # as an older version of the app wrote it
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    tracked = gitrepo._git(pkg_a, "ls-files").stdout.splitlines()
+    assert "original_code.json" in tracked and not any(f.startswith(".reprocrowd") for f in tracked)
+    report(confined, url)
+    r = confined.put(url + "/archive")
+    assert r.status_code == 201, r.text
+    z = zipfile.ZipFile(pkg_a.path(r.json()["path"]))
+    assert not any(".reprocrowd" in n for n in z.namelist()) and ".reprocrowd" not in z.read("datapackage.json").decode()
+    assert verdict_of(confined, url)["package_status"] == "reproduced_original"
+
+
+def test_new_packages_ignore_the_folder(client, pkg_a):
+    if not gitrepo.available():
+        pytest.skip("no git")
+    gitrepo.ensure(pkg_a)
+    assert ".reprocrowd/" in pkg_a.path(".gitignore").read_text().splitlines()
+    (pkg_a.root / ".git/info/exclude").write_text("mine\n")
+    for _ in range(2):
+        gitrepo.ensure(pkg_a)
+    assert (pkg_a.root / ".git/info/exclude").read_text().splitlines() == ["mine", "/.reprocrowd/"]
+
+
+def test_discovery_recognises_isolated_python_packages(client, pkg_a, tmp_path):
+    if not find_program("python3"):
+        pytest.skip("no Python")
+    add_inputs(client, pkg_a, tmp_path, {"a.py": "import rcdemo\nimport rcnone\n"})
+    assert discovery.discover(pkg_a).missing_libraries["python"] == ["rcdemo", "rcnone"]
+    python_library(pkg_a)
+    d = client.post(f"/v1/packages/{pkg_a.id}/original-code:discover").json()
+    assert d["installed_libraries"]["python"] == ["rcdemo"] and d["missing_libraries"]["python"] == ["rcnone"]
+
+
+def test_discovery_recognises_isolated_r_packages(client, pkg_a, tmp_path):
+    add_inputs(client, pkg_a, tmp_path, {"a.R": "library(rcdemo)\nlibrary(rcnone)\nlibrary(stats)\n"})
+    r_library(pkg_a, tmp_path)
+    d = discovery.discover(pkg_a)
+    assert d.installed_libraries["r"] == ["rcdemo"] and d.missing_libraries["r"] == ["rcnone"]
+
+
+@pytest.mark.parametrize("in_home", [False, True])
+def test_python_library_is_read_only_in_the_sandbox(client, pkg_a, tmp_path, monkeypatch, in_home):
+    if not sandbox.probe_sandbox().available:
+        pytest.skip("no OS sandbox on this machine")
+    if in_home:
+        monkeypatch.setenv("HOME", str(tmp_path))
+        assert pkg_a.root.resolve().is_relative_to(type(tmp_path).home().resolve())
+    lib = python_library(pkg_a)
+    secret = pkg_a.path(".reprocrowd/secret.txt")
+    secret.write_text("x")
+    code = f"""
+import os, rcdemo
+from pathlib import Path
+assert rcdemo.__file__.startswith({str(lib)!r})
+def refused(f):
+    try:
+        f()
+    except OSError:
+        return True
+assert refused(lambda: Path({str(lib / 'new.py')!r}).write_text('x'))
+assert refused(lambda: Path({str(lib / 'rcdemo/__init__.py')!r}).write_text('x'))
+assert refused(lambda: Path({str(secret)!r}).read_text())
+assert refused(lambda: Path({str(pkg_a.path('datapackage.json').resolve())!r}).read_text())
+assert refused(lambda: Path({str(pkg_a.path('inputs/proj/a.py').resolve())!r}).read_text())
+assert refused(lambda: os.listdir({str(pkg_a.root.resolve())!r}))
+Path('res.csv').write_text(f'n\\n{{rcdemo.VALUE}}\\n')
+"""
+    url, _ = configure(client, pkg_a, tmp_path, {"a.py": code}, mappings=[cell()])
+    job = run_job(client, pkg_a, url, runs=2)
+    assert job["status"] == "succeeded", pkg_a.path(job["stdout"]).read_text()
+    env = job["result"]["environment_snapshot"]
+    assert (env["dependency_install_scope"], env["isolated_libraries"], env["installed_libraries"]["python"]) == ("isolated", {"python": {"rcdemo": "1.2"}}, {"rcdemo": "1.2"})
+    assert str(pkg_a.root) not in json.dumps(env)
+    assert verdict_of(client, url)["package_status"] == "reproduced_original"
+    assert not (lib / "new.py").exists() and not (lib / "rcdemo/__pycache__").exists()
+    report(client, url)
+    assert read(pkg_a, "evidence/execution.json")["environment_snapshot"]["isolated_libraries"] == {"python": {"rcdemo": "1.2"}}
+    assert "installed for this package only" in pkg_a.path("report.html").read_text()
+
+
+def test_r_library_is_read_only_in_the_sandbox(client, pkg_a, tmp_path):
+    if not sandbox.probe_sandbox().available:
+        pytest.skip("no OS sandbox on this machine")
+    lib = r_library(pkg_a, tmp_path)
+    code = f"""
+library(rcdemo)
+stopifnot(startsWith(normalizePath(find.package("rcdemo")), {json.dumps(str(lib))}))
+stopifnot(file.access({json.dumps(str(lib))}, 2) != 0 || !suppressWarnings(file.create({json.dumps(str(lib / 'new'))})))
+stopifnot(inherits(try(readLines({json.dumps(str(pkg_a.path('datapackage.json').resolve()))}), silent = TRUE), "try-error"))
+write.csv(data.frame(n = answer()), "res.csv", row.names = FALSE)
+"""
+    url, _ = configure(client, pkg_a, tmp_path, {"a.R": code}, entrypoints=[entry(path="inputs/proj/a.R")], mappings=[cell()])
+    job = run_job(client, pkg_a, url, runs=2)
+    assert job["status"] == "succeeded", pkg_a.path(job["stdout"]).read_text()
+    env = job["result"]["environment_snapshot"]
+    assert env["isolated_libraries"] == {"r": {"rcdemo": "1.2"}} and env["installed_libraries"]["r"] == {"rcdemo": "1.2"}
+    assert not (lib / "new").exists()
+
+
+def test_the_isolated_library_comes_before_others(confined, pkg_a, tmp_path, monkeypatch):
+    """Also for the processes a script starts."""
+    other = tmp_path / "other"
+    (other / "rcdemo").mkdir(parents=True)
+    (other / "rcdemo/__init__.py").write_text("VALUE = 1\nVERSION = '0.1'\n")
+    monkeypatch.setenv("PYTHONPATH", str(other))
+    python_library(pkg_a)
+    code = ("import rcdemo, subprocess, sys\nassert rcdemo.VALUE == 42\n"
+            "assert subprocess.run([sys.executable, '-c', 'import rcdemo; print(rcdemo.VALUE)'], capture_output=True, text=True).stdout.strip() == '42'\n") + writes(res__csv="n\n42\n")
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": code}, mappings=[cell()])
+    job = run_job(confined, pkg_a, url)
+    assert job["status"] == "succeeded", pkg_a.path(job["stdout"]).read_text()
+
+
+def test_a_link_never_grants_reads(confined, pkg_a, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (pkg_a.root / ".reprocrowd/libs").mkdir(parents=True)
+    pkg_a.path(".reprocrowd/libs/python").symlink_to(elsewhere)
+    assert deps.isolated_lib(pkg_a, "python") is None
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": "import sys\nassert not any('elsewhere' in p for p in sys.path)\n" + writes(res__csv="n\n42\n")}, mappings=[cell()])
+    job = run_job(confined, pkg_a, url)
+    assert job["status"] == "succeeded" and job["result"]["environment_snapshot"]["isolated_libraries"] == {}
+
+
+# ---------- rc ----------
+
+
+def test_cli(client, pkg_a, monkeypatch):
+    from typer.testing import CliRunner
+
+    from reprocrowd import cli
+
+    sent = []
+    monkeypatch.setattr(cli, "call", lambda method, path, body=None, **kw: sent.append((method, path, body)) or {"id": "job-x"})
+    runner = CliRunner()
+    r = runner.invoke(cli.app, ["original-code", "install-deps", "p", "--r", "car, carEx", "--python", "pandas", "--from-discovery", "--scope", "global", "--detach"])
+    assert r.exit_code == 0, r.output
+    assert sent == [("POST", "/packages/p/jobs", {"type": "install_deps", "r": ["car", "carEx"], "python": ["pandas"], "from_discovery": True, "scope": "global"})]
+    sent.clear()
+    r = runner.invoke(cli.app, ["original-code", "assist", "p", "--allow-install", "--instructions", "hurry", "--model", "m", "--detach"])
+    assert r.exit_code == 0 and sent[0][2] == {"type": "original_code_assist", "profile": None, "model": "m", "allow_install": True, "instructions": "hurry"}
+    sent.clear()
+    r = runner.invoke(cli.app, ["original-code", "approve-port", "p", "E01", "--by", "LW", "--port-sha256", "a", "--source-sha256", "b"])
+    assert r.exit_code == 0 and sent == [("POST", "/packages/p/original-code/ports/E01:approve", {"attested_by": "LW", "expected_port_sha256": "a", "expected_source_sha256": "b"})]
+    monkeypatch.setattr(cli, "follow", lambda pkg, jid: {"id": jid, "status": "succeeded", "result": {
+        "type": "install_deps", "scope": "isolated", "installed": {"r": {"car": "1"}, "python": {}}, "already_installed": {"r": [], "python": ["pandas"]},
+        "unavailable": [{"language": "r", "package": "carEx", "reason": "no such package"}]}})
+    r = runner.invoke(cli.app, ["original-code", "install-deps", "p", "--r", "car"])
+    assert r.exit_code == 0 and "car 1" in r.output and "carEx: no such package" in r.output

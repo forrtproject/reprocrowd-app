@@ -97,6 +97,7 @@ license = "cc-by-4.0"
 [run]
 timeout_s = 7200
 enforce_sandbox = true
+dependency_install_scope = "isolated"   # original code: "isolated" (a library in the package folder) or "global" (your own R and Python libraries)
 
 [llm]
 default_profile = "claude"

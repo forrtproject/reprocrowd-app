@@ -13,7 +13,7 @@ def main() -> None:
     os.chdir(working_dir)
     sys.argv[:] = [str(script), *json.loads(os.environ.pop("RC_PYTHON_ARGS", "[]"))]
     # Restore script-relative imports and explicit libraries without loading .pth files.
-    sys.path[:0] = [str(script.parent)]
+    sys.path[:0] = [str(script.parent), *json.loads(os.environ.pop("RC_PYTHON_LIBS", "[]"))]
     sys.path.extend(library_paths)
     try:
         runpy.run_path(str(script), run_name="__main__")

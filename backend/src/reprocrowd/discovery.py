@@ -16,7 +16,7 @@ import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol
+from typing import Mapping, Protocol
 
 from pydantic import ValidationError
 
@@ -53,10 +53,12 @@ class Probe(Protocol):
 
 
 class LocalProbe:
-    """The programs on this machine, found the way a run would find them."""
+    """The programs on this machine, found the way a run would find them. ``libs``: the package's isolated libraries
+    (language → folder), searched before the others."""
 
-    def __init__(self) -> None:
+    def __init__(self, libs: Mapping[str, Path] | None = None) -> None:
         self.env = jobs.job_env(base=childenv.for_script())
+        self.libs = dict(libs or {})
 
     def runtimes(self) -> list[RuntimeProbe]:
         from .run import find_program
@@ -75,11 +77,15 @@ class LocalProbe:
         if language == "r":
             argv = [program, "--vanilla", "-e", r'cat(rownames(installed.packages()), sep = "\n")']
         else:
-            code = "import importlib.util,json,sys\nprint('\\n'.join(n for n in json.loads(sys.argv[1]) if importlib.util.find_spec(n)))"
-            argv = [program, "-I", "-c", code, json.dumps([n for n in names if n.isidentifier()])]
+            # -I ignores PYTHONPATH, so the isolated library is an argument
+            code = ("import importlib.util,json,sys\nsys.path[:0]=sys.argv[2:]\n"
+                    "print('\\n'.join(n for n in json.loads(sys.argv[1]) if importlib.util.find_spec(n)))")
+            argv = [program, "-I", "-c", code, json.dumps([n for n in names if n.isidentifier()]), *([str(self.libs["python"])] if "python" in self.libs else [])]
         with tempfile.TemporaryDirectory(prefix="reprocrowd-probe-") as cwd:
             try:
-                r = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, env=self.env, cwd=cwd, stdin=subprocess.DEVNULL)
+                from .deps import with_libs  # avoid import cycle
+
+                r = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, env=with_libs(self.env, self.libs), cwd=cwd, stdin=subprocess.DEVNULL)
             except (OSError, subprocess.SubprocessError):
                 return None
         return set(r.stdout.split()) & set(names) if r.returncode == 0 else None
@@ -374,7 +380,9 @@ def _runner_dir(path: str, root: str, runner: str) -> str:
 
 
 def discover(pkg: Package, probe: Probe | None = None) -> DiscoveryReport:
-    probe = probe or LocalProbe()
+    from .deps import isolated_libs  # avoid import cycle
+
+    probe = probe or LocalProbe(isolated_libs(pkg))
     used = used_inputs(pkg.load())
     containers = {r.reprocrowd.archive for r in used if r.reprocrowd.archive}
     paths = [r.path for r in used if r.name not in containers]

@@ -16,9 +16,9 @@ import time
 from dataclasses import dataclass, field
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, Mapping
 
-from . import childenv, discovery, drivers, evidence, extractor, files, gitrepo, jobs, lint, original_code, repairs, sandbox
+from . import childenv, deps, discovery, drivers, evidence, extractor, files, gitrepo, jobs, lint, original_code, repairs, sandbox
 from .compare import check_output
 from .config import config_path, settings
 from .errors import conflict
@@ -55,6 +55,7 @@ class Attempt:
     preserved: dict[str, dict[str, str]] = field(default_factory=dict)
     python_paths: list[Path] = field(default_factory=list)
     python_prefix: Path | None = None
+    libs: dict[str, Path] = field(default_factory=dict)  # the package's isolated libraries, by language
     repeats: list[Repeat] = field(default_factory=list)
 
 
@@ -77,8 +78,9 @@ def _entrypoints(spec: OriginalCodeSpec, staged: dict[str, str]) -> list[tuple[E
         if eid not in enabled:
             continue
         ep = by_id[eid]
-        if (source := original_code.resolve_entrypoint(staged, ep.path)) is None:
-            raise conflict("original_code_blocked", f"{eid}: {ep.path} is not a staged input.")
+        source = original_code.resolve_script(staged, ep)
+        if source is None or source not in staged:
+            raise conflict("original_code_blocked", f"{eid}: {ep.path} is not a staged script.")
         result.append((ep, source))
     return result
 
@@ -237,7 +239,8 @@ def _environment(ctx: jobs.JobContext, runtime: dict[str, list[str] | None], pan
             # execute code outside the author script's sandbox.
             code = """
 import importlib.metadata as m, json, site, sys
-names, paths = json.loads(sys.argv[1])
+names, paths, libs = json.loads(sys.argv[1])
+sys.path[:0] = libs
 sys.path.extend([*site.getsitepackages(), *paths])
 owners = m.packages_distributions()
 result = {}
@@ -249,7 +252,8 @@ for name in names:
             pass
 print(json.dumps(result))
 """
-            installed = _probe(ctx, [*python, "-I", "-S", "-c", code, json.dumps([names["python"], list(map(str, attempt.python_paths))])],
+            installed = _probe(ctx, [*python, "-I", "-S", "-c", code, json.dumps([
+                names["python"], list(map(str, attempt.python_paths)), [str(attempt.libs["python"])] if "python" in attempt.libs else []])],
                                scratch, env) if names["python"] else None
             if installed:
                 versions["python"] = json.loads(installed)
@@ -257,7 +261,7 @@ print(json.dumps(result))
         code = ('cat(R.version.string, "\\n"); '
                 'for (p in commandArgs(TRUE)) { d <- suppressWarnings(packageDescription(p)); '
                 'if (!is.na(d[1L])) cat(p, d$Version, sep="\\t"); cat("\\n") }')
-        raw = _probe(ctx, [*r, "--vanilla", "-e", code, *names["r"]], scratch, base | envs["Rscript"])
+        raw = _probe(ctx, [*r, "--vanilla", "-e", code, *names["r"]], scratch, _with_r_lib(base | envs["Rscript"], attempt.libs))
         if raw:
             r_version, *installed = raw.splitlines()
             versions["r"] = dict(line.split("\t", 1) for line in installed if "\t" in line)
@@ -268,7 +272,18 @@ print(json.dumps(result))
         "renv_lock_detected": any(Path(dest).name == "renv.lock" for dest in staged.values()),
         "renv_note": "R starts with --vanilla, which skips automatic renv activation.",
         "installed_libraries": versions,
+        "dependency_install_scope": settings().run_dependency_install_scope,
+        "isolated_libraries": {lang: deps.library_versions(lang, p) for lang, p in attempt.libs.items()},
     }
+
+
+def _with_r_lib(env: dict[str, str], libs: dict[str, Path]) -> dict[str, str]:
+    """The isolated R library ahead of the user's and the system's, after the empty scratch library a script may install into."""
+    if "r" not in libs:
+        return env
+    scratch_lib, _, rest = env["R_LIBS"].partition(os.pathsep)
+    return env | {"R_LIBS": os.pathsep.join(p for p in (scratch_lib, str(libs["r"]), rest) if p),
+                  "R_LIBS_USER": os.pathsep.join([str(libs["r"]), env["R_LIBS_USER"]])}
 
 
 def _isolation(meta: dict[str, Any], clean: RunIsolation) -> RunIsolation:
@@ -276,7 +291,10 @@ def _isolation(meta: dict[str, Any], clean: RunIsolation) -> RunIsolation:
     return RunIsolation(**(clean.model_dump() | meta | {"network_denied_by": means}))
 
 
-def _read_allow(paths: list[Path], denied: list[Path]) -> list[Path]:
+def _read_allow(paths: list[Path], denied: list[Path], libs: Mapping[str, Path] | None = None) -> list[Path]:
+    """The existing paths a step may read. Nothing inside the denied folders (the package among them), except exactly the
+    package's isolated libraries (deps.isolated_lib: real folders, reached without links); those too are never writable."""
+    exempt = set((libs or {}).values())
     roots = [p.resolve() for p in denied]
     home = Path.home().resolve()
     allowed = []
@@ -284,7 +302,9 @@ def _read_allow(paths: list[Path], denied: list[Path]) -> list[Path]:
         if not path.is_absolute() or not path.exists():
             continue
         real = path.resolve()
-        if not home.is_relative_to(real) and not any(real.is_relative_to(root) or root.is_relative_to(real) for root in roots):
+        if real in exempt:
+            allowed.append(real)
+        elif not home.is_relative_to(real) and not any(real.is_relative_to(root) or root.is_relative_to(real) for root in roots):
             allowed.append(real)
     return list(dict.fromkeys(allowed))
 
@@ -330,7 +350,9 @@ def _provenance(record: EntrypointRunRecord, ep: EntrypointSpec, prior: dict[str
     for dependency in deps:
         ids.update(dependency.applied_patch_ids)
     record.applied_patch_ids = sorted(ids)
-    if any(patches[p].output_changing for p in ids):
+    if ep.ported_from is not None or any(d.provenance == "ported" for d in deps):
+        record.provenance = "ported"
+    elif any(patches[p].output_changing for p in ids):
         record.provenance = "original_semantic_patch"
     else:
         record.provenance = "original_compat_patch" if ids else "original_verbatim"
@@ -470,7 +492,7 @@ def _run_repeat(
         default_env.update(R_USER=str(scratch / "home"), APPDATA=str(scratch / "config"), LOCALAPPDATA=str(scratch / "cache"))
 
     def wrap(argv: list[str], allow: list[Path]) -> tuple[list[str], RunIsolation]:
-        wrapped, meta = sandbox.wrap_command(argv, scratch=scratch, read_allow=_read_allow(allow, read_deny),
+        wrapped, meta = sandbox.wrap_command(argv, scratch=scratch, read_allow=_read_allow(allow, read_deny, attempt.libs),
                                             read_deny=read_deny, allow_localhost=spec.allow_localhost,
                                             enforce_sandbox=enforce, allow_unconfined=allow_unconfined)
         return wrapped, _isolation(meta, clean)
@@ -515,10 +537,13 @@ def _run_repeat(
                 continue
 
             python_paths = _read_allow(attempt.python_paths, read_deny)
+            py_lib = [attempt.libs["python"]] if "python" in attempt.libs else []
             cmd = drivers.build_driver(ep.runner, script, working_dir=cwd, nonce=secrets.token_hex(16),
-                                       sentinel_path=sentinels / f"{ep.id}.nonce", python_paths=python_paths, runtime=program,
+                                       sentinel_path=sentinels / f"{ep.id}.nonce", python_paths=python_paths, python_libs=py_lib, runtime=program,
                                        script_args=ep.args)
-            env = base | default_env | clean_envs.get(name, {}) | cmd.env | {"PWD": str(cwd)}
+            env = _with_r_lib(base | default_env | clean_envs.get(name, {}), attempt.libs) | cmd.env | {"PWD": str(cwd)}
+            if py_lib:  # for the processes it starts (kernels of notebooks); the Python driver gets it as an argument
+                env["PYTHONPATH"] = os.pathsep.join(p for p in (str(py_lib[0]), env.get("PYTHONPATH", "")) if p)
             if not spec.allow_localhost:
                 env["NO_PROXY"] = env["no_proxy"] = ""
             r_libs = [Path(p) for p in env["R_LIBS"].split(os.pathsep) if p]
@@ -527,7 +552,7 @@ def _run_repeat(
                 runtime_paths.append(runtime_paths[0].parent.parent)
             if attempt.python_prefix and ep.runner in {"python_script", "jupyter", "quarto"}:
                 runtime_paths.append(attempt.python_prefix)
-            argv, isolation = wrap(cmd.argv, [*cmd.read_allow, *runtime_paths, *r_libs, *python_paths])
+            argv, isolation = wrap(cmd.argv, [*cmd.read_allow, *runtime_paths, *r_libs, *py_lib, *python_paths])
             isolation_by_step[ep.id] = isolation
             if repeat.isolation.confined or not isolation.confined:
                 repeat.isolation = isolation
@@ -587,11 +612,13 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool) -> Job:
         if not pkg.path("results_schema.json").is_file():
             raise conflict("script_missing", "Freeze the original-code targets first (POST …/targets:freeze).")
         targets = {target.id: target for target in frozen_targets(pkg)}
-        staged = original_code.staging_map(pkg, spec)
+        original_code.require_ports(pkg, spec)
+        ports = {e.path: e.port_sha256 for e in spec.entrypoints if e.enabled and e.ported_from}
+        staged = original_code.staging_map(pkg, spec) | {p: p for p in ports}
         ordered = _entrypoints(spec, staged)
         patched = repairs.apply_approved(pkg)
         approved = {p.id: p for p in repairs.load(pkg).patches if p.status == "approved" and p.target_file in staged}
-        expected = {resource.path: resource.hash for resource in original_code.used_inputs(pkg.load())}
+        expected = {resource.path: resource.hash for resource in original_code.used_inputs(pkg.load())} | ports
         quarantined = {path: h for path in spec.quarantine_preexisting if (h := evidence.digest(pkg, path)) is not None}
         cfg = settings()
         cap = sandbox.probe_sandbox()
@@ -604,7 +631,7 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool) -> Job:
         use_git = gitrepo.available()
         jid = jobs.new_id(pkg)
         run_dir = pkg.path(f"jobs/{jid}")
-        attempt = Attempt()
+        attempt = Attempt(libs=deps.isolated_libs(pkg))
         applied = [p.model_dump(mode="json", exclude={"edits"}, exclude_none=True) for p in approved.values()]
 
         def prepare() -> None:

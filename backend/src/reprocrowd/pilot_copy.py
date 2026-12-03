@@ -53,12 +53,14 @@ DISCLAIMER = ("**Pilot record — unreviewed.** Made with ReproCrowd by recreati
 ORIGINAL_CODE_DISCLAIMER = (
     "**Pilot record — unreviewed.** Made with ReproCrowd by running the article's authors' own code on their published data. "
     "The verdict says which reported results that code reproduced in one computing environment; it discloses the approved changes to "
-    "the code, the provenance of every result and what blocked the others. It is not peer review, a scientific certificate of the "
+    "the code, approved translations of scripts, the provenance of every result and what blocked the others. It is not peer review, a scientific certificate of the "
     "study's validity, or an endorsement.")
 VERDICT_POLICY = "reprocrowd-verdict/1"
 CLAIM_STATUSES = ("verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification")
-PACKAGE_STATUSES = ("reproduced_original", "reproduced_with_compat_patches", "partial_reproduction", "blocked", "failed_reproduction",
-                    "inconclusive", "stale_or_invalid")
+PACKAGE_STATUSES = ("reproduced_original", "reproduced_with_compat_patches", "reproduced_with_documented_fixes", "partial_reproduction",
+                    "blocked", "failed_reproduction", "inconclusive", "stale_or_invalid")
+#: Provenance a verified claim may have, by what a package that holds only claims up to it may be called.
+VERBATIM, COMPAT, DOCUMENTED = ("original_verbatim",), ("original_compat_patch",), ("original_semantic_patch", "ported")
 MAINTAINERS = ("OWNER", "MEMBER", "COLLABORATOR")
 ACTION_LOGIN = "github-actions[bot]"  # the Action comments as this account; replies by anyone else are ignored
 THIRD_PARTY_KINDS = {"fulltext", "extraction", "figure", "input"}  # reprocrowd-licensing/1: not relicensed; every other kind is ours
@@ -391,11 +393,14 @@ def _verdict(v: Any) -> dict[str, Any]:
           and v.get("total_targets") == len(claims) and all(counts[s] == sum(c["status"] == s for c in claims) for s in CLAIM_STATUSES))
     if ok:
         status, verified = v["package_status"], [c for c in claims if c["status"] in ("verified", "verified_within_rounding")]
-        patched = any(c.get("provenance") == "original_compat_patch" for c in verified)
+        patched = any(c.get("provenance") in COMPAT for c in verified)
+        documented = any(c.get("provenance") in DOCUMENTED for c in verified)
         positive = (verified and v.get("confined") is True and v.get("claim_determinism_status") == "identical" and not counts["failed_verification"]
-                    and all(c.get("provenance") in ("original_verbatim", "original_compat_patch") for c in verified))
+                    and all(c.get("provenance") in VERBATIM + COMPAT + DOCUMENTED for c in verified))
         every = len(verified) == len(claims)
-        ok = {"reproduced_original": positive and every and not patched, "reproduced_with_compat_patches": positive and every and patched,
+        ok = {"reproduced_original": positive and every and not patched and not documented,
+              "reproduced_with_compat_patches": positive and every and patched and not documented,
+              "reproduced_with_documented_fixes": positive and every and documented,
               "partial_reproduction": positive and not every, "failed_reproduction": counts["failed_verification"] > 0}.get(
                   status, not verified and not counts["failed_verification"] if status in ("blocked", "stale_or_invalid") else not counts["failed_verification"])
     if not ok:

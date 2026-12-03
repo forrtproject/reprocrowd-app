@@ -94,13 +94,14 @@ class TargetNode:
 
 
 def original_code_plan(spec: OriginalCodeSpec, staged: dict[str, str]) -> AnalysisPlan:
-    """The authors' enabled entrypoints as steps of the graph. Only the script itself is an input: which staged data files a
-    script reads isn't recorded."""
-    from .original_code import resolve_entrypoint
+    """The enabled entrypoints as steps of the graph. Only the script itself (a translation: and its original) is an input:
+    which staged data files a script reads isn't recorded."""
+    from .original_code import resolve_script
 
     enabled = {e.id for e in spec.entrypoints if e.enabled}
     return AnalysisPlan(steps=[
-        PlanStep(id=e.id, kind="analysis", summary=f"{e.path} ({e.runner})", inputs=[p] if (p := resolve_entrypoint(staged, e.path)) else [],
+        PlanStep(id=e.id, kind="analysis", summary=f"{e.path} ({e.runner}{', translated from ' + e.ported_from if e.ported_from else ''})",
+                 inputs=[p for p in (e.ported_from, resolve_script(staged, e)) if p],
                  depends_on=[d for d in e.depends_on if d in enabled],
                  produces=list(dict.fromkeys([x.target_id for x in spec.mappings if x.entrypoint == e.id] + e.produces_targets)))
         for e in spec.entrypoints if e.enabled])

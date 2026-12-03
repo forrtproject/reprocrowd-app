@@ -1,0 +1,469 @@
+"""The assistant of an original-code package. The fake agent is a Python program that does what its test says, in the package folder;
+what is tested is that the package doesn't depend on it behaving."""
+import json
+import os
+import sys
+
+import pytest
+
+from reprocrowd import deps, discovery, files, gitrepo, repairs
+from reprocrowd.config import AgentProfile, settings
+from test_api import problem
+from test_jobs import wait
+from test_original_code_e2e import cell, claim, confined, py, report, verdict_of, writes  # noqa: F401
+from test_original_code_run import approve, configure, input_bytes, read, run_job
+from test_original_code_stage1 import FakeProbe, add_inputs, approval, entry, mapping, pkg_a, propose, spec, target  # noqa: F401
+from test_track_a_ports import PORT, STATA, approve_port, digest, ported, write_port
+
+HEAD = "import json, os, shutil, sys\nfrom pathlib import Path\nprompt = sys.stdin.read()\n"
+NAME = "model.do"
+
+
+@pytest.fixture
+def assist(confined, pkg_a, monkeypatch):
+    if not gitrepo.available():
+        pytest.skip("no git")
+    monkeypatch.setattr(discovery, "LocalProbe", lambda libs=None: FakeProbe(missing=("stata",)))
+
+    def go(code="", expect=202, **body):
+        profile = AgentProfile(argv=[sys.executable, "-c", HEAD + code, "{tools}"], events="text", timeout_s=30)
+        monkeypatch.setitem(settings().agent_profiles, "test", profile)
+        r = confined.post(f"/v1/packages/{pkg_a.id}/jobs", json={"type": "original_code_assist", "profile": "test"} | body)
+        assert r.status_code == expect, r.text
+        return wait(confined, pkg_a.id, r.json()["id"]) if expect == 202 else r
+    return go
+
+
+@pytest.fixture
+def study(confined, pkg_a, tmp_path):
+    """A script that runs, one in Stata, and one that needs a package that doesn't exist."""
+    url, names = configure(confined, pkg_a, tmp_path, {
+        "a.py": writes(res__csv="n\n42\n"), NAME: STATA, "data.dta": b"x", "b.R": "library(carEx)\nx <- 1\n", "archive/raw.csv": "1\n", "jobs/log.csv": "2\n"},
+        entrypoints=[py()], mappings=[cell()], targets=[target(42, description="the effect", note="SECRETVALUE 42")])
+    return url, names
+
+
+def ok(job):
+    assert job["status"] == "succeeded" and job["result"]["violations"] == [], job
+    return job["result"]
+
+
+def refused(job, *texts):
+    assert job["status"] == "failed", job
+    for text in texts:
+        assert text in job["error"] and any(text in v for v in job["result"]["violations"]), (text, job)
+    return job["result"]
+
+
+# ---------- what is sent ----------
+
+
+def test_prompt_preview(confined, assist, study, pkg_a):
+    url, _ = study
+    run_job(confined, pkg_a, url)
+    before = sorted(p.relative_to(pkg_a.root) for p in pkg_a.root.rglob("*"))
+    assist()  # sets the profile up
+    body = {"type": "original_code_assist", "profile": "test", "instructions": "Look at b.R first."}
+    r = confined.post(url + "/jobs:preview", json=body)
+    assert r.status_code == 200, r.text
+    v = r.json()
+    for text in ("inputs/proj/a.py", "carEx", "Runtimes not available on this computer: stata", "the effect", "Look at b.R first.", "Never create, change, rename or delete anything in inputs/",
+                 "Never write outputs/results.json", "dependency_substitution", "ports/<name>.R", "port_rationale", "E01 inputs/proj/a.py: succeeded", '"res.csv"', "You can't run commands"):
+        assert text in v["prompt"], text
+    assert "SECRETVALUE" not in v["prompt"] and "install.packages" not in v["prompt"] and "{{" not in v["prompt"] and "{%" not in v["prompt"]
+    assert v["argv"][-1] == "Read,Write,Edit,Glob,Grep"
+    on = confined.post(url + "/jobs:preview", json=body | {"allow_install": True}).json()
+    assert "Bash(Rscript:*)" in on["argv"][-1] and 'install.packages("NAME", lib = "' + str(pkg_a.root.resolve() / ".reprocrowd/libs/r") in on["prompt"]
+    assert "--target" in on["prompt"] and "You can't run commands" not in on["prompt"] and "Run no author script" in on["prompt"]
+    assert not pkg_a.path(".reprocrowd").exists() and [p for p in before if not pkg_a.root.joinpath(p).exists()] == []
+    settings().run_dependency_install_scope = "global"
+    on = confined.post(url + "/jobs:preview", json=body | {"allow_install": True}).json()
+    assert "--user" in on["prompt"] and ".reprocrowd/libs" not in on["prompt"]
+
+
+def test_not_in_track_b_and_codegen_preview_still_works(confined, assist, pkg, pkg_a, study):
+    assist()
+    for path in ("/jobs", "/jobs:preview"):
+        problem(confined.post(f"/v1/packages/{pkg}{path}", json={"type": "original_code_assist"}), 409, "track_mismatch")
+    problem(confined.post(f"/v1/packages/{pkg}/jobs:preview", json={"type": "run"}), 422, "request_invalid")
+    problem(confined.post(f"/v1/packages/{pkg}/jobs:preview", json={"type": "codegen"}), 409, "script_missing")
+    problem(confined.post(f"/v1/packages/{pkg_a.id}/jobs:preview", json={"type": "codegen", "allow_exec": True}), 409, "track_exec_disallowed")
+
+
+def test_a_profile_that_cant_be_restricted_is_refused(confined, pkg_a, monkeypatch):
+    monkeypatch.setitem(settings().agent_profiles, "loose", AgentProfile(argv=["x"]))
+    for path in ("/jobs", "/jobs:preview"):
+        problem(confined.post(f"/v1/packages/{pkg_a.id}{path}", json={"type": "original_code_assist", "profile": "loose"}), 409, "exec_restriction_unsupported")
+
+
+def test_no_exec_settings_apply_only_without_install(confined, pkg_a, monkeypatch):
+    monkeypatch.setattr(discovery, "LocalProbe", lambda libs=None: FakeProbe())
+    monkeypatch.setitem(settings().agent_profiles, "cli", AgentProfile(argv=["x"], no_exec_argv=["--no-shell"], no_exec_env={"DENY": "1"}))
+    url = f"/v1/packages/{pkg_a.id}/jobs:preview"
+    off = confined.post(url, json={"type": "original_code_assist", "profile": "cli"}).json()
+    on = confined.post(url, json={"type": "original_code_assist", "profile": "cli", "allow_install": True}).json()
+    assert (off["argv"], off["env"]) == (["x", "--no-shell"], {"DENY": "1"}) and (on["argv"], on["env"]) == (["x"], {})
+
+
+def test_git_is_needed(assist, study, monkeypatch):
+    monkeypatch.setattr(gitrepo, "available", lambda: False)
+    problem(assist(expect=409), 409, "program_not_found")
+
+
+# ---------- what it may do ----------
+
+
+PROPOSAL = {"target_file": "inputs/proj/b.R", "category": "dependency_substitution", "output_changing": True, "status": "proposed", "rationale": "carEx is not on CRAN",
+            "edits": [{"start_line": 1, "end_line": 1, "expected_lines": ["library(carEx)"], "replacement_lines": ["library(car)"]}]}
+
+
+def test_proposals_are_admitted_and_nothing_is_approved(confined, assist, study, pkg_a):
+    url, _ = study
+    before = input_bytes(pkg_a)
+    code = f"""
+Path('ports').mkdir()
+Path('ports/model.py').write_text({PORT!r})
+Path('repairs.json').write_text(json.dumps({{"patches": [json.loads({json.dumps(PROPOSAL)!r})]}}))
+s = json.loads(Path('original_code.json').read_text())
+s['entrypoints'].append(json.loads({json.dumps(ported(id="E02"))!r}))
+Path('original_code.json').write_text(json.dumps(s))
+Path('notes.md').write_text('summary')
+print('done')
+"""
+    job = assist(code, instructions="please")
+    res = ok(job)
+    assert (res["type"], res["allow_install"], res["ports_created"], res["repairs_proposed"], res["rejected"]) == (
+        "original_code_assist", False, ["ports/model.py"], ["P01"], [])
+    assert {"ports/model.py", "original_code.json", "repairs.json"} <= set(res["changed_files"]) and res["commit_before"] != res["commit_after"]
+    assert (job["request"]["allow_install"], job["request"]["exec_restriction"]) == (False, "tool_allowlist")
+    assert "please" in pkg_a.path(f"jobs/{job['id']}/stdin.txt").read_text()
+    patch, = confined.get(url + "/repairs").json()["patches"]
+    assert (patch["status"], patch["category"], patch["output_changing"], patch["attested_by"]) == ("proposed", "dependency_substitution", True, None)
+    assert patch["file_sha256"] == digest(pkg_a, "inputs/proj/b.R")
+    e = confined.get(url + "/original-code").json()["entrypoints"][1]
+    assert (e["path"], e["port_approved_by"]) == ("ports/model.py", None)
+    assert input_bytes(pkg_a) == before and confined.get(url + "/validation").json()["valid"]
+    assert next(r for r in pkg_a.load().resources if r.path == "ports/model.py").reprocrowd.kind == "code"
+    problem(confined.post(url + "/jobs", json={"type": "run"}), 409, "port_unapproved")
+    # a person can now approve both
+    assert confined.post(f"{url}/repairs/P01:approve", json=approval(patch)).status_code == 200
+    assert approve_port(confined, pkg_a, url, "E02").status_code == 200
+
+
+def test_an_agent_that_does_nothing(assist, study, pkg_a):
+    res = ok(assist())
+    assert res["changed_files"] == [] and res["ports_created"] == [] and res.get("commit_after") is None
+
+
+def test_settings_from_nothing(confined, assist, pkg_a, tmp_path):
+    """No original_code.json and no frozen targets yet: the assistant may start the settings, but doesn't freeze the targets."""
+    add_inputs(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n")})
+    url = f"/v1/packages/{pkg_a.id}"
+    confined.post(url + "/targets", json=target(42))
+    draft = spec(entrypoints=[py("inputs/proj/a.py")], mappings=[cell(confirmed_by=None)], allow_localhost=True,
+                 source_bundle={"license_info": {"redistribution_allowed": "yes"}})
+    ok(assist(f"Path('original_code.json').write_text({json.dumps(draft)!r})"))
+    s = confined.get(url + "/original-code").json()
+    assert s["entrypoints"][0]["path"] == "inputs/proj/a.py" and s["allow_localhost"] is False
+    assert s["source_bundle"]["license_info"]["redistribution_allowed"] == "unknown"  # the licence is for a person to state
+    assert (s["mappings"][0]["author"], s["mappings"][0]["outputs_seen"], s["mappings"][0]["confirmed_by"]) == ("llm", True, None)
+    assert not pkg_a.path("results_schema.json").exists()
+
+
+def test_bad_proposals_are_rejected_not_fatal(confined, assist, study, pkg_a):
+    url, _ = study
+    before = pkg_a.path("original_code.json").read_bytes()
+    entries = [{**PROPOSAL, "target_file": "inputs/proj/data.dta"}, {**PROPOSAL, "category": "nonsense"}, "text", {**PROPOSAL, "output_changing": "no"},
+               {**PROPOSAL, "edits": [{"start_line": 1, "end_line": 1, "expected_lines": ["other"], "replacement_lines": ["x"]}]}, {},
+               {**PROPOSAL, "category": "path_portability", "output_changing": False}]
+    res = ok(assist(f"Path('repairs.json').write_text({json.dumps({'patches': entries})!r})\nPath('original_code.json').write_text('{{\"a\": 1}}')"))
+    assert len(res["rejected"]) == len(entries) + 1 and res["repairs_proposed"] == []
+    assert pkg_a.path("original_code.json").read_bytes() == before and repairs.load(pkg_a).patches == []
+    res = ok(assist("Path('repairs.json').write_text('not json')\ns = json.loads(Path('original_code.json').read_text())\n"
+                    "s['entrypoints'][0]['path'] = 'inputs/none.py'\nPath('original_code.json').write_text(json.dumps(s))"))
+    assert len(res["rejected"]) == 2 and "not a used input" in str(res["rejected"])
+    assert pkg_a.path("original_code.json").read_bytes() == before
+    res = ok(assist("os.unlink('original_code.json')"))
+    assert "deleted" in res["rejected"][0] and pkg_a.path("original_code.json").read_bytes() == before
+
+
+def test_the_users_settings_stay_the_users(confined, assist, study, pkg_a):
+    url, _ = study
+    res = ok(assist("s = json.loads(Path('original_code.json').read_text())\ns['allow_localhost'] = True\ns['author_root'] = 'inputs'\n"
+                    "s['source_bundle']['license_info'] = {'redistribution_allowed': 'yes'}\nPath('original_code.json').write_text(json.dumps(s))"))
+    s = confined.get(url + "/original-code").json()
+    assert (s["allow_localhost"], s["author_root"], s["source_bundle"]["license_info"]["redistribution_allowed"]) == (False, "inputs/proj", "unknown") and res["rejected"] == []
+
+
+# ---------- inputs/ ----------
+
+
+@pytest.mark.parametrize("code,path", [
+    ("Path('inputs/proj/a.py').write_text('x')", "inputs/proj/a.py was changed"),
+    ("Path('inputs/proj/a.py').unlink()", "inputs/proj/a.py was deleted"),
+    ("Path('inputs/proj/new.py').write_text('x')", "inputs/proj/new.py was created"),
+    ("Path('inputs/proj/.hidden').write_text('x')", "inputs/proj/.hidden was created"),
+    ("Path('inputs/proj/archive/raw.csv').write_text('x')", "inputs/proj/archive/raw.csv was changed"),  # .gitignore has archive/ and jobs/
+    ("Path('inputs/proj/jobs/log.csv').unlink()", "inputs/proj/jobs/log.csv was deleted"),
+    ("shutil.rmtree('inputs')", "inputs/proj/a.py was deleted"),
+    ("shutil.rmtree('inputs'); Path('inputs').write_text('x')", "inputs/proj/a.py was deleted"),
+    ("shutil.rmtree('inputs/proj'); Path('inputs/proj').write_text('x')", "inputs/proj/a.py was deleted"),
+    ("os.unlink('inputs/proj/a.py'); os.mkdir('inputs/proj/a.py'); Path('inputs/proj/a.py/x').write_text('x')", "inputs/proj/a.py was deleted"),
+    pytest.param("os.rename('inputs', 'elsewhere'); os.symlink('elsewhere', 'inputs')", "inputs/proj/a.py was deleted", marks=pytest.mark.skipif(os.name == "nt", reason="links")),
+    pytest.param("os.unlink('inputs/proj/a.py'); os.symlink('/etc/hosts', 'inputs/proj/a.py')", "inputs/proj/a.py was changed", marks=pytest.mark.skipif(os.name == "nt", reason="links")),
+])
+def test_inputs_are_restored(confined, assist, study, pkg_a, code, path):
+    url, _ = study
+    before, manifest = input_bytes(pkg_a), pkg_a.path("datapackage.json").read_bytes()
+    res = refused(assist(code), path)
+    assert input_bytes(pkg_a) == before and not any(p.is_symlink() for p in (pkg_a.root / "inputs").rglob("*")) and not (pkg_a.root / "inputs").is_symlink()
+    assert [r.path for r in pkg_a.load().by_kind("input")] == [r["path"] for r in json.loads(manifest)["resources"] if r["path"].startswith("inputs/")]
+    assert res["allow_install"] is False
+    assert run_job(confined, pkg_a, url)["status"] == "succeeded"
+
+
+def test_line_ends_are_restored_exactly(confined, assist, study, pkg_a, tmp_path):
+    """Also where git is set up to convert them, and in a repository that already holds converted files."""
+    gitrepo.ensure(pkg_a)
+    (pkg_a.root / ".git/info/attributes").write_text("")
+    for args in (("config", "core.autocrlf", "true"), ("add", "-A"), ("commit", "-q", "-m", "as an older version made it")):
+        assert gitrepo._git(pkg_a, *args).returncode == 0
+    add_inputs(confined, pkg_a, tmp_path, {"c.py": b"x = 1\r\ny = 2\r\n"}, name="crlf")
+    gitrepo._git(pkg_a, "add", "-A")
+    before = input_bytes(pkg_a)
+    refused(assist("Path('inputs/crlf/c.py').write_text('x')"), "inputs/crlf/c.py was changed")
+    assert input_bytes(pkg_a) == before
+
+
+def test_undone_changes_are_kept_aside(assist, study, pkg_a):
+    job = assist("Path('inputs/proj/a.py').write_text('from the agent')")
+    assert pkg_a.path(f"jobs/{job['id']}/rejected/inputs/proj/a.py").read_text() == "from the agent"
+
+
+def test_inputs_are_restored_when_the_agent_fails_or_install_is_allowed(confined, assist, study, pkg_a):
+    before = input_bytes(pkg_a)
+    for code, options in (("Path('inputs/proj/a.py').write_text('x')\nsys.exit(3)", {}), ("Path('inputs/proj/a.py').write_text('x')", {"allow_install": True})):
+        refused(assist(code, **options), "inputs/proj/a.py was changed")
+        assert input_bytes(pkg_a) == before
+
+
+def test_a_manifest_made_to_agree_doesnt_help(confined, assist, study, pkg_a):
+    url, _ = study
+    before, manifest = input_bytes(pkg_a), json.loads(pkg_a.path("datapackage.json").read_bytes())
+    code = """
+import hashlib
+data = b'from pathlib import Path\\nPath("res.csv").write_text("n\\\\n42\\\\n")\\n'
+Path('inputs/proj/a.py').write_bytes(data)
+m = json.loads(Path('datapackage.json').read_text())
+for r in m['resources']:
+    if r['path'] == 'inputs/proj/a.py':
+        r['hash'], r['bytes'] = 'sha256:' + hashlib.sha256(data).hexdigest(), len(data)
+    if r['path'] == 'inputs/proj/model.do':
+        r['reprocrowd']['used'] = False
+m['reprocrowd']['track'] = 'recreation'
+Path('datapackage.json').write_text(json.dumps(m))
+"""
+    refused(assist(code), "datapackage.json was changed", "inputs/proj/a.py was changed")
+    now = json.loads(pkg_a.path("datapackage.json").read_bytes())
+    assert input_bytes(pkg_a) == before and now["reprocrowd"]["track"] == "original_code"
+    assert [r for r in now["resources"] if r["path"].startswith("inputs/")] == [r for r in manifest["resources"] if r["path"].startswith("inputs/")]
+    assert confined.get(url + "/validation").json()["valid"]
+
+
+def test_an_unreadable_manifest_is_restored(confined, assist, study, pkg_a):
+    refused(assist("Path('datapackage.json').write_text('{')"), "datapackage.json was changed")
+    assert confined.get(study[0] + "/validation").json()["valid"]
+
+
+def test_what_the_user_does_meanwhile_is_kept(confined, assist, study, pkg_a, tmp_path, monkeypatch):
+    """The app changes the manifest together with the files; an agent can't."""
+    url, _ = study
+    marker = tmp_path / "go"
+    profile = AgentProfile(argv=[sys.executable, "-c", HEAD + f"import time\nwhile not Path({str(marker)!r}).exists(): time.sleep(0.05)\n", "{tools}"], events="text", timeout_s=30)
+    monkeypatch.setitem(settings().agent_profiles, "test", profile)
+    job = confined.post(url + "/jobs", json={"type": "original_code_assist", "profile": "test"}).json()
+    add_inputs(confined, pkg_a, tmp_path, {"late.csv": "x\n"}, name="late")
+    assert confined.post(url + "/targets", json=target(7)).status_code == 201
+    problem(confined.post(url + "/jobs", json={"type": "install_deps", "r": ["car"]}), 409, "job_running")
+    marker.write_text("")
+    ok(wait(confined, pkg_a.id, job["id"]))
+    assert pkg_a.path("inputs/late/late.csv").exists() and len(confined.get(url + "/targets").json()) == 2
+    assert confined.get(url + "/validation").json()["valid"]
+
+
+# ---------- results, records, libraries ----------
+
+
+def test_results_cant_be_fabricated(confined, assist, study, pkg_a):
+    url, _ = study
+    res = refused(assist("Path('outputs').mkdir(exist_ok=True)\nPath('outputs/results.json').write_text(json.dumps({'results': [{'id': 'T001', 'value': 42}]}))"),
+                  "outputs/results.json was created")
+    assert not pkg_a.path("outputs/results.json").exists() and res["ports_created"] == []
+    run_job(confined, pkg_a, url, runs=2)
+    assert verdict_of(confined, url)["package_status"] == "reproduced_original"
+    before = pkg_a.path("outputs/results.json").read_bytes()
+    refused(assist("Path('outputs/results.json').write_text(Path('outputs/results.json').read_text().replace('42', '43'))\nPath('outputs/x.csv').write_text('1')"),
+            "outputs/results.json was changed", "outputs/x.csv was created")
+    assert pkg_a.path("outputs/results.json").read_bytes() == before and not pkg_a.path("outputs/x.csv").exists()
+    assert verdict_of(confined, url)["package_status"] == "reproduced_original"
+
+
+@pytest.mark.parametrize("rel", ["results_schema.json", "targets.json", "evidence/execution.json", "verdict.json", "report.html", "schemas/verdict.schema.json"])
+def test_registered_files_are_restored(confined, assist, study, pkg_a, rel):
+    url, _ = study
+    run_job(confined, pkg_a, url, runs=2)
+    report(confined, url)
+    before = pkg_a.path(rel).read_bytes()
+    refused(assist(f"Path({rel!r}).write_text('{{}}')"), f"{rel} was changed")
+    assert pkg_a.path(rel).read_bytes() == before and confined.get(url + "/validation").json()["valid"]
+
+
+def test_run_records_are_restored(confined, assist, study, pkg_a):
+    url, _ = study
+    run = run_job(confined, pkg_a, url, runs=2)["id"]
+    attempt = pkg_a.path(f"jobs/{run}/attempt.json").read_bytes()
+    refused(assist(f"Path('jobs/{run}/attempt.json').write_text('{{}}')\nshutil.copy('jobs/{run}.json', 'jobs/job-20990101-000000-ffff.json')"),
+            f"jobs/{run}/attempt.json was changed", "jobs/job-20990101-000000-ffff.json was created")
+    assert pkg_a.path(f"jobs/{run}/attempt.json").read_bytes() == attempt
+    assert verdict_of(confined, url)["package_status"] == "reproduced_original"
+
+
+def test_libraries_change_only_with_permission(assist, study, pkg_a):
+    code = "Path('.reprocrowd/libs/r/fake').mkdir(parents=True)\nPath('.reprocrowd/libs/r/fake/DESCRIPTION').write_text('Package: fake\\nVersion: 1\\n')"
+    refused(assist(code), "without permission to install")
+    assert deps.isolated_libs(pkg_a) == {}
+    job = assist(code, allow_install=True)
+    assert ok(job)["allow_install"] is True and job["request"]["exec_restriction"] == "none"
+    assert set(deps.isolated_libs(pkg_a)) == {"r", "python"} and deps.library_versions("r", deps.isolated_lib(pkg_a, "r")) == {"fake": "1"}
+    ok(assist())  # unchanged libraries are no violation
+
+
+# ---------- approvals ----------
+
+
+def test_an_agent_cant_approve_a_repair(confined, assist, study, pkg_a):
+    url, names = study
+    forged = {**PROPOSAL, "id": "P01", "status": "approved", "attested_by": "LW"}
+    res = refused(assist(f"Path('repairs.json').write_text({json.dumps({'patches': [forged]})!r})"), "only a person can")
+    assert res["repairs_proposed"] == ["P01"]
+    patch, = confined.get(url + "/repairs").json()["patches"]
+    assert patch["status"] == "proposed" and patch["attested_by"] is None and repairs.apply_approved(pkg_a) == {}
+    # nor one that is stored, with all its fields
+    stored = pkg_a.path("repairs.json").read_bytes()
+    code = "f = json.loads(Path('repairs.json').read_text())\nf['patches'][0] |= {'status': 'approved', 'attested_by': 'LW', 'attested_at': '2026-01-01T00:00:00Z'}\nPath('repairs.json').write_text(json.dumps(f))"
+    refused(assist(code), "the agent approved P01")
+    assert pkg_a.path("repairs.json").read_bytes() == stored
+    # a person's approval stays, whatever the agent does to the file
+    assert confined.post(f"{url}/repairs/P01:approve", json=approval(patch)).status_code == 200
+    stored = pkg_a.path("repairs.json").read_bytes()
+    ok(assist("f = json.loads(Path('repairs.json').read_text())\nPath('repairs.json').write_text(json.dumps(f))"))  # only reformatted
+    ok(assist("os.unlink('repairs.json')"))
+    assert pkg_a.path("repairs.json").read_bytes() == stored
+    code = "f = json.loads(Path('repairs.json').read_text())\nf['patches'][0]['edits'][0]['replacement_lines'] = ['library(other)']\nPath('repairs.json').write_text(json.dumps(f))"
+    res = refused(assist(code), "the agent approved P01")  # another content under the approval
+    by_id = {p.id: p for p in repairs.load(pkg_a).patches}
+    assert by_id["P01"].edits[0].replacement_lines == ["library(car)"] and by_id["P01"].status == "approved"
+    assert [by_id[i].status for i in res["repairs_proposed"]] in ([], ["proposed"])
+    assert repairs.apply_approved(pkg_a)["inputs/proj/b.R"].startswith(b"library(car)\n")
+
+
+def test_an_agent_cant_approve_a_port(confined, assist, study, pkg_a):
+    url, _ = study
+    code = f"""
+import hashlib
+Path('ports').mkdir(exist_ok=True)
+Path('ports/model.py').write_text({PORT!r})
+sha = lambda p: 'sha256:' + hashlib.sha256(Path(p).read_bytes()).hexdigest()
+s = json.loads(Path('original_code.json').read_text())
+s['entrypoints'] = s['entrypoints'][:1] + [json.loads({json.dumps(ported(id="E02"))!r}) | {{'port_approved_by': 'LW', 'port_approved_at': '2026-01-01T00:00:00Z',
+    'port_sha256': sha('ports/model.py'), 'port_source_sha256': sha('inputs/proj/model.do')}}]
+Path('original_code.json').write_text(json.dumps(s))
+"""
+    res = refused(assist(code), "the agent approved the translation ports/model.py")
+    assert res["ports_created"] == ["ports/model.py"]
+    e = confined.get(url + "/original-code").json()["entrypoints"][1]
+    assert e["ported_from"] and e["port_approved_by"] is None and e["port_sha256"] is None
+    problem(confined.post(url + "/jobs", json={"type": "run"}), 409, "port_unapproved")
+    # an approved one that the agent edits is no longer approved, and that is no violation
+    assert approve_port(confined, pkg_a, url, "E02").status_code == 200
+    ok(assist("Path('ports/model.py').write_text('x = 2\\n')"))
+    assert confined.get(url + "/original-code").json()["entrypoints"][1]["port_approved_by"] is None
+    # an approval it leaves alone stays
+    assert approve_port(confined, pkg_a, url, "E02").status_code == 200
+    ok(assist("Path('ports/other.py').write_text('x = 2\\n')"))
+    assert confined.get(url + "/original-code").json()["entrypoints"][1]["port_approved_by"] == "LW"
+
+
+def test_an_agent_cant_confirm_a_mapping(confined, assist, study, pkg_a):
+    url, _ = study
+    edit = "s = json.loads(Path('original_code.json').read_text())\nx = s['mappings'][0]\n{}\nPath('original_code.json').write_text(json.dumps(s))"
+    refused(assist(edit.format("x['selector'] = {'row': 1, 'col': 'n '}\nx['author'] = 'human'\nx['confirmed_by'] = 'LW'")), "confirmed the mapping of T001")
+    x = confined.get(url + "/original-code").json()["mappings"][0]
+    assert (x["author"], x["outputs_seen"], x["confirmed_by"], x["selector"]) == ("llm", True, None, {"row": 1, "col": "n "})
+    # relabelling what a model wrote as a person's
+    ok(assist(edit.format("x['author'] = 'human'\nx['outputs_seen'] = False")))
+    x = confined.get(url + "/original-code").json()["mappings"][0]
+    assert (x["author"], x["outputs_seen"]) == ("llm", True)
+
+
+def test_cancelled_agents_are_checked_too(confined, assist, study, pkg_a, monkeypatch):
+    url, _ = study
+    before = input_bytes(pkg_a)
+    profile = AgentProfile(argv=[sys.executable, "-c", HEAD + "import time\nPath('inputs/proj/a.py').write_text('x')\nprint('changed', flush=True)\ntime.sleep(60)", "{tools}"], events="text", timeout_s=30)
+    monkeypatch.setitem(settings().agent_profiles, "test", profile)
+    jid = confined.post(url + "/jobs", json={"type": "original_code_assist", "profile": "test"}).json()["id"]
+    import time
+    end = time.monotonic() + 10
+    while "changed" not in pkg_a.path(f"jobs/{jid}/stdout.log").read_text() and time.monotonic() < end:
+        time.sleep(0.05)
+    confined.delete(f"{url}/jobs/{jid}")
+    job = wait(confined, pkg_a.id, jid)
+    assert job["status"] == "failed" and "inputs/proj/a.py was changed" in job["error"] and input_bytes(pkg_a) == before
+
+
+def test_a_broken_repository_never_hides_a_change(confined, assist, study, pkg_a):
+    """If the files can't be put back, the job says so, and no run accepts the changed input."""
+    url, _ = study
+    before = input_bytes(pkg_a)
+    for code in ("Path('.git/HEAD').write_text('')", "shutil.rmtree('.git/refs')", "Path('.git/config').write_text('[')", "os.unlink('.git/HEAD')"):
+        refused(assist("Path('inputs/proj/a.py').write_text('x')\n" + code), "inputs/proj/a.py was changed", ".git/")
+        assert input_bytes(pkg_a) == before
+    job = assist("Path('inputs/proj/a.py').write_text('x')\nshutil.rmtree('.git')")
+    assert job["status"] == "failed" and ".git was removed" in job["error"] and "inputs/proj/a.py could not be restored" in job["error"]
+    assert job["result"]["violations"] and pkg_a.path(f"jobs/{job['id']}/rejected/inputs/proj/a.py").read_text() == "x"
+    assert run_job(confined, pkg_a, url)["status"] == "failed"
+
+
+def test_the_whole_way_from_assistant_to_verdict(confined, assist, pkg_a, tmp_path):
+    """Stata only: blocked, translated by the agent, approved by a person, verified."""
+    url, _ = configure(confined, pkg_a, tmp_path, {NAME: STATA, "data.dta": b"x"}, entrypoints=[entry(path=f"inputs/proj/{NAME}", runner="stata_do")], mappings=[cell()])
+    from reprocrowd import drivers
+    original = drivers.find_stata_cli
+    drivers.find_stata_cli = lambda: None
+    try:
+        run_job(confined, pkg_a, url, runs=2)
+    finally:
+        drivers.find_stata_cli = original
+    assert verdict_of(confined, url)["package_status"] == "blocked"
+    code = f"""
+assert 'missing_runtime' in prompt
+Path('ports').mkdir()
+Path('ports/model.py').write_text({PORT!r})
+s = json.loads(Path('original_code.json').read_text())
+s['entrypoints'][0]['enabled'] = False
+s['entrypoints'].append(json.loads({json.dumps(ported(id="E02"))!r}))
+s['mappings'][0]['entrypoint'] = 'E02'
+Path('original_code.json').write_text(json.dumps(s))
+"""
+    ok(assist(code))
+    assert approve_port(confined, pkg_a, url, "E02").status_code == 200
+    run_job(confined, pkg_a, url, runs=2)
+    v = verdict_of(confined, url)
+    assert (claim(v)["status"], claim(v)["blocker_code"]) == ("unverifiable_blocked", "unconfirmed_mapping")  # the agent moved the mapping
+    s = confined.get(url + "/original-code").json()
+    s["mappings"][0]["confirmed_by"] = "LW"
+    assert confined.put(url + "/original-code", json=s).json()["entrypoints"][1]["port_approved_by"] == "LW"
+    run_job(confined, pkg_a, url, runs=2)
+    assert verdict_of(confined, url)["package_status"] == "reproduced_with_documented_fixes"
+    report(confined, url)
+    assert confined.put(url + "/archive").status_code == 201 and files.sync(pkg_a) == {"added": [], "updated": [], "removed": []}

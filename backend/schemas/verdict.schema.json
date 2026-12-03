@@ -442,6 +442,7 @@
       "enum": [
         "reproduced_original",
         "reproduced_with_compat_patches",
+        "reproduced_with_documented_fixes",
         "partial_reproduction",
         "blocked",
         "failed_reproduction",

@@ -86,9 +86,16 @@ class SourceBundle(Model):
 # ---------- entrypoints ----------
 
 
+PORTS = "ports/"
+
+
 class EntrypointSpec(Model):
+    """A script to run: the authors' own, or (``ported_from``) a translation of one whose runtime isn't available, kept under
+    ports/. The four ``port_approved_*``/``port_*sha256`` fields are the server's: only POST …/ports/{id}:approve sets them, and
+    saving the configuration keeps them only while the translation, the original and the rationale are the approved ones."""
+
     id: str = Field(pattern=r"^E\d{2,}$")
-    path: str = Field(description="the script: package-relative path of a used input, or its path in the staged workspace")
+    path: str = Field(description="the script: package-relative path of a used input, or its path in the staged workspace; ported: a file under ports/")
     working_dir: str = Field(default=".", description="relative to the staged workspace")
     runner: RunnerKind
     args: list[str] = Field(default_factory=list, description="passed as separate arguments, never through a shell")
@@ -96,11 +103,27 @@ class EntrypointSpec(Model):
     produces_targets: list[str] = Field(default_factory=list)
     required: bool = True
     enabled: bool = True
+    ported_from: str | None = Field(default=None, description="ported: package-relative path of the author script that was translated")
+    port_rationale: str | None = Field(default=None, description="ported: why a translation is needed and what differs; required")
+    port_approved_by: str | None = Field(default=None, description="set by the server: who reviewed and approved the translation")
+    port_approved_at: datetime | None = Field(default=None, description="set by the server")
+    port_sha256: str | None = Field(default=None, pattern=SHA256, description="set by the server: the translation as approved")
+    port_source_sha256: str | None = Field(default=None, pattern=SHA256, description="set by the server: the original as approved")
 
     @field_validator("path")
     @classmethod
     def _path(cls, v: str) -> str:
         return safe_relative(v)
+
+    @field_validator("ported_from")
+    @classmethod
+    def _ported_from(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = safe_relative(v)
+        if not v.startswith("inputs/"):
+            raise ValueError(f"ported_from must be an author script under inputs/, not {v!r}")
+        return v
 
     @field_validator("working_dir")
     @classmethod
@@ -120,6 +143,18 @@ class EntrypointSpec(Model):
         suffixes = RUNNER_SUFFIXES[self.runner]
         if not self.path.lower().endswith(suffixes):
             raise ValueError(f"{self.id}: runner {self.runner} starts {', '.join(suffixes)} files, not {self.path!r}")
+        return self
+
+    @model_validator(mode="after")
+    def _ports(self):
+        if self.ported_from is None:
+            if any(v is not None for v in (self.port_rationale, self.port_approved_by, self.port_approved_at, self.port_sha256, self.port_source_sha256)):
+                raise ValueError(f"{self.id}: port_* fields need ported_from")
+            return self
+        if not self.path.startswith(PORTS):
+            raise ValueError(f"{self.id}: a ported script must be under {PORTS}, not {self.path!r}")
+        if not (self.port_rationale or "").strip():
+            raise ValueError(f"{self.id}: a ported script needs a port_rationale")
         return self
 
 
@@ -360,8 +395,8 @@ class AttestationsFile(Model):
 VerdictPolicy = Literal["reprocrowd-verdict/1"]
 ClaimStatus = Literal["verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification"]
 MatchBasis = Literal["exact", "rounded", "tie", "bound_satisfied", "categorical_exact", "figure_attested"]
-PackageStatus = Literal["reproduced_original", "reproduced_with_compat_patches", "partial_reproduction", "blocked", "failed_reproduction",
-                        "inconclusive", "stale_or_invalid"]
+PackageStatus = Literal["reproduced_original", "reproduced_with_compat_patches", "reproduced_with_documented_fixes", "partial_reproduction",
+                        "blocked", "failed_reproduction", "inconclusive", "stale_or_invalid"]
 
 
 class ClaimVerdict(Model):

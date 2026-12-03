@@ -41,13 +41,16 @@ STATUS_LABEL: dict[str, str] = {
     "unverifiable_blocked": "∅ unverifiable / blocked", "failed_verification": "✗ failed verification"}
 PACKAGE_LABEL: dict[str, str] = {
     "reproduced_original": "Reproduced with the original code", "reproduced_with_compat_patches": "Reproduced with compatibility patches",
+    "reproduced_with_documented_fixes": "Reproduced with documented fixes",
     "partial_reproduction": "Partially reproduced", "blocked": "Blocked", "failed_reproduction": "Did not reproduce", "inconclusive": "Inconclusive",
     "stale_or_invalid": "Stale or invalid"}
 NOT_REPRODUCED = "did not reproduce in this environment"
 #: Blockers a person declares because the code can't show it; the others follow from the inputs and the run.
 DECLARABLE = {"private_data", "license_restricted", "missing_input", "inaccessible_output"}
 _STRICT = CompareSettings(rounding="reported", threshold=0)
-_VALID_PROVENANCE = {"original_verbatim", "original_compat_patch"}
+_VALID_PROVENANCE = {"original_verbatim", "original_compat_patch", "original_semantic_patch", "ported"}
+#: Approved by a person and disclosed, but not the authors' code as they wrote it.
+_DOCUMENTED = {"original_semantic_patch", "ported"}
 
 
 # ---------- one claim ----------
@@ -90,8 +93,6 @@ def decide_claim(f: ClaimFacts) -> Decision:
         return blocked(3, *f.unverified)
     if f.row in (None, "missing", "unparsable"):
         return blocked(3, f.row or "missing", "The output holds no comparable value.")
-    if f.provenance == "original_semantic_patch":
-        return Decision("different_specification", 4, "An approved patch upstream of this value can change results.")
     if f.shipped_intermediate:
         return Decision("different_specification", 4, "The value depends on an intermediate file shipped by the authors.")
     if f.different:
@@ -133,7 +134,8 @@ class PackageFacts:
     confined: bool | None = True
     determinism: str | None = "identical"
     compat: bool = False  # a verified claim rests on a compatibility patch
-    other_provenance: bool = False  # a verified claim rests on neither verbatim code nor a compatibility patch
+    other_provenance: bool = False  # a verified claim has no usable provenance
+    documented: bool = False  # a verified claim rests on an approved output-changing patch or an approved translation
 
 
 def decide_package(f: PackageFacts) -> tuple[PackageStatus, str]:
@@ -160,6 +162,8 @@ def decide_package(f: PackageFacts) -> tuple[PackageStatus, str]:
         return "inconclusive", "No target could be verified."
     if f.other_provenance:
         return "inconclusive", "The provenance of a verified target is not established."
+    if ok == f.total and f.documented:
+        return "reproduced_with_documented_fixes", f"All {f.total} targets verified, with approved and disclosed fixes or translations of the authors' code."
     if ok == f.total:
         return (("reproduced_with_compat_patches", f"All {f.total} targets verified, with approved compatibility patches.") if f.compat
                 else ("reproduced_original", f"All {f.total} targets verified with the authors' unmodified code."))
@@ -282,7 +286,7 @@ def _check_provenance(pkg: Package, attempt: dict[str, Any], spec: OriginalCodeS
     patches = {p["id"]: SimpleNamespace(id=p["id"], target_file=p["target_file"], output_changing=p["output_changing"]) for p in attempt["applied_patches"]}
     by_id = {e.id: e for e in spec.entrypoints}
     staged = original_code.staging_map(pkg, spec)
-    scripts = {original_code.resolve_entrypoint(staged, e.path) for e in spec.entrypoints if e.enabled}
+    scripts = {original_code.resolve_script(staged, e) for e in spec.entrypoints if e.enabled}
     shared = {p.id for p in patches.values() if p.target_file not in scripts}
     for r in attempt["runs"]:
         records = [EntrypointRunRecord.model_validate(x) for x in r["entrypoints"]]
@@ -300,6 +304,19 @@ def _check_provenance(pkg: Package, attempt: dict[str, Any], spec: OriginalCodeS
                 raise ValueError(f"the extraction of {x['target_id']} disagrees with the record of {x['entrypoint']}")
             if x["ok"] and (x["artifact_sha256"] is None or x["copied_from_workspace"] != (x["artifact_relpath"] in rec.copied_from_workspace)):
                 raise ValueError(f"the extraction of {x['target_id']} has no recorded file")
+
+
+def _check_ports(pkg: Package, spec: OriginalCodeSpec, attempt: dict[str, Any]) -> None:
+    """Every translation the run used is still approved, and is, like its original, still the approved file and the one that ran."""
+    ran = {r["id"]: r for run in attempt["runs"] for r in run["entrypoints"]}
+    for e in spec.entrypoints:
+        if not e.ported_from or e.id not in ran:
+            continue
+        if problem := original_code.port_problem(pkg, e):
+            raise ValueError(problem[1])
+        used = attempt["snapshot"].get(e.path), attempt["snapshot"].get(e.ported_from)
+        if ran[e.id]["path"] != e.path or used != (e.port_sha256, e.port_source_sha256):
+            raise ValueError(f"{e.id}: the run used another translation than the approved one")
 
 
 def _check_outputs(pkg: Package, job: Job, attempt: dict[str, Any]) -> list[OutputResult]:
@@ -550,6 +567,7 @@ def _evaluate(pkg: Package) -> PackageVerdict:
             if spec is None:
                 raise ValueError(f"{original_code.FILE} is missing")
             attempt = _attempt(pkg, run)
+            _check_ports(pkg, spec, attempt)
             _check_provenance(pkg, attempt, spec)
             found_outputs = _check_outputs(pkg, run, attempt)
             if attempt["applied_patches"]:
@@ -586,7 +604,8 @@ def _evaluate(pkg: Package) -> PackageVerdict:
         problem=problem, no_code=no_code_reason, total=len(claims), verified=count["verified"], rounded=count["verified_within_rounding"],
         different=count["different_specification"], unverifiable=count["unverifiable_blocked"], failed=count["failed_verification"],
         blocked=sum(d.tier == 2 for _, d in decided), has_run=run is not None, confined=confined, determinism=determinism,
-        compat=any(v.provenance == "original_compat_patch" for v in good), other_provenance=any(v.provenance not in _VALID_PROVENANCE for v in good)))
+        compat=any(v.provenance == "original_compat_patch" for v in good), other_provenance=any(v.provenance not in _VALID_PROVENANCE for v in good),
+        documented=any(v.provenance in _DOCUMENTED for v in good)))
     return PackageVerdict(package_status=status, reason=reason, basis=found or VerdictBasis(created_at=now()), total_targets=len(claims),
                           disabled_targets=frozen.disabled_targets if frozen else [], counts={s: count[s] for s in STATUSES},
                           figures_pending_visual=sum(v.blocker_code == "figure_pending_visual" for v in claims),

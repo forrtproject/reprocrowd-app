@@ -19,7 +19,7 @@ OK = {"verified", "verified_within_rounding"}
 FACTS = dict(
     invalid=[None, "stale"], blocker=[None, ("missing_runtime", "Stata is unavailable.")],
     unverified=[None, ("copied_from_workspace", "copied"), ("incomplete_table_extraction", "cells")],
-    provenance=["original_verbatim", "original_compat_patch", "original_semantic_patch", "reconstructed", None],
+    provenance=["original_verbatim", "original_compat_patch", "original_semantic_patch", "ported", "reconstructed", None],
     shipped_intermediate=[False, True], different=[None, "other sample"], figure=[None, "pending", "match", "mismatch"],
     row=["match", "within", "deviation", "missing", "unparsable", "figure", None],
     basis=["exact", "rounded", "tie", "bound_satisfied", "categorical_exact", None])
@@ -38,13 +38,13 @@ def test_every_claim_gets_the_first_tier_that_applies():
             assert (d.tier, d.status, d.code) == (3, "unverifiable_blocked", f.unverified[0])
         elif f.row in (None, "missing", "unparsable"):
             assert (d.tier, d.status) == (3, "unverifiable_blocked")
-        elif f.provenance == "original_semantic_patch" or f.shipped_intermediate:
+        elif f.shipped_intermediate:
             assert (d.tier, d.status) == (4, "different_specification")
         elif f.different:
             assert (d.tier, d.status) == (5, "different_specification") and f.different in d.reason
         # whatever else is true, these can never come out verified
         if d.status in OK:
-            assert f.provenance in ("original_verbatim", "original_compat_patch") and not f.shipped_intermediate and not f.different
+            assert f.provenance in ("original_verbatim", "original_compat_patch", "original_semantic_patch", "ported") and not f.shipped_intermediate and not f.different
             assert f.row in ("match", "figure") and (f.figure == "match" if f.row == "figure" else f.basis is not None)
             assert (d.status == "verified_within_rounding") == (d.basis in ("rounded", "tie"))
         if d.status == "failed_verification":
@@ -70,11 +70,11 @@ def package_states():
             if unverifiable < 0:
                 continue
             for blocked in range(unverifiable + 1):
-                for problem, no_code, has_run, confined, determinism, compat, other in product(
+                for problem, no_code, has_run, confined, determinism, compat, other, documented in product(
                         (None, "stale"), (None, "no_author_code"), (True, False), (True, False, None),
-                        ("identical", "numerically_close", "different", "failed", None), (False, True), (False, True)):
+                        ("identical", "numerically_close", "different", "failed", None), (False, True), (False, True), (False, True)):
                     yield PackageFacts(problem, no_code, total, verified, rounded, different, unverifiable, failed, blocked, has_run, confined,
-                                       determinism, compat, other)
+                                       determinism, compat, other, documented)
 
 
 def conditions(f: PackageFacts) -> dict[str, bool]:
@@ -88,8 +88,9 @@ def conditions(f: PackageFacts) -> dict[str, bool]:
         "blocked": f.problem is None and blocked,
         "failed_reproduction": live and f.failed >= 1,
         "inconclusive": live and f.failed == 0 and (f.total == 0 or not sound or ok == 0),
-        "reproduced_original": live and sound and every and not f.compat,
-        "reproduced_with_compat_patches": live and sound and every and f.compat,
+        "reproduced_original": live and sound and every and not f.compat and not f.documented,
+        "reproduced_with_compat_patches": live and sound and every and f.compat and not f.documented,
+        "reproduced_with_documented_fixes": live and sound and every and f.documented,
         "partial_reproduction": live and sound and f.failed == 0 and 1 <= ok < f.total,
     }
 
@@ -109,6 +110,11 @@ def test_package_verdict_is_total_and_mutually_exclusive():
     (PackageFacts(total=1, verified=1, confined=None), "inconclusive"),  # fails closed
     (PackageFacts(total=1, verified=1, determinism=None), "inconclusive"),  # one run
     (PackageFacts(total=2, verified=1, failed=1, confined=False), "failed_reproduction"),
+    (PackageFacts(total=2, verified=1, failed=1, documented=True), "failed_reproduction"),
+    (PackageFacts(total=1, verified=1, documented=True, compat=True), "reproduced_with_documented_fixes"),
+    (PackageFacts(total=1, verified=1, documented=True, confined=False), "inconclusive"),
+    (PackageFacts(total=1, verified=1, documented=True, determinism="different"), "inconclusive"),
+    (PackageFacts(total=2, verified=1, unverifiable=1, documented=True), "partial_reproduction"),
     (PackageFacts(total=2, different=2), "inconclusive"),
     (PackageFacts(total=2, unverifiable=2, blocked=1), "inconclusive"),
     (PackageFacts(total=2, unverifiable=2, blocked=2, confined=False), "blocked"),

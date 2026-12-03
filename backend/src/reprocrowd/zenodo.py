@@ -336,8 +336,8 @@ def metadata(p: Prepared, creators: list[ZenodoCreator], note: str, excluded: li
         counts = "; ".join(f"{n} {k}" for k, n in v.counts.items())
         outcome = (f"<p><b>Verdict ({escape(v.policy)}):</b> {escape(v.package_status)}. {escape(v.reason)} Of {v.total_targets} target(s): {escape(counts)}. "
                    "Not a certificate of the study's validity.</p>")
-        holds = ("the targets taken from the paper, the authors' entrypoints (<code>original_code.json</code>), changes made to copies of their code, "
-                 "if any (<code>REPRODUCTION-NOTES.txt</code>), the outputs, the verdict and <code>report.html</code>.")
+        holds = ("the targets taken from the paper, the authors' entrypoints (<code>original_code.json</code>), changes made to copies of their code "
+                 "and translations of scripts, if any (<code>REPRODUCTION-NOTES.txt</code>), the outputs, the verdict and <code>report.html</code>.")
     else:
         based = "based on its published data and the procedures described in the text."
         outcome = ""

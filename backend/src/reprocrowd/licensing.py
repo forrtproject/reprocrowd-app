@@ -55,6 +55,17 @@ def paper_license(pkg: Package) -> str | None:
         return None
 
 
+def _ports(pkg: Package) -> frozenset[str]:
+    from . import original_code
+
+    if pkg.load().reprocrowd.track != "original_code":
+        return frozenset()
+    try:
+        return frozenset(original_code.ported_paths(original_code.load_spec(pkg)))
+    except ValueError:
+        return frozenset()
+
+
 def source_license(pkg: Package) -> SourceLicenseInfo | None:
     """What original_code.json records about the licence of the authors' code and data."""
     from . import original_code
@@ -73,7 +84,7 @@ def redistribution_restricted(pkg: Package) -> bool:
     return info is not None and info.redistribution_allowed in ("no", "restricted")
 
 
-def _entry(r: Resource, paper: str | None, doi: str | None, declared: str | None = None) -> LicenseEntry:
+def _entry(r: Resource, paper: str | None, doi: str | None, declared: str | None = None, ports: frozenset[str] = frozenset()) -> LicenseEntry:
     kind = r.reprocrowd.kind
     if kind == "input":
         o = r.reprocrowd.origin
@@ -84,7 +95,8 @@ def _entry(r: Resource, paper: str | None, doi: str | None, declared: str | None
         return LicenseEntry(path=r.path, kind=kind, rights="third-party", license=None, source_license=paper,
                             source=f"doi:{doi}" if doi else None, note="the article's material (or derived from its text)")
     if kind in ("script", "code"):
-        return LicenseEntry(path=r.path, kind=kind, rights="ours", license=code_license())
+        note = "a translation of a script of the authors; their rights in the original are unaffected" if r.path in ports else ""
+        return LicenseEntry(path=r.path, kind=kind, rights="ours", license=code_license(), note=note)
     if kind in ("output", "report"):
         note = QUOTES + "; original figures shown in it keep the article's licence" if r.path == "report.html" else ""
         return LicenseEntry(path=r.path, kind=kind, rights="ours", license=OUTPUTS, note=note)
@@ -98,8 +110,8 @@ def license_map(pkg: Package) -> LicenseMap:
     doi = m.reprocrowd.identifiers.get("doi")
     paper = paper_license(pkg)
     files = [LicenseEntry(path=MANIFEST, kind="manifest", rights="ours", license=METADATA)]
-    info = source_license(pkg)
-    files += [_entry(r, paper, doi, (info.declared_license or None) if info else None) for r in m.resources if r.path != FILE]
+    info, ports = source_license(pkg), _ports(pkg)
+    files += [_entry(r, paper, doi, (info.declared_license or None) if info else None, ports) for r in m.resources if r.path != FILE]
     files.append(LicenseEntry(path=FILE, kind="export", rights="ours", license=METADATA))
     files.sort(key=lambda f: f.path)
     return LicenseMap(policy=POLICY, rules=rules(), paper_license=paper, files=files)

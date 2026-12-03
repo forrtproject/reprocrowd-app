@@ -13,7 +13,7 @@ from .package import Package, dump_json, sha256_file
 from .schemas.common import now
 from .schemas.exports import ResultsSchema
 from .schemas.manifest import Manifest, OtherMeta, Resource
-from .schemas.original_code import ExtractionMapping, OriginalCodeSpec, SourceBundle, safe_relative
+from .schemas.original_code import EntrypointSpec, ExtractionMapping, OriginalCodeSpec, SourceBundle, safe_relative
 
 FILE = "original_code.json"
 RESOURCE = "original-code"
@@ -83,7 +83,7 @@ def staging_map(pkg: Package, spec: OriginalCodeSpec | None) -> dict[str, str]:
             except ValueError:
                 dest = None
         out[r.path] = dest or r.path.removeprefix(f"{root}/" if r.path.startswith(f"{root}/") else "inputs/")
-    _refuse_collisions(out)
+    _refuse_collisions(out | {p: p for p in ported_paths(spec)})
     return out
 
 
@@ -104,6 +104,87 @@ def resolve_entrypoint(staged: dict[str, str], path: str) -> str | None:
     """The package path of an entrypoint, given as a package path or as a path in the workspace."""
     found = {path} & set(staged) | {src for src, dest in staged.items() if dest == path}
     return found.pop() if len(found) == 1 else None
+
+
+def ported_paths(spec: OriginalCodeSpec | None, *, enabled_only: bool = False) -> list[str]:
+    """The translated scripts under ports/ the configuration names; each is staged at its own path."""
+    return sorted({e.path for e in spec.entrypoints if e.ported_from and (e.enabled or not enabled_only)}) if spec else []
+
+
+def resolve_script(staged: dict[str, str], e: EntrypointSpec) -> str | None:
+    """The package path of the script an entrypoint runs: the translation itself, or the authors' staged input."""
+    return e.path if e.ported_from else resolve_entrypoint(staged, e.path)
+
+
+# ---------- ported scripts ----------
+
+
+def port_file(pkg: Package, rel: str) -> bool:
+    """A regular file of the package, reached without links (a link could be pointed elsewhere after the approval)."""
+    p = pkg.path(rel)
+    return p.is_file() and not any(q.is_symlink() for q in (p, *p.parents) if q.is_relative_to(pkg.root))
+
+
+def port_digests(pkg: Package, e: EntrypointSpec) -> tuple[str | None, str | None]:
+    """(hash of the translation, hash of the original), as on disk."""
+    source = file_digest(pkg, e.ported_from) if e.ported_from else None
+    return (file_digest(pkg, e.path) if port_file(pkg, e.path) else None), source
+
+
+def port_problem(pkg: Package, e: EntrypointSpec) -> tuple[str, str] | None:
+    """(code, why) if a ported entrypoint may not run: not approved, or not what was approved."""
+    if not (e.port_approved_by and e.port_approved_at and e.port_sha256 and e.port_source_sha256):
+        return "port_unapproved", f"{e.id}: no one has approved the translation {e.path}; review and approve it first (…/original-code/ports/{e.id}:approve)"
+    port, source = port_digests(pkg, e)
+    changed = [p for p, live, approved in ((e.path, port, e.port_sha256), (e.ported_from, source, e.port_source_sha256)) if live != approved]
+    if changed:
+        return "port_stale", f"{e.id}: changed since the translation was approved: {', '.join(changed)}"
+    return None
+
+
+def require_ports(pkg: Package, spec: OriginalCodeSpec) -> None:
+    for e in spec.entrypoints:
+        if e.enabled and e.ported_from and (problem := port_problem(pkg, e)):
+            raise conflict(*problem, {"entrypoint": e.id})
+
+
+_PORT_APPROVAL = ("port_approved_by", "port_approved_at", "port_sha256", "port_source_sha256")
+
+
+def _complete_port(pkg: Package, e: EntrypointSpec, old: EntrypointSpec | None) -> EntrypointSpec:
+    """The approval fields are the server's: what the caller sends is ignored. The stored approval stands only for the approved
+    translation of the approved original, for the approved reason."""
+    keep = (e.ported_from is not None and old is not None and (old.path, old.ported_from, old.port_rationale) == (e.path, e.ported_from, e.port_rationale)
+            and port_problem(pkg, old) is None)
+    return e.model_copy(update={f: getattr(old, f) if keep else None for f in _PORT_APPROVAL})
+
+
+def approve_port(pkg: Package, entrypoint_id: str, *, expected_port_sha256: str, expected_source_sha256: str, attested_by: str) -> EntrypointSpec:
+    """A person approves exactly the two files they reviewed."""
+    from . import files, jobs, repairs
+
+    require_track(pkg)
+    jobs.ensure_idle(pkg)
+    if not attested_by.strip():
+        raise invalid("schema_invalid", "attested_by must name who approves the translation")
+    with pkg.locked():
+        spec = get_spec(pkg)
+        e = next((e for e in spec.entrypoints if e.id == entrypoint_id), None)
+        if e is None:
+            raise not_found("entrypoint", entrypoint_id)
+        if not e.ported_from:
+            raise invalid("invalid_reference", f"{entrypoint_id} is not a ported script")
+        live, expected = port_digests(pkg, e), (expected_port_sha256, expected_source_sha256)
+        drift = [p for p, a, b in zip((e.path, e.ported_from), live, expected) if a is None or a != b]
+        if drift:
+            raise conflict("port_stale", f"{entrypoint_id}: not the file that was reviewed: {', '.join(drift)}", {"changed": drift})
+        if e.ported_from not in {r.path for r in used_inputs(pkg.load())}:
+            raise conflict("port_stale", f"{entrypoint_id}: {e.ported_from} is no longer a used input", {"changed": [e.ported_from]})
+        e = e.model_copy(update=dict(zip(_PORT_APPROVAL, (attested_by.strip(), now(), *live))))
+        _write(pkg, spec.model_copy(update={"entrypoints": [e if x.id == e.id else x for x in spec.entrypoints]}))
+        repairs.write_reproduction_notes(pkg)
+        files.sync(pkg)  # registers the translation (kind "code"), so that it is archived
+        return e
 
 
 # ---------- loading and saving ----------
@@ -135,7 +216,12 @@ def _reference_errors(pkg: Package, spec: OriginalCodeSpec, staged: dict[str, st
     errors = [f"staged_paths: {p!r} is not a used input" for p in spec.staged_paths if p not in used]
     errors += [f"quarantine_preexisting: {p!r} is not a used input" for p in spec.quarantine_preexisting if p not in used]
     for e in spec.entrypoints:
-        if resolve_entrypoint(staged, e.path) is None:
+        if e.ported_from:
+            if e.ported_from not in used:
+                errors.append(f"{e.id}: ported_from: {e.ported_from!r} is not a used input")
+            if not port_file(pkg, e.path):
+                errors.append(f"{e.id}: {e.path!r} doesn't exist; write the translation first")
+        elif resolve_entrypoint(staged, e.path) is None:
             errors.append(f"{e.id}: {e.path!r} is not a used input")
         errors += [f"{e.id}: depends_on: no entrypoint {d!r}" for d in e.depends_on if d not in ids]
         errors += [f"{e.id}: produces_targets: no target {t!r}" for t in e.produces_targets if t not in targets]
@@ -173,11 +259,13 @@ def _complete(x: ExtractionMapping, old: ExtractionMapping | None, frozen_sha: s
     return new.model_copy(update={"mapping_fingerprint": fingerprint, "confirmed_by": x.confirmed_by if keep else None, "confirmed_at": at})
 
 
-def save_spec(pkg: Package, spec: OriginalCodeSpec) -> OriginalCodeSpec:
-    from . import jobs
+def save_spec(pkg: Package, spec: OriginalCodeSpec, *, within_job: bool = False) -> OriginalCodeSpec:
+    """``within_job``: called by the package's own running job (the assistant), which may not freeze the targets."""
+    from . import jobs, repairs
 
     require_track(pkg)
-    jobs.ensure_idle(pkg)
+    if not within_job:
+        jobs.ensure_idle(pkg)
     with pkg.locked():
         staged = staging_map(pkg, spec)
         frozen = load_frozen(pkg)
@@ -186,19 +274,23 @@ def save_spec(pkg: Package, spec: OriginalCodeSpec) -> OriginalCodeSpec:
         errors = _reference_errors(pkg, spec, staged, {t.id for t in known})
         if errors:
             raise invalid("invalid_reference", f"{FILE}: references don't resolve", {"errors": errors})
-        if frozen is None and known:
+        if frozen is None and known and not within_job:
             frozen = freeze_targets(pkg)
         frozen_sha = target_set_sha256(frozen.results) if frozen else None
         before = load_spec(pkg)
         old = {x.target_id: x for x in before.mappings} if before else {}
+        old_entrypoints = {e.id: e for e in before.entrypoints} if before else {}
         bundle: SourceBundle = spec.source_bundle.model_copy(update={"bundle_fingerprint": bundle_fingerprint(pkg),
                                                                      "article_bundle_sha256": article_bundle_sha256(pkg)})
         spec = spec.model_copy(update={
             "source_bundle": bundle,
+            "entrypoints": [_complete_port(pkg, e, old_entrypoints.get(e.id)) for e in spec.entrypoints],
             "mappings": [_complete(x, old.get(x.target_id), frozen_sha) for x in spec.mappings],
             "blockers": [b.model_copy(update={"origin": "declared"}) for b in spec.blockers],  # only the backend's own checks count as its own
         })
         _write(pkg, spec)
+        if ported_paths(spec) or ported_paths(before):
+            repairs.write_reproduction_notes(pkg)
     return spec
 
 

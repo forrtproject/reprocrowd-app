@@ -2,13 +2,15 @@
 change made by an agent can be inspected and undone. Optional: without git, jobs still run (with a note)."""
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import subprocess
+from pathlib import Path
 
 from .package import Package
 
-GITIGNORE = "jobs/\narchive/\n.snakemake/\n_targets/\n__pycache__/\n.Rhistory\n.Rproj.user/\noutputs/.steps/\n"
+GITIGNORE = ".reprocrowd/\njobs/\narchive/\n.snakemake/\n_targets/\n__pycache__/\n.Rhistory\n.Rproj.user/\noutputs/.steps/\n"
 
 
 def available() -> bool:
@@ -21,7 +23,7 @@ def available() -> bool:
 SAFE_CONFIG = ("-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}", "-c", "commit.gpgSign=false",
                "-c", "tag.gpgSign=false", "-c", "core.attributesFile=" + os.devnull)
 #: .git/info/attributes, which takes precedence over every .gitattributes in the tree.
-ATTRIBUTES = "# written by ReproCrowd: no filter commands\n* -filter\n"
+ATTRIBUTES = "# written by ReproCrowd: no filter commands, no conversion of line ends (the authors' files are kept byte for byte)\n* -filter -text -ident\n"
 
 
 def _git(pkg: Package, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
@@ -43,6 +45,13 @@ def ensure(pkg: Package) -> None:
     info.mkdir(exist_ok=True)
     (info / "attributes").unlink(missing_ok=True)  # not through a symlink planted there
     (info / "attributes").write_text(ATTRIBUTES)
+    # Installed packages are never committed, also in packages whose .gitignore is older than that folder.
+    exclude = info / "exclude"
+    if exclude.is_symlink():
+        exclude.unlink()
+    listed = exclude.read_text(encoding="utf-8", errors="replace") if exclude.is_file() else ""
+    if "/.reprocrowd/" not in listed.splitlines():
+        exclude.write_text(f"{listed.rstrip()}\n/.reprocrowd/\n".lstrip())
     ignore = pkg.root / ".gitignore"
     if not ignore.exists():
         ignore.write_text(GITIGNORE)
@@ -58,16 +67,51 @@ def head(pkg: Package) -> str | None:
     return r.stdout.strip() if r.returncode == 0 else None
 
 
-def commit(pkg: Package, message: str) -> str | None:
-    """Commit everything; returns the new short hash, or None if nothing changed."""
+def commit(pkg: Package, message: str, force: tuple[str, ...] = ()) -> str | None:
+    """Commit everything; returns the new short hash, or None if nothing changed. ``force``: folders that are committed with the
+    files .gitignore leaves out (an author folder called archive/, say)."""
     ensure(pkg)
     _git(pkg, "add", "-A")
+    for rel in force:
+        if pkg.path(rel).is_dir():
+            # out of the index first: git keeps what it holds of an unchanged file, which may be a version it once converted
+            _git(pkg, "rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", rel)
+            _git(pkg, "add", "-A", "-f", "--", rel)
     if _git(pkg, "diff", "--cached", "--quiet", "--no-ext-diff", "--no-textconv").returncode == 0:
         return None
     r = _git(pkg, "commit", "-q", "-m", message)
     if r.returncode != 0:
         raise RuntimeError(f"git commit failed: {r.stderr.strip()}")
     return head(pkg)
+
+
+def full_head(pkg: Package) -> str | None:
+    r = _git(pkg, "rev-parse", "HEAD")
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def blob(pkg: Package, commit: str, rel: str) -> bytes | None:
+    """The bytes git holds of a file, without the conversions a checkout makes; None if it holds none."""
+    root = pkg.root.resolve()
+    r = subprocess.run(["git", f"--git-dir={root / '.git'}", *SAFE_CONFIG, "cat-file", "blob", f"{commit}:{rel}"], cwd=pkg.root, capture_output=True, timeout=600)
+    return r.stdout if r.returncode == 0 else None
+
+
+def blob_ids(pkg: Package, commit: str, rel: str) -> dict[str, str]:
+    """path → git object id of the files below a folder in a commit."""
+    r = _git(pkg, "ls-tree", "-r", "-z", commit, "--", rel)
+    entries = [x.split("\t", 1) for x in r.stdout.split("\0") if "\t" in x]
+    return {path: meta.split()[2] for meta, path in entries if meta.split()[1] == "blob"}
+
+
+def blob_id(path: Path, like: str) -> str:
+    """The object id git gives a file's exact bytes (in the hash of ``like``)."""
+    h = hashlib.sha256() if len(like) == 64 else hashlib.sha1(usedforsecurity=False)
+    h.update(b"blob %d\0" % path.stat().st_size)
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def changed_files(pkg: Package, a: str | None, b: str | None) -> list[str]:

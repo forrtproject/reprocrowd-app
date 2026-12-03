@@ -4,13 +4,14 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, create_model
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, create_model, model_validator
 
+from .. import deps
 from ..schemas.common import Identifier, Model
 from ..schemas.curation import Action, ActionFields, Comparator, Ref, Target, TargetFields, TargetType
 from ..schemas.jobs import Job, TodoStatus
 from ..schemas.manifest import ZenodoCreator, Resource, Role
-from ..schemas.original_code import ClaimStatus, LineEdit, PackageStatus, PatchCategory
+from ..schemas.original_code import SHA256, ClaimStatus, LineEdit, PackageStatus, PatchCategory
 
 
 class Req(Model):
@@ -326,6 +327,14 @@ class RepairApproval(Req):
     attested_by: str = Field(min_length=1, description="who takes responsibility for the approval")
 
 
+class PortApproval(Req):
+    """The translation and the original as the person reviewed them; any other file is refused."""
+
+    expected_port_sha256: str = Field(pattern=SHA256, description="the translation (ports/…)")
+    expected_source_sha256: str = Field(pattern=SHA256, description="the author script it translates")
+    attested_by: str = Field(min_length=1, description="who takes responsibility for the approval")
+
+
 class AttestationCreate(Req):
     verdict: Literal["match", "mismatch"]
     attested_by: str = Field(min_length=1, description="who compared the two figures")
@@ -434,6 +443,35 @@ class RunJobCreate(Req):
     allow_unconfined: bool = Field(default=False, description="Allow an original-code run when OS sandbox enforcement is unavailable.")
 
 
+class InstallDepsJobCreate(Req):
+    """Install R and Python packages an original-code package needs."""
+
+    type: Literal["install_deps"]
+    r: list[str] = Field(default_factory=list, description="R package names (CRAN)")
+    python: list[str] = Field(default_factory=list, description="Python distributions (PyPI), each with at most one version condition, e.g. pandas or numpy==1.26.4")
+    scope: Literal["isolated", "global"] | None = Field(default=None, description="isolated: the package's own library; global: the user's libraries; "
+                                                                                   "default: dependency_install_scope of the service config")
+    from_discovery: bool = Field(default=False, description="also install what a scan of the inputs reports as missing")
+
+    @model_validator(mode="after")
+    def _names(self):
+        self.r, self.python = deps.check_names("r", self.r), deps.check_names("python", self.python)
+        if not (self.r or self.python or self.from_discovery):
+            raise ValueError("name at least one package, or set from_discovery")
+        return self
+
+
+class OriginalCodeAssistJobCreate(Req):
+    """Let a coding agent look for what stops the authors' code from running, and propose repairs and translations."""
+
+    type: Literal["original_code_assist"]
+    profile: str | None = Field(default=None, description="agent profile; default from the service config")
+    model: str | None = Field(default=None, description="override the profile's model")
+    allow_install: bool = Field(default=False, description="let the agent run commands to install packages and look at what is installed (the profile's "
+                                                           "exec_tools, outside the sandbox); false: it only reads and edits")
+    instructions: str = Field(default="", description="added to the agent prompt")
+
+
 class RunIsolationStatus(BaseModel):
     platform: str
     backend: Literal["macos_sandbox_exec", "linux_bwrap", "none"]
@@ -443,9 +481,12 @@ class RunIsolationStatus(BaseModel):
     probe_verified: bool
     detail: str
     residual_risks: list[str]
+    dependency_install_scope: Literal["isolated", "global"] = Field(description="where install jobs put packages by default")
 
 
-JobCreate = Annotated[Union[CodegenJobCreate, RunJobCreate], Field(discriminator="type")]
+JobCreate = Annotated[Union[CodegenJobCreate, RunJobCreate, InstallDepsJobCreate, OriginalCodeAssistJobCreate], Field(discriminator="type")]
+#: Jobs that send a prompt to an agent.
+AgentJobCreate = Annotated[Union[CodegenJobCreate, OriginalCodeAssistJobCreate], Field(discriminator="type")]
 
 
 class FileEntry(BaseModel):

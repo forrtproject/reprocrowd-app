@@ -326,7 +326,8 @@
               "enum": [
                 "original_verbatim",
                 "original_compat_patch",
-                "original_semantic_patch"
+                "original_semantic_patch",
+                "ported"
               ],
               "type": "string"
             },
@@ -388,6 +389,183 @@
         "suggestion"
       ],
       "title": "FailureHint",
+      "type": "object"
+    },
+    "InstallDepsResult": {
+      "additionalProperties": false,
+      "description": "What an install job did. Packages that don't exist or don't install are listed, and don't make the job fail: it fails only\nif the installer itself couldn't do its work (no network, no pip, a Python that refuses user installs).",
+      "properties": {
+        "type": {
+          "const": "install_deps",
+          "default": "install_deps",
+          "title": "Type",
+          "type": "string"
+        },
+        "scope": {
+          "enum": [
+            "isolated",
+            "global"
+          ],
+          "title": "Scope",
+          "type": "string"
+        },
+        "r_lib_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "library the R packages went to; null: no R packages were asked for",
+          "title": "R Lib Path"
+        },
+        "python_lib_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Python Lib Path"
+        },
+        "installed": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "description": "language → package → version, of the packages this job installed",
+          "title": "Installed",
+          "type": "object"
+        },
+        "already_installed": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "Already Installed",
+          "type": "object"
+        },
+        "unavailable": {
+          "description": "packages that don't exist or couldn't be installed, and why",
+          "items": {
+            "$ref": "#/$defs/UnavailableDependency"
+          },
+          "title": "Unavailable",
+          "type": "array"
+        }
+      },
+      "required": [
+        "scope"
+      ],
+      "title": "InstallDepsResult",
+      "type": "object"
+    },
+    "OriginalCodeAssistResult": {
+      "additionalProperties": false,
+      "description": "What the assistant of an original-code package left behind, after the server's checks.",
+      "properties": {
+        "type": {
+          "const": "original_code_assist",
+          "default": "original_code_assist",
+          "title": "Type",
+          "type": "string"
+        },
+        "commit_before": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "package git commit before the agent ran",
+          "title": "Commit Before"
+        },
+        "commit_after": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "commit of the agent's admitted changes (null: nothing changed)",
+          "title": "Commit After"
+        },
+        "changed_files": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Changed Files",
+          "type": "array"
+        },
+        "ports_created": {
+          "description": "new files under ports/; each needs a person's approval before it can run",
+          "items": {
+            "type": "string"
+          },
+          "title": "Ports Created",
+          "type": "array"
+        },
+        "repairs_proposed": {
+          "description": "ids of the repairs the agent proposed; none is approved",
+          "items": {
+            "type": "string"
+          },
+          "title": "Repairs Proposed",
+          "type": "array"
+        },
+        "rejected": {
+          "description": "proposals and settings that didn't pass the server's checks, and why",
+          "items": {
+            "type": "string"
+          },
+          "title": "Rejected",
+          "type": "array"
+        },
+        "violations": {
+          "description": "changes the agent may not make, undone by the server; any makes the job fail",
+          "items": {
+            "type": "string"
+          },
+          "title": "Violations",
+          "type": "array"
+        },
+        "allow_install": {
+          "title": "Allow Install",
+          "type": "boolean"
+        },
+        "git_note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Git Note"
+        }
+      },
+      "required": [
+        "allow_install"
+      ],
+      "title": "OriginalCodeAssistResult",
       "type": "object"
     },
     "RunIsolation": {
@@ -848,6 +1026,34 @@
       ],
       "title": "TodoStatus",
       "type": "object"
+    },
+    "UnavailableDependency": {
+      "additionalProperties": false,
+      "properties": {
+        "language": {
+          "enum": [
+            "r",
+            "python"
+          ],
+          "title": "Language",
+          "type": "string"
+        },
+        "package": {
+          "title": "Package",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "language",
+        "package",
+        "reason"
+      ],
+      "title": "UnavailableDependency",
+      "type": "object"
     }
   },
   "additionalProperties": false,
@@ -861,7 +1067,9 @@
     "type": {
       "enum": [
         "codegen",
-        "run"
+        "run",
+        "install_deps",
+        "original_code_assist"
       ],
       "title": "Type",
       "type": "string"
@@ -888,7 +1096,7 @@
         }
       ],
       "default": null,
-      "description": "agent profile (codegen)",
+      "description": "agent profile (codegen, original_code_assist)",
       "title": "Profile"
     },
     "argv": {
@@ -971,6 +1179,8 @@
           "discriminator": {
             "mapping": {
               "codegen": "#/$defs/CodegenResult",
+              "install_deps": "#/$defs/InstallDepsResult",
+              "original_code_assist": "#/$defs/OriginalCodeAssistResult",
               "run": "#/$defs/RunResult"
             },
             "propertyName": "type"
@@ -981,6 +1191,12 @@
             },
             {
               "$ref": "#/$defs/RunResult"
+            },
+            {
+              "$ref": "#/$defs/InstallDepsResult"
+            },
+            {
+              "$ref": "#/$defs/OriginalCodeAssistResult"
             }
           ]
         },

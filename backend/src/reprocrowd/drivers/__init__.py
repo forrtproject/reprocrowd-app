@@ -83,6 +83,7 @@ def build_driver(
     sentinel_path: Path,
     output_dir: Path | None = None,
     python_paths: Sequence[Path] = (),
+    python_libs: Sequence[Path] = (),
     runtime: Sequence[str] | None = None,
     script_args: Sequence[str] | None = None,
 ) -> DriverCommand:
@@ -90,6 +91,7 @@ def build_driver(
 
     The caller supplies a clean base environment, an attempt-specific nonce and paths
     under scratch. Stata places its batch log next to the working directory's wrapper.
+    ``python_libs`` come before the interpreter's own libraries (like PYTHONPATH, which -I ignores), ``python_paths`` after.
     """
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", nonce):
         raise ValueError("Invalid driver completion nonce.")
@@ -117,6 +119,8 @@ def build_driver(
                 str(script), str(work), nonce, str(sentinel), *(str(Path(p).resolve()) for p in python_paths)]
         if script_args:
             env["RC_PYTHON_ARGS"] = json.dumps(list(script_args))
+        if python_libs:
+            env["RC_PYTHON_LIBS"] = json.dumps([str(Path(p).resolve()) for p in python_libs])
     elif kind == "stata_do":
         executable = list(runtime) if runtime else find_stata_cli()
         if not executable:

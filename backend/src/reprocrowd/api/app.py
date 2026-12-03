@@ -27,9 +27,9 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ..schemas.evidence import ExecutionEvidence
 from ..schemas.exports import ResultsSchema
-from ..schemas.original_code import AttestationsFile, DiscoveryReport, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile
+from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile
 from .. import attestations, evidence, lint, providers, sandbox, verdict
-from .. import __version__, acquire, openalex, pilots, zenodo, codegen, coordinates, curation, database, discovery, figures, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, repairs, scripts
+from .. import __version__, acquire, openalex, pilots, zenodo, codegen, coordinates, curation, database, deps, discovery, figures, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
 from ..config import settings
 from ..errors import ApiError, not_found
 from ..extractions import Scope
@@ -730,6 +730,8 @@ def get_original_code(pkg: Pkg):
 @api.put("/packages/{pkg}/original-code", tags=["original-code"], response_model=OriginalCodeSpec, summary="Create or replace original_code.json",
          description="Fingerprints are computed by the server. The targets are frozen if they weren't. A mapping whose content changed loses its "
                      "confirmation, unless it comes with a new one: `confirmed_by` alone, or with the `mapping_fingerprint` of the new content. "
+                     "The approval of a ported script is kept while the translation, the original and the rationale are the approved ones, and is "
+                     "cleared otherwise; approval fields in the body are ignored (use `…/original-code/ports/{entrypoint}:approve`). "
                      "201 the first time, 200 when replacing.",
          responses={201: {"model": OriginalCodeSpec, "description": "created"}, **errors("track_mismatch", "invalid_reference", "staging_collision", "job_running")})
 def put_original_code(pkg: Pkg, body: OriginalCodeSpec, response: Response):
@@ -738,6 +740,14 @@ def put_original_code(pkg: Pkg, body: OriginalCodeSpec, response: Response):
     if first:
         created(response, f"/v1/packages/{pkg.id}/original-code")
     return out
+
+
+@api.post("/packages/{pkg}/original-code/ports/{entrypoint}:approve", tags=["original-code"], response_model=EntrypointSpec, summary="Approve a ported script",
+          description="Takes the hashes of the translation and of the original as the person reviewed them; refused if either file is another one. "
+                      "Until then, and after any change to either file, runs are refused. Updates `REPRODUCTION-NOTES.txt`.",
+          responses=errors("track_mismatch", "not_found", "invalid_reference", "schema_invalid", "port_stale", "job_running"))
+def approve_port(pkg: Pkg, entrypoint: str, body: M.PortApproval):
+    return original_code.approve_port(pkg, entrypoint, **body.model_dump())
 
 
 @api.get("/packages/{pkg}/repairs", tags=["original-code"], response_model=RepairsFile, summary="Repairs of author code",
@@ -810,19 +820,28 @@ def agent_profiles():
 
 @api.get("/run-isolation", tags=["service"], response_model=M.RunIsolationStatus, summary="Original-code sandbox status")
 def run_isolation():
-    return M.RunIsolationStatus(**asdict(sandbox.probe_sandbox()), enforce_sandbox=settings().run_enforce_sandbox)
+    return M.RunIsolationStatus(**asdict(sandbox.probe_sandbox()), enforce_sandbox=settings().run_enforce_sandbox,
+                                dependency_install_scope=settings().run_dependency_install_scope)
 
 
 @api.post("/packages/{pkg}/jobs", tags=["jobs"], status_code=202, response_model=Job, summary="Start a job",
           description="`type: codegen` runs the configured coding agent in the package folder to implement the master script's "
                       "`TODO(LLM):` markers. `type: run` runs the package's master script or staged original-code entrypoints "
                       "(output and errors as `log` events), then checks `outputs/results.json`. The package is committed to git before "
-                      "and after. Returns 202 at once; follow the job at its `Location`, its progress at `…/events`.",
+                      "and after. `type: install_deps` (original code) installs R and Python packages, outside the sandbox and without starting "
+                      "author code; packages that don't exist are listed in the result and don't make it fail. `type: original_code_assist` "
+                      "runs a coding agent that proposes repairs and translated scripts; whatever it may not change is undone and makes the "
+                      "job fail, and nothing it proposes is approved. Returns 202 at once; follow the job at its `Location`, its progress at `…/events`.",
           responses=errors("script_missing", "track_exec_disallowed", "job_running", "unknown_profile", "exec_restriction_unsupported",
-                           "job_start_failed", "program_not_found", "original_code_blocked", "isolation_unavailable", "staging_collision", "patch_stale"))
+                           "job_start_failed", "program_not_found", "original_code_blocked", "isolation_unavailable", "staging_collision", "patch_stale",
+                           "port_unapproved", "port_stale", "track_mismatch", "library_unusable", "schema_invalid"))
 def create_job(pkg: Pkg, body: Annotated[M.JobCreate, Body()], response: Response):
     if isinstance(body, M.RunJobCreate):
         job = run.start(pkg, runs=body.runs, allow_unconfined=body.allow_unconfined)
+    elif isinstance(body, M.InstallDepsJobCreate):
+        job = deps.start(pkg, r=body.r, python=body.python, scope=body.scope, from_discovery=body.from_discovery)
+    elif isinstance(body, M.OriginalCodeAssistJobCreate):
+        job = original_code_agent.start(pkg, **body.model_dump(exclude={"type"}))
     else:
         job = codegen.start(pkg, profile=body.profile, allow_exec=body.allow_exec, instructions=body.instructions, model=body.model)
     response.headers["Location"] = f"/v1/packages/{pkg.id}/jobs/{job.id}"
@@ -845,11 +864,15 @@ def running_jobs(page: Paged):
     return page(sorted(out, key=lambda r: r.job.created_at))
 
 
-@api.post("/packages/{pkg}/jobs:preview", tags=["jobs"], response_model=M.PromptPreview, summary="Show the prompt of a code-generation job",
-          description="Takes the body of `POST …/jobs` with `type: codegen` and returns what would be sent. Runs nothing and stores nothing.",
-          responses=errors("script_missing", "track_exec_disallowed", "unknown_profile", "exec_restriction_unsupported"))
-def preview_codegen(pkg: Pkg, body: M.CodegenJobCreate):
-    p = codegen.plan(pkg, profile=body.profile, allow_exec=body.allow_exec, instructions=body.instructions, model=body.model)
+@api.post("/packages/{pkg}/jobs:preview", tags=["jobs"], response_model=M.PromptPreview, summary="Show the prompt of a coding agent's job",
+          description="Takes the body of `POST …/jobs` with `type: codegen` or `type: original_code_assist` and returns what would be sent. Starts no "
+                      "agent and stores nothing.",
+          responses=errors("script_missing", "track_exec_disallowed", "track_mismatch", "unknown_profile", "exec_restriction_unsupported"))
+def preview_job(pkg: Pkg, body: Annotated[M.AgentJobCreate, Body()]):
+    if isinstance(body, M.OriginalCodeAssistJobCreate):
+        p = original_code_agent.plan(pkg, **body.model_dump(exclude={"type"}))
+    else:
+        p = codegen.plan(pkg, profile=body.profile, allow_exec=body.allow_exec, instructions=body.instructions, model=body.model)
     return M.PromptPreview(prompt=p.prompt, argv=p.argv, profile=p.name, model=body.model or p.profile.model, effort=p.profile.effort, env=p.env,
                            **providers.preview(p.profile, p.argv))
 
