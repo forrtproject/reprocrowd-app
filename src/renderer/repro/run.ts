@@ -5,7 +5,7 @@
 import { ApiError, pkg } from "../api";
 import type { Comparison, CompareSettings, FigureOriginal, ScriptState } from "../types";
 import { esc, when } from "../util";
-import { bindComparison, comparisonHtml, STATUS_LABEL } from "./claimresults";
+import { bindComparison, comparisonHtml, cropButtonHtml, STATUS_LABEL } from "./claimresults";
 import { appendEvents, JobFollower, statusBadge } from "./jobs";
 import type { Step, Wizard } from "./wizard";
 
@@ -69,7 +69,7 @@ export class RunStep implements Step {
       <div class="card-head"><h3>Comparison</h3><span class="spacer"></span>
         <label>Rounding <select id="rp-round"><option value="reported" ${c.rounding === "reported" ? "selected" : ""}>as reported</option>${[0, 1, 2, 3, 4, 5, 6].map((d) => `<option value="${d}" ${c.rounding === d ? "selected" : ""}>${d} decimals</option>`).join("")}</select></label>
         <label>Within tolerance up to <input id="rp-thr" type="number" min="0" step="0.5" value="${c.threshold}" style="width:5em" /> %</label></div>
-      ${this.cmpError ? `<p class="hint">${esc(this.cmpError)}</p>` : this.cmp ? comparisonHtml(this.cmp, this.originals) : ""}
+      ${this.cmpError ? `<p class="hint">${esc(this.cmpError)}</p>` : ""}${this.cmp ? comparisonHtml(this.cmp, this.originals) : `<div class="cmp-bar">${cropButtonHtml()}</div>`}
     </div>`;
     const log = body.querySelector<HTMLElement>("#rp-log");
     if (log) appendEvents(log, this.job.events, true);

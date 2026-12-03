@@ -300,6 +300,7 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   {
     const all = (await P("/comparison")).data.rows.map((r) => r.target);
     assert.ok(all.length >= 3, "the package has several targets");
+    assert.equal(await win.locator("#rp-compare #rp-crop").count(), 1, "Get original figures is on the legacy Run screen");
     assert.deepEqual(await win.locator("#rp-compare .tbl-compare tbody > tr > td:first-child > b").allInnerTexts(), all, "the legacy Run screen still shows every target");
   }
   await shot("04c-legacy-run");

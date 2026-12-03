@@ -9,6 +9,11 @@ import type { Wizard } from "./wizard";
 
 export const STATUS_LABEL: Record<Status, string> = { match: "match", within: "within tolerance", deviation: "deviation", missing: "missing", figure: "compare visually", unparsable: "unparsable" };
 
+/** The original figures come from the paper, so the button also stands alone where there is no comparison yet. */
+export function cropButtonHtml(): string {
+  return `<button id="rp-crop" type="button" title="Get the original figures of figure targets: as published where possible, otherwise from the PDF">Get original figures</button>`;
+}
+
 /** The comparison with its toolbar (figure size, Get original figures); `only` limits the rows to those targets. */
 export function comparisonHtml(cmp: Comparison, originals: FigureOriginal[] = [], only?: Set<string>): string {
   const rows = only ? cmp.rows.filter((r) => only.has(r.target)) : cmp.rows;
@@ -17,24 +22,26 @@ export function comparisonHtml(cmp: Comparison, originals: FigureOriginal[] = []
   const problems = cmp.output_errors.length ? `<div class="warn"><ul>${cmp.output_errors.map((e) => `<li>${esc(e)}</li>`).join("")}</ul></div>` : "";
   const bar = `<div class="cmp-bar">
       ${rows.some((r) => r.type === "figure") ? `<label title="Height of the figures in the table; they never get wider than their column">Figure size <input id="rp-figsize" type="range" min="${FIGURE_HEIGHT.min}" max="${FIGURE_HEIGHT.max}" step="20" /></label>` : ""}
-      <button id="rp-crop" type="button" title="Get the original figures of figure targets: as published where possible, otherwise from the PDF">Get original figures</button></div>`;
+      ${cropButtonHtml()}</div>`;
   const table = rows.length
     ? `<table class="tbl-list tbl-compare"><colgroup><col class="c-id" /><col /><col class="c-reported" /><col class="c-reproduced" /><col class="c-dev" /><col class="c-status" /></colgroup><thead><tr><th>ID</th><th>Result</th><th>Reported</th><th>Reproduced</th><th>Dev.</th><th>Status</th></tr></thead><tbody>${rows.map((r) => rowHtml(r, originals.find((o) => o.target === r.target))).join("")}</tbody></table>`
-    : `<p class="hint">None of this claim's values are in the comparison.</p>`;
+    : only ? `<p class="hint">None of this claim's values are in the comparison.</p>` : "";
   return `<div class="cmp-block" data-cmp>${bar}${problems}${summaryHtml}${table}</div>`;
 }
 
-const urls = new WeakMap<HTMLElement, string[]>();
+// Object URLs of the images on screen: one comparison at a time, so a new bind revokes the previous one's (its
+// elements are gone after a redraw) and stops its image loading.
+let urls: string[] = [];
+let generation = 0;
 
 /** Wire up what comparisonHtml drew inside `el`: the figure-size control, the original-figures button, the images. */
 export function bindComparison(el: HTMLElement, w: Wizard): void {
   const st = w.app.state;
   const block = el.querySelector<HTMLElement>("[data-cmp]");
-  if (!block) return;
-  block.style.setProperty("--fig-h", `${st.figureHeight}px`);
+  block?.style.setProperty("--fig-h", `${st.figureHeight}px`);
   // Rescales live, without a redraw (which would load the images again).
-  const figsize = block.querySelector<HTMLInputElement>("#rp-figsize");
-  if (figsize) {
+  const figsize = el.querySelector<HTMLInputElement>("#rp-figsize");
+  if (block && figsize) {
     figsize.value = String(st.figureHeight);
     figsize.addEventListener("input", () => {
       st.figureHeight = Number(figsize.value);
@@ -42,7 +49,7 @@ export function bindComparison(el: HTMLElement, w: Wizard): void {
     });
     figsize.addEventListener("change", () => w.app.save());
   }
-  block.querySelector("#rp-crop")?.addEventListener("click", async () => {
+  el.querySelector("#rp-crop")?.addEventListener("click", async () => {
     const out = await w.busy("crop", "Getting the original figures", () => pkg.put<CropOutcome[]>("/figures", {}));
     const bad = out?.data.filter((o) => !o.ok) ?? [];
     if (bad.length) showError("Getting some figures", new Error(bad.map((o) => `${o.target}: ${o.error}`).join("\n")));
@@ -55,16 +62,14 @@ export function bindComparison(el: HTMLElement, w: Wizard): void {
 }
 
 async function loadImages(el: HTMLElement) {
-  urls.get(el)?.forEach(URL.revokeObjectURL);
-  const mine: string[] = [];
-  urls.set(el, mine);
+  urls.forEach(URL.revokeObjectURL);
+  const mine: string[] = (urls = []);
+  const mygen = ++generation;
   for (const img of el.querySelectorAll<HTMLImageElement>("img[data-src]")) {
+    if (mygen !== generation) return; // superseded by a redraw
     try {
       const url = blobUrl(await pkg.bytes(img.dataset.src!), "image/png");
-      if (urls.get(el) !== mine || !img.isConnected) {
-        URL.revokeObjectURL(url); // redrawn meanwhile
-        continue;
-      }
+      if (mygen !== generation) return URL.revokeObjectURL(url);
       mine.push(url);
       img.src = url;
     } catch {
