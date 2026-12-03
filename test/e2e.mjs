@@ -622,6 +622,11 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await win.click(`#rv-earlier [data-earlier="${second.rec.id}"]`);
   await win.waitForSelector(`#rv-tabs .rv-tab.on[data-run="${second.rec.id}"] .rv-dot.d-ok`);
   await until("the second run's claims/C1.py", async () => (await codeText()).trimEnd() === second.c1.trimEnd());
+  const scrolls = await win.evaluate(() => {
+    const el = document.querySelector("#rv-code").parentElement;
+    return el.scrollHeight - el.clientHeight;
+  });
+  assert.ok(scrolls >= firstTop, `the second run's claim file scrolls at least as far as the first was scrolled (${scrolls} vs ${firstTop}), so a carried-over position would show`);
   assert.equal(await codeScroll(), 0, "a tab does not take over another tab's scroll position");
   assert.ok((await win.locator("#rv-code .ln.chg").count()) > 0, "the second run's lines are tinted");
   await win.click("#rv-earlier summary");

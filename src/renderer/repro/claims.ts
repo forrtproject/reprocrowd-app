@@ -95,11 +95,18 @@ export class ClaimsStep implements Step {
         stop: async () => {},
         stopQueue: async () => {},
       },
-      () => w.app.save(),
+      // a tab opened or shown: save the window's state, and poll fast at once if it is a live run
+      () => {
+        w.app.save();
+        if (step.rate() !== step.armedMs) w.repoll();
+      },
     );
   }
 
   async load() {
+    // a load comes before every draw of the step after another step was shown: the Runs view, if it is selected,
+    // then counts as newly shown (its list and shown record are fetched again, e.g. reported in step 4)
+    this.runsShown = false;
     const [file, status, targets, actions, inputs, trace, doc, settings] = await Promise.all([
       pkg.get<ClaimsFile>("/claims", { view: "raw" }),
       pkg.get<ClaimStatus[]>("/claims:status"),
