@@ -1,7 +1,8 @@
 // The "Run claims" launcher: which claims to run, how (one after another; in parallel is not offered yet), the script
 // language and the coding agent's settings. It holds what the old Script and Code screens held. Its run action checks
 // the study's data once, then hands the choices to the queue (runqueue.ts). Two side doors: preview the prompt the
-// agent would get, or implement the claim in the user's own editor instead.
+// agent would get, or implement the claim in the user's own editor instead; "Skip the coding agent" then runs the user's
+// own code without the agent touching it.
 import { host, pkg } from "../api";
 import type { AcquireResult, AgentProfile, Claim, ClaimStatus, ItemOrigin, PromptPreview, Resource, ScriptState } from "../types";
 import { choose, confirmDialog, esc, modal, showError, showPrompt, trunc } from "../util";
@@ -15,6 +16,8 @@ export interface LaunchOptions {
   profile: string;
   allowExec: boolean;
   instructions: string;
+  /** Run the claims' code as it is (the user's own): no coding agent. */
+  skipAgent: boolean;
 }
 
 /** The templates with a claims mode. */
@@ -128,6 +131,7 @@ export async function openLauncher(w: Wizard, preselect: string[]): Promise<Laun
       <select name="profile">${profiles.map((p) => `<option value="${esc(p.name)}" ${p === profile ? "selected" : ""}>${esc(p.name)}${p.default ? " (default)" : ""}: ${esc(p.model || "default model")}${p.effort ? `, ${esc(p.effort)}` : ""}</option>`).join("")}</select>
       <label class="inline"><input type="checkbox" name="allowExec" ${st.allowExec ? "checked" : ""} /> Let it run the analysis (Python, R, Snakemake)</label>
       <textarea name="instructions" rows="2" placeholder="Extra instructions (optional)">${esc(st.agentInstructions)}</textarea>
+      <label class="inline" title="Run each claim's code as it is now, for code you wrote yourself (e.g. after Use your own editor)"><input type="checkbox" name="skipAgent" /> Skip the coding agent (run my own code)</label>
       <p class="small rl-side"><button type="button" class="link" id="rl-preview">Preview the agent's instructions</button> · <button type="button" class="link" id="rl-editor">Use your own editor</button></p></section>
     <menu><button type="button" id="rl-cancel">Cancel</button><button type="button" class="primary" id="rl-run"></button></menu>`);
 
@@ -139,6 +143,7 @@ export async function openLauncher(w: Wizard, preselect: string[]): Promise<Laun
     profile: q<HTMLSelectElement>("[name=profile]").value,
     allowExec: q<HTMLInputElement>("[name=allowExec]").checked,
     instructions: q<HTMLTextAreaElement>("[name=instructions]").value.trim(),
+    skipAgent: q<HTMLInputElement>("[name=skipAgent]").checked,
   });
   /** The settings are the window's own defaults for next time. */
   const remember = (o: LaunchOptions) => {
@@ -155,6 +160,9 @@ export async function openLauncher(w: Wizard, preselect: string[]): Promise<Laun
     const ed = q<HTMLButtonElement>("#rl-editor");
     ed.disabled = busy || n !== 1;
     ed.title = n === 1 ? "Open the package folder in your editor and copy this claim's instructions for your own coding agent" : "Select one claim";
+    // the agent's settings don't apply to a run without it
+    const skip = q<HTMLInputElement>("[name=skipAgent]").checked;
+    for (const sel of ["[name=profile]", "[name=allowExec]", "[name=instructions]"]) q<HTMLInputElement>(sel).disabled = busy || skip;
   };
   const during = async (fn: () => Promise<void>) => {
     busy = true;
@@ -198,7 +206,9 @@ export async function openLauncher(w: Wizard, preselect: string[]): Promise<Laun
           const editor = await host.openInEditor();
           const p = await pkg.post<PromptPreview>("/jobs:preview", { type: "codegen", claim, profile: o.profile || undefined, allow_exec: o.allowExec, instructions: o.instructions });
           const copied = await copy(`Instructions for ${claim}`, p.prompt);
-          w.setStatus(`Opened the package in ${editor}${copied ? `; the instructions for ${claim} are copied: paste them into your coding agent` : ""}`);
+          w.setStatus(
+            `Opened the package in ${editor}${copied ? `; the instructions for ${claim} are copied: paste them into your coding agent` : ""}. When the code is written, run the claim with "Skip the coding agent (run my own code)".`,
+          );
           dlg.close();
         } catch (e) {
           showError("Using your own editor", e);
@@ -214,7 +224,8 @@ export async function openLauncher(w: Wizard, preselect: string[]): Promise<Laun
         if (!o.claims.length) return;
         if (!(await languageOk(current, o.template))) return;
         remember(o);
-        if (!(await dataCheck(w, o.claims))) return;
+        // the data check warns about what the agent can't compute; the user's own code is theirs to judge
+        if (!o.skipAgent && !(await dataCheck(w, o.claims))) return;
         result = o;
         dlg.close();
       }),

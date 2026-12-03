@@ -136,7 +136,15 @@ export class ClaimsStep implements Step {
     if (!this.profiles.length) this.profiles = await host.service<LlmProfile[]>("/v1/llm-profiles").catch(() => []);
     // The pipeline screens are for packages without claims: once claims are in use, they are gone.
     if (this.legacy && isPipeline(this.legacy.kind) && this.hasClaims()) this.legacy = undefined;
-    if (this.legacy) await this.legacy.step.load();
+    if (this.legacy) {
+      try {
+        await this.legacy.step.load();
+      } catch (e) {
+        // the wizard's error card has only Retry: drop the old screen so the next load (Retry) shows the claims again
+        this.legacy = undefined;
+        throw e;
+      }
+    }
   }
 
   /** Forwarded to the old screen on show (the run and code screens follow their jobs). */

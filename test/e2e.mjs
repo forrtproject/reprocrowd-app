@@ -566,6 +566,8 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await win.click(".dlg-confirm button[value=anyway]");
   // The monolithic analysis.py written above was edited after it was generated: keep it (moved aside).
   await win.waitForSelector(".dlg-confirm button[value=keep]", { timeout: 30_000 });
+  // asked before any claim run exists: a record waiting on the user would be reconciled to "interrupted"
+  assert.deepEqual((await P("/claim-runs")).data, [], "no claim run is made while the edited files question is open");
   await win.click(".dlg-confirm button[value=keep]");
   // The run view shows the claim's tab; it ends green (a red tab fails at once, with its error).
   await win.waitForSelector("#rv-tabs .rv-tab[data-run] .rv-dot", { timeout: 30_000 });
@@ -646,6 +648,11 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await until("claims/C1.py as committed, in the code panel", async () => (await codeText()).trimEnd() === first.c1.trimEnd());
   await win.waitForSelector("#rv-pipe-term");
   assert.equal(await win.locator("#rv-agent-term").count(), 0, "the fake agent ran no Bash command, so its terminal never appears");
+  // a tool call's result is drawn only while the call is open
+  assert.ok((await win.locator("#rv-agent details.rv-tool").count()) > 0, "the fake agent's tool calls are listed");
+  assert.equal(await win.locator("#rv-agent details.rv-tool pre").count(), 0, "a closed call's result is not drawn");
+  await win.locator("#rv-agent details.rv-tool.ok summary").first().click();
+  await win.waitForSelector("#rv-agent details.rv-tool[open] pre");
   assert.ok((await win.locator("#rv-code .ln.chg").count()) > 0, "the lines the agent wrote are tinted");
   await shot("04f-run-view");
 
@@ -678,6 +685,9 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await win.waitForSelector(`#rv-tabs .rv-tab.on[data-run="${first.rec.id}"]`);
   await until("the first run's claims/C1.py, as it was when it ran", async () => (await codeText()).trimEnd() === first.c1.trimEnd());
   assert.ok(Math.abs((await codeScroll()) - firstTop) <= 2, `the first run is back at its own scroll position (${await codeScroll()} vs ${firstTop})`);
+  // the comparison is today's, so an earlier run points at the claim's latest run rather than showing it
+  await win.waitForSelector(`#rv-latest[data-run="${second.rec.id}"]`);
+  assert.equal(await win.locator("#rv-compare").count(), 0, "an earlier run shows no comparison");
 
   step("the launcher: two claims, one after another");
   await P("/claims/C2", "PATCH", { checked: true });
@@ -731,6 +741,29 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   assert.match(await win.locator(".rv-error").innerText(), /job_running/);
   await P(`/jobs/${busy.id}`, "DELETE");
   await settled(busy.id);
+
+  step("the launcher: skip the coding agent and run the claim's own code");
+  const ownC1 = fs.readFileSync(path.join(folder, "claims", "C1.py"), "utf8");
+  await win.click("#rv-tabs .rv-new");
+  await win.waitForSelector(".dlg-launch");
+  await win.check(".dlg-launch input[data-claim=C1]");
+  if (await win.locator(".dlg-launch input[data-claim=C2]").isChecked()) await win.uncheck(".dlg-launch input[data-claim=C2]");
+  await win.check(".dlg-launch input[name=skipAgent]");
+  assert.match(await win.locator(".dlg-launch").innerText(), /Skip the coding agent \(run my own code\)/);
+  assert.ok(await win.locator(".dlg-launch select[name=profile]").isDisabled(), "the agent's settings don't apply");
+  const before6 = new Set((await P("/claim-runs")).data.map((r) => r.id));
+  await win.click(".dlg-launch #rl-run");
+  await until("the own-code run ended", async () => (await P("/claim-runs")).data.some((r) => !before6.has(r.id) && r.status !== "running"), 600);
+  const own = (await P("/claim-runs")).data.find((r) => !before6.has(r.id));
+  assert.equal(own.status, "succeeded", JSON.stringify(own));
+  assert.equal(own.codegen_job, null, "no coding agent ran");
+  const ownRun = (await P(`/jobs/${own.run_job}`)).data;
+  assert.ok(own.commit && own.commit === (ownRun.result.commit_after ?? own.commit), "the record's commit is the run's");
+  assert.equal(fs.readFileSync(path.join(folder, "claims", "C1.py"), "utf8"), ownC1, "the claim's code is left as it was");
+  await win.waitForSelector(`#rv-tabs .rv-tab.on[data-run="${own.id}"] .rv-dot.d-ok`, { timeout: 30_000 });
+  assert.match(await win.locator(".rv-stages").innerText(), /Coding agent · skipped/);
+  await win.waitForSelector('#rv-ftabs [data-path="claims/C1.py"]');
+  await until("the claim's own code in the code panel", async () => (await codeText()).trimEnd() === ownC1.trimEnd());
 
   await win.click("#cl-view [data-view=review]");
   await win.waitForSelector(".cl-tree .cl-item[data-id=C1]");

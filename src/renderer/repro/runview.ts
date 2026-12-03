@@ -29,6 +29,13 @@ const OUTSIDE = "This file is outside the package, so it is not shown.";
 const EDITS = new Set(["Write", "Edit", "MultiEdit"]);
 const STAGES = [["script", "Script"], ["codegen", "Coding agent"], ["run", "Run"], ["report", "Report"]] as const;
 const STAGE_INDEX: Record<ClaimRun["stage"], number> = { script: 0, codegen: 1, run: 2, done: 3 };
+/** Launched with "Skip the coding agent": the run ran the user's own code. */
+const skipped = (rec: ClaimRun) => rec.settings?.skip_agent === true;
+/** A run's claim file and prepare file, in its script language. */
+const ownFiles = (rec: ClaimRun) => {
+  const ext = String(rec.settings?.template ?? "").toLowerCase() === "r" ? "R" : "py";
+  return [`claims/${rec.claim}.${ext}`, `prepare.${ext}`];
+};
 
 /** A job of the run: its record, and its events fetched incrementally (…/events?after=N). */
 class Follow {
@@ -137,7 +144,7 @@ export class RunView {
     this.recent = undefined;
     if (this.st.activeRun) this.refetch.add(this.st.activeRun);
     // the comparison may have changed (settings, original figures): read it again
-    for (const t of this.tabs.values()) t.results = undefined;
+    for (const t of this.tabs.values()) (t.results = undefined), (t.earlier = undefined);
     this.draw();
     this.refresh();
   }
@@ -151,6 +158,8 @@ export class RunView {
   private activate(runId: string) {
     this.st.activeRun = runId;
     this.refetch.add(runId);
+    const t = this.tabs.get(runId);
+    if (t) t.earlier = undefined; // a newer run of its claim may have started since: listed again
     this.menuOpen = false;
     this.onChange();
     this.draw();
@@ -248,8 +257,20 @@ export class RunView {
     for (const f of [t.codegen, t.run]) if (f) changed = (await f.poll().catch(() => false)) || changed;
     changed = (await this.edits(t)) || changed;
     if (t.earlier === undefined) changed = (await this.loadEarlier(t)) || changed;
-    if (rec.stage === "done" && t.results?.key !== rec.updated_at) changed = (await this.loadResults(t)) || changed;
+    if (rec.stage === "done" && !this.newer(t) && t.results?.key !== rec.updated_at) changed = (await this.loadResults(t)) || changed;
     return changed;
+  }
+
+  /** A newer run of the tab's claim, if there is one: the results against the paper are today's, so they show on the
+   *  claim's latest run only. Known from the claim's runs (listed when the tab is shown) and the other open tabs. */
+  private newer(t: RunTab): ClaimRun | undefined {
+    const rec = t.rec!;
+    const time = (r: ClaimRun) => Date.parse(r.created_at);
+    const after = (a: ClaimRun, b: ClaimRun) => time(a) > time(b) || (time(a) === time(b) && a.id > b.id);
+    let best: ClaimRun | undefined;
+    for (const r of [...(t.earlier ?? []), ...[...this.tabs.values()].map((o) => o.rec)])
+      if (r && r.claim === rec.claim && r.id !== rec.id && after(r, rec) && (!best || after(r, best))) best = r;
+    return best;
   }
 
   /** The comparison with the stored settings (as the verdicts of the Claims view), the figure originals, and the
@@ -283,6 +304,7 @@ export class RunView {
   private async edits(t: RunTab): Promise<boolean> {
     const rec = t.rec!;
     const cg = t.codegen;
+    if (!cg && skipped(rec)) return this.ownCode(t);
     const events = cg?.events ?? [];
     let changed = false;
     const paths = new Map<string, string>();
@@ -317,13 +339,33 @@ export class RunView {
     return changed;
   }
 
+  /** A run of the user's own code (no agent): its claim file and prepare file, read from disk while it runs and at the
+   *  run's commit once it has ended. */
+  private async ownCode(t: RunTab): Promise<boolean> {
+    const rec = t.rec!;
+    let changed = false;
+    for (const p of ownFiles(rec))
+      if (!t.files.includes(p)) {
+        t.files.push(p);
+        changed = true;
+      }
+    t.activeFile ||= t.files[0];
+    if (rec.status !== "running") {
+      const at = rec.commit ?? "disk";
+      if (t.settled !== at) {
+        await this.readFinal(t, at);
+        changed = true;
+      }
+    } else for (const p of t.files) if (!t.text.has(p) && !t.fileError.has(p)) changed = (await this.readLive(t, p)) || changed;
+    return changed;
+  }
+
   /** The first versions of a live run's files, before the agent edits them: the claim's file and the prepare file
    *  (written by the script stage, so read again while it lasts), and which files exist when the agent starts. */
   private async readBases(t: RunTab) {
     const rec = t.rec!;
     if (rec.stage === "codegen" && t.baseAtCodegen) return;
-    const ext = String(rec.settings?.template ?? "").toLowerCase() === "r" ? "R" : "py";
-    for (const path of [`claims/${rec.claim}.${ext}`, `prepare.${ext}`]) {
+    for (const path of ownFiles(rec)) {
       if (t.files.includes(path)) continue; // the agent has touched it: too late to read its first version
       const text = await pkg.text(this.fileUrl(path)).catch((e) => (e instanceof ApiError && e.code === "not_found" ? "" : undefined));
       if (text === undefined) t.base.delete(path);
@@ -475,7 +517,8 @@ export class RunView {
       let mark = "";
       if (i === 3) {
         if (rec.reported_at) (cls = "done"), (mark = "✓ ");
-      } else if (i < cur || (rec.status === "succeeded" && i <= 2)) (cls = "done"), (mark = "✓ ");
+      } else if (i === 1 && skipped(rec)) return `<span class="stg skip" title="Skipped: this run used your own code">${label} · skipped</span>`;
+      else if (i < cur || (rec.status === "succeeded" && i <= 2)) (cls = "done"), (mark = "✓ ");
       else if (i === cur) {
         if (rec.status === "running") (cls = "now"), (mark = "● ");
         else (cls = "fail"), (mark = "✗ ");
@@ -505,8 +548,13 @@ export class RunView {
 
   /** A finished run: this claim's values against the paper. */
   private resultsHtml(t: RunTab) {
+    if (t.rec!.stage !== "done") return "";
+    const newer = this.newer(t);
+    if (newer)
+      return `<div class="card rv-results"><div class="card-head"><h3>Results against the paper</h3></div>
+        <p class="hint">This claim has run again since, so its results against the paper are shown on its latest run. <button type="button" class="link" id="rv-latest" data-run="${esc(newer.id)}">Open the latest run</button></p></div>`;
     const r = t.results;
-    if (t.rec!.stage !== "done" || !r) return "";
+    if (!r) return "";
     return `<div class="card rv-results" id="rv-compare"><div class="card-head"><h3>Results against the paper</h3></div>
       ${r.error ? `<p class="hint">${esc(r.error)}</p>` : r.cmp ? comparisonHtml(r.cmp, r.originals, r.only) : ""}</div>`;
   }
@@ -524,9 +572,11 @@ export class RunView {
         const what = e.input?.file_path ?? e.input?.command ?? e.input?.path ?? e.input?.pattern ?? e.input?.url ?? e.input?.description ?? e.text;
         const key = e.tool_use_id ?? `seq${e.seq}`;
         const state = !res ? "pending" : res.is_error ? "err" : "ok";
-        items.push(`<details class="rv-tool ${state}" data-tool="${esc(key)}" ${this.openTools.has(key) ? "open" : ""}>
+        const open = this.openTools.has(key);
+        // a result (up to 64 KB) is drawn only while its call is open: a long session's closed calls cost a summary line
+        items.push(`<details class="rv-tool ${state}" data-tool="${esc(key)}" ${open ? "open" : ""}>
           <summary><span class="t">${esc(e.tool ?? "tool")}</span> ${esc(trunc(what ?? "", 300))}</summary>
-          ${res ? `<pre>${esc(res.text)}</pre>` : `<p class="muted small">${t.codegen?.live ? "Running…" : "No result."}</p>`}</details>`);
+          ${!open ? "" : res ? `<pre>${esc(res.text)}</pre>` : `<p class="muted small">${t.codegen?.live ? "Running…" : "No result."}</p>`}</details>`);
         if (e.tool === "Bash")
           bash.push(`<div class="rv-cmd">$ ${esc(e.input?.command ?? e.text)}</div>${res ? `<div class="${res.is_error ? "rv-term-err" : ""}">${esc(res.text)}</div>` : ""}`);
       } else if (e.kind === "result") items.push(`<div class="rv-msg rv-final ${e.is_error ? "err" : ""}">${e.is_error ? "✗" : "✓"} ${esc(e.text)}</div>`);
@@ -534,7 +584,13 @@ export class RunView {
     }
     const job = t.codegen?.job;
     const head = !t.codegen ? "" : job ? ` <span class="muted">· ${esc(job.status)}${job.exit_code != null ? `, exit ${job.exit_code}` : ""}</span>` : "";
-    const empty = !t.codegen ? (t.rec!.stage === "script" && t.rec!.status === "running" ? "Writing the script files…" : "The coding agent did not start.") : "Waiting for the agent…";
+    const empty = !t.codegen
+      ? t.rec!.stage === "script" && t.rec!.status === "running"
+        ? "Writing the script files…"
+        : skipped(t.rec!)
+          ? "The coding agent was skipped: this run used your own code."
+          : "The coding agent did not start."
+      : "Waiting for the agent…";
     return `<div class="rv-pane">
       <div class="rv-pane-title">Coding agent${head}</div>
       <div class="rv-top" id="rv-agent" data-scroll="agent" data-follow="1">${items.join("") || `<p class="muted small">${empty}</p>`}</div>
@@ -613,8 +669,17 @@ export class RunView {
       }
     });
     h.querySelectorAll<HTMLDetailsElement>("details[data-tool]").forEach((d) =>
-      d.addEventListener("toggle", () => (d.open ? this.openTools.add(d.dataset.tool!) : this.openTools.delete(d.dataset.tool!))),
+      d.addEventListener("toggle", () => {
+        const key = d.dataset.tool!;
+        // drawing a call open fires a toggle too: only the user's own toggles count
+        if (d.open === this.openTools.has(key)) return;
+        if (d.open) {
+          this.openTools.add(key);
+          this.draw(); // its result is drawn now
+        } else this.openTools.delete(key);
+      }),
     );
+    h.querySelector<HTMLElement>("#rv-latest")?.addEventListener("click", (e) => this.switchTo((e.currentTarget as HTMLElement).dataset.run!));
     const cmp = h.querySelector<HTMLElement>("#rv-compare");
     if (cmp) bindComparison(cmp, this.ctx.wizard);
     const id = this.st.activeRun;
