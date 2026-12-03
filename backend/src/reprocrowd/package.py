@@ -14,7 +14,7 @@ import tempfile
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, Literal
 
 from pydantic import BaseModel
 
@@ -180,6 +180,9 @@ class Package:
 # ---------- creation ----------
 
 
+Track = Literal["recreation", "original_code"]
+
+
 def init_package(root: Path, name: str, identifier: Identifier | None) -> None:
     """Write the minimal package: manifest, schema copies, empty targets/actions."""
     root.mkdir(parents=True, exist_ok=True)
@@ -220,7 +223,9 @@ class Registry:
             raise not_found("package", pid)
         return Package(pid, Path(p))
 
-    def create(self, root: Path, identifier: Identifier | None, adopt: bool = False) -> Package:
+    def create(self, root: Path, identifier: Identifier | None, adopt: bool = False, track: Track | None = None) -> Package:
+        """``track``: for a new package (default recreation). An adopted package keeps its stored track, whatever it is; asking
+        for a different one is refused rather than certifying the package for a workflow it was not made with."""
         root = root.expanduser().resolve()
         if not settings().path_allowed(root):
             raise ApiError(403, "path_not_allowed", f"{root} is outside the configured allowed_roots")
@@ -232,13 +237,15 @@ class Registry:
             if (root / MANIFEST).exists():
                 if not adopt:
                     raise conflict("package_exists", f"{root} already contains a package; pass adopt to register it")
-                Package("-", root).load()  # must be a valid manifest
+                stored = Package("-", root).load().reprocrowd.track  # must be a valid manifest
+                if track is not None and track != stored and not (stored is None and track == "recreation"):
+                    raise conflict("track_mismatch", f"{root} is a {stored or 'package with an unspecified track'} package, not {track}", {"track": stored})
             elif root.exists() and any(root.iterdir()):
                 raise conflict("folder_not_empty", f"{root} exists and is not empty")
             else:
                 init_package(root, root.name, identifier)
                 with Package("-", root).edit() as manifest:
-                    manifest.reprocrowd.track = "recreation"
+                    manifest.reprocrowd.track = track or "recreation"
             pid = slug(root.name)
             base, i = pid, 2
             while pid in data:

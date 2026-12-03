@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/attestations.schema.json",
+  "title": "AttestationsFile (attestations.json)",
+  "$defs": {
+    "FigureAttestation": {
+      "additionalProperties": false,
+      "properties": {
+        "target_id": {
+          "title": "Target Id",
+          "type": "string"
+        },
+        "attempt_job_id": {
+          "title": "Attempt Job Id",
+          "type": "string"
+        },
+        "original_figure_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Original Figure Sha256"
+        },
+        "reproduced_figure_sha256": {
+          "title": "Reproduced Figure Sha256",
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "match",
+            "mismatch"
+          ],
+          "title": "Verdict",
+          "type": "string"
+        },
+        "attested_by": {
+          "title": "Attested By",
+          "type": "string"
+        },
+        "attested_at": {
+          "format": "date-time",
+          "title": "Attested At",
+          "type": "string"
+        },
+        "note": {
+          "default": "",
+          "title": "Note",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target_id",
+        "attempt_job_id",
+        "original_figure_sha256",
+        "reproduced_figure_sha256",
+        "verdict",
+        "attested_by",
+        "attested_at"
+      ],
+      "title": "FigureAttestation",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "attestations.json",
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "figures": {
+      "items": {
+        "$ref": "#/$defs/FigureAttestation"
+      },
+      "title": "Figures",
+      "type": "array"
+    }
+  },
+  "type": "object"
+}

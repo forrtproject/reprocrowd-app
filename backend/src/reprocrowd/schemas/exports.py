@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Field, model_serializer, model_validator
 
 from .common import Identifier, Model
 from .curation import Ref, Target
@@ -23,6 +23,15 @@ class ResultsSchema(Model):
     schema_version: Literal["1.0"] = "1.0"
     paper: Paper
     results: list[Target] = Field(description="the targets")
+    target_set_sha256: str | None = Field(default=None, description="hash of the targets alone (set when they are frozen without a master script)")
+    disabled_targets: list[str] = Field(default_factory=list, description="ids of targets disabled when the targets were frozen")
+
+    @model_serializer(mode="wrap")
+    def _omit_empty(self, handler):
+        data = handler(self)  # files written by the script step keep their format
+        if not data.get("disabled_targets"):
+            data.pop("disabled_targets", None)
+        return data
 
 
 class PlanStep(Model):

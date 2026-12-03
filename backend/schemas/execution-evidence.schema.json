@@ -269,7 +269,10 @@
     "track": {
       "anyOf": [
         {
-          "const": "recreation",
+          "enum": [
+            "recreation",
+            "original_code"
+          ],
           "type": "string"
         },
         {

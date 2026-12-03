@@ -372,7 +372,7 @@
                 }
               }
             },
-            "description": "`package_exists`: A package is already registered or present at this path; `folder_not_empty`: The folder exists and is not empty"
+            "description": "`track_mismatch`: Not available in this package's track; `package_exists`: A package is already registered or present at this path; `folder_not_empty`: The folder exists and is not empty"
           },
           "403": {
             "content": {
@@ -2533,7 +2533,7 @@
           "inputs"
         ],
         "summary": "Add input files",
-        "description": "JSON: a local `path` (on the service's machine): a file, or a directory (every regular file in it; hidden files and symlinks skipped). multipart/form-data: an uploaded `file`. Files go into `inputs/`; zip archives are unpacked, the archive and every member become resources.",
+        "description": "JSON: a local `path` (on the service's machine): a file, or a directory (every regular file in it; hidden files, except `.here`, and symlinks skipped). multipart/form-data: an uploaded `file`. Files go into `inputs/`; zip archives are unpacked, the archive and every member become resources.",
         "operationId": "add_input_v1_packages__pkg__inputs_post",
         "security": [
           {
@@ -3204,7 +3204,7 @@
           "targets"
         ],
         "summary": "List targets",
-        "description": "`view=effective` (default): manual targets and enabled LLM entries with edits applied, with their origin. `view=raw`: the stored targets.json (LLM versions, edits, runs).",
+        "description": "`view=effective` (default): manual targets and enabled LLM entries with edits applied, with their origin. `view=raw`: the stored targets.json (LLM versions, edits, runs). `view=blinded`: effective targets without reported values and notes.",
         "operationId": "list_items_v1_packages__pkg__targets_get",
         "security": [
           {
@@ -3230,7 +3230,8 @@
             "schema": {
               "enum": [
                 "effective",
-                "raw"
+                "raw",
+                "blinded"
               ],
               "type": "string",
               "default": "effective",
@@ -3292,6 +3293,12 @@
                       "type": "array",
                       "items": {
                         "$ref": "#/components/schemas/TargetView"
+                      }
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/BlindedTargetView"
                       }
                     },
                     {
@@ -5430,6 +5437,725 @@
         }
       }
     },
+    "/v1/packages/{pkg}/targets:import": {
+      "post": {
+        "tags": [
+          "targets"
+        ],
+        "summary": "Import targets that have ids elsewhere",
+        "description": "All or nothing. Importing the same items again changes nothing; an external id that is repeated, or already stands for different content, is refused.",
+        "operationId": "import_targets_v1_packages__pkg__targets_import_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "pkg",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "package id",
+              "title": "Pkg"
+            },
+            "description": "package id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TargetsImport"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TargetsImported"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "`unauthorized`: Missing or wrong bearer token"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "`schema_invalid`: The item doesn't satisfy its schema; `target_contradiction`: Printed number, value, comparator or precision contradict each other"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "`duplicate_external_id`: The external id is repeated, or already stands for another target"
+          }
+        }
+      }
+    },
+    "/v1/packages/{pkg}/targets:freeze": {
+      "post": {
+        "tags": [
+          "targets"
+        ],
+        "summary": "Freeze the enabled targets",
+        "description": "Writes `results_schema.json` from the enabled targets, without actions or a master script. In an original-code package, confirmations of extraction mappings that were given for other targets are cleared.",
+        "operationId": "freeze_targets_v1_packages__pkg__targets_freeze_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "pkg",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "package id",
+              "title": "Pkg"
+            },
+            "description": "package id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultsSchema"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "`unauthorized`: Missing or wrong bearer token"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "`request_invalid`: The request body or parameters don't match the API schema"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "`job_running`: Another job is running in this package"
+          }
+        }
+      }
+    },
+    "/v1/packages/{pkg}/original-code:discover": {
+      "post": {
+        "tags": [
+          "original-code"
+        ],
+        "summary": "Scan the inputs for the authors' code",
+        "description": "Static and read-only: scripts, what they call, read and write, shipped outputs, packages, runtimes on this machine, hazards and suggested blockers. Runs no author code and stores nothing.",
+        "operationId": "discover_original_code_v1_packages__pkg__original_code_discover_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "pkg",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "package id",
+              "title": "Pkg"
+            },
+            "description": "package id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscoveryReport"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "`unauthorized`: Missing or wrong bearer token"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "`request_invalid`: The request body or parameters don't match the API schema"
+          }
+        }
+      }
+    },
+    "/v1/packages/{pkg}/original-code": {
+      "get": {
+        "tags": [
+          "original-code"
+        ],
+        "summary": "Entrypoints, extraction mappings and blockers",
+        "operationId": "get_original_code_v1_packages__pkg__original_code_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "pkg",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "package id",
+              "title": "Pkg"
+            },
+            "description": "package id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OriginalCodeSpec"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "`unauthorized`: Missing or wrong bearer token"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "`request_invalid`: The request body or parameters don't match the API schema"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "`not_found`: No such resource"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "original-code"
+        ],
+        "summary": "Create or replace original_code.json",
+        "description": "Fingerprints are computed by the server. The targets are frozen if they weren't. A mapping whose content changed loses its confirmation, unless it comes with a new one (`confirmed_by` without a time, or with a later `confirmed_at`). 201 the first time, 200 when replacing.",
+        "operationId": "put_original_code_v1_packages__pkg__original_code_put",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "pkg",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "package id",
+              "title": "Pkg"
+            },
+            "description": "package id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OriginalCodeSpec"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OriginalCodeSpec"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "`unauthorized`: Missing or wrong bearer token"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "`invalid_reference`: References (text, inputs, targets, actions) don't resolve"
+          },
+          "201": {
+            "description": "created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OriginalCodeSpec"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "`track_mismatch`: Not available in this package's track; `staging_collision`: Two inputs would be staged at the same path; `job_running`: Another job is running in this package"
+          }
+        }
+      }
+    },
+    "/v1/packages/{pkg}/repairs": {
+      "get": {
+        "tags": [
+          "original-code"
+        ],
+        "summary": "Repairs of author code",
+        "description": "Local to this machine: repairs quote the authors' code and are never archived. Open proposals carry the composed fingerprint as it is now.",
+        "operationId": "list_repairs_v1_packages__pkg__repairs_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "pkg",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "package id",
+              "title": "Pkg"
+            },
+            "description": "package id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepairsFile"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "`unauthorized`: Missing or wrong bearer token"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "`request_invalid`: The request body or parameters don't match the API schema"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "original-code"
+        ],
+        "summary": "Propose a repair",
+        "description": "Nothing in `inputs/` is changed. `path_portability` counts as not changing outputs only if nothing but paths of reading calls changes and each names the same file, now as a used input.",
+        "operationId": "propose_repair_v1_packages__pkg__repairs_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "pkg",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "package id",
+              "title": "Pkg"
+            },
+            "description": "package id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RepairCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepairPatch"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "`unauthorized`: Missing or wrong bearer token"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "`invalid_reference`: References (text, inputs, targets, actions) don't resolve; `schema_invalid`: The item doesn't satisfy its schema; `patch_apply_failed`: The patch doesn't apply to the file; `patch_requires_output_changing`: The patch must be marked as changing outputs"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "`track_mismatch`: Not available in this package's track; `staging_collision`: Two inputs would be staged at the same path"
+          }
+        }
+      }
+    },
+    "/v1/packages/{pkg}/repairs/{patch_id}:approve": {
+      "post": {
+        "tags": [
+          "original-code"
+        ],
+        "summary": "Approve a repair",
+        "description": "Takes the fingerprints the person saw; refused if the file, the inputs, the patch or the other approved patches to the file changed since. Updates `REPRODUCTION-NOTES.txt`.",
+        "operationId": "approve_repair_v1_packages__pkg__repairs__patch_id__approve_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "patch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Patch Id"
+            }
+          },
+          {
+            "name": "pkg",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "package id",
+              "title": "Pkg"
+            },
+            "description": "package id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RepairApproval"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepairPatch"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "`unauthorized`: Missing or wrong bearer token"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "`patch_apply_failed`: The patch doesn't apply to the file; `patch_requires_output_changing`: The patch must be marked as changing outputs"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "`track_mismatch`: Not available in this package's track; `patch_stale`: The file, the inputs or other patches changed since the patch was proposed; `staging_collision`: Two inputs would be staged at the same path; `job_running`: Another job is running in this package"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "`not_found`: No such resource"
+          }
+        }
+      }
+    },
+    "/v1/packages/{pkg}/repairs/{patch_id}:reject": {
+      "post": {
+        "tags": [
+          "original-code"
+        ],
+        "summary": "Reject a repair, or withdraw its approval",
+        "operationId": "reject_repair_v1_packages__pkg__repairs__patch_id__reject_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "patch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Patch Id"
+            }
+          },
+          {
+            "name": "pkg",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "package id",
+              "title": "Pkg"
+            },
+            "description": "package id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepairPatch"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "`unauthorized`: Missing or wrong bearer token"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "`request_invalid`: The request body or parameters don't match the API schema"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "`track_mismatch`: Not available in this package's track; `patch_stale`: The file, the inputs or other patches changed since the patch was proposed; `job_running`: Another job is running in this package"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "`not_found`: No such resource"
+          }
+        }
+      }
+    },
     "/v1/packages/{pkg}/script": {
       "get": {
         "tags": [
@@ -5568,6 +6294,17 @@
               }
             }
           },
+          "409": {
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "`track_mismatch`: Not available in this package's track; `script_modified`: Generated files were changed since; pass force to overwrite"
+          },
           "400": {
             "content": {
               "application/problem+json": {},
@@ -5578,17 +6315,6 @@
               }
             },
             "description": "`unknown_template`: No such master-script template"
-          },
-          "409": {
-            "content": {
-              "application/problem+json": {},
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            },
-            "description": "`script_modified`: Generated files were changed since; pass force to overwrite"
           }
         }
       }
@@ -5738,7 +6464,7 @@
                 }
               }
             },
-            "description": "`script_missing`: Create the master script first; `job_running`: Another job is running in this package; `exec_restriction_unsupported`: This profile cannot restrict analysis execution; `program_not_found`: The program the template runs (Python, R, Snakemake) isn't installed or can't be found"
+            "description": "`script_missing`: Create the master script first; `track_exec_disallowed`: Agents may not execute code in original-code packages; `job_running`: Another job is running in this package; `exec_restriction_unsupported`: This profile cannot restrict analysis execution; `program_not_found`: The program the template runs (Python, R, Snakemake) isn't installed or can't be found"
           },
           "400": {
             "content": {
@@ -6027,7 +6753,7 @@
                 }
               }
             },
-            "description": "`script_missing`: Create the master script first; `exec_restriction_unsupported`: This profile cannot restrict analysis execution"
+            "description": "`script_missing`: Create the master script first; `track_exec_disallowed`: Agents may not execute code in original-code packages; `exec_restriction_unsupported`: This profile cannot restrict analysis execution"
           },
           "400": {
             "content": {
@@ -10239,6 +10965,184 @@
         "title": "ArchiveInfo",
         "description": "The last ZIP of the package (PUT …/archive)."
       },
+      "BlindedTarget": {
+        "properties": {
+          "blinded": {
+            "type": "boolean",
+            "const": true,
+            "title": "Blinded"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "external_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Id"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "number",
+              "categorical",
+              "table",
+              "figure"
+            ],
+            "title": "Type"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "comparator": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "=",
+                  "<",
+                  "<=",
+                  ">",
+                  ">=",
+                  "~"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comparator"
+          },
+          "decimals": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decimals"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          },
+          "refs": {
+            "items": {
+              "$ref": "#/components/schemas/Ref"
+            },
+            "type": "array",
+            "title": "Refs"
+          },
+          "unreferenced": {
+            "type": "boolean",
+            "title": "Unreferenced",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "blinded",
+          "id",
+          "type",
+          "description",
+          "refs"
+        ],
+        "title": "BlindedTarget",
+        "description": "A target without its reported value (expected, printed) or note. ``refs`` are ids; no passage text is included."
+      },
+      "BlindedTargetView": {
+        "properties": {
+          "item": {
+            "$ref": "#/components/schemas/BlindedTarget"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/Origin"
+          }
+        },
+        "type": "object",
+        "required": [
+          "item",
+          "origin"
+        ],
+        "title": "BlindedTargetView"
+      },
+      "Blocker": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "no_author_code",
+              "unsupported_language",
+              "missing_runtime",
+              "missing_dependency",
+              "missing_input",
+              "private_data",
+              "license_restricted",
+              "entrypoint_failed",
+              "inaccessible_output",
+              "isolation_unavailable",
+              "rds_requires_sandbox",
+              "unverified_extraction"
+            ],
+            "title": "Code"
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          },
+          "entrypoint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entrypoint"
+          },
+          "target_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Target Ids"
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "backend",
+              "declared"
+            ],
+            "title": "Origin",
+            "default": "declared"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "code",
+          "detail"
+        ],
+        "title": "Blocker"
+      },
       "Box": {
         "properties": {
           "page": {
@@ -11659,6 +12563,250 @@
         "title": "DeterminismDiff",
         "description": "One difference observed between two consecutive runs of the master script."
       },
+      "DiscoveryEdge": {
+        "properties": {
+          "source_file": {
+            "type": "string",
+            "title": "Source File"
+          },
+          "target_expr": {
+            "type": "string",
+            "title": "Target Expr",
+            "description": "the path or expression as written"
+          },
+          "resolved_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved Path"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "script",
+              "data",
+              "output"
+            ],
+            "title": "Kind"
+          },
+          "confidence": {
+            "type": "string",
+            "enum": [
+              "resolved",
+              "ambiguous",
+              "unresolved"
+            ],
+            "title": "Confidence"
+          },
+          "candidates": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Candidates"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_file",
+          "target_expr",
+          "resolved_path",
+          "kind",
+          "confidence"
+        ],
+        "title": "DiscoveryEdge"
+      },
+      "DiscoveryHazard": {
+        "properties": {
+          "rule": {
+            "type": "string",
+            "title": "Rule"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "warning",
+              "info"
+            ],
+            "title": "Severity",
+            "default": "warning"
+          },
+          "file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "suggestion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggestion"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "rule",
+          "message"
+        ],
+        "title": "DiscoveryHazard"
+      },
+      "DiscoveryReport": {
+        "properties": {
+          "author_root_candidates": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Author Root Candidates",
+            "description": "package folders, best first"
+          },
+          "executable_entrypoints": {
+            "items": {
+              "$ref": "#/components/schemas/EntrypointSpec"
+            },
+            "type": "array",
+            "title": "Executable Entrypoints",
+            "description": "every runnable script; those another script calls are disabled"
+          },
+          "metadata_code_files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Metadata Code Files",
+            "description": "dependency declarations, build files and support code"
+          },
+          "unsupported_language_files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Unsupported Language Files"
+          },
+          "dependency_edges": {
+            "items": {
+              "$ref": "#/components/schemas/DiscoveryEdge"
+            },
+            "type": "array",
+            "title": "Dependency Edges"
+          },
+          "preexisting_outputs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Preexisting Outputs",
+            "description": "author outputs shipped with the code"
+          },
+          "detected_libraries": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Detected Libraries"
+          },
+          "installed_libraries": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Installed Libraries",
+            "description": "detected libraries that are installed"
+          },
+          "missing_libraries": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Missing Libraries"
+          },
+          "runtimes": {
+            "items": {
+              "$ref": "#/components/schemas/RuntimeProbe"
+            },
+            "type": "array",
+            "title": "Runtimes"
+          },
+          "renv_lock_detected": {
+            "type": "boolean",
+            "title": "Renv Lock Detected",
+            "default": false
+          },
+          "hazards": {
+            "items": {
+              "$ref": "#/components/schemas/DiscoveryHazard"
+            },
+            "type": "array",
+            "title": "Hazards"
+          },
+          "suggested_blockers": {
+            "items": {
+              "$ref": "#/components/schemas/Blocker"
+            },
+            "type": "array",
+            "title": "Suggested Blockers"
+          },
+          "bundle_fingerprint": {
+            "type": "string",
+            "title": "Bundle Fingerprint"
+          },
+          "article_bundle_sha256": {
+            "type": "string",
+            "title": "Article Bundle Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "bundle_fingerprint",
+          "article_bundle_sha256"
+        ],
+        "title": "DiscoveryReport",
+        "description": "Result of a static scan of the used inputs. No author code is run."
+      },
       "Document": {
         "properties": {
           "schema_version": {
@@ -11763,6 +12911,79 @@
         ],
         "title": "DocumentSource"
       },
+      "EntrypointSpec": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^E\\d{2,}$",
+            "title": "Id"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path",
+            "description": "the script: package-relative path of a used input, or its path in the staged workspace"
+          },
+          "working_dir": {
+            "type": "string",
+            "title": "Working Dir",
+            "description": "relative to the staged workspace",
+            "default": "."
+          },
+          "runner": {
+            "type": "string",
+            "enum": [
+              "r_script",
+              "r_markdown",
+              "python_script",
+              "stata_do",
+              "quarto",
+              "jupyter"
+            ],
+            "title": "Runner"
+          },
+          "args": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Args",
+            "description": "passed as separate arguments, never through a shell"
+          },
+          "depends_on": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Depends On",
+            "description": "entrypoints that must run first"
+          },
+          "produces_targets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Produces Targets"
+          },
+          "required": {
+            "type": "boolean",
+            "title": "Required",
+            "default": true
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "path",
+          "runner"
+        ],
+        "title": "EntrypointSpec"
+      },
       "ExecutionEvidence": {
         "properties": {
           "schema_version": {
@@ -11775,7 +12996,10 @@
             "anyOf": [
               {
                 "type": "string",
-                "const": "recreation"
+                "enum": [
+                  "recreation",
+                  "original_code"
+                ]
               },
               {
                 "type": "null"
@@ -11925,6 +13149,159 @@
         "additionalProperties": false,
         "type": "object",
         "title": "ExecutionEvidence"
+      },
+      "ExtractionMapping": {
+        "properties": {
+          "target_id": {
+            "type": "string",
+            "title": "Target Id"
+          },
+          "entrypoint": {
+            "type": "string",
+            "title": "Entrypoint"
+          },
+          "artifact_relpath": {
+            "type": "string",
+            "title": "Artifact Relpath",
+            "description": "file the entrypoint writes, relative to the staged workspace"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "csv_cell",
+              "tsv_cell",
+              "csv_table",
+              "tsv_table",
+              "json_pointer",
+              "xlsx_cell",
+              "xlsx_table",
+              "html_table",
+              "log_regex",
+              "rds_path",
+              "figure_file"
+            ],
+            "title": "Kind"
+          },
+          "selector": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Selector"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "%",
+                  "proportion"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          },
+          "specification_status": {
+            "type": "string",
+            "enum": [
+              "same",
+              "different"
+            ],
+            "title": "Specification Status",
+            "default": "same"
+          },
+          "specification_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Specification Note",
+            "description": "required when the specification differs from the article's"
+          },
+          "uses_shipped_intermediate": {
+            "type": "boolean",
+            "title": "Uses Shipped Intermediate",
+            "default": false
+          },
+          "author": {
+            "type": "string",
+            "enum": [
+              "human",
+              "llm"
+            ],
+            "title": "Author",
+            "default": "human"
+          },
+          "outputs_seen": {
+            "type": "boolean",
+            "title": "Outputs Seen",
+            "description": "the outputs or reported values were visible when the mapping was written",
+            "default": false
+          },
+          "confirmed_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmed By"
+          },
+          "confirmed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmed At"
+          },
+          "target_freeze_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Freeze Sha256",
+            "description": "set by the server: the frozen targets the confirmation was given for"
+          },
+          "mapping_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mapping Fingerprint",
+            "description": "set by the server: hash of everything a confirmation covers"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target_id",
+          "entrypoint",
+          "artifact_relpath",
+          "kind",
+          "selector"
+        ],
+        "title": "ExtractionMapping",
+        "description": "Where one target's value is in the outputs of an entrypoint. A lookup, never code."
       },
       "ExtractionMeta": {
         "properties": {
@@ -12364,6 +13741,25 @@
             ],
             "title": "Flavor"
           },
+          "document_role": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "article",
+                  "supplement",
+                  "codebook",
+                  "preregistration",
+                  "other"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Role",
+            "description": "what the document is; null: not stated"
+          },
           "origin": {
             "oneOf": [
               {
@@ -12793,6 +14189,50 @@
         ],
         "title": "Identifier",
         "description": "A work identifier that OpenAlex can resolve."
+      },
+      "InputDisclosure": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "private_data",
+              "redaction",
+              "missing_input",
+              "inaccessible_output",
+              "shipped_intermediate"
+            ],
+            "title": "Kind"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          },
+          "columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Columns"
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "detail"
+        ],
+        "title": "InputDisclosure"
       },
       "InputMeta": {
         "properties": {
@@ -13297,6 +14737,45 @@
         ],
         "title": "JobEvent",
         "description": "One step of a job's progress, read from its stdout."
+      },
+      "LineEdit": {
+        "properties": {
+          "start_line": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Start Line"
+          },
+          "end_line": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "End Line"
+          },
+          "expected_lines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Expected Lines",
+            "description": "the lines now there, without line ends"
+          },
+          "replacement_lines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Replacement Lines"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "start_line",
+          "end_line",
+          "expected_lines",
+          "replacement_lines"
+        ],
+        "title": "LineEdit",
+        "description": "Replaces lines ``start_line``–``end_line`` (1-based, inclusive, of the unpatched file)."
       },
       "LlmCall": {
         "properties": {
@@ -13808,6 +15287,74 @@
         ],
         "title": "Origin"
       },
+      "OriginalCodeSpec": {
+        "properties": {
+          "schema_version": {
+            "type": "string",
+            "const": "1.0",
+            "title": "Schema Version",
+            "default": "1.0"
+          },
+          "author_root": {
+            "type": "string",
+            "title": "Author Root",
+            "description": "package folder that becomes the root of the staged workspace",
+            "default": "inputs"
+          },
+          "staged_paths": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Staged Paths",
+            "description": "package-relative input path → path in the staged workspace, where the default is wrong"
+          },
+          "source_bundle": {
+            "$ref": "#/components/schemas/SourceBundle"
+          },
+          "entrypoints": {
+            "items": {
+              "$ref": "#/components/schemas/EntrypointSpec"
+            },
+            "type": "array",
+            "title": "Entrypoints"
+          },
+          "quarantine_preexisting": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Quarantine Preexisting",
+            "description": "package-relative paths of author outputs shipped with the code; never staged"
+          },
+          "mappings": {
+            "items": {
+              "$ref": "#/components/schemas/ExtractionMapping"
+            },
+            "type": "array",
+            "title": "Mappings"
+          },
+          "blockers": {
+            "items": {
+              "$ref": "#/components/schemas/Blocker"
+            },
+            "type": "array",
+            "title": "Blockers"
+          },
+          "allow_localhost": {
+            "type": "boolean",
+            "title": "Allow Localhost",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_bundle"
+        ],
+        "title": "OriginalCodeSpec",
+        "description": "original_code.json"
+      },
       "OtherMeta": {
         "properties": {
           "kind": {
@@ -13935,7 +15482,10 @@
             "anyOf": [
               {
                 "type": "string",
-                "const": "recreation"
+                "enum": [
+                  "recreation",
+                  "original_code"
+                ]
               },
               {
                 "type": "null"
@@ -14011,6 +15561,53 @@
           "resources"
         ],
         "title": "PackageSummary"
+      },
+      "Paper": {
+        "properties": {
+          "doi": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Doi",
+            "description": "the paper's DOI, if known (the package database requires it)"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "identifier": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Identifier"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "identifiers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Identifiers"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "Paper"
       },
       "Paragraph": {
         "properties": {
@@ -14623,6 +16220,314 @@
         ],
         "title": "Rejected"
       },
+      "RepairApproval": {
+        "properties": {
+          "expected_file_sha256": {
+            "type": "string",
+            "title": "Expected File Sha256"
+          },
+          "expected_bundle_fingerprint": {
+            "type": "string",
+            "title": "Expected Bundle Fingerprint"
+          },
+          "expected_plan_fingerprint": {
+            "type": "string",
+            "title": "Expected Plan Fingerprint"
+          },
+          "expected_composed_plan_fingerprint": {
+            "type": "string",
+            "title": "Expected Composed Plan Fingerprint"
+          },
+          "attested_by": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Attested By",
+            "description": "who takes responsibility for the approval"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_file_sha256",
+          "expected_bundle_fingerprint",
+          "expected_plan_fingerprint",
+          "expected_composed_plan_fingerprint",
+          "attested_by"
+        ],
+        "title": "RepairApproval",
+        "description": "The fingerprints as the person saw them; any drift is refused."
+      },
+      "RepairCreate": {
+        "properties": {
+          "target_file": {
+            "type": "string",
+            "title": "Target File",
+            "description": "package-relative path of the author's code file"
+          },
+          "edits": {
+            "items": {
+              "$ref": "#/components/schemas/LineEdit"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Edits"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "path_portability",
+              "encoding",
+              "non_interactive",
+              "output_dir_creation",
+              "dependency_compat",
+              "bugfix",
+              "seed_added",
+              "estimator_change",
+              "data_filter_change",
+              "dependency_substitution"
+            ],
+            "title": "Category"
+          },
+          "output_changing": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Changing",
+            "description": "default: false for path_portability, encoding, non_interactive and output_dir_creation, true otherwise"
+          },
+          "working_dir": {
+            "type": "string",
+            "title": "Working Dir",
+            "description": "folder of the staged workspace the script is run in",
+            "default": "."
+          },
+          "target_input_resource": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Input Resource",
+            "description": "path_portability: name of the input the new path points to"
+          },
+          "rationale": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Rationale"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target_file",
+          "edits",
+          "category",
+          "rationale"
+        ],
+        "title": "RepairCreate"
+      },
+      "RepairPatch": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^P\\d{2,}$",
+            "title": "Id"
+          },
+          "target_file": {
+            "type": "string",
+            "title": "Target File",
+            "description": "package-relative path of the author's file; the file itself is never changed"
+          },
+          "file_sha256": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "File Sha256"
+          },
+          "bundle_fingerprint": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Bundle Fingerprint"
+          },
+          "working_dir": {
+            "type": "string",
+            "title": "Working Dir",
+            "default": "."
+          },
+          "target_input_resource": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Input Resource",
+            "description": "path_portability: name of the input the new path points to"
+          },
+          "target_input_sha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Input Sha256"
+          },
+          "edits": {
+            "items": {
+              "$ref": "#/components/schemas/LineEdit"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Edits"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "path_portability",
+              "encoding",
+              "non_interactive",
+              "output_dir_creation",
+              "dependency_compat",
+              "bugfix",
+              "seed_added",
+              "estimator_change",
+              "data_filter_change",
+              "dependency_substitution"
+            ],
+            "title": "Category"
+          },
+          "output_changing": {
+            "type": "boolean",
+            "title": "Output Changing"
+          },
+          "resulting_sha256": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Resulting Sha256",
+            "description": "the file with this patch alone"
+          },
+          "plan_fingerprint": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Plan Fingerprint",
+            "description": "hash of everything the approval covers"
+          },
+          "composed_plan_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Composed Plan Fingerprint",
+            "description": "hash of all patches to the file together (the approved ones and this one)"
+          },
+          "rationale": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Rationale"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "proposed",
+              "approved",
+              "rejected",
+              "superseded"
+            ],
+            "title": "Status",
+            "default": "proposed"
+          },
+          "attested_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attested By"
+          },
+          "attested_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attested At"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "target_file",
+          "file_sha256",
+          "bundle_fingerprint",
+          "edits",
+          "category",
+          "output_changing",
+          "resulting_sha256",
+          "plan_fingerprint",
+          "rationale",
+          "created_at"
+        ],
+        "title": "RepairPatch"
+      },
+      "RepairsFile": {
+        "properties": {
+          "schema_version": {
+            "type": "string",
+            "const": "1.0",
+            "title": "Schema Version",
+            "default": "1.0"
+          },
+          "patches": {
+            "items": {
+              "$ref": "#/components/schemas/RepairPatch"
+            },
+            "type": "array",
+            "title": "Patches"
+          },
+          "last_patch": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Last Patch",
+            "description": "highest patch number ever issued",
+            "default": 0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "RepairsFile",
+        "description": "repairs.json (local; never archived)"
+      },
       "ReportRequest": {
         "properties": {
           "rounding": {
@@ -14800,6 +16705,55 @@
         ],
         "title": "Resource",
         "description": "One file of the package (Frictionless Data Resource)."
+      },
+      "ResultsSchema": {
+        "properties": {
+          "schema_version": {
+            "type": "string",
+            "const": "1.0",
+            "title": "Schema Version",
+            "default": "1.0"
+          },
+          "paper": {
+            "$ref": "#/components/schemas/Paper"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/Target"
+            },
+            "type": "array",
+            "title": "Results",
+            "description": "the targets"
+          },
+          "target_set_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Set Sha256",
+            "description": "hash of the targets alone (set when they are frozen without a master script)"
+          },
+          "disabled_targets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Disabled Targets",
+            "description": "ids of targets disabled when the targets were frozen"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "paper",
+          "results"
+        ],
+        "title": "ResultsSchema",
+        "description": "results_schema.json: the enabled targets at the time the master script was created. The list is called\n\"results\", as in the package database's format."
       },
       "RunCreate": {
         "properties": {
@@ -15111,6 +17065,37 @@
         "title": "RunningJob",
         "description": "A job running now, and the package it runs in."
       },
+      "RuntimeProbe": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "Rscript, python3, pandoc, quarto, jupyter or stata"
+          },
+          "available": {
+            "type": "boolean",
+            "title": "Available"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "available"
+        ],
+        "title": "RuntimeProbe"
+      },
       "ScopeModel": {
         "properties": {
           "sections": {
@@ -15387,6 +17372,156 @@
           "text"
         ],
         "title": "Sentence"
+      },
+      "SourceBundle": {
+        "properties": {
+          "source_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Url"
+          },
+          "repository": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repository"
+          },
+          "record_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Record Id"
+          },
+          "commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit"
+          },
+          "archive_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archive Name"
+          },
+          "archive_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archive Sha256"
+          },
+          "bundle_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bundle Fingerprint",
+            "description": "hash over path and content of every used input"
+          },
+          "article_bundle_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Article Bundle Sha256",
+            "description": "hash over the full texts and their roles"
+          },
+          "license_info": {
+            "$ref": "#/components/schemas/SourceLicenseInfo"
+          },
+          "disclosures": {
+            "items": {
+              "$ref": "#/components/schemas/InputDisclosure"
+            },
+            "type": "array",
+            "title": "Disclosures"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "SourceBundle",
+        "description": "Where the authors' code and data came from. The two fingerprints are computed by the server on every save."
+      },
+      "SourceLicenseInfo": {
+        "properties": {
+          "declared_license": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Declared License",
+            "description": "licence the source states for the code/data, as found"
+          },
+          "redistribution_allowed": {
+            "type": "string",
+            "enum": [
+              "yes",
+              "no",
+              "restricted",
+              "unknown"
+            ],
+            "title": "Redistribution Allowed",
+            "default": "unknown"
+          },
+          "license_source_file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "License Source File",
+            "description": "file or page the licence was read from"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "SourceLicenseInfo"
       },
       "Submission": {
         "properties": {
@@ -15735,6 +17870,19 @@
             ],
             "title": "Unit"
           },
+          "external_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Id",
+            "description": "id of this result in the source it was imported from (namespace:id)"
+          },
           "id": {
             "type": "string",
             "pattern": "^T\\d{3,}$",
@@ -15926,6 +18074,19 @@
               }
             ],
             "title": "Unit"
+          },
+          "external_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Id",
+            "description": "id of this result in the source it was imported from (namespace:id)"
           }
         },
         "additionalProperties": false,
@@ -16081,6 +18242,17 @@
             ],
             "title": "Unit"
           },
+          "external_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Id"
+          },
           "disabled": {
             "anyOf": [
               {
@@ -16162,6 +18334,55 @@
         "type": "object",
         "title": "TargetsFile",
         "description": "targets.json"
+      },
+      "TargetsImport": {
+        "properties": {
+          "source_namespace": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._/-]*$",
+            "title": "Source Namespace",
+            "description": "where the ids come from; stored as a prefix of external_id (namespace:id), so two sources may use the same ids",
+            "default": ""
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TargetFields"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Items",
+            "description": "targets, each with an external_id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "TargetsImport"
+      },
+      "TargetsImported": {
+        "properties": {
+          "imported": {
+            "type": "integer",
+            "title": "Imported",
+            "description": "targets added; items imported before with the same content are not added again"
+          },
+          "id_map": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Id Map",
+            "description": "external_id as sent → target id in this package"
+          }
+        },
+        "type": "object",
+        "required": [
+          "imported",
+          "id_map"
+        ],
+        "title": "TargetsImported"
       },
       "TemplateView": {
         "properties": {
@@ -17050,6 +19271,10 @@
     {
       "name": "targets",
       "description": "Results to reproduce: added by hand or extracted by an LLM, with non-destructive edits."
+    },
+    {
+      "name": "original-code",
+      "description": "Track A: the authors' own code. Static discovery, entrypoints and extraction mappings, and repairs."
     },
     {
       "name": "actions",

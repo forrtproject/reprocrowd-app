@@ -1,0 +1,534 @@
+"""What a Track A package's inputs contain: a static, read-only scan of the used inputs.
+
+No author code is run. The only programs started are the runtimes themselves, to ask which packages are installed: away from
+the package folder, and without reading startup files (an author's .Rprofile or sitecustomize.py would be code).
+"""
+from __future__ import annotations
+
+import ast
+import json
+import os
+import posixpath
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Protocol
+
+from pydantic import ValidationError
+
+from . import childenv, jobs, lint
+from .original_code import article_bundle_sha256, bundle_fingerprint, used_inputs
+from .package import Package
+from .portability import R_READS, NotPathOnly, Token, r_calls, code_chunks, r_tokens
+from .schemas.original_code import Blocker, DiscoveryEdge, DiscoveryHazard, DiscoveryReport, EntrypointSpec, RuntimeProbe
+
+RUNNERS = {".r": "r_script", ".rmd": "r_markdown", ".qmd": "quarto", ".py": "python_script", ".ipynb": "jupyter", ".do": "stata_do"}
+RUNTIMES = {"r_script": ["Rscript"], "r_markdown": ["Rscript", "pandoc"], "quarto": ["quarto"], "python_script": ["python3"],
+            "jupyter": ["jupyter"], "stata_do": ["stata"]}
+#: Analysis languages no runner supports; the second group is only a reason to stop when there is nothing else to run.
+UNSUPPORTED = {".sas", ".sps", ".m", ".jl"}
+UNSUPPORTED_OTHER = {".sh", ".bash", ".pl", ".rb", ".java", ".scala", ".go", ".rs", ".f90"}
+METADATA_NAMES = {"description", "namespace", "requirements.txt", "environment.yml", "environment.yaml", "pyproject.toml", "pipfile", "setup.py",
+                  "renv.lock", "makefile", "dockerfile", "snakefile", "_quarto.yml", ".here"}
+SUPPORT = {".rproj", ".ado", ".stan", ".sql", ".c", ".cpp", ".h", ".mk", ".smk", ".nf", ".wdl"}
+VENDORED = {"renv", "packrat", "node_modules", "site-packages"}
+OUTPUT_DIRS = re.compile(r"^(?:results?|outputs?|figures?|figs?|plots?|tables?)$|_files$|_cache$", re.IGNORECASE)
+FIGURES = {".png", ".jpg", ".jpeg", ".svg", ".eps", ".tif", ".tiff", ".gif"}
+RENDERED = {".html", ".htm", ".pdf", ".docx", ".md", ".tex"}
+MAX_SCRIPT = 5_000_000
+_URL = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+
+
+# ---------- local runtimes ----------
+
+
+class Probe(Protocol):
+    def runtimes(self) -> list[RuntimeProbe]: ...
+    def installed(self, language: str, names: list[str], program: str) -> set[str] | None:
+        """Which of the packages are installed; None if the runtime can't say."""
+
+
+class LocalProbe:
+    """The programs on this machine, found the way a run would find them."""
+
+    def __init__(self) -> None:
+        self.env = jobs.job_env(base=childenv.for_script())
+
+    def runtimes(self) -> list[RuntimeProbe]:
+        from .run import find_program
+
+        out = []
+        for name in ("Rscript", "python3"):
+            argv = find_program(name)
+            out.append(RuntimeProbe(name=name, available=argv is not None, path=argv[0] if argv else None))
+        for name in ("pandoc", "quarto", "jupyter"):
+            path = shutil.which(name, path=self.env.get("PATH"))
+            out.append(RuntimeProbe(name=name, available=path is not None, path=path))
+        stata = find_stata(self.env.get("PATH"))
+        return [*out, RuntimeProbe(name="stata", available=stata is not None, path=stata)]
+
+    def installed(self, language: str, names: list[str], program: str) -> set[str] | None:
+        if language == "r":
+            argv = [program, "--vanilla", "-e", r'cat(rownames(installed.packages()), sep = "\n")']
+        else:
+            code = "import importlib.util,json,sys\nprint('\\n'.join(n for n in json.loads(sys.argv[1]) if importlib.util.find_spec(n)))"
+            argv = [program, "-I", "-c", code, json.dumps([n for n in names if n.isidentifier()])]
+        with tempfile.TemporaryDirectory(prefix="reprocrowd-probe-") as cwd:
+            try:
+                r = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, env=self.env, cwd=cwd, stdin=subprocess.DEVNULL)
+            except (OSError, subprocess.SubprocessError):
+                return None
+        return set(r.stdout.split()) & set(names) if r.returncode == 0 else None
+
+
+STATA_CLI = ("stata-mp", "stata-se", "stata-be", "stata")
+
+
+def find_stata(path: str | None) -> str | None:
+    """Stata's console program. The GUI programs (StataMP, xstata) can't run unattended; on case-insensitive disks ``stata``
+    would find the GUI's ``Stata``, so the name on disk must be exactly the console program's."""
+    dirs = [Path(d) for d in (path or "").split(os.pathsep) if d]
+    dirs += sorted(Path("/Applications").glob("Stata*/Stata*.app/Contents/MacOS")) + sorted(Path("/Applications").glob("Stata*.app/Contents/MacOS"))
+    dirs += sorted(Path("/usr/local").glob("stata*"))
+    for name in STATA_CLI:
+        for d in dirs:
+            try:
+                exact = name in os.listdir(d)
+            except OSError:
+                continue
+            if exact and os.access(d / name, os.X_OK) and (d / name).is_file():
+                return str(d / name)
+    return None
+
+
+# ---------- reading scripts ----------
+
+
+@dataclass
+class Reference:
+    """A file a script names. ``path`` is set when it is a literal; ``from_root`` when it is relative to the project root."""
+
+    kind: str
+    expr: str
+    path: str | None
+    from_root: bool = False
+    default_suffix: str = ""
+
+
+@dataclass
+class Script:
+    path: str
+    language: str  # r, python or stata
+    code: str  # line for line as in the file: prose of notebooks and R Markdown is blank
+    references: list[Reference] = field(default_factory=list)
+    dirs: list[str] = field(default_factory=list)  # literal working directories it sets
+
+
+def _read(p: Path) -> str | None:
+    if p.is_symlink() or p.stat().st_size > MAX_SCRIPT:
+        return None
+    return p.read_text(encoding="utf-8-sig", errors="replace")
+
+
+def _only(text: str, language: str) -> str:
+    """The code of one language's chunks, on the lines where it is."""
+    lines = re.split(r"\r\n|\r|\n", text)
+    keep = {i for lang, start, end in code_chunks(text) if lang == language for i in range(start, end)}
+    return "\n".join(line if i in keep else "" for i, line in enumerate(lines))
+
+
+def _notebook(text: str) -> tuple[str | None, str]:
+    """(language, code) of a Jupyter notebook; language None if it isn't Python or R."""
+    try:
+        nb = json.loads(text)
+        meta = nb.get("metadata") or {}
+        name = str((meta.get("kernelspec") or {}).get("language") or (meta.get("language_info") or {}).get("name") or "python").lower()
+        cells = [c["source"] for c in nb.get("cells", []) if c.get("cell_type") == "code"]
+    except (ValueError, AttributeError, KeyError, TypeError):
+        return "python", ""
+    code = "\n".join("".join(c) if isinstance(c, list) else str(c) for c in cells)
+    if name == "python":  # magics and shell lines aren't Python
+        code = "\n".join("" if line.lstrip().startswith(("%", "!")) else line for line in code.split("\n"))
+    return (name if name in ("python", "r") else None), code
+
+
+def _scripts(rel: str, text: str) -> list[Script]:
+    suffix = posixpath.splitext(rel)[1].lower()
+    if suffix in (".rmd", ".qmd"):
+        return [Script(rel, lang, code) for lang in ("r", "python") if (code := _only(text, lang)).strip()]
+    if suffix == ".ipynb":
+        lang, code = _notebook(text)
+        return [Script(rel, lang, code)] if lang else []
+    return [Script(rel, {".r": "r", ".py": "python", ".do": "stata"}[suffix], text)]
+
+
+# ----- R -----
+
+_R_SCRIPT = {"source", "sys.source", "render", "quarto_render", "knit"}
+_R_DATA = (R_READS - {"source"}) | {"readLines", "scan", "st_read", "read.dta", "read.spss", "read_json", "fromJSON", "read_ods"}
+#: Writing calls: position of the path, if it isn't named.
+_R_OUTPUT = {"write.csv": 1, "write.csv2": 1, "write.table": 1, "write_csv": 1, "write_tsv": 1, "write_rds": 1, "saveRDS": 1, "save": None, "fwrite": 1,
+             "write_dta": 1, "write_sav": 1, "write_xlsx": 1, "write_json": 1, "ggsave": 0, "png": 0, "pdf": 0, "svg": 0, "jpeg": 0, "tiff": 0, "sink": 0}
+_R_FILE_ARGS = {"file", "path", "input", "filename", "con", "x"}
+
+
+def _r_path(tokens: list[Token]) -> tuple[str | None, bool]:
+    """(literal path, relative to the project root) of an argument: a string, or here()/file.path() of strings."""
+    if len(tokens) == 1 and tokens[0].kind == "str":
+        return tokens[0].text, False
+    if len(tokens) > 2 and tokens[1].text == "::":
+        tokens = tokens[2:]
+    if len(tokens) > 3 and tokens[0].text in ("here", "file.path") and tokens[1].text == "(" and tokens[-1].text == ")":
+        inner = tokens[2:-1]
+        if all((t.kind == "str") if i % 2 == 0 else t.text == "," for i, t in enumerate(inner)) and len(inner) % 2:
+            return "/".join(t.text for t in inner if t.kind == "str"), tokens[0].text == "here"
+    return None, False
+
+
+def _r_expr(tokens: list[Token]) -> str:
+    return " ".join(json.dumps(t.text, ensure_ascii=False) if t.kind == "str" else t.text for t in tokens)[:200]
+
+
+def _scan_r(s: Script) -> bool:
+    try:
+        tokens = r_tokens(s.code)
+        calls, defined = r_calls(tokens)
+    except NotPathOnly:
+        return False
+    for call in calls:
+        kind = "script" if call.name in _R_SCRIPT else "data" if call.name in _R_DATA else "output" if call.name in _R_OUTPUT else None
+        if call.name == "setwd" or (kind and call.name not in defined):
+            position = _R_OUTPUT.get(call.name, 0) if kind == "output" else 0
+            named = {"file", "path", "filename", "con"} if kind == "output" else _R_FILE_ARGS | {"dir"}
+            arg = next((a for a in call.args if a.name in named and a.tokens), None)
+            if arg is None and position is not None and position < len(call.args) and call.args[position].name is None:
+                arg = call.args[position]
+            if arg is None or not arg.tokens:
+                continue
+            toks = [tokens[i] for i in arg.tokens]
+            path, from_root = _r_path(toks)
+            if call.name == "setwd":
+                if path:
+                    s.dirs.append(path)
+            else:
+                s.references.append(Reference(kind, path if path is not None else _r_expr(toks), path, from_root))
+    return True
+
+
+# ----- Python -----
+
+_PY_DATA = {"read_csv", "read_table", "read_excel", "read_stata", "read_spss", "read_sas", "read_parquet", "read_feather", "read_json", "read_pickle",
+            "read_dta", "read_sav", "loadtxt", "genfromtxt", "open"}
+_PY_OUTPUT = {"to_csv", "to_excel", "to_parquet", "to_json", "to_stata", "to_pickle", "savefig", "savetxt"}
+
+
+def _scan_py(s: Script, local: dict[str, str]) -> bool:
+    try:
+        tree = ast.parse(s.code)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    for x in ast.walk(tree):
+        if isinstance(x, ast.Import):
+            s.references += [Reference("script", a.name, a.name.replace(".", "/") + ".py") for a in x.names if a.name.split(".")[0] in local]
+        elif isinstance(x, ast.ImportFrom):
+            base = (x.module or "").replace(".", "/")
+            if x.level or (x.module or "").split(".")[0] in local:
+                up = "../" * max(x.level - 1, 0)
+                names = [base] if base else [a.name for a in x.names]
+                s.references += [Reference("script", f"{'.' * x.level}{x.module or ''}", f"{up}{n}.py") for n in names]
+        elif isinstance(x, ast.Call):
+            leaf = x.func.attr if isinstance(x.func, ast.Attribute) else x.func.id if isinstance(x.func, ast.Name) else ""
+            arg = x.args[0] if x.args else next((k.value for k in x.keywords if k.arg in lint._PY_IO_FUNCS | {"file", "path", "filepath_or_buffer", "io", "fname", "path_or_buf"}), None)
+            if arg is None or leaf not in _PY_DATA | _PY_OUTPUT | {"chdir"}:
+                continue
+            path = arg.value if isinstance(arg, ast.Constant) and isinstance(arg.value, str) else None
+            if leaf == "chdir":
+                s.dirs += [path] if path else []
+                continue
+            kind = "output" if leaf in _PY_OUTPUT else "data"
+            if leaf == "open":
+                mode = x.args[1] if len(x.args) > 1 else next((k.value for k in x.keywords if k.arg == "mode"), None)
+                if isinstance(mode, ast.Constant) and isinstance(mode.value, str) and set(mode.value) & set("wax"):
+                    kind = "output"
+            s.references.append(Reference(kind, path if path is not None else ast.unparse(arg)[:200], path))
+    return True
+
+
+# ----- Stata -----
+
+_ST_PATH = r"(?:\"([^\"]*)\"|([^\s,\"]+))"
+_STATA_RULES = [(re.compile(r"^\s*(?:(?:cap\w*|qui\w*|noi\w*)\s+)*" + p, re.IGNORECASE), kind, suffix) for p, kind, suffix in (
+    (rf"(?:do|run|include)\s+{_ST_PATH}", "script", ".do"),
+    (rf"(?:use|merge|append|joinby|import\s+\w+|insheet|infile)\b[^\"]*?\busing\s+{_ST_PATH}", "data", ".dta"),
+    (rf"use\s+{_ST_PATH}", "data", ".dta"),
+    (rf"import\s+(?:delimited|excel|spss|sas)\s+{_ST_PATH}", "data", ""),
+    (rf"(?:save|saveold)\s+{_ST_PATH}", "output", ".dta"),
+    (rf"export\s+\w+\s+(?:[^\"]*?\busing\s+)?{_ST_PATH}", "output", ""),
+    (rf"graph\s+(?:export|save)\s+{_ST_PATH}", "output", ""),
+    (rf"(?:esttab|outreg2|log|putexcel|estout|outsheet)\b[^\"]*?\b(?:using|set)\s+{_ST_PATH}", "output", ""),
+)]
+
+
+def _stata_code(code: str) -> list[str]:
+    """Lines without comments, with /// continuations joined; blank lines keep the numbering."""
+    code = re.sub(r"/\*.*?\*/", lambda m: "\n" * m[0].count("\n"), code, flags=re.DOTALL)
+    out: list[str] = []
+    held = ""
+    for line in re.split(r"\r\n|\r|\n", code):
+        if re.match(r"\s*\*", line) and not held:
+            out.append("")
+            continue
+        joined = re.search(r"\s///", line)
+        line = re.sub(r"(?:^|\s)//.*$", "", line)
+        if joined:
+            held += line + " "
+            out.append("")
+        else:
+            out.append(held + line)
+            held = ""
+    return out + ([held] if held else [])
+
+
+def _scan_stata(s: Script, hazards: list[DiscoveryHazard]) -> None:
+    lines = _stata_code(s.code)
+    random: int | None = None
+    seed: int | None = None
+    for n, line in enumerate(lines, 1):
+        if m := re.match(r"\s*cd\s+\"?([^\"`$]+?)\"?\s*$", line):
+            s.dirs.append(m[1])
+        for pat, kind, suffix in _STATA_RULES:
+            if m := pat.match(line):
+                path = m[1] if m[1] is not None else m[2]
+                literal = path if path and not re.search(r"[`$]", path) else None
+                s.references.append(Reference(kind, path, literal, default_suffix=suffix))
+                break
+        for lit in re.findall(r"\"([^\"]*)\"", line):
+            if lint._ABS_OR_HOME_PATH.match(lit):
+                hazards.append(DiscoveryHazard(rule="external_path", file=s.path, line=n, message=f"path points outside the package folder (`{lit}`)"))
+        if re.match(r"\s*(?:cap\w*\s+)?(?:ssc\s+install|net\s+install|adoupdate)\b", line):
+            hazards.append(DiscoveryHazard(rule="runtime_install", file=s.path, line=n, message="installs a Stata package while running"))
+        if re.match(r"\s*(?:pause|browse|edit|more)\b", line):
+            hazards.append(DiscoveryHazard(rule="interactive_call", file=s.path, line=n, message="interactive command"))
+        if seed is None and re.match(r"\s*set\s+seed\b", line):
+            seed = n
+        if random is None and re.search(r"\b(?:bootstrap|bsample|permute|simulate|mi\s+impute)\b|\br(?:uniform|normal)\s*\(", line):
+            random = n
+    if random and (seed is None or seed > random):
+        hazards.append(DiscoveryHazard(rule="unseeded_stochastic", file=s.path, line=random, message="random numbers are drawn without a preceding `set seed`"))
+
+
+# ---------- resolving references ----------
+
+
+def _norm(base: str, path: str) -> str | None:
+    full = posixpath.normpath(posixpath.join(base, path))
+    return full if full.startswith("inputs/") else None
+
+
+def _resolve(s: Script, ref: Reference, paths: set[str], roots: list[str]) -> DiscoveryEdge:
+    edge = DiscoveryEdge(source_file=s.path, target_expr=ref.expr, resolved_path=None, kind=ref.kind, confidence="unresolved")
+    if not ref.path or _URL.match(ref.path):
+        return edge
+    path = ref.path.replace("\\", "/")
+    if ref.default_suffix and not posixpath.splitext(path)[1]:
+        path += ref.default_suffix
+    absolute = path.startswith(("/", "~")) or re.match(r"^[A-Za-z]:", path)
+    own = posixpath.dirname(s.path)
+    nearest = [r for r in roots if own == r or own.startswith(r + "/")]
+    bases = (nearest or roots) if ref.from_root else [own, *nearest]
+    if not ref.from_root:
+        bases += [b for d in s.dirs if not re.match(r"^(?:[A-Za-z]:|[/~\\])", d) and (b := _norm(own, d.replace("\\", "/")))]
+    found = [] if absolute else sorted({p for b in bases if (p := _norm(b, path)) in paths})
+    if len(found) == 1:
+        return edge.model_copy(update={"resolved_path": found[0], "confidence": "resolved"})
+    # A file of the same name somewhere else is a lead, not an answer.
+    candidates = found or sorted(p for p in paths if posixpath.basename(p) == posixpath.basename(path))
+    return edge.model_copy(update={"confidence": "ambiguous", "candidates": candidates}) if candidates else edge
+
+
+def _roots(paths: list[str]) -> list[str]:
+    """Folders that look like the authors' project root: marked ones first (the shallowest first), then the common folder."""
+    def folders(test) -> list[str]:
+        return sorted({posixpath.dirname(p) for p in paths if test(posixpath.basename(p))}, key=lambda d: (d.count("/"), d))
+
+    marked = folders(lambda n: n == ".here" or n.lower().endswith(".rproj"))
+    declared = folders(lambda n: n.lower() in ("renv.lock", "description", "_quarto.yml", "requirements.txt", "environment.yml", "pyproject.toml", "makefile"))
+    common = posixpath.commonpath([posixpath.dirname(p) for p in paths]) if paths else "inputs"
+    vendored = [d for d in marked + declared if set(d.split("/")) & VENDORED]
+    return [d for d in dict.fromkeys([*marked, *declared, common, "inputs"]) if d not in vendored]
+
+
+# ---------- the report ----------
+
+
+def _runner_dir(path: str, root: str, runner: str) -> str:
+    """Documents run in their own folder; scripts are usually written to be started from the project root."""
+    folder = posixpath.dirname(path)
+    if runner in ("r_markdown", "quarto", "jupyter") and folder.startswith(root + "/"):
+        return folder.removeprefix(root + "/")
+    return "."
+
+
+def discover(pkg: Package, probe: Probe | None = None) -> DiscoveryReport:
+    probe = probe or LocalProbe()
+    used = used_inputs(pkg.load())
+    containers = {r.reprocrowd.archive for r in used if r.reprocrowd.archive}
+    paths = [r.path for r in used if r.name not in containers]
+    known = set(paths)
+    roots = _roots(paths)
+    hazards: list[DiscoveryHazard] = []
+    executable: list[str] = []
+    metadata: list[str] = []
+    unsupported: list[str] = []
+    scripts: list[Script] = []
+    for rel in paths:
+        name, suffix = posixpath.basename(rel).lower(), posixpath.splitext(rel)[1].lower()
+        if name in METADATA_NAMES or suffix in SUPPORT:
+            metadata.append(rel)
+        elif suffix in RUNNERS:
+            if set(rel.split("/")[:-1]) & VENDORED:
+                metadata.append(rel)  # package managers' own code
+                continue
+            p = pkg.path(rel)
+            text = _read(p) if p.is_file() else None
+            if text is None:
+                hazards.append(DiscoveryHazard(rule="unreadable_script", file=rel, message="missing or too large to scan"))
+                text = ""
+            found = _scripts(rel, text)
+            if suffix == ".ipynb" and not found:
+                unsupported.append(rel)
+                continue
+            executable.append(rel)
+            scripts += found
+        elif suffix in UNSUPPORTED | UNSUPPORTED_OTHER:
+            unsupported.append(rel)
+        if posixpath.basename(rel) in lint._STARTUP_FILENAMES:
+            hazards.append(DiscoveryHazard(rule="runtime_startup_file", file=rel, message="startup file: it would run before the authors' scripts"))
+
+    libraries = _scan(pkg, scripts, hazards)
+    if any(p.lower().endswith((".rmd", ".qmd")) for p in executable):
+        libraries["r"] = sorted({*libraries["r"], "rmarkdown"})
+
+    edges: list[DiscoveryEdge] = []
+    missing_inputs: list[tuple[str, str]] = []
+    written = {posixpath.basename(r.path.replace("\\", "/")) for s in scripts for r in s.references if r.kind == "output" and r.path}
+    for s in scripts:
+        for ref in s.references:
+            edge = _resolve(s, ref, known, roots)
+            if edge in edges:
+                continue
+            edges.append(edge)
+            if ref.kind == "data" and ref.path and edge.confidence == "unresolved" and not _URL.match(ref.path):
+                name = posixpath.basename(ref.path.replace("\\", "/"))
+                if name not in written and name + ref.default_suffix not in written:  # otherwise an earlier step makes it
+                    missing_inputs.append((s.path, ref.path))
+
+    runtimes = probe.runtimes()
+    available = {r.name: r.path for r in runtimes if r.available}
+    installed: dict[str, list[str]] = {"r": [], "python": []}
+    missing: dict[str, list[str]] = {"r": [], "python": []}
+    for lang, program in (("r", "Rscript"), ("python", "python3")):
+        if libraries[lang] and (exe := available.get(program)):
+            have = probe.installed(lang, libraries[lang], exe)
+            if have is not None:
+                installed[lang] = [x for x in libraries[lang] if x in have]
+                missing[lang] = [x for x in libraries[lang] if x not in have]
+
+    called = {e.resolved_path for e in edges if e.kind == "script" and e.resolved_path and e.resolved_path != e.source_file}
+    entrypoints: list[EntrypointSpec] = []
+    for rel in executable:
+        runner = RUNNERS[posixpath.splitext(rel)[1].lower()]
+        try:
+            entrypoints.append(EntrypointSpec(id=f"E{len(entrypoints) + 1:02d}", path=rel, working_dir=_runner_dir(rel, roots[0], runner), runner=runner,
+                                              enabled=rel not in called, required=rel not in called))
+        except ValidationError:
+            hazards.append(DiscoveryHazard(rule="unusable_name", file=rel, message="the script's name can't be used as an entrypoint; rename it"))
+
+    return DiscoveryReport(
+        author_root_candidates=roots, executable_entrypoints=entrypoints, metadata_code_files=metadata, unsupported_language_files=unsupported,
+        dependency_edges=edges, preexisting_outputs=_preexisting(paths, executable, edges), detected_libraries=libraries,
+        installed_libraries=installed, missing_libraries=missing, runtimes=runtimes,
+        renv_lock_detected=any(posixpath.basename(p) == "renv.lock" for p in paths), hazards=hazards,
+        suggested_blockers=_blockers(entrypoints, unsupported, available, missing, missing_inputs),
+        bundle_fingerprint=bundle_fingerprint(pkg), article_bundle_sha256=article_bundle_sha256(pkg))
+
+
+def _scan(pkg: Package, scripts: list[Script], hazards: list[DiscoveryHazard]) -> dict[str, list[str]]:
+    """References, hazards (lint's checks, which know nothing of who wrote the code) and packages of every script."""
+    r_libs: set[str] = set()
+    py_libs: set[str] = set()
+    local: dict[str, str] = {}
+    for s in scripts:
+        if s.path.endswith(".py"):
+            local[posixpath.splitext(posixpath.basename(s.path))[0]] = s.path
+            if posixpath.basename(s.path) == "__init__.py":
+                local[posixpath.basename(posixpath.dirname(s.path))] = s.path
+    root = pkg.root.resolve()
+    non_utf8 = lint._non_utf8_text_inputs(pkg)
+    for s in scripts:
+        findings: list[lint.CodeFinding] = []
+        ok = True
+        if s.language == "r":
+            ok = _scan_r(s)
+            lint._check_r_file(s.path, s.code, root, non_utf8, r_libs, findings)
+        elif s.language == "python":
+            ok = _scan_py(s, local)
+            lint._check_python_file(s.path, s.code, root, non_utf8, py_libs, findings)
+        else:
+            _scan_stata(s, hazards)
+        hazards += [DiscoveryHazard(rule=f.rule, severity=f.severity, file=f.file, line=f.line, message=f.message) for f in findings]
+        if not ok:
+            hazards.append(DiscoveryHazard(rule="unparsed_script", file=s.path, message="the script can't be parsed; its dependencies are unknown"))
+    stdlib = set(sys.stdlib_module_names) | {"__future__"}
+    return {"r": sorted(r_libs - lint._R_SHIPPED), "python": sorted(py_libs - stdlib - set(local) - {""})}
+
+
+def _preexisting(paths: list[str], executable: list[str], edges: list[DiscoveryEdge]) -> list[str]:
+    """Outputs the authors shipped: in results folders, rendered documents, logs, figures, and files the scripts write."""
+    stems = {posixpath.splitext(posixpath.basename(p))[0]: posixpath.splitext(p)[1].lower() for p in executable}
+    written = {e.resolved_path for e in edges if e.kind == "output" and e.resolved_path}
+    read = {e.resolved_path for e in edges if e.kind == "data" and e.resolved_path}
+    out = []
+    for rel in paths:
+        if rel in executable:
+            continue
+        folders, name = rel.split("/")[1:-1], posixpath.basename(rel)
+        stem, suffix = posixpath.splitext(name)
+        source = stems.get(stem)
+        if (rel in written or any(OUTPUT_DIRS.search(f) for f in folders)
+                or (source in (".rmd", ".qmd", ".ipynb") and suffix.lower() in RENDERED)
+                or (source == ".do" and suffix.lower() in (".log", ".smcl")) or suffix.lower() == ".rout"
+                or (suffix.lower() in FIGURES and rel not in read)):
+            out.append(rel)
+    return out
+
+
+def _blockers(entrypoints: list[EntrypointSpec], unsupported: list[str], available: dict[str, str | None], missing: dict[str, list[str]],
+              missing_inputs: list[tuple[str, str]]) -> list[Blocker]:
+    out: list[Blocker] = []
+
+    def add(code: str, detail: str) -> None:
+        out.append(Blocker(code=code, detail=detail, origin="backend"))
+
+    def some(items: list[str]) -> str:
+        return ", ".join(items[:10]) + (f" and {len(items) - 10} more" if len(items) > 10 else "")
+
+    blocking = [p for p in unsupported if not entrypoints or posixpath.splitext(p)[1].lower() not in UNSUPPORTED_OTHER]
+    if blocking:
+        add("unsupported_language", f"no runner for {some(blocking)}" + (f" ({len(entrypoints)} other scripts can be run)" if entrypoints else ""))
+    elif not entrypoints:
+        add("no_author_code", "the used inputs contain no script that could be run")
+    for runtime in dict.fromkeys(x for e in entrypoints for x in RUNTIMES[e.runner]):
+        if runtime not in available:
+            needing = [e.path for e in entrypoints if runtime in RUNTIMES[e.runner]]
+            add("missing_runtime", f"{runtime} isn't installed or can't be found; needed by {some(needing)}")
+    for lang, names in missing.items():
+        if names:
+            add("missing_dependency", f"{'R' if lang == 'r' else 'Python'} packages not installed: {', '.join(names)}")
+    for path in dict.fromkeys(p for _, p in missing_inputs):
+        add("missing_input", f"{some([s for s, p in missing_inputs if p == path])} reads {path}, which is not among the inputs")
+    return out

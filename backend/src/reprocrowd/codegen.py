@@ -39,6 +39,8 @@ class Plan(NamedTuple):
 
 def plan(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: str, model: str | None = None) -> Plan:
     """What a code-generation job would run; nothing is written."""
+    if allow_exec and pkg.load().reprocrowd.track == "original_code":
+        raise conflict("track_exec_disallowed", "in an original-code package an agent may not execute code; results come only from the authors' code")
     name, prof = agent_profile(profile)
     tpl = current_template(pkg)
     if tpl is None:

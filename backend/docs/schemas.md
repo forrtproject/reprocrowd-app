@@ -15,7 +15,7 @@ File: `schemas/execution-evidence.schema.json`
 | Field | Type | Req. | Description |
 |---|---|---|---|
 | `schema_version` | `"1"` |  | default `1` |
-| `track` | `"recreation"` \| null |  |  |
+| `track` | `"recreation"` \| `"original_code"` \| null |  |  |
 | `run` | object \| null |  |  |
 | `stale` | list of string \| null |  |  |
 | `stale_reason` | string \| null |  |  |
@@ -161,6 +161,7 @@ The last ZIP of the package (PUT …/archive).
 | `kind` | `"fulltext"` |  | default `fulltext` |
 | `added_at` | string (date-time) | yes |  |
 | `flavor` | `"pdf"` \| `"tei"` \| `"jats"` \| `"docling"` \| `"docx"` \| `"md"` | yes |  |
+| `document_role` | `"article"` \| `"supplement"` \| `"codebook"` \| `"preregistration"` \| `"other"` \| null |  | what the document is; null: not stated |
 | `origin` | [LocalOrigin](#localorigin) \| [UrlOrigin](#urlorigin) \| [ConvertedOrigin](#convertedorigin) \| [UploadOrigin](#uploadorigin) | yes |  |
 | `check` | [CheckResult](#checkresult) | yes |  |
 
@@ -242,7 +243,7 @@ report: report.html and comparison.json · figure: originals of figure targets (
 
 | Field | Type | Req. | Description |
 |---|---|---|---|
-| `track` | `"recreation"` \| null |  | None: older package with unspecified workflow; recreation is not certified blinding |
+| `track` | `"recreation"` \| `"original_code"` \| null |  | None: older package with unspecified workflow; recreation is not certified blinding |
 | `version` | `"1.0"` |  | default `1.0` |
 | `created_at` | string (date-time) | yes |  |
 | `identifier` | [Identifier](#identifier) \| null |  | identifier the package was created for |
@@ -579,6 +580,7 @@ Everything needed to understand (and repeat) one LLM call.
 | `comparator` | `"="` \| `"<"` \| `"<="` \| `">"` \| `">="` \| `"~"` \| null |  | for numbers: how the paper states it ("p < .001" -> "<"); null means "=" |
 | `decimals` | integer \| null |  | decimals as printed |
 | `unit` | string \| null |  |  |
+| `external_id` | string \| null |  | id of this result in the source it was imported from (namespace:id) |
 | `id` | string | yes | pattern `^T\d{3,}$` |
 
 ## `actions`: actions.json
@@ -653,6 +655,7 @@ Output format of the target-extraction prompt.
 | `comparator` | `"="` \| `"<"` \| `"<="` \| `">"` \| `">="` \| `"~"` \| null |  |  |
 | `decimals` | integer \| null |  |  |
 | `unit` | string \| null |  |  |
+| `external_id` | string \| null |  | leave null unless the document itself labels its results with ids |
 | `refs` | list of string | yes | ids in brackets the result comes from |
 
 ## `action-llm-output`: output of the action-extraction prompt
@@ -693,6 +696,8 @@ results_schema.json: the enabled targets at the time the master script was creat
 | `schema_version` | `"1.0"` |  | default `1.0` |
 | `paper` | [Paper](#paper) | yes |  |
 | `results` | list of [Target](#target) | yes | the targets |
+| `target_set_sha256` | string \| null |  | hash of the targets alone (set when they are frozen without a master script) |
+| `disabled_targets` | list of string |  | ids of targets disabled when the targets were frozen |
 
 ### Paper
 
@@ -960,3 +965,177 @@ GET …/comparison, and comparison.json written with the report.
 | `results_schema_sha256` | string | yes |  |
 | `created_at` | string (date-time) | yes |  |
 | `policy` | `"reprocrowd-compare/4"` \| `"reprocrowd-compare/3"` \| `"reprocrowd-compare/2"` |  | default `reprocrowd-compare/4` |
+
+## `original-code`: original_code.json
+
+File: `schemas/original-code.schema.json`
+
+### Root
+
+original_code.json
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `schema_version` | `"1.0"` |  | default `1.0` |
+| `author_root` | string |  | package folder that becomes the root of the staged workspace; default `inputs` |
+| `staged_paths` | map of string |  | package-relative input path → path in the staged workspace, where the default is wrong |
+| `source_bundle` | [SourceBundle](#sourcebundle) | yes |  |
+| `entrypoints` | list of [EntrypointSpec](#entrypointspec) |  |  |
+| `quarantine_preexisting` | list of string |  | package-relative paths of author outputs shipped with the code; never staged |
+| `mappings` | list of [ExtractionMapping](#extractionmapping) |  |  |
+| `blockers` | list of [Blocker](#blocker) |  |  |
+| `allow_localhost` | boolean |  | default `False` |
+
+### Blocker
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `code` | `"no_author_code"` \| `"unsupported_language"` \| `"missing_runtime"` \| `"missing_dependency"` \| `"missing_input"` \| `"private_data"` \| `"license_restricted"` \| `"entrypoint_failed"` \| `"inaccessible_output"` \| `"isolation_unavailable"` \| `"rds_requires_sandbox"` \| `"unverified_extraction"` | yes |  |
+| `detail` | string | yes |  |
+| `entrypoint` | string \| null |  |  |
+| `target_ids` | list of string |  |  |
+| `origin` | `"backend"` \| `"declared"` |  | default `declared` |
+
+### EntrypointSpec
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `id` | string | yes | pattern `^E\d{2,}$` |
+| `path` | string | yes | the script: package-relative path of a used input, or its path in the staged workspace |
+| `working_dir` | string |  | relative to the staged workspace; default `.` |
+| `runner` | `"r_script"` \| `"r_markdown"` \| `"python_script"` \| `"stata_do"` \| `"quarto"` \| `"jupyter"` | yes |  |
+| `args` | list of string |  | passed as separate arguments, never through a shell |
+| `depends_on` | list of string |  | entrypoints that must run first |
+| `produces_targets` | list of string |  |  |
+| `required` | boolean |  | default `True` |
+| `enabled` | boolean |  | default `True` |
+
+### ExtractionMapping
+
+Where one target's value is in the outputs of an entrypoint. A lookup, never code.
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `target_id` | string | yes |  |
+| `entrypoint` | string | yes |  |
+| `artifact_relpath` | string | yes | file the entrypoint writes, relative to the staged workspace |
+| `kind` | `"csv_cell"` \| `"tsv_cell"` \| `"csv_table"` \| `"tsv_table"` \| `"json_pointer"` \| `"xlsx_cell"` \| `"xlsx_table"` \| `"html_table"` \| `"log_regex"` \| `"rds_path"` \| `"figure_file"` | yes |  |
+| `selector` | object | yes |  |
+| `unit` | `"%"` \| `"proportion"` \| null |  |  |
+| `specification_status` | `"same"` \| `"different"` |  | default `same` |
+| `specification_note` | string \| null |  | required when the specification differs from the article's |
+| `uses_shipped_intermediate` | boolean |  | default `False` |
+| `author` | `"human"` \| `"llm"` |  | default `human` |
+| `outputs_seen` | boolean |  | the outputs or reported values were visible when the mapping was written; default `False` |
+| `confirmed_by` | string \| null |  |  |
+| `confirmed_at` | string (date-time) \| null |  |  |
+| `target_freeze_sha256` | string \| null |  | set by the server: the frozen targets the confirmation was given for |
+| `mapping_fingerprint` | string \| null |  | set by the server: hash of everything a confirmation covers |
+
+### InputDisclosure
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `kind` | `"private_data"` \| `"redaction"` \| `"missing_input"` \| `"inaccessible_output"` \| `"shipped_intermediate"` | yes |  |
+| `path` | string \| null |  |  |
+| `columns` | list of string |  |  |
+| `detail` | string | yes |  |
+
+### SourceBundle
+
+Where the authors' code and data came from. The two fingerprints are computed by the server on every save.
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `source_url` | string \| null |  |  |
+| `repository` | string \| null |  |  |
+| `record_id` | string \| null |  |  |
+| `commit` | string \| null |  |  |
+| `archive_name` | string \| null |  |  |
+| `archive_sha256` | string \| null |  |  |
+| `bundle_fingerprint` | string \| null |  | hash over path and content of every used input |
+| `article_bundle_sha256` | string \| null |  | hash over the full texts and their roles |
+| `license_info` | [SourceLicenseInfo](#sourcelicenseinfo) |  |  |
+| `disclosures` | list of [InputDisclosure](#inputdisclosure) |  |  |
+
+### SourceLicenseInfo
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `declared_license` | string \| null |  | licence the source states for the code/data, as found |
+| `redistribution_allowed` | `"yes"` \| `"no"` \| `"restricted"` \| `"unknown"` |  | default `unknown` |
+| `license_source_file` | string \| null |  | file or page the licence was read from |
+
+## `repairs`: repairs.json (local only, never archived)
+
+File: `schemas/repairs.schema.json`
+
+### Root
+
+repairs.json (local; never archived)
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `schema_version` | `"1.0"` |  | default `1.0` |
+| `patches` | list of [RepairPatch](#repairpatch) |  |  |
+| `last_patch` | integer |  | highest patch number ever issued; default `0` |
+
+### LineEdit
+
+Replaces lines ``start_line``–``end_line`` (1-based, inclusive, of the unpatched file).
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `start_line` | integer | yes |  |
+| `end_line` | integer | yes |  |
+| `expected_lines` | list of string | yes | the lines now there, without line ends |
+| `replacement_lines` | list of string | yes |  |
+
+### RepairPatch
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `id` | string | yes | pattern `^P\d{2,}$` |
+| `target_file` | string | yes | package-relative path of the author's file; the file itself is never changed |
+| `file_sha256` | string | yes | pattern `^sha256:[0-9a-f]{64}$` |
+| `bundle_fingerprint` | string | yes | pattern `^sha256:[0-9a-f]{64}$` |
+| `working_dir` | string |  | default `.` |
+| `target_input_resource` | string \| null |  | path_portability: name of the input the new path points to |
+| `target_input_sha256` | string \| null |  |  |
+| `edits` | list of [LineEdit](#lineedit) | yes |  |
+| `category` | `"path_portability"` \| `"encoding"` \| `"non_interactive"` \| `"output_dir_creation"` \| `"dependency_compat"` \| `"bugfix"` \| `"seed_added"` \| `"estimator_change"` \| `"data_filter_change"` \| `"dependency_substitution"` | yes |  |
+| `output_changing` | boolean | yes |  |
+| `resulting_sha256` | string | yes | the file with this patch alone; pattern `^sha256:[0-9a-f]{64}$` |
+| `plan_fingerprint` | string | yes | hash of everything the approval covers; pattern `^sha256:[0-9a-f]{64}$` |
+| `composed_plan_fingerprint` | string \| null |  | hash of all patches to the file together (the approved ones and this one) |
+| `rationale` | string | yes |  |
+| `status` | `"proposed"` \| `"approved"` \| `"rejected"` \| `"superseded"` |  | default `proposed` |
+| `attested_by` | string \| null |  |  |
+| `attested_at` | string (date-time) \| null |  |  |
+| `created_at` | string (date-time) | yes |  |
+
+## `attestations`: attestations.json
+
+File: `schemas/attestations.schema.json`
+
+### Root
+
+attestations.json
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `schema_version` | `"1.0"` |  | default `1.0` |
+| `figures` | list of [FigureAttestation](#figureattestation) |  |  |
+
+### FigureAttestation
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `target_id` | string | yes |  |
+| `attempt_job_id` | string | yes |  |
+| `original_figure_sha256` | string \| null | yes |  |
+| `reproduced_figure_sha256` | string | yes |  |
+| `verdict` | `"match"` \| `"mismatch"` | yes |  |
+| `attested_by` | string | yes |  |
+| `attested_at` | string (date-time) | yes |  |
+| `note` | string |  | default `` |
