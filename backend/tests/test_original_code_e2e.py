@@ -328,6 +328,12 @@ def test_other_specification_rules_hold_for_patched_code(confined, pkg_a, tmp_pa
     assert [c["status"] for c in v["claims"]] == ["different_specification"] * 2 and v["package_status"] == "inconclusive"
 
 
+@pytest.mark.parametrize("category", ["estimator_change", "data_filter_change"])
+def test_estimator_and_data_filter_patches_stay_different_specification(confined, pkg_a, tmp_path, category):
+    _, v = patched(confined, pkg_a, tmp_path, category, "pass")
+    assert (v["package_status"], claim(v)["status"], claim(v)["provenance"]) == ("inconclusive", "different_specification", "original_semantic_patch")
+
+
 # ---------- figures ----------
 
 

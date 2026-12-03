@@ -51,6 +51,8 @@ _STRICT = CompareSettings(rounding="reported", threshold=0)
 _VALID_PROVENANCE = {"original_verbatim", "original_compat_patch", "original_semantic_patch", "ported"}
 #: Approved by a person and disclosed, but not the authors' code as they wrote it.
 _DOCUMENTED = {"original_semantic_patch", "ported"}
+#: Patch categories that change the statistical specification itself rather than fixing portability/dependencies.
+_SPEC_CHANGING_PATCHES = {"estimator_change", "data_filter_change"}
 
 
 # ---------- one claim ----------
@@ -64,6 +66,7 @@ class ClaimFacts:
     blocker: tuple[str, str] | None = None
     unverified: tuple[str, str] | None = None
     provenance: str | None = "original_verbatim"
+    spec_changing_patch: bool = False
     shipped_intermediate: bool = False
     different: str | None = None
     figure: str | None = None  # figure targets: pending, match, mismatch
@@ -93,6 +96,8 @@ def decide_claim(f: ClaimFacts) -> Decision:
         return blocked(3, *f.unverified)
     if f.row in (None, "missing", "unparsable"):
         return blocked(3, f.row or "missing", "The output holds no comparable value.")
+    if f.spec_changing_patch:
+        return Decision("different_specification", 4, "An approved patch upstream of this value changes the estimator or data filter.")
     if f.shipped_intermediate:
         return Decision("different_specification", 4, "The value depends on an intermediate file shipped by the authors.")
     if f.different:
@@ -438,6 +443,7 @@ class _Context:
     rows: dict[str, CompareRow]
     outputs: dict[str, OutputResult]
     attested: list[FigureAttestation]
+    spec_changing_patch_ids: set[str]
 
 
 def _blocker_for(c: _Context, t: Target, entrypoints: set[str]) -> tuple[str, str] | None:
@@ -503,7 +509,9 @@ def _claim(c: _Context, t: Target, invalid: str | None) -> tuple[ClaimVerdict, D
     x, row, out = c.extractions.get(t.id), c.rows.get(t.id), c.outputs.get(t.id)
     rec = c.records.get(m.entrypoint) if m else None
     provenance = rec.provenance if rec and rec.status == "succeeded" else None
+    spec_changing = bool(rec and any(pid in c.spec_changing_patch_ids for pid in rec.applied_patch_ids))
     facts = ClaimFacts(blocker=_blocker_for(c, t, entrypoints), unverified=_unverified(c, t), provenance=provenance,
+                       spec_changing_patch=spec_changing,
                        shipped_intermediate=bool(m and m.uses_shipped_intermediate),
                        different=(m.specification_note or "no reason recorded") if m and m.specification_status == "different" else None,
                        row=row.status if row else None, basis=None)
@@ -554,7 +562,7 @@ def _evaluate(pkg: Package) -> PackageVerdict:
     attested = _read(lambda: attestations.load(pkg), bad)
     found = None if bad else _read(lambda: basis(pkg), bad)
     result = run.result if run and isinstance(run.result, RunResult) else None
-    records, extractions, rows, outputs = {}, {}, {}, {}
+    records, extractions, rows, outputs, spec_changing_patch_ids = {}, {}, {}, {}, set()
     confined: bool | None = None
     targets = frozen.results if frozen else []
     ev = None if bad or problem else _read(lambda: evidence.get(pkg), bad)
@@ -572,6 +580,7 @@ def _evaluate(pkg: Package) -> PackageVerdict:
             found_outputs = _check_outputs(pkg, run, attempt)
             if attempt["applied_patches"]:
                 repairs.apply_approved(pkg)  # also against today's rules for what counts as a compatibility patch
+                spec_changing_patch_ids = {p["id"] for p in attempt["applied_patches"] if p.get("category") in _SPEC_CHANGING_PATCHES}
             runs = attempt["runs"]
             records = {r.id: r for r in result.entrypoints}
             extractions = {x["target_id"]: x for x in runs[-1]["extractions"]} if runs else {}
@@ -594,7 +603,7 @@ def _evaluate(pkg: Package) -> PackageVerdict:
     if problem is None and run is not None and spec is not None:
         blockers += _run_blockers(pkg, spec, records)
     c = _Context(pkg, spec, target_set_sha256(targets) if frozen else None, run, no_code, records, extractions, rows, outputs,
-                 attested.figures if attested else [])
+                 attested.figures if attested else [], spec_changing_patch_ids)
     decided = [_claim(c, t, problem) for t in targets]
     claims = [v for v, _ in decided]
     count = Counter(v.status for v in claims)
