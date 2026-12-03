@@ -5,10 +5,12 @@
 # calls record(target id, value, step id). An error in a claim file marks that claim's results as not computed
 # and the other claims still run. A claim whose file still has implementation markers is not run.
 # With REPROCROWD_CLAIM set (ReproCrowd's run of one claim) it runs prepare.py and that claim only, and merges the
-# claim's rows into the existing outputs/results.json; otherwise it writes outputs/results.json afresh.
+# claim's rows into the existing outputs/results.json; otherwise it writes outputs/results.json afresh. In that run of one
+# claim, an error in prepare.py or the claim file fails the run (exit 1, after writing): ReproCrowd then drops the rows.
 import json
 import os
 import runpy
+import sys
 import traceback
 from pathlib import Path
 
@@ -71,10 +73,12 @@ except BaseException as e:
     traceback.print_exc()
     shared, failed = {}, f"prepare.py failed: {e}"
 
+errors = []  # what failed, for the exit status of a run of one claim
 for claim in RUN:
     path = f"claims/{claim}.py"
     if failed:
         not_computed(claim, f"claim {claim} failed: {failed}")
+        errors.append(failed)
         continue
     try:
         runpy.run_path(path, init_globals={**shared, "record": record})
@@ -83,6 +87,7 @@ for claim in RUN:
     except BaseException as e:
         traceback.print_exc()
         not_computed(claim, f"claim {claim} failed: {e}")
+        errors.append(f"claim {claim} failed: {e}")
         continue
     for target, step in RUN[claim].items():
         if target not in results:
@@ -99,3 +104,5 @@ if ONLY:  # keep the rows of the other targets already there; this run's rows re
         rows = [r for r in old if isinstance(r, dict) and isinstance(r.get("id"), str) and r["id"] not in results] + rows
 OUT.parent.mkdir(exist_ok=True)
 OUT.write_text(json.dumps({"results": rows}, indent=1, default=plain))
+if ONLY and errors:
+    sys.exit("; ".join(errors))

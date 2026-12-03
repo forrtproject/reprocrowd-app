@@ -6,7 +6,8 @@
 # computed and the other claims still run. A claim whose file still has implementation markers is not run.
 # (A quit() or q() in a claim file still ends the whole run: R can't catch it.)
 # With REPROCROWD_CLAIM set (ReproCrowd's run of one claim) it runs prepare.R and that claim only, and merges the
-# claim's rows into the existing outputs/results.json; otherwise it writes outputs/results.json afresh.
+# claim's rows into the existing outputs/results.json; otherwise it writes outputs/results.json afresh. In that run of one
+# claim, an error in prepare.R or the claim file fails the run (exit 1, after writing): ReproCrowd then drops the rows.
 
 # claim id -> c(evidence target id = the step that computes it): the ticked claims whose file is implemented
 CLAIMS <- list(
@@ -53,10 +54,12 @@ prep_env <- new.env()
 failed <- tryCatch({ sys.source("prepare.R", envir = prep_env); NULL },
                    error = function(e) { message(conditionMessage(e)); paste0("prepare.R failed: ", conditionMessage(e)) })
 
+errors <- character()  # what failed, for the exit status of a run of one claim
 for (claim in names(RUN)) {
   path <- file.path("claims", paste0(claim, ".R"))
   if (!is.null(failed)) {
     not_computed(claim, paste0("claim ", claim, " failed: ", failed))
+    errors <- c(errors, failed)
     next
   }
   error <- tryCatch({
@@ -65,6 +68,7 @@ for (claim in names(RUN)) {
   }, error = function(e) { message(path, ": ", conditionMessage(e)); conditionMessage(e) })
   if (!is.null(error)) {
     not_computed(claim, paste0("claim ", claim, " failed: ", error))
+    errors <- c(errors, paste0("claim ", claim, " failed: ", error))
     next
   }
   steps <- RUN[[claim]]
@@ -88,3 +92,7 @@ if (nzchar(ONLY)) {  # keep the rows of the other targets already there; this ru
 dir.create("outputs", showWarnings = FALSE)
 jsonlite::write_json(list(results = rows), OUT,
                      auto_unbox = TRUE, null = "null", na = "null", digits = NA, pretty = TRUE)
+if (nzchar(ONLY) && length(errors)) {
+  message(paste(errors, collapse = "; "))
+  quit(save = "no", status = 1)
+}

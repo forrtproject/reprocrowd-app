@@ -77,7 +77,7 @@
         }
       ],
       "default": null,
-      "description": "the commit the code generation left (its commit_after, or commit_before when it changed nothing); the claim's files are read at it",
+      "description": "the commit the code generation left (its commit_after, or commit_before when it changed nothing), or the claim's run's commit when no code generation ran; the claim's files are read at it",
       "title": "Commit"
     },
     "error": {

@@ -72,3 +72,12 @@ def test_report_archive_and_deposit_follow_the_report(client, pkg):
     assert client.put(P + "/archive").status_code == 201
     trace = json.loads((root / "claims_trace.json").read_text())
     assert trace["claims"][0]["result"]["verdict"] == "reproduced"  # the archive: the report's settings
+
+
+def test_corrupt_settings_fall_back_to_defaults(client, pkg):
+    P, root, claims_, _ = _claims(client, pkg, tick=("C1",))
+    assert client.put(P + "/compare-settings", json={"rounding": 2, "threshold": 10}).status_code == 200
+    for bad in ("{not json", '{"rounding": "x"}'):
+        (root / "compare_settings.json").write_text(bad)
+        assert client.get(P + "/claims:status").status_code == 200
+        assert client.get(P + "/compare-settings").json() == {"rounding": "reported", "threshold": 5}

@@ -2,6 +2,7 @@
 import time
 
 from test_api import problem
+from test_claims_results import _write_claim
 from test_claims_script import _claims
 from test_jobs import wait
 
@@ -118,6 +119,19 @@ def test_unchanged_code_records_commit_before(client, pkg):
     job = wait(client, pkg, _start(client, P, {"type": "codegen", "claim": "C1", "profile": "fail", "claim_run": cr["id"]})["id"])
     assert job["result"]["commit_after"] is None and job["result"]["commit_before"]
     assert _get(client, P, cr["id"])["commit"] == job["result"]["commit_before"]
+
+
+def test_run_without_codegen_records_the_runs_commit(client, pkg):
+    """The agent skipped (the user's own code): the record's commit is the claim-scoped run's."""
+    P, root, claims_ = _scripted(client, pkg)
+    (root / "prepare.py").write_text("")
+    _write_claim(root, client, P, "C1", claims_["C1"], lambda t: True)
+    cr = _new(client, P)
+    rj = wait(client, pkg, _start(client, P, {"type": "run", "claim": "C1", "claim_run": cr["id"]})["id"])
+    assert rj["status"] == "succeeded", rj
+    rec = _get(client, P, cr["id"])
+    assert rec["status"] == "succeeded" and rec["codegen_job"] is None
+    assert rec["commit"] and rec["commit"] == rj["result"]["commit_after"]
 
 
 def test_list_newest_first_and_patch(client, pkg):

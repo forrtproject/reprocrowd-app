@@ -940,7 +940,7 @@ by the backend (the jobs' finish hooks), so it is accurate even when no window f
 | `settings` | object | yes | template, profile, allow_exec, instructions as launched |
 | `codegen_job` | string \| null |  |  |
 | `run_job` | string \| null |  |  |
-| `commit` | string \| null |  | the commit the code generation left (its commit_after, or commit_before when it changed nothing); the claim's files are read at it |
+| `commit` | string \| null |  | the commit the code generation left (its commit_after, or commit_before when it changed nothing), or the claim's run's commit when no code generation ran; the claim's files are read at it |
 | `error` | string \| null |  |  |
 | `created_at` | string (date-time) | yes |  |
 | `updated_at` | string (date-time) | yes |  |

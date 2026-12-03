@@ -67,7 +67,8 @@ class ClaimRun(Model):
     codegen_job: str | None = None
     run_job: str | None = None
     commit: str | None = Field(default=None, description="the commit the code generation left (its commit_after, or commit_before when it changed "
-                                           "nothing); the claim's files are read at it")
+                                           "nothing), or the claim's run's commit when no code generation ran; the claim's "
+                                           "files are read at it")
     error: str | None = None
     created_at: datetime
     updated_at: datetime

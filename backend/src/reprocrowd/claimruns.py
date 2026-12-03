@@ -214,13 +214,19 @@ def codegen_finished(pkg: Package, rid: str, job: Job, commit_before: str | None
             _end(rec, job)
 
 
-def run_finished(pkg: Package, rid: str, job: Job, rows_present: bool, missing: list[str]) -> None:
+def run_finished(pkg: Package, rid: str, job: Job, rows_present: bool, missing: list[str], commit: str | None = None,
+                 reason: str | None = None) -> None:
+    """commit: the run's commit, the record's when it has none (no code generation ran: the user's own code).
+    reason: why a failed job failed (the end of its log), when the job itself doesn't say."""
     with _edit(pkg, rid) as rec:
+        if rec.commit is None and commit:
+            rec.commit = commit
         if job.status == "succeeded" and rows_present:
             if rec.status == "running":
                 rec.status, rec.stage, rec.finished_at = "succeeded", "done", now()
         else:
-            _end(rec, job, f"the run left out results for {', '.join(missing)}" if job.status == "succeeded" and missing else None)
+            _end(rec, job, f"the run left out results for {', '.join(missing)}" if job.status == "succeeded" and missing
+                 else f"exit {job.exit_code}: {reason}" if job.status == "failed" and reason else None)
 
 
 def hooked(rid: str | None, finish: Callable[[Job], Any], after: Callable[[Job, Any], None]) -> Callable[[Job], Any]:

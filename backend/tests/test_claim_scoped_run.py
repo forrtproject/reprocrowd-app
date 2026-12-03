@@ -48,7 +48,10 @@ def test_scoped_run_runs_one_claim(client, pkg):
     assert st["C1"]["state"] == "reproduced" and st["C2"]["state"] == "not_reproduced"
 
 
-def test_failed_scoped_run_drops_its_rows(client, pkg):
+@pytest.mark.parametrize("broken", ["claim", "prepare"])
+def test_failed_scoped_run_drops_its_rows(client, pkg, broken):
+    """A claim (or prepare.py) that raises fails a scoped run: the job and its claim run record fail with the error, and
+    the claim's rows are gone; the other claims' rows stay."""
     P, root, claims_ = _two_claims(client, pkg)
     (root / "prepare.py").write_text("")
     for cid in ("C1", "C2"):
@@ -56,12 +59,29 @@ def test_failed_scoped_run_drops_its_rows(client, pkg):
     _run(client, P, pkg)
     before = _rows(root)
 
-    (root / "claims" / "C2.py").write_text("raise RuntimeError('boom')\n")
-    _run_claim(client, P, pkg, "C2")
+    (root / ("claims/C2.py" if broken == "claim" else "prepare.py")).write_text("raise RuntimeError('boom')\n")
+    cr = client.post(P + "/claim-runs", json={"claim": "C2", "settings": {}}).json()
+    r = client.post(P + "/jobs", json={"type": "run", "claim": "C2", "claim_run": cr["id"]})
+    assert r.status_code == 202, r.text
+    job = wait(client, pkg, r.json()["id"])
+    assert job["status"] == "failed", job
+    rec = client.get(f"{P}/claim-runs/{cr['id']}").json()
+    assert rec["status"] == "failed" and rec["stage"] == "run" and "boom" in rec["error"], rec
     after = _rows(root)
     assert {t: after[t] for t in _evidence(claims_["C1"])} == {t: before[t] for t in _evidence(claims_["C1"])}
-    for t in _evidence(claims_["C2"]):
-        assert t not in after or after[t].get("value", after[t].get("table", after[t].get("file"))) is None
+    assert not set(_evidence(claims_["C2"])) & set(after)
+
+
+def test_full_run_with_a_failing_claim_still_succeeds(client, pkg):
+    """Unscoped runs keep their behaviour: a claim that raises is reported not computed, the run succeeds."""
+    P, root, claims_ = _two_claims(client, pkg)
+    (root / "prepare.py").write_text("")
+    _write_claim(root, client, P, "C1", claims_["C1"], lambda t: True)
+    (root / "claims" / "C2.py").write_text("raise RuntimeError('boom')\n")
+    job = _run(client, P, pkg)
+    assert job["status"] == "succeeded"
+    after = _rows(root)
+    assert all(after[t].get("value", after[t].get("table", after[t].get("file"))) is None for t in _evidence(claims_["C2"]))
 
 
 def test_failed_job_removes_the_claims_rows(client, pkg):

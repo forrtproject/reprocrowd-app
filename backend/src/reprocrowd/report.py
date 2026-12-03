@@ -6,6 +6,7 @@ from a package that passes validation, and its hash is recorded in the manifest 
 """
 from __future__ import annotations
 
+import logging
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -51,8 +52,15 @@ def report_settings(pkg: Package) -> CompareSettings | None:
 
 
 def stored_settings(pkg: Package) -> CompareSettings | None:
-    """The package's stored comparison settings (compare_settings.json); None until they are first set."""
-    return CompareSettings.model_validate(pkg.read_json(COMPARE_SETTINGS)) if pkg.load().get("compare-settings") else None
+    """The package's stored comparison settings (compare_settings.json); None until they are first set. A file that
+    can't be read (not JSON, not settings) gives the defaults, with a warning, rather than blocking every grading path."""
+    if not pkg.load().get("compare-settings"):
+        return None
+    try:
+        return CompareSettings.model_validate(pkg.read_json(COMPARE_SETTINGS))
+    except (OSError, ValueError) as e:  # pydantic's ValidationError and json's JSONDecodeError are ValueErrors
+        logging.getLogger(__name__).warning("%s is unreadable, using the default comparison settings: %s", COMPARE_SETTINGS, e)
+        return CompareSettings()
 
 
 def store_settings(pkg: Package, st: CompareSettings) -> CompareSettings:

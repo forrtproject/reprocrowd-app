@@ -63,9 +63,10 @@ def _start(pkg: Package, jid: str, tpl: Template, ran: list[str] | None, targets
     else:
         _strip_rows(pkg, claim_targets)  # the claim's old rows never outlive a run that doesn't finish
     use_git = gitrepo.available()
+    before = None
     if use_git:
         files.sync(pkg)
-        gitrepo.commit(pkg, f"Before run ({jid})")
+        before = gitrepo.commit(pkg, f"Before run ({jid})") or gitrepo.head(pkg)
 
     def finish(job: Job) -> RunResult:
         if claim is not None:
@@ -90,13 +91,27 @@ def _start(pkg: Package, jid: str, tpl: Template, ran: list[str] | None, targets
     def record(job: Job, result: RunResult | None) -> None:
         loaded = _rows(pkg)
         missing = [t for t in claim_targets if loaded is None or t not in {r["id"] for r in loaded[1]}]
-        claimruns.run_finished(pkg, claim_run, job, rows_present=not missing, missing=missing)
+        commit = (result.commit_after if result else None) or before
+        claimruns.run_finished(pkg, claim_run, job, rows_present=not missing, missing=missing, commit=commit,
+                               reason=_last_line(pkg, job) if job.status == "failed" else None)
 
     # REPROCROWD_CLAIM is always set, empty for a full run, so one set in the service's own environment never scopes it
     env = {"PYTHONUNBUFFERED": "1", "REPROCROWD_CLAIM": claim or ""}  # PYTHONUNBUFFERED: live, ordered log lines from Python pipelines
     return jobs.start(pkg, jid=jid, type="run", argv=["bash", "-c", tpl.command], stdin="", timeout_s=settings().run_timeout_s,
                       events_format="text", profile=None, request={"template": tpl.id, "command": tpl.command} | ({"claims": ran} if ran is not None else {}), finish=claimruns.hooked(claim_run, finish, record), merge_stderr=True,
                       env=env)
+
+
+def _last_line(pkg: Package, job: Job) -> str | None:
+    """The last line of the job's log (the runner of one claim ends a failed run with what failed), cut short."""
+    try:
+        with open(pkg.path(job.stdout), "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 4096))
+            lines = [ln.strip() for ln in f.read().decode(errors="replace").splitlines() if ln.strip()]
+    except OSError:
+        return None
+    return lines[-1][:500] if lines else None
 
 
 def _scoped(ran: list[str] | None, claim: str) -> list[str]:
