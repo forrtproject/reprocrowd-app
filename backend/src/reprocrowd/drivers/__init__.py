@@ -1,6 +1,7 @@
 """Backend-owned command lines for author entrypoints."""
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
@@ -83,6 +84,7 @@ def build_driver(
     output_dir: Path | None = None,
     python_paths: Sequence[Path] = (),
     runtime: Sequence[str] | None = None,
+    script_args: Sequence[str] | None = None,
 ) -> DriverCommand:
     """Build argv and optional environment additions, with all paths passed as data.
 
@@ -93,23 +95,37 @@ def build_driver(
         raise ValueError("Invalid driver completion nonce.")
     script, work, sentinel = (Path(p).resolve() for p in (script, working_dir, sentinel_path))
     output = Path(output_dir).resolve() if output_dir is not None else work
+    env: dict[str, str] = {}
 
     if kind == "r_script":
-        argv = [*(runtime or _program("Rscript")), "--vanilla", str(driver_path("run_r.R")),
-                str(script), nonce, str(sentinel)]
+        argv = [*(runtime or _program("Rscript")), "--vanilla", str(driver_path("run_r.R"))]
+        if script_args is None:
+            argv.extend([str(script), nonce, str(sentinel)])
+        else:
+            env = {"RC_R_SCRIPT": str(script), "RC_R_NONCE": nonce, "RC_R_SENTINEL": str(sentinel)}
+            argv.extend(script_args)
     elif kind == "r_markdown":
-        argv = [*(runtime or _program("Rscript")), "--vanilla", str(driver_path("run_rmd.R")),
-                str(script), str(output), nonce, str(sentinel), str(work)]
+        argv = [*(runtime or _program("Rscript")), "--vanilla", str(driver_path("run_rmd.R"))]
+        if script_args is None:
+            argv.extend([str(script), str(output), nonce, str(sentinel), str(work)])
+        else:
+            env = {"RC_R_SCRIPT": str(script), "RC_R_NONCE": nonce, "RC_R_SENTINEL": str(sentinel),
+                   "RC_R_WORK": str(work), "RC_R_OUTPUT": str(output)}
+            argv.extend(script_args)
     elif kind == "python_script":
         argv = [*(runtime or _program("python3")), "-I", "-u", str(driver_path("run_py.py")),
                 str(script), str(work), nonce, str(sentinel), *(str(Path(p).resolve()) for p in python_paths)]
+        if script_args:
+            env["RC_PYTHON_ARGS"] = json.dumps(list(script_args))
     elif kind == "stata_do":
         executable = list(runtime) if runtime else find_stata_cli()
         if not executable:
             raise FileNotFoundError("A Stata command-line executable could not be found.")
-        argv, env, log = stage_stata_wrapper(executable, script, work, sentinel, nonce)
+        argv, env, log = stage_stata_wrapper(executable, script, work, sentinel, nonce, script_args or ())
         return DriverCommand(argv, work, nonce, sentinel, env, log)
     elif kind in {"quarto", "jupyter"}:
+        if script_args:
+            raise ValueError(f"{kind} uses a fixed render command and does not accept script arguments.")
         command = list(runtime or _program(kind))
         if kind == "quarto":
             command.extend(["render", str(script), "--execute", "--output-dir", str(output)])
@@ -120,11 +136,11 @@ def build_driver(
                 nonce, str(sentinel), *command]
     else:
         raise ValueError(f"Unsupported author entrypoint {kind!r}.")
-    return DriverCommand(argv, work, nonce, sentinel)
+    return DriverCommand(argv, work, nonce, sentinel, env)
 
 
 def build_driver_argv(kind: str, script: Path, **options) -> list[str]:
-    """Convenience for callers that require only argv. Stata also uses DriverCommand.env."""
+    """Convenience for callers that require only argv. The process also needs DriverCommand.env."""
     return build_driver(kind, script, **options).argv
 
 

@@ -12,6 +12,7 @@ import logging
 import re
 import secrets
 import uuid
+from dataclasses import asdict
 from pathlib import Path as FsPath
 from typing import Annotated, Any, Literal
 
@@ -27,7 +28,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from ..schemas.evidence import ExecutionEvidence
 from ..schemas.exports import ResultsSchema
 from ..schemas.original_code import DiscoveryReport, OriginalCodeSpec, RepairPatch, RepairsFile
-from .. import evidence, lint, providers
+from .. import evidence, lint, providers, sandbox
 from .. import __version__, acquire, openalex, pilots, zenodo, codegen, coordinates, curation, database, discovery, figures, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, repairs, scripts
 from ..config import settings
 from ..errors import ApiError, not_found
@@ -809,15 +810,21 @@ def agent_profiles():
                                no_exec_argv=p.no_exec_argv, no_exec_env=p.no_exec_env, model=p.model, effort=p.effort, timeout_s=p.timeout_s, events=p.events, available=providers.available(p.argv), exec_restriction=providers.exec_restriction(p)) for n, p in cfg.agent_profiles.items()]
 
 
+@api.get("/run-isolation", tags=["service"], response_model=M.RunIsolationStatus, summary="Original-code sandbox status")
+def run_isolation():
+    return M.RunIsolationStatus(**asdict(sandbox.probe_sandbox()), enforce_sandbox=settings().run_enforce_sandbox)
+
+
 @api.post("/packages/{pkg}/jobs", tags=["jobs"], status_code=202, response_model=Job, summary="Start a job",
           description="`type: codegen` runs the configured coding agent in the package folder to implement the master script's "
-                      "`TODO(LLM):` markers. `type: run` runs the master script with the template's command (output and "
-                      "errors as `log` events), then checks `outputs/results.json`. The package is committed to git before "
+                      "`TODO(LLM):` markers. `type: run` runs the package's master script or staged original-code entrypoints "
+                      "(output and errors as `log` events), then checks `outputs/results.json`. The package is committed to git before "
                       "and after. Returns 202 at once; follow the job at its `Location`, its progress at `…/events`.",
-          responses=errors("script_missing", "track_exec_disallowed", "job_running", "unknown_profile", "exec_restriction_unsupported", "job_start_failed", "program_not_found"))
+          responses=errors("script_missing", "track_exec_disallowed", "job_running", "unknown_profile", "exec_restriction_unsupported",
+                           "job_start_failed", "program_not_found", "original_code_blocked", "isolation_unavailable", "staging_collision", "patch_stale"))
 def create_job(pkg: Pkg, body: Annotated[M.JobCreate, Body()], response: Response):
     if isinstance(body, M.RunJobCreate):
-        job = run.start(pkg, runs=body.runs)
+        job = run.start(pkg, runs=body.runs, allow_unconfined=body.allow_unconfined)
     else:
         job = codegen.start(pkg, profile=body.profile, allow_exec=body.allow_exec, instructions=body.instructions, model=body.model)
     response.headers["Location"] = f"/v1/packages/{pkg.id}/jobs/{job.id}"

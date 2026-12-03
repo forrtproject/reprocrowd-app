@@ -6371,13 +6371,61 @@
         ]
       }
     },
+    "/v1/run-isolation": {
+      "get": {
+        "tags": [
+          "service"
+        ],
+        "summary": "Original-code sandbox status",
+        "operationId": "run_isolation_v1_run_isolation_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunIsolationStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: Missing or wrong bearer token",
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`request_invalid`: The request body or parameters don't match the API schema",
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/v1/packages/{pkg}/jobs": {
       "post": {
         "tags": [
           "jobs"
         ],
         "summary": "Start a job",
-        "description": "`type: codegen` runs the configured coding agent in the package folder to implement the master script's `TODO(LLM):` markers. `type: run` runs the master script with the template's command (output and errors as `log` events), then checks `outputs/results.json`. The package is committed to git before and after. Returns 202 at once; follow the job at its `Location`, its progress at `…/events`.",
+        "description": "`type: codegen` runs the configured coding agent in the package folder to implement the master script's `TODO(LLM):` markers. `type: run` runs the package's master script or staged original-code entrypoints (output and errors as `log` events), then checks `outputs/results.json`. The package is committed to git before and after. Returns 202 at once; follow the job at its `Location`, its progress at `…/events`.",
         "operationId": "create_job_v1_packages__pkg__jobs_post",
         "security": [
           {
@@ -6464,7 +6512,7 @@
                 }
               }
             },
-            "description": "`script_missing`: Create the master script first; `track_exec_disallowed`: Agents may not execute code in original-code packages; `job_running`: Another job is running in this package; `exec_restriction_unsupported`: This profile cannot restrict analysis execution; `program_not_found`: The program the template runs (Python, R, Snakemake) isn't installed or can't be found"
+            "description": "`script_missing`: Create the master script first; `track_exec_disallowed`: Agents may not execute code in original-code packages; `job_running`: Another job is running in this package; `exec_restriction_unsupported`: This profile cannot restrict analysis execution; `program_not_found`: The program the template runs (Python, R, Snakemake) isn't installed or can't be found; `original_code_blocked`: The authors' code can't be run; see the blockers; `isolation_unavailable`: The required sandbox isn't available on this machine; `staging_collision`: Two inputs would be staged at the same path; `patch_stale`: The file, the inputs or other patches changed since the patch was proposed"
           },
           "400": {
             "content": {
@@ -12911,6 +12959,151 @@
         ],
         "title": "DocumentSource"
       },
+      "EntrypointRunRecord": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "staged_path": {
+            "type": "string",
+            "title": "Staged Path"
+          },
+          "runner": {
+            "type": "string",
+            "title": "Runner"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "succeeded",
+              "failed",
+              "blocked",
+              "skipped",
+              "timeout",
+              "cancelled"
+            ],
+            "title": "Status"
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Code"
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Ms"
+          },
+          "sentinel_ok": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sentinel Ok"
+          },
+          "blocker_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocker Code"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "log_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Log Path"
+          },
+          "artifacts": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Artifacts"
+          },
+          "copied_from_workspace": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Copied From Workspace"
+          },
+          "provenance": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "original_verbatim",
+                  "original_compat_patch",
+                  "original_semantic_patch"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provenance"
+          },
+          "applied_patch_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Applied Patch Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "path",
+          "staged_path",
+          "runner",
+          "status"
+        ],
+        "title": "EntrypointRunRecord"
+      },
       "EntrypointSpec": {
         "properties": {
           "id": {
@@ -16849,6 +17042,117 @@
             "type": "array",
             "title": "Runtime Caches",
             "description": "runtime cache files left behind in the package by the run"
+          },
+          "platform": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Platform"
+          },
+          "backend": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "macos_sandbox_exec",
+                  "linux_bwrap",
+                  "none"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backend"
+          },
+          "confined": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confined"
+          },
+          "fs_write_confined": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fs Write Confined"
+          },
+          "home_read_denied": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Home Read Denied"
+          },
+          "localhost_allowed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Localhost Allowed"
+          },
+          "sandbox_inactive_platform": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sandbox Inactive Platform"
+          },
+          "override_unconfined": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Override Unconfined"
+          },
+          "requested_policy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Policy"
+          },
+          "residual_risks": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Residual Risks"
           }
         },
         "additionalProperties": false,
@@ -16858,6 +17162,62 @@
         ],
         "title": "RunIsolation",
         "description": "Clean-room settings applied to the script run (honest record, not an OS container)."
+      },
+      "RunIsolationStatus": {
+        "properties": {
+          "platform": {
+            "type": "string",
+            "title": "Platform"
+          },
+          "backend": {
+            "type": "string",
+            "enum": [
+              "macos_sandbox_exec",
+              "linux_bwrap",
+              "none"
+            ],
+            "title": "Backend"
+          },
+          "available": {
+            "type": "boolean",
+            "title": "Available"
+          },
+          "active_on_platform": {
+            "type": "boolean",
+            "title": "Active On Platform"
+          },
+          "enforce_sandbox": {
+            "type": "boolean",
+            "title": "Enforce Sandbox"
+          },
+          "probe_verified": {
+            "type": "boolean",
+            "title": "Probe Verified"
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          },
+          "residual_risks": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Residual Risks"
+          }
+        },
+        "type": "object",
+        "required": [
+          "platform",
+          "backend",
+          "available",
+          "active_on_platform",
+          "enforce_sandbox",
+          "probe_verified",
+          "detail",
+          "residual_risks"
+        ],
+        "title": "RunIsolationStatus"
       },
       "RunJobCreate": {
         "properties": {
@@ -16873,8 +17233,14 @@
               2
             ],
             "title": "Runs",
-            "description": "1 (default): single run. 2: run the master script twice sequentially and compare outputs/results.json and produced output files for determinism.",
+            "description": "1 (default): single run. 2: repeat and compare for determinism (extracted claims for original_code, outputs for recreation).",
             "default": 1
+          },
+          "allow_unconfined": {
+            "type": "boolean",
+            "title": "Allow Unconfined",
+            "description": "Allow an original-code run when OS sandbox enforcement is unavailable.",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -16883,7 +17249,7 @@
           "type"
         ],
         "title": "RunJobCreate",
-        "description": "Run the master script with the template's command."
+        "description": "Run the package's configured reproduction."
       },
       "RunPatch": {
         "properties": {
@@ -17035,6 +17401,72 @@
             "type": "array",
             "title": "Failure Hints",
             "description": "structured failure hints parsed from the run log when a run fails"
+          },
+          "attempt_file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attempt File"
+          },
+          "extraction_file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extraction File"
+          },
+          "entrypoints": {
+            "items": {
+              "$ref": "#/components/schemas/EntrypointRunRecord"
+            },
+            "type": "array",
+            "title": "Entrypoints"
+          },
+          "quarantined_preexisting": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Quarantined Preexisting"
+          },
+          "applied_patches": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Applied Patches"
+          },
+          "environment_snapshot": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Environment Snapshot"
+          },
+          "claim_determinism": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeterminismCheck"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,

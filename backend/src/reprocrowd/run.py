@@ -149,10 +149,13 @@ def _preserve_user_libs(argv: list[str], base_env: dict[str, str]) -> dict[str, 
     return preserved
 
 
-def _prepare_clean_env(argv: list[str], scratch: Path) -> tuple[dict[str, str], RunIsolation]:
+def _prepare_clean_env(argv: list[str], scratch: Path, *,
+                       preserved: dict[str, str] | None = None,
+                       means: Literal["namespace", "sandbox", "proxy"] | None = None) -> tuple[dict[str, str], RunIsolation]:
     """Build deterministic clean-room env vars while keeping already-installed user R/Python libraries readable."""
     base = jobs.job_env(base=childenv.for_script())
-    preserved = _preserve_user_libs(argv, base)
+    if preserved is None:
+        preserved = _preserve_user_libs(argv, base)
     home = scratch / "home"
     tmp = scratch / "tmp"
     cache = scratch / "cache"
@@ -164,7 +167,8 @@ def _prepare_clean_env(argv: list[str], scratch: Path) -> tuple[dict[str, str], 
     (mpl / "matplotlibrc").write_text("backend: Agg\nsvg.hashsalt: reprocrowd\n", encoding="utf-8")
 
     loc = _clean_locale()
-    means = network_means()
+    if means is None:
+        means = network_means()
     env: dict[str, str] = {
         "TZ": "UTC",
         "LC_ALL": loc,
@@ -458,7 +462,9 @@ def _compare_runs(run1_bytes: bytes | None, run1_outputs: dict[str, str],
                             summary=f"Two runs produced different outputs ({len(diffs)} difference(s)). Check for unseeded randomness or timestamps.")
 
 
-def start(pkg: Package, runs: int = 1) -> Job:
+def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
+    if pkg.load().reprocrowd.track == "original_code":
+        return start_original_code(pkg, runs=runs, allow_unconfined=allow_unconfined)
     tpl = current_template(pkg)
     if tpl is None:
         raise conflict("script_missing", "create the master script first (PUT …/script)")
@@ -543,6 +549,12 @@ def start(pkg: Package, runs: int = 1) -> Job:
                       finish=finish, merge_stderr=True, env=clean_env,
                       runs=runs, between_runs=between_runs if runs >= 2 else None,
                       cleanup=lambda: shutil.rmtree(scratch, ignore_errors=True))
+
+
+def start_original_code(pkg: Package, *, runs: int = 1, allow_unconfined: bool = False) -> Job:
+    from .original_code_run import start
+
+    return start(pkg, runs=runs, allow_unconfined=allow_unconfined)
 
 
 # Other names for a template's program. On Windows, Python is usually `python` or the `py` launcher; `python3` there

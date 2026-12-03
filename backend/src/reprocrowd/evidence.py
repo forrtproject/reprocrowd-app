@@ -15,6 +15,12 @@ def digest(pkg: Package, path: str) -> str | None:
 
 def snapshot(pkg: Package) -> dict[str, str]:
     m = pkg.load()
+    if m.reprocrowd.track == "original_code":
+        from .original_code import used_inputs
+
+        paths = {"results_schema.json", "original_code.json", "repairs.json", "REPRODUCTION-NOTES.txt"}
+        paths.update(r.path for r in used_inputs(m))
+        return {p: h for p in sorted(paths) if (h := digest(pkg, p)) is not None}
     paths = {"results_schema.json", "analysis_plan.json"}
     paths |= {r.path for r in m.resources if (r.reprocrowd.kind in ("script", "code") or
               r.reprocrowd.kind == "input" and r.reprocrowd.used) and
@@ -43,7 +49,7 @@ def get(pkg: Package) -> ExecutionEvidence:
             ev.stale_hashes = {p: current.get(p) for p in sorted(set(ev.stale) | set(ev.added_since_run))}
             ev.stale_reason = None
             ev.results_match_run = digest(pkg, RESULTS) == result.results_sha256 if result.results_sha256 else False
-            ev.determinism = result.determinism
+            ev.determinism = result.claim_determinism or result.determinism
             ev.isolation = result.isolation
             ev.log_sha256 = result.log_sha256
         else:

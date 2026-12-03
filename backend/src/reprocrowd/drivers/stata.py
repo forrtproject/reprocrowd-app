@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 from pathlib import Path
+from typing import Sequence
 
 _CLI_NAMES = ("stata-mp", "stata-se", "stata-be", "stata")
 _WINDOWS_NAMES = ("StataMP-64", "StataSE-64", "StataBE-64", "Stata-64", "StataMP", "StataSE", "Stata")
@@ -61,21 +62,21 @@ def find_stata_cli(path: str | None = None) -> list[str] | None:
     return None
 
 
-def _stata_path(path: Path) -> str:
-    value = path.as_posix()
+def _stata_literal(value: str) -> str:
     if any(char in value for char in "`'$\"") or any(ord(char) < 32 for char in value):
-        raise ValueError(f"Path contains characters that Stata could interpret as macro syntax: {value!r}.")
+        raise ValueError(f"Value contains characters that Stata could interpret as macro syntax: {value!r}.")
     return value
 
 
 def stage_stata_wrapper(
-    executable: list[str], script: Path, work: Path, sentinel: Path, nonce: str,
+    executable: list[str], script: Path, work: Path, sentinel: Path, nonce: str, script_args: Sequence[str] = (),
 ) -> tuple[list[str], dict[str, str], Path]:
     """Copy the static wrapper. Do not generate any Stata code from paths or nonce."""
     env = {
-        "RC_STATA_TARGET": _stata_path(script),
-        "RC_STATA_SENTINEL": _stata_path(sentinel),
+        "RC_STATA_TARGET": _stata_literal(script.as_posix()),
+        "RC_STATA_SENTINEL": _stata_literal(sentinel.as_posix()),
         "RC_STATA_NONCE": nonce,
+        "RC_STATA_ARGS": " ".join(f'"{_stata_literal(arg)}"' for arg in script_args),
     }
     # Keep the unique wrapper/log out of the author's filenames. Stata writes
     # the batch log in its current directory using the wrapper's basename.

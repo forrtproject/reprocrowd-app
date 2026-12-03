@@ -194,6 +194,7 @@ class Settings(BaseModel):
                                     description="owner/name of the repository that receives pilot submissions")
     github_token: str = Field(default="", description="fallback token for local CLI use; clients usually send the user's own")
     run_timeout_s: int = Field(default=7200, description="limit for a run of the master script")
+    run_enforce_sandbox: bool = True
     agent_default_profile: str = "claude"
     agent_profiles: dict[str, AgentProfile] = Field(default_factory=_default_agents)
 
@@ -238,8 +239,9 @@ def load_settings(path: Path | None = None) -> Settings:
         data["license_code"] = raw["licensing"]["code"]
     for k, v in raw.get("github", {}).items():  # api_url, pilots_repo, token
         data[f"github_{k}"] = v
-    if "timeout_s" in raw.get("run", {}):
-        data["run_timeout_s"] = raw["run"]["timeout_s"]
+    for k in ("timeout_s", "enforce_sandbox"):
+        if k in raw.get("run", {}):
+            data[f"run_{k}"] = raw["run"][k]
     agent = raw.get("agent", {})
     if "default_profile" in agent:
         data["agent_default_profile"] = agent["default_profile"]

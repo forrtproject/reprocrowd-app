@@ -76,6 +76,16 @@ Clean-room settings applied to the script run (honest record, not an OS containe
 | `tz` | string |  | default `UTC` |
 | `locale` | string |  | default `C.UTF-8` |
 | `runtime_caches` | list of string |  | runtime cache files left behind in the package by the run |
+| `platform` | string \| null |  |  |
+| `backend` | `"macos_sandbox_exec"` \| `"linux_bwrap"` \| `"none"` \| null |  |  |
+| `confined` | boolean \| null |  |  |
+| `fs_write_confined` | boolean \| null |  |  |
+| `home_read_denied` | boolean \| null |  |  |
+| `localhost_allowed` | boolean \| null |  |  |
+| `sandbox_inactive_platform` | string \| null |  |  |
+| `override_unconfined` | boolean \| null |  |  |
+| `requested_policy` | string \| null |  |  |
+| `residual_risks` | list of string |  |  |
 
 ### TargetEvidence
 
@@ -808,7 +818,7 @@ outputs/results.json, written by the reproduction code.
 | `step` | string \| null |  | plan step that produced it |
 | `note` | string \| null |  |  |
 
-## `job`: jobs/<id>.json
+## `job`: jobs/<id>.json (including original-code entrypoint records)
 
 File: `schemas/job.schema.json`
 
@@ -845,6 +855,26 @@ jobs/<id>.json
 | `todo` | [TodoStatus](#todostatus) | yes |  |
 | `git_note` | string \| null |  | why git was skipped, if it was |
 
+### EntrypointRunRecord
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `id` | string | yes |  |
+| `path` | string | yes |  |
+| `staged_path` | string | yes |  |
+| `runner` | string | yes |  |
+| `status` | `"succeeded"` \| `"failed"` \| `"blocked"` \| `"skipped"` \| `"timeout"` \| `"cancelled"` | yes |  |
+| `exit_code` | integer \| null |  |  |
+| `duration_ms` | integer \| null |  |  |
+| `sentinel_ok` | boolean \| null |  |  |
+| `blocker_code` | string \| null |  |  |
+| `error` | string \| null |  |  |
+| `log_path` | string \| null |  |  |
+| `artifacts` | map of string |  |  |
+| `copied_from_workspace` | list of string |  |  |
+| `provenance` | `"original_verbatim"` \| `"original_compat_patch"` \| `"original_semantic_patch"` \| null |  |  |
+| `applied_patch_ids` | list of string |  |  |
+
 ### FailureHint
 
 Actionable hint parsed from a failed run's log.
@@ -874,6 +904,13 @@ Actionable hint parsed from a failed run's log.
 | `determinism` | [DeterminismCheck](#determinismcheck) \| null |  | two-run determinism check result when runs=2 |
 | `isolation` | [RunIsolation](#runisolation) \| null |  | clean-room environment and network isolation applied to the run |
 | `failure_hints` | list of [FailureHint](#failurehint) |  | structured failure hints parsed from the run log when a run fails |
+| `attempt_file` | string \| null |  |  |
+| `extraction_file` | string \| null |  |  |
+| `entrypoints` | list of [EntrypointRunRecord](#entrypointrunrecord) |  |  |
+| `quarantined_preexisting` | map of string |  |  |
+| `applied_patches` | list of object |  |  |
+| `environment_snapshot` | object \| null |  |  |
+| `claim_determinism` | [DeterminismCheck](#determinismcheck) \| null |  |  |
 
 ### TodoFile
 

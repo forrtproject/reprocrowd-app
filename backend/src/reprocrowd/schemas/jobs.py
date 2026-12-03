@@ -86,6 +86,34 @@ class RunIsolation(Model):
     tz: str = Field(default="UTC")
     locale: str = Field(default="C.UTF-8")
     runtime_caches: list[str] = Field(default_factory=list, description="runtime cache files left behind in the package by the run")
+    platform: str | None = None
+    backend: Literal["macos_sandbox_exec", "linux_bwrap", "none"] | None = None
+    confined: bool | None = None
+    fs_write_confined: bool | None = None
+    home_read_denied: bool | None = None
+    localhost_allowed: bool | None = None
+    sandbox_inactive_platform: str | None = None
+    override_unconfined: bool | None = None
+    requested_policy: str | None = None
+    residual_risks: list[str] = Field(default_factory=list)
+
+
+class EntrypointRunRecord(Model):
+    id: str
+    path: str
+    staged_path: str
+    runner: str
+    status: Literal["succeeded", "failed", "blocked", "skipped", "timeout", "cancelled"]
+    exit_code: int | None = None
+    duration_ms: int | None = None
+    sentinel_ok: bool | None = None
+    blocker_code: str | None = None
+    error: str | None = None
+    log_path: str | None = None
+    artifacts: dict[str, str] = Field(default_factory=dict)
+    copied_from_workspace: list[str] = Field(default_factory=list)
+    provenance: Literal["original_verbatim", "original_compat_patch", "original_semantic_patch"] | None = None
+    applied_patch_ids: list[str] = Field(default_factory=list)
 
 
 FailureHintKind = Literal["missing_package", "path", "network", "encoding", "session_state", "permission", "syntax", "memory"]
@@ -115,6 +143,13 @@ class RunResult(Model):
     determinism: DeterminismCheck | None = Field(default=None, description="two-run determinism check result when runs=2")
     isolation: RunIsolation | None = Field(default=None, description="clean-room environment and network isolation applied to the run")
     failure_hints: list[FailureHint] = Field(default_factory=list, description="structured failure hints parsed from the run log when a run fails")
+    attempt_file: str | None = None
+    extraction_file: str | None = None
+    entrypoints: list[EntrypointRunRecord] = Field(default_factory=list)
+    quarantined_preexisting: dict[str, str] = Field(default_factory=dict)
+    applied_patches: list[dict[str, Any]] = Field(default_factory=list)
+    environment_snapshot: dict[str, Any] | None = None
+    claim_determinism: DeterminismCheck | None = None
 
 
 JobResult = Annotated[Union[CodegenResult, RunResult], Field(discriminator="type")]

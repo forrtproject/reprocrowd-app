@@ -416,13 +416,25 @@ class CodegenJobCreate(Req):
 
 
 class RunJobCreate(Req):
-    """Run the master script with the template's command."""
+    """Run the package's configured reproduction."""
 
     type: Literal["run"]
     runs: Literal[1, 2] = Field(
         default=1,
-        description="1 (default): single run. 2: run the master script twice sequentially and compare outputs/results.json and produced output files for determinism.",
+        description="1 (default): single run. 2: repeat and compare for determinism (extracted claims for original_code, outputs for recreation).",
     )
+    allow_unconfined: bool = Field(default=False, description="Allow an original-code run when OS sandbox enforcement is unavailable.")
+
+
+class RunIsolationStatus(BaseModel):
+    platform: str
+    backend: Literal["macos_sandbox_exec", "linux_bwrap", "none"]
+    available: bool
+    active_on_platform: bool
+    enforce_sandbox: bool
+    probe_verified: bool
+    detail: str
+    residual_risks: list[str]
 
 
 JobCreate = Annotated[Union[CodegenJobCreate, RunJobCreate], Field(discriminator="type")]

@@ -1,0 +1,358 @@
+"""Track A execution through the jobs API, using only synthetic author inputs."""
+import json
+import subprocess
+import sys
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from reprocrowd import drivers, jobs, sandbox
+from reprocrowd.config import load_settings, settings
+from reprocrowd.run import find_program
+from test_api import problem
+from test_jobs import wait
+from test_original_code_stage1 import add_inputs, approval, entry, mapping, pkg_a, propose, spec, target
+
+
+@pytest.fixture
+def portable(client, monkeypatch):
+    # The portable cases exercise staging and extraction on CI hosts with or
+    # without a sandbox. The RDS positive case requires real confinement.
+    monkeypatch.setattr(settings(), "run_enforce_sandbox", False)
+    return client
+
+
+def configure(client, pkg, tmp_path, tree, *, entrypoints=None, mappings=None, targets=None, **options):
+    url = f"/v1/packages/{pkg.id}"
+    names = add_inputs(client, pkg, tmp_path, tree) if tree else {}
+    for result in targets if targets is not None else [target(42)]:
+        response = client.post(url + "/targets", json=result)
+        assert response.status_code == 201, response.text
+    data = spec(entrypoints=entrypoints if entrypoints is not None else [entry(path="a.py", runner="python_script")],
+                mappings=mappings if mappings is not None else [mapping(artifact_relpath="res.csv", selector={"row": 1, "column": "n"})],
+                **options)
+    response = client.put(url + "/original-code", json=data)
+    assert response.status_code == 201, response.text
+    return url, {p.removeprefix("inputs/proj/"): n for p, n in names.items()}
+
+
+def start(client, url, **options):
+    response = client.post(url + "/jobs", json={"type": "run"} | options)
+    assert response.status_code == 202, response.text
+    assert response.json()["status"] == "running"
+    return response.json()["id"]
+
+
+def run_job(client, pkg, url, **options):
+    return wait(client, pkg.id, start(client, url, **options), timeout=55)
+
+
+def read(pkg, rel):
+    return json.loads(pkg.path(rel).read_bytes())
+
+
+def require_r(*libraries, pandoc=False):
+    if not (r := find_program("Rscript")) or (pandoc and not drivers.check_pandoc()):
+        pytest.skip("Rscript or Pandoc is unavailable")
+    if libraries:
+        code = "quit(status=as.integer(!all(sapply(commandArgs(TRUE), requireNamespace, quietly=TRUE))))"
+        if subprocess.run([*r, "--vanilla", "-e", code, *libraries], capture_output=True, timeout=15).returncode:
+            pytest.skip(f"R packages required: {', '.join(libraries)}")
+
+
+def input_bytes(pkg):
+    return {p.relative_to(pkg.root): p.read_bytes() for p in (pkg.root / "inputs").rglob("*") if p.is_file()}
+
+
+PYTHON = "from pathlib import Path\nPath('res.csv').write_text('n\\n42\\n')\n"
+
+
+def test_original_r_is_confined_and_repeats_in_fresh_projects(client, pkg_a, tmp_path):
+    require_r("here", "jsonlite", "ragg")
+    if not sandbox.probe_sandbox().available:
+        pytest.skip("RDS extraction requires a verified OS sandbox")
+    data = """
+stopifnot(identical(commandArgs(TRUE), "42"))
+stopifnot(!file.exists(here::here("results", "stale.csv")))
+stopifnot(!file.exists(here::here("res.csv")))
+d <- read.csv(here::here("data.csv"))
+stopifnot(d$n == 42)
+write.csv(d, here::here("res.csv"), row.names=FALSE)
+saveRDS(list(estimate=d$n), here::here("res.rds"))
+ragg::agg_png(here::here("figure.png"), width=120, height=120)
+par(mar=c(0,0,0,0))
+plot(1, axes=FALSE)
+invisible(dev.off())
+"""
+    url, _ = configure(
+        client, pkg_a, tmp_path, {"code/a.R": data, "study.Rproj": "Version: 1.0\n", "data.csv": "n\n42\n",
+                                "renv.lock": "{}", "results/stale.csv": "n\n99\n"},
+        entrypoints=[entry(path="code/a.R", working_dir="code", args=["42"])],
+        targets=[target(42), target(42), target(type="figure", expected=None)],
+        mappings=[
+            mapping(artifact_relpath="res.csv", selector={"row": 1, "col": "n"}),
+            mapping("T002", artifact_relpath="res.rds", kind="rds_path", selector={"path": [{"key": "estimate"}]}),
+            mapping("T003", artifact_relpath="figure.png", kind="figure_file", selector={}),
+        ],
+        quarantine_preexisting=["inputs/proj/results/stale.csv"],
+    )
+    before = input_bytes(pkg_a)
+    job = run_job(client, pkg_a, url, runs=2)
+    result = job["result"]
+    log = pkg_a.path(job["stdout"]).read_text()
+    assert job["status"] == "succeeded", (job, log)
+    assert result["isolation"]["confined"] is True
+    assert result["claim_determinism"]["status"] == "identical", read(pkg_a, result["attempt_file"])
+    assert read(pkg_a, "outputs/results.json") == {"results": [
+        {"id": "T001", "value": 42, "step": "E01"},
+        {"id": "T002", "value": 42, "step": "E01"},
+        {"id": "T003", "file": "outputs/figures/T003.png", "step": "E01"},
+    ]}
+    assert pkg_a.path("outputs/figures/T003.png").is_file()
+    assert input_bytes(pkg_a) == before
+    assert result["quarantined_preexisting"]["inputs/proj/results/stale.csv"].startswith("sha256:")
+    env = result["environment_snapshot"]
+    assert env["renv_lock_detected"] and "here" in env["installed_libraries"]["r"]
+    attempt = read(pkg_a, result["attempt_file"])
+    assert [r["run"] for r in attempt["runs"]] == [1, 2]
+    assert all(r["entrypoints"][0]["sentinel_ok"] for r in attempt["runs"])
+    assert "attestations.json" not in result["snapshot"]
+
+
+def test_exact_claim_determinism_ignores_noisy_html_and_reads_step_log(client, pkg_a, tmp_path):
+    code = PYTHON + """
+from time import time_ns
+from sys import argv
+assert argv[1:] == ['portable argument']
+assert not Path('noise.html').exists()
+Path('noise.html').write_text(f'<p>{time_ns()}</p>')
+print('Mean: 42')
+"""
+    url, _ = configure(client, pkg_a, tmp_path, {"a.py": code}, targets=[target(42), target(42)],
+                       entrypoints=[entry(path="a.py", runner="python_script", args=["portable argument"])],
+                       mappings=[mapping(artifact_relpath="res.csv", selector={"row": 1, "col": "n"}),
+                                 mapping("T002", artifact_relpath="stdout.log", kind="log_regex",
+                                         selector={"pattern": r"^Mean: (\d+)$"})])
+    available = sandbox.probe_sandbox().available
+    job = run_job(client, pkg_a, url, runs=2, allow_unconfined=not available)
+    result = job["result"]
+    assert job["status"] == "succeeded", job
+    assert result["isolation"]["confined"] == available
+    assert result["claim_determinism"]["status"] == "identical", read(pkg_a, result["attempt_file"])
+    one, two = read(pkg_a, result["attempt_file"])["runs"]
+    assert one["entrypoints"][0]["artifacts"]["noise.html"] != two["entrypoints"][0]["artifacts"]["noise.html"]
+    assert "Mean: 42" in pkg_a.path(job["stdout"]).read_text()
+    assert "Mean: 42" in pkg_a.path(result["entrypoints"][0]["log_path"]).read_text()
+
+
+def test_unseeded_random_claim_is_different(portable, pkg_a, tmp_path):
+    url, _ = configure(portable, pkg_a, tmp_path, {"a.py": r"""
+from pathlib import Path
+from random import random
+Path('res.csv').write_text(f'n\n{random()}\n')
+"""})
+    result = run_job(portable, pkg_a, url, runs=2)["result"]
+    assert result["claim_determinism"]["status"] == "different"
+    assert result["claim_determinism"]["differences"][0]["target"] == "T001"
+
+
+def test_file_copy_and_touch_do_not_count_as_fresh_evidence(portable, pkg_a, tmp_path):
+    require_r()
+    url, _ = configure(portable, pkg_a, tmp_path, {"a.R": 'file.copy("shipped.csv", "res.csv")\nSys.setFileTime("shipped.csv", Sys.time())\n',
+                                                 "shipped.csv": "n\n42\n"},
+                       entrypoints=[entry(path="a.R")],
+                       targets=[target(42), target(42)],
+                       mappings=[mapping(artifact_relpath="res.csv", selector={"row": 1, "col": "n"}),
+                                 mapping("T002", artifact_relpath="shipped.csv", selector={"row": 1, "col": "n"})])
+    result = run_job(portable, pkg_a, url)["result"]
+    record = result["entrypoints"][0]
+    assert record["copied_from_workspace"] == ["res.csv"]
+    assert "shipped.csv" not in record["artifacts"]
+    one, two = read(pkg_a, result["extraction_file"])["entries"]
+    assert one["ok"] and one["copied_from_workspace"]
+    assert not two["ok"] and two["error_code"] == "artifact_missing"
+
+
+def approve(client, url, response):
+    assert response.status_code == 201, response.text
+    patch = response.json()
+    applied = client.post(f"{url}/repairs/{patch['id']}:approve", json=approval(patch))
+    assert applied.status_code == 200, applied.text
+    return patch["id"]
+
+
+def test_portability_patch_is_staged_and_drift_refuses_before_mutation(portable, pkg_a, tmp_path):
+    script = "d = open('/old/data.csv').read()\n" + PYTHON.replace("'n\\n42\\n'", "d")
+    url, names = configure(portable, pkg_a, tmp_path, {"a.py": script, "data.csv": "n\n42\n"})
+    rep = portable, url + "/repairs", names, pkg_a
+    patch = approve(portable, url, propose(rep, "a.py", (1, "d = open('data.csv').read()"), resource="data.csv"))
+    before = input_bytes(pkg_a)
+    result = run_job(portable, pkg_a, url)["result"]
+    record = result["entrypoints"][0]
+    assert (record["provenance"], record["applied_patch_ids"]) == ("original_compat_patch", [patch])
+    assert read(pkg_a, "outputs/results.json")["results"][0]["value"] == 42
+    assert input_bytes(pkg_a) == before
+    assert {"repairs.json", "REPRODUCTION-NOTES.txt", "original_code.json", "results_schema.json"} <= result["snapshot"].keys()
+    previous = pkg_a.path("outputs/results.json").read_bytes()
+    pkg_a.path("inputs/proj/a.py").write_text(script + "# edited after approval\n")
+    problem(portable.post(url + "/jobs", json={"type": "run"}), 409, "patch_stale")
+    assert pkg_a.path("outputs/results.json").read_bytes() == previous
+
+
+def test_semantic_patch_propagates_through_workspace_steps(portable, pkg_a, tmp_path):
+    url, names = configure(portable, pkg_a, tmp_path, {"a.py": PYTHON.replace("42", "41"),
+                                                     "b.py": "from pathlib import Path\nPath('second.csv').write_bytes(Path('res.csv').read_bytes())\n",
+                                                     "c.py": "assert True\n"},
+                           entrypoints=[entry(id="E02", path="b.py", runner="python_script", depends_on=["E01"]),
+                                        entry(path="a.py", runner="python_script"),
+                                        entry(id="E03", path="c.py", runner="python_script")],
+                           mappings=[mapping(entrypoint="E02", artifact_relpath="second.csv", selector={"row": 1, "col": "n"})])
+    rep = portable, url + "/repairs", names, pkg_a
+    patch = approve(portable, url, propose(rep, "a.py", (2, "Path('res.csv').write_text('n\\n42\\n')"), category="bugfix"))
+    result = run_job(portable, pkg_a, url)["result"]
+    assert [r["id"] for r in result["entrypoints"]] == ["E01", "E02", "E03"]
+    for record in result["entrypoints"]:
+        assert (record["provenance"], record["applied_patch_ids"]) == ("original_semantic_patch", [patch])
+    assert "res.csv" not in result["entrypoints"][1]["artifacts"]
+    assert read(pkg_a, result["extraction_file"])["entries"][0]["provenance"] == "original_semantic_patch"
+
+
+def test_missing_stata_records_blocker_in_partial_attempt(portable, pkg_a, tmp_path, monkeypatch):
+    require_r()
+    monkeypatch.setattr(drivers, "find_stata_cli", lambda: None)
+    url, _ = configure(portable, pkg_a, tmp_path, {"a.R": 'write.csv(data.frame(n=42), "res.csv", row.names=FALSE)\n',
+                                                 "model.do": "* Stata\n"},
+                       entrypoints=[entry(path="a.R"), entry(id="E02", path="model.do", runner="stata_do")],
+                       targets=[target(42), target(42)],
+                       mappings=[mapping(artifact_relpath="res.csv", selector={"row": 1, "col": "n"}),
+                                 mapping("T002", entrypoint="E02")])
+    job = run_job(portable, pkg_a, url, runs=2)
+    assert job["status"] == "succeeded", job
+    result = job["result"]
+    r, stata = result["entrypoints"]
+    assert r["status"] == "succeeded"
+    assert (stata["status"], stata["blocker_code"]) == ("blocked", "missing_runtime")
+    assert read(pkg_a, result["extraction_file"])["entries"][1]["error_code"] == "missing_runtime"
+    assert result["claim_determinism"]["status"] == "identical"
+
+
+def test_rmd_chunk_error_fails_and_skips_dependent_entrypoint(portable, pkg_a, tmp_path):
+    require_r("knitr", "rmarkdown", pandoc=True)
+    text = '---\ntitle: "Fixture"\noutput: html_document\n---\n\n```{r}\nknitr::opts_chunk$set(error=TRUE)\n```\n\n```{r}\nstop("boom")\n```\n'
+    url, _ = configure(portable, pkg_a, tmp_path, {"a.Rmd": text, "b.py": PYTHON},
+                       entrypoints=[entry(path="a.Rmd", runner="r_markdown"),
+                                    entry(id="E02", path="b.py", runner="python_script", depends_on=["E01"])])
+    job = run_job(portable, pkg_a, url)
+    assert job["status"] == "failed"
+    record, dependent = job["result"]["entrypoints"]
+    assert record["status"] == "failed" and record["sentinel_ok"] is False
+    assert (dependent["status"], dependent["blocker_code"]) == ("skipped", "entrypoint_failed")
+    assert "boom" in pkg_a.path(record["log_path"]).read_text()
+    assert not pkg_a.path("outputs/results.json").exists()
+
+
+def test_blocked_original_code_leaves_no_job_or_touches_prior_output(client, pkg_a, tmp_path):
+    url = f"/v1/packages/{pkg_a.id}"
+    problem(client.post(url + "/jobs", json={"type": "run"}), 409, "original_code_blocked")
+    configure(client, pkg_a, tmp_path, {}, entrypoints=[], mappings=[], targets=[],
+              blockers=[{"code": "no_author_code", "detail": "No files were available"}])
+    old = pkg_a.path("outputs/results.json")
+    old.parent.mkdir(exist_ok=True)
+    old.write_text("original")
+    problem(client.post(url + "/jobs", json={"type": "run"}), 409, "original_code_blocked")
+    assert not pkg_a.path("jobs").exists() and old.read_text() == "original"
+
+
+def unavailable(platform, backend, active):
+    return sandbox.SandboxCapability(platform, backend, False, active, "Test sandbox unavailable.")
+
+
+def test_missing_sandbox_requires_override_and_rds_can_never_be_unconfined(client, pkg_a, tmp_path, monkeypatch):
+    url, _ = configure(client, pkg_a, tmp_path, {"a.py": PYTHON}, targets=[target(42), target(42)],
+                       mappings=[mapping(artifact_relpath="res.csv", selector={"row": 1, "col": "n"}),
+                                 mapping("T002", kind="rds_path", artifact_relpath="fake.rds", selector={"path": []})])
+    monkeypatch.setattr(sandbox, "probe_sandbox", lambda: unavailable("linux", "linux_bwrap", True))
+    old = pkg_a.path("outputs/results.json")
+    old.parent.mkdir(exist_ok=True)
+    old.write_text("prior output")
+    problem(client.post(url + "/jobs", json={"type": "run"}), 409, "isolation_unavailable")
+    assert old.read_text() == "prior output" and not pkg_a.path("jobs").exists()
+    job = run_job(client, pkg_a, url, allow_unconfined=True)
+    assert job["status"] == "succeeded", job
+    result = job["result"]
+    assert not result["isolation"]["confined"] and result["isolation"]["override_unconfined"]
+    assert read(pkg_a, result["extraction_file"])["entries"][1]["error_code"] == "rds_requires_sandbox"
+
+
+def test_windows_policy_is_visibly_inactive(client, pkg_a, tmp_path, monkeypatch):
+    monkeypatch.setattr(sandbox, "probe_sandbox", lambda: unavailable("windows", "none", False))
+    policy = client.get("/v1/run-isolation").json()
+    assert policy["platform"] == "windows" and policy["enforce_sandbox"] and not policy["active_on_platform"]
+    url, _ = configure(client, pkg_a, tmp_path, {"a.py": PYTHON})
+    job = run_job(client, pkg_a, url)
+    assert job["status"] == "succeeded", job
+    isolation = job["result"]["isolation"]
+    assert not isolation["confined"] and isolation["sandbox_inactive_platform"] == "windows"
+
+
+def test_global_sandbox_setting_reads_toml(tmp_path):
+    config = tmp_path / "run.toml"
+    assert load_settings(config).run_enforce_sandbox is True
+    config.write_text("[run]\nenforce_sandbox = false\n")
+    assert load_settings(config).run_enforce_sandbox is False
+
+
+@pytest.mark.parametrize("custom", [False, True])
+def test_finish_hook_failure_sets_failed(tmp_path, custom):
+    pkg = SimpleNamespace(root=tmp_path, path=lambda rel: tmp_path / rel)
+
+    def fail(job):
+        assert job.status == "succeeded"
+        raise ValueError("bookkeeping failed")
+
+    options = dict(jid=jobs.new_id(pkg), type="run", argv=[sys.executable, "-c", "pass"], stdin="",
+                   timeout_s=10, events_format="text", profile=None, request={}, finish=fail)
+    job = jobs.start_custom(pkg, **options, worker=lambda _: ("succeeded", 0)) if custom else jobs.start(pkg, **options)
+    done = jobs.wait(pkg, job.id)
+    assert done.status == "failed" and done.exit_code == 0
+    assert done.finished_at is not None and "bookkeeping failed" in done.error
+
+
+def test_cancel_custom_step_records_partial_attempt_and_releases_package(portable, pkg_a, tmp_path):
+    url, _ = configure(portable, pkg_a, tmp_path, {"a.py": "import time\nprint('started', flush=True)\ntime.sleep(300)\n"})
+    jid = start(portable, url)
+    log = pkg_a.path(f"jobs/{jid}/stdout.log")
+    deadline = time.monotonic() + 15
+    while "started" not in log.read_text() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert "started" in log.read_text()
+    problem(portable.post(url + "/jobs", json={"type": "run"}), 409, "job_running")
+    assert portable.delete(f"{url}/jobs/{jid}").status_code == 202
+    job = wait(portable, pkg_a.id, jid)
+    assert job["status"] == "cancelled" and job["result"]["entrypoints"][0]["status"] == "cancelled"
+    assert not pkg_a.path("outputs/results.json").exists()
+    assert portable.get("/v1/jobs").json() == []
+
+
+def test_required_step_timeout_keeps_prior_step_extraction(portable, pkg_a, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings(), "run_timeout_s", 3)
+    url, _ = configure(portable, pkg_a, tmp_path, {"a.py": PYTHON, "b.py": "import time\ntime.sleep(300)\n"},
+                       entrypoints=[entry(path="a.py", runner="python_script"),
+                                    entry(id="E02", path="b.py", runner="python_script", depends_on=["E01"])])
+    job = run_job(portable, pkg_a, url)
+    result = job["result"]
+    assert job["status"] == "failed"
+    assert [r["status"] for r in result["entrypoints"]] == ["succeeded", "timeout"]
+    assert read(pkg_a, result["extraction_file"])["entries"][0]["value"] == 42
+    assert read(pkg_a, "outputs/results.json")["results"] == [{"id": "T001", "value": 42, "step": "E01"}]
+
+
+def test_input_hash_is_checked_at_staging(portable, pkg_a, tmp_path):
+    url, _ = configure(portable, pkg_a, tmp_path, {"a.py": PYTHON})
+    changed = PYTHON.replace("42", "99")
+    pkg_a.path("inputs/proj/a.py").write_text(changed)
+    job = run_job(portable, pkg_a, url)
+    assert job["status"] == "failed" and "differs from its manifest hash" in job["error"]
+    assert job["result"]["entrypoints"] == [] and not pkg_a.path("outputs/results.json").exists()
+    assert pkg_a.path("inputs/proj/a.py").read_text() == changed

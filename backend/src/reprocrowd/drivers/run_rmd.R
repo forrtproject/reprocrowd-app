@@ -1,6 +1,13 @@
-args <- commandArgs(trailingOnly = TRUE)
-stopifnot(length(args) %in% c(4L, 5L))
 local({
+  fields <- c("RC_R_SCRIPT", "RC_R_OUTPUT", "RC_R_NONCE", "RC_R_SENTINEL", "RC_R_WORK")
+  args <- Sys.getenv(fields, unset = NA_character_)
+  if (all(is.na(args))) {
+    legacy <- commandArgs(trailingOnly = TRUE)
+    if (length(legacy) == 4L) legacy <- c(legacy, getwd())
+    args <- setNames(legacy, fields)
+  }
+  stopifnot(!anyNA(args))
+  Sys.unsetenv(fields)
   error_count <- 0L
   abort_chunk <- function(text, options) {
     error_count <<- error_count + 1L
@@ -18,13 +25,13 @@ local({
     knitr::knit_hooks$set(error = abort_chunk, evaluate = evaluate_chunk)
   }
   # Output formats can set their own hooks. Install ours again just before knitting.
-  install_hooks(args[[1L]])
+  install_hooks(args[["RC_R_SCRIPT"]])
   setHook("rmarkdown.onKnit", install_hooks, action = "append")
   rmarkdown::render(
-    args[[1L]], output_dir = args[[2L]], quiet = FALSE,
-    knit_root_dir = if (length(args) == 5L) args[[5L]] else NULL,
+    args[["RC_R_SCRIPT"]], output_dir = args[["RC_R_OUTPUT"]], quiet = FALSE,
+    knit_root_dir = args[["RC_R_WORK"]],
     envir = new.env(parent = globalenv())
   )
   if (error_count != 0L) stop("R Markdown contained a chunk error.", call. = FALSE)
-  base::writeLines(args[[3L]], args[[4L]], useBytes = TRUE)
+  base::writeLines(args[["RC_R_NONCE"]], args[["RC_R_SENTINEL"]], useBytes = TRUE)
 })

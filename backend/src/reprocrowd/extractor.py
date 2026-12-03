@@ -15,7 +15,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
 from decimal import Decimal
@@ -43,6 +43,7 @@ class ExtractionOutcome:
     value: Any = None
     table: list[list[Cell]] | None = None
     figure_path: Path | None = None
+    figure_suffix: str | None = None
     raw_token: str | None = None
     artifact_sha256: str | None = None
     error_code: str | None = None
@@ -430,14 +431,15 @@ def _regex_worker(pattern: str, log: str) -> dict:
     return {"value": _number(token), "raw_token": token}
 
 
-def _log(data: bytes, pattern: Any) -> dict[str, Any]:
+def _log(data: bytes, pattern: Any, run_process: Callable | None) -> dict[str, Any]:
     if not isinstance(pattern, str):
         raise _ExtractionError("invalid_selector", "Provide a log regex pattern.")
     # Run user-provided regex out of process: Python's regex engine has no deadline.
     try:
-        result = subprocess.run(
+        runner = run_process or (lambda argv, **kwargs: subprocess.run(argv, capture_output=True, **kwargs))
+        result = runner(
             [sys.executable, "-I", "-m", "reprocrowd.extractor", "--regex"],
-            input=json.dumps([pattern, data.decode("utf-8-sig")]).encode(), capture_output=True, timeout=5, check=True,
+            input=json.dumps([pattern, data.decode("utf-8-sig")]).encode(), timeout=5, check=True,
         )
     except subprocess.TimeoutExpired as error:
         raise _ExtractionError("extraction_timeout", "The log regex exceeded its execution deadline.") from error
@@ -463,7 +465,7 @@ def _r_runtime(program: tuple[str, ...]) -> tuple[Path, tuple[Path, ...]]:
     return paths[0], tuple(paths[1:])
 
 
-def _rds(data: bytes, steps: Any) -> dict[str, Any]:
+def _rds(data: bytes, steps: Any, run_process: Callable | None, read_deny: Sequence[Path]) -> dict[str, Any]:
     from .run import find_program
 
     if not sandbox.probe_sandbox().available:
@@ -494,7 +496,7 @@ def _rds(data: bytes, steps: Any) -> dict[str, Any]:
         try:
             argv, isolation = sandbox.wrap_command(
                 [*program, "--vanilla", str(driver), str(rds), str(spec), str(output)],
-                scratch=scratch, read_allow=allow, read_deny=[], restrict_reads=True, output_file=output,
+                scratch=scratch, read_allow=allow, read_deny=list(read_deny), restrict_reads=True, output_file=output,
             )
         except sandbox.IsolationUnavailableError as error:
             raise _ExtractionError("rds_requires_sandbox", str(error)) from error
@@ -507,15 +509,19 @@ def _rds(data: bytes, steps: Any) -> dict[str, Any]:
             "R_LIBS": os.pathsep.join(map(str, lib_paths)),
             "LC_ALL": "C",
         }
-        with subprocess.Popen(
-            argv, cwd=scratch, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
-        ) as process:
-            try:
-                status = process.wait(timeout=30)
-            except subprocess.TimeoutExpired as error:
-                raise _ExtractionError("extraction_timeout", "The RDS driver exceeded its execution deadline.") from error
-            finally:
-                sandbox.kill_process_tree(process)
+        try:
+            if run_process is not None:
+                status = run_process(argv, cwd=scratch, env=env, timeout=30).returncode
+            else:
+                with subprocess.Popen(
+                    argv, cwd=scratch, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                ) as process:
+                    try:
+                        status = process.wait(timeout=30)
+                    finally:
+                        sandbox.kill_process_tree(process)
+        except subprocess.TimeoutExpired as error:
+            raise _ExtractionError("extraction_timeout", "The RDS driver exceeded its execution deadline.") from error
         if status != 0:
             raise _ExtractionError("invalid_artifact", f"The confined RDS driver exited with status {status}.")
         _, output_data = _artifact(root, output.name, MAX_ARTIFACT_BYTES)
@@ -525,7 +531,7 @@ def _rds(data: bytes, steps: Any) -> dict[str, Any]:
         return result
 
 
-def _figure(data: bytes) -> None:
+def _figure(data: bytes) -> str:
     if data.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")) or (
         len(data) >= 16 and data.startswith(b"RIFF") and data[8:12] == b"WEBP"
     ):
@@ -534,22 +540,22 @@ def _figure(data: bytes) -> None:
         try:
             with Image.open(io.BytesIO(data), formats=["PNG", "JPEG", "WEBP"]) as image:
                 image.verify()
+                return {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp"}[image.format]
         except (OSError, SyntaxError, Image.DecompressionBombError) as error:
             raise _ExtractionError("invalid_figure", "The raster image header or contents are invalid.") from error
-        return
     if re.match(rb"%PDF-[12]\.[0-9](?:\r|\n)", data) and b"%%EOF" in data[-1024:]:
         from pypdf import PdfReader
         from pypdf.errors import PdfReadError
 
         try:
             if len(PdfReader(io.BytesIO(data), strict=True).pages):
-                return
+                return ".pdf"
         except PdfReadError:
             pass
     if data.lstrip().startswith((b"<", b"\xef\xbb\xbf")):
         root = _xml(data)
         if root.tag in {"svg", "{http://www.w3.org/2000/svg}svg"}:
-            return
+            return ".svg"
     raise _ExtractionError("invalid_figure", "The artifact is not a supported PNG, JPEG, SVG, PDF, or WebP figure.")
 
 
@@ -559,6 +565,9 @@ def extract(
     *,
     max_file_size: int = MAX_ARTIFACT_BYTES,
     expected_sha256: str | None = None,
+    confined: bool = True,
+    run_process: Callable | None = None,
+    read_deny: Sequence[Path] = (),
 ) -> ExtractionOutcome:
     """Evaluate one mapping or Pydantic mapping model against the artifact directory.
 
@@ -571,6 +580,8 @@ def extract(
         mapping = _mapping(mapping)
         selector = _mapping(mapping.get("selector", mapping))
         kind = mapping.get("kind", selector.get("kind", selector.get("type")))
+        if kind == "rds_path" and not confined:
+            raise _ExtractionError("rds_requires_sandbox", "RDS extraction requires a verified OS sandbox.")
         relative = mapping.get("artifact_relpath", mapping.get("artifact_path", mapping.get("artifact")))
         if not isinstance(relative, str) or not relative:
             raise _ExtractionError("invalid_artifact_path", "Provide the artifact's relative path.")
@@ -590,12 +601,11 @@ def extract(
             has_col = _selector_axis(selector, "col") is not _MISSING
             result = _table_result(_html_grid(data, selector), selector, cell=has_row and has_col)
         elif kind == "log_regex":
-            result = _log(data, selector.get("pattern", selector.get("regex")))
+            result = _log(data, selector.get("pattern", selector.get("regex")), run_process)
         elif kind == "rds_path":
-            result = _rds(data, selector.get("path", selector.get("steps")))
+            result = _rds(data, selector.get("path", selector.get("steps")), run_process, read_deny)
         elif kind == "figure_file":
-            _figure(data)
-            result = {"figure_path": path}
+            result = {"figure_path": path, "figure_suffix": _figure(data)}
         else:
             raise _ExtractionError("invalid_selector", f"Unsupported extraction kind {kind!r}.")
         return ExtractionOutcome(True, artifact_sha256=digest, **result)
@@ -606,6 +616,8 @@ def extract(
     except OSError as error:
         code = "invalid_artifact_path" if error.errno in {errno.ELOOP, errno.ENOTDIR} else "invalid_artifact"
         return ExtractionOutcome(False, artifact_sha256=digest, error_code=code, error_detail=str(error))
+    except sandbox.ProcessTreeTerminationError:
+        raise
     except (ValueError, TypeError, KeyError, RuntimeError, OverflowError, csv.Error, etree.LxmlError,
             zipfile.BadZipFile, subprocess.SubprocessError) as error:
         return ExtractionOutcome(False, artifact_sha256=digest, error_code="invalid_artifact", error_detail=str(error))

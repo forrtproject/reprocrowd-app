@@ -32,7 +32,7 @@ SCHEMAS: dict[str, tuple[type[BaseModel], str]] = {
     "inputs": (InputsList, "inputs.json (written with the archive)"),
     "licenses": (LicenseMap, "licenses.json (written with the archive)"),
     "results-output": (ReproducedOutput, "outputs/results.json"),
-    "job": (Job, "jobs/<id>.json"),
+    "job": (Job, "jobs/<id>.json (including original-code entrypoint records)"),
     "comparison": (Comparison, "comparison.json (written with the report; also GET …/comparison)"),
     "original-code": (OriginalCodeSpec, "original_code.json"),
     "repairs": (RepairsFile, "repairs.json (local only, never archived)"),
