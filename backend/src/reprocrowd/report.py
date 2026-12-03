@@ -12,7 +12,7 @@ from typing import Any
 
 from jinja2 import Environment, PackageLoader, StrictUndefined
 
-from . import jobs, evidence, licensing, lint
+from . import evidence, jobs, licensing, lint, original_code, repairs, verdict
 from .errors import conflict
 from .figures import listing as figure_listing
 from .package import MANIFEST, Package, atomic_write, sha256_file, slug
@@ -24,6 +24,7 @@ from .extractions import get as get_extraction
 from .schemas.comparison import STATUS_LABEL, CompareSettings, Comparison
 from .schemas.exports import AnalysisPlan, InputEntry, InputsList
 from .schemas.manifest import ArchiveInfo, OtherMeta
+from .schemas.original_code import PackageVerdict
 from .scripts import current_template
 from .validation import validate_package
 
@@ -37,23 +38,84 @@ def _last_run(pkg: Package):
 
 def write_report(pkg: Package, st: CompareSettings) -> dict[str, Any]:
     jobs.ensure_idle(pkg)
+    if pkg.load().reprocrowd.track == "original_code":
+        with pkg.locked():
+            return _write_original_code(pkg, st)
     tpl = current_template(pkg)
     cmp = comparison(pkg, st)  # raises script_missing / results_missing
     execution = evidence.write(pkg)
     targets = frozen_targets(pkg)
     plan = AnalysisPlan.model_validate(pkg.read_json("analysis_plan.json"))
-    m = pkg.load()
-    work: dict[str, Any] = pkg.read_json("metadata/openalex.json") if m.get("metadata-openalex") else {}
     raw_out = pkg.read_json(RESULTS)
     raw_out = raw_out if isinstance(raw_out, dict) else {}
     outputs = {r.get("id"): r.get("step") for r in raw_out.get("results", []) if isinstance(r, dict)}
+    codegen = [j for j in jobs.list_jobs(pkg) if j.type == "codegen"]
+    numeric = [r for r in cmp.rows if r.type != "figure"]
+    html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=cmp, outputs=outputs, tpl=tpl, codegen=codegen[-1] if codegen else None,
+                   reproduced=sum(r.status in ("match", "within") for r in numeric), numeric=len(numeric), verdict=None, original=None)
+    with pkg.edit() as m:
+        _put_report(pkg, m, html)
+        pkg.write_json(m, "comparison", COMPARISON, cmp, schema="comparison", meta=OtherMeta(kind="report", added_at=now()))
+    return _result(cmp, numeric)
+
+
+def _result(cmp: Comparison | None, numeric: list) -> dict[str, Any]:
+    summary = cmp.summary if cmp else {}
+    return {"path": REPORT, "comparison": COMPARISON if cmp else None, "summary": summary, "matched": summary.get("match", 0),
+            "within": summary.get("within", 0), "reproduced": f"{summary.get('match', 0)}/{len(numeric)}"}
+
+
+def _put_report(pkg: Package, m, html: str) -> None:
+    atomic_write(pkg.path(REPORT), html.encode())
+    pkg.put(m, pkg.describe("report", REPORT, type="file", format="html", mediatype="text/html", meta=OtherMeta(kind="report", added_at=now())))
+
+
+def _write_original_code(pkg: Package, st: CompareSettings) -> dict[str, Any]:
+    """The verdict first: it never depends on the comparison's settings, nor on files written here. A blocked package gets a
+    report without results and without a comparison."""
+    targets = frozen_targets(pkg)  # raises script_missing
+    v = verdict.evaluate(pkg)
+    cmp = None
+    if pkg.path(RESULTS).is_file() or v.package_status != "blocked":
+        cmp = comparison(pkg, st)  # raises results_missing
+    try:
+        spec = original_code.load_spec(pkg)
+    except ValueError as e:
+        raise conflict("package_invalid", f"{original_code.FILE} can't be read: {e}")
+    execution = evidence.write(pkg, verdict.summary(v))
+    plan = AnalysisPlan(steps=[])
+    if spec:
+        plan = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec))
+    rows = [provenance.TargetNode(t.id, t.description, c.status, verdict.STATUS_LABEL[c.status]) for t, c in zip(targets, v.claims)]
+    notes = pkg.path(repairs.NOTES)
+    original = {"spec": spec, "status_label": verdict.STATUS_LABEL, "package_label": verdict.PACKAGE_LABEL, "claims": {c.target_id: c for c in v.claims},
+                "rows": {r.target: r for r in cmp.rows} if cmp else {}, "notes": notes.read_text(encoding="utf-8") if notes.is_file() else None}
+    numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
+    html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, reproduced=0, numeric=len(numeric),
+                   verdict=v, original=original)
+    with pkg.edit() as m:
+        _put_report(pkg, m, html)
+        pkg.write_json(m, verdict.RESOURCE, verdict.FILE, v, schema="verdict", meta=OtherMeta(kind="report", added_at=now()))
+        if cmp:
+            pkg.write_json(m, "comparison", COMPARISON, cmp, schema="comparison", meta=OtherMeta(kind="report", added_at=now()))
+        else:  # of earlier results
+            if m.get("comparison"):
+                pkg.remove(m, "comparison")
+            pkg.path(COMPARISON).unlink(missing_ok=True)
+    return _result(cmp, numeric) | {"verdict": verdict.FILE, "package_status": v.package_status, "claim_counts": v.counts}
+
+
+def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSettings, execution, *, plan: AnalysisPlan, rows, outputs: dict,
+            **context: Any) -> str:
+    m = pkg.load()
+    work: dict[str, Any] = pkg.read_json("metadata/openalex.json") if m.get("metadata-openalex") else {}
     files = {r.path for r in m.resources}
     # original crops (targets/figures/, see figures.py) and the reproduction's files, linked by relative path
     originals = {f["target"]: f for f in figure_listing(pkg)}
     figures = {t.id: {"original": f"targets/figures/{t.id}.png" if f"targets/figures/{t.id}.png" in files else None, "reproduced": None,
                       "method": originals.get(t.id, {}).get("method"), "page": originals.get(t.id, {}).get("page")}
                for t in targets if t.type == "figure"}
-    for row in cmp.rows:
+    for row in cmp.rows if cmp else []:
         if row.target in figures and row.status == "figure":
             figures[row.target]["reproduced"] = row.reproduced_text
     llm_runs = []
@@ -63,7 +125,6 @@ def write_report(pkg: Package, st: CompareSettings) -> dict[str, Any]:
         for run in Curation(pkg, kind).load().llm_runs:
             llm_runs.append({"kind": kind, "id": run.id, "model": run.call.model, "effort": run.call.effort, "profile": run.call.profile,
                              "entries": len(run.entries), "rejected": len(run.rejected), "disabled": run.disabled})
-    codegen = [j for j in jobs.list_jobs(pkg) if j.type == "codegen"]
     docs = {}
     for r in m.by_kind("extraction"):
         try:
@@ -72,42 +133,34 @@ def write_report(pkg: Package, st: CompareSettings) -> dict[str, Any]:
             docs[r.name] = None
     passages = Passages(pkg, docs)
     target_refs = {t.id: [(ref.extraction, ref.id) for ref in t.refs] for t in targets}
-    graph = provenance.build(m, passages, plan, cmp, outputs, target_refs)
+    graph = provenance.build(m, passages, plan, rows, outputs, target_refs)
     traces = {t.id: provenance.trace(graph, t.id) for t in targets}
     code_checks = lint.check_package(pkg)
     validation = validate_package(pkg, code_checks=code_checks)
-    numeric = [r for r in cmp.rows if r.type != "figure"]
     env = Environment(loader=PackageLoader("reprocrowd", "templates"), undefined=StrictUndefined, autoescape=True, trim_blocks=True, lstrip_blocks=True)
-    html = env.get_template("_report.html.j2").render(
+    return env.get_template("_report.html.j2").render(
         title=m.title or "(untitled)", identifiers=m.reprocrowd.identifiers,
         authors=", ".join(a.get("author", {}).get("display_name", "") for a in work.get("authorships", [])),
         generated_at=now().isoformat(), evidence=execution, cmp=cmp, settings=st, labels=STATUS_LABEL, targets={t.id: t for t in targets},
-        reproduced=sum(r.status in ("match", "within") for r in numeric), numeric=len(numeric),
-        plan=plan, source_text=lambda refs: " ".join(t for t in map(passages.text, refs) if t), svg=provenance.svg(graph), lineage=graph.lineage(), traces=traces, colors=provenance.COLORS, tpl=tpl, run=_last_run(pkg), codegen=codegen[-1] if codegen else None,
+        plan=plan, source_text=lambda refs: " ".join(t for t in map(passages.text, refs) if t), svg=provenance.svg(graph), lineage=graph.lineage(),
+        traces=traces, colors=provenance.COLORS, run=_last_run(pkg),
         inputs=m.by_kind("input"), extractions=m.by_kind("extraction"), fulltexts=m.by_kind("fulltext"), llm_runs=llm_runs,
-        figures=figures, validation=validation, code_checks=code_checks, resources=sorted(m.resources, key=lambda r: r.path))
-    with pkg.edit() as m:
-        atomic_write(pkg.path(REPORT), html.encode())
-        pkg.put(m, pkg.describe("report", REPORT, type="file", format="html", mediatype="text/html", meta=OtherMeta(kind="report", added_at=now())))
-        pkg.write_json(m, "comparison", COMPARISON, cmp, schema="comparison", meta=OtherMeta(kind="report", added_at=now()))
-    return {"path": REPORT, "comparison": COMPARISON, "summary": cmp.summary, "matched": cmp.summary.get("match", 0), "within": cmp.summary.get("within", 0), "reproduced": f"{cmp.summary.get('match', 0)}/{len(numeric)}"}
+        figures=figures, validation=validation, code_checks=code_checks, resources=sorted(m.resources, key=lambda r: r.path), **context)
 
 
 def write_archive(pkg: Package) -> ArchiveInfo:
     jobs.ensure_idle(pkg)
-    if not pkg.load().get("report"):
-        raise conflict("report_missing", "create the report first (PUT …/report)")
-    recorded_comparison(pkg)
-    report = validate_package(pkg)
-    if not report.valid:
-        raise conflict("package_invalid", "the package doesn't validate; fix it before archiving",
-                       {"errors": [e.model_dump(exclude_none=True) for e in report.errors][:50]})
-    m = pkg.load()
-    if not m.get("report"):
-        raise conflict("report_missing", "create the report first (PUT …/report)")
-    # one lock from inputs.json to the archive's record: a resource registered meanwhile (another request) would be in the
+    # one lock from the checks to the archive's record: a resource registered meanwhile (another request) would be in the
     # ZIP but not in licenses.json. The lock is re-entrant, so the edits inside take it again.
     with pkg.locked():
+        m = pkg.load()
+        if not m.get("report"):
+            raise conflict("report_missing", "create the report first (PUT …/report)")
+        recorded(pkg)
+        report = validate_package(pkg)
+        if not report.valid:
+            raise conflict("package_invalid", "the package doesn't validate; fix it before archiving",
+                           {"errors": [e.model_dump(exclude_none=True) for e in report.errors][:50]})
         with pkg.edit() as m:  # inputs.json: the input list in the package database's format
             entries = [InputEntry(path=r.path, role=r.reprocrowd.role, note=r.reprocrowd.note, used=r.reprocrowd.used,
                                   archive=m.get(r.reprocrowd.archive).path if r.reprocrowd.archive and m.get(r.reprocrowd.archive) else None)
@@ -140,6 +193,32 @@ def archive_path(pkg: Package) -> Path:
     if info is None or not pkg.path(info.path).exists():
         raise conflict("archive_missing", "create the archive first (PUT …/archive)")
     return pkg.path(info.path)
+
+
+def recorded(pkg: Package) -> tuple[Comparison | None, PackageVerdict | None]:
+    """What the report publishes, refused (``report_stale``) if the package has moved on: the comparison, and for original code
+    the verdict. A blocked original-code package has no results, so no comparison."""
+    if pkg.load().reprocrowd.track != "original_code":
+        return recorded_comparison(pkg), None
+    v = recorded_verdict(pkg)
+    if v.package_status == "blocked" and v.basis.results_sha256 is None:
+        if pkg.path(COMPARISON).exists():
+            raise conflict("report_stale", "there is a comparison but no results; regenerate the report and archive")
+        return None, v
+    return recorded_comparison(pkg), v
+
+
+def recorded_verdict(pkg: Package) -> PackageVerdict:
+    """The verdict published with the report, still the one the package gives, with the evidence published next to it."""
+    if not pkg.path("evidence/execution.json").exists():
+        raise conflict("report_stale", "there is no execution evidence; regenerate the report and archive")
+    v = verdict.require_current(pkg)
+    published, live = pkg.read_json("evidence/execution.json"), evidence.get(pkg)
+    latest = (live.run or {}).get("id")
+    if ((published.get("run") or {}).get("id") != latest or published.get("launch_basis") != live.launch_basis or
+            published.get("verdict_summary") != verdict.summary(v)):
+        raise conflict("report_stale", "the run, the code or the inputs changed since the report; regenerate the report and archive")
+    return v
 
 
 def recorded_comparison(pkg: Package) -> Comparison:

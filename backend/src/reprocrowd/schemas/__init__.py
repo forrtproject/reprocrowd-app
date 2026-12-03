@@ -15,7 +15,7 @@ from .comparison import Comparison
 from .evidence import ExecutionEvidence
 from .jobs import Job
 from .manifest import Manifest
-from .original_code import AttestationsFile, OriginalCodeSpec, RepairsFile
+from .original_code import AttestationsFile, OriginalCodeSpec, PackageVerdict, RepairsFile
 
 # name → (model, file it describes)
 SCHEMAS: dict[str, tuple[type[BaseModel], str]] = {
@@ -37,6 +37,7 @@ SCHEMAS: dict[str, tuple[type[BaseModel], str]] = {
     "original-code": (OriginalCodeSpec, "original_code.json"),
     "repairs": (RepairsFile, "repairs.json (local only, never archived)"),
     "attestations": (AttestationsFile, "attestations.json"),
+    "verdict": (PackageVerdict, "verdict.json (written with the report; also GET …/verdict)"),
 }
 
 

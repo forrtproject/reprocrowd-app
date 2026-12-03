@@ -1,0 +1,550 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/verdict.schema.json",
+  "title": "PackageVerdict (verdict.json (written with the report; also GET …/verdict))",
+  "$defs": {
+    "Blocker": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "no_author_code",
+            "unsupported_language",
+            "missing_runtime",
+            "missing_dependency",
+            "missing_input",
+            "private_data",
+            "license_restricted",
+            "entrypoint_failed",
+            "inaccessible_output",
+            "isolation_unavailable",
+            "rds_requires_sandbox",
+            "unverified_extraction"
+          ],
+          "title": "Code",
+          "type": "string"
+        },
+        "detail": {
+          "title": "Detail",
+          "type": "string"
+        },
+        "entrypoint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Entrypoint"
+        },
+        "target_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Target Ids",
+          "type": "array"
+        },
+        "origin": {
+          "default": "declared",
+          "enum": [
+            "backend",
+            "declared"
+          ],
+          "title": "Origin",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "detail"
+      ],
+      "title": "Blocker",
+      "type": "object"
+    },
+    "ClaimVerdict": {
+      "additionalProperties": false,
+      "properties": {
+        "target_id": {
+          "title": "Target Id",
+          "type": "string"
+        },
+        "external_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "External Id"
+        },
+        "type": {
+          "enum": [
+            "number",
+            "categorical",
+            "table",
+            "figure"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "verified",
+            "verified_within_rounding",
+            "different_specification",
+            "unverifiable_blocked",
+            "failed_verification"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "match_basis": {
+          "anyOf": [
+            {
+              "enum": [
+                "exact",
+                "rounded",
+                "tie",
+                "bound_satisfied",
+                "categorical_exact",
+                "figure_attested"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "verified claims: how the value matches the printed one",
+          "title": "Match Basis"
+        },
+        "bound_satisfied": {
+          "default": false,
+          "description": "the claim states a bound (p < .001), or a table contains one, and the value satisfies it",
+          "title": "Bound Satisfied",
+          "type": "boolean"
+        },
+        "provenance": {
+          "anyOf": [
+            {
+              "enum": [
+                "original_verbatim",
+                "original_compat_patch",
+                "original_semantic_patch",
+                "ported",
+                "reconstructed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "from the run and patch records of the entrypoint and everything upstream of it",
+          "title": "Provenance"
+        },
+        "entrypoint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Entrypoint"
+        },
+        "artifact_relpath": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Artifact Relpath"
+        },
+        "artifact_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Artifact Sha256"
+        },
+        "copied_from_workspace": {
+          "default": false,
+          "title": "Copied From Workspace",
+          "type": "boolean"
+        },
+        "blocker_code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "unverifiable claims: why, as a code",
+          "title": "Blocker Code"
+        },
+        "observed_raw": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the value as the authors' code wrote it",
+          "title": "Observed Raw"
+        },
+        "deviation": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "% deviation from the printed value, whatever the status",
+          "title": "Deviation"
+        },
+        "figure_attestation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FigureAttestation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "target_id",
+        "type",
+        "status",
+        "reason"
+      ],
+      "title": "ClaimVerdict",
+      "type": "object"
+    },
+    "FigureAttestation": {
+      "additionalProperties": false,
+      "properties": {
+        "target_id": {
+          "title": "Target Id",
+          "type": "string"
+        },
+        "attempt_job_id": {
+          "title": "Attempt Job Id",
+          "type": "string"
+        },
+        "original_figure_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Original Figure Sha256"
+        },
+        "reproduced_figure_sha256": {
+          "title": "Reproduced Figure Sha256",
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "match",
+            "mismatch"
+          ],
+          "title": "Verdict",
+          "type": "string"
+        },
+        "attested_by": {
+          "title": "Attested By",
+          "type": "string"
+        },
+        "attested_at": {
+          "format": "date-time",
+          "title": "Attested At",
+          "type": "string"
+        },
+        "note": {
+          "default": "",
+          "title": "Note",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target_id",
+        "attempt_job_id",
+        "reproduced_figure_sha256",
+        "verdict",
+        "attested_by",
+        "attested_at"
+      ],
+      "title": "FigureAttestation",
+      "type": "object"
+    },
+    "VerdictBasis": {
+      "additionalProperties": false,
+      "description": "What the verdict was computed from. A verdict whose basis no longer matches the package is out of date.",
+      "properties": {
+        "policy": {
+          "const": "reprocrowd-verdict/1",
+          "default": "reprocrowd-verdict/1",
+          "title": "Policy",
+          "type": "string"
+        },
+        "compare_policy": {
+          "default": "reprocrowd-compare/4",
+          "title": "Compare Policy",
+          "type": "string"
+        },
+        "results_schema_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Results Schema Sha256"
+        },
+        "target_set_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target Set Sha256"
+        },
+        "original_code_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Original Code Sha256"
+        },
+        "attempt_job_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Attempt Job Id"
+        },
+        "results_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Results Sha256"
+        },
+        "attestations_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Attestations Sha256"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "created_at"
+      ],
+      "title": "VerdictBasis",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "verdict.json (written with the report; also GET …/verdict). Counts of claims verified by running the authors' own code; the\nexploratory comparison is kept apart from it, in comparison.json.",
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "policy": {
+      "const": "reprocrowd-verdict/1",
+      "default": "reprocrowd-verdict/1",
+      "title": "Policy",
+      "type": "string"
+    },
+    "track": {
+      "const": "original_code",
+      "default": "original_code",
+      "title": "Track",
+      "type": "string"
+    },
+    "package_status": {
+      "enum": [
+        "reproduced_original",
+        "reproduced_with_compat_patches",
+        "partial_reproduction",
+        "blocked",
+        "failed_reproduction",
+        "inconclusive",
+        "stale_or_invalid"
+      ],
+      "title": "Package Status",
+      "type": "string"
+    },
+    "reason": {
+      "title": "Reason",
+      "type": "string"
+    },
+    "basis": {
+      "$ref": "#/$defs/VerdictBasis"
+    },
+    "total_targets": {
+      "title": "Total Targets",
+      "type": "integer"
+    },
+    "disabled_targets": {
+      "description": "targets disabled when the targets were frozen; not in the total",
+      "items": {
+        "type": "string"
+      },
+      "title": "Disabled Targets",
+      "type": "array"
+    },
+    "counts": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "description": "number of targets per status, all five listed",
+      "propertyNames": {
+        "enum": [
+          "verified",
+          "verified_within_rounding",
+          "different_specification",
+          "unverifiable_blocked",
+          "failed_verification"
+        ]
+      },
+      "title": "Counts",
+      "type": "object"
+    },
+    "figures_pending_visual": {
+      "default": 0,
+      "title": "Figures Pending Visual",
+      "type": "integer"
+    },
+    "provenance_counts": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "title": "Provenance Counts",
+      "type": "object"
+    },
+    "blockers": {
+      "items": {
+        "$ref": "#/$defs/Blocker"
+      },
+      "title": "Blockers",
+      "type": "array"
+    },
+    "confined": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "every step of the run was confined by an OS sandbox; null: no run",
+      "title": "Confined"
+    },
+    "claim_determinism_status": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Claim Determinism Status"
+    },
+    "claims": {
+      "items": {
+        "$ref": "#/$defs/ClaimVerdict"
+      },
+      "title": "Claims",
+      "type": "array"
+    }
+  },
+  "required": [
+    "package_status",
+    "reason",
+    "basis",
+    "total_targets",
+    "counts"
+  ],
+  "type": "object"
+}

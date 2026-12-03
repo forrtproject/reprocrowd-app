@@ -5,6 +5,7 @@ in its outputs.
 - repairs.json: proposed and approved patches to author code. Local only: it holds author source lines, so it is never a
   resource and never archived. REPRODUCTION-NOTES.txt discloses the approved patches without source lines
 - attestations.json: figure comparisons made by a person after a run
+- verdict.json: the fail-closed verdict, written with the report
 - DiscoveryReport: what a static scan of the inputs found (an API response; not stored)
 """
 from __future__ import annotations
@@ -352,3 +353,66 @@ class AttestationsFile(Model):
 
     schema_version: Literal["1.0"] = "1.0"
     figures: list[FigureAttestation] = Field(default_factory=list)
+
+
+# ---------- verdict ----------
+
+VerdictPolicy = Literal["reprocrowd-verdict/1"]
+ClaimStatus = Literal["verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification"]
+MatchBasis = Literal["exact", "rounded", "tie", "bound_satisfied", "categorical_exact", "figure_attested"]
+PackageStatus = Literal["reproduced_original", "reproduced_with_compat_patches", "partial_reproduction", "blocked", "failed_reproduction",
+                        "inconclusive", "stale_or_invalid"]
+
+
+class ClaimVerdict(Model):
+    target_id: str
+    external_id: str | None = None
+    type: Literal["number", "categorical", "table", "figure"]
+    status: ClaimStatus
+    reason: str
+    match_basis: MatchBasis | None = Field(default=None, description="verified claims: how the value matches the printed one")
+    bound_satisfied: bool = Field(default=False, description="the claim states a bound (p < .001), or a table contains one, and the value satisfies it")
+    provenance: ProvenanceClass | None = Field(default=None, description="from the run and patch records of the entrypoint and everything upstream of it")
+    entrypoint: str | None = None
+    artifact_relpath: str | None = None
+    artifact_sha256: str | None = None
+    copied_from_workspace: bool = False
+    blocker_code: str | None = Field(default=None, description="unverifiable claims: why, as a code")
+    observed_raw: str | None = Field(default=None, description="the value as the authors' code wrote it")
+    deviation: float | None = Field(default=None, description="% deviation from the printed value, whatever the status")
+    figure_attestation: FigureAttestation | None = None
+
+
+class VerdictBasis(Model):
+    """What the verdict was computed from. A verdict whose basis no longer matches the package is out of date."""
+
+    policy: VerdictPolicy = "reprocrowd-verdict/1"
+    compare_policy: str = "reprocrowd-compare/4"
+    results_schema_sha256: str | None = None
+    target_set_sha256: str | None = None
+    original_code_sha256: str | None = None
+    attempt_job_id: str | None = None
+    results_sha256: str | None = None
+    attestations_sha256: str | None = None
+    created_at: datetime
+
+
+class PackageVerdict(Model):
+    """verdict.json (written with the report; also GET …/verdict). Counts of claims verified by running the authors' own code; the
+    exploratory comparison is kept apart from it, in comparison.json."""
+
+    schema_version: Literal["1.0"] = "1.0"
+    policy: VerdictPolicy = "reprocrowd-verdict/1"
+    track: Literal["original_code"] = "original_code"
+    package_status: PackageStatus
+    reason: str
+    basis: VerdictBasis
+    total_targets: int
+    disabled_targets: list[str] = Field(default_factory=list, description="targets disabled when the targets were frozen; not in the total")
+    counts: dict[ClaimStatus, int] = Field(description="number of targets per status, all five listed")
+    figures_pending_visual: int = 0
+    provenance_counts: dict[str, int] = Field(default_factory=dict)
+    blockers: list[Blocker] = Field(default_factory=list)
+    confined: bool | None = Field(default=None, description="every step of the run was confined by an OS sandbox; null: no run")
+    claim_determinism_status: str | None = None
+    claims: list[ClaimVerdict] = Field(default_factory=list)

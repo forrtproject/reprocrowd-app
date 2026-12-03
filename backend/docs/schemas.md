@@ -29,6 +29,12 @@ File: `schemas/execution-evidence.schema.json`
 | `log_path` | string \| null |  |  |
 | `log_truncated` | boolean |  | default `False` |
 | `log_sha256` | string \| null |  |  |
+| `launch_basis` | map of string \| null |  | original code: hashes of the files a run would be launched from now |
+| `verdict_summary` | object \| null |  | original code: from verdict.json, if it is up to date |
+| `environment_snapshot` | object \| null |  |  |
+| `applied_patches` | list of object |  |  |
+| `entrypoints` | list of [EntrypointRunRecord](#entrypointrunrecord) |  |  |
+| `claim_determinism` | [DeterminismCheck](#determinismcheck) \| null |  |  |
 
 ### DeterminismCheck
 
@@ -55,6 +61,26 @@ One difference observed between two consecutive runs of the master script.
 | `detail` | string | yes |  |
 | `max_rel_diff` | number \| null |  | largest relative numeric change between runs, if numeric |
 | `looks_like_clock` | boolean |  | heuristic: the difference looks like a clock/timestamp reading; default `False` |
+
+### EntrypointRunRecord
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `id` | string | yes |  |
+| `path` | string | yes |  |
+| `staged_path` | string | yes |  |
+| `runner` | string | yes |  |
+| `status` | `"succeeded"` \| `"failed"` \| `"blocked"` \| `"skipped"` \| `"timeout"` \| `"cancelled"` | yes |  |
+| `exit_code` | integer \| null |  |  |
+| `duration_ms` | integer \| null |  |  |
+| `sentinel_ok` | boolean \| null |  |  |
+| `blocker_code` | string \| null |  |  |
+| `error` | string \| null |  |  |
+| `log_path` | string \| null |  |  |
+| `artifacts` | map of string |  |  |
+| `copied_from_workspace` | list of string |  |  |
+| `provenance` | `"original_verbatim"` \| `"original_compat_patch"` \| `"original_semantic_patch"` \| null |  |  |
+| `applied_patch_ids` | list of string |  |  |
 
 ### Ref
 
@@ -94,8 +120,13 @@ Clean-room settings applied to the script run (honest record, not an OS containe
 | `target` | string | yes |  |
 | `refs` | list of [Ref](#ref) | yes |  |
 | `step` | string \| null |  |  |
-| `step_evidence` | `"declared_matches_plan"` \| `"declared_conflicts_plan"` \| `"declared_unchecked"` \| `"planned_only"` \| `"none"` | yes |  |
+| `step_evidence` | `"declared_matches_plan"` \| `"declared_conflicts_plan"` \| `"declared_unchecked"` \| `"planned_only"` \| `"none"` \| `"extracted"` \| `"extraction_failed"` \| `"not_extracted"` | yes | recreation: the plan step the output names, against the plan; original code (the last three): the backend's extraction from the files the entrypoint wrote |
 | `level` | `"process"` |  | default `process` |
+| `artifact_relpath` | string \| null |  | original code: the file the value was read from |
+| `artifact_sha256` | string \| null |  |  |
+| `copied_from_workspace` | boolean \| null |  |  |
+| `provenance` | string \| null |  |  |
+| `error_code` | string \| null |  |  |
 
 ## `datapackage`: datapackage.json
 
@@ -855,26 +886,6 @@ jobs/<id>.json
 | `todo` | [TodoStatus](#todostatus) | yes |  |
 | `git_note` | string \| null |  | why git was skipped, if it was |
 
-### EntrypointRunRecord
-
-| Field | Type | Req. | Description |
-|---|---|---|---|
-| `id` | string | yes |  |
-| `path` | string | yes |  |
-| `staged_path` | string | yes |  |
-| `runner` | string | yes |  |
-| `status` | `"succeeded"` \| `"failed"` \| `"blocked"` \| `"skipped"` \| `"timeout"` \| `"cancelled"` | yes |  |
-| `exit_code` | integer \| null |  |  |
-| `duration_ms` | integer \| null |  |  |
-| `sentinel_ok` | boolean \| null |  |  |
-| `blocker_code` | string \| null |  |  |
-| `error` | string \| null |  |  |
-| `log_path` | string \| null |  |  |
-| `artifacts` | map of string |  |  |
-| `copied_from_workspace` | list of string |  |  |
-| `provenance` | `"original_verbatim"` \| `"original_compat_patch"` \| `"original_semantic_patch"` \| null |  |  |
-| `applied_patch_ids` | list of string |  |  |
-
 ### FailureHint
 
 Actionable hint parsed from a failed run's log.
@@ -1176,3 +1187,67 @@ attestations.json
 | `attested_by` | string | yes |  |
 | `attested_at` | string (date-time) | yes |  |
 | `note` | string |  | default `` |
+
+## `verdict`: verdict.json (written with the report; also GET …/verdict)
+
+File: `schemas/verdict.schema.json`
+
+### Root
+
+verdict.json (written with the report; also GET …/verdict). Counts of claims verified by running the authors' own code; the
+exploratory comparison is kept apart from it, in comparison.json.
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `schema_version` | `"1.0"` |  | default `1.0` |
+| `policy` | `"reprocrowd-verdict/1"` |  | default `reprocrowd-verdict/1` |
+| `track` | `"original_code"` |  | default `original_code` |
+| `package_status` | `"reproduced_original"` \| `"reproduced_with_compat_patches"` \| `"partial_reproduction"` \| `"blocked"` \| `"failed_reproduction"` \| `"inconclusive"` \| `"stale_or_invalid"` | yes |  |
+| `reason` | string | yes |  |
+| `basis` | [VerdictBasis](#verdictbasis) | yes |  |
+| `total_targets` | integer | yes |  |
+| `disabled_targets` | list of string |  | targets disabled when the targets were frozen; not in the total |
+| `counts` | map of integer | yes | number of targets per status, all five listed |
+| `figures_pending_visual` | integer |  | default `0` |
+| `provenance_counts` | map of integer |  |  |
+| `blockers` | list of [Blocker](#blocker) |  |  |
+| `confined` | boolean \| null |  | every step of the run was confined by an OS sandbox; null: no run |
+| `claim_determinism_status` | string \| null |  |  |
+| `claims` | list of [ClaimVerdict](#claimverdict) |  |  |
+
+### ClaimVerdict
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `target_id` | string | yes |  |
+| `external_id` | string \| null |  |  |
+| `type` | `"number"` \| `"categorical"` \| `"table"` \| `"figure"` | yes |  |
+| `status` | `"verified"` \| `"verified_within_rounding"` \| `"different_specification"` \| `"unverifiable_blocked"` \| `"failed_verification"` | yes |  |
+| `reason` | string | yes |  |
+| `match_basis` | `"exact"` \| `"rounded"` \| `"tie"` \| `"bound_satisfied"` \| `"categorical_exact"` \| `"figure_attested"` \| null |  | verified claims: how the value matches the printed one |
+| `bound_satisfied` | boolean |  | the claim states a bound (p < .001), or a table contains one, and the value satisfies it; default `False` |
+| `provenance` | `"original_verbatim"` \| `"original_compat_patch"` \| `"original_semantic_patch"` \| `"ported"` \| `"reconstructed"` \| null |  | from the run and patch records of the entrypoint and everything upstream of it |
+| `entrypoint` | string \| null |  |  |
+| `artifact_relpath` | string \| null |  |  |
+| `artifact_sha256` | string \| null |  |  |
+| `copied_from_workspace` | boolean |  | default `False` |
+| `blocker_code` | string \| null |  | unverifiable claims: why, as a code |
+| `observed_raw` | string \| null |  | the value as the authors' code wrote it |
+| `deviation` | number \| null |  | % deviation from the printed value, whatever the status |
+| `figure_attestation` | [FigureAttestation](#figureattestation) \| null |  |  |
+
+### VerdictBasis
+
+What the verdict was computed from. A verdict whose basis no longer matches the package is out of date.
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `policy` | `"reprocrowd-verdict/1"` |  | default `reprocrowd-verdict/1` |
+| `compare_policy` | string |  | default `reprocrowd-compare/4` |
+| `results_schema_sha256` | string \| null |  |  |
+| `target_set_sha256` | string \| null |  |  |
+| `original_code_sha256` | string \| null |  |  |
+| `attempt_job_id` | string \| null |  |  |
+| `results_sha256` | string \| null |  |  |
+| `attestations_sha256` | string \| null |  |  |
+| `created_at` | string (date-time) | yes |  |

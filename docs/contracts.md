@@ -6,7 +6,7 @@ This is the implemented contract for the desktop app, its FastAPI service and `r
 
 **Track B: recreation** is the implemented workflow: article + published data → reviewed targets and methods → generated analysis → run → comparison → report/archive → reviewed deposit. New packages record `track: "recreation"`. Packages created before this field stay `null` (unspecified); the app does not retroactively certify their method.
 
-**Track A: original code** remains deferred in [#45](https://github.com/forrtproject/reprocrowd-app/issues/45). Creating a package with `track: "original_code"` returns 422 `track_unavailable` before creating a folder. No original-entry-point runner is supplied.
+**Track A: original code** runs the authors' own code unchanged (or with approved, disclosed repairs) and looks the reported results up in its outputs; see [below](#track-a-original-code). Create a package with `track: "original_code"` (`rc package create --track original_code`). A package's track never changes: adopting one with the other track returns 409 `track_mismatch`.
 
 Author-code inputs are omitted from action-extraction listings, generated plan inputs, script headers and coding-agent prompts. They can remain readable in the working folder. Each codegen job records `code_context` and `code_files_on_disk`. This is an exclusion from supplied context, not verified blinding or an OS sandbox. Review generated code and research assumptions before interpreting results.
 
@@ -23,7 +23,7 @@ Policy `reprocrowd-compare/3`, mode `either_direction_at_ties`:
 - `=` and `~` match only at the chosen precision. `<=` and `>=` compare rounded sides, accepting either tie direction (`≤ .05` matches 0.055 but not 0.0551). Strict `<` and `>` compare unrounded sides and never return `within`.
 - Lukas chose this rule on 15 November 2026; it replaces `reprocrowd-compare/2` (exact binary value, half-even only). Comparisons recorded under `/2` keep that policy name until their report is regenerated.
 - `within` is a separate exploratory relative tolerance, default 5%; it is not an exact match. For `~10.0`, a value of 10.4 is `within`, not `match`. Counts from old reports may change when regenerated.
-- Reports and deposit descriptions count exact matches and within-tolerance results separately. Their denominator excludes figures, which need visual comparison. `ReportResult.reproduced` remains match + within for compatibility; `matched` and `within` are also returned.
+- Reports and deposit descriptions count exact matches and within-tolerance results separately. Their denominator excludes figures, which need visual comparison. `ReportResult.reproduced` counts matches only (`matched` of the non-figure targets); `within` is returned separately.
 - Generated analyses must write unrounded values. R instructions require `jsonlite::write_json(..., auto_unbox = TRUE, digits = NA)`; the default four digits would destroy precision before comparison. The prompt is guidance, not proof that a live agent complied.
 
 `GET /v1/packages/{id}/comparison` computes a live comparison. `PUT …/report` writes **comparison.json** with the settings, policy and hashes of `outputs/results.json` and `results_schema.json`. Archive, Zenodo and database submission consume this recorded comparison. Changed results/targets, a newer recorded run, or scripts/inputs whose changed/added status no longer matches the recorded `evidence/execution.json` return 409 `report_stale`; regenerate report then archive. A report made before comparisons were recorded with hashes also returns `report_stale`: regenerate it. All clients use the same service; a benchmark does not need to reproduce these rules independently.
@@ -37,6 +37,43 @@ A run's existing `jobs/<id>.json` now includes a hash snapshot of the scripts/co
 An output's `step` is a declaration. A matching plan link is labelled `declared_matches_plan`; an unknown or nonproducing step gives a warning and `declared_conflicts_plan`. Missing declarations may be `planned_only` or `none`. Every target has evidence level `process`: a successful exit does not independently establish which scientific procedure produced a value.
 
 Report generation registers `evidence/execution.json` and `evidence/run.log` so both are included in the ZIP. Logs over 5 MiB retain their tail and record truncation; the recorded SHA-256 is for the full log. Source passage permalinks in `report.html` and machine-readable target `refs` resolve to extraction/item IDs. The report and evidence name the same latest run.
+
+## Track A: original code
+
+Background and remaining work: [#45](https://github.com/forrtproject/reprocrowd-app/issues/45). Endpoints and schemas are in `backend/docs`.
+
+- **Set-up** (`original_code.json`): source bundle and its licence, entrypoints, declarative extraction mappings, quarantined author outputs and declared blockers. Saving it freezes the targets. Mappings written by a model, or with the outputs visible, need a person's confirmation, which is bound to the frozen targets and the mapping's content.
+- **Repairs** change staged copies, never `inputs/`. `path_portability`, `encoding`, `non_interactive` and `output_dir_creation` may count as not changing outputs only if a structural check (`portability.py`) accepts them, when proposed, when approved and at every launch; anything else returns 422 `patch_requires_output_changing` until it is marked as output-changing. The checks read R, R Markdown/Quarto R chunks and Python (`path_portability` also Stata), and accept only: folders created by whole added statements with literal relative paths; literal encodings added to recognised reading or writing calls; standalone interactive calls removed, commented out or guarded. `repairs.json` stays on the machine. `REPRODUCTION-NOTES.txt`, which is archived, discloses the approved repairs with hashes and line numbers and without source lines.
+- **Runs** are staged copies in fresh folders. `[run] enforce_sandbox` (default true) requires the OS sandbox on macOS and Linux (409 `isolation_unavailable` without it, unless the run allows it: `rc run --allow-unconfined`); on Windows there is no OS sandbox yet. Unconfined runs show every result, but the package's verdict is at most `inconclusive`, except that a failed claim still makes it `failed_reproduction`.
+
+### Three lifetimes of evidence
+
+| Evidence | Contents | What a change does |
+|---|---|---|
+| Launch basis (`RunResult.snapshot`) | `results_schema.json`, `original_code.json`, `repairs.json`, `REPRODUCTION-NOTES.txt`, used inputs | makes the run stale |
+| Attempt (`jobs/<id>/`, local) | entrypoint records, artifact hashes, extractions, `outputs/results.json` | an edit makes the verdict `stale_or_invalid` |
+| Review | `attestations.json` | makes the report stale (409 `report_stale` on archiving), never the run |
+
+`original_code.json` is launch evidence, so confirming a mapping after a run makes that run stale: run again. A figure attestation (`PUT …/figures/{target}/attestation`, `rc figures attest`) is bound to the run and the hashes of both figures.
+
+### Verdict (`reprocrowd-verdict/1`)
+
+`GET …/verdict` computes it; `PUT …/report` also writes `verdict.json`. It always compares with `reprocrowd-compare/4`, rounding as reported and tolerance 0, whatever the report's settings, and takes provenance only from the backend's run and patch records. Each claim stops at the first tier that applies:
+
+1. the package doesn't validate, the run is stale, or its records or results were changed → `unverifiable_blocked` (`stale_or_invalid`)
+2. no entrypoint can be run, the claim's entrypoint didn't succeed, or a declared `private_data`, `license_restricted`, `missing_input` or `inaccessible_output` covers it → `unverifiable_blocked`
+3. no mapping, a failed extraction, a file copied from the workspace, an unconfirmed mapping, a missing or incomparable value, a table with such a cell (`incomplete_table_extraction`), or an output that states a bound where a value is needed (`bound_in_output`) → `unverifiable_blocked`
+4. an output-changing patch upstream, or an intermediate file shipped by the authors → `different_specification`
+5. an attested specification difference → `different_specification` (the deviation is reported)
+6. a figure without a valid attestation → `unverifiable_blocked` (`figure_pending_visual`)
+7. a deviation, or a figure attested as a mismatch → `failed_verification` ("did not reproduce in this environment"); the exploratory `within` never verifies
+8. otherwise `verified` (equal to the printed value, a satisfied bound, equal text, an attested figure) or `verified_within_rounding` (equal after rounding, or at a tie)
+
+The package's status is the first that applies: `stale_or_invalid`; `blocked` (nothing can be run, or every claim stops at tier 2); `failed_reproduction` (any failed claim); `inconclusive` (no targets, no run, unconfined, not two identical runs, nothing verified); `reproduced_original`; `reproduced_with_compat_patches`; `partial_reproduction`.
+
+### Blocked reports, archives and redistribution
+
+A blocked package gets a report, `verdict.json` and an archive without `outputs/results.json` and `comparison.json`. The archive leaves out run logs, which can quote the authors' source or data. Deposits, pilots and submissions need a run that succeeded, so a package that was never run stays local (409 `run_not_succeeded`). If `license_info.redistribution_allowed` is `no` or `restricted`, Zenodo deposits and pilots always leave out `inputs`, and an explicit `exclude` without it, or a submission to the package database, which takes the whole archive, returns 409 `redistribution_restricted`. Pilots of original-code packages carry their own disclaimer and the verdict next to the comparison's counts; the pilots repository's Action reads both from the ZIP, and needs the current `pilot_copy.py`.
 
 ## Providers: small profiles, one process contract
 

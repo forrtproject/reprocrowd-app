@@ -6,7 +6,7 @@ up in OpenAlex by DOI at that moment (never from local fields); the database ans
 where the user signs in and confirms. ``status`` polls whether that happened.
 
 Preconditions: a DOI, a run of the master script that succeeded, a current report (its recorded comparison and
-evidence still match the results, targets, scripts and inputs: ``report.recorded_comparison``), and an archive that
+evidence still match the results, targets, scripts and inputs: ``report.recorded``), and an archive that
 is up to date (its datapackage.json lists the same resources as the package now).
 
 A caller may pass the user's own database token (obtained by the client from the database's sign-in); it is
@@ -23,11 +23,11 @@ from typing import Any
 
 import httpx
 
-from . import __version__, jobs, licensing, openalex
+from . import __version__, jobs, licensing, openalex, verdict
 from .config import settings
 from .errors import ApiError, conflict, not_found
 from .package import MANIFEST, Package
-from .report import archive_path, recorded_comparison
+from .report import archive_path, recorded
 from .schemas.common import Identifier, now
 from .schemas.manifest import Submission
 
@@ -114,8 +114,9 @@ class Prepared:
             raise conflict("no_doi", "only packages for a paper with a DOI can be submitted")
         runs = [j for j in jobs.list_jobs(pkg) if j.type == "run"]
         if not runs or runs[-1].status != "succeeded":
-            raise conflict("run_not_succeeded", "the last run of the master script must have succeeded (POST …/jobs {type: run})")
-        self.cmp = recorded_comparison(pkg)
+            what = "authors' code (a blocked package stays local)" if m.reprocrowd.track == "original_code" else "master script"
+            raise conflict("run_not_succeeded", f"the last run of the {what} must have succeeded (POST …/jobs {{type: run}})")
+        self.cmp, self.verdict = recorded(pkg)  # original code: a verdict, and no comparison if the package is blocked
         _check_archive(pkg)
         try:
             work = openalex.fetch_work(Identifier(scheme="doi", value=doi))
@@ -134,6 +135,9 @@ class Prepared:
 
 def submit(pkg: Package, note: str = "", token: str | None = None) -> Submission:
     url = base()
+    if licensing.redistribution_restricted(pkg):
+        raise conflict("redistribution_restricted", "the package database takes the whole archive, and the source's licence doesn't allow "
+                       "redistributing the inputs in it; deposit on Zenodo or submit a pilot without them instead")
     p = Prepared(pkg)
     verify_archive_contents(pkg)
     m, doi, work, tpl = p.m, p.doi, p.work, p.template
@@ -144,7 +148,7 @@ def submit(pkg: Package, note: str = "", token: str | None = None) -> Submission
         "authors": ", ".join(p.authors),
         "year": p.year,
         "venue": p.venue,
-        "summary": {"statuses": p.cmp.summary},
+        "summary": {"statuses": p.cmp.summary if p.cmp else {}} | ({"track": "original_code", "verdict": verdict.summary(p.verdict)} if p.verdict else {}),
         "template": tpl.label if tpl else None,
         "command": tpl.command if tpl else None,
         "note": note or None,

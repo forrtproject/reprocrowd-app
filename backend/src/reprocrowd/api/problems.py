@@ -8,7 +8,6 @@ from pydantic import BaseModel, ConfigDict, Field
 CATALOG: dict[str, tuple[int, str]] = {
     # requests
     "target_contradiction": (422, "Printed number, value, comparator or precision contradict each other"),
-    "track_unavailable": (422, "Original-code reproduction is deferred (issue #45); use recreation"),
     "report_stale": (409, "Results or targets changed; regenerate the report and archive"),
     "exec_restriction_unsupported": (409, "This profile cannot restrict analysis execution"),
     "request_invalid": (422, "The request body or parameters don't match the API schema"),
@@ -77,6 +76,8 @@ CATALOG: dict[str, tuple[int, str]] = {
     "isolation_unavailable": (409, "The required sandbox isn't available on this machine"),
     "original_code_blocked": (409, "The authors' code can't be run; see the blockers"),
     "staging_collision": (409, "Two inputs would be staged at the same path"),
+    "figure_not_reproduced": (409, "The latest run has no reproduced figure for this target"),
+    "attestation_stale": (409, "The figure changed since it was looked at"),
     "redistribution_restricted": (409, "The source's licence doesn't allow redistributing the inputs"),
     # scripts
     "unknown_template": (400, "No such master-script template"),
@@ -97,7 +98,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "database_unreachable": (502, "The package database could not be reached"),
     "database_error": (502, "The package database returned an unexpected answer"),
     "no_doi": (409, "Only packages for a paper with a DOI can be submitted"),
-    "run_not_succeeded": (409, "The last run of the master script must have succeeded"),
+    "run_not_succeeded": (409, "The last run (of the master script, or the authors' code) must have succeeded"),
     "archive_stale": (409, "The package changed since the archive was made"),
     "openalex_record_missing": (409, "No OpenAlex record (with a title) for the DOI"),
     "duplicate_submission": (409, "An identical package was submitted before"),

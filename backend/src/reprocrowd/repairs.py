@@ -21,7 +21,7 @@ from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
 from .inputs import guess_role
 from .original_code import bundle_fingerprint, file_digest, load_spec, require_track, resolve_entrypoint, staging_map, used_inputs
 from .package import Package, atomic_write, dump_json
-from .portability import NotPathOnly, PathChange, path_changes
+from .portability import NotMechanical, PathChange, path_changes, verify_mechanical
 from .schemas.common import now
 from .schemas.manifest import CONTROL_CHARS, OtherMeta, Resource
 from .schemas.original_code import MECHANICAL, LineEdit, RepairPatch, RepairsFile
@@ -131,13 +131,14 @@ def apply_approved(pkg: Package) -> dict[str, bytes]:
                 raise conflict("patch_stale", f"{path} or patch {p.id} changed since the patch was approved", {"patch": p.id})
             if p.bundle_fingerprint != bundle:
                 raise conflict("patch_stale", f"the inputs changed since patch {p.id} was approved", {"patch": p.id})
-            if p.category == "path_portability" and not p.output_changing:
-                # Where files are staged and scripts run isn't part of the approval, and decides what a path names.
+            if not p.output_changing:
+                # Where files are staged and scripts run isn't part of the approval, and decides what a path names. The rules for
+                # what may claim not to change outputs can also have become stricter since.
                 try:
                     _, _, input_sha = _checked(pkg, target_file=p.target_file, edits=p.edits, category=p.category, output_changing=False,
                                                working_dir=p.working_dir, target_input=p.target_input_resource)
                 except ApiError as e:
-                    raise conflict("patch_stale", f"patch {p.id} no longer names the same file: {e.message}", {"patch": p.id})
+                    raise conflict("patch_stale", f"patch {p.id} can no longer be applied as approved: {e.message}", {"patch": p.id})
                 if input_sha != p.target_input_sha256:
                     raise conflict("patch_stale", f"the input patch {p.id} points to changed", {"patch": p.id})
         # A person approved exactly this combination (the latest approval names all patches before it).
@@ -192,7 +193,7 @@ def verify_path_portability(pkg: Package, target_file: str, old: bytes, new: byt
     (a, _, _), (b, _, _) = decode(old), decode(new)
     try:
         found = path_changes(a, b, posixpath.splitext(target_file)[1])
-    except NotPathOnly as e:
+    except NotMechanical as e:
         raise _requires(str(e))
     spec = load_spec(pkg)
     staged = staging_map(pkg, spec)
@@ -275,6 +276,14 @@ def _checked(pkg: Package, *, target_file: str, edits: list[LineEdit], category:
         if target is None:
             raise _requires("target_input_resource must name the input the new path points to")
         verify_path_portability(pkg, target_file, old, new, working_dir, target)
+    elif not output_changing:
+        (a, encoding, _), (b, now_in, _) = decode(old), decode(new)
+        try:
+            if encoding != now_in:
+                raise NotMechanical("the encoding of the file itself changed")
+            verify_mechanical(category, a, b, posixpath.splitext(target_file)[1])
+        except NotMechanical as e:
+            raise _requires(str(e))
     return old, new, file_digest(pkg, target.path) if target else None
 
 

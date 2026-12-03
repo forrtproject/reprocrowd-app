@@ -7,7 +7,7 @@ Layers, top to bottom (empty ones are left out):
     extractions   full texts in the document schema
     passages      the sentences, figures and tables that steps and targets reference (text in the tooltip)
     steps …       the plan's steps, one layer per dependency depth
-    targets       coloured by comparison status; always final nodes (nothing depends on a target)
+    targets       coloured by comparison status (original code: by verdict); always final nodes (nothing depends on a target)
 
 Every edge points from what was used to what used it, so a target's ancestors are exactly the text, files
 and procedures behind it (``trace``). Nodes that lead to no target are left out. The diagram has a fixed width: a layer with more nodes than fit wraps
@@ -23,12 +23,15 @@ from typing import Any
 
 from .extractions import Passages, item_text
 from .schemas.comparison import STATUS_LABEL, Comparison
-from .schemas.exports import AnalysisPlan
+from .schemas.exports import AnalysisPlan, PlanStep
 from .schemas.manifest import Manifest
+from .schemas.original_code import OriginalCodeSpec
 
 COLORS = {"match": "#2e7d32", "within": "#b58900", "deviation": "#c62828", "missing": "#757575", "figure": "#1565c0",
           "unparsable": "#6a1b9a", "paper": "#37474f", "fulltext": "#5d4037", "data": "#455a64", "extraction": "#00695c",
-          "passage": "#8d6e63", "step": "#2a5aa0"}
+          "passage": "#8d6e63", "step": "#2a5aa0",
+          "verified": "#2e7d32", "verified_within_rounding": "#558b2f", "different_specification": "#6a1b9a",
+          "unverifiable_blocked": "#757575", "failed_verification": "#c62828"}
 
 WIDTH = 1040  # total width (fits the report column)
 LABEL_W = 92  # left column with layer names
@@ -82,7 +85,28 @@ class Graph:
         return out
 
 
-def build(m: Manifest, lookup: Passages, plan: AnalysisPlan, cmp: Comparison, outputs: dict[str, str | None],
+@dataclass(frozen=True)
+class TargetNode:
+    target: str
+    description: str
+    status: str
+    label: str
+
+
+def original_code_plan(spec: OriginalCodeSpec, staged: dict[str, str]) -> AnalysisPlan:
+    """The authors' enabled entrypoints as steps of the graph. Only the script itself is an input: which staged data files a
+    script reads isn't recorded."""
+    from .original_code import resolve_entrypoint
+
+    enabled = {e.id for e in spec.entrypoints if e.enabled}
+    return AnalysisPlan(steps=[
+        PlanStep(id=e.id, kind="analysis", summary=f"{e.path} ({e.runner})", inputs=[p] if (p := resolve_entrypoint(staged, e.path)) else [],
+                 depends_on=[d for d in e.depends_on if d in enabled],
+                 produces=list(dict.fromkeys([x.target_id for x in spec.mappings if x.entrypoint == e.id] + e.produces_targets)))
+        for e in spec.entrypoints if e.enabled])
+
+
+def build(m: Manifest, lookup: Passages, plan: AnalysisPlan, cmp: Comparison | list[TargetNode], outputs: dict[str, str | None],
           target_refs: dict[str, list[tuple[str, str]]]) -> Graph:
     nodes: dict[str, Node] = {}
 
@@ -143,9 +167,10 @@ def build(m: Manifest, lookup: Passages, plan: AnalysisPlan, cmp: Comparison, ou
             if s.kind != "results" or t not in produced_by:
                 produced_by[t] = s.id
     targets: list[Node] = []
-    for row in cmp.rows:
+    rows = cmp if isinstance(cmp, list) else [TargetNode(r.target, r.description, r.status, STATUS_LABEL[r.status]) for r in cmp.rows]
+    for row in rows:
         step = outputs.get(row.target) if outputs.get(row.target) in depth else produced_by.get(row.target)
-        n = Node("t:" + row.target, "target", f"{row.target} {row.description}", f"{row.target}: {row.description} ({STATUS_LABEL[row.status]})",
+        n = Node("t:" + row.target, "target", f"{row.target} {row.description}", f"{row.target}: {row.description} ({row.label})",
                  COLORS[row.status], ["s:" + step] if step else [], data={"id": row.target, "status": row.status})
         for extraction, item in target_refs.get(row.target, []):
             pid = passage(extraction, item)

@@ -18,6 +18,7 @@ from .package import MANIFEST, Package
 from .pilot_copy import THIRD_PARTY_KINDS  # one definition, also used by the pilots repository's Action
 from .schemas.exports import LicenseEntry, LicenseMap
 from .schemas.manifest import Resource
+from .schemas.original_code import SourceLicenseInfo
 
 POLICY = "reprocrowd-licensing/1"
 METADATA, OUTPUTS = "CC0-1.0", "CC-BY-4.0"
@@ -54,12 +55,30 @@ def paper_license(pkg: Package) -> str | None:
         return None
 
 
-def _entry(r: Resource, paper: str | None, doi: str | None) -> LicenseEntry:
+def source_license(pkg: Package) -> SourceLicenseInfo | None:
+    """What original_code.json records about the licence of the authors' code and data."""
+    from . import original_code
+
+    if pkg.load().reprocrowd.track != "original_code":
+        return None
+    try:
+        spec = original_code.load_spec(pkg)
+    except ValueError:  # unreadable: nothing is known to be allowed
+        return SourceLicenseInfo(redistribution_allowed="restricted")
+    return spec.source_bundle.license_info if spec else None
+
+
+def redistribution_restricted(pkg: Package) -> bool:
+    info = source_license(pkg)
+    return info is not None and info.redistribution_allowed in ("no", "restricted")
+
+
+def _entry(r: Resource, paper: str | None, doi: str | None, declared: str | None = None) -> LicenseEntry:
     kind = r.reprocrowd.kind
     if kind == "input":
         o = r.reprocrowd.origin
         src = getattr(o, "id", None) or getattr(o, "url", None)  # never a local path or file name: this file is public
-        return LicenseEntry(path=r.path, kind=kind, rights="third-party", license=None, source=src,
+        return LicenseEntry(path=r.path, kind=kind, rights="third-party", license=None, source_license=declared, source=src,
                             note="third-party or supplied by the user; the licence at the source applies, if known (not checked by ReproCrowd)")
     if kind in THIRD_PARTY:
         return LicenseEntry(path=r.path, kind=kind, rights="third-party", license=None, source_license=paper,
@@ -79,7 +98,8 @@ def license_map(pkg: Package) -> LicenseMap:
     doi = m.reprocrowd.identifiers.get("doi")
     paper = paper_license(pkg)
     files = [LicenseEntry(path=MANIFEST, kind="manifest", rights="ours", license=METADATA)]
-    files += [_entry(r, paper, doi) for r in m.resources if r.path != FILE]
+    info = source_license(pkg)
+    files += [_entry(r, paper, doi, (info.declared_license or None) if info else None) for r in m.resources if r.path != FILE]
     files.append(LicenseEntry(path=FILE, kind="export", rights="ours", license=METADATA))
     files.sort(key=lambda f: f.path)
     return LicenseMap(policy=POLICY, rules=rules(), paper_license=paper, files=files)

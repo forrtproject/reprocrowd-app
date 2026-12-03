@@ -14,6 +14,7 @@ from typing import Any, Optional
 
 import httpx
 import typer
+import typer.core
 
 app = typer.Typer(help="Client of the ReproCrowd API. Every command is one HTTP request and prints the JSON response; "
                   "errors go to stderr with exit code 1. Start the service with `rc serve`.",
@@ -136,8 +137,12 @@ app.add_typer(package, name="package")
 
 @package.command("create")
 def package_create(path: str, id: Optional[str] = typer.Option(None, "--id", help="DOI, OpenAlex W…, pmid:…, pmcid:…"),
-                   fetch: bool = typer.Option(False, help="query OpenAlex now"), adopt: bool = typer.Option(False, help="register an existing package")):
-    out(call("POST", "/packages", {"path": abspath(path), "identifier": id, "fetch_metadata": fetch, "adopt": adopt}))
+                   fetch: bool = typer.Option(False, help="query OpenAlex now"), adopt: bool = typer.Option(False, help="register an existing package"),
+                   track: Optional[str] = typer.Option(None, help="recreation (default) or original_code; an adopted package keeps its own")):
+    if track not in (None, "recreation", "original_code"):
+        raise typer.BadParameter("track must be recreation or original_code")
+    body = {"path": abspath(path), "identifier": id, "fetch_metadata": fetch, "adopt": adopt}
+    out(call("POST", "/packages", body | ({"track": track} if track else {})))
 
 
 @package.command("list")
@@ -478,9 +483,11 @@ def codegen(pkg: str, profile: Optional[str] = typer.Option(None, help="agent pr
 
 @app.command("run")
 def run_cmd(pkg: str, follow_: bool = typer.Option(True, "--follow/--detach", help="print the run log until it ends"),
-            runs: int = typer.Option(1, "--runs", min=1, max=2, help="1 (default) or 2 (run twice and check determinism)")):
-    """Run the master script with the template's command (a job), then check outputs/results.json."""
-    job = call("POST", f"/packages/{pkg}/jobs", {"type": "run", "runs": runs})
+            runs: int = typer.Option(1, "--runs", min=1, max=2, help="1 (default) or 2 (run twice and check determinism)"),
+            allow_unconfined: bool = typer.Option(False, "--allow-unconfined", help="original code: run without an OS sandbox if there is none; "
+                                                                                    "the verdict is then at most inconclusive")):
+    """Run the master script with the template's command, or the authors' code (a job), then check outputs/results.json."""
+    job = call("POST", f"/packages/{pkg}/jobs", {"type": "run", "runs": runs} | ({"allow_unconfined": True} if allow_unconfined else {}))
     if not follow_:
         out(job)
         return
@@ -493,7 +500,9 @@ def run_cmd(pkg: str, follow_: bool = typer.Option(True, "--follow/--detach", he
         typer.echo("failure hints:", err=True)
         for h in hints:
             typer.echo(f"  [{h['kind']}] {h['detail']} -> {h['suggestion']}", err=True)
-    if det := res.get("determinism"):
+    for e in res.get("entrypoints", []):
+        typer.echo(f"{e['id']} {e['staged_path']}: {e['status']}" + (f" ({e['blocker_code']})" if e.get("blocker_code") else ""), err=True)
+    if det := res.get("determinism") or res.get("claim_determinism"):
         typer.echo(f"determinism ({det['runs']} runs): {det['status']} — {det['summary']}", err=True)
         for d in det.get("differences", []):
             loc = d.get("target") or d.get("path") or d["kind"]
@@ -564,12 +573,113 @@ def compare_cmd(pkg: str, rounding: str = typer.Option("reported", help='"report
         typer.echo(f"results.json: {e}", err=True)
 
 
-@app.command("figures")
+class _FiguresGroup(typer.core.TyperGroup):
+    """``rc figures PKG [TARGET]`` stays short for ``rc figures get PKG [TARGET]``."""
+
+    def parse_args(self, ctx, args):
+        return super().parse_args(ctx, ["get", *args] if args and args[0] not in self.commands and args[0] != "--help" else args)
+
+
+fig = typer.Typer(help="Original figures, and how people judge the reproduced ones. `rc figures PKG [TARGET]` gets the originals.", cls=_FiguresGroup,
+                  no_args_is_help=True)
+app.add_typer(fig, name="figures")
+
+
+@fig.command("attest")
+def figures_attest(pkg: str, target: str, verdict: str = typer.Option(..., help="match or mismatch"),
+                   by: str = typer.Option(..., "--by", help="who compared the two figures"), note: str = "",
+                   reproduced_sha256: Optional[str] = typer.Option(None, help="the reproduced figure you looked at; another one is refused"),
+                   original_sha256: Optional[str] = typer.Option(None, help="the original figure you looked at; another one is refused")):
+    """Original code: record how the latest run's figure compares with the original."""
+    out(call("PUT", f"/packages/{pkg}/figures/{target}/attestation", {
+        "verdict": verdict, "attested_by": by, "note": note, "expected_reproduced_figure_sha256": reproduced_sha256,
+        "expected_original_figure_sha256": original_sha256}))
+
+
+@fig.command("attestations")
+def figures_attestations(pkg: str):
+    """Original code: the figure attestations."""
+    out(call("GET", f"/packages/{pkg}/figures/attestations"))
+
+
+@fig.command("get")
 def figures_cmd(pkg: str, target: Optional[str] = typer.Argument(None, help="one figure target; default: all"),
                 pdf: Optional[str] = typer.Option(None, help="PDF full text to use (default: found by hash or provenance)"), scale: float = 2.0):
     """Get the original figures of figure targets: as published, cropped from the PDF, or its page (shown in the report)."""
     body = {"pdf": pdf, "scale": scale}
     out(call("PUT", f"/packages/{pkg}/figures" + (f"/{target}" if target else ""), body))
+
+
+oc = typer.Typer(help="Original code (Track A): the authors' entrypoints, extraction mappings and blockers.", no_args_is_help=True)
+app.add_typer(oc, name="original-code")
+
+
+@oc.command("discover")
+def original_code_discover(pkg: str):
+    """Scan the inputs for the authors' code, without running it."""
+    out(call("POST", f"/packages/{pkg}/original-code:discover", timeout=300))
+
+
+@oc.command("get")
+def original_code_get(pkg: str):
+    """Print original_code.json."""
+    out(call("GET", f"/packages/{pkg}/original-code"))
+
+
+@oc.command("set")
+def original_code_set(pkg: str, json_file: Path = typer.Argument(..., help="original_code.json ('-' = stdin)")):
+    """Create or replace original_code.json. Freezes the targets, and makes earlier runs out of date."""
+    out(call("PUT", f"/packages/{pkg}/original-code", json.loads(read_text(json_file))))
+
+
+rp = typer.Typer(help="Original code: repairs, applied to copies of the authors' files.", no_args_is_help=True)
+app.add_typer(rp, name="repairs")
+
+
+@rp.command("list")
+def repairs_list(pkg: str):
+    """Repairs with their edits and the four fingerprints an approval names."""
+    out(call("GET", f"/packages/{pkg}/repairs"))
+
+
+@rp.command("propose")
+def repairs_propose(pkg: str, json_file: Path = typer.Argument(..., help="target_file, edits, category, rationale, … as JSON ('-' = stdin)")):
+    """Propose a repair."""
+    out(call("POST", f"/packages/{pkg}/repairs", json.loads(read_text(json_file))))
+
+
+@rp.command("approve")
+def repairs_approve(pkg: str, patch: str, by: str = typer.Option(..., "--by", help="who takes responsibility"),
+                    file_sha256: str = typer.Option(..., help="file_sha256, as reviewed (rc repairs list)"),
+                    bundle_fingerprint: str = typer.Option(..., help="bundle_fingerprint, as reviewed"),
+                    plan_fingerprint: str = typer.Option(..., help="plan_fingerprint, as reviewed"),
+                    composed_plan_fingerprint: str = typer.Option(..., help="composed_plan_fingerprint, as reviewed")):
+    """Approve exactly the repair you reviewed: anything that changed since is refused."""
+    out(call("POST", f"/packages/{pkg}/repairs/{patch}:approve", {
+        "attested_by": by, "expected_file_sha256": file_sha256, "expected_bundle_fingerprint": bundle_fingerprint,
+        "expected_plan_fingerprint": plan_fingerprint, "expected_composed_plan_fingerprint": composed_plan_fingerprint}))
+
+
+@rp.command("reject")
+def repairs_reject(pkg: str, patch: str):
+    """Reject a repair, or withdraw its approval."""
+    out(call("POST", f"/packages/{pkg}/repairs/{patch}:reject"))
+
+
+@app.command("verdict")
+def verdict_cmd(pkg: str, as_json: bool = typer.Option(False, "--json", help="the whole verdict")):
+    """Original code: the fail-closed verdict on the package as it is now."""
+    v = call("GET", f"/packages/{pkg}/verdict", timeout=300)
+    if as_json:
+        out(v)
+        return
+    typer.echo(f"{v['package_status']}: {v['reason']}")
+    typer.echo("  ".join(f"{k}: {n}/{v['total_targets']}" for k, n in v["counts"].items()))
+    for c in v["claims"]:
+        basis = f" [{c['match_basis']}]" if c.get("match_basis") else ""
+        typer.echo(f"{c['target_id']:6} {c['status']}{basis}  {c['reason']}")
+    for b in v["blockers"]:
+        typer.echo(f"blocker {b['code']} ({b['origin']}): {b['detail']}")
 
 
 @app.command("coordinates")
@@ -581,7 +691,7 @@ def coordinates_cmd(pkg: str):
 @app.command("report")
 def report_cmd(pkg: str, rounding: str = typer.Option("reported", help='"reported" or a number of decimals'), threshold: float = 5,
                open_: bool = typer.Option(False, "--open", help="open report.html in the browser")):
-    """Create the report (report.html, comparison.json)."""
+    """Create the report (report.html, comparison.json; original code: also verdict.json)."""
     r = call("PUT", f"/packages/{pkg}/report", {"rounding": rounding if rounding == "reported" else int(rounding), "threshold": threshold})
     out(r)
     if open_:
@@ -695,7 +805,7 @@ def _deposit_options(note: str, exclude: Optional[list[str]], include_all: bool,
     return body
 
 
-_EXCLUDE = typer.Option(None, "--exclude", help="leave out a group of files: paper, inputs (repeatable); default: paper unless openly licensed")
+_EXCLUDE = typer.Option(None, "--exclude", help="leave out a group of files: paper, inputs (repeatable); default: paper unless openly licensed, and inputs if their licence forbids redistribution")
 _ALL = typer.Option(False, "--include-all", help="upload everything")
 _CREATOR = typer.Option(None, "--creator", help='"Family, Given" (repeatable; default: [zenodo] creators)')
 _ORCID = typer.Option(None, "--orcid", help="ORCID of the creator at the same position")

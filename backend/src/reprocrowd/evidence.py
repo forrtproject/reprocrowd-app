@@ -1,5 +1,7 @@
 """Live and archived evidence of what the local process actually ran."""
 from . import jobs
+from .curation import load_frozen
+from .errors import ApiError
 from .package import Package, sha256_file, atomic_write
 from .schemas.common import now
 from .schemas.evidence import ExecutionEvidence, TargetEvidence
@@ -48,7 +50,10 @@ def get(pkg: Package) -> ExecutionEvidence:
             ev.added_since_run = sorted(set(current) - set(result.snapshot))
             ev.stale_hashes = {p: current.get(p) for p in sorted(set(ev.stale) | set(ev.added_since_run))}
             ev.stale_reason = None
-            ev.results_match_run = digest(pkg, RESULTS) == result.results_sha256 if result.results_sha256 else False
+            if ev.track == "original_code":  # a run that could compute nothing wrote no results, and there must be none
+                ev.results_match_run = digest(pkg, RESULTS) == result.results_sha256
+            else:
+                ev.results_match_run = digest(pkg, RESULTS) == result.results_sha256 if result.results_sha256 else False
             ev.determinism = result.claim_determinism or result.determinism
             ev.isolation = result.isolation
             ev.log_sha256 = result.log_sha256
@@ -64,6 +69,9 @@ def get(pkg: Package) -> ExecutionEvidence:
                       "exec_restriction": cg.request.get("exec_restriction", "unknown"),
                       "code_context": cg.request.get("code_context", "unknown"),
                       "code_files_on_disk": cg.request.get("code_files_on_disk", [])}
+    if ev.track == "original_code":
+        _original_code(pkg, ev, run)
+        return ev
     if not pkg.path("results_schema.json").exists():
         return ev
     plan = load_plan(pkg)
@@ -88,8 +96,47 @@ def get(pkg: Package) -> ExecutionEvidence:
     return ev
 
 
-def write(pkg: Package) -> ExecutionEvidence:
+def _original_code(pkg: Package, ev: ExecutionEvidence, run) -> None:
+    """What the latest run recorded about the authors' code, and where each target's value was read."""
+    from . import verdict
+    from .original_code import load_spec
+
+    ev.launch_basis = snapshot(pkg)
+    result = run.result if run and run.result and run.result.type == "run" else None
+    entries: dict[str, dict] = {}
+    if result:
+        ev.environment_snapshot, ev.claim_determinism = result.environment_snapshot, result.claim_determinism
+        # without the rationales, which can quote the authors' code: REPRODUCTION-NOTES.txt discloses them with such lines removed
+        ev.applied_patches = [{k: v for k, v in p.items() if k != "rationale"} for p in result.applied_patches]
+        ev.entrypoints = [e.model_copy(update={"error": verdict.public_text(pkg, e.error) if e.error else None}) for e in result.entrypoints]
+        try:
+            entries = {x["target_id"]: x for x in pkg.read_json(result.extraction_file or "")["entries"]}
+        except (ApiError, OSError, ValueError, KeyError, TypeError):
+            entries = {}  # verdict.evaluate reports it
+    try:
+        frozen, spec, saved = load_frozen(pkg), load_spec(pkg), verdict.recorded(pkg)
+    except ValueError:
+        return  # validation and the verdict report it
+    if saved and verdict.same_basis(saved.basis, verdict.basis(pkg)):
+        ev.verdict_summary = verdict.summary(saved)
+    mapped = {x.target_id: x for x in spec.mappings} if spec else {}
+    for t in frozen.results if frozen else []:
+        x, m = entries.get(t.id), mapped.get(t.id)
+        ev.targets.append(TargetEvidence(
+            target=t.id, refs=t.refs, step=m.entrypoint if m else None,
+            step_evidence="not_extracted" if x is None else "extracted" if x.get("ok") else "extraction_failed",
+            artifact_relpath=m.artifact_relpath if m else None, artifact_sha256=x.get("artifact_sha256") if x else None,
+            copied_from_workspace=x.get("copied_from_workspace") if x else None, provenance=x.get("provenance") if x else None,
+            error_code=x.get("error_code") if x else None))
+
+
+def write(pkg: Package, verdict_summary: dict | None = None) -> ExecutionEvidence:
+    """``verdict_summary``: of the verdict written with this evidence (original code)."""
     ev = get(pkg)
+    if ev.track == "original_code":
+        ev.verdict_summary = verdict_summary
+        # The log of the authors' code can quote their source (Stata echoes every command) and their data: it stays here.
+        ev.log_path = None
     if ev.log_path and pkg.path(ev.log_path).is_file():
         p = pkg.path(ev.log_path)
         ev.log_truncated = p.stat().st_size > LOG_LIMIT

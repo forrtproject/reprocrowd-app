@@ -20,6 +20,9 @@ code{font-size:12px}.hash{font-size:10px;color:#777;word-break:break-all}.source
 {% for k, v in identifiers.items() %}{{ k }}: {% if k == "doi" %}<a href="https://doi.org/{{ v }}">{{ v }}</a>{% else %}{{ v }}{% endif %}{{ " · " if not loop.last }}{% endfor %}<br>
 Report generated {{ generated_at }} by ReproCrowd.</p>
 
+{% if verdict is not none %}
+{% include "_report_original_code.html.j2" %}
+{% else %}
 <h2>Summary</h2>
 <div class="summary">
 <div><b>{{ cmp.summary.get("match", 0) }}/{{ numeric }}</b> match ({{ "numbers at printed precision" if settings.rounding == "reported" else "numbers rounded to " ~ settings.rounding ~ " decimals" }}; text exactly); <b>{{ cmp.summary.get("within", 0) }}</b> more within {{ settings.threshold }} % (exploratory)</div>
@@ -62,9 +65,10 @@ Pipeline: {{ tpl.label }}, <code>{{ tpl.command }}</code>{% if run %}, last run 
 </div></td></tr>{% endif %}
 {% endfor %}</table>
 
+{% endif %}
 <h2 id="provenance">Result provenance</h2>
 <p>From the paper and the input files (top) to the targets (bottom). Click a node to highlight everything it was made from and everything made from it; click it again to clear. Dashed lines: text a step or target refers to.</p>
-<p class="legend">{% for k in ["paper", "fulltext", "data", "extraction", "passage", "step"] %}<span style="background:{{ colors[k] }}">{{ k }}</span>{% endfor %}{% for s in ["match", "within", "deviation", "missing", "figure", "unparsable"] %}<span style="background:{{ colors[s] }}">{{ s }}</span>{% endfor %}</p>
+<p class="legend">{% for k in ["paper", "fulltext", "data", "extraction", "passage", "step"] %}<span style="background:{{ colors[k] }}">{{ k }}</span>{% endfor %}{% for s in (["match", "within", "deviation", "missing", "figure", "unparsable"] if verdict is none else verdict.counts|list) %}<span style="background:{{ colors[s] }}">{{ s }}</span>{% endfor %}</p>
 <div class="dagwrap">{{ svg|safe }}</div>
 <script type="application/json" id="lineage">{{ lineage|tojson }}</script>
 <script>
@@ -100,13 +104,15 @@ dag.querySelectorAll(".node").forEach((g) => g.addEventListener("click", () => f
 {% else %}<tr><td colspan="6">none</td></tr>{% endfor %}
 </table>
 
+{% if verdict is none %}
 <h2>Analysis plan</h2>
 <table><tr><th>Step</th><th>Kind</th><th>Summary and source text</th><th>Depends on</th><th>Produces</th></tr>
 {% for s in plan.steps %}<tr><td><b>{{ s.id }}</b></td><td>{{ s.kind }}</td><td>{{ s.summary }}{% set src = source_text(s.refs) %}{% if src %}<div class="source">“{{ src }}”</div>{% endif %}{% if s.note %}<div class="source">Note: {{ s.note }}</div>{% endif %}{% if s.inputs %}<div><code>{{ s.inputs|join(", ") }}</code></div>{% endif %}</td><td>{{ s.depends_on|join(", ") }}</td><td>{{ trunc(s.produces|join(", "), 120) }}</td></tr>{% endfor %}
 </table>
 
+{% endif %}
 <h2>Package contents</h2>
-<p>Every file of the package with its SHA-256 (<code>datapackage.json</code>, a Frictionless Data Package). {% if template_known %}Re-run with <code>{{ tpl.command }}</code>.{% else %}The command to re-run it is unavailable: the master script's template isn't one this version of ReproCrowd knows.{% endif %}</p>
+<p>Every file of the package with its SHA-256 (<code>datapackage.json</code>, a Frictionless Data Package). {% if verdict is not none %}See the entrypoints above for how the authors' code was run.{% elif template_known %}Re-run with <code>{{ tpl.command }}</code>.{% else %}The command to re-run it is unavailable: the master script's template isn't one this version of ReproCrowd knows.{% endif %}</p>
 <table><tr><th>Path</th><th>Kind</th><th>Size</th><th>SHA-256</th></tr>
 {% for r in resources %}<tr><td><code>{{ r.path }}</code></td><td>{{ r.reprocrowd.kind }}</td><td>{{ "%.1f KB"|format(r.bytes / 1024) }}</td><td><code class="hash">{{ r.hash[7:] }}</code></td></tr>{% endfor %}
 </table>

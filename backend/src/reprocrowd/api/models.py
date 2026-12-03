@@ -10,7 +10,7 @@ from ..schemas.common import Identifier, Model
 from ..schemas.curation import Action, ActionFields, Comparator, Ref, Target, TargetFields, TargetType
 from ..schemas.jobs import Job, TodoStatus
 from ..schemas.manifest import ZenodoCreator, Resource, Role
-from ..schemas.original_code import LineEdit, PatchCategory
+from ..schemas.original_code import ClaimStatus, LineEdit, PackageStatus, PatchCategory
 
 
 class Req(Model):
@@ -326,6 +326,14 @@ class RepairApproval(Req):
     attested_by: str = Field(min_length=1, description="who takes responsibility for the approval")
 
 
+class AttestationCreate(Req):
+    verdict: Literal["match", "mismatch"]
+    attested_by: str = Field(min_length=1, description="who compared the two figures")
+    note: str = ""
+    expected_reproduced_figure_sha256: str | None = Field(default=None, description="the reproduced figure as the person saw it; another one is refused")
+    expected_original_figure_sha256: str | None = Field(default=None, description="the original figure as the person saw it; another one is refused")
+
+
 class ActionView(BaseModel):
     item: Action
     origin: Origin
@@ -466,9 +474,12 @@ class ReportResult(BaseModel):
     matched: int = Field(description="targets with status match (same as summary.match)")
     within: int = Field(description="targets within the exploratory tolerance (same as summary.within)")
     path: str
-    comparison: str
+    comparison: str | None = Field(description="null: a blocked original-code package, which has no results to compare")
     summary: dict[str, int]
-    reproduced: str = Field(description="non-figure targets that match, e.g. 12/20")
+    reproduced: str = Field(description="non-figure targets with status match, of all of them, e.g. 12/20; targets within tolerance are not counted")
+    verdict: str | None = Field(default=None, description="original code: path of verdict.json")
+    package_status: PackageStatus | None = Field(default=None, description="original code: the fail-closed verdict, independent of the comparison's settings")
+    claim_counts: dict[ClaimStatus, int] | None = Field(default=None, description="original code: targets per verdict status, not comparison counts")
 
 
 # ---------- package database ----------

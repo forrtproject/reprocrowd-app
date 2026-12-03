@@ -69,8 +69,8 @@ def test_track_is_stored_and_adopted(client, tmp_path, pkg_a):
     problem(client.post("/v1/packages", json={"path": str(root), "adopt": True, "track": "recreation"}), 409, "track_mismatch")
     r = client.post("/v1/packages", json={"path": str(root), "adopt": True})  # no explicit track: the stored one stays
     assert r.status_code == 201 and r.json()["track"] == "original_code"
-    # still locked for new packages until the runner and verdict exist
-    problem(client.post("/v1/packages", json={"path": str(tmp_path / "x"), "track": "original_code"}), 422, "track_unavailable")
+    r = client.post("/v1/packages", json={"path": str(tmp_path / "x"), "track": "original_code"})
+    assert r.status_code == 201 and r.json()["track"] == "original_code"
 
 
 def test_track_guards(client, pkg, pkg_a, tmp_path):

@@ -266,7 +266,8 @@ def classify_failure(log_text: str, network_denied_by: str | None = None) -> lis
 def frozen_targets(pkg: Package) -> list[Target]:
     """The targets the code was written against (results_schema.json from the script step)."""
     if not pkg.path("results_schema.json").exists():
-        raise conflict("script_missing", "create the master script first (PUT …/script)")
+        track_a = pkg.load().reprocrowd.track == "original_code"
+        raise conflict("script_missing", "freeze the targets first (POST …/targets:freeze)" if track_a else "create the master script first (PUT …/script)")
     return ResultsSchema.model_validate(pkg.read_json("results_schema.json")).results
 
 
@@ -628,15 +629,16 @@ def load_plan(pkg: Package) -> AnalysisPlan | None:
 
 def comparison(pkg: Package, st: CompareSettings) -> Comparison:
     targets = frozen_targets(pkg)
+    track_a = pkg.load().reprocrowd.track == "original_code"
     if not pkg.path(RESULTS).exists():
-        raise conflict("results_missing", f"{RESULTS} doesn't exist; run the master script first")
+        raise conflict("results_missing", f"{RESULTS} doesn't exist; run the {'authors’ code' if track_a else 'master script'} first")
     try:
         raw: Any = pkg.read_json(RESULTS)
     except ValueError as e:
         raw = {"error": str(e)}
     result = compare(targets, raw, st, root=pkg.root)
     result.basis = ComparisonBasis(results_sha256=evidence.digest(pkg, RESULTS), results_schema_sha256=evidence.digest(pkg, "results_schema.json"), created_at=now())
-    plan = load_plan(pkg)
+    plan = None if track_a else load_plan(pkg)  # original code has entrypoints, not a plan
     _, warnings, _ = check_output(raw, targets, plan, root=pkg.root)
-    result.output_warnings = warnings + ([] if plan else [NO_PLAN])
+    result.output_warnings = warnings + ([] if plan or track_a else [NO_PLAN])
     return result

@@ -14,7 +14,8 @@ What is uploaded: the package archive, or a copy of it without some groups of fi
 public and permanent:
   paper   the paper's own material (full texts, their extractions, the original figures). Only redistributable
           under an open license; by default it is left out unless OpenAlex reports a CC/public-domain license.
-  inputs  the input files (the authors' data and code). Included by default.
+  inputs  the input files (the authors' data and code). Included by default, unless the recorded licence of an original-code
+          package's source doesn't allow redistributing them: then they are always left out.
 A copy lists what was left out (with hashes) in ``excluded-files.json``, and its datapackage.json lists only the
 files it contains.
 
@@ -35,7 +36,7 @@ from typing import Any, Iterable, Literal
 
 import httpx
 
-from . import __version__, identifiers
+from . import __version__, identifiers, licensing
 from .config import settings
 from .database import Prepared, verify_archive_contents
 from .errors import ApiError, conflict, invalid, not_found
@@ -277,8 +278,18 @@ def contents(pkg: Package, work: dict[str, Any] | None = None) -> dict[str, Any]
             groups[g]["bytes"] += r.bytes or 0
         files.append(entry(r.path, r.bytes, g))
     lic = paper_license(work) if work else None
-    default = [] if lic in OPEN_LICENSES else ["paper"]
+    default = ([] if lic in OPEN_LICENSES else ["paper"]) + (["inputs"] if licensing.redistribution_restricted(pkg) else [])
     return {"groups": groups, "paper_license": lic, "default_exclude": [g for g in default if groups[g]["resources"]], "files": files}
+
+
+def exclusions(pkg: Package, c: dict[str, Any], exclude: list[str] | None) -> list[str]:
+    """The groups to leave out: the default, or the caller's choice, which must leave out inputs that may not be redistributed."""
+    if exclude is None:
+        return c["default_exclude"]
+    if "inputs" not in exclude and licensing.redistribution_restricted(pkg):
+        raise conflict("redistribution_restricted", "the licence recorded for the authors' code and data doesn't allow redistributing them; "
+                       "leave out the inputs (exclude: inputs)")
+    return [g for g in exclude if c["groups"][g]["resources"]]
 
 
 def _publication_zip(pkg: Package, archive: Path, exclude: set[str], out_dir: Path) -> tuple[Path, list[Resource]]:
@@ -317,23 +328,35 @@ def _creators(given: list[ZenodoCreator] | None) -> list[ZenodoCreator]:
 
 def metadata(p: Prepared, creators: list[ZenodoCreator], note: str, excluded: list[str], community: str | None) -> dict[str, Any]:
     work, doi = p.work, p.doi
-    summary = p.cmp.summary
-    total = sum(row.type != "figure" for row in p.cmp.rows)
+    summary = p.cmp.summary if p.cmp else {}
+    total = sum(row.type != "figure" for row in p.cmp.rows) if p.cmp else 0
+    v = p.verdict
+    if v:
+        based = "which ran the authors' own code."
+        counts = "; ".join(f"{n} {k}" for k, n in v.counts.items())
+        outcome = (f"<p><b>Verdict ({escape(v.policy)}):</b> {escape(v.package_status)}. {escape(v.reason)} Of {v.total_targets} target(s): {escape(counts)}. "
+                   "Not a certificate of the study's validity.</p>")
+        holds = ("the targets taken from the paper, the authors' entrypoints (<code>original_code.json</code>), changes made to copies of their code, "
+                 "if any (<code>REPRODUCTION-NOTES.txt</code>), the outputs, the verdict and <code>report.html</code>.")
+    else:
+        based = "based on its published data and the procedures described in the text."
+        outcome = ""
+        holds = ("the targets taken from the paper, the analysis plan, the master script and its outputs, the comparison, and <code>report.html</code> "
+                 "with the provenance of every target.")
     authors = ", ".join(p.authors[:6]) + (" et al." if len(p.authors) > 6 else "")
     cite = f"{escape(authors)}{f' ({p.year})' if p.year else ''}. <i>{escape(work['title'])}</i>.{f' {escape(p.venue)}.' if p.venue else ''}"
     parts = [
         f"<p>A computational reproduction of {cite} <a href=\"https://doi.org/{escape(doi)}\">https://doi.org/{escape(doi)}</a>, "
-        "based on its published data and the procedures described in the text.</p>",
-        f"<p><b>Result:</b> {summary.get('match', 0)} of {total} match "
+        f"{based}</p>",
+        outcome,
+        f"<p><b>{'Exploratory comparison (separate from the verdict)' if v else 'Result'}:</b> {summary.get('match', 0)} of {total} match "
         f"({'numbers at printed precision' if p.cmp.settings.rounding == 'reported' else f'numbers rounded to {p.cmp.settings.rounding} decimals'}; text exactly); "
         f"{summary.get('within', 0)} more within {p.cmp.settings.threshold} % (exploratory). "
         f"Policy {p.cmp.policy}, rounding {p.cmp.rounding_mode}. "
         f"({', '.join(f'{escape(k)}: {v}' for k, v in summary.items())}).</p>" if total else "",
         f"<p><b>Master script:</b> {escape(p.template.label)} (<code>{escape(p.template.command)}</code>).</p>" if p.template else "",
         f"<p><b>Note:</b> {escape(note)}</p>" if note else "",
-        "<p>The ZIP is a Frictionless data package (<code>datapackage.json</code>) made with ReproCrowd: the targets taken "
-        "from the paper, the analysis plan, the master script and its outputs, the comparison, and <code>report.html</code> "
-        "with the provenance of every target.</p>",
+        f"<p>The ZIP is a Frictionless data package (<code>datapackage.json</code>) made with ReproCrowd: {holds}</p>",
         "<p><b>Licences:</b> Zenodo shows one licence per record; it applies to the report and analysis outputs. Each file's "
         "licence is listed in <code>licenses.json</code> and takes precedence: metadata CC0-1.0, new analysis code as listed "
         "there (MIT by default), and the article's material and the input data and code keep their original licences.</p>",
@@ -377,7 +400,7 @@ def preview(pkg: Package, exclude: list[str] | None, note: str, creators: list[Z
     _check_published_paper(pkg)
     p = Prepared(pkg)
     c = contents(pkg, p.work)
-    ex = c["default_exclude"] if exclude is None else [g for g in exclude if c["groups"][g]["resources"]]
+    ex = exclusions(pkg, c, exclude)
     try:
         cr = _creators(creators)
     except ApiError:
@@ -395,7 +418,7 @@ def create(pkg: Package, *, token: str | None, sandbox: bool | None, exclude: li
     p = Prepared(pkg)
     verify_archive_contents(pkg)
     c = contents(pkg, p.work)
-    ex = c["default_exclude"] if exclude is None else [g for g in exclude if c["groups"][g]["resources"]]
+    ex = exclusions(pkg, c, exclude)
     community = community if community is not None else settings().zenodo_community or None
     archive_sha = p.m.reprocrowd.archive.sha256
     for d in p.m.reprocrowd.deposits:

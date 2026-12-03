@@ -27,8 +27,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ..schemas.evidence import ExecutionEvidence
 from ..schemas.exports import ResultsSchema
-from ..schemas.original_code import DiscoveryReport, OriginalCodeSpec, RepairPatch, RepairsFile
-from .. import evidence, lint, providers, sandbox
+from ..schemas.original_code import AttestationsFile, DiscoveryReport, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile
+from .. import attestations, evidence, lint, providers, sandbox, verdict
 from .. import __version__, acquire, openalex, pilots, zenodo, codegen, coordinates, curation, database, discovery, figures, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, repairs, scripts
 from ..config import settings
 from ..errors import ApiError, not_found
@@ -321,11 +321,9 @@ def list_templates():
 
 @api.post("/packages", tags=["packages"], status_code=201, response_model=M.PackageSummary, summary="Create a package",
           description="Creates the folder with a minimal `datapackage.json`, schema copies and empty targets/actions, "
-                      "and registers it. With `fetch_metadata`, OpenAlex is queried with the identifier.",
-          responses=errors("track_unavailable", "track_mismatch", "package_exists", "folder_not_empty", "path_not_allowed", "invalid_identifier", "openalex_not_found", "openalex_failed"))
+                      "and registers it. `track`: `recreation` (Track B, the default) or `original_code` (Track A). With `fetch_metadata`, OpenAlex is queried with the identifier.",
+          responses=errors("track_mismatch", "package_exists", "folder_not_empty", "path_not_allowed", "invalid_identifier", "openalex_not_found", "openalex_failed"))
 def create_package(body: M.PackageCreate, response: Response):
-    if body.track == "original_code":
-        raise ApiError(422, "track_unavailable", "Original-code reproduction (Track A) is deferred; see issue #45. Use recreation (Track B).")
     ident = parse_identifier(body.identifier) if body.identifier else None
     pkg = Registry().create(FsPath(body.path), ident, adopt=body.adopt,
                             track=body.track if "track" in body.model_fields_set else None)
@@ -936,6 +934,32 @@ def get_evidence(pkg: Pkg):
     return evidence.get(pkg)
 
 
+@api.get("/packages/{pkg}/verdict", tags=["original-code"], response_model=PackageVerdict, summary="The verdict on an original-code package, as it is now",
+         description="Policy `reprocrowd-verdict/1`: every target's status from the latest run of the authors' code, and the package's. Always "
+                     "compares strictly (reported rounding, no tolerance). `PUT …/report` writes it to `verdict.json`.",
+         responses=errors("track_mismatch"))
+def get_verdict(pkg: Pkg):
+    original_code.require_track(pkg)
+    return verdict.evaluate(pkg)
+
+
+# ---------- figure attestations (before the figure crops: …/figures/attestations is not a crop) ----------
+
+
+@api.get("/packages/{pkg}/figures/attestations", tags=["original-code"], response_model=AttestationsFile, summary="How people judged the reproduced figures",
+         description="Including attestations of earlier runs and figures, which no longer count.", responses=errors("track_mismatch"))
+def get_attestations(pkg: Pkg):
+    return attestations.get(pkg)
+
+
+@api.put("/packages/{pkg}/figures/{target}/attestation", tags=["original-code"], response_model=FigureAttestation, summary="Attest how a reproduced figure compares",
+         description="Bound to the latest run, its reproduced figure and the original in `targets/figures/` (if there is one); replaces the target's "
+                     "earlier attestation. The run stays current, but the report has to be created again.",
+         responses=errors("track_mismatch", "not_found", "not_a_figure_target", "figure_not_reproduced", "attestation_stale", "schema_invalid", "job_running"))
+def put_attestation(pkg: Pkg, target: str, body: M.AttestationCreate):
+    return attestations.attest(pkg, target, **body.model_dump())
+
+
 # ---------- figure crops ----------
 
 CROP_ERRORS = errors("not_found", "not_a_figure_target", "no_figure_reference", "no_coordinates", "pdf_unknown", "not_convertible")
@@ -988,8 +1012,9 @@ def get_figure(pkg: Pkg, target: str):
 
 @api.put("/packages/{pkg}/report", tags=["report"], response_model=M.ReportResult, summary="Create or replace the report",
          description="Writes `report.html` (results comparison, provenance diagram, sources and LLM provenance, inputs, plan, "
-                     "every file with its hash) and `comparison.json`. 201 the first time, 200 when replacing.",
-         responses={201: {"model": M.ReportResult, "description": "created"}, **errors("script_missing", "results_missing", "job_running")})
+                     "every file with its hash) and `comparison.json`. In an original-code package also `verdict.json`; a blocked one "
+                     "gets a report without results and comparison. 201 the first time, 200 when replacing.",
+         responses={201: {"model": M.ReportResult, "description": "created"}, **errors("script_missing", "results_missing", "package_invalid", "job_running")})
 def put_report(pkg: Pkg, body: M.ReportRequest, response: Response):
     first = pkg.load().get("report") is None
     out = report.write_report(pkg, CompareSettings(rounding=body.rounding, threshold=body.threshold))
@@ -1039,11 +1064,11 @@ def database_packages(doi: Annotated[str, Query(min_length=3)]):
 
 @api.post("/packages/{pkg}/submissions", tags=["database"], status_code=201, response_model=Submission, summary="Submit the archive to the package database",
           description="Uploads the archive with bibliographic metadata looked up in OpenAlex by DOI now. Needs a DOI, a last "
-                      "run that succeeded and an up-to-date archive. With `database_token` (the user's token for the database) "
+                      "run that succeeded and an up-to-date archive, whose inputs may be redistributed. With `database_token` (the user's token for the database) "
                       "the package is published at once (`status: submitted`). Without it, the submission waits for the user "
                       "to sign in and confirm at `finish_url`; `GET …/submissions/{id}` reports whether that happened.",
           responses=errors("database_not_configured", "no_doi", "run_not_succeeded", "archive_missing", "archive_stale", "report_stale", "openalex_record_missing",
-                           "duplicate_submission", "submission_rejected", "database_token_invalid", "database_forbidden",
+                           "redistribution_restricted", "duplicate_submission", "submission_rejected", "database_token_invalid", "database_forbidden",
                            "database_unreachable", "database_error", "job_running"))
 def submit(pkg: Pkg, response: Response, body: M.SubmissionCreate = Body(default_factory=M.SubmissionCreate)):
     sub = database.submit(pkg, body.note, body.database_token.get_secret_value() if body.database_token else None)
@@ -1064,7 +1089,8 @@ def get_submission(pkg: Pkg, sub: str):
 
 # ---------- Zenodo ----------
 
-DEPOSIT_PRECONDITIONS = ("local_paper_text", "no_doi", "run_not_succeeded", "archive_missing", "archive_stale", "report_stale", "openalex_record_missing", "job_running")
+DEPOSIT_PRECONDITIONS = ("local_paper_text", "no_doi", "run_not_succeeded", "archive_missing", "archive_stale", "report_stale", "openalex_record_missing", "job_running",
+                         "redistribution_restricted")
 
 
 def _tok(body: M.ZenodoAuth) -> str | None:

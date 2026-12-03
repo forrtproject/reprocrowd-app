@@ -1,0 +1,621 @@
+"""The fail-closed verdict on an original-code package (verdict.json, policy ``reprocrowd-verdict/1``).
+
+Independent of the exploratory comparison: it compares again, strictly (reported rounding, no tolerance), and takes everything
+else from the backend's own records of the latest run. ``decide_claim`` and ``decide_package`` hold the two decision tables as
+pure functions; ``evaluate`` gathers the facts they decide on. Whatever can't be established counts against a claim: a claim is
+verified only if nothing stands in the way.
+"""
+from __future__ import annotations
+
+import tempfile
+from collections import Counter
+from dataclasses import dataclass, replace
+from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
+from typing import Any, get_args
+
+from . import attestations, evidence, original_code, repairs
+from .compare import _PERCENT, _compare_cells, compare, parse_num
+from .curation import load_frozen, target_set_sha256
+from .errors import ApiError, conflict
+from .inputs import guess_role
+from .numbers import parse_printed, reproduced_decimal, rounded_both
+from .package import Package
+from .run import RESULTS
+from .schemas.common import now
+from .schemas.comparison import CompareRow, CompareSettings
+from .schemas.curation import Target
+from .schemas.exports import OutputResult, ReproducedOutput, ResultsSchema
+from .schemas.jobs import EntrypointRunRecord, Job, RunResult
+from .schemas.original_code import (RUNNER_SUFFIXES, Blocker, BlockerCode, ClaimStatus, ClaimVerdict, FigureAttestation, MatchBasis,
+                                    OriginalCodeSpec, PackageStatus, PackageVerdict, VerdictBasis)
+from .validation import Issue, validate_package
+
+FILE = "verdict.json"
+RESOURCE = "verdict"
+#: Resources the report step writes itself: out of date or damaged copies don't invalidate what they are computed from.
+GENERATED = {"report", "comparison", RESOURCE, "execution-evidence", "evidence-log"}
+STATUSES: tuple[ClaimStatus, ...] = get_args(ClaimStatus)
+STATUS_LABEL: dict[str, str] = {
+    "verified": "✓ verified", "verified_within_rounding": "✓ verified within rounding", "different_specification": "≠ different specification",
+    "unverifiable_blocked": "∅ unverifiable / blocked", "failed_verification": "✗ failed verification"}
+PACKAGE_LABEL: dict[str, str] = {
+    "reproduced_original": "Reproduced with the original code", "reproduced_with_compat_patches": "Reproduced with compatibility patches",
+    "partial_reproduction": "Partially reproduced", "blocked": "Blocked", "failed_reproduction": "Did not reproduce", "inconclusive": "Inconclusive",
+    "stale_or_invalid": "Stale or invalid"}
+NOT_REPRODUCED = "did not reproduce in this environment"
+#: Blockers a person declares because the code can't show it; the others follow from the inputs and the run.
+DECLARABLE = {"private_data", "license_restricted", "missing_input", "inaccessible_output"}
+_STRICT = CompareSettings(rounding="reported", threshold=0)
+_VALID_PROVENANCE = {"original_verbatim", "original_compat_patch"}
+
+
+# ---------- one claim ----------
+
+
+@dataclass(frozen=True)
+class ClaimFacts:
+    """What decides one claim. ``blocker`` and ``unverified``: (code, explanation)."""
+
+    invalid: str | None = None
+    blocker: tuple[str, str] | None = None
+    unverified: tuple[str, str] | None = None
+    provenance: str | None = "original_verbatim"
+    shipped_intermediate: bool = False
+    different: str | None = None
+    figure: str | None = None  # figure targets: pending, match, mismatch
+    row: str | None = "match"  # the strict comparison's status; tables: without missing cells
+    basis: MatchBasis | None = "exact"
+
+
+@dataclass(frozen=True)
+class Decision:
+    status: ClaimStatus
+    tier: int
+    reason: str
+    code: str | None = None
+    basis: MatchBasis | None = None
+
+
+def decide_claim(f: ClaimFacts) -> Decision:
+    """The eight tiers, in order; every claim stops at the first that applies."""
+    def blocked(tier: int, code: str, detail: str) -> Decision:
+        return Decision("unverifiable_blocked", tier, f"{code}: {detail}", code)
+
+    if f.invalid:
+        return blocked(1, "stale_or_invalid", f.invalid)
+    if f.blocker:
+        return blocked(2, *f.blocker)
+    if f.unverified:
+        return blocked(3, *f.unverified)
+    if f.row in (None, "missing", "unparsable"):
+        return blocked(3, f.row or "missing", "The output holds no comparable value.")
+    if f.provenance == "original_semantic_patch":
+        return Decision("different_specification", 4, "An approved patch upstream of this value can change results.")
+    if f.shipped_intermediate:
+        return Decision("different_specification", 4, "The value depends on an intermediate file shipped by the authors.")
+    if f.different:
+        return Decision("different_specification", 5, f"Attested specification difference: {f.different}")
+    if f.provenance not in _VALID_PROVENANCE:
+        return blocked(3, "provenance_unknown", "The run records no usable provenance.")
+    if f.row == "figure":
+        if f.figure == "mismatch":
+            return Decision("failed_verification", 7, NOT_REPRODUCED)
+        if f.figure == "match":
+            return Decision("verified", 8, "A person attested that the reproduced figure matches.", basis="figure_attested")
+        return blocked(6, "figure_pending_visual", "No one has attested how this run's figure compares with the original.")
+    if f.row in ("deviation", "within"):  # tolerance never verifies
+        return Decision("failed_verification", 7, NOT_REPRODUCED)
+    if f.row == "match" and f.basis in ("rounded", "tie"):
+        return Decision("verified_within_rounding", 8, "Equal at the printed precision.", basis=f.basis)
+    if f.row == "match" and f.basis in ("exact", "bound_satisfied", "categorical_exact"):
+        return Decision("verified", 8, "The stated bound is satisfied." if f.basis == "bound_satisfied" else "Equal to the printed value.", basis=f.basis)
+    return blocked(3, "unverified_extraction", "The comparison has no usable basis.")
+
+
+# ---------- the package ----------
+
+
+@dataclass(frozen=True)
+class PackageFacts:
+    """What decides the package. ``blocked`` counts the claims stopped by a blocker (tier 2)."""
+
+    problem: str | None = None
+    no_code: str | None = None  # why nothing can be run, if no entrypoint is enabled and there was no run
+    total: int = 0
+    verified: int = 0
+    rounded: int = 0
+    different: int = 0
+    unverifiable: int = 0
+    failed: int = 0
+    blocked: int = 0
+    has_run: bool = True
+    confined: bool | None = True
+    determinism: str | None = "identical"
+    compat: bool = False  # a verified claim rests on a compatibility patch
+    other_provenance: bool = False  # a verified claim rests on neither verbatim code nor a compatibility patch
+
+
+def decide_package(f: PackageFacts) -> tuple[PackageStatus, str]:
+    """The package's status and why; the first rule that applies. Total: anything not covered is inconclusive."""
+    if f.problem:
+        return "stale_or_invalid", f.problem
+    if f.no_code:
+        return "blocked", f.no_code
+    if f.total > 0 and f.blocked == f.total:
+        return "blocked", "Every target is blocked; none of the authors' results could be computed."
+    if f.failed:
+        return "failed_reproduction", f"{f.failed} of {f.total} targets {NOT_REPRODUCED}."
+    ok = f.verified + f.rounded
+    if f.total == 0:
+        return "inconclusive", "There are no targets."
+    if not f.has_run:
+        return "inconclusive", "The authors' code has not been run."
+    if f.confined is not True:
+        return "inconclusive", "unconfined execution"
+    if f.determinism != "identical":
+        return "inconclusive", "Two independent runs with identical results are required" + (
+            f"; the repeat's status is {f.determinism}." if f.determinism else "; the code was run once.")
+    if not ok:
+        return "inconclusive", "No target could be verified."
+    if f.other_provenance:
+        return "inconclusive", "The provenance of a verified target is not established."
+    if ok == f.total:
+        return (("reproduced_with_compat_patches", f"All {f.total} targets verified, with approved compatibility patches.") if f.compat
+                else ("reproduced_original", f"All {f.total} targets verified with the authors' unmodified code."))
+    return "partial_reproduction", f"{ok} of {f.total} targets verified; the others could not be verified."
+
+
+# ---------- match basis ----------
+
+
+def _is_bound(value: Any) -> bool:
+    """The output gives a bound or an approximation ('<.001') where a value is needed: the comparison would read its number."""
+    try:
+        return isinstance(value, str) and parse_printed(value).comparator not in (None, "=")
+    except ValueError:
+        return False
+
+
+def numeric_basis(printed, value, comparator: str, exponent: int) -> MatchBasis:
+    """How a matching number matches."""
+    if comparator in ("<", "<=", ">", ">="):
+        return "bound_satisfied"
+    if value == printed:
+        return "exact"
+    down, up = rounded_both(value, exponent)
+    return "rounded" if down == up else "tie"
+
+
+def number_basis(t: Target, out: OutputResult) -> MatchBasis:
+    """As compare.compare_target reads the two numbers."""
+    printed = parse_printed(t.printed if t.printed is not None else repr(t.expected))
+    exponent = printed.quantum if t.printed is not None or t.decimals is None else -t.decimals
+    value = reproduced_decimal(out.value)
+    if (t.unit or "").strip().lower() in _PERCENT and out.unit == "proportion":
+        value *= 100
+    return numeric_basis(printed.value, value, t.comparator or "=", exponent)
+
+
+def table_facts(t: Target, out: OutputResult) -> tuple[str | None, str, MatchBasis | None, bool]:
+    """(why cells are missing, row status, basis, whether a bound is satisfied), from the raw cells in the comparison's alignment."""
+    exp, rep = t.expected, out.table or []
+    rows = (1, 0) if len(rep) == len(exp) - 1 else (0,)
+    cols = (1, 0) if rep and exp and len(rep[0]) == len(exp[0]) - 1 else (0,)
+    (cells, _, _), row_off, col_off = max(((_compare_cells(exp, rep, r, c, _STRICT), r, c) for r in rows for c in cols), key=lambda x: x[0][1])
+    numeric: list[MatchBasis] = []
+    texts = 0
+    missing = wrong = False
+    for i, row in enumerate(cells):
+        for j, cell in enumerate(row):
+            missing |= cell.status in ("missing", "unparsable")
+            wrong |= cell.status in ("deviation", "within")
+            if parse_num(exp[i][j]) is None:
+                texts += bool(str(exp[i][j]).strip())
+                continue
+            if cell.status in ("missing", "unparsable"):
+                continue
+            raw = rep[i - row_off][j - col_off]
+            if _is_bound(raw):
+                missing = True
+            elif cell.status == "match":
+                p = parse_printed(exp[i][j])
+                numeric.append(numeric_basis(p.value, reproduced_decimal(raw), p.comparator or "=", p.quantum))
+    bound = "bound_satisfied" in numeric
+    if missing or not (numeric or texts or wrong):
+        return "Cells of the table are missing or can't be read as values.", "missing", None, False
+    if wrong:
+        return None, "deviation", None, False
+    basis: MatchBasis = next((b for b in ("tie", "rounded", "exact", "bound_satisfied") if b in numeric), "categorical_exact")
+    return None, "match", basis, bound
+
+
+# ---------- the recorded run ----------
+
+
+def public_text(pkg: Package, text: str | None) -> str:
+    """An error text without this machine's folders: it ends up in published files."""
+    out = text or ""
+    for path in (pkg.root, Path(tempfile.gettempdir()), Path.home()):
+        for form in {str(path), str(path.resolve())}:
+            out = out.replace(form, "…")
+    return " ".join(out.split())[:500]
+
+
+def _attempt(pkg: Package, job: Job) -> dict[str, Any]:
+    """attempt.json of the run, checked against the job record and everything that repeats it; ValueError if they disagree."""
+    from . import original_code_run as ocr
+
+    result = job.result
+    if not isinstance(result, RunResult) or not result.attempt_file or not result.extraction_file:
+        raise ValueError("no attempt is recorded")
+    base = f"jobs/{job.id}"
+    if (result.attempt_file, result.extraction_file) != (f"{base}/attempt.json", f"{base}/extraction.json"):
+        raise ValueError("the attempt record is not the run's own")
+    attempt = pkg.read_json(result.attempt_file)
+    runs = attempt["runs"]
+    same = {
+        "job": attempt["job_id"] == job.id and attempt["status"] == job.status,
+        "snapshot": attempt["snapshot"] == result.snapshot,
+        "isolation": attempt["isolation"] == (result.isolation.model_dump(mode="json", exclude_none=True) if result.isolation else None),
+        "determinism": attempt["claim_determinism"] == (result.claim_determinism.model_dump(mode="json", exclude_none=True) if result.claim_determinism else None),
+        "patches": attempt["applied_patches"] == result.applied_patches,
+        "results": attempt["results_sha256"] == result.results_sha256,
+        "entrypoints": [EntrypointRunRecord.model_validate(x) for x in (runs[-1]["entrypoints"] if runs else [])] == result.entrypoints,
+        "repeats": [r["run"] for r in runs] == list(range(1, len(runs) + 1)) and len(runs) <= result.runs,
+        "extraction": pkg.read_json(result.extraction_file) == {"run": len(runs), "entries": runs[-1]["extractions"] if runs else []},
+    }
+    for r in runs:
+        same[f"extraction {r['run']}"] = pkg.read_json(f"{base}/extraction_run{r['run']}.json") == {"run": r["run"], "entries": r["extractions"]}
+    if runs:
+        repeats = [ocr.Repeat(r["run"], extractions=r["extractions"]) for r in runs]
+        same["recomputed determinism"] = ocr._determinism(repeats, result.runs) == result.claim_determinism
+    if wrong := [k for k, v in same.items() if not v]:
+        raise ValueError(f"the records of the run disagree ({', '.join(wrong)})")
+    return attempt
+
+
+def _check_provenance(pkg: Package, attempt: dict[str, Any], spec: OriginalCodeSpec) -> None:
+    """Every entrypoint's provenance follows from the patches applied to it and upstream of it."""
+    from . import original_code_run as ocr
+
+    patches = {p["id"]: SimpleNamespace(id=p["id"], target_file=p["target_file"], output_changing=p["output_changing"]) for p in attempt["applied_patches"]}
+    by_id = {e.id: e for e in spec.entrypoints}
+    staged = original_code.staging_map(pkg, spec)
+    scripts = {original_code.resolve_entrypoint(staged, e.path) for e in spec.entrypoints if e.enabled}
+    shared = {p.id for p in patches.values() if p.target_file not in scripts}
+    for r in attempt["runs"]:
+        records = [EntrypointRunRecord.model_validate(x) for x in r["entrypoints"]]
+        prior: dict[str, EntrypointRunRecord] = {}
+        for rec in records:
+            again = rec.model_copy(update={"provenance": None, "applied_patch_ids": []})
+            ocr._provenance(again, by_id[rec.id], prior, patches, shared)
+            if again != rec:
+                raise ValueError(f"the provenance recorded for {rec.id} doesn't follow from the applied patches")
+            prior[rec.id] = rec
+        for x in r["extractions"]:
+            rec = prior.get(x["entrypoint"])
+            fresh = rec.artifacts.get(x["artifact_relpath"]) if rec else None
+            if x["provenance"] != (rec.provenance if rec else None) or x["artifact_sha256"] not in (None, fresh):
+                raise ValueError(f"the extraction of {x['target_id']} disagrees with the record of {x['entrypoint']}")
+            if x["ok"] and (x["artifact_sha256"] is None or x["copied_from_workspace"] != (x["artifact_relpath"] in rec.copied_from_workspace)):
+                raise ValueError(f"the extraction of {x['target_id']} has no recorded file")
+
+
+def _check_outputs(pkg: Package, job: Job, attempt: dict[str, Any]) -> list[OutputResult]:
+    """The published results are exactly the latest repeat's extractions, whose files are still as recorded."""
+    runs = attempt["runs"]
+    for x in runs[-1]["extractions"] if runs else []:
+        rel = f"jobs/{job.id}/artifacts/run{len(runs)}/{x['entrypoint']}/{x['artifact_relpath']}"
+        if x["ok"] and evidence.digest(pkg, rel) != x["artifact_sha256"]:
+            raise ValueError(f"the recorded output file of {x['target_id']} is missing or changed")
+    if not pkg.path(RESULTS).is_file():
+        return []
+    outputs = ReproducedOutput.model_validate(pkg.read_json(RESULTS)).results
+    rows = [x for x in runs[-1]["extractions"] if x["ok"]] if runs else []
+    if [o.id for o in outputs] != [x["target_id"] for x in rows]:
+        raise ValueError(f"{RESULTS} doesn't hold the run's extractions")
+    for o, x in zip(outputs, rows):
+        want = OutputResult(id=x["target_id"], value=x["value"], table=x["table"], file=o.file, unit=x["unit"], step=x["entrypoint"])
+        if o != want or (o.file is None) != (x["figure_sha256"] is None):
+            raise ValueError(f"{RESULTS}: {o.id} is not the extracted value")
+        if o.file is not None:
+            p = PurePosixPath(o.file)
+            if str(p.parent) != "outputs/figures" or p.stem != o.id or evidence.digest(pkg, o.file) != x["figure_sha256"]:
+                raise ValueError(f"the reproduced figure of {o.id} is missing or changed since the run")
+    return outputs
+
+
+# ---------- gathering the facts ----------
+
+
+def basis(pkg: Package) -> VerdictBasis:
+    try:
+        frozen = load_frozen(pkg)
+    except ValueError:
+        frozen = None
+    run = evidence.latest_run(pkg)
+    return VerdictBasis(results_schema_sha256=evidence.digest(pkg, "results_schema.json"),
+                        target_set_sha256=target_set_sha256(frozen.results) if frozen else None,
+                        original_code_sha256=evidence.digest(pkg, original_code.FILE), attempt_job_id=run.id if run else None,
+                        results_sha256=evidence.digest(pkg, RESULTS), attestations_sha256=evidence.digest(pkg, attestations.FILE), created_at=now())
+
+
+def same_basis(a: VerdictBasis, b: VerdictBasis) -> bool:
+    return a.model_dump(exclude={"created_at"}) == b.model_dump(exclude={"created_at"})
+
+
+def _validation_problem(pkg: Package) -> str | None:
+    def counts(e: Issue) -> bool:
+        return e.stage == "manifest" or (e.stage in ("frictionless", "jsonschema", "model") and e.resource not in GENERATED)
+
+    errors = [e for e in validate_package(pkg).errors if counts(e)]
+    if not errors:
+        return None
+    e = errors[0]
+    return f"The package doesn't validate ({e.stage}{', ' + e.resource if e.resource else ''}: {public_text(pkg, e.message)})."
+
+
+def _run_problem(ev, run: Job) -> str | None:
+    if run.status == "running":
+        return "A run is in progress."
+    if ev.stale is None:
+        return f"The latest run can't be used: {ev.stale_reason}."
+    if ev.stale or ev.added_since_run:
+        return f"Changed since the run: {', '.join([*ev.stale, *ev.added_since_run])}."
+    if ev.results_match_run is False:
+        return f"{RESULTS} differs from the one the run wrote."
+    return None
+
+
+def _code_blockers(pkg: Package, spec: OriginalCodeSpec | None) -> tuple[bool, list[Blocker]]:
+    """(are there scripts some runner could start, what follows if not)"""
+    inputs = [r.path for r in original_code.used_inputs(pkg.load())]
+    if any(p.lower().endswith(s) for p in inputs for suffixes in RUNNER_SUFFIXES.values() for s in suffixes):
+        return True, []
+    declared = {b.code for b in spec.blockers} if spec else set()
+    code = "unsupported_language" if any(guess_role(p) == "code" for p in inputs) else "no_author_code"
+    if declared & {"no_author_code", "unsupported_language"}:
+        return False, []
+    return False, [Blocker(code=code, origin="backend", detail="The inputs hold no code in a supported language." if code == "unsupported_language"
+                           else "The inputs hold no author code.")]
+
+
+def _run_blockers(pkg: Package, spec: OriginalCodeSpec, records: dict[str, EntrypointRunRecord]) -> list[Blocker]:
+    out = []
+    for e in spec.entrypoints:
+        rec = records.get(e.id)
+        if rec is None or rec.status == "succeeded":
+            continue
+        code = rec.blocker_code if rec.blocker_code in get_args(BlockerCode) else "entrypoint_failed"
+        affected = {x.target_id for x in spec.mappings if x.entrypoint == e.id} | set(e.produces_targets)
+        out.append(Blocker(code=code, origin="backend", entrypoint=e.id, target_ids=sorted(affected), detail=public_text(pkg, rec.error) or f"{e.id}: {rec.status}"))
+    return out
+
+
+def _declared_covers(b: Blocker, target: str, entrypoints: set[str]) -> bool:
+    if b.target_ids or b.entrypoint:
+        return target in b.target_ids or (b.entrypoint in entrypoints and not b.target_ids)
+    return True
+
+
+def _upstream(spec: OriginalCodeSpec, entrypoints: set[str]) -> set[str]:
+    by_id = {e.id: e for e in spec.entrypoints}
+    seen, stack = set(), list(entrypoints)
+    while stack:
+        if (e := stack.pop()) not in seen and e in by_id:
+            seen.add(e)
+            stack += by_id[e].depends_on
+    return seen
+
+
+@dataclass
+class _Context:
+    pkg: Package
+    spec: OriginalCodeSpec | None
+    frozen_sha: str | None
+    run: Job | None
+    no_code: tuple[str, str] | None
+    records: dict[str, EntrypointRunRecord]
+    extractions: dict[str, dict[str, Any]]
+    rows: dict[str, CompareRow]
+    outputs: dict[str, OutputResult]
+    attested: list[FigureAttestation]
+
+
+def _blocker_for(c: _Context, t: Target, entrypoints: set[str]) -> tuple[str, str] | None:
+    if c.no_code:
+        return c.no_code
+    if c.run is not None:
+        for e in sorted(entrypoints):
+            rec, ep = c.records.get(e), next((x for x in c.spec.entrypoints if x.id == e), None)
+            if ep is None or not ep.enabled:
+                continue
+            if rec is None or rec.status != "succeeded":
+                code = rec.blocker_code if rec and rec.blocker_code in get_args(BlockerCode) else "entrypoint_failed"
+                return code, f"{e} {'did not run' if rec is None else rec.status}" + (f" ({public_text(c.pkg, rec.error)})." if rec and rec.error else ".")
+    for b in c.spec.blockers if c.spec else []:
+        if b.code in DECLARABLE and _declared_covers(b, t.id, _upstream(c.spec, entrypoints)):
+            return b.code, f"Declared: {b.detail}"
+    return None
+
+
+def _unverified(c: _Context, t: Target) -> tuple[str, str] | None:
+    m = next((x for x in c.spec.mappings if x.target_id == t.id), None) if c.spec else None
+    if c.spec is None:
+        return "not_configured", "The authors' code is not configured."
+    if m is None:
+        return "no_mapping", "No extraction mapping says where this result is."
+    if c.run is None:
+        return "not_run", "The authors' code has not been run."
+    x = c.extractions.get(t.id)
+    if x is None:
+        return "artifact_missing", "The run extracted nothing for this target."
+    if not x["ok"]:
+        # only the code: the detail, kept with the run, can quote the output
+        return x["error_code"] or "unverified_extraction", "The extraction failed; the run's extraction record says why."
+    if x["copied_from_workspace"]:
+        return "copied_from_workspace", "The file is identical to one shipped with the code, so the run didn't compute it."
+    fingerprint = original_code.mapping_fingerprint(m)
+    if not (m.mapping_fingerprint == x["mapping_fingerprint"] == fingerprint) or m.target_freeze_sha256 != c.frozen_sha:
+        return "unverified_extraction", "The mapping is not the one the run used for these targets."
+    if (m.author == "llm" or m.outputs_seen) and not (m.confirmed_by or "").strip():
+        return "unconfirmed_mapping", "The mapping was written by a model or with the outputs visible, and no one has confirmed it."
+    row, out = c.rows.get(t.id), c.outputs.get(t.id)
+    if row is None or out is None or row.status == "missing":
+        return "missing", "The output holds no value."
+    if row.status == "unparsable":
+        return "unparsable", row.note or "The output can't be compared."
+    if t.type == "number" and _is_bound(out.value):
+        return "bound_in_output", "The output gives a bound or an approximation, not a value."
+    return None
+
+
+def _claim(c: _Context, t: Target, invalid: str | None) -> tuple[ClaimVerdict, Decision]:
+    base: dict[str, Any] = {"target_id": t.id, "external_id": t.external_id, "type": t.type}
+    if invalid:
+        d = decide_claim(ClaimFacts(invalid=invalid))
+        return ClaimVerdict(**base, status=d.status, reason=d.reason, blocker_code=d.code), d
+    m = next((x for x in c.spec.mappings if x.target_id == t.id), None) if c.spec else None
+    entrypoints = {m.entrypoint} if m else {e.id for e in c.spec.entrypoints if t.id in e.produces_targets} if c.spec else set()
+    x, row, out = c.extractions.get(t.id), c.rows.get(t.id), c.outputs.get(t.id)
+    rec = c.records.get(m.entrypoint) if m else None
+    provenance = rec.provenance if rec and rec.status == "succeeded" else None
+    facts = ClaimFacts(blocker=_blocker_for(c, t, entrypoints), unverified=_unverified(c, t), provenance=provenance,
+                       shipped_intermediate=bool(m and m.uses_shipped_intermediate),
+                       different=(m.specification_note or "no reason recorded") if m and m.specification_status == "different" else None,
+                       row=row.status if row else None, basis=None)
+    attestation, bound = None, False
+    if facts.unverified is None and row is not None and out is not None:
+        if t.type == "figure":
+            original = evidence.digest(c.pkg, attestations.original_path(t.id))
+            attestation = next((a for a in c.attested if (a.target_id, a.attempt_job_id, a.reproduced_figure_sha256, a.original_figure_sha256) ==
+                                (t.id, c.run.id, x["figure_sha256"], original)), None)
+            facts = replace(facts, figure=attestation.verdict if attestation else "pending")
+        elif t.type == "table":
+            missing, status, found, bound = table_facts(t, out)
+            facts = replace(facts, row=status, basis=found, unverified=("incomplete_table_extraction", missing) if missing else None)
+        elif row.status == "match":
+            found = number_basis(t, out) if t.type == "number" else "categorical_exact"
+            facts, bound = replace(facts, basis=found), found == "bound_satisfied"
+    d = decide_claim(facts)
+    observed = None
+    if x and x["ok"] and t.type in ("number", "categorical"):
+        observed = x["raw_token"] if x["raw_token"] is not None else str(x["value"])
+    return ClaimVerdict(**base, status=d.status, reason=d.reason, match_basis=d.basis, bound_satisfied=bound and d.basis is not None, provenance=provenance,
+                        entrypoint=m.entrypoint if m else None, artifact_relpath=m.artifact_relpath if m else None,
+                        artifact_sha256=x["artifact_sha256"] if x else None, copied_from_workspace=bool(x and x["copied_from_workspace"]),
+                        blocker_code=d.code, observed_raw=observed, deviation=row.deviation if row else None, figure_attestation=attestation), d
+
+
+def _read(read, errors: list[str]):
+    """A file of the package; unreadable or tampered files are recorded instead of raised."""
+    try:
+        return read()
+    except (ApiError, OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as e:
+        errors.append(str(e).splitlines()[0] if str(e) else type(e).__name__)
+        return None
+
+
+def evaluate(pkg: Package) -> PackageVerdict:
+    """The verdict on the package as it is now. Writes nothing."""
+    with pkg.locked():
+        return _evaluate(pkg)
+
+
+def _evaluate(pkg: Package) -> PackageVerdict:
+    problem = _validation_problem(pkg)
+    bad: list[str] = []
+    frozen: ResultsSchema | None = _read(lambda: load_frozen(pkg), bad)
+    spec: OriginalCodeSpec | None = _read(lambda: original_code.load_spec(pkg), bad)
+    run: Job | None = _read(lambda: evidence.latest_run(pkg), bad)
+    attested = _read(lambda: attestations.load(pkg), bad)
+    found = None if bad else _read(lambda: basis(pkg), bad)
+    result = run.result if run and isinstance(run.result, RunResult) else None
+    records, extractions, rows, outputs = {}, {}, {}, {}
+    confined: bool | None = None
+    targets = frozen.results if frozen else []
+    ev = None if bad or problem else _read(lambda: evidence.get(pkg), bad)
+    if bad and problem is None:
+        problem = f"A file of the package can't be read: {public_text(pkg, bad[0])}."
+    if problem is None and run is not None:
+        problem = _run_problem(ev, run)
+    if problem is None and run is not None and result is not None:
+        try:
+            if spec is None:
+                raise ValueError(f"{original_code.FILE} is missing")
+            attempt = _attempt(pkg, run)
+            _check_provenance(pkg, attempt, spec)
+            found_outputs = _check_outputs(pkg, run, attempt)
+            if attempt["applied_patches"]:
+                repairs.apply_approved(pkg)  # also against today's rules for what counts as a compatibility patch
+            runs = attempt["runs"]
+            records = {r.id: r for r in result.entrypoints}
+            extractions = {x["target_id"]: x for x in runs[-1]["extractions"]} if runs else {}
+            outputs = {o.id: o for o in found_outputs}
+            if pkg.path(RESULTS).is_file():  # never comparison.json, whose settings are the caller's
+                rows = {r.target: r for r in compare(targets, pkg.read_json(RESULTS), _STRICT, root=pkg.root).rows}
+            confined = bool(runs) and all((r["isolation"] or {}).get("confined") is True for r in runs) and bool(result.isolation and result.isolation.confined)
+        except (ApiError, OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as e:
+            problem = f"The record of the latest run is missing or was changed: {public_text(pkg, (getattr(e, 'message', None) or str(e) or type(e).__name__).splitlines()[0])}."
+    blockers = list(spec.blockers) if spec else []
+    no_code: tuple[str, str] | None = None
+    no_code_reason = None
+    if problem is None and run is None and not (spec and any(e.enabled for e in spec.entrypoints)):
+        runnable, derived = _code_blockers(pkg, spec)
+        blockers += derived
+        if not runnable or spec is not None:  # an unconfigured package with runnable code isn't blocked, only unfinished
+            first = next((b for b in blockers if b.code in ("no_author_code", "unsupported_language")), None)
+            no_code = (first.code, first.detail) if first else ("no_enabled_entrypoint", "None of the authors' scripts is enabled.")
+            no_code_reason = f"None of the authors' code can be run ({no_code[0]}): {no_code[1]}"
+    if problem is None and run is not None and spec is not None:
+        blockers += _run_blockers(pkg, spec, records)
+    c = _Context(pkg, spec, target_set_sha256(targets) if frozen else None, run, no_code, records, extractions, rows, outputs,
+                 attested.figures if attested else [])
+    decided = [_claim(c, t, problem) for t in targets]
+    claims = [v for v, _ in decided]
+    count = Counter(v.status for v in claims)
+    good = [v for v in claims if v.status in ("verified", "verified_within_rounding")]
+    determinism = result.claim_determinism.status if problem is None and result and result.claim_determinism else None
+    status, reason = decide_package(PackageFacts(
+        problem=problem, no_code=no_code_reason, total=len(claims), verified=count["verified"], rounded=count["verified_within_rounding"],
+        different=count["different_specification"], unverifiable=count["unverifiable_blocked"], failed=count["failed_verification"],
+        blocked=sum(d.tier == 2 for _, d in decided), has_run=run is not None, confined=confined, determinism=determinism,
+        compat=any(v.provenance == "original_compat_patch" for v in good), other_provenance=any(v.provenance not in _VALID_PROVENANCE for v in good)))
+    return PackageVerdict(package_status=status, reason=reason, basis=found or VerdictBasis(created_at=now()), total_targets=len(claims),
+                          disabled_targets=frozen.disabled_targets if frozen else [], counts={s: count[s] for s in STATUSES},
+                          figures_pending_visual=sum(v.blocker_code == "figure_pending_visual" for v in claims),
+                          provenance_counts=dict(Counter(v.provenance for v in claims if v.provenance)), blockers=blockers, confined=confined,
+                          claim_determinism_status=determinism, claims=claims)
+
+
+# ---------- the recorded verdict ----------
+
+
+def recorded(pkg: Package) -> PackageVerdict | None:
+    p = pkg.path(FILE)
+    return PackageVerdict.model_validate(pkg.read_json(FILE)) if p.is_file() else None
+
+
+def summary(v: PackageVerdict) -> dict[str, Any]:
+    return {"policy": v.policy, "package_status": v.package_status, "reason": v.reason, "total_targets": v.total_targets, "counts": dict(v.counts),
+            "figures_pending_visual": v.figures_pending_visual}
+
+
+def require_current(pkg: Package) -> PackageVerdict:
+    """The verdict published with the report, if the package still gives the same one; anything else is ``report_stale``."""
+    def stale(why: str) -> ApiError:
+        return conflict("report_stale", f"{why}; regenerate the report and archive")
+
+    try:
+        saved = recorded(pkg)
+    except ValueError:
+        raise stale(f"{FILE} is not readable")
+    if saved is None:
+        raise stale(f"there is no {FILE}")
+    if not same_basis(saved.basis, basis(pkg)):
+        raise stale("the targets, original_code.json, the run, its results or the figure attestations changed since the report")
+    live = evaluate(pkg)
+    if live.model_dump(exclude={"basis"}) != saved.model_dump(exclude={"basis"}):
+        raise stale("the verdict is no longer the one in the report")
+    return saved
