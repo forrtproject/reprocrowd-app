@@ -5731,7 +5731,7 @@
           "original-code"
         ],
         "summary": "Create or replace original_code.json",
-        "description": "Fingerprints are computed by the server. The targets are frozen if they weren't. A mapping whose content changed loses its confirmation, unless it comes with a new one (`confirmed_by` without a time, or with a later `confirmed_at`). 201 the first time, 200 when replacing.",
+        "description": "Fingerprints are computed by the server. The targets are frozen if they weren't. A mapping whose content changed loses its confirmation, unless it comes with a new one: `confirmed_by` alone, or with the `mapping_fingerprint` of the new content. 201 the first time, 200 when replacing.",
         "operationId": "put_original_code_v1_packages__pkg__original_code_put",
         "security": [
           {

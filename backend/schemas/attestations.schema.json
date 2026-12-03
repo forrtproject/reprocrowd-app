@@ -23,6 +23,7 @@
               "type": "null"
             }
           ],
+          "default": null,
           "title": "Original Figure Sha256"
         },
         "reproduced_figure_sha256": {
@@ -55,7 +56,6 @@
       "required": [
         "target_id",
         "attempt_job_id",
-        "original_figure_sha256",
         "reproduced_figure_sha256",
         "verdict",
         "attested_by",

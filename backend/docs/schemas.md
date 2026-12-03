@@ -1133,7 +1133,7 @@ attestations.json
 |---|---|---|---|
 | `target_id` | string | yes |  |
 | `attempt_job_id` | string | yes |  |
-| `original_figure_sha256` | string \| null | yes |  |
+| `original_figure_sha256` | string \| null |  |  |
 | `reproduced_figure_sha256` | string | yes |  |
 | `verdict` | `"match"` \| `"mismatch"` | yes |  |
 | `attested_by` | string | yes |  |

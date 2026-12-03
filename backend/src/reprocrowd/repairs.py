@@ -131,6 +131,15 @@ def apply_approved(pkg: Package) -> dict[str, bytes]:
                 raise conflict("patch_stale", f"{path} or patch {p.id} changed since the patch was approved", {"patch": p.id})
             if p.bundle_fingerprint != bundle:
                 raise conflict("patch_stale", f"the inputs changed since patch {p.id} was approved", {"patch": p.id})
+            if p.category == "path_portability" and not p.output_changing:
+                # Where files are staged and scripts run isn't part of the approval, and decides what a path names.
+                try:
+                    _, _, input_sha = _checked(pkg, target_file=p.target_file, edits=p.edits, category=p.category, output_changing=False,
+                                               working_dir=p.working_dir, target_input=p.target_input_resource)
+                except ApiError as e:
+                    raise conflict("patch_stale", f"patch {p.id} no longer names the same file: {e.message}", {"patch": p.id})
+                if input_sha != p.target_input_sha256:
+                    raise conflict("patch_stale", f"the input patch {p.id} points to changed", {"patch": p.id})
         # A person approved exactly this combination (the latest approval names all patches before it).
         if composed_fingerprint(data, patches) not in {p.composed_plan_fingerprint for p in patches}:
             raise conflict("patch_stale", f"the approved patches to {path} were not approved together", {"patches": [p.id for p in patches]})

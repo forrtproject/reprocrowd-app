@@ -280,6 +280,24 @@ def test_original_code_references_must_resolve(client, pkg_a, ready, bad):
     assert not (pkg_a.root / "original_code.json").exists() and not (pkg_a.root / "results_schema.json").exists()
 
 
+def test_staging_strips_the_author_root_once(client, pkg_a, tmp_path):
+    from reprocrowd.original_code import load_spec, staging_map
+
+    add_inputs(client, pkg_a, tmp_path, {"inputs/raw.csv": "1", "a.R": "x"})
+    add_inputs(client, pkg_a, tmp_path, {"b.R": "x"}, name="other")
+    client.put(f"/v1/packages/{pkg_a.id}/original-code", json={"source_bundle": {}, "author_root": "inputs/proj"})
+    assert staging_map(pkg_a, load_spec(pkg_a)) == {"inputs/proj/a.R": "a.R", "inputs/proj/inputs/raw.csv": "inputs/raw.csv", "inputs/other/b.R": "other/b.R"}
+
+
+def test_stored_attestations_load_again():
+    from reprocrowd.package import dump_json
+    from reprocrowd.schemas.original_code import AttestationsFile
+
+    f = AttestationsFile.model_validate({"figures": [{"target_id": "T001", "attempt_job_id": "j", "original_figure_sha256": None, "reproduced_figure_sha256": "x",
+                                                      "verdict": "match", "attested_by": "LW", "attested_at": "2026-01-01T00:00:00Z"}]})
+    assert AttestationsFile.model_validate_json(dump_json(f)) == f
+
+
 def test_entrypoints_by_either_path_and_staging_collisions(client, ready):
     assert client.put(ready + "/original-code", json=spec(entrypoints=[entry(path="a.R")])).status_code == 201
     problem(client.put(ready + "/original-code", json=spec(staged_paths={"inputs/proj/b.R": "A.R"})), 409, "staging_collision")  # one file on macOS/Windows
@@ -321,11 +339,23 @@ def test_confirmations_do_not_outlive_changes(client, ready):
         got = put_mapping(client, ready, **kept, **change)
         assert got["confirmed_by"] is None and got["confirmed_at"] is None, change
         put_mapping(client, ready)
-    # a new confirmation for the changed mapping counts
-    put_mapping(client, ready, **kept)
+        for stale in ({}, {"mapping_fingerprint": m["mapping_fingerprint"]}):
+            assert put_mapping(client, ready, **kept, **change, **stale)["confirmed_by"] is None, change  # sent again, it doesn't come back either
+        put_mapping(client, ready, confirmed_by="LW")
+        kept = {k: v for k, v in put_mapping(client, ready, confirmed_by="LW").items() if k.startswith("confirmed")}
+    # removing and adding the mapping again, or claiming a later time, doesn't bring it back
+    client.put(ready + "/original-code", json=spec())
+    assert put_mapping(client, ready, **kept)["confirmed_by"] is None
+    assert put_mapping(client, ready, confirmed_by="LW", confirmed_at="2999-01-01T00:00:00Z")["confirmed_by"] is None
+    # a new confirmation of the changed mapping counts: without a time, or naming the fingerprint it is for; the server sets the time
     assert put_mapping(client, ready, unit="%", confirmed_by="LW")["confirmed_by"] == "LW"
-    assert put_mapping(client, ready, unit="proportion", confirmed_by="LW", confirmed_at="2999-01-01T00:00:00Z")["confirmed_by"] == "LW"
-    assert put_mapping(client, ready, unit="%", confirmed_by="LW", confirmed_at="2998-01-01T00:00:00Z")["confirmed_by"] is None
+    changed = put_mapping(client, ready, unit="proportion")
+    again = put_mapping(client, ready, unit="proportion", confirmed_by="LW", confirmed_at="2999-01-01T00:00:00Z", mapping_fingerprint=changed["mapping_fingerprint"])
+    assert again["confirmed_by"] == "LW" and not again["confirmed_at"].startswith("2999")
+    assert put_mapping(client, ready, unit="%", confirmed_by="LW", mapping_fingerprint=changed["mapping_fingerprint"])["confirmed_by"] is None  # names other content
+    # someone else confirming the same content is a new confirmation, not a relabelled one
+    put_mapping(client, ready, unit="%", confirmed_by="LW")
+    assert put_mapping(client, ready, unit="%", confirmed_by="XX", confirmed_at=again["confirmed_at"], mapping_fingerprint="sha256:" + "0" * 64)["confirmed_by"] is None
 
 
 def test_refreezing_changed_targets_clears_confirmations(client, ready):
@@ -340,7 +370,8 @@ def test_refreezing_changed_targets_clears_confirmations(client, ready):
     assert now_["target_freeze_sha256"] == frozen["target_set_sha256"] != m["target_freeze_sha256"]
     assert now_["mapping_fingerprint"] != m["mapping_fingerprint"]
     # a client that still holds the old confirmation can't bring it back
-    assert put_mapping(client, ready, **{k: m[k] for k in ("confirmed_by", "confirmed_at", "target_freeze_sha256")})["confirmed_by"] is None
+    for keys in (("confirmed_by", "confirmed_at", "target_freeze_sha256"), ("confirmed_by", "confirmed_at"), ("confirmed_by", "mapping_fingerprint"), tuple(m)):
+        assert put_mapping(client, ready, **{k: m[k] for k in keys if k not in mapping()})["confirmed_by"] is None, keys
     assert client.get(ready + "/validation").json()["valid"]
 
 
@@ -740,6 +771,23 @@ def test_drift_is_stale(rep):
     (pkg.root / "repairs.json").write_text(json.dumps(stored))
     problem(client.post(f"{url}/P01:approve", json=approval(p)), 409, "patch_stale")
     assert client.get(url).json()["patches"][0]["status"] == "proposed"
+
+
+def test_approved_path_patch_is_checked_again_against_the_staging(rep):
+    """A later change of where files are staged can make an approved path name another file."""
+    client, url, names, pkg = rep
+    p = propose(rep, "main.R", (3, GOOD), resource="data/survey.csv").json()
+    client.post(f"{url}/P01:approve", json=approval(p))
+    P = f"/v1/packages/{pkg.id}/original-code"
+    base = {"source_bundle": {}, "author_root": "inputs/proj"}
+    for moved in ({"staged_paths": {"inputs/proj/data/survey.csv": "elsewhere/survey.csv"}}, {"quarantine_preexisting": ["inputs/proj/data/survey.csv"]},
+                  {"author_root": "inputs"}, {"entrypoints": [{"id": "E01", "path": "main.R", "runner": "r_script", "working_dir": "data"}]}):
+        assert client.put(P, json=base | moved).status_code == 200
+        with pytest.raises(ApiError) as e:
+            repairs.apply_approved(pkg)
+        assert e.value.code == "patch_stale", moved
+        assert client.put(P, json=base).status_code == 200
+        assert repairs.apply_approved(pkg)
 
 
 def test_approved_patches_go_stale_before_launch(rep):

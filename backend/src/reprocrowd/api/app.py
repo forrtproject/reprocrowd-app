@@ -730,7 +730,7 @@ def get_original_code(pkg: Pkg):
 
 @api.put("/packages/{pkg}/original-code", tags=["original-code"], response_model=OriginalCodeSpec, summary="Create or replace original_code.json",
          description="Fingerprints are computed by the server. The targets are frozen if they weren't. A mapping whose content changed loses its "
-                     "confirmation, unless it comes with a new one (`confirmed_by` without a time, or with a later `confirmed_at`). "
+                     "confirmation, unless it comes with a new one: `confirmed_by` alone, or with the `mapping_fingerprint` of the new content. "
                      "201 the first time, 200 when replacing.",
          responses={201: {"model": OriginalCodeSpec, "description": "created"}, **errors("track_mismatch", "invalid_reference", "staging_collision", "job_running")})
 def put_original_code(pkg: Pkg, body: OriginalCodeSpec, response: Response):

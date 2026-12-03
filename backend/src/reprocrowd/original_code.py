@@ -82,7 +82,7 @@ def staging_map(pkg: Package, spec: OriginalCodeSpec | None) -> dict[str, str]:
                 dest = safe_relative(getattr(r.reprocrowd.origin, "path", None) or "") if r.reprocrowd.origin.type == "fetched" else None
             except ValueError:
                 dest = None
-        out[r.path] = dest or r.path.removeprefix(f"{root}/").removeprefix("inputs/")
+        out[r.path] = dest or r.path.removeprefix(f"{root}/" if r.path.startswith(f"{root}/") else "inputs/")
     _refuse_collisions(out)
     return out
 
@@ -158,16 +158,19 @@ def _utc(d: datetime) -> datetime:
 
 
 def _complete(x: ExtractionMapping, old: ExtractionMapping | None, frozen_sha: str | None) -> ExtractionMapping:
-    """Bind the mapping to the frozen targets and decide whether its confirmation stands. A confirmation sent with changed
-    content counts only if it is a new one: without a time (it is given now), or with a later time than the stored one."""
-    outdated = x.target_freeze_sha256 not in (None, frozen_sha)  # confirmed against other targets
+    """Bind the mapping to the frozen targets and decide whether its confirmation stands. A copy of an old confirmation must
+    never count for other content, and times can't tell a copy from a new one. So a confirmation counts if it is the stored one
+    and the content is unchanged; if it names the fingerprint of this content; or if it names neither a time nor a fingerprint,
+    which no stored confirmation does. New confirmations get the server's time."""
     new = x.model_copy(update={"target_freeze_sha256": frozen_sha})
     fingerprint = mapping_fingerprint(new)
-    keep = bool((x.confirmed_by or "").strip()) and not outdated
-    if keep and old is not None and old.confirmed_at is not None and fingerprint != mapping_fingerprint(old):
-        keep = x.confirmed_at is None or _utc(x.confirmed_at) > _utc(old.confirmed_at)
-    return new.model_copy(update={"mapping_fingerprint": fingerprint, "confirmed_by": x.confirmed_by if keep else None,
-                                  "confirmed_at": (x.confirmed_at or now()) if keep else None})
+    outdated = x.target_freeze_sha256 not in (None, frozen_sha) or x.mapping_fingerprint not in (None, fingerprint)
+    stored = (old is not None and old.confirmed_by == x.confirmed_by and old.confirmed_at is not None and x.confirmed_at is not None
+              and old.mapping_fingerprint == fingerprint and _utc(old.confirmed_at) == _utc(x.confirmed_at))
+    given = bool((x.confirmed_by or "").strip()) and not outdated
+    keep = given and (stored or x.mapping_fingerprint == fingerprint or x.confirmed_at is None)
+    at = None if not keep else old.confirmed_at if stored and old else now()
+    return new.model_copy(update={"mapping_fingerprint": fingerprint, "confirmed_by": x.confirmed_by if keep else None, "confirmed_at": at})
 
 
 def save_spec(pkg: Package, spec: OriginalCodeSpec) -> OriginalCodeSpec:

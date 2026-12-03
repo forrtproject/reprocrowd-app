@@ -339,7 +339,7 @@ class DiscoveryReport(Model):
 class FigureAttestation(Model):
     target_id: str
     attempt_job_id: str
-    original_figure_sha256: str | None
+    original_figure_sha256: str | None = None
     reproduced_figure_sha256: str
     verdict: Literal["match", "mismatch"]
     attested_by: str
