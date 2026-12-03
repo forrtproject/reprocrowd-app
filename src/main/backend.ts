@@ -15,7 +15,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import { applyProfileChange, replaceProfile, replaceSandboxEnforcement, configuredProfiles, type ProfileKind, type Profile } from "./profiles";
+import { applyProfileChange, replaceDependencyInstallScope, replaceProfile, replaceSandboxEnforcement, configuredProfiles, type ProfileKind, type Profile } from "./profiles";
 import { parse, stringify } from "smol-toml";
 import { searchPath, splitCommand, which } from "./processes";
 import { loadSettings, userData } from "./settings";
@@ -434,6 +434,13 @@ export async function saveSandboxEnforcement(enforce: boolean): Promise<string> 
   const next = replaceSandboxEnforcement(previous, enforce);
   if (previous === next) return previous;
   return saveConfigChange(previous, next, "sandbox setting");
+}
+
+export async function saveDependencyInstallScope(scope: Parameters<typeof replaceDependencyInstallScope>[1]): Promise<string> {
+  const previous = readUserConfig();
+  const next = replaceDependencyInstallScope(previous, scope);
+  if (previous === next) return previous;
+  return saveConfigChange(previous, next, "package install location");
 }
 
 export async function saveRawConfig(previous: string, next: string): Promise<void> {

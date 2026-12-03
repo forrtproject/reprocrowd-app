@@ -528,6 +528,9 @@ body.view-library .lib-header { padding-right: 96px; }
 .original-discovery, .original-repair { border-top: 1px solid var(--line-soft); margin-top: 10px; padding-top: 6px; }
 .original-findings { margin: 4px 0; padding-left: 20px; overflow-wrap: anywhere; }
 .original-code-cols .code-view, .original-repair .code-view { padding-inline: 8px; max-height: 260px; }
+.original-events { max-height: 280px; }
+.original-hashes { margin-bottom: 10px; }
+pre.port-review-code { padding-inline: 8px; max-height: 50vh; }
 .original-verdict { border-left: 3px solid var(--accent); }
 .verdict-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(85px, 1fr)); gap: 6px 12px; margin: 8px 0; }
 .verdict-counts div { display: flex; flex-direction: column; justify-content: space-between; border-top: 1px solid var(--border); padding-top: 4px; }

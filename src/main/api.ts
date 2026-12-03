@@ -483,6 +483,7 @@ export function makeApi(wc: WebContents) {
       if (!isolation.active_on_platform) throw new Error(`OS sandbox enforcement is inactive on ${isolation.platform}.`);
       return backend.saveSandboxEnforcement(enforce);
     },
+    saveDependencyInstallScope: (scope: Parameters<typeof backend.saveDependencyInstallScope>[0]) => backend.saveDependencyInstallScope(scope),
     runningJobs: async () => get<any[]>("/v1/jobs"),
     /** `repo` as typed in Settings ("" = the default pilots repository, as Save would store it); omitted = the saved one. */
     checkGithubToken: async (repo?: string) => {

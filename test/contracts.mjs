@@ -26,7 +26,7 @@ const { parseCodexModels } = await load('src/main/models.ts');
 assert.deepEqual(parseCodexModels(JSON.stringify({ models: [{ slug: 'gpt-x', display_name: 'GPT X', visibility: 'list' }, { slug: 'hidden', visibility: 'hide' }] })),
   [{ cli: 'codex', provider: 'codex', id: 'codex/gpt-x', name: 'GPT X' }]);
 assert.deepEqual(parseCodexModels('not json'), []);
-const { replaceProfile, configuredProfiles, applyProfileChange, replaceSandboxEnforcement } = await load('src/main/profiles.ts');
+const { replaceProfile, configuredProfiles, applyProfileChange, replaceSandboxEnforcement, replaceDependencyInstallScope } = await load('src/main/profiles.ts');
 const original = '# comment\n[openalex]\nmailto = "test@example.org"\n[llm]\ndefault_profile = "other"\n[llm.profiles.other]\nargv = ["other"]\noutput = "text"\n[agent.profiles.existing]\nargv = ["existing"]\nevents = "text"\n';
 const profile = { argv: ['my-cli', '--model', '{model}'], model: '', effort: '', timeout_s: 10, output: 'text' };
 const text = replaceProfile(original, 'llm', 'fixture', profile);
@@ -45,6 +45,7 @@ const DEFAULT_USER_CONFIG = (await import('node:fs')).readFileSync('src/main/bac
 const backendExample = (await import('node:fs')).readFileSync('backend/config.example.toml', 'utf8');
 assert.deepEqual(parse(DEFAULT_USER_CONFIG).run, parse(backendExample).run);
 assert.equal(parse(DEFAULT_USER_CONFIG).run.enforce_sandbox, true);
+assert.equal(parse(DEFAULT_USER_CONFIG).run.dependency_install_scope, 'isolated');
 {
   const config = '# comment\r\n[run] # original-code settings\r\ntimeout_s = 7200 # seconds\r\nenforce_sandbox = true # keep this\r\n\r\n[llm]\r\ndefault_profile = "claude"\r\n';
   const edited = replaceSandboxEnforcement(config, false);
@@ -81,6 +82,44 @@ assert.equal(parse(DEFAULT_USER_CONFIG).run.enforce_sandbox, true);
     assert.deepEqual(sandboxControls(active), { editable: true, checked: true, allowUnconfined: true });
     assert.deepEqual(sandboxControls({ ...active, available: true }), { editable: true, checked: true, allowUnconfined: false });
     assert.deepEqual(sandboxControls({ ...active, enforce_sandbox: false }), { editable: true, checked: false, allowUnconfined: false });
+  }
+}
+{
+  const subject = 'package install location';
+  const config = '# comment\r\n[run] # original-code settings\r\nenforce_sandbox = true\r\ndependency_install_scope = "isolated" # keep this\r\n';
+  const edited = replaceDependencyInstallScope(config, 'global');
+  assert.equal(edited, config.replace('"isolated" # keep this', '"global" # keep this'));
+  assert.equal(replaceDependencyInstallScope(edited, 'isolated'), config);
+  assert.equal(replaceDependencyInstallScope(edited, 'global'), edited);
+  for (const old of [
+    '# user comment\n[llm]\ndefault_profile = "claude"\n',
+    '# user comment\n[ "run" ] # comment\ntimeout_s = 7200\n',
+    '# user comment\nrun.timeout_s = 7200\n',
+    '# user comment\nrun = { timeout_s = 7200 } # inline\n',
+    '# user comment\nrun = { "dependency_install_scope" = \'isolated\', timeout_s = 7200 } # inline\n',
+    '# dependency_install_scope = "isolated"\n[ignored]\ndependency_install_scope = "isolated"\n\n[run]\ndependency_install_scope = """isolated"""\n',
+  ]) {
+    const updated = replaceDependencyInstallScope(old, 'global');
+    const expected = parse(old);
+    expected.run ??= Object.create(null);
+    expected.run.dependency_install_scope = 'global';
+    assert.deepEqual(parse(updated), expected);
+    for (const comment of old.match(/#[^\n]*/g) ?? []) assert(updated.includes(comment));
+  }
+  for (const bad of [false, null, '', 'system', 'GLOBAL']) assert.throws(() => replaceDependencyInstallScope(config, bad), /isolated.*global/);
+  assert.throws(() => replaceDependencyInstallScope('run = []\n', 'global'), /run table/);
+  for (const failure of ['write', 'restart', undefined]) {
+    let file = config, backup, restarts = 0;
+    const save = applyProfileChange(config, edited, {
+      backup: (x) => { backup = x; },
+      write: (x) => { file = x; if (x === edited && failure === 'write') throw new Error('partial write'); },
+      restart: async () => { if (++restarts === 1 && failure === 'restart') throw new Error('start failed'); },
+    }, subject);
+    if (failure) await assert.rejects(save, /package install location was not saved.*previous configuration was restored/);
+    else assert.equal(await save, edited);
+    assert.equal(file, failure ? config : edited);
+    assert.equal(backup, config);
+    assert.equal(restarts, failure === 'restart' ? 2 : 1);
   }
 }
 for (const kind of ['llm', 'agent']) assert.equal(configuredProfiles(DEFAULT_USER_CONFIG)[kind].codex.argv[0], 'codex', `default ${kind} codex profile`);
@@ -170,4 +209,4 @@ assert(stepFill(0) > 0.05 && stepFill(1e9) < 0.93 && stepFill(-50) === stepFill(
   assert.equal((html.match(/a &lt;b&gt;/g) || []).length, 2);
   assert(html.includes('class="spinner"'));
 }
-console.log('Model scoping, profile validation, sandbox settings, failed-write/restart rollback and comment-preserving edits passed.');
+console.log('Model scoping, profile validation, sandbox and dependency settings, failed-write/restart rollback and comment-preserving edits passed.');

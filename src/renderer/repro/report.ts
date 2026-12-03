@@ -6,7 +6,7 @@ import { ApiError, DepositPreview, host, PilotAccount, PilotPreview, PilotRecord
 import { settingsDialog } from "../settings";
 import type { ArchiveInfo, GithubPilot, Job, PackageSummary, PackageVerdict, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
 import { confirmDialog, dataUrl, esc, modal, pilotLabel, showError, sizeText, when } from "../util";
-import { claimCountsHtml, verdictBadge } from "./original-code";
+import { claimCountsHtml, provenanceLabel, verdictBadge } from "./original-code";
 import { packageImage, STATUS_LABEL } from "./run";
 import type { Step, Wizard } from "./wizard";
 
@@ -146,6 +146,7 @@ export class ReportStep implements Step {
     const verdict = this.recordedVerdict;
     const packageStatus = verdict?.package_status ?? this.reportResult?.package_status;
     const counts = verdict?.counts ?? this.reportResult?.claim_counts;
+    const provenance = Object.entries(verdict?.provenance_counts ?? {}).filter(([, count]) => count > 0);
     const comparison = original && verdict ? this.hasRecordedComparison : this.reportResult?.comparison != null;
     const local = localFulltexts(this.manifest?.resources ?? []);
     const runCheck = this.lastRun ? `Last run: ${this.lastRun.status}${this.lastRun.status === "succeeded" ? "" : " (step 6)"}` :
@@ -185,6 +186,7 @@ export class ReportStep implements Step {
           ${original && packageStatus ? `<div class="original-note">${verdictBadge(packageStatus)}
             ${verdict?.reason ? `<p>${esc(verdict.reason)}</p>` : ""}
             ${counts ? claimCountsHtml(counts) : ""}
+            ${provenance.length ? `<p class="small">Target provenance · ${provenance.map(([kind, count]) => `${esc(provenanceLabel(kind))} (${count})`).join(" · ")}</p>` : ""}
             ${comparison ? "" : `<p class="hint">This report has no reproduced results to compare.${packageStatus === "blocked" && this.lastRun?.status !== "succeeded" ? " You can still create a local ZIP." : ""}</p>`}
           </div>` : ""}
           ${comparison && this.reportResult?.comparison != null ? `<p class="ok">✓ ${this.reportResult.matched} of ${esc(this.reportResult.reproduced.split("/")[1] ?? "?")} match; ${this.reportResult.within} more within tolerance (exploratory) · ${Object.entries(this.reportResult.summary).map(([k, v]) => `${STATUS_LABEL[k as keyof typeof STATUS_LABEL] ?? k}: ${v}`).join(", ")}</p>` : ""}

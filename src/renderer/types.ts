@@ -162,7 +162,9 @@ export interface RunIsolationStatus {
   probe_verified: boolean;
   detail: string;
   residual_risks: string[];
+  dependency_install_scope: DependencyInstallScope;
 }
+export type DependencyInstallScope = "isolated" | "global";
 export interface FailureHint {
   kind: "missing_package" | "path" | "network" | "encoding" | "session_state" | "permission" | "syntax" | "memory";
   detail: string;
@@ -184,9 +186,44 @@ export interface CodeCheckReport {
 }
 
 export type JobStatus = "running" | "succeeded" | "failed" | "cancelled" | "timeout" | "interrupted";
+export interface InstallDepsJobCreate {
+  type: "install_deps";
+  r?: string[];
+  python?: string[];
+  scope?: DependencyInstallScope | null;
+  from_discovery?: boolean;
+}
+export interface InstallDepsResult {
+  type: "install_deps";
+  scope: DependencyInstallScope;
+  r_lib_path: string | null;
+  python_lib_path: string | null;
+  installed: Record<string, Record<string, string>>;
+  already_installed: Record<string, string[]>;
+  unavailable: { language: "r" | "python"; package: string; reason: string }[];
+}
+export interface OriginalCodeAssistJobCreate {
+  type: "original_code_assist";
+  profile?: string | null;
+  model?: string | null;
+  allow_install: boolean;
+  instructions?: string;
+}
+export interface OriginalCodeAssistResult {
+  type: "original_code_assist";
+  commit_before: string | null;
+  commit_after: string | null;
+  changed_files: string[];
+  ports_created: string[];
+  repairs_proposed: string[];
+  rejected: string[];
+  violations: string[];
+  allow_install: boolean;
+  git_note: string | null;
+}
 export interface Job {
   id: string;
-  type: "codegen" | "run";
+  type: "codegen" | "run" | "install_deps" | "original_code_assist";
   status: JobStatus;
   profile?: string | null;
   argv: string[];
@@ -200,6 +237,8 @@ export interface Job {
   result?:
     | { type: "codegen"; commit_before?: string | null; commit_after?: string | null; changed_files: string[]; todo: TodoStatus; git_note?: string | null }
     | { type: "run"; command: string; log: string; results_file: boolean; output_errors: string[]; output_warnings: string[]; commit_after?: string | null; runs?: number; determinism?: DeterminismCheck | null; claim_determinism?: DeterminismCheck | null; isolation?: RunIsolation | null; failure_hints?: FailureHint[] }
+    | InstallDepsResult
+    | OriginalCodeAssistResult
     | null;
   error?: string | null;
 }
@@ -283,6 +322,17 @@ export interface EntrypointSpec {
   produces_targets: string[];
   required: boolean;
   enabled: boolean;
+  ported_from?: string | null;
+  port_rationale?: string | null;
+  port_approved_by?: string | null;
+  port_approved_at?: string | null;
+  port_sha256?: string | null;
+  port_source_sha256?: string | null;
+}
+export interface PortApproval {
+  expected_port_sha256: string;
+  expected_source_sha256: string;
+  attested_by: string;
 }
 export interface ExtractionMapping {
   target_id: string;
@@ -422,7 +472,7 @@ export interface FigureAttestation {
 }
 export type ClaimStatus = "verified" | "verified_within_rounding" | "different_specification" | "unverifiable_blocked" | "failed_verification";
 export type ClaimCounts = Record<ClaimStatus, number>;
-export type PackageStatus = "reproduced_original" | "reproduced_with_compat_patches" | "partial_reproduction" |
+export type PackageStatus = "reproduced_original" | "reproduced_with_compat_patches" | "reproduced_with_documented_fixes" | "partial_reproduction" |
   "blocked" | "failed_reproduction" | "inconclusive" | "stale_or_invalid";
 export interface ClaimVerdict {
   target_id: string;

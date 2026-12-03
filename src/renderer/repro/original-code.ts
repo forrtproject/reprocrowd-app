@@ -1,4 +1,4 @@
-import type { Blocker, ClaimCounts, ClaimStatus, PackageStatus } from "../types";
+import type { Blocker, ClaimCounts, ClaimStatus, PackageStatus, ProvenanceClass } from "../types";
 import { esc, modal } from "../util";
 
 const CLAIM_LABELS: Record<ClaimStatus, string> = {
@@ -11,20 +11,29 @@ const CLAIM_LABELS: Record<ClaimStatus, string> = {
 const PACKAGE_LABELS: Record<PackageStatus, string> = {
   reproduced_original: "Reproduced original",
   reproduced_with_compat_patches: "Reproduced with compatibility patches",
+  reproduced_with_documented_fixes: "Reproduced with documented fixes",
   partial_reproduction: "Partial reproduction",
   blocked: "Blocked",
   failed_reproduction: "Failed reproduction",
   inconclusive: "Inconclusive",
   stale_or_invalid: "Stale or invalid",
 };
+const PROVENANCE_LABELS: Record<ProvenanceClass, string> = {
+  original_verbatim: "Original script",
+  original_compat_patch: "Original with compatibility repair",
+  original_semantic_patch: "Original with semantic repair",
+  ported: "Translated script",
+  reconstructed: "Reconstructed",
+};
 
 export const claimLabel = (status: ClaimStatus) => CLAIM_LABELS[status] ?? status;
+export const provenanceLabel = (provenance: string) => PROVENANCE_LABELS[provenance as ProvenanceClass] ?? provenance.replaceAll("_", " ");
 export function claimCountsHtml(counts: ClaimCounts) {
   return `<dl class="verdict-counts">${(Object.keys(CLAIM_LABELS) as ClaimStatus[]).map((status) =>
     `<div><dt>${esc(claimLabel(status))}</dt><dd>${counts[status] ?? 0}</dd></div>`).join("")}</dl>`;
 }
 export function verdictBadge(status: PackageStatus) {
-  const tone = status === "reproduced_original" || status === "reproduced_with_compat_patches" ? "ok-badge" : "warn-badge";
+  const tone = ["reproduced_original", "reproduced_with_compat_patches", "reproduced_with_documented_fixes"].includes(status) ? "ok-badge" : "warn-badge";
   return `<span class="badge ${tone}">${esc(PACKAGE_LABELS[status] ?? status)}</span>`;
 }
 export function blockersHtml(blockers: Blocker[]) {
@@ -32,7 +41,7 @@ export function blockersHtml(blockers: Blocker[]) {
     `<li><code>${esc(b.code)}</code> ${esc(b.detail)}${b.entrypoint ? ` <b>${esc(b.entrypoint)}</b>` : ""}${b.target_ids.length ? ` (${esc(b.target_ids.join(", "))})` : ""}</li>`).join("")}</ul>`;
 }
 
-/** Record the name of the person who reviewed this exact repair or figure. */
+/** Record the name of the person who reviewed this evidence. */
 export function reviewDecision<T extends string>(
   title: string, preview: string, choices: [T, string][], withNote = false,
 ) {

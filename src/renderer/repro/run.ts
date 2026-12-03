@@ -7,7 +7,7 @@ import type { CodeCheckReport, Comparison, CompareRow, CropOutcome, DeterminismC
 import { FIGURE_HEIGHT } from "../state";
 import { blobUrl, dataUrl, esc, showError, trunc, when } from "../util";
 import { appendEvents, JobFollower, statusBadge } from "./jobs";
-import { blockersHtml, claimCountsHtml, claimLabel, reviewDecision, verdictBadge } from "./original-code";
+import { blockersHtml, claimCountsHtml, claimLabel, provenanceLabel, reviewDecision, verdictBadge } from "./original-code";
 import type { Step, Wizard } from "./wizard";
 
 const IMAGE_TYPES: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml", bmp: "image/bmp", avif: "image/avif" };
@@ -290,7 +290,7 @@ function verdictHtml(v: PackageVerdict) {
       <tbody>${v.claims.map((c) => `<tr>
         <td><b>${esc(c.target_id)}</b>${c.external_id ? `<div class="muted small">${esc(c.external_id)}</div>` : ""}</td>
         <td><b>${esc(claimLabel(c.status))}</b><div class="small">${esc(c.reason)}</div></td>
-        <td>${esc(c.provenance?.replaceAll("_", " ") ?? "—")}</td><td>${esc(c.match_basis?.replaceAll("_", " ") ?? "—")}</td>
+        <td>${c.provenance ? esc(provenanceLabel(c.provenance)) : "—"}</td><td>${esc(c.match_basis?.replaceAll("_", " ") ?? "—")}</td>
         <td>${c.artifact_sha256 ? `<code title="${esc(c.artifact_relpath)}">${esc(c.artifact_sha256)}</code>` : "—"}</td>
       </tr>`).join("")}</tbody>
     </table></div>` : `<p class="hint">No frozen targets to verify.</p>`}

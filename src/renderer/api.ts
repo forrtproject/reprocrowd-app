@@ -2,8 +2,8 @@
 // bridge. Errors keep the backend's problem details (code, detail, extra members) so callers can react to specific
 // problems.
 import type {
-  AcquirePreview, AcquireResult, AttestationCreate, DiscoveryReport, FigureAttestation, GithubPilot, OriginalCodeSpec,
-  PackageSummary, PackageTrack, PackageVerdict, RepairApproval, RepairPatch, RepairsFile, ResultsSchema, RunIsolationStatus,
+  AcquirePreview, AcquireResult, AttestationCreate, DependencyInstallScope, DiscoveryReport, EntrypointSpec, FigureAttestation,
+  GithubPilot, OriginalCodeSpec, PackageSummary, PackageTrack, PackageVerdict, PortApproval, RepairApproval, RepairPatch, RepairsFile, ResultsSchema, RunIsolationStatus,
   ZenodoDeposit,
 } from "./types";
 
@@ -157,6 +157,7 @@ export const pkg = {
     throw e;
   }),
   saveOriginalCode: (spec: OriginalCodeSpec) => data(pkg.put<OriginalCodeSpec>("/original-code", spec)),
+  approvePort: (id: string, approval: PortApproval) => pkg.post<EntrypointSpec>(`/original-code/ports/${encodeURIComponent(id)}:approve`, approval),
   freezeTargets: () => pkg.post<ResultsSchema>("/targets:freeze"),
   repairs: () => pkg.get<RepairsFile>("/repairs"),
   approveRepair: (id: string, approval: RepairApproval) => pkg.post<RepairPatch>(`/repairs/${encodeURIComponent(id)}:approve`, approval),
@@ -207,6 +208,7 @@ export const host = {
   saveProfile: (kind: "llm" | "agent", name: string, profile: ConfiguredProfile) => call<string>("saveProfile", kind, name, profile),
   runIsolation: () => host.service<RunIsolationStatus>("/v1/run-isolation"),
   saveSandboxEnforcement: (enforce: boolean) => call<string>("saveSandboxEnforcement", enforce),
+  saveDependencyInstallScope: (scope: DependencyInstallScope) => call<string>("saveDependencyInstallScope", scope),
   runningJobs: () => call<unknown[]>("runningJobs"),
   commandFound: (command: string) => call<boolean>("commandFound", command),
   checkGithubToken: (repo?: string) => call<GithubCheck>("checkGithubToken", repo),

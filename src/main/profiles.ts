@@ -85,28 +85,40 @@ export function configuredProfiles(text: string): Record<ProfileKind, Record<str
   return { llm: group("llm"), agent: group("agent") };
 }
 
-/** Change one boolean and keep the original text around it. Verify every candidate against the parsed TOML. */
 export function replaceSandboxEnforcement(text: string, enforce: boolean): string {
   if (typeof enforce !== "boolean") throw new Error("Sandbox enforcement must be true or false.");
+  return replaceRunSetting(text, "enforce_sandbox", enforce, /(?:true|false)\b/, "sandbox enforcement");
+}
+
+export function replaceDependencyInstallScope(text: string, scope: "isolated" | "global"): string {
+  if (scope !== "isolated" && scope !== "global") throw new Error('Package install location must be "isolated" or "global".');
+  const stringValue = /(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*')/;
+  return replaceRunSetting(text, "dependency_install_scope", scope, stringValue, "package install location");
+}
+
+/** Change one value in place. Verify each candidate against the parsed TOML. */
+function replaceRunSetting(text: string, key: string, value: string | boolean, literal: RegExp, label: string): string {
   const expected = parse(text);
   const run = expected.run ?? (expected.run = Object.create(null) as TomlTable);
   if (typeof run !== "object" || Array.isArray(run) || run instanceof Date) throw new Error("Expected a run table in backend.toml.");
-  if (run.enforce_sandbox === enforce) return text;
-  const hadKey = Object.hasOwn(run, "enforce_sandbox");
-  run.enforce_sandbox = enforce;
+  if (run[key] === value) return text;
+  const hadKey = Object.hasOwn(run, key);
+  run[key] = value;
+  const serialized = JSON.stringify(value);
   const matches = (candidate: string) => {
     try { return isDeepStrictEqual(parse(candidate), expected); } catch { return false; }
   };
   if (hadKey) {
     // Works for table entries, dotted keys and inline tables, including quoted keys.
-    for (const match of text.matchAll(/(?:\benforce_sandbox|"enforce_sandbox"|'enforce_sandbox')\s*=\s*(true|false)\b/g)) {
+    const assignment = new RegExp(`(?:\\b${key}|"${key}"|'${key}')\\s*=\\s*(${literal.source})`, "g");
+    for (const match of text.matchAll(assignment)) {
       const end = match.index + match[0].length;
-      const candidate = text.slice(0, end - match[1].length) + enforce + text.slice(end);
+      const candidate = text.slice(0, end - match[1].length) + serialized + text.slice(end);
       if (matches(candidate)) return candidate;
     }
   } else {
     const eol = text.includes("\r\n") ? "\r\n" : "\n";
-    const setting = `enforce_sandbox = ${enforce}`;
+    const setting = `${key} = ${serialized}`;
     const candidates = [
       `${text}${text && !text.endsWith("\n") ? eol : ""}${eol}[run]${eol}${setting}${eol}`,
       `run.${setting}${eol}${text}`,
@@ -122,7 +134,7 @@ export function replaceSandboxEnforcement(text: string, enforce: boolean): strin
     const edited = candidates.find(matches);
     if (edited !== undefined) return edited;
   }
-  throw new Error("Couldn't edit sandbox enforcement in place. Set enforce_sandbox in the run table in the raw editor.");
+  throw new Error(`Couldn't edit ${label} in place. Set ${key} in the run table in the raw editor.`);
 }
 
 /** The local settings transaction; injected I/O keeps rollback testable without Electron. */
