@@ -25,9 +25,51 @@ const PROVENANCE_LABELS: Record<ProvenanceClass, string> = {
   ported: "Translated script",
   reconstructed: "Reconstructed",
 };
+const BLOCKER_LABELS: Record<string, string> = {
+  no_author_code: "No author code",
+  unsupported_language: "Unsupported language",
+  missing_runtime: "Missing runtime",
+  missing_dependency: "Missing package",
+  missing_input: "Missing input",
+  private_data: "Private data",
+  license_restricted: "License restricted",
+  entrypoint_failed: "Script failed",
+  inaccessible_output: "Output inaccessible",
+  isolation_unavailable: "Sandbox unavailable",
+  rds_requires_sandbox: "RDS requires sandbox",
+  unverified_extraction: "Unverified extraction",
+};
+const HAZARD_LABELS: Record<string, string> = {
+  external_path: "External file path",
+  absolute_path: "Absolute path",
+  missing_seed: "No random seed",
+  network_access: "Network access",
+  interactive_prompt: "Interactive prompt",
+  setwd: "Working directory change",
+};
+const RUNNER_LABELS: Record<string, string> = {
+  r_script: "R",
+  r_markdown: "R Markdown",
+  python_script: "Python",
+  stata_do: "Stata",
+  quarto: "Quarto",
+  jupyter: "Jupyter",
+};
 
 export const claimLabel = (status: ClaimStatus) => CLAIM_LABELS[status] ?? status;
 export const provenanceLabel = (provenance: string) => PROVENANCE_LABELS[provenance as ProvenanceClass] ?? provenance.replaceAll("_", " ");
+export const blockerLabel = (code: string) => BLOCKER_LABELS[code] ?? code.replaceAll("_", " ");
+export const hazardLabel = (rule: string) => HAZARD_LABELS[rule] ?? rule.replaceAll("_", " ");
+export const runnerLabel = (runner: string) => RUNNER_LABELS[runner] ?? runner.replaceAll("_", " ");
+
+export function infoPopup(title: string, bodyHtml: string) {
+  modal("dlg-info", `<form method="dialog">
+    <h3>${esc(title)}</h3>
+    ${bodyHtml}
+    <menu><button value="close" class="primary">Close</button></menu>
+  </form>`);
+}
+
 export function claimCountsHtml(counts: ClaimCounts) {
   return `<dl class="verdict-counts">${(Object.keys(CLAIM_LABELS) as ClaimStatus[]).map((status) =>
     `<div><dt>${esc(claimLabel(status))}</dt><dd>${counts[status] ?? 0}</dd></div>`).join("")}</dl>`;
@@ -38,7 +80,7 @@ export function verdictBadge(status: PackageStatus) {
 }
 export function blockersHtml(blockers: Blocker[]) {
   return `<ul class="original-findings">${blockers.map((b) =>
-    `<li><code>${esc(b.code)}</code> ${esc(b.detail)}${b.entrypoint ? ` <b>${esc(b.entrypoint)}</b>` : ""}${b.target_ids.length ? ` (${esc(b.target_ids.join(", "))})` : ""}</li>`).join("")}</ul>`;
+    `<li><b>${esc(blockerLabel(b.code))}:</b> ${esc(b.detail)}${b.entrypoint ? ` (${esc(b.entrypoint)})` : ""}${b.target_ids.length ? ` · ${esc(b.target_ids.join(", "))}` : ""}</li>`).join("")}</ul>`;
 }
 
 /** Record the name of the person who reviewed this evidence. */

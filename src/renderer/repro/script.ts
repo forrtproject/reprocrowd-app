@@ -9,7 +9,7 @@ import type {
 import { $, choose, commandLine, confirmDialog, esc, showError, showPrompt, when } from "../util";
 import { agentModelOptions } from "./codegen";
 import { appendEvents, JobFollower, statusBadge } from "./jobs";
-import { blockersHtml, reviewDecision } from "./original-code";
+import { blockersHtml, hazardLabel, infoPopup, reviewDecision, runnerLabel } from "./original-code";
 import type { Step, Wizard } from "./wizard";
 
 const TODO_LINE = /TODO\(LLM\):/;
@@ -230,10 +230,10 @@ export class OriginalCodeStep implements Step {
       <div class="cols cols-script original-code-cols">
         <section class="card">
           <div class="card-head"><h3>Discover the authors' scripts</h3></div>
-          <p class="hint">Scan the inputs marked for use. Discovery reads files and checks runtimes without running the authors' analysis.</p>
-          <div class="actions"><button id="oc-discover" ${busy}>Scan inputs (discover)</button>
-            <button id="oc-prefill" ${busy || !this.discovery ? "disabled" : ""}>Prefill from discovery</button></div>
-          ${this.discoveryError ? `<p class="warn">Couldn’t refresh discovery: ${esc(this.discoveryError)}</p>` : ""}
+          <p class="hint">Find scripts, missing packages, and pre-existing outputs without running any code.</p>
+          <div class="actions"><button id="oc-discover" ${busy}>Scan inputs</button>
+            <button id="oc-prefill" ${busy || !this.discovery ? "disabled" : ""}>Prefill config</button></div>
+          ${this.discoveryError ? `<p class="warn">Couldn’t refresh scan: ${esc(this.discoveryError)}</p>` : ""}
           ${this.discovery ? discoveryHtml(this.discovery, busy) : ""}
           ${install ? `<div class="log-head"><h4>Package installation</h4>${statusBadge(install)}</div>
             ${install.error ? `<p class="warn">${esc(install.error)}</p>` : ""}
@@ -242,17 +242,17 @@ export class OriginalCodeStep implements Step {
         </section>
         <section class="card">
           <div class="card-head"><h3><code>original_code.json</code></h3><span class="badge">${this.draft !== undefined ? "Unsaved edits" : this.spec ? "Saved" : "Draft"}</span></div>
-          <p class="hint">Review enabled entrypoints and quarantine paths. Set the source license and map targets to outputs written by each script.</p>
+          <p class="hint">Configure which scripts run, which shipped outputs to quarantine, and how results map to targets.</p>
           <div class="actions"><button id="oc-freeze" ${busy}>Freeze targets</button>
-            <span class="small muted">${this.frozen ? `${this.frozen.results.length} frozen · changing the target set clears affected mapping confirmations` : "Freeze the targets from step 2 before running."}</span></div>
-          ${this.frozen?.results.length ? `<details><summary>Frozen targets</summary><ul class="original-findings">${this.frozen.results.map((t) =>
+            <span class="small muted">${this.frozen ? `${this.frozen.results.length} frozen` : "Freeze targets before running"} · <a href="#" id="oc-freeze-info">Why freeze?</a></span></div>
+          ${this.frozen?.results.length ? `<details><summary>Frozen targets (${this.frozen.results.length})</summary><ul class="original-findings">${this.frozen.results.map((t) =>
             `<li><code>${esc(t.id)}</code> ${esc(t.description)}</li>`).join("")}</ul></details>` : ""}
           <details><summary>Mapping example</summary>
-            <p class="hint">Find the value in the first data row of the column <code>estimate</code>. Set <code>confirmed_by</code> to the reviewer’s name once they confirm the lookup. When re-confirming an edited mapping, remove the old <code>confirmed_at</code>, <code>mapping_fingerprint</code> and <code>target_freeze_sha256</code> fields.</p>
+            <p class="hint">Each mapping looks up a target value in a fresh output file. Set <code>confirmed_by</code> once a reviewer checks the lookup.</p>
             <pre class="code-view"><code>${esc(json({ target_id: "T001", entrypoint: "E01", artifact_relpath: "results.csv", kind: "csv_cell", selector: { row: 1, col: "estimate" } }))}</code></pre>
           </details>
           <textarea id="oc-spec" aria-label="Original code specification JSON" class="mono original-spec" spellcheck="false" rows="18" ${busy ? "readonly" : ""}>${esc(this.draft ?? json(this.spec ?? EMPTY_SPEC))}</textarea>
-          <div class="actions"><button id="oc-save" class="primary" ${busy}>Save original code</button></div>
+          <div class="actions"><button id="oc-save" class="primary" ${busy}>Save configuration</button></div>
         </section>
       </div>
       <section class="card">
@@ -261,8 +261,8 @@ export class OriginalCodeStep implements Step {
         ${this.notes ? `<details><summary><code>REPRODUCTION-NOTES.txt</code></summary><pre class="code-view">${esc(this.notes)}</pre></details>` : ""}
       </section>
       <section class="card">
-        <h3>Translated scripts (<code>ports/</code>)</h3>
-        ${this.ports.length ? this.ports.map((e) => this.portHtml(e, busy)).join("") : `<p class="hint">No translations are configured.</p>`}
+        <h3>Translated scripts</h3>
+        ${this.ports.length ? this.ports.map((e) => this.portHtml(e, busy)).join("") : `<p class="hint">No translations configured.</p>`}
       </section>
       ${this.assistHtml(busy, updating)}`;
     this.drawJobEvents();
@@ -290,6 +290,12 @@ export class OriginalCodeStep implements Step {
       }
     });
     $("#oc-freeze", body).addEventListener("click", () => this.w.busy("original-code", "Freezing targets", () => pkg.freezeTargets()));
+    body.querySelector("#oc-freeze-info")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      infoPopup("Freezing targets", `
+        <p>Freezing locks the list of reported results from step 2 before you run the authors' code, so verification is scored against a fixed target set.</p>
+        <p>If you later edit a target and freeze again, confirmations on affected output mappings are cleared so a reviewer checks them against the updated targets.</p>`);
+    });
     $("#oc-save", body).addEventListener("click", () => this.w.busy("original-code", "Saving original code", async () => {
       this.spec = await pkg.saveOriginalCode(this.readDraft(editor.value));
       this.draft = undefined;
@@ -378,11 +384,9 @@ export class OriginalCodeStep implements Step {
         <label>Model <select id="oc-agent-model" ${disabled}>${agentModelOptions(this.models, p)}</select></label>
       </div>
       <label class="inline"><input type="checkbox" id="oc-allow-install" ${this.allowInstall ? "checked" : ""} ${disabled} />
-        Allow agent to install R/Python packages
+        Allow package installation
       </label>
-      <p class="hint">With the box unchecked, the agent works in editing-only mode. It can flag missing packages and runtimes, propose repairs in <code>repairs.json</code>,
-        and draft translated scripts in <code>ports/</code>. Checking the box grants command access to install packages and inspect availability.
-        In both modes, the backend protects <code>inputs/</code> and restores any changes. A person must approve repairs and translations.</p>
+      <p class="hint">Editing-only by default — drafts repairs and translations without changing inputs. <a href="#" id="oc-assist-info">Permissions &amp; safety…</a></p>
       ${!p ? `<p class="hint">Configure a coding agent under Backend in Settings.</p>`
         : p.available === false ? `<p class="warn">This profile's executable was not found. Check the command in Settings.</p>`
         : editingUnsupported ? `<p class="warn">Choose a profile that supports editing-only mode.</p>` : ""}
@@ -408,6 +412,13 @@ export class OriginalCodeStep implements Step {
     profile.addEventListener("change", () => { this.agentProfile = profile.value; this.w.draw(); });
     model.addEventListener("change", () => { this.agentModel = model.value; });
     allow.addEventListener("change", () => { this.allowInstall = allow.checked; this.w.draw(); });
+    body.querySelector("#oc-assist-info")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      infoPopup("Coding assistant permissions", `
+        <p><b>Editing-only (default):</b> the agent reads scripts, discovery findings, and run errors; flags missing packages or runtimes; proposes repairs in <code>repairs.json</code>; and drafts translated scripts under <code>ports/</code>.</p>
+        <p><b>Allow package installation:</b> grants shell access outside the sandbox so the agent can install R/Python packages and check availability.</p>
+        <p>In both modes, <code>inputs/</code> is protected and restored if touched, and a human reviewer must explicitly approve every repair or translation before it can run.</p>`);
+    });
     instructions.addEventListener("input", () => { this.instructions = instructions.value; });
     const request = (): OriginalCodeAssistJobCreate => ({
       type: "original_code_assist", profile: profile.value || undefined,
@@ -503,20 +514,20 @@ function assistSummary(result: OriginalCodeAssistResult) {
 function discoveryHtml(d: DiscoveryReport, disabled: string) {
   const missing = Object.entries(d.missing_libraries).filter(([, names]) => names.length);
   return `<div class="original-discovery">
-    <h4>Executable entrypoints</h4>
+    <h4>Scripts found</h4>
     ${d.executable_entrypoints.length ? `<ul class="original-findings">${d.executable_entrypoints.map((e) =>
-      `<li><b>${esc(e.id)}</b> <code>${esc(e.path)}</code> <span class="muted">(${esc(e.runner)}${e.enabled ? "" : ", disabled"})</span></li>`).join("")}</ul>` : "<p>No executable entrypoints found.</p>"}
+      `<li><b>${esc(e.id)}</b> <code>${esc(e.path)}</code> <span class="muted">(${esc(runnerLabel(e.runner))}${e.enabled ? "" : ", disabled"})</span></li>`).join("")}</ul>` : "<p>No runnable scripts found.</p>"}
     ${d.unsupported_language_files.length ? `<h4>Unsupported files</h4><ul class="original-findings">${d.unsupported_language_files.map((path) => `<li><code>${esc(path)}</code></li>`).join("")}</ul>` : ""}
     <h4>Pre-existing outputs to quarantine</h4>
     ${d.preexisting_outputs.length ? `<ul class="original-findings">${d.preexisting_outputs.map((path) => `<li><code>${esc(path)}</code></li>`).join("")}</ul>` : "<p>None found.</p>"}
-    <h4>Unavailable runtimes on this computer</h4>
-    <p>${d.runtimes.some((r) => !r.available) ? esc(d.runtimes.filter((r) => !r.available).map((r) => r.name).join(", ")) : "No missing runtimes found."}</p>
-    <h4>Missing packages used by the scripts</h4>
-    ${missing.length ? `<ul class="original-findings">${missing.map(([lang, names]) => `<li><b>${esc(lang)}</b> ${esc(names.join(", "))}</li>`).join("")}</ul>
-      <button id="oc-install" ${disabled}>Install missing packages…</button>` : "<p>No missing packages found.</p>"}
-    <h4>Static hazards</h4>
-    ${d.hazards.length ? `<ul class="original-findings">${d.hazards.map((h) => `<li><code>${esc(h.rule)}</code> ${h.file ? `<code>${esc(h.file)}${h.line ? `:${h.line}` : ""}</code> ` : ""}${esc(h.message)}${h.suggestion ? `<div class="hint">${esc(h.suggestion)}</div>` : ""}</li>`).join("")}</ul>` : "<p>None detected.</p>"}
-    <h4>Suggested blockers</h4>
+    <h4>Unavailable runtimes</h4>
+    <p>${d.runtimes.some((r) => !r.available) ? esc(d.runtimes.filter((r) => !r.available).map((r) => r.name).join(", ")) : "All required runtimes available."}</p>
+    <h4>Missing packages</h4>
+    ${missing.length ? `<ul class="original-findings">${missing.map(([lang, names]) => `<li><b>${lang === "r" ? "R" : lang === "python" ? "Python" : esc(lang)}</b>: ${esc(names.join(", "))}</li>`).join("")}</ul>
+      <button id="oc-install" ${disabled}>Install missing packages…</button>` : "<p>None missing.</p>"}
+    <h4>Portability warnings</h4>
+    ${d.hazards.length ? `<ul class="original-findings">${d.hazards.map((h) => `<li><b>${esc(hazardLabel(h.rule))}:</b> ${h.file ? `<code>${esc(h.file)}${h.line ? `:${h.line}` : ""}</code> — ` : ""}${esc(h.message)}${h.suggestion ? `<div class="hint">${esc(h.suggestion)}</div>` : ""}</li>`).join("")}</ul>` : "<p>None detected.</p>"}
+    <h4>Likely blockers</h4>
     ${d.suggested_blockers.length ? blockersHtml(d.suggested_blockers) : "<p>None detected.</p>"}
   </div>`;
 }

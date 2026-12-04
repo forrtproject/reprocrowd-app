@@ -7,7 +7,7 @@ import type { CodeCheckReport, Comparison, CompareRow, CropOutcome, DeterminismC
 import { FIGURE_HEIGHT } from "../state";
 import { blobUrl, dataUrl, esc, showError, trunc, when } from "../util";
 import { appendEvents, JobFollower, statusBadge } from "./jobs";
-import { blockersHtml, claimCountsHtml, claimLabel, provenanceLabel, reviewDecision, verdictBadge } from "./original-code";
+import { blockersHtml, claimCountsHtml, claimLabel, infoPopup, provenanceLabel, reviewDecision, verdictBadge } from "./original-code";
 import type { Step, Wizard } from "./wizard";
 
 const IMAGE_TYPES: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml", bmp: "image/bmp", avif: "image/avif" };
@@ -131,7 +131,7 @@ export class RunStep implements Step {
         <button id="rp-stop" ${running && (!original || !busy) ? "" : "disabled"}>Stop</button></div>
       ${original ? this.originalRunHint(unconfined, !!running || busy) : `<p class="hint">Runs <code>${esc(this.script?.command ?? "(no master script yet)")}</code> in the package folder, as configured in the template. The previous <code>outputs/results.json</code> is removed first, so a failed run never leaves stale results.</p>`}
       ${j ? `<p>${statusBadge(j)} · ${esc(when(j.created_at))}${res ? ` · results file ${res.results_file ? "✓" : "✗ missing"}` : ""}</p>` : ""}
-      ${res?.isolation ? isolationHtml(res.isolation) : ""}
+      ${!original && res?.isolation ? isolationHtml(res.isolation) : ""}
       ${res?.failure_hints?.length ? failureHintsHtml(res.failure_hints) : ""}
       ${det ? determinismHtml(det, original) : ""}
       ${res?.output_errors.length ? `<div class="warn"><b>outputs/results.json has problems:</b><ul>${res.output_errors.map((e) => `<li>${esc(e)}</li>`).join("")}</ul></div>` : ""}
@@ -167,6 +167,36 @@ export class RunStep implements Step {
     body.querySelector<HTMLInputElement>("#rp-unconfined")?.addEventListener("change", (e) => {
       this.allowUnconfined = (e.target as HTMLInputElement).checked;
       body.querySelector<HTMLButtonElement>("#rp-run")!.disabled = !!running || busy || !this.hasEntrypoints || !this.allowUnconfined;
+    });
+    body.querySelector("#rp-iso-info")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      const iso = this.isolation;
+      const runIso = res?.isolation;
+      if (!iso) return;
+      const platform = sandboxPlatform(iso.platform);
+      const risks = iso.residual_risks?.length
+        ? `<h4>Limits</h4><ul class="original-findings">${iso.residual_risks.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>` : "";
+      const envRow = runIso
+        ? `<span>Last run environment</span><span>${esc(runIso.network_denied_by === "proxy" ? "Proxy-restricted network" : "Network blocked by sandbox")} · TZ ${esc(runIso.tz)} · ${esc(runIso.locale)}${runIso.clean_home ? " · isolated HOME/TMPDIR" : ""}</span>` : "";
+      infoPopup("Sandbox & environment", `
+        <div class="kv">
+          <span>Platform</span><span>${esc(platform)}</span>
+          <span>Backend</span><code>${esc(iso.backend)}</code>
+          <span>Status</span><span>${esc(iso.detail)}</span>
+          ${envRow}
+        </div>
+        ${risks}`);
+    });
+    body.querySelector("#rp-verdict-info")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      infoPopup("How verification verdicts work", `
+        <p>Verdicts compare every frozen target strictly at the paper's printed precision with zero tolerance, independent of the exploratory comparison settings below.</p>
+        <ul class="original-findings">
+          <li><b>Reproduced original:</b> all targets verified from unmodified author scripts, sandboxed, and identical across 2 independent runs.</li>
+          <li><b>Reproduced with compatibility patches:</b> only approved portability repairs (paths, encoding, non-interactive flags, output folders).</li>
+          <li><b>Reproduced with documented fixes:</b> includes approved dependency workarounds, bug fixes, or translated scripts, all disclosed in <code>REPRODUCTION-NOTES.txt</code>.</li>
+          <li><b>Blocked / Failed / Inconclusive:</b> any missing runtime, unapproved change, unconfined run, or numeric mismatch fails closed.</li>
+        </ul>`);
     });
     body.querySelector("#rp-stop")!.addEventListener("click", () => this.w.busy("stop", "Stopping the run", () => this.job.cancel()));
     const recompare = async () => {
@@ -208,15 +238,14 @@ export class RunStep implements Step {
 
   private originalRunHint(unconfined: boolean, disabled: boolean) {
     const iso = this.isolation;
-    if (!iso) return `<p class="hint">Checking OS sandbox availability…</p>`;
-    const status = !iso.active_on_platform ? `OS sandbox enforcement is inactive on ${sandboxPlatform(iso.platform)}.`
-      : !iso.enforce_sandbox ? "OS sandbox enforcement is off in Settings."
-        : iso.available ? `OS sandbox available (${iso.backend}).` : iso.detail;
-    return `<p class="hint">Runs enabled entrypoints from <code>original_code.json</code> in a staged copy and looks up the frozen targets in the new outputs.
-      ${this.hasEntrypoints ? "" : "Configure an enabled entrypoint in step 4."}</p>
-      <p class="small ${iso.available && iso.enforce_sandbox ? "muted" : "warn-inline"}">${esc(status)}</p>
-      ${unconfined ? `<label class="inline"><input id="rp-unconfined" type="checkbox" ${this.allowUnconfined ? "checked" : ""} ${disabled ? "disabled" : ""} /> Allow unconfined run</label>
-        <p class="hint">${esc(iso.residual_risks.join(" "))}</p>` : ""}`;
+    if (!iso) return `<p class="hint">Checking sandbox status…</p>`;
+    const platform = sandboxPlatform(iso.platform);
+    const status = !iso.active_on_platform ? `OS sandbox inactive on ${platform}.`
+      : !iso.enforce_sandbox ? "OS sandbox is off in Settings."
+        : iso.available ? `OS sandbox active (${platform}).` : "OS sandbox unavailable.";
+    return `<p class="hint">Runs the authors' scripts in a clean copy and extracts the frozen targets.${this.hasEntrypoints ? "" : " Enable at least one script in step 4."}</p>
+      <p class="small ${iso.available && iso.enforce_sandbox ? "muted" : "warn-inline"}">${esc(status)} <a href="#" id="rp-iso-info">Sandbox &amp; environment…</a></p>
+      ${unconfined ? `<label class="inline"><input id="rp-unconfined" type="checkbox" ${this.allowUnconfined ? "checked" : ""} ${disabled ? "disabled" : ""} /> Allow unconfined run (cannot certify reproduction)</label>` : ""}`;
   }
 
   private async attest(row: CompareRow, button: HTMLButtonElement) {
@@ -276,22 +305,24 @@ async function reviewImage(path: string) {
 }
 
 function verdictHtml(v: PackageVerdict) {
+  const detLabel = v.claim_determinism_status === "identical" ? "Repeatable (2 runs)"
+    : v.claim_determinism_status ? `2-run check: ${v.claim_determinism_status.replaceAll("_", " ")}` : "Not yet repeated";
   return `<section class="card original-verdict">
-    <div class="card-head"><h3>Fail-Closed Verification Verdict</h3>${verdictBadge(v.package_status)}</div>
+    <div class="card-head"><h3>Verification verdict</h3>${verdictBadge(v.package_status)}<span class="spacer"></span><a href="#" id="rp-verdict-info" class="small">How verdicts work…</a></div>
     <p>${esc(v.reason)}</p>
     ${claimCountsHtml(v.counts)}
     <p class="summary">
-      <span class="badge ${v.confined === true ? "ok-badge" : v.confined === false ? "warn-badge" : ""}">${v.confined === true ? "OS confined" : v.confined === false ? "Unconfined" : "OS confinement unverified"}</span>
-      <span class="badge ${v.claim_determinism_status === "identical" ? "ok-badge" : ""}">2-run claim determinism · ${esc(v.claim_determinism_status?.replaceAll("_", " ") ?? "unverified")}</span>
+      <span class="badge ${v.confined === true ? "ok-badge" : v.confined === false ? "warn-badge" : ""}">${v.confined === true ? "Sandboxed" : v.confined === false ? "Unconfined" : "Sandbox unverified"}</span>
+      <span class="badge ${v.claim_determinism_status === "identical" ? "ok-badge" : ""}">${esc(detLabel)}</span>
     </p>
     ${v.blockers.length ? `<h4>Blockers</h4>${blockersHtml(v.blockers)}` : ""}
     ${v.claims.length ? `<div class="tbl-wrap"><table class="tbl-list verdict-table">
-      <thead><tr><th>Target</th><th>Claim verdict</th><th>Provenance</th><th>Match basis</th><th>Artifact SHA-256</th></tr></thead>
+      <thead><tr><th>Target</th><th>Verdict</th><th>Provenance</th><th>Match</th><th>Output</th></tr></thead>
       <tbody>${v.claims.map((c) => `<tr>
         <td><b>${esc(c.target_id)}</b>${c.external_id ? `<div class="muted small">${esc(c.external_id)}</div>` : ""}</td>
         <td><b>${esc(claimLabel(c.status))}</b><div class="small">${esc(c.reason)}</div></td>
         <td>${c.provenance ? esc(provenanceLabel(c.provenance)) : "—"}</td><td>${esc(c.match_basis?.replaceAll("_", " ") ?? "—")}</td>
-        <td>${c.artifact_sha256 ? `<code title="${esc(c.artifact_relpath)}">${esc(c.artifact_sha256)}</code>` : "—"}</td>
+        <td>${c.artifact_relpath ? `<code>${esc(c.artifact_relpath)}</code>${c.artifact_sha256 ? `<div class="muted small mono" title="${esc(c.artifact_sha256)}">${esc(c.artifact_sha256.replace(/^sha256:/, "").slice(0, 10))}…</div>` : ""}` : "—"}</td>
       </tr>`).join("")}</tbody>
     </table></div>` : `<p class="hint">No frozen targets to verify.</p>`}
   </section>`;
@@ -338,7 +369,7 @@ function codeChecksHtml(cc: CodeCheckReport): string {
 interface FigureReview { disabled: boolean; recorded: Map<string, FigureAttestation> }
 
 export function compareHtml(cmp: Comparison, originals: FigureOriginal[] = [], review?: FigureReview): string {
-  const summary = `<p class="small">Exact matches and exploratory within-tolerance results are separate; tolerance ${cmp.settings.threshold}%. Policy ${esc(cmp.policy ?? "not recorded")}, rounding ${esc(cmp.rounding_mode ?? "not recorded")}.</p><p class="summary">${Object.entries(cmp.summary).map(([k, v]) => `<span class="st st-${k}">${STATUS_LABEL[k as Status] ?? k}: ${v}</span>`).join(" ")}</p>`;
+  const summary = `<p class="small">Exact matches and exploratory tolerance (±${cmp.settings.threshold}%) are shown separately.</p><p class="summary">${Object.entries(cmp.summary).map(([k, v]) => `<span class="st st-${k}">${STATUS_LABEL[k as Status] ?? k}: ${v}</span>`).join(" ")}</p>`;
   const problems = cmp.output_errors.length ? `<div class="warn"><ul>${cmp.output_errors.map((e) => `<li>${esc(e)}</li>`).join("")}</ul></div>` : "";
   const rows = cmp.rows.map((r) => rowHtml(r, originals.find((o) => o.target === r.target), review)).join("");
   return problems + summary + `<table class="tbl-list tbl-compare"><colgroup><col class="c-id" /><col /><col class="c-reported" /><col class="c-reproduced" /><col class="c-dev" /><col class="c-status" /></colgroup><thead><tr><th>ID</th><th>Result</th><th>Reported</th><th>Reproduced</th><th>Dev.</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table>`;

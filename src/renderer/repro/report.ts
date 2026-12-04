@@ -180,7 +180,7 @@ export class ReportStep implements Step {
       <div class="col-flex">
         <section class="card">
           <h3>Report</h3>
-          <p class="hint">${original ? "The report records the fail-closed verdict, the provenance of each target and any blockers. It includes the exploratory comparison when results are available." : `The comparison (rounding ${c.rounding === "reported" ? "as reported" : `${c.rounding} decimals`}, tolerance ${c.threshold} %, as set in step 6), the provenance of every target, the sources, LLM calls, inputs, plan and every file with its hash.`}</p>
+          <p class="hint">${original ? "Records the verification verdict, target provenance, and any blockers, alongside the comparison when results are available." : `The comparison (rounding ${c.rounding === "reported" ? "as reported" : `${c.rounding} decimals`}, tolerance ${c.threshold} %, as set in step 6), the provenance of every target, the sources, LLM calls, inputs, plan and every file with its hash.`}</p>
           <div class="actions"><button id="rp-report" class="primary" ${this.w.running.has("report") ? "disabled" : ""}>${this.report ? "Regenerate report" : "Create report"}</button>${this.report ? `<button id="rp-report-show">Show file</button>` : ""}</div>
           ${reportStale ? `<p class="warn-inline">The package or its results changed since this report was generated (${esc(reportStale.message.split(";")[0])}). Regenerate the report, then recreate the ZIP, before depositing or submitting a pilot.</p>` : ""}
           ${original && packageStatus ? `<div class="original-note">${verdictBadge(packageStatus)}

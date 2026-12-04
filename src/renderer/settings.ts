@@ -3,6 +3,7 @@
 import { profileEditor } from "./profiles";
 import { Config, host, UpdateStatus } from "./api";
 import { sandboxControls, sandboxPlatform } from "./isolation";
+import { infoPopup } from "./repro/original-code";
 import type { DependencyInstallScope, RunIsolationStatus } from "./types";
 import { confirmDialog, esc, modal, showError } from "./util";
 
@@ -70,11 +71,11 @@ export async function settingsDialog(onSaved: (changed: boolean) => void, focus?
       <pre class="log" id="be-log-text" hidden></pre>
       <div class="sandbox-setting">
         <label class="inline"><input type="checkbox" id="be-enforce-sandbox" aria-describedby="be-isolation" disabled /> Enforce OS sandbox for original-code runs</label>
-        <p id="be-isolation" class="hint" aria-live="polite">Checking OS sandbox availability…</p>
-        <label>Package install location for original-code runs
+        <p id="be-isolation" class="hint" aria-live="polite">Checking sandbox status…</p>
+        <label>Package install location
           <select id="be-dependency-install-scope" aria-describedby="be-dependency-install-hint" disabled>
-            <option value="isolated">Isolated per-package library (.reprocrowd/libs/, recommended)</option>
-            <option value="global">Global R / Python user library</option>
+            <option value="isolated">Per-package library (recommended)</option>
+            <option value="global">Global R &amp; Python library</option>
           </select>
         </label>
         <p id="be-dependency-install-hint" class="hint" aria-live="polite"></p>
@@ -200,21 +201,46 @@ export async function settingsDialog(onSaved: (changed: boolean) => void, focus?
     if (savingIsolation !== "scope") installScope.value = isolation?.dependency_install_scope ?? "isolated";
     enforce.disabled = !!savingIsolation || !controls.editable || rawConfigEdited();
     installScope.disabled = !!savingIsolation || !isolation?.dependency_install_scope || rawConfigEdited();
-    installHint.textContent = !isolation ? isolationError || "Checking the backend setting…"
-      : !isolation.dependency_install_scope ? "This backend does not report a package install location."
+    installHint.innerHTML = !isolation ? esc(isolationError || "Checking backend settings…")
+      : !isolation.dependency_install_scope ? "This backend does not support configuring the install location."
       : rawConfigEdited() ? "Save or undo edits in the raw configuration to change this setting."
-      : "Changing this setting saves it and restarts the backend.";
+      : `Used when installing missing R and Python packages for original-code runs. <a href="#" id="be-scope-info">How it works…</a>`;
+    installHint.querySelector("#be-scope-info")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      infoPopup("Package install location", `
+        <p><b>Per-package library (recommended)</b> installs R and Python packages into <code>.reprocrowd/libs/</code> inside each package folder. Runs mount it read-only, your global libraries stay clean, and it is never included in published archives.</p>
+        <p><b>Global R &amp; Python library</b> installs into your user library so packages can be reused across papers.</p>
+        <p class="hint">Changing this setting saves it to the backend configuration and restarts the backend.</p>`);
+    });
     const line = q("#be-isolation");
     if (!isolation) {
-      line.textContent = isolationError || "Checking OS sandbox availability…";
+      line.textContent = isolationError || "Checking sandbox status…";
       return;
     }
     const platform = sandboxPlatform(isolation.platform);
-    const capability = !controls.editable ? `Inactive on ${platform}` : isolation.available ? "Sandbox available" : "Sandbox unavailable";
-    line.innerHTML = `<span class="badge ${isolation.available ? "ok-badge" : "warn-badge"}">${esc(capability)}</span>
-      ${controls.editable ? `${esc(platform)} · ` : ""}<code>${esc(isolation.backend)}</code> · enforcement setting ${isolation.enforce_sandbox ? "on" : "off"}.
-      ${esc(isolation.detail)}
-      ${!controls.editable ? "" : rawConfigEdited() ? "Save or undo edits in the raw configuration to use this toggle." : "Changing this setting saves it and restarts the backend."}`;
+    const capability = !controls.editable ? `Inactive on ${platform}`
+      : !isolation.enforce_sandbox ? "Sandbox off"
+      : isolation.available ? `Active on ${platform}` : "Sandbox unavailable";
+    const badgeCls = controls.editable && isolation.available && isolation.enforce_sandbox ? "ok-badge" : "warn-badge";
+    line.innerHTML = `<span class="badge ${badgeCls}">${esc(capability)}</span>
+      ${rawConfigEdited() && controls.editable ? "Save or undo raw configuration edits to change this." : `Blocks writes outside the workspace, private folders, and network access.`}
+      <a href="#" id="be-sandbox-info">Sandbox details…</a>`;
+    line.querySelector("#be-sandbox-info")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      const iso = isolation!;
+      const risks = iso.residual_risks?.length
+        ? `<h4>Limits</h4><ul class="original-findings">${iso.residual_risks.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>`
+        : "";
+      infoPopup("OS sandbox details", `
+        <div class="kv">
+          <span>Platform</span><span>${esc(platform)}</span>
+          <span>Backend</span><code>${esc(iso.backend)}</code>
+          <span>Enforcement</span><span>${!controls.editable ? `Inactive on ${esc(platform)}` : iso.enforce_sandbox ? "On" : "Off"}</span>
+          <span>Status</span><span>${esc(iso.detail)}</span>
+        </div>
+        ${risks}
+        <p class="hint">Changing the toggle saves it to the backend configuration and restarts the backend.</p>`);
+    });
   };
   const refreshIsolation = async (running: boolean) => {
     const seq = ++isolationSeq;
