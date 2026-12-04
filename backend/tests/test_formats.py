@@ -46,10 +46,107 @@ def test_docling():
     assert d.tables[0].label == "Table 1" and d.tables[0].rows[1] == ["A", "512.4"]
 
 
+def test_docling_skips_icons(tmp_path: Path):
+    """A captionless picture under an inch on both sides (an ORCID icon) isn't a figure; a larger one is."""
+    import json
+
+    doc = json.loads((FIXTURES / "paper.docling.json").read_text(encoding="utf-8"))
+    box = lambda w, h: [{"page_no": 1, "bbox": {"l": 100, "t": 500 + h, "r": 100 + w, "b": 500, "coord_origin": "BOTTOMLEFT"}}]
+    doc["pictures"] = [{"self_ref": "#/pictures/0", "label": "picture", "captions": [], "children": [], "prov": box(10, 10)},
+                       {"self_ref": "#/pictures/1", "label": "picture", "captions": [], "children": [], "prov": box(400, 300)}]
+    doc["body"]["children"] += [{"$ref": "#/pictures/0"}, {"$ref": "#/pictures/1"}]
+    (tmp_path / "p.docling.json").write_text(json.dumps(doc), encoding="utf-8")
+    fmt = formats.BY_NAME["docling"]
+    d = build_document(fmt.parse(tmp_path / "p.docling.json"), DocumentSource(method="parse", format="docling", fulltexts=["ft"]))
+    assert [f.boxes[0].x1 - f.boxes[0].x0 for f in d.figures] == [400]
+
+
+def test_docling_unlinked_captions(tmp_path: Path):
+    """Docling doesn't always link a caption to its figure: one that starts like a caption joins the nearest float on
+    its page; a line of body text labelled caption ("Figure 4).") stays text. Either way its numbers are kept."""
+    import json
+
+    doc = json.loads((FIXTURES / "paper.docling.json").read_text(encoding="utf-8"))
+    prov = lambda page, y: [{"page_no": page, "bbox": {"l": 100, "t": y + 20, "r": 400, "b": y, "coord_origin": "BOTTOMLEFT"}}]
+    n = len(doc["texts"])
+    doc["texts"] += [
+        {"self_ref": f"#/texts/{n}", "label": "caption", "text": "Figure 2 Variance components.", "prov": prov(2, 700)},
+        {"self_ref": f"#/texts/{n + 1}", "label": "caption", "text": "Note. Bars show 95% intervals; .50 is chance.", "prov": prov(2, 300)},
+        {"self_ref": f"#/texts/{n + 2}", "label": "caption", "text": "Figure 4).", "prov": prov(2, 200)},
+        {"self_ref": f"#/texts/{n + 3}", "label": "caption", "text": "Table 9 Nothing on this page takes it.", "prov": prov(3, 500)},
+    ]
+    doc["pictures"] = [{"self_ref": "#/pictures/0", "label": "picture", "captions": [], "children": [],
+                        "prov": [{"page_no": 2, "bbox": {"l": 80, "t": 680, "r": 500, "b": 320, "coord_origin": "BOTTOMLEFT"}}]}]
+    doc["body"]["children"] += [{"$ref": f"#/texts/{n}"}, {"$ref": "#/pictures/0"}, *({"$ref": f"#/texts/{n + i}"} for i in (1, 2, 3))]
+    (tmp_path / "p.docling.json").write_text(json.dumps(doc), encoding="utf-8")
+    fmt = formats.BY_NAME["docling"]
+    d = build_document(fmt.parse(tmp_path / "p.docling.json"), DocumentSource(method="parse", format="docling", fulltexts=["ft"]))
+    fig = d.figures[0]
+    assert fig.label == "Figure 2"
+    assert " ".join(c.text for c in fig.caption) == "Figure 2 Variance components. Note. Bars show 95% intervals; .50 is chance."
+    body = [x.text for sec in d.sections for p in sec.paragraphs for x in p.sentences]
+    assert "Figure 4)." in body and "Table 9 Nothing on this page takes it." in body
+    assert [loc.caption for loc in fmt.locate(tmp_path / "p.docling.json") if loc.kind == "figure"] == [
+        "Figure 2 Variance components. Note. Bars show 95% intervals; .50 is chance."]
+
+
+def test_docling_footnotes_and_columns(tmp_path: Path):
+    """A table's linked footnote is part of its caption (its numbers kept, once). An unlinked caption goes to the float
+    in its own column, not one in the other column that is vertically closer. "Figure 2b)." in text is no caption."""
+    import json
+
+    doc = json.loads((FIXTURES / "paper.docling.json").read_text(encoding="utf-8"))
+    box = lambda page, l, b, r, t: [{"page_no": page, "bbox": {"l": l, "t": t, "r": r, "b": b, "coord_origin": "BOTTOMLEFT"}}]
+    n = len(doc["texts"])
+    doc["texts"] += [
+        {"self_ref": f"#/texts/{n}", "label": "footnote", "text": "Note. N = 97 participants.", "prov": box(2, 50, 380, 290, 395),
+         "parent": {"$ref": "#/tables/0"}},
+        {"self_ref": f"#/texts/{n + 1}", "label": "caption", "text": "Table 1 Descriptives.", "prov": box(2, 50, 610, 290, 625)},
+        {"self_ref": f"#/texts/{n + 2}", "label": "caption", "text": "Figure 2b).", "prov": box(2, 50, 200, 290, 215)},
+    ]
+    doc["tables"] = [{"self_ref": "#/tables/0", "label": "table", "captions": [], "footnotes": [{"$ref": f"#/texts/{n}"}],
+                      "children": [{"$ref": f"#/texts/{n}"}], "prov": box(2, 50, 400, 290, 600),
+                      "data": {"num_rows": 1, "num_cols": 2, "table_cells": [
+                          {"text": "M", "start_row_offset_idx": 0, "start_col_offset_idx": 0},
+                          {"text": "3.2", "start_row_offset_idx": 0, "start_col_offset_idx": 1}]}}]
+    # a right-column figure whose middle is vertically nearer the left-column table caption than the table's is
+    doc["pictures"] = [{"self_ref": "#/pictures/0", "label": "picture", "captions": [], "children": [],
+                        "prov": box(2, 320, 560, 560, 680)}]
+    assert {"$ref": "#/tables/0"} in doc["body"]["children"]  # the fixture's table, replaced above
+    doc["body"]["children"] += [{"$ref": f"#/texts/{n + 1}"}, {"$ref": "#/pictures/0"}, {"$ref": f"#/texts/{n + 2}"}]
+    (tmp_path / "p.docling.json").write_text(json.dumps(doc), encoding="utf-8")
+    d = build_document(formats.BY_NAME["docling"].parse(tmp_path / "p.docling.json"), DocumentSource(method="parse", format="docling", fulltexts=["ft"]))
+    assert len(d.tables) == 1
+    table = d.tables[0]
+    assert table.label == "Table 1"
+    assert " ".join(c.text for c in table.caption) == "Table 1 Descriptives. Note. N = 97 participants."
+    body = [x.text for sec in d.sections for p in sec.paragraphs for x in p.sentences]
+    assert "Figure 2b)." in body and not any("N = 97" in t for t in body)
+
+
 def test_pdf_check():
     fmt, report = formats.check(FIXTURES / "paper.pdf")
     assert fmt.name == "pdf" and report.passed and fmt.parse is not None
     assert "1 page(s)" in report.notes
+
+
+def test_pdf_check_pages_without_text(tmp_path: Path):
+    """Pages without a text layer (scans) are listed: a plain-text parse loses them."""
+    text = b"BT /F1 12 Tf 72 700 Td (We tested 40 participants.) Tj ET"
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 6 0 R >> >> >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",  # a page with no text: a scan, say
+            b"<< /Length %d >>\nstream\n%s\nendstream" % (len(text), text), b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    out, offsets = bytearray(b"%PDF-1.4\n"), []
+    for i, o in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (i, o)
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1) + b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref)
+    (tmp_path / "mixed.pdf").write_bytes(bytes(out))
+    fmt, report = formats.check(tmp_path / "mixed.pdf")
+    assert report.passed and "no text layer on page(s) 2 (scanned?)" in report.notes
 
 
 def test_markdown(tmp_path: Path):

@@ -6,7 +6,8 @@ import { brandHtml } from "./brand";
 import { withProgress } from "./progress";
 import { settingsDialog } from "./settings";
 import type { ZenodoDeposit } from "./types";
-import { $, confirmDialog, esc, modal, pilotLabel, showError } from "./util";
+import { $, choose, confirmDialog, esc, modal, pilotLabel, showError } from "./util";
+import type { DoclingStatus } from "./api";
 import sticker from "../../resources/hex-sticker.gif";
 
 const STEPS: [string, string][] = [
@@ -476,8 +477,8 @@ function newDialog() {
     <div id="nd-work" class="work-box" hidden></div>
     <div id="nd-jats" hidden></div>
     <div id="nd-records" hidden></div>
-    <label>Folder <span class="row"><input name="folder" spellcheck="false" /><button type="button" id="nd-folder">Choose…</button></span></label>
-    <p class="hint">The package is a folder of plain files (a Frictionless data package); the folder must be new or empty.</p>
+    <label>Save the reproduction in <span class="row"><input name="folder" spellcheck="false" /><button type="button" id="nd-folder">Choose…</button></span></label>
+    <p class="hint">A new or empty folder: ReproCrowd keeps everything for this reproduction there (the paper’s text, data, code and results).</p>
     <div class="nd-progress" hidden></div>
     <p class="nd-error warn-inline" hidden></p>
     <menu><button value="cancel" formnovalidate>Cancel</button><button value="create" class="primary" id="nd-create" disabled>Create</button></menu></form>`);
@@ -607,6 +608,63 @@ function newDialog() {
   });
 }
 
+/** How a PDF will be read: with Docling, sections and tables keep their structure; without it, a PDF is plain text.
+ * Offers to install Docling (into the app's data folder; nothing to type, no restart) and shows its progress with
+ * the same bar as creating a package: one segment per step, the running one filling over the minutes a step takes. */
+function doclingPanel(p: HTMLElement, dlg: HTMLDialogElement) {
+  let timer: number | undefined;
+  const clock = (ms: number) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
+  const fill = (ms: number) => 0.05 + 0.9 * (1 - Math.exp(-ms / 150_000)); // a step takes minutes; never quite full
+  const show = (st: DoclingStatus) => {
+    p.hidden = false;
+    if (st.available && !st.running) {
+      p.className = "nf-pdf ready";
+      p.innerHTML = `<span class="ok-mark">✓</span> PDFs are read with Docling, which keeps sections and tables’ rows and columns.`;
+    } else if (st.running) {
+      p.className = "nf-pdf box";
+      const segs = Array.from({ length: st.steps }, (_, i) => i + 1 < st.stepNo ? `<span class="done"></span>`
+        : i + 1 === st.stepNo ? `<span class="now" style="--pct: ${(fill(st.stepElapsed) * 100).toFixed(1)}%"></span>` : "<span></span>").join("");
+      const pct = Math.round(((st.stepNo - 1 + fill(st.stepElapsed)) / st.steps) * 100);
+      p.innerHTML = `<h4>Installing Docling</h4>
+        <div class="progress"><div class="progress-bar" role="progressbar" aria-label="Installing Docling" aria-valuemin="0" aria-valuemax="100"
+            aria-valuenow="${pct}" aria-valuetext="${esc(`Step ${st.stepNo} of ${st.steps}: ${st.step ?? ""}`)}">${segs}</div>
+          <p class="progress-label"><span class="spinner"></span><span class="progress-name">${esc(st.step ?? "")}…</span>
+            <span class="muted">step ${st.stepNo} of ${st.steps} · ${clock(st.elapsed)}</span></p></div>
+        <p class="hint">You can carry on or close this window; PDFs use Docling as soon as it’s ready.
+          <button type="button" class="ghost" data-dl="cancel">Cancel</button></p>`;
+    } else {
+      p.className = "nf-pdf box";
+      p.innerHTML = `<h4>Read PDF tables properly</h4>
+        <p>Without Docling, a PDF is read as plain text and its tables lose their rows and columns. DOCX and Markdown files don’t need it.</p>`
+        + (st.oldCommand
+          ? `<p class="hint">Your <code>docling</code> command is version ${esc(st.oldCommand)}; ReproCrowd needs ${esc(st.minVersion)} or later, so it isn’t used. Update it with <code>uv tool upgrade docling</code> (or how you installed it) and restart ReproCrowd${st.canInstall ? ", or install Docling here" : ""}.</p>`
+          : "")
+        + (st.configured
+          ? `<p class="hint">The backend configuration (Settings → Backend) sets its own Docling command (<code>[converters.docling] argv</code>), and that command can’t run. Fix it there, or remove it to install Docling here.</p>`
+          : st.canInstall
+          ? `<p class="row"><button type="button" class="primary" data-dl="install">Install Docling</button><span class="hint">about 1.7 GB to download · 5–10 minutes · no restart needed</span></p>`
+          : st.oldCommand ? "" : `<p class="hint">Install it with <code>uv tool install docling</code>, then restart ReproCrowd.</p>`)
+        + (st.error ? `<details class="warn-inline"><summary>${/Connection refused|ProxyError|ConnectError|Name or service|nodename|timed out|getaddrinfo|Network is unreachable/i.test(st.error)
+            ? "The last install couldn’t download Docling: check the internet connection (or proxy) and try again."
+            : "The last install didn’t finish. Try again, or see why."}</summary><pre class="mono">${esc(st.error.slice(-1500))}</pre></details>` : "");
+    }
+    clearTimeout(timer);
+    if (st.running && dlg.open) timer = window.setTimeout(refresh, 1000);
+  };
+  let running = false;
+  const refresh = () => host.doclingStatus()
+    .then((st) => { running = st.running; show(st); })
+    .catch(() => { clearTimeout(timer); if (running && dlg.open) timer = window.setTimeout(refresh, 2000); }); // keep following an install
+  p.addEventListener("click", async (e) => {
+    const act = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-dl]")?.dataset.dl;
+    if (act === "install") await host.installDocling().catch((err) => showError("Installing Docling", err));
+    else if (act === "cancel") await host.cancelDoclingInstall().catch(() => {});
+    if (act) refresh();
+  });
+  dlg.addEventListener("close", () => clearTimeout(timer));
+  refresh();
+}
+
 /** A reproduction from a paper the user already has on disk: a PDF, DOCX or Markdown file. No DOI or JATS needed. */
 function newFileDialog() {
   const dlg = modal("dlg-new", `<form method="dialog">
@@ -614,8 +672,9 @@ function newFileDialog() {
     <p class="hint">Point ReproCrowd at a paper you already have. The text is extracted (PDF, DOCX and Markdown) and you work from it; no DOI or JATS XML is needed.</p>
     <p class="warn-soft small">A reproduction from a local file stays on your computer: it can't be deposited on Zenodo, since the file may be unpublished research (a draft or a manuscript under review). For a published paper, start from its DOI.</p>
     <label>Paper file <span class="row"><input name="file" placeholder="paper.pdf, paper.docx or paper.md" spellcheck="false" /><button type="button" id="nf-file">Choose…</button></span></label>
-    <label>Folder <span class="row"><input name="folder" spellcheck="false" /><button type="button" id="nf-folder">Choose…</button></span></label>
-    <p class="hint">The package is a folder of plain files (a Frictionless data package); the folder must be new or empty.</p>
+    <label>Save the reproduction in <span class="row"><input name="folder" spellcheck="false" /><button type="button" id="nf-folder">Choose…</button></span></label>
+    <p class="hint">A new or empty folder: ReproCrowd keeps everything for this reproduction there (the paper’s text, data, code and results).</p>
+    <div class="nf-pdf" hidden></div>
     <div class="nd-progress" hidden></div>
     <p class="nd-error warn-inline" hidden></p>
     <menu><button value="cancel" formnovalidate>Cancel</button><button value="create" class="primary" id="nf-create" disabled>Create</button></menu></form>`);
@@ -632,6 +691,7 @@ function newFileDialog() {
     create.disabled = !(fileIn.value.trim() && folderIn.value.trim());
   };
   fileIn.addEventListener("input", canCreate);
+  doclingPanel(q<HTMLElement>(".nf-pdf"), dlg);
   folderIn.addEventListener("input", () => {
     folderTouched = true;
     canCreate();
@@ -661,6 +721,8 @@ function newFileDialog() {
     try {
       const r = await creating(dlg, () => host.createPackageFromFile({ path: fileIn.value.trim(), folder: folderIn.value.trim() }));
       dlg.close("create");
+      // Before opening it: opening reloads the window.
+      if (r.notes?.length) await choose("The paper’s text", r.notes.map((n) => `<p>${esc(n)}</p>`).join(""), [["ok", "Open the package", "primary"]]);
       openPackage(r.id);
     } catch (e2) {
       if (e2 instanceof ApiError && e2.code === "cancelled") return dlg.close("cancel");

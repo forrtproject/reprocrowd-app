@@ -128,6 +128,8 @@ FulltextCreate = Union[FulltextFromPath, FulltextFromCandidate, FulltextFromConv
 class ConverterView(BaseModel):
     name: str
     configured: bool
+    available: bool = Field(description="set up to run (not probed): docling, its command and the absolute paths in its command line "
+                                        "exist; grobid, a URL is set")
     output: str
     detail: str
 

@@ -92,7 +92,16 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
   right away. **New from file** starts from a paper you already have (a local
   PDF, DOCX or Markdown file) and needs no DOI or JATS XML; its text is
   extracted, and the reproduction stays on your computer (it can't be deposited
-  on Zenodo). **Open a package folder…** adds an existing package.
+  on Zenodo). A PDF is converted with [Docling](https://github.com/docling-project/docling),
+  whose layout and table models keep sections and tables' rows and columns.
+  If Docling isn't there, **New from file** offers **Install Docling** (not on Intel Macs, which have no PyTorch for the app's Python): one
+  click downloads it (about 1.7 GB with its models, 5–10 minutes; 2 GB on disk) into the
+  app's data folder (`tools/docling`; delete that folder to uninstall), and it
+  is used as soon as it's ready, with nothing to type and no restart. A
+  `docling` command you installed yourself is used instead if it is Docling 2.156 or later; New from file says when yours is older. Without Docling, a
+  PDF is read as plain text and its tables lose their structure. A conversion
+  takes roughly 30 s and 4–6 GB of memory for a 40-page paper on an
+  Apple-silicon Mac. **Open a package folder…** adds an existing package.
 - **A reproduction** is a numbered workflow: 1 Inputs, 2 Targets, 3 Analysis
   plan, 4 Master script, 5 Code generation, 6 Run & compare, 7 Report &
   deposit. For a DOI, the paper's text is its JATS XML; there is no PDF view.
@@ -164,6 +173,9 @@ test/e2e.mjs    end-to-end check with a fake Zenodo and the backend tests' fake 
 test/quit-early.mjs  quitting while the backend starts closes the app and stops the backend
 test/smoke.mjs  offline check of a packaged app: start, example, new from file, run, report, ZIP, quit (CI, all systems)
 ```
+
+The test scripts set `REPROCROWD_HIDDEN=1`: the app's windows render (and can be
+screenshotted) without appearing, and on macOS it gets no Dock icon or focus.
 
 The backend is chosen at start: Settings → Advanced start command; else the
 bundled Python runtime (`build/backend`, or `resources/backend` when

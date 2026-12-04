@@ -1,6 +1,17 @@
 // The UI runs in a sandboxed window; every call goes to the main process (src/main/api.ts) through the preload's
 // bridge. Errors keep the backend's problem details (code, detail, extra members) so callers can react to specific
 // problems.
+
+/** Docling (PDF → sections and tables): usable now, and the app's own install of it (src/main/docling.ts). */
+export interface DoclingStatus {
+  /** the version of a `docling` command on the PATH that is older than minVersion, so it isn't used */
+  oldCommand: string | null;
+  minVersion: string;
+  /** the backend configuration sets the Docling command itself */
+  configured: boolean;
+  available: boolean; canInstall: boolean; installed: boolean; running: boolean;
+  stepNo: number; steps: number; step: string | null; line: string | null; elapsed: number; stepElapsed: number; error: string | null;
+}
 import type { AcquirePreview, AcquireResult, GithubPilot, PackageSummary, ZenodoDeposit } from "./types";
 
 export interface Problem { status: number; code: string; title?: string; detail?: string; [k: string]: unknown }
@@ -167,7 +178,10 @@ export const host = {
   chooseFolder: (defaultPath?: string) => call<string | null>("chooseFolder", defaultPath),
   jatsAvailability: (doi: string) => call<JatsAvailability>("jatsAvailability", doi),
   createPackage: (opts: { doi: string; folder: string }) => call<{ id: string }>("createPackage", opts),
-  createPackageFromFile: (opts: { path: string; folder: string }) => call<{ id: string }>("createPackageFromFile", opts),
+  createPackageFromFile: (opts: { path: string; folder: string }) => call<{ id: string; notes: string[] }>("createPackageFromFile", opts),
+  doclingStatus: () => call<DoclingStatus>("doclingStatus"),
+  installDocling: () => call<void>("installDocling"),
+  cancelDoclingInstall: () => call<void>("cancelDoclingInstall"),
   textProgress: () => call<TextProgress | null>("textProgress"),
   cancelText: () => call<void>("cancelText"),
   chooseFile: () => call<string | null>("chooseFile"),
@@ -200,7 +214,7 @@ export const host = {
   checkBackend: () => call<BackendCheck>("checkBackend"),
   // the window's package
   info: () => call<Info>("info"),
-  connect: () => call<PackageSummary & { metadata_error?: string; jats: string }>("connect"),
+  connect: () => call<PackageSummary & { metadata_error?: string; text_notes?: string[]; jats: string }>("connect"),
   service: <T>(path: string, query?: Record<string, string>) => call<T>("service", path, query),
   addFiles: <T>(kind: "inputs", directory = false) => call<T[]>("addFiles", kind, directory),
   openInEditor: () => call<string>("openInEditor"),

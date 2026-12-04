@@ -93,7 +93,8 @@ try {
   const libPath = libName ? path.join(PYOUT, libName) : null;
   const pyX = libPath ? fs.readdirSync(libPath).find((e) => /^python3\.\d+$/.test(e)) : null;
   const LIB = pyX ? path.join(libPath, pyX) : libPath; // the standard library
-  if (LIB) for (const d of ["test", "idlelib", "tkinter", "turtledemo", "ensurepip", "lib2to3"]) rmIf(path.join(LIB, d));
+  // ensurepip stays: its pip wheel installs Docling when the user asks for it (src/main/docling.ts).
+  if (LIB) for (const d of ["test", "idlelib", "tkinter", "turtledemo", "lib2to3"]) rmIf(path.join(LIB, d));
   if (libPath) for (const e of fs.readdirSync(libPath)) if (/^(libtcl|libtk|tcl\d|tk\d)/i.test(e)) rmIf(path.join(libPath, e));
   rmIf(path.join(PYOUT, "share"));
   walk(PYOUT, (p, e) => (e.isDirectory() && e.name === "__pycache__" ? (rmIf(p), false) : true));

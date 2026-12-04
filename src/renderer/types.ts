@@ -62,6 +62,7 @@ export interface PackageSummary {
   metadata_fetched_at: string | null;
   resources: Record<string, number>;
   metadata_error?: string;
+  text_notes?: string[];
 }
 
 export interface Ref { extraction: string; id: string }
