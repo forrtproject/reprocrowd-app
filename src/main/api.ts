@@ -196,14 +196,21 @@ const CONVERSION_FAILED = ["conversion_failed", "conversion_timeout", "integrity
  * PDF's text layer is parsed as plain text; `note` hears when Docling failed (the new-from-file dialog already says
  * when it isn't installed).
  */
-async function pdfText(P: string, ft: string, progress?: Progress, note?: (msg: string) => void): Promise<string> {
+async function pdfText(P: string, ft: { name: string; reprocrowd?: any }, progress?: Progress, note?: (msg: string) => void): Promise<string> {
   const parse = async (name: string) => ((await request("POST", `${P}/extractions`, { json: { method: "parse", fulltext: name }, timeout: 300_000 })).data as any).name as string;
   const converters = await get<any[]>("/v1/converters").catch(() => []);
   if (converters.find((c) => c.name === "docling")?.available) {
     progress?.to("convert");
     let converted: string | undefined;
     try {
-      converted = ((await request("POST", `${P}/fulltexts`, { json: { source: ft, converter: "docling", name: "ft-docling" }, timeout: LONG })).data as any).name as string;
+      converted = await request("POST", `${P}/fulltexts`, { json: { source: ft.name, converter: "docling", name: "ft-docling" }, timeout: LONG })
+        .then((r) => (r.data as any).name as string)
+        .catch((e) => {
+          // Another window converted it meanwhile (Docling's output is the same): use that.
+          const p = (e as ServiceError).problem;
+          if (p?.code === "duplicate_fulltext" && typeof p.resource === "string") return p.resource;
+          throw e;
+        });
       progress?.to("extract");
       return await parse(converted);
     } catch (e) {
@@ -214,7 +221,10 @@ async function pdfText(P: string, ft: string, progress?: Progress, note?: (msg: 
     }
   }
   progress?.to("extract");
-  return parse(ft);
+  const name = await parse(ft.name);
+  const empty = (ft.reprocrowd?.check?.notes as string[] | undefined)?.find((n) => n.startsWith("no text layer on page(s)"));
+  if (empty) note?.(`The PDF has no text on ${empty.replace(/^no text layer on /, "").replace(/ \(scanned\?\)$/, "")} (scanned images?), so those pages are missing from the paper's text. Docling reads scanned pages: install it from New from file and create the reproduction again.`);
+  return name;
 }
 
 /**
@@ -230,7 +240,19 @@ export async function ensureText(id: string, progress?: Progress, note?: (msg: s
   if (parsed) return parsed.name;
   // A full text present but not yet parsed: parse the most structured one (a plain PDF last).
   const ft = fulltexts.find((f) => f.reprocrowd?.flavor !== "pdf") ?? fulltexts[0];
-  if (ft?.reprocrowd?.flavor === "pdf") return pdfText(P, ft.name, progress, note);
+  if (ft?.reprocrowd?.flavor === "pdf") return pdfText(P, ft, progress, note);
+  const pdf = fulltexts.find((f) => f.name === ft?.reprocrowd?.origin?.source && f.reprocrowd?.flavor === "pdf");
+  if (pdf && ft.reprocrowd?.origin?.type === "conversion") {
+    // A conversion left from an earlier attempt that stopped before its parse: parse it, or start again from the PDF.
+    try {
+      progress?.to("extract");
+      return ((await request("POST", `${P}/extractions`, { json: { method: "parse", fulltext: ft.name }, timeout: 300_000 })).data as any).name;
+    } catch (e) {
+      if (!CONVERSION_FAILED.includes((e as ServiceError).problem?.code as string)) throw e;
+      await request("DELETE", `${P}/fulltexts/${enc(ft.name)}`).catch(() => {});
+      return pdfText(P, pdf, progress, note);
+    }
+  }
   if (ft) {
     progress?.to(ft.reprocrowd?.flavor === "jats" ? "parse" : "extract");
     return ((await request("POST", `${P}/extractions`, { json: { method: "parse", fulltext: ft.name }, timeout: 300_000 })).data as any).name;
@@ -364,10 +386,12 @@ export function makeApi(wc: WebContents) {
     jatsAvailability: async (doi: string) => get<any>("/v1/jats", { doi }, 60_000),
     /** Whether a local PDF will be converted with Docling (tables keep their structure) or read as plain text, and
      * the state of the app's own Docling install (made on request: installDocling). */
-    doclingStatus: async () => ({
-      ...docling.status(),
-      available: !!(await get<any[]>("/v1/converters")).find((c) => c.name === "docling")?.available,
-    }),
+    doclingStatus: async () => {
+      const st = docling.status(), configured = backend.doclingConfiguredByUser();
+      // A command set in the backend configuration wins over the app's install, so installing wouldn't help.
+      return { ...st, configured, canInstall: st.canInstall && !configured,
+        available: !!(await get<any[]>("/v1/converters")).find((c) => c.name === "docling")?.available };
+    },
     /** Install Docling into the app's data folder (bundled Python); progress through doclingStatus. Returns at once. */
     installDocling: async () => {
       const p = docling.install();
@@ -574,7 +598,8 @@ export function makeApi(wc: WebContents) {
     connect: () => track(["open", "locate", "download", "parse", "metadata"], async (p) => {
       p.to("open");
       let s = await summary();
-      const jats = await ensureText(s.id, p);
+      const notes: string[] = [];
+      const jats = await ensureText(s.id, p, (msg) => notes.push(msg));
       let metadata_error: string | undefined;
       const doi = s.identifier?.scheme === "doi" ? s.identifier.value : "";
       if (doi && !s.metadata_fetched_at) {
@@ -586,7 +611,7 @@ export function makeApi(wc: WebContents) {
           metadata_error = (e as Error).message;
         }
       }
-      return { ...s, metadata_error, jats, example: !!exampleOf(s.path) };
+      return { ...s, metadata_error, text_notes: notes, jats, example: !!exampleOf(s.path) };
     }),
     pkg,
     pkgBytes: async (sub: string) => (await pkg("GET", sub, undefined, undefined, "bytes")).data as ArrayBuffer,

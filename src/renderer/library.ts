@@ -634,7 +634,9 @@ function doclingPanel(p: HTMLElement, dlg: HTMLDialogElement) {
       p.className = "nf-pdf box";
       p.innerHTML = `<h4>Read PDF tables properly</h4>
         <p>Without Docling, a PDF is read as plain text and its tables lose their rows and columns. DOCX and Markdown files don’t need it.</p>`
-        + (st.canInstall
+        + (st.configured
+          ? `<p class="hint">The backend configuration (Settings → Backend) sets its own Docling command (<code>[converters.docling] argv</code>), and that command can’t run. Fix it there, or remove it to install Docling here.</p>`
+          : st.canInstall
           ? `<p class="row"><button type="button" class="primary" data-dl="install">Install Docling</button><span class="hint">about 1.7 GB to download · 5–10 minutes · no restart needed</span></p>`
           : `<p class="hint">Install it with <code>uv tool install docling</code>, then restart ReproCrowd.</p>`)
         + (st.error ? `<details class="warn-inline"><summary>${/Connection refused|ProxyError|ConnectError|Name or service|nodename|timed out|getaddrinfo|Network is unreachable/i.test(st.error)

@@ -26,7 +26,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ..schemas.evidence import ExecutionEvidence
 from .. import evidence, lint, providers
-from .. import __version__, acquire, openalex, pilots, zenodo, codegen, coordinates, curation, database, figures, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, scripts
+from .. import __version__, acquire, converters, openalex, pilots, zenodo, codegen, coordinates, curation, database, figures, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, scripts
 from ..config import settings
 from ..errors import ApiError, not_found
 from ..extractions import Scope
@@ -65,6 +65,7 @@ TAGS = [
 async def lifespan(_app: FastAPI):
     yield
     await run_in_threadpool(jobs.stop_all)  # no job outlives the service
+    converters.stop_all()  # nor a PDF conversion
 
 
 app = FastAPI(

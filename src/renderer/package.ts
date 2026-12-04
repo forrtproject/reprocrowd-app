@@ -147,6 +147,7 @@ export async function start(id: string) {
     body.innerHTML = `<div class="opening"><div class="opening-progress" hidden></div></div>`;
     summary = await withProgress($(".opening-progress", body), host.connect());
     if (summary.metadata_error) status(`OpenAlex metadata: ${summary.metadata_error}`, "error");
+    else if (summary.text_notes?.length) status(summary.text_notes.join(" "), "error");
     else status("");
     meta = await pkg.get<any>("/metadata").catch(() => null);
     if (meta?.title) $("#paper-title").textContent = meta.title;

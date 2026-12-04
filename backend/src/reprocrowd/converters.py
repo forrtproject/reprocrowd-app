@@ -18,6 +18,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -55,6 +56,29 @@ def _grobid(pdf: Path, out: Path) -> None:
     out.write_bytes(r.content)
 
 
+_running: set[subprocess.Popen] = set()  # docling processes, stopped with the service (stop_all)
+_lock = threading.Lock()
+
+
+def _kill(proc: subprocess.Popen) -> None:
+    """The process and what it started (its own process group; Windows has none)."""
+    try:
+        if hasattr(os, "killpg"):
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+
+
+def stop_all() -> None:
+    """Stop running conversions: one in its own process group would outlive the service otherwise."""
+    with _lock:
+        procs = list(_running)
+    for proc in procs:
+        _kill(proc)
+
+
 def _docling(pdf: Path, out: Path) -> None:
     cfg = settings()
     with tempfile.TemporaryDirectory(prefix="rc-docling-") as tmp:
@@ -66,15 +90,17 @@ def _docling(pdf: Path, out: Path) -> None:
                                     env={k: v for k, v in os.environ.items() if not k.upper().startswith("REPROCROWD_")})  # not the backend's token file
         except OSError as e:
             raise ApiError(502, "conversion_failed", f"could not start docling: {e}", {"argv": argv})
+        with _lock:
+            _running.add(proc)
         try:
             stdout, stderr = proc.communicate(timeout=cfg.docling_timeout_s)
         except subprocess.TimeoutExpired:
-            if hasattr(os, "killpg"):  # the whole process group; Windows has none
-                os.killpg(proc.pid, signal.SIGKILL)
-            else:
-                proc.kill()
+            _kill(proc)
             proc.communicate()
             raise ApiError(504, "conversion_timeout", f"docling exceeded {cfg.docling_timeout_s} s")
+        finally:
+            with _lock:
+                _running.discard(proc)
         if proc.returncode != 0:
             raise ApiError(502, "conversion_failed", f"docling exited with {proc.returncode}", {"stderr": stderr[-2000:]})
         produced = sorted(Path(tmp).glob("*.json"))

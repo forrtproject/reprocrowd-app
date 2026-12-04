@@ -4,7 +4,8 @@
 
 /** Docling (PDF → sections and tables): usable now, and the app's own install of it (src/main/docling.ts). */
 export interface DoclingStatus {
-  available: boolean; canInstall: boolean; installed: boolean; running: boolean;
+  /** configured: the backend configuration sets the Docling command itself */
+  available: boolean; canInstall: boolean; configured: boolean; installed: boolean; running: boolean;
   stepNo: number; steps: number; step: string | null; line: string | null; elapsed: number; stepElapsed: number; error: string | null;
 }
 import type { AcquirePreview, AcquireResult, GithubPilot, PackageSummary, ZenodoDeposit } from "./types";
@@ -209,7 +210,7 @@ export const host = {
   checkBackend: () => call<BackendCheck>("checkBackend"),
   // the window's package
   info: () => call<Info>("info"),
-  connect: () => call<PackageSummary & { metadata_error?: string; jats: string }>("connect"),
+  connect: () => call<PackageSummary & { metadata_error?: string; text_notes?: string[]; jats: string }>("connect"),
   service: <T>(path: string, query?: Record<string, string>) => call<T>("service", path, query),
   addFiles: <T>(kind: "inputs", directory = false) => call<T[]>("addFiles", kind, directory),
   openInEditor: () => call<string>("openInEditor"),

@@ -54,9 +54,11 @@ def _icon(item: dict, max_pt: float = 72) -> bool:
     return bool(boxes) and all(abs(b.x1 - b.x0) < max_pt and abs(b.y1 - b.y0) < max_pt for b in boxes)
 
 
-# A float's label at the start of a caption: "Figure 3", "Fig. 2b", "Table S1", "Table IV" (not "Figure 4)." in text).
-FIGURE_LABEL = r"(Fig(?:ure|\.)?\s*[A-Z]?\d+(?-i:[a-z])?)(?![)\d])"
-TABLE_LABEL = r"(Table\s*(?:[A-Z]?\d+(?-i:[a-z])?|[IVXLC]+\b))(?![)\d])"
+# A float's label at the start of a caption: "Figure 3", "Fig. 2b", "Table S1", "Table IV" (not "Figure 4)." or
+# "Figure 2b)." in text: the lookahead also stops "2b)" matching as "2" followed by "b").
+_LABEL_END = r"(?![)\d]|(?-i:[a-z]))"
+FIGURE_LABEL = rf"(Fig(?:ure|\.)?\s*[A-Z]?\d+(?-i:[a-z])?){_LABEL_END}"
+TABLE_LABEL = rf"(Table\s*(?:[A-Z]?\d+(?-i:[a-z])?|[IVXLC]+\b)){_LABEL_END}"
 _FLOAT_CAPTION = re.compile(rf"\s*(?:{FIGURE_LABEL}|{TABLE_LABEL}|Note\b)", re.I)
 
 
@@ -65,30 +67,39 @@ def _ref(r: dict) -> str:
 
 
 def _captions(doc: dict) -> tuple[dict[str, list[str]], set[str]]:
-    """Caption text refs of each table and picture (by self_ref), and every caption text that has a float. Docling
-    doesn't always link a caption to its float (a figure's title, or its note below): an unlinked caption that starts
-    like one ("Figure 2 …", "Note. …") joins the float nearest to it on its page. Other unlinked captions (Docling
-    sometimes labels a line of body text a caption) stay text, so no numbers are lost. Captions in reading order."""
+    """Caption text refs of each table and picture (by self_ref), and every text that went to a float. A float's
+    caption includes its linked footnotes (a table's "Note. N = 97 …"). Docling doesn't always link a caption to its
+    float (a figure's title, or its note below): an unlinked caption that starts like one ("Figure 2 …", "Note. …")
+    joins the float nearest to it on its page (by the gap between their boxes, so a caption in one column doesn't go to
+    a float in the other). Other unlinked captions (Docling sometimes labels a line of body text a caption) stay text,
+    so no numbers are lost. Captions in reading order, then footnotes."""
     floats = [*(doc.get("tables") or []), *(doc.get("pictures") or [])]
-    refs = {f.get("self_ref", ""): [_ref(r) for r in f.get("captions") or []] for f in floats}
+    refs = {f.get("self_ref", ""): [_ref(r) for r in [*(f.get("captions") or []), *(f.get("footnotes") or [])]] for f in floats}
     taken = {r for rs in refs.values() for r in rs}
     order = {t.get("self_ref"): i for i, t in enumerate(doc.get("texts") or [])}
 
-    def centre(item: dict) -> tuple[int, float] | None:
+    def box(item: dict) -> tuple[int, float, float, float, float] | None:
         prov = (item.get("prov") or [None])[0]
         if not prov or not prov.get("bbox"):
             return None
-        return prov["page_no"], (prov["bbox"]["t"] + prov["bbox"]["b"]) / 2
+        b = prov["bbox"]
+        return prov["page_no"], min(b["l"], b["r"]), max(b["l"], b["r"]), min(b["t"], b["b"]), max(b["t"], b["b"])
+
+    def gap(a: tuple, b: tuple) -> float:
+        dx = max(0.0, b[1] - a[2], a[1] - b[2])
+        dy = max(0.0, b[3] - a[4], a[3] - b[4])
+        return (dx * dx + dy * dy) ** 0.5
 
     for t in doc.get("texts") or []:
-        if t.get("label") != "caption" or t.get("self_ref") in taken or not (c := centre(t)) or not _FLOAT_CAPTION.match(t.get("text", "")):
+        if t.get("label") != "caption" or t.get("self_ref") in taken or not (c := box(t)) or not _FLOAT_CAPTION.match(t.get("text", "")):
             continue
-        near = [(abs(fc[1] - c[1]), f.get("self_ref", "")) for f in floats if (fc := centre(f)) and fc[0] == c[0]]
+        near = [(gap(fb, c), f.get("self_ref", "")) for f in floats if (fb := box(f)) and fb[0] == c[0]]
         if near:
             refs[min(near)[1]].append(t["self_ref"])
             taken.add(t["self_ref"])
+    notes = {_ref(r) for f in floats for r in f.get("footnotes") or []}
     for k in refs:
-        refs[k].sort(key=lambda r: order.get(r, 0))
+        refs[k].sort(key=lambda r: (r in notes, order.get(r, 0)))  # the caption, then its notes
     return refs, taken
 
 
@@ -140,7 +151,9 @@ def parse(path: Path) -> DocumentDraft:
         sec = sections[-1]
         if collection == "texts":
             role = LABELS.get(item.get("label", ""), UNKNOWN_LABEL)
-            if item.get("label") == "caption" and item.get("self_ref") not in taken:
+            if item.get("self_ref") in taken:
+                role = "skip"  # in a table's or picture's caption
+            elif item.get("label") == "caption":
                 role = "paragraph"  # no float on its page to take it
             text = clean(item.get("text", ""))
             if role == "skip" or not text:

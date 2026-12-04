@@ -48,6 +48,8 @@ let found: { how: Installer | undefined } | undefined; // looked up once: it doe
 const installer = () => (found ??= { how: findInstaller() }).how;
 
 function findInstaller(): Installer | undefined {
+  // PyTorch has no builds for Intel Macs with this Python (3.13), so Docling can't be installed there.
+  if (process.platform === "darwin" && process.arch === "x64") return undefined;
   if (fs.existsSync(bundledPython())) {
     const whl = pipWheel();
     if (!whl) return undefined;
@@ -116,13 +118,22 @@ function installed(): boolean {
  * command (e.g. from `uv tool install docling`), which the backend's default argv runs. Points at the app's install
  * even before it exists: the backend sees the converter as available once run.py and models/ are there.
  */
+/** Delete a folder, or leave it if that fails (Windows: a file still open); a later attempt tries again. */
+const remove = (p: string) => {
+  try {
+    fs.rmSync(p, { recursive: true, force: true });
+  } catch {
+    /* left for next time */
+  }
+};
+
 export function converterArgv(): string[] | undefined {
-  if (!state.running) fs.rmSync(partial(), { recursive: true, force: true }); // an install cut short (the app quit)
+  if (!state.running) remove(partial()); // an install cut short (the app quit)
   if (which("docling")) return undefined;
   const python = installer()?.python;
   if (!python) return undefined;
-  if (!installed()) fs.rmSync(runner(), { force: true }); // incomplete, or made for another Python: install again
-  return [python, "-I", runner(), "--to", "json", "--image-export-mode", "placeholder", "--artifacts-path", models(), "--output", "{outdir}", "{input}"];
+  if (!installed()) remove(runner()); // incomplete, or made for another Python: install again
+  return [python, "-I", runner(), "--to", "json", "--image-export-mode", "placeholder", "--fail-on", "partial", "--artifacts-path", models(), "--output", "{outdir}", "{input}"];
 }
 
 // ---------- installing ----------
@@ -204,8 +215,8 @@ export async function install(): Promise<void> {
     fs.renameSync(path.join(dir(), "run.py.partial"), runner()); // last: the backend sees Docling once run.py exists
     state = { ...state, running: false, stepNo: 0, line: null };
   } catch (e) {
-    fs.rmSync(tmp, { recursive: true, force: true });
     state = { ...state, running: false, error: state.cancelled ? null : (e as Error).message };
+    remove(tmp);
     throw e;
   }
 }

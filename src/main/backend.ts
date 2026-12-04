@@ -187,6 +187,16 @@ timeout_s = 7200
 events = "codex-json"
 `;
 
+/** Whether the user's backend configuration sets the Docling command itself ([converters.docling] argv): then the app's
+ * own install isn't used. */
+export function doclingConfiguredByUser(): boolean {
+  try {
+    return (parse(readUserConfig()) as any).converters?.docling?.argv !== undefined;
+  } catch {
+    return false;
+  }
+}
+
 export function readUserConfig(): string {
   const f = userConfigFile();
   if (!fs.existsSync(f)) {
@@ -259,7 +269,7 @@ function writeConfig(port: number, token: string) {
   if (!profiles.opencode) profiles.opencode = { argv: ["opencode", "run", "--format", "json", "-m", "{model}", "--variant", "{effort}"], output: "opencode-json", model: "", effort: "", timeout_s: 1800 };
   // Docling: the app's own install (made on request), unless the user configured it or has a docling command.
   const converters = (user.converters ?? {}) as Record<string, any>;
-  const doclingArgv = converters.docling?.argv ? undefined : docling.converterArgv();
+  const doclingArgv = converters.docling?.argv !== undefined ? undefined : docling.converterArgv();
   const agent = (user.agent ?? {}) as Record<string, any>;
   const agentProfiles = { ...((agent.profiles ?? {}) as Record<string, any>) };
   // Same for the headless coding agent: keep an OpenCode profile so the agent can use the user's OpenCode models.

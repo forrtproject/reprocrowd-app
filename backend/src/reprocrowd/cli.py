@@ -111,7 +111,9 @@ def serve(host: Optional[str] = None, port: Optional[int] = None, reload: bool =
     from .config import settings
 
     cfg = settings()
-    uvicorn.run("reprocrowd.api.app:app", host=host or cfg.host, port=port or cfg.port, reload=reload)
+    # On stop, requests still running (a PDF conversion, a job's event stream) get 5 s; then the shutdown hook stops
+    # jobs and conversions, within the 10 s the Desktop app waits before killing the service.
+    uvicorn.run("reprocrowd.api.app:app", host=host or cfg.host, port=port or cfg.port, reload=reload, timeout_graceful_shutdown=5)
 
 
 @app.command()
