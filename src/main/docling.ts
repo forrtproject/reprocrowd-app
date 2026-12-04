@@ -19,6 +19,8 @@ import { userData } from "./settings";
 
 const MODELS = ["layout", "tableformer", "rapidocr"]; // what a default PDF conversion uses
 const CPU_TORCH = "https://download.pytorch.org/whl/cpu";
+// Tested with 2.156; the backend runs its command line (docling --to json …), which a major version may change.
+const DOCLING = "docling>=2.156,<3";
 
 const dir = () => path.join(userData(), "tools", "docling");
 const partial = () => `${dir()}.partial`;
@@ -71,7 +73,7 @@ function findInstaller(): Installer | undefined {
 /** uv's command line installing Docling into `target` for `python`. Linux: PyTorch's CPU build (PyPI's is the CUDA
  * build, several GB more). */
 const uvInstall = (uv: string, target: string, python: string) => [uv, "pip", "install", "--target", target, "--python", python,
-  ...(process.platform === "linux" ? ["--index-strategy", "unsafe-best-match", "--extra-index-url", CPU_TORCH] : []), "docling"];
+  ...(process.platform === "linux" ? ["--index-strategy", "unsafe-best-match", "--extra-index-url", CPU_TORCH] : []), DOCLING];
 
 const RUNNER = `# Written by ReproCrowd: runs Docling from the folder next to this file (see src/main/docling.ts).
 import pathlib, sys
@@ -90,20 +92,22 @@ function pythonVersion(python: string): string {
   return r.status === 0 ? r.stdout.trim() : "";
 }
 
-/** The Python run.py was installed for, if it is still there and the same version; a Python update (a new app
- * version) needs a new install, since compiled packages are made for one Python version. */
-let checked: { key: string; python: string | undefined } | undefined; // the Python version check is a process start
-function installedPython(): string | undefined {
+/** Whether a complete install is there for the current Python. Only the version is compared, not the path: an
+ * AppImage is mounted somewhere new at each start, and a Mac app can be moved. A new Python version (a new app
+ * version) needs a new install, since compiled packages are made for one version. */
+let checked: { key: string; ok: boolean } | undefined; // the Python version check is a process start
+function installed(): boolean {
   try {
-    if (!fs.existsSync(runner())) return undefined;
-    const key = `${fs.statSync(marker()).mtimeMs}`;
-    if (checked?.key === key) return checked.python;
-    const m = JSON.parse(fs.readFileSync(marker(), "utf8")) as { python: string; version: string };
-    const python = fs.existsSync(m.python) && pythonVersion(m.python) === m.version ? m.python : undefined;
-    checked = { key, python };
-    return python;
+    const python = installer()?.python;
+    if (!python || !fs.existsSync(runner())) return false;
+    const key = `${python}|${fs.statSync(marker()).mtimeMs}`;
+    if (checked?.key !== key) {
+      const m = JSON.parse(fs.readFileSync(marker(), "utf8")) as { version: string };
+      checked = { key, ok: !!m.version && pythonVersion(python) === m.version };
+    }
+    return checked.ok;
   } catch {
-    return undefined;
+    return false;
   }
 }
 
@@ -113,10 +117,11 @@ function installedPython(): string | undefined {
  * even before it exists: the backend sees the converter as available once run.py and models/ are there.
  */
 export function converterArgv(): string[] | undefined {
+  if (!state.running) fs.rmSync(partial(), { recursive: true, force: true }); // an install cut short (the app quit)
   if (which("docling")) return undefined;
-  const python = installedPython() ?? installer()?.python;
+  const python = installer()?.python;
   if (!python) return undefined;
-  if (!installedPython()) fs.rmSync(runner(), { force: true }); // installed for another Python: install again
+  if (!installed()) fs.rmSync(runner(), { force: true }); // incomplete, or made for another Python: install again
   return [python, "-I", runner(), "--to", "json", "--image-export-mode", "placeholder", "--artifacts-path", models(), "--output", "{outdir}", "{input}"];
 }
 
@@ -146,7 +151,7 @@ let state: { running: boolean; stepNo: number; line: string | null; since: numbe
 export function status(): InstallStatus {
   return { canInstall: !!installer(), running: state.running, stepNo: state.stepNo, steps: STEPS.length, step: STEPS[state.stepNo - 1] ?? null,
     line: state.line, elapsed: state.running ? Date.now() - state.since : 0, stepElapsed: state.running ? Date.now() - state.stepSince : 0,
-    error: state.error, installed: !!installedPython() };
+    error: state.error, installed: installed() };
 }
 
 function run(argv: string[], env: Record<string, string> = {}): Promise<void> {
@@ -193,7 +198,7 @@ export async function install(): Promise<void> {
     state = { ...state, stepNo: 2, stepSince: Date.now() };
     // Downloaded into the final place's sibling, then moved with the rest: run.py names models/ by its final path.
     await run([how.python, "-I", path.join(tmp, "run.py.partial"), "--tools", "models", "download", "-o", path.join(tmp, "models"), ...MODELS]);
-    fs.writeFileSync(path.join(tmp, "installed.json"), JSON.stringify({ python: how.python, version: pythonVersion(how.python), at: new Date().toISOString() }, null, 1));
+    fs.writeFileSync(path.join(tmp, "installed.json"), JSON.stringify({ version: pythonVersion(how.python), docling: DOCLING, at: new Date().toISOString() }, null, 1));
     fs.rmSync(dir(), { recursive: true, force: true });
     fs.renameSync(tmp, dir());
     fs.renameSync(path.join(dir(), "run.py.partial"), runner()); // last: the backend sees Docling once run.py exists

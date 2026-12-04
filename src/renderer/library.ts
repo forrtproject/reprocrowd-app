@@ -637,7 +637,9 @@ function doclingPanel(p: HTMLElement, dlg: HTMLDialogElement) {
         + (st.canInstall
           ? `<p class="row"><button type="button" class="primary" data-dl="install">Install Docling</button><span class="hint">about 1.7 GB to download · 5–10 minutes · no restart needed</span></p>`
           : `<p class="hint">Install it with <code>uv tool install docling</code>, then restart ReproCrowd.</p>`)
-        + (st.error ? `<details class="warn-inline"><summary>The last install didn’t finish. Try again, or see why.</summary><pre class="mono">${esc(st.error.slice(-1500))}</pre></details>` : "");
+        + (st.error ? `<details class="warn-inline"><summary>${/Connection refused|ProxyError|ConnectError|Name or service|nodename|timed out|getaddrinfo|Network is unreachable/i.test(st.error)
+            ? "The last install couldn’t download Docling: check the internet connection (or proxy) and try again."
+            : "The last install didn’t finish. Try again, or see why."}</summary><pre class="mono">${esc(st.error.slice(-1500))}</pre></details>` : "");
     }
     clearTimeout(timer);
     if (st.running && dlg.open) timer = window.setTimeout(refresh, 1000);
