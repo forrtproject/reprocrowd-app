@@ -6,6 +6,7 @@ from pathlib import Path
 
 from ..schemas.common import Box
 from .base import Format, Located
+from .tables import tei_grid
 from .xmlmap import FloatRule, Region, XmlMapping, check_with_mapping, load, parse_with_mapping, root_name, text_of
 
 
@@ -63,7 +64,7 @@ MAPPING = XmlMapping(
     paragraph=frozenset({"p", "formula"}),
     sentence="s",  # GROBID with segmentSentences=1 wraps sentences in <s>
     figure=FloatRule(match=lambda el: el.tag == "figure" and not _is_table(el), label=("head", "label"), caption=("figDesc",)),
-    table=FloatRule(match=_is_table, label=("head", "label"), caption=("figDesc",), rows="table/row", cells=("cell",), default_label="Table"),
+    table=FloatRule(match=_is_table, label=("head", "label"), caption=("figDesc",), grid=tei_grid, default_label="Table"),
     skip=lambda el: el.tag in {"listBibl", "note"} or el.get("type") == "references",
     boxes=grobid_coords,
     required=(".//text/body", ".//abstract"),

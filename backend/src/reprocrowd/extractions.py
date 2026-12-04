@@ -215,4 +215,4 @@ def listing(doc: Document, scope: Scope | None = None, with_tables: bool = True)
         lines.append(f"\n[{f.id}] {f.label}{f' (in {f.section})' if f.section else ''}: {caption}")
         if with_tables and ref_kind(f.id) == "table":
             lines.extend("\t".join(row) for row in f.rows)
-    return "\n".join(lines).strip() + "\n"
+    return "\n".join(lines).strip("\n") + "\n"  # not strip(): a table's last row may end in empty cells

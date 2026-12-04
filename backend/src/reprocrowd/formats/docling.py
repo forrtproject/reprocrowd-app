@@ -50,8 +50,9 @@ def _boxes(item: dict) -> list[Box] | None:
 
 def _table_rows(item: dict) -> list[list[str]]:
     data = item.get("data") or {}
-    if data.get("grid"):
-        return [[clean(c.get("text", "")) for c in row] for row in data["grid"]]
+    if data.get("grid"):  # repeats a spanned cell in every slot it covers: keep its text in the top-left one only
+        return [[clean(c.get("text", "")) if (c.get("start_row_offset_idx", i), c.get("start_col_offset_idx", j)) == (i, j) else ""
+                 for j, c in enumerate(row)] for i, row in enumerate(data["grid"])]
     n_rows, n_cols = data.get("num_rows") or 0, data.get("num_cols") or 0
     grid = [[""] * n_cols for _ in range(n_rows)]
     for c in data.get("table_cells") or []:
