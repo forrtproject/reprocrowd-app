@@ -1,3 +1,4 @@
+import sys
 import httpx
 import respx
 
@@ -34,7 +35,7 @@ def test_convert_pdf(client, pkg, tmp_path):
     problem(client.post(P + "/fulltexts", json={"source": "ft-paper-pdf", "converter": "grobid"}), 422, "integrity_check_failed")
 
 
-def test_converter_available(client):
+def test_converter_available(client, tmp_path):
     from reprocrowd.config import settings
 
     view = lambda: {c["name"]: (c["configured"], c["available"]) for c in client.get("/v1/converters").json()}
@@ -43,6 +44,13 @@ def test_converter_available(client):
     assert view()["docling"] == (True, False)  # configured (the default argv), but not installed
     settings().docling_argv = []
     assert view()["docling"] == (False, False)
+    # A command line naming files (a runner script, a models folder): available once they exist, without a restart.
+    runner, models = tmp_path / "run.py", tmp_path / "models"
+    settings().docling_argv = [sys.executable, "-I", str(runner), "--artifacts-path", str(models), "--output", "{outdir}", "{input}"]
+    assert view()["docling"] == (True, False)
+    runner.write_text("")
+    models.mkdir()
+    assert view()["docling"] == (True, True)
 
 
 def test_converter_not_configured(client, pkg):

@@ -92,16 +92,16 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
   right away. **New from file** starts from a paper you already have (a local
   PDF, DOCX or Markdown file) and needs no DOI or JATS XML; its text is
   extracted, and the reproduction stays on your computer (it can't be deposited
-  on Zenodo). A PDF is converted with [Docling](https://github.com/docling-project/docling)
-  when its `docling` command is installed (`uv tool install docling`, then
-  restart ReproCrowd): Docling's layout and table models keep sections and
-  tables' rows and columns. Without it, a PDF is read as plain text, and the
-  app says that tables lost their structure. Docling needs about 1 GB of disk
-  space, downloads ~0.5 GB of models on first use, and takes roughly 30 s and
-  4–6 GB of memory for a 40-page paper on an Apple-silicon Mac. On Linux, install the CPU
-  build of PyTorch (`uv tool install docling --index-strategy unsafe-best-match
-  --extra-index-url https://download.pytorch.org/whl/cpu`), or the CUDA build
-  adds several GB. **Open a package folder…** adds an existing package.
+  on Zenodo). A PDF is converted with [Docling](https://github.com/docling-project/docling),
+  whose layout and table models keep sections and tables' rows and columns.
+  If Docling isn't there, **New from file** offers **Install Docling**: one
+  click downloads it (about 1.7 GB with its models, 5–10 minutes; 2 GB on disk) into the
+  app's data folder (`tools/docling`; delete that folder to uninstall), and it
+  is used as soon as it's ready, with nothing to type and no restart. A
+  `docling` command you installed yourself is used instead. Without Docling, a
+  PDF is read as plain text and its tables lose their structure. A conversion
+  takes roughly 30 s and 4–6 GB of memory for a 40-page paper on an
+  Apple-silicon Mac. **Open a package folder…** adds an existing package.
 - **A reproduction** is a numbered workflow: 1 Inputs, 2 Targets, 3 Analysis
   plan, 4 Master script, 5 Code generation, 6 Run & compare, 7 Report &
   deposit. For a DOI, the paper's text is its JATS XML; there is no PDF view.

@@ -4,6 +4,7 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, shell, WebCon
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import * as backend from "./backend";
+import * as docling from "./docling";
 import { Api, bindPackage, makeApi } from "./api";
 import { get } from "./service";
 import { initUpdater, promptUpdate } from "./updater";
@@ -150,6 +151,7 @@ app.on("before-quit", async (e) => {
     }
   }
   quitting = true;
+  docling.cancel();
   await backend.stop().catch(() => {});
   app.quit();
 });

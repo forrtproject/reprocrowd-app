@@ -9,6 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import * as backend from "./backend";
+import * as docling from "./docling";
 import { changedCommands, confirmCommands, confirmToolSettings, preconfirmCommands } from "./confirm";
 import { detectLlmModels, LlmModel } from "./models";
 import { openInTerminal, searchPath, spawnDetached, splitCommand, which } from "./processes";
@@ -361,8 +362,19 @@ export function makeApi(wc: WebContents) {
     packageDeposits: async (id: string) => get<any[]>(`/v1/packages/${enc(id)}/deposits`),
     lookupDoi,
     jatsAvailability: async (doi: string) => get<any>("/v1/jats", { doi }, 60_000),
-    /** Whether a local PDF will be converted with Docling (tables keep their structure) or read as plain text. */
-    doclingAvailable: async () => !!(await get<any[]>("/v1/converters")).find((c) => c.name === "docling")?.available,
+    /** Whether a local PDF will be converted with Docling (tables keep their structure) or read as plain text, and
+     * the state of the app's own Docling install (made on request: installDocling). */
+    doclingStatus: async () => ({
+      ...docling.status(),
+      available: !!(await get<any[]>("/v1/converters")).find((c) => c.name === "docling")?.available,
+    }),
+    /** Install Docling into the app's data folder (bundled Python); progress through doclingStatus. Returns at once. */
+    installDocling: async () => {
+      const p = docling.install();
+      p.catch(() => {}); // a failure during the install is in doclingStatus
+      if (!docling.status().running) await p; // one before it started (nothing to install with) is thrown here
+    },
+    cancelDoclingInstall: async () => docling.cancel(),
     zenodoRecords: async (doi: string) => get<any[]>("/v1/zenodo/records", { doi, sandbox: loadSettings().zenodo.sandbox }, 20_000),
     pilotRecords: async (doi: string) => get<any[]>("/v1/github-pilots/records", { doi, repo: loadSettings().github.repo }, 20_000),
     suggestFolder: async (name: string) => suggestFolder(name),

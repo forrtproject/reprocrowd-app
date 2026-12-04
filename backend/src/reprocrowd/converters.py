@@ -6,8 +6,10 @@
 - grobid: POST to a GROBID service (processFulltextDocument) with sentence segmentation and coordinates → TEI. Good
   at headers, sections and references, weaker on tables.
 
-`configured` means the service has settings for it; `available` that it can run now (the docling command is on the
-PATH). A GROBID URL counts as available: whether the service answers shows when it is used.
+`configured` means the service has settings for it; `available` that it can run now: the docling command is on the
+PATH, and the files its command line names exist (the Desktop app points it at a Docling it installs on request, so it
+becomes available without a restart once that install is complete). A GROBID URL counts as available: whether the
+service answers shows when it is used.
 """
 from __future__ import annotations
 
@@ -83,7 +85,9 @@ def _docling(pdf: Path, out: Path) -> None:
 
 def _docling_available() -> bool:
     argv = settings().docling_argv
-    return bool(argv) and shutil.which(argv[0]) is not None
+    if not argv or shutil.which(argv[0]) is None:
+        return False
+    return all(Path(a).exists() for a in argv[1:] if "{" not in a and Path(a).is_absolute())
 
 
 CONVERTERS: dict[str, Converter] = {

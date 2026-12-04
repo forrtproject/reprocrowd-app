@@ -1,6 +1,12 @@
 // The UI runs in a sandboxed window; every call goes to the main process (src/main/api.ts) through the preload's
 // bridge. Errors keep the backend's problem details (code, detail, extra members) so callers can react to specific
 // problems.
+
+/** Docling (PDF → sections and tables): usable now, and the app's own install of it (src/main/docling.ts). */
+export interface DoclingStatus {
+  available: boolean; canInstall: boolean; installed: boolean; running: boolean;
+  stepNo: number; steps: number; step: string | null; line: string | null; elapsed: number; stepElapsed: number; error: string | null;
+}
 import type { AcquirePreview, AcquireResult, GithubPilot, PackageSummary, ZenodoDeposit } from "./types";
 
 export interface Problem { status: number; code: string; title?: string; detail?: string; [k: string]: unknown }
@@ -168,7 +174,9 @@ export const host = {
   jatsAvailability: (doi: string) => call<JatsAvailability>("jatsAvailability", doi),
   createPackage: (opts: { doi: string; folder: string }) => call<{ id: string }>("createPackage", opts),
   createPackageFromFile: (opts: { path: string; folder: string }) => call<{ id: string; notes: string[] }>("createPackageFromFile", opts),
-  doclingAvailable: () => call<boolean>("doclingAvailable"),
+  doclingStatus: () => call<DoclingStatus>("doclingStatus"),
+  installDocling: () => call<void>("installDocling"),
+  cancelDoclingInstall: () => call<void>("cancelDoclingInstall"),
   textProgress: () => call<TextProgress | null>("textProgress"),
   cancelText: () => call<void>("cancelText"),
   chooseFile: () => call<string | null>("chooseFile"),

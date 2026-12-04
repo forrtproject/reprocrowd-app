@@ -17,6 +17,7 @@ import net from "node:net";
 import path from "node:path";
 import { applyProfileChange, replaceProfile, configuredProfiles, type ProfileKind, type Profile } from "./profiles";
 import { parse, stringify } from "smol-toml";
+import * as docling from "./docling";
 import { searchPath, splitCommand, which } from "./processes";
 import { loadSettings, userData } from "./settings";
 
@@ -256,6 +257,9 @@ function writeConfig(port: number, token: string) {
   // The OpenCode profile is the model-capable profile the "LLM models" feature relies on; keep it present even if the
   // user's config was written by an older version or edited to drop it.
   if (!profiles.opencode) profiles.opencode = { argv: ["opencode", "run", "--format", "json", "-m", "{model}", "--variant", "{effort}"], output: "opencode-json", model: "", effort: "", timeout_s: 1800 };
+  // Docling: the app's own install (made on request), unless the user configured it or has a docling command.
+  const converters = (user.converters ?? {}) as Record<string, any>;
+  const doclingArgv = converters.docling?.argv ? undefined : docling.converterArgv();
   const agent = (user.agent ?? {}) as Record<string, any>;
   const agentProfiles = { ...((agent.profiles ?? {}) as Record<string, any>) };
   // Same for the headless coding agent: keep an OpenCode profile so the agent can use the user's OpenCode models.
@@ -265,6 +269,7 @@ function writeConfig(port: number, token: string) {
     ...user,
     llm: { ...llm, profiles },
     agent: { ...agent, profiles: agentProfiles },
+    ...(doclingArgv ? { converters: { ...converters, docling: { ...(converters.docling ?? {}), argv: doclingArgv } } } : {}),
     server: { host: "127.0.0.1", port, token, registry: path.join(userData(), "registry.json"), allowed_roots: [] },
     database: { url: "" },
     zenodo: { ...(user.zenodo ?? {}), sandbox: s.zenodo.sandbox, community: s.zenodo.community, token: "" },
