@@ -154,5 +154,10 @@ assert.ok(!r.calls.some((c) => c.includes('POST /fulltexts')));
 r = await runPdf({ docling: false, leftover: true, parseDocling: 'parse_failed' });
 assert.equal(r.name, 'ex-local');
 assert.deepEqual(r.calls.slice(-3), ['DELETE /fulltexts/ft-docling', 'GET /v1/converters', 'POST /extractions ft-local']);
+// … and with Docling installed, the PDF is converted again (here that conversion can't be parsed either: text layer).
+r = await runPdf({ docling: true, leftover: true, parseDocling: 'parse_failed' });
+assert.equal(r.name, 'ex-local');
+assert.deepEqual(r.calls.slice(2), ['POST /extractions ft-docling', 'DELETE /fulltexts/ft-docling', 'GET /v1/converters', 'POST /fulltexts docling',
+  'POST /extractions ft-docling', 'DELETE /fulltexts/ft-docling', 'POST /extractions ft-local']);
 console.log('ensureText falls back between JATS sources and cleans up after a parse failure.');
 console.log('ensureText converts a local PDF with Docling when it is installed, and falls back to its text layer with a note.');

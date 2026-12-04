@@ -64,8 +64,8 @@ TAGS = [
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     yield
-    await run_in_threadpool(jobs.stop_all)  # no job outlives the service
-    converters.stop_all()  # nor a PDF conversion
+    converters.stop_all()  # no PDF conversion outlives the service (it runs in its own process group)
+    await run_in_threadpool(jobs.stop_all)  # nor a job
 
 
 app = FastAPI(

@@ -112,10 +112,12 @@ def test_docling_footnotes_and_columns(tmp_path: Path):
     # a right-column figure whose middle is vertically nearer the left-column table caption than the table's is
     doc["pictures"] = [{"self_ref": "#/pictures/0", "label": "picture", "captions": [], "children": [],
                         "prov": box(2, 320, 560, 560, 680)}]
-    doc["body"]["children"] += [{"$ref": f"#/texts/{n + 1}"}, {"$ref": "#/tables/0"}, {"$ref": "#/pictures/0"}, {"$ref": f"#/texts/{n + 2}"}]
+    assert {"$ref": "#/tables/0"} in doc["body"]["children"]  # the fixture's table, replaced above
+    doc["body"]["children"] += [{"$ref": f"#/texts/{n + 1}"}, {"$ref": "#/pictures/0"}, {"$ref": f"#/texts/{n + 2}"}]
     (tmp_path / "p.docling.json").write_text(json.dumps(doc), encoding="utf-8")
     d = build_document(formats.BY_NAME["docling"].parse(tmp_path / "p.docling.json"), DocumentSource(method="parse", format="docling", fulltexts=["ft"]))
-    table = d.tables[-1]
+    assert len(d.tables) == 1
+    table = d.tables[0]
     assert table.label == "Table 1"
     assert " ".join(c.text for c in table.caption) == "Table 1 Descriptives. Note. N = 97 participants."
     body = [x.text for sec in d.sections for p in sec.paragraphs for x in p.sentences]

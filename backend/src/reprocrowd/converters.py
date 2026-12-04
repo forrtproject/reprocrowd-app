@@ -7,7 +7,7 @@
   at headers, sections and references, weaker on tables.
 
 `configured` means the service has settings for it; `available` that it can run now: the docling command is on the
-PATH, and the files its command line names exist (the Desktop app points it at a Docling it installs on request, so it
+PATH, and the absolute paths in its command line exist (arguments like --flag=/path or relative paths aren't checked) (the Desktop app points it at a Docling it installs on request, so it
 becomes available without a restart once that install is complete). A GROBID URL counts as available: whether the
 service answers shows when it is used.
 """

@@ -94,11 +94,11 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
   extracted, and the reproduction stays on your computer (it can't be deposited
   on Zenodo). A PDF is converted with [Docling](https://github.com/docling-project/docling),
   whose layout and table models keep sections and tables' rows and columns.
-  If Docling isn't there, **New from file** offers **Install Docling**: one
+  If Docling isn't there, **New from file** offers **Install Docling** (not on Intel Macs, which have no PyTorch for the app's Python): one
   click downloads it (about 1.7 GB with its models, 5–10 minutes; 2 GB on disk) into the
   app's data folder (`tools/docling`; delete that folder to uninstall), and it
   is used as soon as it's ready, with nothing to type and no restart. A
-  `docling` command you installed yourself (2.156 or later) is used instead. Without Docling, a
+  `docling` command you installed yourself is used instead (it needs Docling 2.156 or later; the app doesn't check). Without Docling, a
   PDF is read as plain text and its tables lose their structure. A conversion
   takes roughly 30 s and 4–6 GB of memory for a 40-page paper on an
   Apple-silicon Mac. **Open a package folder…** adds an existing package.

@@ -624,8 +624,10 @@ function doclingPanel(p: HTMLElement, dlg: HTMLDialogElement) {
       p.className = "nf-pdf box";
       const segs = Array.from({ length: st.steps }, (_, i) => i + 1 < st.stepNo ? `<span class="done"></span>`
         : i + 1 === st.stepNo ? `<span class="now" style="--pct: ${(fill(st.stepElapsed) * 100).toFixed(1)}%"></span>` : "<span></span>").join("");
+      const pct = Math.round(((st.stepNo - 1 + fill(st.stepElapsed)) / st.steps) * 100);
       p.innerHTML = `<h4>Installing Docling</h4>
-        <div class="progress"><div class="progress-bar">${segs}</div>
+        <div class="progress"><div class="progress-bar" role="progressbar" aria-label="Installing Docling" aria-valuemin="0" aria-valuemax="100"
+            aria-valuenow="${pct}" aria-valuetext="${esc(`Step ${st.stepNo} of ${st.steps}: ${st.step ?? ""}`)}">${segs}</div>
           <p class="progress-label"><span class="spinner"></span><span class="progress-name">${esc(st.step ?? "")}…</span>
             <span class="muted">step ${st.stepNo} of ${st.steps} · ${clock(st.elapsed)}</span></p></div>
         <p class="hint">You can carry on or close this window; PDFs use Docling as soon as it’s ready.
@@ -646,7 +648,10 @@ function doclingPanel(p: HTMLElement, dlg: HTMLDialogElement) {
     clearTimeout(timer);
     if (st.running && dlg.open) timer = window.setTimeout(refresh, 1000);
   };
-  const refresh = () => host.doclingStatus().then(show).catch(() => {});
+  let running = false;
+  const refresh = () => host.doclingStatus()
+    .then((st) => { running = st.running; show(st); })
+    .catch(() => { clearTimeout(timer); if (running && dlg.open) timer = window.setTimeout(refresh, 2000); }); // keep following an install
   p.addEventListener("click", async (e) => {
     const act = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-dl]")?.dataset.dl;
     if (act === "install") await host.installDocling().catch((err) => showError("Installing Docling", err));

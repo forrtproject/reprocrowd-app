@@ -8,7 +8,8 @@
 //
 // Its config (REPROCROWD_CONFIG) is written at every start from the user's part (userData/backend.toml: LLM and
 // agent profiles, OpenAlex, run limits; editable in Settings) and the app's part ([server], no package
-// database, the Zenodo choices from Settings).
+// database, the Zenodo choices from Settings, and [converters.docling] argv for the app's own Docling install unless
+// the user's part sets it).
 import { app } from "electron";
 import { ChildProcess, spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -78,8 +79,9 @@ function stopStale() {
   }
 }
 
-export const DEFAULT_USER_CONFIG = `# ReproCrowd backend configuration (the part you can change). The app adds [server], and the Zenodo
-# choices from Settings, when it starts the backend. Saving here restarts the backend.
+export const DEFAULT_USER_CONFIG = `# ReproCrowd backend configuration (the part you can change). The app adds [server], the Zenodo
+# choices from Settings and (unless set here) [converters.docling] argv, when it starts the backend. Saving here
+# restarts the backend.
 
 [openalex]
 api_key = ""               # needed for OpenAlex cached content (PDF, GROBID TEI)
