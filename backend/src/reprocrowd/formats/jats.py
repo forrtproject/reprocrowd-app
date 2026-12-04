@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from .base import Format, Graphic
+from .tables import jats_grid
 from .xmlmap import FloatRule, Region, XmlMapping, check_with_mapping, load, parse_with_mapping, root_name, text_of
 
 MAPPING = XmlMapping(
@@ -21,7 +22,7 @@ MAPPING = XmlMapping(
     transparent=frozenset({"list", "def-list", "fig-group", "table-wrap-group", "app-group", "boxed-text"}),
     sentence=None,  # JATS doesn't mark sentences: segmented
     figure=FloatRule(match=lambda el: el.tag == "fig", label=("label",), caption=("caption",)),
-    table=FloatRule(match=lambda el: el.tag == "table-wrap", label=("label",), caption=("caption",), rows=".//tr", cells=("th", "td"), default_label="Table"),
+    table=FloatRule(match=lambda el: el.tag == "table-wrap", label=("label",), caption=("caption",), grid=jats_grid, default_label="Table"),
     skip=lambda el: el.tag in {"ref-list", "fn-group", "sec-meta", "glossary"},
     required=("body", ".//front/article-meta/abstract"),
 )
