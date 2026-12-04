@@ -152,6 +152,20 @@ def test_cals_colspecs_numbered_by_position():
     assert g == [["", "3"], ["1", ""]]
 
 
+def test_stacked_tgroups_and_tables_keep_shared_columns():
+    """A column blank in one tgroup/table but used in another must not be dropped from the first alone."""
+    cals = ('<tgroup cols="3"><colspec colname="c1"/><colspec colname="c2"/><colspec colname="c3"/><tbody><row>{}</row></tbody></tgroup>')
+    wrap = xml('<table-wrap><table>' + cals.format("<entry>a</entry><entry>b</entry><entry>c</entry>")
+               + cals.format('<entry>d</entry><entry/><entry>f</entry>') + '</table></table-wrap>')
+    assert jats_grid(wrap) == [["a", "b", "c"], ["d", "", "f"]]
+    xhtml = xml('<table-wrap><table><tr><td>a</td><td>b</td><td>c</td></tr></table>'
+                '<table><tr><td>d</td><td></td><td>f</td></tr></table></table-wrap>')
+    assert jats_grid(xhtml) == [["a", "b", "c"], ["d", "", "f"]]
+    tei = xml('<figure type="table"><table><row><cell>a</cell><cell>b</cell><cell>c</cell></row></table>'
+              '<table><row><cell>d</cell><cell/><cell>f</cell></row></table></figure>')
+    assert tei_grid(tei) == [["a", "b", "c"], ["d", "", "f"]]
+
+
 def test_tei_grid_without_table():
     assert tei_grid(xml('<figure type="table"><head>Table 1</head></figure>')) == []
 

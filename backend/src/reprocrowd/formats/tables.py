@@ -105,13 +105,13 @@ def _groups(container: Element, row: str, head: str = "thead", body: str = "tbod
     return heads + bodies + foots
 
 
-def xhtml_grid(table: Element) -> list[list[str]]:
-    groups = [[[Cell(text_of(c), None, span(c.get("colspan")) or 1, span(c.get("rowspan")))
-                for c in tr if c.tag in ("th", "td")] for tr in rows] for rows in _groups(table, "tr")]
-    return span_grid(groups)
+def xhtml_groups(table: Element) -> list[Group]:
+    return [[[Cell(text_of(c), None, span(c.get("colspan")) or 1, span(c.get("rowspan")))
+              for c in tr if c.tag in ("th", "td")] for tr in rows] for rows in _groups(table, "tr")]
 
 
-def cals_grid(tgroup: Element) -> list[list[str]]:
+def cals_groups(tgroup: Element) -> list[Group]:
+    """Column names are resolved against the <tgroup>'s own <colspec>s and <spanspec>s."""
     colnum: dict[str, int] = {}
     n = 0
     for cs in (c for c in tgroup if c.tag == "colspec"):
@@ -128,13 +128,21 @@ def cals_grid(tgroup: Element) -> list[list[str]]:
         cols = last - first + 1 if first is not None and last is not None and last >= first else 1
         return Cell(text_of(e), first, cols, span(e.get("morerows"), 0) + 1)
 
-    groups = [[[cell(e) for e in row if e.tag in ("entry", "entrytbl")] for row in rows] for rows in _groups(tgroup, "row")]
-    return span_grid(groups)
+    return [[[cell(e) for e in row if e.tag in ("entry", "entrytbl")] for row in rows] for rows in _groups(tgroup, "row")]
+
+
+def xhtml_grid(table: Element) -> list[list[str]]:
+    return span_grid(xhtml_groups(table))
+
+
+def cals_grid(tgroup: Element) -> list[list[str]]:
+    return span_grid(cals_groups(tgroup))
 
 
 def jats_grid(wrap: Element) -> list[list[str]]:
     """All tables in a <table-wrap>; of tables offered as <alternatives>, the first. A CALS table (<tgroup>s) or an
-    XHTML one, decided per table. Grids of several tables are stacked and padded to one width."""
+    XHTML one, decided per table. Several tables (or <tgroup>s) are laid out as one grid, stacked, so their columns
+    stay aligned and a column blank in one of them is kept if another uses it."""
     tables, seen = [], set()
     for t in wrap.iter("table"):
         if any(a.tag == "table" for a in _ancestors(t, wrap)):
@@ -145,13 +153,11 @@ def jats_grid(wrap: Element) -> list[list[str]]:
                 continue
             seen.add(parent)
         tables.append(t)
-    rows: list[list[str]] = []
+    groups: list[Group] = []
     for t in tables:
         tgroups = [g for g in t if g.tag == "tgroup"]
-        for grid in [cals_grid(g) for g in tgroups] if tgroups else [xhtml_grid(t)]:
-            rows.extend(grid)
-    width = max((len(r) for r in rows), default=0)
-    return [r + [""] * (width - len(r)) for r in rows]
+        groups.extend([g for tg in tgroups for g in cals_groups(tg)] if tgroups else xhtml_groups(t))
+    return span_grid(groups)
 
 
 def _ancestors(el: Element, stop: Element):
@@ -162,10 +168,6 @@ def _ancestors(el: Element, stop: Element):
 
 
 def tei_grid(figure: Element) -> list[list[str]]:
-    rows: list[list[str]] = []
-    for t in (c for c in figure if c.tag == "table"):
-        group = [[Cell(text_of(c), None, span(c.get("cols")) or 1, span(c.get("rows")) or 1) for c in row if c.tag == "cell"]
-                 for row in t if row.tag == "row"]
-        rows.extend(span_grid([group]))
-    width = max((len(r) for r in rows), default=0)
-    return [r + [""] * (width - len(r)) for r in rows]
+    """Each <table> in the figure is one row group; several are laid out as one grid."""
+    return span_grid([[[Cell(text_of(c), None, span(c.get("cols")) or 1, span(c.get("rows")) or 1) for c in row if c.tag == "cell"]
+                       for row in t if row.tag == "row"] for t in figure if t.tag == "table"])
