@@ -99,7 +99,7 @@ export class ReportStep implements Step {
       this.sourceLicense = spec?.source_bundle.license_info;
       this.hasRecordedComparison = !!manifest.resources?.some((r: { path: string }) => r.path === "comparison.json");
       this.recordedVerdict = report && manifest.resources?.some((r: { path: string }) => r.path === "verdict.json")
-        ? await pkg.get<PackageVerdict>("/files/verdict.json")
+        ? await pkg.get<PackageVerdict>("/files/verdict.json").catch(() => undefined)
         : undefined;
     }
     const doi = this.doi();
@@ -223,6 +223,7 @@ export class ReportStep implements Step {
     </div>`;
     body.querySelector<HTMLIFrameElement>("#rp-preview")!.srcdoc = this.report ?? `<p style="font:15px 'Source Sans 3',system-ui;color:#6b7280;padding:2em">No report yet.</p>`;
     body.querySelector("#rp-report")!.addEventListener("click", async () => {
+      this.recordedVerdict = undefined;
       const r = await this.w.busy("report", "Creating the report", () => pkg.put<ReportResult>("/report", { rounding: c.rounding, threshold: c.threshold }));
       if (r) {
         this.reportResult = r.data;

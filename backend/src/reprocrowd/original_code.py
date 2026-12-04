@@ -34,7 +34,7 @@ def used_inputs(m: Manifest) -> list[Resource]:
 
 def file_digest(pkg: Package, rel: str) -> str | None:
     p = pkg.path(rel)
-    return f"sha256:{sha256_file(p)}" if p.is_file() else None
+    return f"sha256:{sha256_file(p)}" if not p.is_symlink() and not p.is_junction() and p.is_file() else None
 
 
 def bundle_fingerprint(pkg: Package) -> str:

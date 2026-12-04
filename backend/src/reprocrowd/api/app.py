@@ -752,8 +752,10 @@ def approve_port(pkg: Pkg, entrypoint: str, body: M.PortApproval):
 
 @api.get("/packages/{pkg}/repairs", tags=["original-code"], response_model=RepairsFile, summary="Repairs of author code",
          description="Local to this machine: repairs quote the authors' code and are never archived. Open proposals carry the composed "
-                     "fingerprint as it is now.")
+                     "fingerprint as it is now.",
+         responses=errors("track_mismatch"))
 def list_repairs(pkg: Pkg):
+    original_code.require_track(pkg)
     return repairs.list_repairs(pkg)
 
 

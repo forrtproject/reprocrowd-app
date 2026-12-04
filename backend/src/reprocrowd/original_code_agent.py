@@ -121,7 +121,7 @@ def _git_state(pkg: Package) -> dict[str, bytes]:
     dot = pkg.root / ".git"
     if dot.is_symlink():
         return {}
-    found = [dot / "HEAD", dot / "config", dot / "packed-refs", *(dot / "refs").rglob("*")]
+    found = [dot / "HEAD", dot / "config", dot / "packed-refs", dot / "info" / "exclude", dot / "info" / "attributes", *(dot / "refs").rglob("*")]
     return {p.relative_to(pkg.root).as_posix(): p.read_bytes() for p in found if p.is_file() and not p.is_symlink()}
 
 
@@ -251,9 +251,9 @@ def _undo_tree(pkg: Package, b: Before, m: Manifest, tree: str) -> None:
 
 
 def _undo_resources(pkg: Package, b: Before, m: Manifest) -> None:
-    """Every registered file that isn't code or the two files the agent may propose in is as the manifest says."""
+    """Every registered file that isn't a translation under ports/ or the files the agent may propose in is as the manifest says."""
     for r in m.resources:
-        if r.reprocrowd.kind in ("code", "script") or r.path == original_code.FILE or r.path.startswith(tuple(f"{t}/" for t in _TREES)):
+        if r.path.startswith(PORTS) or r.path == original_code.FILE or r.path.startswith(tuple(f"{t}/" for t in _TREES)):
             continue
         p = pkg.path(r.path)
         if _read(p) is not None and original_code.file_digest(pkg, r.path) == r.hash:
@@ -440,8 +440,12 @@ def start(pkg: Package, *, profile: str | None = None, model: str | None = None,
 
     def finish(job: Job) -> OriginalCodeAssistResult:
         if job.status == "succeeded":
-            with pkg.path(job.stdout).open(encoding="utf-8", errors="replace") as log:
-                failure = terminal_error(log, p.profile.events)
+            try:
+                with pkg.path(job.stdout).open(encoding="utf-8", errors="replace") as log:
+                    failure = terminal_error(log, p.profile.events)
+            except OSError as e:
+                before.violations.append(f"{job.stdout} could not be read: {e.strerror or e}")
+                failure = None
             if failure:
                 job.status, job.error = "failed", f"the agent reported an error: {failure}"
         try:

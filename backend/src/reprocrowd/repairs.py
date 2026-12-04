@@ -342,7 +342,9 @@ def approve_repair(pkg: Package, patch_id: str, *, expected_file_sha256: str, ex
                                    ("composed_plan_fingerprint", composed == expected_composed_plan_fingerprint)) if not same]
         if drift:
             raise conflict("patch_stale", f"{patch_id} no longer fits: {', '.join(drift)} changed", {"changed": drift})
-        p = p.model_copy(update={"status": "approved", "attested_by": attested_by, "attested_at": now(), "composed_plan_fingerprint": composed})
+        if not attested_by or not attested_by.strip():
+            raise invalid("invalid_reference", "attested_by must not be empty")
+        p = p.model_copy(update={"status": "approved", "attested_by": attested_by.strip(), "attested_at": now(), "composed_plan_fingerprint": composed})
         _replace(f, p)
         _save(pkg, f)
         write_reproduction_notes(pkg)

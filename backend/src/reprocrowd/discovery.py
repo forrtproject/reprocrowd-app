@@ -100,7 +100,8 @@ def find_stata(path: str | None) -> str | None:
     dirs = [Path(d) for d in (path or "").split(os.pathsep) if d]
     dirs += sorted(Path("/Applications").glob("Stata*/Stata*.app/Contents/MacOS")) + sorted(Path("/Applications").glob("Stata*.app/Contents/MacOS"))
     dirs += sorted(Path("/usr/local").glob("stata*"))
-    for name in STATA_CLI:
+    names = (*STATA_CLI, *(f"{n}.exe" for n in STATA_CLI)) if os.name == "nt" else STATA_CLI
+    for name in names:
         for d in dirs:
             try:
                 exact = name in os.listdir(d)
@@ -155,7 +156,7 @@ def _notebook(text: str) -> tuple[str | None, str]:
         name = str((meta.get("kernelspec") or {}).get("language") or (meta.get("language_info") or {}).get("name") or "python").lower()
         cells = [c["source"] for c in nb.get("cells", []) if c.get("cell_type") == "code"]
     except (ValueError, AttributeError, KeyError, TypeError):
-        return "python", ""
+        return None, ""
     code = "\n".join("".join(c) if isinstance(c, list) else str(c) for c in cells)
     if name == "python":  # magics and shell lines aren't Python
         code = "\n".join("" if line.lstrip().startswith(("%", "!")) else line for line in code.split("\n"))

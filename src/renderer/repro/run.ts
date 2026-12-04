@@ -160,8 +160,11 @@ export class RunStep implements Step {
         ...(original ? { allow_unconfined: unconfined && this.allowUnconfined } : {}),
       } satisfies { runs: 1 | 2; allow_unconfined?: boolean };
       await this.w.busy("run-start", twice ? "Starting 2-run determinism check" : "Starting the run", async () => {
-        await this.job.start(options);
-        this.allowUnconfined = false;
+        try {
+          await this.job.start(options);
+        } finally {
+          this.allowUnconfined = false;
+        }
       });
     });
     body.querySelector<HTMLInputElement>("#rp-unconfined")?.addEventListener("change", (e) => {

@@ -369,7 +369,7 @@ def same_basis(a: VerdictBasis, b: VerdictBasis) -> bool:
 
 def _validation_problem(pkg: Package) -> str | None:
     def counts(e: Issue) -> bool:
-        return e.stage == "manifest" or (e.stage in ("frictionless", "jsonschema", "model") and e.resource not in GENERATED)
+        return e.stage == "manifest" or (e.stage in ("frictionless", "jsonschema", "model", "semantic") and e.resource not in GENERATED)
 
     errors = [e for e in validate_package(pkg).errors if counts(e)]
     if not errors:

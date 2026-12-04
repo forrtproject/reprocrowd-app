@@ -66,7 +66,7 @@ Background and remaining work: [#45](https://github.com/forrtproject/reprocrowd-
 1. the package doesn't validate, the run is stale, or its records or results were changed → `unverifiable_blocked` (`stale_or_invalid`)
 2. no entrypoint can be run, the claim's entrypoint didn't succeed, or a declared `private_data`, `license_restricted`, `missing_input` or `inaccessible_output` covers it → `unverifiable_blocked`
 3. no mapping, a failed extraction, a file copied from the workspace, an unconfirmed mapping, a missing or incomparable value, a table with such a cell (`incomplete_table_extraction`), or an output that states a bound where a value is needed (`bound_in_output`) → `unverifiable_blocked`
-4. an intermediate file shipped by the authors → `different_specification`
+4. an approved `estimator_change` or `data_filter_change` patch upstream of the claim, or an intermediate file shipped by the authors → `different_specification`
 5. an attested specification difference → `different_specification` (the deviation is reported)
 6. a figure without a valid attestation → `unverifiable_blocked` (`figure_pending_visual`)
 7. a deviation, or a figure attested as a mismatch → `failed_verification` ("did not reproduce in this environment"); the exploratory `within` never verifies

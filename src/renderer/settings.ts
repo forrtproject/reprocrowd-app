@@ -221,9 +221,19 @@ export async function settingsDialog(onSaved: (changed: boolean) => void, focus?
     const capability = !controls.editable ? `Inactive on ${platform}`
       : !isolation.enforce_sandbox ? "Sandbox off"
       : isolation.available ? `Active on ${platform}` : "Sandbox unavailable";
-    const badgeCls = controls.editable && isolation.available && isolation.enforce_sandbox ? "ok-badge" : "warn-badge";
+    const active = controls.editable && isolation.available && isolation.enforce_sandbox;
+    const badgeCls = active ? "ok-badge" : "warn-badge";
+    const statusText = rawConfigEdited() && controls.editable
+      ? "Save or undo raw configuration edits to change this."
+      : active
+        ? "Blocks writes outside the workspace, private folders, and network access."
+        : !controls.editable
+          ? "Original-code runs execute without an OS sandbox on this platform."
+          : !isolation.enforce_sandbox
+            ? "Enforcement is off; original-code runs execute without OS confinement."
+            : "The OS sandbox is unavailable here; runs require explicit per-run confirmation.";
     line.innerHTML = `<span class="badge ${badgeCls}">${esc(capability)}</span>
-      ${rawConfigEdited() && controls.editable ? "Save or undo raw configuration edits to change this." : `Blocks writes outside the workspace, private folders, and network access.`}
+      ${statusText}
       <a href="#" id="be-sandbox-info">Sandbox details…</a>`;
     line.querySelector("#be-sandbox-info")?.addEventListener("click", (e) => {
       e.preventDefault();

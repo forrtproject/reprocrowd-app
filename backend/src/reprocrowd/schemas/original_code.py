@@ -311,6 +311,8 @@ class RepairPatch(Model):
     def _honest_category(self):
         if not self.output_changing and self.category not in MECHANICAL:
             raise ValueError(f"a {self.category} patch must be marked output_changing")
+        if self.status == "approved" and (not self.attested_by or not self.attested_by.strip() or self.attested_at is None):
+            raise ValueError("an approved patch must have a non-empty attested_by and attested_at")
         return self
 
 

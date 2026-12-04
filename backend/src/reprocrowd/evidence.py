@@ -125,13 +125,16 @@ def _original_code(pkg: Package, ev: ExecutionEvidence, run) -> None:
         ev.verdict_summary = verdict.summary(saved)
     mapped = {x.target_id: x for x in spec.mappings} if spec else {}
     for t in frozen.results if frozen else []:
-        x, m = entries.get(t.id), mapped.get(t.id)
+        raw, m = entries.get(t.id), mapped.get(t.id)
+        x = raw if isinstance(raw, dict) else None
         ev.targets.append(TargetEvidence(
             target=t.id, refs=t.refs, step=m.entrypoint if m else None,
-            step_evidence="not_extracted" if x is None else "extracted" if x.get("ok") else "extraction_failed",
-            artifact_relpath=m.artifact_relpath if m else None, artifact_sha256=x.get("artifact_sha256") if x else None,
-            copied_from_workspace=x.get("copied_from_workspace") if x else None, provenance=x.get("provenance") if x else None,
-            error_code=x.get("error_code") if x else None))
+            step_evidence="not_extracted" if x is None else "extracted" if x.get("ok") is True else "extraction_failed",
+            artifact_relpath=m.artifact_relpath if m else None,
+            artifact_sha256=x.get("artifact_sha256") if x and isinstance(x.get("artifact_sha256"), str) else None,
+            copied_from_workspace=x.get("copied_from_workspace") if x and isinstance(x.get("copied_from_workspace"), bool) else None,
+            provenance=x.get("provenance") if x and isinstance(x.get("provenance"), str) else None,
+            error_code=x.get("error_code") if x and isinstance(x.get("error_code"), str) else None))
 
 
 def write(pkg: Package, verdict_summary: dict | None = None) -> ExecutionEvidence:

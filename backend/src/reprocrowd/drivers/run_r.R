@@ -5,5 +5,7 @@ local({
   stopifnot(!anyNA(args))
   Sys.unsetenv(fields)
   sys.source(args[["RC_R_SCRIPT"]], envir = new.env(parent = globalenv()))
-  base::writeLines(args[["RC_R_NONCE"]], args[["RC_R_SENTINEL"]], useBytes = TRUE)
+  tmp <- tempfile("rc-sentinel-", tmpdir = dirname(args[["RC_R_SENTINEL"]]))
+  base::writeLines(args[["RC_R_NONCE"]], tmp, useBytes = TRUE)
+  if (!base::file.rename(tmp, args[["RC_R_SENTINEL"]])) stop("Could not write sentinel.", call. = FALSE)
 })

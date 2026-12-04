@@ -9,6 +9,16 @@ reject <- function(code, message) {
 plain <- function(x) {
   if (isS4(x) || !typeof(x) %in% c("NULL", "list", "logical", "integer", "double", "character"))
     reject("invalid_artifact", "RDS contains an unsupported R object.")
+  classes <- attr(x, "class", exact = TRUE)
+  if (is.integer(x) && is.character(classes) && "factor" %in% classes) {
+    levels <- attr(x, "levels", exact = TRUE)
+    if (!is.character(levels)) reject("invalid_artifact", "RDS contains a malformed factor.")
+    codes <- x
+    attributes(codes) <- NULL
+    if (any(!is.na(codes) & (codes < 1L | codes > length(levels))))
+      reject("invalid_artifact", "RDS contains an out-of-range factor level.")
+    return(levels[codes])
+  }
   attributes(x) <- NULL
   x
 }
@@ -56,7 +66,12 @@ shape <- function(x) {
     if (is.null(labels)) labels <- list(NULL, NULL)
     if (typeof(labels) != "list" || length(labels) != 2L)
       reject("invalid_artifact", "Malformed RDS dimnames.")
-    return(list(data = values, dimensions = dims, labels = lapply(labels, plain), frame = FALSE))
+    labels <- lapply(labels, plain)
+    for (i in 1:2) {
+      if (!is.null(labels[[i]]) && (!is.character(labels[[i]]) || length(labels[[i]]) != dims[[i]]))
+        reject("invalid_artifact", "Malformed RDS dimnames.")
+    }
+    return(list(data = values, dimensions = dims, labels = labels, frame = FALSE))
   }
   NULL
 }

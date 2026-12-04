@@ -656,7 +656,10 @@ def _py_mechanical(category: str, old: str, new: str) -> None:
         if category == "encoding":
             kept = _py_strip_encoding(b, a)
         elif category == "output_dir_creation":
-            kept = _py_strip_statements(b, _py_mkdir(b))[0]
+            one, two = _py_strip_statements(a, _py_mkdir(a)), _py_strip_statements(b, _py_mkdir(b))
+            if two[1] <= one[1]:
+                raise NotMechanical("no permitted directory creation was added")
+            before, kept = one[0], two[0]
         else:  # taking the interactive calls out of both must leave the same program, and none may be added
             one, two = _py_strip_statements(a, _py_input(a)), _py_strip_statements(b, _py_input(b))
             if one[1] <= two[1]:
@@ -771,12 +774,18 @@ def _py_strip_encoding(new: ast.Module, old: ast.Module) -> str:
         elif isinstance(x, ast.ImportFrom) and x.level == 0 and x.module in PY_MODULES:
             functions |= {al.asname or al.name: al.name for al in x.names}
 
+    def open_is_read(call: ast.Call) -> bool:
+        mode = call.args[1] if len(call.args) >= 2 else next((k.value for k in call.keywords if k.arg == "mode"), None)
+        if mode is None:
+            return True
+        return _literal(mode, str) and mode.value in {"r", "rt", "tr", "U", "rU"}
+
     def reads(call: ast.Call) -> bool:
         f = call.func
         if wild:
             return False
         if isinstance(f, ast.Name):
-            return (f.id == "open" and "open" not in bound) or (functions.get(f.id) in PY_READS and bound.count(f.id) == 1)
+            return (f.id == "open" and "open" not in bound and open_is_read(call)) or (functions.get(f.id) in PY_READS and bound.count(f.id) == 1)
         return (isinstance(f, ast.Attribute) and f.attr in PY_READS and isinstance(f.value, ast.Name) and modules.get(f.value.id) in PY_MODULES
                 and bound.count(f.value.id) == 1)
 
@@ -784,7 +793,7 @@ def _py_strip_encoding(new: ast.Module, old: ast.Module) -> str:
     if len(calls[0]) != len(calls[1]):
         raise NotMechanical("calls were added or removed")
     for x, y in zip(*calls):
-        had = any(k.arg == "encoding" for k in x.keywords)
+        had = any(k.arg == "encoding" or k.arg is None for k in x.keywords)
         if not had and reads(y):
             y.keywords = [k for k in y.keywords if not (k.arg == "encoding" and _literal(k.value, str) and k.value.value.lower() in ENCODINGS)]
     return ast.dump(new)

@@ -96,7 +96,12 @@ def untracked(pkg: Package, m: Manifest) -> list[str]:
 def sync(pkg: Package) -> dict[str, list[str]]:
     report: dict[str, list[str]] = {"added": [], "updated": [], "removed": []}
     with pkg.edit() as m:
+        local = _local_only(pkg)
         for r in list(m.resources):
+            if r.path in local:
+                pkg.remove(m, r.name, delete_file=False)
+                report["removed"].append(r.path)
+                continue
             if r.reprocrowd.kind not in REFRESHABLE:
                 continue
             p = pkg.path(r.path)
@@ -106,7 +111,8 @@ def sync(pkg: Package) -> dict[str, list[str]]:
             elif r.hash != f"sha256:{sha256_file(p)}":
                 pkg.refresh(m, r.name)
                 report["updated"].append(r.path)
-        if pkg.path("outputs/results.json").exists() and not any(r.path == "outputs/results.json" for r in m.resources):
+        if pkg.path("outputs/results.json").exists() and (not any(r.path == "outputs/results.json" for r in m.resources)
+                                                          or not pkg.path("schemas/results-output.schema.json").exists()):
             pkg.ensure_schema(m, "results-output")  # packages made by older versions may lack the copy it is checked against
         for rel in untracked(pkg, m):
             kind = "output" if rel.startswith("outputs/") else "code"

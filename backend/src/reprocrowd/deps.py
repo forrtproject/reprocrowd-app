@@ -31,8 +31,8 @@ FOLDER = ".reprocrowd"
 LIBS: dict[str, str] = {"r": f"{FOLDER}/libs/r", "python": f"{FOLDER}/libs/python"}
 R_REPOSITORY = "https://cloud.r-project.org"
 R_NAME = re.compile(r"[A-Za-z][A-Za-z0-9.]*[A-Za-z0-9]|[A-Za-z]")
-PYTHON_SPEC = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*([<>=!~]=?[A-Za-z0-9.*,+_-]+)?")
-_PYTHON_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+PYTHON_SPEC = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?([<>=!~]=?[A-Za-z0-9.*,+_-]+)?")
+_PYTHON_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
 #: pip takes such names for local files.
 _FILE_SUFFIXES = (".whl", ".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz", ".tar.xz", ".txz", ".tar.lzma", ".tlz", ".egg")
 TIMEOUT_S = 3600
@@ -66,6 +66,9 @@ def make_isolated_lib(pkg: Package, language: str) -> Path:
         if path.is_symlink() or path.is_junction() or (path.exists() and not path.is_dir()):
             raise conflict("library_unusable", f"{path} is not a plain folder; remove it, then install again")
         path.mkdir(exist_ok=True)
+    for child in path.iterdir():
+        if child.is_symlink() or child.is_junction():
+            raise conflict("library_unusable", f"{child} is a link inside the package library; remove it, then install again")
     return path.resolve()
 
 

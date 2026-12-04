@@ -332,7 +332,15 @@ assert refused(lambda: Path({str(lib / 'rcdemo/__init__.py')!r}).write_text('x')
 assert refused(lambda: Path({str(secret)!r}).read_text())
 assert refused(lambda: Path({str(pkg_a.path('datapackage.json').resolve())!r}).read_text())
 assert refused(lambda: Path({str(pkg_a.path('inputs/proj/a.py').resolve())!r}).read_text())
-assert refused(lambda: os.listdir({str(pkg_a.root.resolve())!r}))
+def root_hidden():
+    try:
+        entries = set(os.listdir({str(pkg_a.root.resolve())!r}))
+    except OSError:
+        return True
+    if not (entries <= {{'.reprocrowd'}}):
+        return False
+    return '.reprocrowd' not in entries or set(os.listdir({str(pkg_a.path('.reprocrowd').resolve())!r})) <= {{'libs'}}
+assert root_hidden()
 Path('res.csv').write_text(f'n\\n{{rcdemo.VALUE}}\\n')
 """
     url, _ = configure(client, pkg_a, tmp_path, {"a.py": code}, mappings=[cell()])

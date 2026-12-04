@@ -74,7 +74,7 @@ def source_license(pkg: Package) -> SourceLicenseInfo | None:
         return None
     try:
         spec = original_code.load_spec(pkg)
-    except ValueError:  # unreadable: nothing is known to be allowed
+    except (ValueError, OSError):  # unreadable: nothing is known to be allowed
         return SourceLicenseInfo(redistribution_allowed="restricted")
     return spec.source_bundle.license_info if spec else None
 

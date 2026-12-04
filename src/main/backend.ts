@@ -444,10 +444,7 @@ export async function saveDependencyInstallScope(scope: Parameters<typeof replac
 }
 
 export async function saveRawConfig(previous: string, next: string): Promise<void> {
-  await withConfigChange(previous, async () => {
-    writeUserConfig(next);
-    await restart();
-  });
+  await saveConfigChange(previous, next, "configuration");
 }
 
 let configChangePending = false;

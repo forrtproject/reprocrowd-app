@@ -98,7 +98,7 @@ def _regular(path: Path) -> bool:
 
 def _within(root: Path, path: Path) -> bool:
     """Check all components below the trusted root, including the final one."""
-    return all(not _link(p) for p in (path, *path.parents) if p.is_relative_to(root))
+    return path.is_relative_to(root) and all(not _link(p) for p in (path, *path.parents) if p.is_relative_to(root))
 
 
 def _digest(path: Path) -> str:
@@ -623,7 +623,7 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool) -> Job:
         cfg = settings()
         cap = sandbox.probe_sandbox()
         enforce = cfg.run_enforce_sandbox
-        if enforce and cap.active_on_platform and not cap.available and not allow_unconfined:
+        if enforce and cap.platform != "windows" and not cap.available and not allow_unconfined:
             raise conflict("isolation_unavailable", cap.detail)
         if not all(_within(pkg.root, pkg.path(rel)) for rel in ("jobs", "outputs")):
             raise conflict("original_code_blocked", "The jobs and outputs directories must stay inside the package.")
@@ -640,6 +640,11 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool) -> Job:
             if use_git:
                 attempt.commit_before = gitrepo.commit(pkg, f"Before original-code run ({jid})") or gitrepo.head(pkg)
             pkg.path(RESULTS).unlink(missing_ok=True)
+            figs = pkg.path("outputs/figures")
+            if figs.is_dir() and _within(pkg.root, figs):
+                for fig in figs.iterdir():
+                    if _regular(fig):
+                        fig.unlink(missing_ok=True)
 
         def worker(ctx: jobs.JobContext) -> tuple[JobStatus, int | None]:
             runtime, pandoc = _runtime_info()

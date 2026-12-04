@@ -276,7 +276,7 @@ def wrap_command(
     executable = {"macos_sandbox_exec": "sandbox-exec", "linux_bwrap": "bwrap"}.get(capability.backend)
     program = shutil.which(executable) if enforce_sandbox and capability.available and executable else None
     confined = program is not None
-    if enforce_sandbox and capability.active_on_platform and not confined and not allow_unconfined:
+    if enforce_sandbox and capability.platform != "windows" and not confined and not allow_unconfined:
         detail = capability.detail if not capability.available else f"{executable} is no longer on PATH."
         raise IsolationUnavailableError(detail)
 
@@ -297,7 +297,7 @@ def wrap_command(
         "network_denied_by": capability.backend if confined else "proxy",
         "localhost_allowed": localhost_allowed,
         "sandbox_inactive_platform": None if capability.active_on_platform else capability.platform,
-        "override_unconfined": enforce_sandbox and capability.active_on_platform and not confined and allow_unconfined,
+        "override_unconfined": enforce_sandbox and capability.platform != "windows" and not confined and allow_unconfined,
         "residual_risks": risks,
     }
     if program:

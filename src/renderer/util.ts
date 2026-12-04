@@ -109,7 +109,7 @@ export async function showPrompt(title: string, preview: () => Promise<PromptPre
       <span>Command</span><code>${esc(commandLine(p.argv))}</code>
       <span>Availability</span><span>${p.available ? "Executable found" : "Executable not found"} · ${esc(p.output_protocol)} · timeout ${p.timeout_s}s</span>
       ${p.env && Object.keys(p.env).length ? `<span>Environment</span><code>${esc(Object.entries(p.env).map(([k, v]) => `${k}=${v}`).join(" "))}</code>` : ""}
-      ${RESTRICTION_LABELS[p.exec_restriction] ? `<span>Execution restriction</span><span>${esc(executionDescription ?? RESTRICTION_LABELS[p.exec_restriction])}</span>` : ""}
+      ${(executionDescription ?? RESTRICTION_LABELS[p.exec_restriction]) ? `<span>Execution restriction</span><span>${esc(executionDescription ?? RESTRICTION_LABELS[p.exec_restriction]!)}</span>` : ""}
     </div>
     <h4>Prompt</h4><textarea class="mono big" readonly>${esc(p.prompt)}</textarea>
     <form method="dialog"><menu><button class="primary">Close</button></menu></form>`);
