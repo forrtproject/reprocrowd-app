@@ -29,7 +29,7 @@ LABELS: dict[str, Role] = {
     "formula": "paragraph",
     "code": "paragraph",
     "footnote": "paragraph",
-    "caption": "skip",  # read through the captions of tables and pictures
+    "caption": "skip",  # read through the captions of tables and pictures (_captions); kept as text if no float takes it
     "page_header": "skip",
     "page_footer": "skip",
     "reference": "skip",  # bibliography entries
@@ -48,10 +48,66 @@ def _boxes(item: dict) -> list[Box] | None:
     return out or None
 
 
+def _icon(item: dict, max_pt: float = 72) -> bool:
+    """A picture under an inch on both sides: an icon or logo, not a figure."""
+    boxes = _boxes(item)
+    return bool(boxes) and all(abs(b.x1 - b.x0) < max_pt and abs(b.y1 - b.y0) < max_pt for b in boxes)
+
+
+# A float's label at the start of a caption: "Figure 3", "Fig. 2b", "Table S1", "Table IV" (not "Figure 4)." or
+# "Figure 2b)." in text: the lookahead also stops "2b)" matching as "2" followed by "b").
+_LABEL_END = r"(?![)\d]|(?-i:[a-z]))"
+FIGURE_LABEL = rf"(Fig(?:ure|\.)?\s*[A-Z]?\d+(?-i:[a-z])?){_LABEL_END}"
+TABLE_LABEL = rf"(Table\s*(?:[A-Z]?\d+(?-i:[a-z])?|[IVXLC]+\b)){_LABEL_END}"
+_FLOAT_CAPTION = re.compile(rf"\s*(?:{FIGURE_LABEL}|{TABLE_LABEL}|Note\b)", re.I)
+
+
+def _ref(r: dict) -> str:
+    return r.get("$ref") or r.get("cref") or ""
+
+
+def _captions(doc: dict) -> tuple[dict[str, list[str]], set[str]]:
+    """Caption text refs of each table and picture (by self_ref), and every text that went to a float. A float's
+    caption includes its linked footnotes (a table's "Note. N = 97 …"). Docling doesn't always link a caption to its
+    float (a figure's title, or its note below): an unlinked caption that starts like one ("Figure 2 …", "Note. …")
+    joins the float nearest to it on its page (by the gap between their boxes, so a caption in one column doesn't go to
+    a float in the other). Other unlinked captions (Docling sometimes labels a line of body text a caption) stay text,
+    so no numbers are lost. Captions in reading order, then footnotes."""
+    floats = [*(doc.get("tables") or []), *(doc.get("pictures") or [])]
+    refs = {f.get("self_ref", ""): [_ref(r) for r in [*(f.get("captions") or []), *(f.get("footnotes") or [])]] for f in floats}
+    taken = {r for rs in refs.values() for r in rs}
+    order = {t.get("self_ref"): i for i, t in enumerate(doc.get("texts") or [])}
+
+    def box(item: dict) -> tuple[int, float, float, float, float] | None:
+        prov = (item.get("prov") or [None])[0]
+        if not prov or not prov.get("bbox"):
+            return None
+        b = prov["bbox"]
+        return prov["page_no"], min(b["l"], b["r"]), max(b["l"], b["r"]), min(b["t"], b["b"]), max(b["t"], b["b"])
+
+    def gap(a: tuple, b: tuple) -> float:
+        dx = max(0.0, b[1] - a[2], a[1] - b[2])
+        dy = max(0.0, b[3] - a[4], a[3] - b[4])
+        return (dx * dx + dy * dy) ** 0.5
+
+    for t in doc.get("texts") or []:
+        if t.get("label") != "caption" or t.get("self_ref") in taken or not (c := box(t)) or not _FLOAT_CAPTION.match(t.get("text", "")):
+            continue
+        near = [(gap(fb, c), f.get("self_ref", "")) for f in floats if (fb := box(f)) and fb[0] == c[0]]
+        if near:
+            refs[min(near)[1]].append(t["self_ref"])
+            taken.add(t["self_ref"])
+    notes = {_ref(r) for f in floats for r in f.get("footnotes") or []}
+    for k in refs:
+        refs[k].sort(key=lambda r: (r in notes, order.get(r, 0)))  # the caption, then its notes
+    return refs, taken
+
+
 def _table_rows(item: dict) -> list[list[str]]:
     data = item.get("data") or {}
-    if data.get("grid"):
-        return [[clean(c.get("text", "")) for c in row] for row in data["grid"]]
+    if data.get("grid"):  # repeats a spanned cell in every slot it covers: keep its text in the top-left one only
+        return [[clean(c.get("text", "")) if (c.get("start_row_offset_idx", i), c.get("start_col_offset_idx", j)) == (i, j) else ""
+                 for j, c in enumerate(row)] for i, row in enumerate(data["grid"])]
     n_rows, n_cols = data.get("num_rows") or 0, data.get("num_cols") or 0
     grid = [[""] * n_cols for _ in range(n_rows)]
     for c in data.get("table_cells") or []:
@@ -77,9 +133,10 @@ def parse(path: Path) -> DocumentDraft:
     title: str | None = None
     sections: list[DraftSection] = [DraftSection(title="", level=1)]  # text before the first heading
     loose: list[DraftFigure] = []
+    captions, taken = _captions(doc)
 
     def caption(item: dict):
-        text = " ".join(c.get("text", "") for r in item.get("captions") or [] if (c := resolve(r)))
+        text = " ".join(c.get("text", "") for r in captions.get(item.get("self_ref", ""), []) if (c := resolve({"$ref": r})))
         return sentences_from_text(text)
 
     def label(cap_text: str, pattern: str, default: str) -> str:
@@ -94,6 +151,10 @@ def parse(path: Path) -> DocumentDraft:
         sec = sections[-1]
         if collection == "texts":
             role = LABELS.get(item.get("label", ""), UNKNOWN_LABEL)
+            if item.get("self_ref") in taken:
+                role = "skip"  # in a table's or picture's caption
+            elif item.get("label") == "caption":
+                role = "paragraph"  # no float on its page to take it
             text = clean(item.get("text", ""))
             if role == "skip" or not text:
                 return
@@ -106,12 +167,14 @@ def parse(path: Path) -> DocumentDraft:
         elif collection == "tables":
             cap = caption(item)
             first = cap[0].text if cap else ""
-            sec.tables.append(DraftTable(label=label(first, r"(Table\s*\S+?)[.:]?(\s|$)", "Table"), caption=cap, rows=_table_rows(item), boxes=_boxes(item)))
+            sec.tables.append(DraftTable(label=label(first, TABLE_LABEL, "Table"), caption=cap, rows=_table_rows(item), boxes=_boxes(item)))
             return
         elif collection == "pictures":
             cap = caption(item)
+            if not cap and _icon(item):
+                return  # e.g. ORCID icons next to author names
             first = cap[0].text if cap else ""
-            sec.figures.append(DraftFigure(label=label(first, r"(Fig(?:ure|\.)?\s*\S+?)[.:]?(\s|$)", "Figure"), caption=cap, boxes=_boxes(item)))
+            sec.figures.append(DraftFigure(label=label(first, FIGURE_LABEL, "Figure"), caption=cap, boxes=_boxes(item)))
             return  # text inside pictures (axis labels etc.) is not body text
         for child in item.get("children") or []:
             visit(resolve(child))
@@ -125,10 +188,11 @@ def locate(path: Path) -> list[Located]:
     Docling didn't link). A table keeps its box when its caption wasn't linked."""
     doc = json.loads(path.read_text(encoding="utf-8"))
     texts = {t.get("self_ref"): t.get("text", "") for t in doc.get("texts") or []}
+    captions, _ = _captions(doc)
     out = []
     for key, kind in (("pictures", "figure"), ("tables", "table")):
         for item in doc.get(key) or []:
-            caption = clean(" ".join(texts.get(r.get("$ref") or r.get("cref"), "") for r in item.get("captions") or []))
+            caption = clean(" ".join(texts.get(r, "") for r in captions.get(item.get("self_ref", ""), [])))
             boxes = _boxes(item)
             if boxes and (caption or kind == "table"):
                 out.append(Located(kind, caption, boxes))

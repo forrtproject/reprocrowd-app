@@ -12620,6 +12620,11 @@
             "type": "boolean",
             "title": "Configured"
           },
+          "available": {
+            "type": "boolean",
+            "title": "Available",
+            "description": "set up to run (not probed): docling, its command and the absolute paths in its command line exist; grobid, a URL is set"
+          },
           "output": {
             "type": "string",
             "title": "Output"
@@ -12633,6 +12638,7 @@
         "required": [
           "name",
           "configured",
+          "available",
           "output",
           "detail"
         ],

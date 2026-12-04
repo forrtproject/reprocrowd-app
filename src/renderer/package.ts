@@ -153,8 +153,8 @@ export async function start(id: string) {
     const track = $("#package-track");
     track.innerHTML = trackBadge(summary.track);
     track.hidden = false;
-    if (summary.metadata_error) status(`OpenAlex metadata: ${summary.metadata_error}`, "error");
-    else status("");
+    const problems = [...(summary.text_notes ?? []), ...(summary.metadata_error ? [`OpenAlex metadata: ${summary.metadata_error}`] : [])];
+    status(problems.join(" "), problems.length ? "error" : "info");
     meta = await pkg.get<any>("/metadata").catch(() => null);
     if (meta?.title) $("#paper-title").textContent = meta.title;
     if (summary.example) {

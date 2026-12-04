@@ -175,7 +175,10 @@ class Settings(BaseModel):
     llm_profiles: dict[str, LlmProfile] = Field(default_factory=_default_profiles)
     grobid_url: str = Field(default="", description="GROBID service, e.g. http://localhost:8070; empty = not configured")
     grobid_timeout_s: int = 600
-    docling_argv: list[str] = Field(default_factory=lambda: ["docling", "--to", "json", "--output", "{outdir}", "{input}"],
+    # Placeholder images: page crops come from the PDF itself, and embedded ones make the JSON ~10x larger.
+    # --fail-on partial: a document with pages that failed is an error (Docling's default writes it without them).
+    docling_argv: list[str] = Field(default_factory=lambda: ["docling", "--to", "json", "--image-export-mode", "placeholder", "--fail-on", "partial",
+                                                             "--output", "{outdir}", "{input}"],
                                     description="{input}: the PDF, {outdir}: folder for the JSON; empty = not configured")
     docling_timeout_s: int = 1800
     database_url: str = Field(default="", description="package database, e.g. http://127.0.0.1:8765; empty = none")

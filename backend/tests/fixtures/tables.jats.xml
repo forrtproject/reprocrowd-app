@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<article xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:oasis="http://www.niso.org/standards/z39-96/ns/oasis-exchange/table" article-type="research-article">
+  <front><article-meta>
+    <title-group><article-title>Spanned Tables</article-title></title-group>
+    <abstract><p>Tables with merged cells.</p></abstract>
+  </article-meta></front>
+  <body>
+    <sec><title>Results</title>
+      <p>Table 1 shows two regression models.</p>
+      <table-wrap id="t1"><label>Table 1</label><caption><p>Regression of RT.</p></caption>
+        <table>
+          <thead>
+            <tr><th rowspan="2">Predictor</th><th rowspan="2">Term</th><th colspan="2">Model 1</th><th colspan="2">Model 2</th></tr>
+            <tr><th>b</th><th>SE</th><th>b</th><th>SE</th></tr>
+          </thead>
+          <tfoot><tr><td colspan="999999">Note. * p &lt; .05.</td></tr></tfoot>
+          <tbody>
+            <tr><td colspan="2">Intercept</td><td>0.12</td><td>0.03</td><td>0.10</td><td>0.04</td></tr>
+            <tr><td rowspan="2">Age</td><td>linear</td><td>0.25*</td><td>0.05</td><td>0.22*</td><td>0.06</td></tr>
+            <tr><td>quadratic</td><td>-0.01</td><td>0.02</td><td>-0.02</td><td>0.02</td></tr>
+            <tr><td colspan="2">R²</td><td colspan="2">.21</td><td colspan="2">.25</td></tr>
+          </tbody>
+        </table>
+      </table-wrap>
+      <table-wrap id="t2"><label>Table 2</label><caption><p>Descriptives by study.</p></caption>
+        <oasis:table>
+          <oasis:tgroup cols="4">
+            <oasis:colspec colname="c1" colnum="1"/><oasis:colspec colname="c2"/><oasis:colspec colname="c3"/><oasis:colspec colname="c4"/>
+            <oasis:spanspec spanname="all" namest="c1" nameend="c4"/>
+            <oasis:thead>
+              <oasis:row><oasis:entry morerows="1">Measure</oasis:entry><oasis:entry namest="c2" nameend="c3">Study 1</oasis:entry><oasis:entry>Study 2</oasis:entry></oasis:row>
+              <oasis:row><oasis:entry colname="c2">M</oasis:entry><oasis:entry>SD</oasis:entry><oasis:entry>M</oasis:entry></oasis:row>
+            </oasis:thead>
+            <oasis:tfoot><oasis:row><oasis:entry spanname="all">Note. Times in ms.</oasis:entry></oasis:row></oasis:tfoot>
+            <oasis:tbody>
+              <oasis:row><oasis:entry>RT</oasis:entry><oasis:entry>512.4</oasis:entry><oasis:entry>40.1</oasis:entry><oasis:entry>498.0</oasis:entry></oasis:row>
+              <oasis:row><oasis:entry>Accuracy</oasis:entry><oasis:entry colname="c4">0.91</oasis:entry></oasis:row>
+            </oasis:tbody>
+          </oasis:tgroup>
+        </oasis:table>
+      </table-wrap>
+      <table-wrap id="t3"><label>Table 3</label><caption><p>Offered twice.</p></caption>
+        <alternatives>
+          <graphic xlink:href="t3.png"/>
+          <table><tbody><tr><td>x</td><td>1.5</td></tr></tbody></table>
+          <oasis:table><oasis:tgroup cols="2"><oasis:tbody><oasis:row><oasis:entry>x</oasis:entry><oasis:entry>1.5</oasis:entry></oasis:row></oasis:tbody></oasis:tgroup></oasis:table>
+        </alternatives>
+      </table-wrap>
+    </sec>
+  </body>
+</article>

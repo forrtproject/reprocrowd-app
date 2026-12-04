@@ -8,7 +8,7 @@ import path from "node:path";
 const out = process.argv[2] ?? "test-output";
 const userData = process.argv[3] ?? fs.mkdtempSync(path.join(os.tmpdir(), "rc-app-"));
 fs.mkdirSync(out, { recursive: true });
-const app = await electron.launch({ args: ["."], env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "ELECTRON_RUN_AS_NODE")), REPROCROWD_USER_DATA: userData, REPROCROWD_MULTI_INSTANCE: "1" } });
+const app = await electron.launch({ args: ["."], env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "ELECTRON_RUN_AS_NODE")), REPROCROWD_USER_DATA: userData, REPROCROWD_MULTI_INSTANCE: "1", REPROCROWD_HIDDEN: "1" } });
 const win = await app.firstWindow();
 win.on("console", (m) => console.log("console:", m.type(), m.text()));
 win.on("pageerror", (e) => console.log("pageerror:", e.message));

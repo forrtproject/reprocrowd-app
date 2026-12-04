@@ -602,3 +602,14 @@ pre.port-review-code { padding-inline: 8px; max-height: 50vh; }
 .progress-label .muted { margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .opening { max-width: 560px; margin: 12vh auto 0; padding: 0 20px; }
 @media (prefers-reduced-motion: reduce) { .progress-bar span.now::after { transition: none; } }
+
+/* ---------- New from file: how PDFs are read (Docling) ---------- */
+.nf-pdf { margin: 12px 0 4px; font-size: 13px; }
+.nf-pdf.box { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--surface-1); }
+.nf-pdf h4 { margin: 0 0 4px; font-size: 13.5px; }
+.nf-pdf p { margin: 6px 0 0; }
+.nf-pdf .row { gap: 10px; }
+.nf-pdf.ready { color: var(--muted); }
+.nf-pdf .ok-mark { color: var(--ok); font-weight: 600; }
+.nf-pdf .hint button.ghost { padding: 0 4px; font-size: 12px; text-decoration: underline; }
+.nf-pdf details pre { white-space: pre-wrap; max-height: 160px; overflow: auto; font-size: 11px; }

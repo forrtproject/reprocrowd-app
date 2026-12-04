@@ -29,7 +29,7 @@ from ..schemas.evidence import ExecutionEvidence
 from ..schemas.exports import ResultsSchema
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile
 from .. import attestations, evidence, lint, providers, sandbox, verdict
-from .. import __version__, acquire, openalex, pilots, zenodo, codegen, coordinates, curation, database, deps, discovery, figures, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
+from .. import __version__, acquire, converters, openalex, pilots, zenodo, codegen, coordinates, curation, database, deps, discovery, figures, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
 from ..config import settings
 from ..errors import ApiError, not_found
 from ..extractions import Scope
@@ -68,7 +68,8 @@ TAGS = [
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     yield
-    await run_in_threadpool(jobs.stop_all)  # no job outlives the service
+    converters.stop_all()  # no PDF conversion outlives the service (it runs in its own process group)
+    await run_in_threadpool(jobs.stop_all)  # nor a job
 
 
 app = FastAPI(
@@ -308,7 +309,7 @@ def llm_profiles():
 def list_converters():
     from ..converters import CONVERTERS
 
-    return [M.ConverterView(name=c.name, configured=c.configured(), output=c.output, detail=c.detail()) for c in CONVERTERS.values()]
+    return [M.ConverterView(name=c.name, configured=c.configured(), available=c.available(), output=c.output, detail=c.detail()) for c in CONVERTERS.values()]
 
 
 @api.get("/templates", tags=["service"], response_model=list[M.TemplateView], summary="Master-script templates")
