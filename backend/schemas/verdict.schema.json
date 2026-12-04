@@ -139,10 +139,10 @@
           "anyOf": [
             {
               "enum": [
-                "original_verbatim",
-                "original_compat_patch",
-                "original_semantic_patch",
-                "ported",
+                "unmodified_author_code",
+                "technical_adaptation",
+                "code_correction",
+                "translated",
                 "reconstructed"
               ],
               "type": "string"
@@ -441,8 +441,8 @@
     "package_status": {
       "enum": [
         "reproduced_original",
-        "reproduced_with_compat_patches",
-        "reproduced_with_documented_fixes",
+        "reproduced_with_technical_adaptations",
+        "reproduced_with_code_corrections",
         "partial_reproduction",
         "blocked",
         "failed_reproduction",

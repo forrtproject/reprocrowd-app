@@ -282,7 +282,7 @@ export interface ReportResult {
   claim_counts?: ClaimCounts | null;
 }
 
-export type ProvenanceClass = "original_verbatim" | "original_compat_patch" | "original_semantic_patch" | "ported" | "reconstructed";
+export type ProvenanceClass = "unmodified_author_code" | "technical_adaptation" | "code_correction" | "translated" | "reconstructed";
 export type BlockerCode = "no_author_code" | "unsupported_language" | "missing_runtime" | "missing_dependency" | "missing_input" |
   "private_data" | "license_restricted" | "entrypoint_failed" | "inaccessible_output" | "isolation_unavailable" |
   "rds_requires_sandbox" | "unverified_extraction";
@@ -468,7 +468,7 @@ export interface FigureAttestation {
 }
 export type ClaimStatus = "verified" | "verified_within_rounding" | "different_specification" | "unverifiable_blocked" | "failed_verification";
 export type ClaimCounts = Record<ClaimStatus, number>;
-export type PackageStatus = "reproduced_original" | "reproduced_with_compat_patches" | "reproduced_with_documented_fixes" | "partial_reproduction" |
+export type PackageStatus = "reproduced_original" | "reproduced_with_technical_adaptations" | "reproduced_with_code_corrections" | "partial_reproduction" |
   "blocked" | "failed_reproduction" | "inconclusive" | "stale_or_invalid";
 export interface ClaimVerdict {
   target_id: string;

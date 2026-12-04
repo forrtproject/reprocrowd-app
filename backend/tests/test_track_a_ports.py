@@ -153,20 +153,20 @@ def test_ported_run_disclosure_report_and_archive(confined, pkg_a, tmp_path):
     job = run_job(confined, pkg_a, url, runs=2)
     assert job["status"] == "succeeded", job
     record = job["result"]["entrypoints"][0]
-    assert (record["path"], record["staged_path"], record["provenance"]) == ("ports/model.py", "ports/model.py", "ported")
+    assert (record["path"], record["staged_path"], record["provenance"]) == ("ports/model.py", "ports/model.py", "translated")
     assert job["result"]["snapshot"]["ports/model.py"] == digest(pkg_a, "ports/model.py")
     v = verdict_of(confined, url)
     assert (v["package_status"], claim(v)["status"], claim(v)["provenance"], v["provenance_counts"]) == (
-        "reproduced_with_documented_fixes", "verified", "ported", {"ported": 1})
+        "reproduced_with_code_corrections", "verified", "translated", {"translated": 1})
     assert input_bytes(pkg_a) == before
 
     notes = pkg_a.path("REPRODUCTION-NOTES.txt").read_text()
     for text in ("E01", "inputs/proj/model.do " + digest(pkg_a, "inputs/proj/model.do"), "ports/model.py " + digest(pkg_a, "ports/model.py"), "Stata is unavailable", "approved by: LW, 20"):
         assert text in notes, text
     assert "[code omitted]" in notes and not any(line in notes for line in STATA.splitlines())
-    assert report(confined, url)["package_status"] == "reproduced_with_documented_fixes"
+    assert report(confined, url)["package_status"] == "reproduced_with_code_corrections"
     html = pkg_a.path("report.html").read_text()
-    for text in ("Reproduced with documented fixes", "Approved ported scripts", "translated from", "ports/model.py"):
+    for text in ("Reproduced (code corrections or translations)", "Approved ported scripts", "translated from", "ports/model.py"):
         assert text in html
     r = confined.put(url + "/archive")
     assert r.status_code == 201, r.text
@@ -177,7 +177,7 @@ def test_ported_run_disclosure_report_and_archive(confined, pkg_a, tmp_path):
     assert confined.get(url + "/validation").json()["valid"]
     from reprocrowd.pilot_copy import _from_zip
     s, code = _from_zip(pkg_a.path(r.json()["path"]).read_bytes())
-    assert s["verdict"]["package_status"] == "reproduced_with_documented_fixes" and code == "MIT"
+    assert s["verdict"]["package_status"] == "reproduced_with_code_corrections" and code == "MIT"
 
 
 def test_a_wrong_port_fails(confined, pkg_a, tmp_path):
@@ -185,7 +185,7 @@ def test_a_wrong_port_fails(confined, pkg_a, tmp_path):
     assert approve_port(confined, pkg_a, url).status_code == 200
     run_job(confined, pkg_a, url, runs=2)
     v = verdict_of(confined, url)
-    assert (v["package_status"], claim(v)["status"], claim(v)["provenance"]) == ("failed_reproduction", "failed_verification", "ported")
+    assert (v["package_status"], claim(v)["status"], claim(v)["provenance"]) == ("failed_reproduction", "failed_verification", "translated")
 
 
 def test_provenance_goes_downstream_with_precedence(confined, pkg_a, tmp_path):
@@ -197,9 +197,9 @@ def test_provenance_goes_downstream_with_precedence(confined, pkg_a, tmp_path):
     approve(confined, url, propose((confined, url + "/repairs", names, pkg_a), "b.py", (1, "x = 2"), category="bugfix"))
     assert approve_port(confined, pkg_a, url, "E02").status_code == 200
     result = run_job(confined, pkg_a, url, runs=2)["result"]
-    assert [(r["id"], r["provenance"]) for r in result["entrypoints"]] == [("E01", "original_verbatim"), ("E02", "ported"), ("E03", "ported")]
+    assert [(r["id"], r["provenance"]) for r in result["entrypoints"]] == [("E01", "unmodified_author_code"), ("E02", "translated"), ("E03", "translated")]
     v = verdict_of(confined, url)
-    assert v["package_status"] == "reproduced_with_documented_fixes" and v["provenance_counts"] == {"original_verbatim": 1, "ported": 2}
+    assert v["package_status"] == "reproduced_with_code_corrections" and v["provenance_counts"] == {"unmodified_author_code": 1, "translated": 2}
 
 
 def test_all_enabled_by_default_order_taints_later_steps(confined, pkg_a, tmp_path):
@@ -207,7 +207,7 @@ def test_all_enabled_by_default_order_taints_later_steps(confined, pkg_a, tmp_pa
     url, _ = package(confined, pkg_a, tmp_path, tree={"b.py": writes(two__csv="n\n42\n")}, entrypoints=[ported(), py("inputs/proj/b.py", id="E02")])
     approve_port(confined, pkg_a, url)
     result = run_job(confined, pkg_a, url)["result"]
-    assert [r["provenance"] for r in result["entrypoints"]] == ["ported", "ported"]
+    assert [r["provenance"] for r in result["entrypoints"]] == ["translated", "translated"]
 
 
 # ---------- after the run ----------
@@ -218,7 +218,7 @@ def ran(confined, pkg_a, tmp_path):
     url, _ = package(confined, pkg_a, tmp_path)
     assert approve_port(confined, pkg_a, url).status_code == 200
     run_job(confined, pkg_a, url, runs=2)
-    assert verdict_of(confined, url)["package_status"] == "reproduced_with_documented_fixes"
+    assert verdict_of(confined, url)["package_status"] == "reproduced_with_code_corrections"
     return confined, pkg_a, url
 
 
@@ -239,7 +239,7 @@ def test_a_draft_beside_it_changes_nothing(ran):
     client, pkg, url = ran
     write_port(pkg, "print(1)\n", "draft.py")
     files.sync(pkg)
-    assert verdict_of(client, url)["package_status"] == "reproduced_with_documented_fixes"
+    assert verdict_of(client, url)["package_status"] == "reproduced_with_code_corrections"
 
 
 def test_verbatim_and_compat_stay_what_they_were(confined, pkg_a, tmp_path):

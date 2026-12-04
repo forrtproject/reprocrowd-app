@@ -74,7 +74,7 @@ def test_reproduced_original_report_and_archive(confined, pkg_a, tmp_path):
     v = verdict_of(confined, url)
     assert (v["package_status"], v["confined"], v["claim_determinism_status"]) == ("reproduced_original", True, "identical")
     c = claim(v)
-    assert (c["status"], c["match_basis"], c["provenance"], c["entrypoint"], c["artifact_relpath"]) == ("verified", "exact", "original_verbatim", "E01", "res.csv")
+    assert (c["status"], c["match_basis"], c["provenance"], c["entrypoint"], c["artifact_relpath"]) == ("verified", "exact", "unmodified_author_code", "E01", "res.csv")
     job = confined.get(url + "/jobs").json()[-1]
     assert c["artifact_sha256"] == "sha256:" + sha256_file(pkg_a.path(f"jobs/{job['id']}/artifacts/run2/E01/res.csv"))
     r = report(confined, url)
@@ -84,10 +84,10 @@ def test_reproduced_original_report_and_archive(confined, pkg_a, tmp_path):
     ev = read(pkg_a, "evidence/execution.json")
     assert ev["verdict_summary"]["package_status"] == "reproduced_original" and ev["entrypoints"][0]["status"] == "succeeded"
     assert ev["targets"] == [{"target": "T001", "refs": [], "step": "E01", "step_evidence": "extracted", "level": "process", "artifact_relpath": "res.csv",
-                              "artifact_sha256": c["artifact_sha256"], "copied_from_workspace": False, "provenance": "original_verbatim"}]
+                              "artifact_sha256": c["artifact_sha256"], "copied_from_workspace": False, "provenance": "unmodified_author_code"}]
     assert confined.get(url + "/evidence").json()["verdict_summary"]["counts"] == v["counts"]
     html = pkg_a.path("report.html").read_text()
-    for text in ("Original-Code Verification Summary", "reproduced_original", "Exploratory comparison", "Entrypoints", "original_verbatim", "Environment"):
+    for text in ("Original-Code Verification Summary", "reproduced_original", "Exploratory comparison", "Entrypoints", "unmodified_author_code", "Environment"):
         assert text in html
     assert "analysis_plan.json is missing" not in html and "Analysis plan" not in html and str(tmp_path) not in html
     first = confined.put(url + "/archive")
@@ -278,7 +278,7 @@ def patched(confined, pkg, tmp_path, category, text, **kw):
 def test_path_patch_gives_compat(confined, pkg_a, tmp_path):
     quoted = "open('/old/data.csv').read()"
     url, v = patched(confined, pkg_a, tmp_path, "path_portability", "open('data.csv').read()", resource="data.csv", rationale=f"was {quoted}")
-    assert (v["package_status"], claim(v)["provenance"], v["provenance_counts"]) == ("reproduced_with_compat_patches", "original_compat_patch", {"original_compat_patch": 1})
+    assert (v["package_status"], claim(v)["provenance"], v["provenance_counts"]) == ("reproduced_with_technical_adaptations", "technical_adaptation", {"technical_adaptation": 1})
     report(confined, url)
     assert "path_portability" in pkg_a.path("report.html").read_text() and confined.put(url + "/archive").status_code == 201
     z = zipfile.ZipFile(pkg_a.path(pkg_a.load().reprocrowd.archive.path))
@@ -289,10 +289,10 @@ def test_path_patch_gives_compat(confined, pkg_a, tmp_path):
 
 def test_semantic_patch_is_verified_as_a_documented_fix(confined, pkg_a, tmp_path):
     url, v = patched(confined, pkg_a, tmp_path, "bugfix", "pass")
-    assert (v["package_status"], claim(v)["status"], claim(v)["provenance"]) == ("reproduced_with_documented_fixes", "verified", "original_semantic_patch")
+    assert (v["package_status"], claim(v)["status"], claim(v)["provenance"]) == ("reproduced_with_code_corrections", "verified", "code_correction")
     r = report(confined, url)
-    assert r["package_status"] == "reproduced_with_documented_fixes"
-    assert "Reproduced with documented fixes" in pkg_a.path("report.html").read_text() and confined.put(url + "/archive").status_code == 201
+    assert r["package_status"] == "reproduced_with_code_corrections"
+    assert "Reproduced (code corrections or translations)" in pkg_a.path("report.html").read_text() and confined.put(url + "/archive").status_code == 201
 
 
 def test_semantic_patch_with_a_wrong_number_fails(confined, pkg_a, tmp_path):
@@ -301,7 +301,7 @@ def test_semantic_patch_with_a_wrong_number_fails(confined, pkg_a, tmp_path):
     approve(confined, url, propose((confined, url + "/repairs", names, pkg_a), "a.py", (1, "x = 2"), category="bugfix"))
     run_job(confined, pkg_a, url, runs=2)
     v = verdict_of(confined, url)
-    assert (v["package_status"], claim(v)["status"], claim(v)["provenance"]) == ("failed_reproduction", "failed_verification", "original_semantic_patch")
+    assert (v["package_status"], claim(v)["status"], claim(v)["provenance"]) == ("failed_reproduction", "failed_verification", "code_correction")
 
 
 def test_other_specification_rules_hold_for_patched_code(confined, pkg_a, tmp_path):
@@ -317,7 +317,7 @@ def test_other_specification_rules_hold_for_patched_code(confined, pkg_a, tmp_pa
 @pytest.mark.parametrize("category", ["estimator_change", "data_filter_change"])
 def test_estimator_and_data_filter_patches_stay_different_specification(confined, pkg_a, tmp_path, category):
     _, v = patched(confined, pkg_a, tmp_path, category, "pass")
-    assert (v["package_status"], claim(v)["status"], claim(v)["provenance"]) == ("inconclusive", "different_specification", "original_semantic_patch")
+    assert (v["package_status"], claim(v)["status"], claim(v)["provenance"]) == ("inconclusive", "different_specification", "code_correction")
 
 
 # ---------- figures ----------
@@ -659,7 +659,7 @@ def pilot_zip(track="original_code", v=None, comparison=True, extra=None):
     statuses = ("verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification")
     v = {"policy": "reprocrowd-verdict/1", "track": "original_code", "package_status": "reproduced_original", "total_targets": 1, "confined": True,
          "claim_determinism_status": "identical", "counts": {s: int(s == "verified") for s in statuses},
-         "claims": [{"status": "verified", "provenance": "original_verbatim"}]} | (v or {})
+         "claims": [{"status": "verified", "provenance": "unmodified_author_code"}]} | (v or {})
     members = {"datapackage.json": {"reprocrowd": {"track": track}}, "original_code.json": {}, **(extra or {})}
     if comparison:
         members["comparison.json"] = {"policy": "reprocrowd-compare/4", "settings": {"threshold": 5, "rounding": "reported"}, "summary": {"match": 1}, "rows": [{"type": "number"}]}
@@ -688,8 +688,8 @@ def test_the_action_reads_track_and_verdict_from_the_zip():
         s, _ = _from_zip(pilot_zip(track))
         assert set(s) == {"match", "within", "numeric", "threshold", "rounding", "policy"} and DISCLAIMER in _release_body(pilot, s | {"version": 1}, code, "alice", 1, [])
     assert disclaimer("recreation") == disclaimer(None) == DISCLAIMER
-    for provenance, status in (("original_semantic_patch", "reproduced_with_documented_fixes"), ("ported", "reproduced_with_documented_fixes"),
-                               ("original_compat_patch", "reproduced_with_compat_patches"), ("original_verbatim", "reproduced_original")):
+    for provenance, status in (("code_correction", "reproduced_with_code_corrections"), ("translated", "reproduced_with_code_corrections"),
+                               ("technical_adaptation", "reproduced_with_technical_adaptations"), ("unmodified_author_code", "reproduced_original")):
         s, _ = _from_zip(pilot_zip(v={"package_status": status, "claims": [{"status": "verified", "provenance": provenance}]}))
         assert s["verdict"]["package_status"] == status and f"verdict **{status}**" in summary_line(s)
     claims = {"verified": 0, "verified_within_rounding": 0, "different_specification": 0, "unverifiable_blocked": 1, "failed_verification": 0}
@@ -698,14 +698,14 @@ def test_the_action_reads_track_and_verdict_from_the_zip():
     assert s["verdict"]["package_status"] == "blocked" and "no results" in summary_line(s)
     for bad in ({"v": {"policy": None}}, {"comparison": False}, {"track": "recreation", "comparison": False}, {"v": {"confined": False}}, {"v": {"claim_determinism_status": None}},
                 {"v": {"total_targets": 2}}, {"v": {"counts": {"verified": 1}}}, {"v": {"package_status": "certified"}}, {"v": {"package_status": "blocked"}},
-                {"v": {"claims": [{"status": "verified", "provenance": "original_semantic_patch"}]}}, {"v": {"claims": [{"status": "verified", "provenance": "ported"}]}},
-                {"v": {"package_status": "reproduced_with_documented_fixes"}}, {"v": {"package_status": "reproduced_with_documented_fixes", "confined": False, "claims": [{"status": "verified", "provenance": "ported"}]}},
-                {"v": {"package_status": "reproduced_with_documented_fixes", "claim_determinism_status": "different", "claims": [{"status": "verified", "provenance": "ported"}]}},
-                {"v": {"package_status": "reproduced_with_documented_fixes", "claims": [{"status": "verified", "provenance": "reconstructed"}]}},
-                {"v": {"package_status": "reproduced_with_documented_fixes", "claims": [{"status": "verified", "provenance": ["ported"]}]}},
-                {"v": {"package_status": "reproduced_with_compat_patches", "claims": [{"status": "verified", "provenance": "ported"}]}},
-                {"v": {"package_status": "reproduced_with_compat_patches", "claims": [{"status": "verified", "provenance": "original_semantic_patch"}]}},
-                {"v": {"package_status": "reproduced_with_documented_fixes", "claims": [{"status": "verified", "provenance": "original_compat_patch"}]}}, {"v": {"claims": [{"status": "verified", "provenance": "original_compat_patch"}]}},
+                {"v": {"claims": [{"status": "verified", "provenance": "code_correction"}]}}, {"v": {"claims": [{"status": "verified", "provenance": "translated"}]}},
+                {"v": {"package_status": "reproduced_with_code_corrections"}}, {"v": {"package_status": "reproduced_with_code_corrections", "confined": False, "claims": [{"status": "verified", "provenance": "translated"}]}},
+                {"v": {"package_status": "reproduced_with_code_corrections", "claim_determinism_status": "different", "claims": [{"status": "verified", "provenance": "translated"}]}},
+                {"v": {"package_status": "reproduced_with_code_corrections", "claims": [{"status": "verified", "provenance": "reconstructed"}]}},
+                {"v": {"package_status": "reproduced_with_code_corrections", "claims": [{"status": "verified", "provenance": ["translated"]}]}},
+                {"v": {"package_status": "reproduced_with_technical_adaptations", "claims": [{"status": "verified", "provenance": "translated"}]}},
+                {"v": {"package_status": "reproduced_with_technical_adaptations", "claims": [{"status": "verified", "provenance": "code_correction"}]}},
+                {"v": {"package_status": "reproduced_with_code_corrections", "claims": [{"status": "verified", "provenance": "technical_adaptation"}]}}, {"v": {"claims": [{"status": "verified", "provenance": "technical_adaptation"}]}},
                 {"v": {"package_status": "failed_reproduction"}}, {"v": {"claims": []}}, {"v": {"policy": "reprocrowd-verdict/9"}}, {"v": blocked | {"package_status": "inconclusive"}, "comparison": False}):
         with pytest.raises(Refused):
             _from_zip(pilot_zip(**bad))
@@ -747,11 +747,8 @@ def test_cli(confined, tmp_path, monkeypatch):
     f.write_text(json.dumps({"target_file": "inputs/proj/a.py", "category": "non_interactive", "rationale": "no terminal",
                              "edits": [{"start_line": 1, "end_line": 1, "expected_lines": ["input('Enter')"], "replacement_lines": []}]}))
     p = rc("repairs", "propose", pkg.id, f)
-    assert p["output_changing"] is False and rc("repairs", "list", pkg.id)["patches"][0]["id"] == p["id"]
-    seen = ["--plan-fingerprint", p["plan_fingerprint"], "--composed-plan-fingerprint"]
-    rc("repairs", "approve", pkg.id, p["id"], "--by", "LW", code=2)  # what was reviewed has to be named
-    assert "patch_stale" in rc("repairs", "approve", pkg.id, p["id"], "--by", "LW", *seen, "sha256:" + "0" * 64, code=1)
-    assert rc("repairs", "approve", pkg.id, p["id"], "--by", "LW", *seen, p["composed_plan_fingerprint"])["status"] == "approved"
+    assert p["output_changing"] is False and p["status"] == "approved" and rc("repairs", "list", pkg.id)["patches"][0]["id"] == p["id"]
+    rc("repairs", "approve", pkg.id, p["id"], "--by", "LW", code=2)  # fingerprints required
 
     job = rc("run", pkg.id, "--runs", "2", "--allow-unconfined", "--detach")
     assert job["request"]["allow_unconfined"] is True
@@ -762,8 +759,8 @@ def test_cli(confined, tmp_path, monkeypatch):
     assert rc("figures", "attest", pkg.id, "T002", "--verdict", "match", "--by", "LW")["attested_by"] == "LW"
     assert len(rc("figures", "attestations", pkg.id)["figures"]) == 1
     v = rc("verdict", pkg.id, "--json")
-    assert (v["package_status"], v["provenance_counts"]) == ("reproduced_with_compat_patches", {"original_compat_patch": 2})
-    assert rc("report", pkg.id)["package_status"] == "reproduced_with_compat_patches"
+    assert (v["package_status"], v["provenance_counts"]) == ("reproduced_with_technical_adaptations", {"technical_adaptation": 2})
+    assert rc("report", pkg.id)["package_status"] == "reproduced_with_technical_adaptations"
     assert rc("archive", pkg.id)["files"] > 1
     assert "error 404 not_found" in rc("figures", pkg.id, "T009", code=1)  # still gets the original of a target
     assert rc("repairs", "reject", pkg.id, p["id"])["status"] == "rejected"

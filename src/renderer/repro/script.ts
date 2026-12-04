@@ -456,7 +456,8 @@ export class OriginalCodeStep implements Step {
   private async approve(patch: RepairPatch) {
     const composed = patch.composed_plan_fingerprint;
     if (!composed) return;
-    const reviewer = await reviewDecision(`Approve repair ${patch.id}`, patchDetails(patch), [["approve", "Approve repair"]]);
+    const reviewer = await reviewDecision(`Approve ${patch.output_changing ? "code correction" : "technical adaptation"} ${patch.id}`, patchDetails(patch),
+      [["approve", patch.output_changing ? "Approve code correction" : "Approve technical adaptation"]]);
     if (!reviewer) return;
     await this.w.busy("original-code", "Approving repair", () => pkg.approveRepair(patch.id, {
       expected_plan_fingerprint: patch.plan_fingerprint,
@@ -530,8 +531,22 @@ function discoveryHtml(d: DiscoveryReport, disabled: string) {
   </div>`;
 }
 
+const PATCH_CATEGORY_LABELS: Record<string, string> = {
+  path_portability: "File path adjustment",
+  encoding: "Text encoding",
+  non_interactive: "Remove interactive prompt",
+  output_dir_creation: "Create output directory",
+  dependency_compat: "Dependency API adaptation",
+  dependency_substitution: "Package substitution",
+  bugfix: "Bug fix",
+  seed_added: "Random seed added",
+  estimator_change: "Estimator change",
+  data_filter_change: "Data filter change",
+};
+
 function patchDetails(p: RepairPatch) {
-  return `<p><code>${esc(p.target_file)}</code> · ${esc(p.category.replaceAll("_", " "))} · ${p.output_changing ? "May change outputs" : "Compatibility repair"}</p>
+  const cat = PATCH_CATEGORY_LABELS[p.category] ?? p.category.replaceAll("_", " ");
+  return `<p><code>${esc(p.target_file)}</code> · ${esc(cat)} · ${p.output_changing ? "Code correction (may change outputs)" : "Technical adaptation"}</p>
     <p>${esc(p.rationale)}</p>
     ${p.edits.map((e) => `<p class="small">Lines ${e.start_line}–${e.end_line}</p><pre class="code-view"><code>${
       esc([...e.expected_lines.map((line) => `- ${line}`), ...e.replacement_lines.map((line) => `+ ${line}`)].join("\n"))
@@ -539,11 +554,13 @@ function patchDetails(p: RepairPatch) {
 }
 
 function patchHtml(p: RepairPatch, disabled: string) {
+  const autoApproved = p.status === "approved" && p.attested_by === "auto:technical_adaptation";
+  const badge = autoApproved ? "auto-approved" : p.status;
   return `<details class="original-repair">
-    <summary><b>${esc(p.id)}</b> <code>${esc(p.target_file)}</code> <span class="badge">${esc(p.status)}</span></summary>
+    <summary><b>${esc(p.id)}</b> <code>${esc(p.target_file)}</code> <span class="badge">${esc(badge)}</span></summary>
     ${patchDetails(p)}
-    ${p.attested_by ? `<p class="small">Reviewed by ${esc(p.attested_by)} · ${esc(when(p.attested_at))}</p>` : ""}
-    <div class="actions">${p.status === "proposed" ? `<button data-repair="${esc(p.id)}" data-action="approve" ${disabled || !p.composed_plan_fingerprint ? "disabled" : ""}>Approve</button>` : ""}
+    ${p.attested_by ? `<p class="small">${autoApproved ? "Auto-approved technical adaptation" : `Reviewed by ${esc(p.attested_by)}`} · ${esc(when(p.attested_at))}</p>` : ""}
+    <div class="actions">${p.status === "proposed" ? `<button data-repair="${esc(p.id)}" data-action="approve" ${disabled || !p.composed_plan_fingerprint ? "disabled" : ""}>${p.output_changing ? "Approve code correction…" : "Approve technical adaptation…"}</button>` : ""}
       <button data-repair="${esc(p.id)}" data-action="reject" ${disabled}>${p.status === "approved" ? "Withdraw approval" : "Reject"}</button></div>
     ${p.status === "proposed" && !p.composed_plan_fingerprint ? `<p class="hint">This proposal no longer applies to the current file and approved repairs.</p>` : ""}
   </details>`;

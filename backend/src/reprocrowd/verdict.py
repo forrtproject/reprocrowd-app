@@ -39,17 +39,17 @@ STATUS_LABEL: dict[str, str] = {
     "verified": "✓ verified", "verified_within_rounding": "✓ verified within rounding", "different_specification": "≠ different specification",
     "unverifiable_blocked": "∅ unverifiable / blocked", "failed_verification": "✗ failed verification"}
 PACKAGE_LABEL: dict[str, str] = {
-    "reproduced_original": "Reproduced with the original code", "reproduced_with_compat_patches": "Reproduced with compatibility patches",
-    "reproduced_with_documented_fixes": "Reproduced with documented fixes",
+    "reproduced_original": "Reproduced (unmodified author code)", "reproduced_with_technical_adaptations": "Reproduced (technical adaptations only)",
+    "reproduced_with_code_corrections": "Reproduced (code corrections or translations)",
     "partial_reproduction": "Partially reproduced", "blocked": "Blocked", "failed_reproduction": "Did not reproduce", "inconclusive": "Inconclusive",
     "stale_or_invalid": "Stale or invalid"}
 NOT_REPRODUCED = "did not reproduce in this environment"
 #: Blockers a person declares because the code can't show it; the others follow from the inputs and the run.
 DECLARABLE = {"private_data", "license_restricted", "missing_input", "inaccessible_output"}
 _STRICT = CompareSettings(rounding="reported", threshold=0)
-_VALID_PROVENANCE = {"original_verbatim", "original_compat_patch", "original_semantic_patch", "ported"}
+_VALID_PROVENANCE = {"unmodified_author_code", "technical_adaptation", "code_correction", "translated"}
 #: Approved by a person and disclosed, but not the authors' code as they wrote it.
-_DOCUMENTED = {"original_semantic_patch", "ported"}
+_CORRECTED = {"code_correction", "translated"}
 #: Patch categories that change the statistical specification itself rather than fixing portability/dependencies.
 _SPEC_CHANGING_PATCHES = {"estimator_change", "data_filter_change"}
 
@@ -64,7 +64,7 @@ class ClaimFacts:
     invalid: str | None = None
     blocker: tuple[str, str] | None = None
     unverified: tuple[str, str] | None = None
-    provenance: str | None = "original_verbatim"
+    provenance: str | None = "unmodified_author_code"
     spec_changing_patch: bool = False
     shipped_intermediate: bool = False
     different: str | None = None
@@ -167,9 +167,9 @@ def decide_package(f: PackageFacts) -> tuple[PackageStatus, str]:
     if f.other_provenance:
         return "inconclusive", "The provenance of a verified target is not established."
     if ok == f.total and f.documented:
-        return "reproduced_with_documented_fixes", f"All {f.total} targets verified, with approved and disclosed fixes or translations of the authors' code."
+        return "reproduced_with_code_corrections", f"All {f.total} targets verified, with approved code corrections or translations of the authors' code."
     if ok == f.total:
-        return (("reproduced_with_compat_patches", f"All {f.total} targets verified, with approved compatibility patches.") if f.compat
+        return (("reproduced_with_technical_adaptations", f"All {f.total} targets verified, with technical adaptations only.") if f.compat
                 else ("reproduced_original", f"All {f.total} targets verified with the authors' unmodified code."))
     return "partial_reproduction", f"{ok} of {f.total} targets verified; the others could not be verified."
 
@@ -559,8 +559,8 @@ def _evaluate(pkg: Package) -> PackageVerdict:
         problem=problem, no_code=no_code_reason, total=len(claims), verified=count["verified"], rounded=count["verified_within_rounding"],
         different=count["different_specification"], unverifiable=count["unverifiable_blocked"], failed=count["failed_verification"],
         blocked=sum(d.tier == 2 for _, d in decided), has_run=run is not None, confined=confined, determinism=determinism,
-        compat=any(v.provenance == "original_compat_patch" for v in good), other_provenance=any(v.provenance not in _VALID_PROVENANCE for v in good),
-        documented=any(v.provenance in _DOCUMENTED for v in good)))
+        compat=any(v.provenance == "technical_adaptation" for v in good), other_provenance=any(v.provenance not in _VALID_PROVENANCE for v in good),
+        documented=any(v.provenance in _CORRECTED for v in good)))
     return PackageVerdict(package_status=status, reason=reason, basis=found or VerdictBasis(created_at=now()), total_targets=len(claims),
                           disabled_targets=frozen.disabled_targets if frozen else [], counts={s: count[s] for s in STATUSES},
                           figures_pending_visual=sum(v.blocker_code == "figure_pending_visual" for v in claims),

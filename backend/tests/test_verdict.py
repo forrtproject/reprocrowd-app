@@ -19,7 +19,7 @@ OK = {"verified", "verified_within_rounding"}
 FACTS = dict(
     invalid=[None, "stale"], blocker=[None, ("missing_runtime", "Stata is unavailable.")],
     unverified=[None, ("copied_from_workspace", "copied"), ("incomplete_table_extraction", "cells")],
-    provenance=["original_verbatim", "original_compat_patch", "original_semantic_patch", "ported", "reconstructed", None],
+    provenance=["unmodified_author_code", "technical_adaptation", "code_correction", "translated", "reconstructed", None],
     shipped_intermediate=[False, True], different=[None, "other sample"], figure=[None, "pending", "match", "mismatch"],
     row=["match", "within", "deviation", "missing", "unparsable", "figure", None],
     basis=["exact", "rounded", "tie", "bound_satisfied", "categorical_exact", None])
@@ -44,7 +44,7 @@ def test_every_claim_gets_the_first_tier_that_applies():
             assert (d.tier, d.status) == (5, "different_specification") and f.different in d.reason
         # whatever else is true, these can never come out verified
         if d.status in OK:
-            assert f.provenance in ("original_verbatim", "original_compat_patch", "original_semantic_patch", "ported") and not f.shipped_intermediate and not f.different
+            assert f.provenance in ("unmodified_author_code", "technical_adaptation", "code_correction", "translated") and not f.shipped_intermediate and not f.different
             assert f.row in ("match", "figure") and (f.figure == "match" if f.row == "figure" else f.basis is not None)
             assert (d.status == "verified_within_rounding") == (d.basis in ("rounded", "tie"))
         if d.status == "failed_verification":
@@ -89,8 +89,8 @@ def conditions(f: PackageFacts) -> dict[str, bool]:
         "failed_reproduction": live and f.failed >= 1,
         "inconclusive": live and f.failed == 0 and (f.total == 0 or not sound or ok == 0),
         "reproduced_original": live and sound and every and not f.compat and not f.documented,
-        "reproduced_with_compat_patches": live and sound and every and f.compat and not f.documented,
-        "reproduced_with_documented_fixes": live and sound and every and f.documented,
+        "reproduced_with_technical_adaptations": live and sound and every and f.compat and not f.documented,
+        "reproduced_with_code_corrections": live and sound and every and f.documented,
         "partial_reproduction": live and sound and f.failed == 0 and 1 <= ok < f.total,
     }
 
@@ -111,7 +111,7 @@ def test_package_verdict_is_total_and_mutually_exclusive():
     (PackageFacts(total=1, verified=1, determinism=None), "inconclusive"),  # one run
     (PackageFacts(total=2, verified=1, failed=1, confined=False), "failed_reproduction"),
     (PackageFacts(total=2, verified=1, failed=1, documented=True), "failed_reproduction"),
-    (PackageFacts(total=1, verified=1, documented=True, compat=True), "reproduced_with_documented_fixes"),
+    (PackageFacts(total=1, verified=1, documented=True, compat=True), "reproduced_with_code_corrections"),
     (PackageFacts(total=1, verified=1, documented=True, confined=False), "inconclusive"),
     (PackageFacts(total=1, verified=1, documented=True, determinism="different"), "inconclusive"),
     (PackageFacts(total=2, verified=1, unverifiable=1, documented=True), "partial_reproduction"),

@@ -112,7 +112,7 @@ class EntrypointRunRecord(Model):
     log_path: str | None = None
     artifacts: dict[str, str] = Field(default_factory=dict)
     copied_from_workspace: list[str] = Field(default_factory=list)
-    provenance: Literal["original_verbatim", "original_compat_patch", "original_semantic_patch", "ported"] | None = None
+    provenance: Literal["unmodified_author_code", "technical_adaptation", "code_correction", "translated"] | None = None
     applied_patch_ids: list[str] = Field(default_factory=list)
 
 

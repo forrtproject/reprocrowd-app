@@ -177,6 +177,8 @@ def test_file_copy_and_touch_do_not_count_as_fresh_evidence(portable, pkg_a, tmp
 def approve(client, url, response):
     assert response.status_code == 201, response.text
     patch = response.json()
+    if patch["status"] == "approved":
+        return patch["id"]
     applied = client.post(f"{url}/repairs/{patch['id']}:approve", json=approval(patch))
     assert applied.status_code == 200, applied.text
     return patch["id"]
@@ -190,7 +192,7 @@ def test_portability_patch_is_staged_and_drift_refuses_before_mutation(portable,
     before = input_bytes(pkg_a)
     result = run_job(portable, pkg_a, url)["result"]
     record = result["entrypoints"][0]
-    assert (record["provenance"], record["applied_patch_ids"]) == ("original_compat_patch", [patch])
+    assert (record["provenance"], record["applied_patch_ids"]) == ("technical_adaptation", [patch])
     assert read(pkg_a, "outputs/results.json")["results"][0]["value"] == 42
     assert input_bytes(pkg_a) == before
     assert {"repairs.json", "REPRODUCTION-NOTES.txt", "original_code.json", "results_schema.json"} <= result["snapshot"].keys()
@@ -213,9 +215,9 @@ def test_semantic_patch_propagates_through_workspace_steps(portable, pkg_a, tmp_
     result = run_job(portable, pkg_a, url)["result"]
     assert [r["id"] for r in result["entrypoints"]] == ["E01", "E02", "E03"]
     for record in result["entrypoints"]:
-        assert (record["provenance"], record["applied_patch_ids"]) == ("original_semantic_patch", [patch])
+        assert (record["provenance"], record["applied_patch_ids"]) == ("code_correction", [patch])
     assert "res.csv" not in result["entrypoints"][1]["artifacts"]
-    assert read(pkg_a, result["extraction_file"])["entries"][0]["provenance"] == "original_semantic_patch"
+    assert read(pkg_a, result["extraction_file"])["entries"][0]["provenance"] == "code_correction"
 
 
 def test_missing_stata_records_blocker_in_partial_attempt(portable, pkg_a, tmp_path, monkeypatch):

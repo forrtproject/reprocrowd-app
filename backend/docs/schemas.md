@@ -79,7 +79,7 @@ One difference observed between two consecutive runs of the master script.
 | `log_path` | string \| null |  |  |
 | `artifacts` | map of string |  |  |
 | `copied_from_workspace` | list of string |  |  |
-| `provenance` | `"original_verbatim"` \| `"original_compat_patch"` \| `"original_semantic_patch"` \| `"ported"` \| null |  |  |
+| `provenance` | `"unmodified_author_code"` \| `"technical_adaptation"` \| `"code_correction"` \| `"translated"` \| null |  |  |
 | `applied_patch_ids` | list of string |  |  |
 
 ### Ref
@@ -1251,7 +1251,7 @@ exploratory comparison is kept apart from it, in comparison.json.
 | `schema_version` | `"1.0"` |  | default `1.0` |
 | `policy` | `"reprocrowd-verdict/1"` |  | default `reprocrowd-verdict/1` |
 | `track` | `"original_code"` |  | default `original_code` |
-| `package_status` | `"reproduced_original"` \| `"reproduced_with_compat_patches"` \| `"reproduced_with_documented_fixes"` \| `"partial_reproduction"` \| `"blocked"` \| `"failed_reproduction"` \| `"inconclusive"` \| `"stale_or_invalid"` | yes |  |
+| `package_status` | `"reproduced_original"` \| `"reproduced_with_technical_adaptations"` \| `"reproduced_with_code_corrections"` \| `"partial_reproduction"` \| `"blocked"` \| `"failed_reproduction"` \| `"inconclusive"` \| `"stale_or_invalid"` | yes |  |
 | `reason` | string | yes |  |
 | `basis` | [VerdictBasis](#verdictbasis) | yes |  |
 | `total_targets` | integer | yes |  |
@@ -1275,7 +1275,7 @@ exploratory comparison is kept apart from it, in comparison.json.
 | `reason` | string | yes |  |
 | `match_basis` | `"exact"` \| `"rounded"` \| `"tie"` \| `"bound_satisfied"` \| `"categorical_exact"` \| `"figure_attested"` \| null |  | verified claims: how the value matches the printed one |
 | `bound_satisfied` | boolean |  | the claim states a bound (p < .001), or a table contains one, and the value satisfies it; default `False` |
-| `provenance` | `"original_verbatim"` \| `"original_compat_patch"` \| `"original_semantic_patch"` \| `"ported"` \| `"reconstructed"` \| null |  | from the run and patch records of the entrypoint and everything upstream of it |
+| `provenance` | `"unmodified_author_code"` \| `"technical_adaptation"` \| `"code_correction"` \| `"translated"` \| `"reconstructed"` \| null |  | from the run and patch records of the entrypoint and everything upstream of it |
 | `entrypoint` | string \| null |  |  |
 | `artifact_relpath` | string \| null |  |  |
 | `artifact_sha256` | string \| null |  |  |

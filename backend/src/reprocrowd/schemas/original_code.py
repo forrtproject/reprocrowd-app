@@ -22,7 +22,7 @@ from .manifest import CONTROL_CHARS, unsafe_parts
 
 SHA256 = r"^sha256:[0-9a-f]{64}$"
 
-ProvenanceClass = Literal["original_verbatim", "original_compat_patch", "original_semantic_patch", "ported", "reconstructed"]
+ProvenanceClass = Literal["unmodified_author_code", "technical_adaptation", "code_correction", "translated", "reconstructed"]
 BlockerCode = Literal[
     "no_author_code", "unsupported_language", "missing_runtime", "missing_dependency", "missing_input", "private_data",
     "license_restricted", "entrypoint_failed", "inaccessible_output", "isolation_unavailable", "rds_requires_sandbox",
@@ -395,7 +395,7 @@ class AttestationsFile(Model):
 VerdictPolicy = Literal["reprocrowd-verdict/1"]
 ClaimStatus = Literal["verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification"]
 MatchBasis = Literal["exact", "rounded", "tie", "bound_satisfied", "categorical_exact", "figure_attested"]
-PackageStatus = Literal["reproduced_original", "reproduced_with_compat_patches", "reproduced_with_documented_fixes", "partial_reproduction",
+PackageStatus = Literal["reproduced_original", "reproduced_with_technical_adaptations", "reproduced_with_code_corrections", "partial_reproduction",
                         "blocked", "failed_reproduction", "inconclusive", "stale_or_invalid"]
 
 

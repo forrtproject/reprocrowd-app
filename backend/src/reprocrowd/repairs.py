@@ -28,6 +28,7 @@ from .schemas.original_code import MECHANICAL, LineEdit, OriginalCodeSpec, Repai
 
 FILE = "repairs.json"
 NOTES = "REPRODUCTION-NOTES.txt"
+AUTO_ATTESTER = "auto:technical_adaptation"
 _BOM = b"\xef\xbb\xbf"
 _LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
 
@@ -188,11 +189,11 @@ def _resolve(base: str, path: str) -> str | None:
     return None if full == ".." or full.startswith("../") else full
 
 
-def verify_path_portability(pkg: Package, target_file: str, old: bytes, new: bytes, working_dir: str, target: Resource) -> None:
+def verify_path_portability(pkg: Package, target_file: str, old: bytes, edits: list[LineEdit], working_dir: str, target: Resource) -> None:
     """Only paths of reading calls changed, and each now names ``target`` instead of the same file somewhere else."""
-    (a, _, _), (b, _, _) = decode(old), decode(new)
+    a, _, _ = decode(old)
     try:
-        found = path_changes(a, b, posixpath.splitext(target_file)[1])
+        found = path_changes(a, edits, posixpath.splitext(target_file)[1])
     except NotMechanical as e:
         raise _requires(str(e))
     spec = load_spec(pkg)
@@ -275,13 +276,13 @@ def _checked(pkg: Package, *, target_file: str, edits: list[LineEdit], category:
     if category == "path_portability" and not output_changing:
         if target is None:
             raise _requires("target_input_resource must name the input the new path points to")
-        verify_path_portability(pkg, target_file, old, new, working_dir, target)
+        verify_path_portability(pkg, target_file, old, edits, working_dir, target)
     elif not output_changing:
-        (a, encoding, _), (b, now_in, _) = decode(old), decode(new)
+        (a, encoding, _), (_, now_in, _) = decode(old), decode(new)
         try:
             if encoding != now_in:
                 raise NotMechanical("the encoding of the file itself changed")
-            verify_mechanical(category, a, b, posixpath.splitext(target_file)[1])
+            verify_mechanical(category, a, edits, posixpath.splitext(target_file)[1])
         except NotMechanical as e:
             raise _requires(str(e))
     return old, new, file_digest(pkg, target.path) if target else None
@@ -289,7 +290,9 @@ def _checked(pkg: Package, *, target_file: str, edits: list[LineEdit], category:
 
 def propose_repair(pkg: Package, data: dict[str, Any]) -> RepairPatch:
     """``data``: target_file, edits, category, rationale, and optionally working_dir, target_input_resource and
-    output_changing (default: whether the category can change results)."""
+    output_changing (default: whether the category can change results). Verified technical adaptations
+    (``output_changing = False``) are auto-approved and disclosed in REPRODUCTION-NOTES.txt; code corrections
+    remain ``proposed`` until a person approves them."""
     require_track(pkg)
     category = data["category"]
     output_changing = data.get("output_changing")
@@ -309,7 +312,10 @@ def propose_repair(pkg: Package, data: dict[str, Any]) -> RepairPatch:
         p = p.model_copy(update={"file_sha256": _sha(old), "bundle_fingerprint": bundle_fingerprint(pkg), "resulting_sha256": _sha(new),
                                  "target_input_sha256": input_sha})
         p = p.model_copy(update={"plan_fingerprint": plan_fingerprint(p)})
-        p = p.model_copy(update={"composed_plan_fingerprint": composed_fingerprint(old, [*_approved(f, p.target_file), p])})
+        composed = composed_fingerprint(old, [*_approved(f, p.target_file), p])
+        p = p.model_copy(update={"composed_plan_fingerprint": composed})
+        if not p.output_changing:
+            p = p.model_copy(update={"status": "approved", "attested_by": AUTO_ATTESTER, "attested_at": now()})
         for q in f.patches:  # an open proposal for the same lines, or for an older version of the file, is replaced by this one
             overlaps = any(x.start_line <= y.end_line and y.start_line <= x.end_line for x in q.edits for y in p.edits)
             if q.status == "proposed" and q.target_file == p.target_file and (overlaps or q.file_sha256 != p.file_sha256):
@@ -317,6 +323,8 @@ def propose_repair(pkg: Package, data: dict[str, Any]) -> RepairPatch:
         f.patches.append(p)
         f.last_patch += 1
         _save(pkg, f)
+        if p.status == "approved":
+            write_reproduction_notes(pkg)
         return p
 
 

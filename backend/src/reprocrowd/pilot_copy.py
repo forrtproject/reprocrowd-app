@@ -57,10 +57,10 @@ ORIGINAL_CODE_DISCLAIMER = (
     "study's validity, or an endorsement.")
 VERDICT_POLICY = "reprocrowd-verdict/1"
 CLAIM_STATUSES = ("verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification")
-PACKAGE_STATUSES = ("reproduced_original", "reproduced_with_compat_patches", "reproduced_with_documented_fixes", "partial_reproduction",
+PACKAGE_STATUSES = ("reproduced_original", "reproduced_with_technical_adaptations", "reproduced_with_code_corrections", "partial_reproduction",
                     "blocked", "failed_reproduction", "inconclusive", "stale_or_invalid")
 #: Provenance a verified claim may have, by what a package that holds only claims up to it may be called.
-VERBATIM, COMPAT, DOCUMENTED = ("original_verbatim",), ("original_compat_patch",), ("original_semantic_patch", "ported")
+VERBATIM, TECHNICAL, CORRECTED = ("unmodified_author_code",), ("technical_adaptation",), ("code_correction", "translated")
 MAINTAINERS = ("OWNER", "MEMBER", "COLLABORATOR")
 ACTION_LOGIN = "github-actions[bot]"  # the Action comments as this account; replies by anyone else are ignored
 THIRD_PARTY_KINDS = {"fulltext", "extraction", "figure", "input"}  # reprocrowd-licensing/1: not relicensed; every other kind is ours
@@ -393,14 +393,14 @@ def _verdict(v: Any) -> dict[str, Any]:
           and v.get("total_targets") == len(claims) and all(counts[s] == sum(c["status"] == s for c in claims) for s in CLAIM_STATUSES))
     if ok:
         status, verified = v["package_status"], [c for c in claims if c["status"] in ("verified", "verified_within_rounding")]
-        patched = any(c.get("provenance") in COMPAT for c in verified)
-        documented = any(c.get("provenance") in DOCUMENTED for c in verified)
+        adapted = any(c.get("provenance") in TECHNICAL for c in verified)
+        corrected = any(c.get("provenance") in CORRECTED for c in verified)
         positive = (verified and v.get("confined") is True and v.get("claim_determinism_status") == "identical" and not counts["failed_verification"]
-                    and all(c.get("provenance") in VERBATIM + COMPAT + DOCUMENTED for c in verified))
+                    and all(c.get("provenance") in VERBATIM + TECHNICAL + CORRECTED for c in verified))
         every = len(verified) == len(claims)
-        ok = {"reproduced_original": positive and every and not patched and not documented,
-              "reproduced_with_compat_patches": positive and every and patched and not documented,
-              "reproduced_with_documented_fixes": positive and every and documented,
+        ok = {"reproduced_original": positive and every and not adapted and not corrected,
+              "reproduced_with_technical_adaptations": positive and every and adapted and not corrected,
+              "reproduced_with_code_corrections": positive and every and corrected,
               "partial_reproduction": positive and not every, "failed_reproduction": counts["failed_verification"] > 0}.get(
                   status, not verified and not counts["failed_verification"] if status in ("blocked", "stale_or_invalid") else not counts["failed_verification"])
     if not ok:

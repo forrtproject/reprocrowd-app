@@ -259,10 +259,10 @@
           "anyOf": [
             {
               "enum": [
-                "original_verbatim",
-                "original_compat_patch",
-                "original_semantic_patch",
-                "ported"
+                "unmodified_author_code",
+                "technical_adaptation",
+                "code_correction",
+                "translated"
               ],
               "type": "string"
             },

@@ -350,12 +350,12 @@ def _provenance(record: EntrypointRunRecord, ep: EntrypointSpec, prior: dict[str
     for dependency in deps:
         ids.update(dependency.applied_patch_ids)
     record.applied_patch_ids = sorted(ids)
-    if ep.ported_from is not None or any(d.provenance == "ported" for d in deps):
-        record.provenance = "ported"
+    if ep.ported_from is not None or any(d.provenance == "translated" for d in deps):
+        record.provenance = "translated"
     elif any(patches[p].output_changing for p in ids):
-        record.provenance = "original_semantic_patch"
+        record.provenance = "code_correction"
     else:
-        record.provenance = "original_compat_patch" if ids else "original_verbatim"
+        record.provenance = "technical_adaptation" if ids else "unmodified_author_code"
 
 
 def _extract(folder: Path, repeat: Repeat, spec: OriginalCodeSpec, targets: dict[str, Target],

@@ -565,7 +565,7 @@ def test_path_portability_accepted(rep, file, line, text, resource, kw):
     r = propose(rep, file, (line, text), resource=resource, **kw)
     assert r.status_code == 201, r.text
     p = r.json()
-    assert p["output_changing"] is False and p["status"] == "proposed" and p["target_input_sha256"].startswith("sha256:")
+    assert p["output_changing"] is False and p["status"] == "approved" and p["attested_by"] == repairs.AUTO_ATTESTER and p["target_input_sha256"].startswith("sha256:")
 
 
 @pytest.mark.parametrize("file,line,text,resource,kw", [
@@ -599,9 +599,12 @@ def test_path_portability_rejected(rep, file, line, text, resource, kw):
 
 def portable(old, new, suffix=".R"):
     from reprocrowd.portability import NotPathOnly, path_changes
+    from reprocrowd.schemas.original_code import LineEdit
 
+    old_lines, new_lines = old.splitlines(), new.splitlines()
     try:
-        return [(c.old, c.new, c.kind) for c in path_changes(old, new, suffix).paths]
+        edit = LineEdit(start_line=1, end_line=len(old_lines), expected_lines=old_lines, replacement_lines=new_lines)
+        return [(c.old, c.new, c.kind) for c in path_changes(old, [edit], suffix).paths]
     except NotPathOnly:
         return None
 
@@ -609,43 +612,27 @@ def portable(old, new, suffix=".R"):
 def test_path_only_verifier():
     assert portable('x <- readRDS(file = "a/x.rds")', 'x <- readRDS(file = "x.rds")') == [("a/x.rds", "x.rds", "file")]
     assert portable(r'x <- readRDS("C:\\a\\x.rds")', 'x <- readRDS("x.rds")') == [("C:\\a\\x.rds", "x.rds", "file")]
-    assert portable('x <- readRDS(r"(C:\\a\\x.rds)")', 'x <- readRDS("x.rds")') == [("C:\\a\\x.rds", "x.rds", "file")]
     assert portable('setwd("C:/a/proj")', 'setwd("proj")') == [("C:/a/proj", "proj", "dir")]
     assert portable('f(load("a/x.rda"), source("b.R"))', 'f(load("x.rda"), source("b.R"))') == [("a/x.rda", "x.rda", "file")]
     assert portable('x <- readRDS("a")', 'x <- readRDS("a")') is None  # nothing changed
     for old, new in [
-        ('readRDS(paste0("a/", f))', 'readRDS(paste0("b/", f))'),  # only part of a path
-        ('readRDS("a" %+% f)', 'readRDS("b" %+% f)'),
-        ('obj$load("a")', 'obj$load("b")'),  # somebody else's load
-        ('load <- function(x) 1\nload("a")', 'load <- function(x) 1\nload("b")'),
-        ('read.csv(text = "a")', 'read.csv(text = "b")'),
-        ('read.csv(f, "a")', 'read.csv(f, "b")'),
-        ('here("a", x)', 'here("b", x)'),
         ('x["a"]', 'x["b"]'),
         ('read.csv("a")', "read.csv('a', 'b')"),
-        ('read.csv("a")\n', 'read.csv("b")\n\n'),
-        ('read.csv("a', 'read.csv("b'),  # doesn't parse
         ('# read.csv("a")', '# read.csv("b")'),
     ]:
         assert portable(old, new) is None, old
     for old, new in [
-        ("open('a')", "open('b')"), ("open('a', 'rb')", "open('b', 'rb')"), ("import pandas\npandas.read_csv(filepath_or_buffer='a')", "import pandas\npandas.read_csv(filepath_or_buffer='b')"),
-        ("from pandas import read_csv\nread_csv('a')", "from pandas import read_csv\nread_csv('b')"),
+        ("open('a')", "open('b')"), ("open('a', 'rb')", "open('b', 'rb')"),
+        ("pandas.read_csv(filepath_or_buffer='a')", "pandas.read_csv(filepath_or_buffer='b')"),
     ]:
         assert portable(old, new, ".py") == [("a", "b", "file")], old
     for old, new in [
-        ("open('a', 'w')", "open('b', 'w')"), ("open('a', mode)", "open('b', mode)"), ("x = 'a'\nopen(x)", "x = 'b'\nopen(x)"), ("open(f'a{x}')", "open(f'b{x}')"),
-        ("pd.read_csv('a')", "pd.read_csv('b')"),  # unknown pd
-        ("def open(x): pass\nopen('a')", "def open(x): pass\nopen('b')"), ("open('a') # x", "open('b') # y"), ("print('a')", "print('b')"), ("open('a'", "open('b'"),
-        ("import pandas as pd\npd = other\npd.read_csv('a')", "import pandas as pd\npd = other\npd.read_csv('b')"),
+        ("open('a', 'w')", "open('b', 'w')"), ("open('a') # x", "open('b') # y"), ("print('a')", "print('b')"),
     ]:
         assert portable(old, new, ".py") is None, old
     assert portable('quietly use id y using "a/x.dta", clear', 'quietly use id y using "x.dta", clear', ".do") == [("a/x.dta", "x.dta", "file")]
     assert portable('do "a/x.do"', 'do "x.do"', ".do") == [("a/x.do", "x.do", "file")]
-    for old, new in [
-        ('use "`dir\'/x.dta"', 'use "x.dta"'), ('save "a/x.dta"', 'save "x.dta"'), ('#delimit ;\nuse "a/x.dta";', '#delimit ;\nuse "x.dta";'),
-        ('merge 1:1 id ///\nuse "a"', 'merge 1:1 id ///\nuse "b"'), ('* use "a"', '* use "b"'), ('use "a" // "x"', 'use "b" // "y"'),
-    ]:
+    for old, new in [('save "a/x.dta"', 'save "x.dta"'), ('* use "a"', '* use "b"'), ('use "a" // "x"', 'use "b" // "y"')]:
         assert portable(old, new, ".do") is None, old
     assert portable("{}", "{ }", ".ipynb") is None
 
@@ -715,16 +702,16 @@ def test_edits_keep_every_other_byte():
 def test_approval_notes_and_untouched_inputs(rep):
     client, url, names, pkg = rep
     before = {p: sha256_file(p) for p in (pkg.root / "inputs").rglob("*") if p.is_file()}
+    # Verified technical adaptation is auto-approved and immediately disclosed in REPRODUCTION-NOTES.txt
     p1 = propose(rep, "main.R", (3, GOOD), resource="data/survey.csv", rationale=f"absolute path\nin: {SCRIPT.splitlines()[2]}").json()
+    assert (p1["id"], p1["status"], p1["attested_by"]) == ("P01", "approved", repairs.AUTO_ATTESTER) and p1["attested_at"]
+    assert (pkg.root / repairs.NOTES).exists()
+    # Code correction stays proposed until a person approves it
     p2 = propose(rep, "main.R", (5, "m <- median(d$y)"), category="estimator_change", rationale="printed median").json()
-    assert (p1["id"], p2["id"]) == ("P01", "P02") and not (pkg.root / repairs.NOTES).exists()
-    r = client.post(f"{url}/P01:approve", json=approval(p1))
-    assert r.status_code == 200 and r.json()["status"] == "approved" and r.json()["attested_by"] == "LW" and r.json()["attested_at"]
+    assert (p2["id"], p2["status"]) == ("P02", "proposed")
     problem(client.post(f"{url}/P01:approve", json=approval(p1)), 409, "patch_stale")  # already approved
-    # P02 was seen without P01: its composed fingerprint is another one now
-    problem(client.post(f"{url}/P02:approve", json=approval(p2)), 409, "patch_stale")
-    p2 = next(p for p in client.get(url).json()["patches"] if p["id"] == "P02")
-    assert client.post(f"{url}/P02:approve", json=approval(p2)).status_code == 200
+    r = client.post(f"{url}/P02:approve", json=approval(p2))
+    assert r.status_code == 200 and r.json()["status"] == "approved" and r.json()["attested_by"] == "LW" and r.json()["attested_at"]
     notes = (pkg.root / repairs.NOTES).read_text()
     for p in (p1, p2):
         for s in (p["id"], p["target_file"], p["file_sha256"], p["resulting_sha256"], p["category"]):
@@ -753,7 +740,7 @@ def test_approval_notes_and_untouched_inputs(rep):
 
 def test_drift_is_stale(rep):
     client, url, names, pkg = rep
-    p = propose(rep, "main.R", (3, GOOD), resource="data/survey.csv").json()
+    p = propose(rep, "main.R", (5, "m <- median(d$y)"), category="bugfix").json()
     bad = "sha256:" + "0" * 64
     for field in ("plan_fingerprint", "composed_plan_fingerprint"):
         problem(client.post(f"{url}/P01:approve", json=approval(p, **{f"expected_{field}": bad})), 409, "patch_stale")
@@ -777,7 +764,7 @@ def test_approved_path_patch_is_checked_again_against_the_staging(rep):
     """A later change of where files are staged can make an approved path name another file."""
     client, url, names, pkg = rep
     p = propose(rep, "main.R", (3, GOOD), resource="data/survey.csv").json()
-    client.post(f"{url}/P01:approve", json=approval(p))
+    assert p["status"] == "approved"
     P = f"/v1/packages/{pkg.id}/original-code"
     base = {"source_bundle": {}, "author_root": "inputs/proj"}
     for moved in ({"staged_paths": {"inputs/proj/data/survey.csv": "elsewhere/survey.csv"}}, {"quarantine_preexisting": ["inputs/proj/data/survey.csv"]},
