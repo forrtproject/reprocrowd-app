@@ -64,7 +64,7 @@ const { ELECTRON_RUN_AS_NODE, ...env } = process.env;
 const app = await electron.launch({
   executablePath: exe,
   args: [],
-  env: { ...env, REPROCROWD_USER_DATA: userData, REPROCROWD_MULTI_INSTANCE: "1", REPROCROWD_UPDATES: "off" },
+  env: { ...env, REPROCROWD_USER_DATA: userData, REPROCROWD_MULTI_INSTANCE: "1", REPROCROWD_HIDDEN: "1", REPROCROWD_UPDATES: "off" },
   timeout: 120_000,
 });
 const errors = [];

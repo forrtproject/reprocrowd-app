@@ -174,6 +174,9 @@ test/quit-early.mjs  quitting while the backend starts closes the app and stops 
 test/smoke.mjs  offline check of a packaged app: start, example, new from file, run, report, ZIP, quit (CI, all systems)
 ```
 
+The test scripts set `REPROCROWD_HIDDEN=1`: the app's windows render (and can be
+screenshotted) without appearing, and on macOS it gets no Dock icon or focus.
+
 The backend is chosen at start: Settings → Advanced start command; else the
 bundled Python runtime (`build/backend`, or `resources/backend` when
 packaged); else, in a development checkout, `uv run --project backend`. The app's data (settings, tokens, backend config, the
