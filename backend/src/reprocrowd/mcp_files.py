@@ -20,7 +20,7 @@ from pathlib import Path
 MAX_BYTES = 200_000        # per read_file reply; longer files are read in parts with offset/limit
 MAX_SEARCH_BYTES = 5_000_000  # files larger than this are not searched
 MAX_ENTRIES = 500
-SKIP = {".git", "__pycache__", "node_modules", ".venv"}
+SKIP = {".git", ".reprocrowd", "__pycache__", "node_modules", ".venv"}
 
 READ_ONLY = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
 TOOLS = [

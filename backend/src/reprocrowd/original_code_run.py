@@ -1,0 +1,721 @@
+"""Copy-first execution and declarative extraction for original-code packages."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+import re
+import secrets
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass, field
+from graphlib import CycleError, TopologicalSorter
+from pathlib import Path
+from typing import Any, Iterator, Mapping
+
+from . import childenv, deps, discovery, drivers, evidence, extractor, files, gitrepo, jobs, lint, original_code, repairs, sandbox
+from .compare import check_output
+from .config import config_path, settings
+from .errors import conflict
+from .package import Package, atomic_write, dump_json, sha256_file
+from .run import RESULTS, _prepare_clean_env, _preserve_user_libs, _RUNTIME_CACHE_NAMES, _RUNTIME_CACHE_DIRS, classify_failure, find_program, frozen_targets
+from .schemas.curation import Target
+from .schemas.exports import OutputResult, ReproducedOutput
+from .schemas.jobs import DeterminismCheck, DeterminismDiff, EntrypointRunRecord, Job, JobStatus, RunIsolation, RunResult
+from .schemas.original_code import EntrypointSpec, OriginalCodeSpec, RepairPatch, safe_relative
+
+_COMMAND = "Original code"
+_MAX_ARTIFACTS = 1000
+_MAX_ARTIFACT_BYTES_PER_STEP = 128 * 1024 * 1024
+_CHUNK = 64 * 1024
+
+
+@dataclass
+class Repeat:
+    number: int
+    isolation: RunIsolation | None = None
+    entrypoints: dict[str, EntrypointRunRecord] = field(default_factory=dict)
+    extractions: list[dict[str, Any]] = field(default_factory=list)
+    figures: dict[str, tuple[Path, str]] = field(default_factory=dict)
+
+    def extraction(self) -> dict[str, Any]:
+        return {"run": self.number, "entries": self.extractions}
+
+
+@dataclass
+class Attempt:
+    snapshot: dict[str, str] | None = None
+    commit_before: str | None = None
+    environment: dict[str, Any] | None = None
+    preserved: dict[str, dict[str, str]] = field(default_factory=dict)
+    python_paths: list[Path] = field(default_factory=list)
+    python_prefix: Path | None = None
+    libs: dict[str, Path] = field(default_factory=dict)  # the package's isolated libraries, by language
+    repeats: list[Repeat] = field(default_factory=list)
+
+
+def _entrypoints(spec: OriginalCodeSpec, staged: dict[str, str]) -> list[tuple[EntrypointSpec, str]]:
+    enabled = {e.id: e for e in spec.entrypoints if e.enabled}
+    by_id = {e.id: e for e in spec.entrypoints}
+    order = TopologicalSorter({e.id: e.depends_on for e in spec.entrypoints})
+    try:
+        order.prepare()
+    except CycleError as e:
+        raise conflict("original_code_blocked", "The entrypoint dependencies contain a cycle.") from e
+    result = []
+    # Take the least ready id at each step, including steps unlocked by the last one.
+    ready = set(order.get_ready())
+    while ready:
+        eid = min(ready)
+        ready.remove(eid)
+        order.done(eid)
+        ready.update(order.get_ready())
+        if eid not in enabled:
+            continue
+        ep = by_id[eid]
+        source = original_code.resolve_script(staged, ep)
+        if source is None or source not in staged:
+            raise conflict("original_code_blocked", f"{eid}: {ep.path} is not a staged script.")
+        result.append((ep, source))
+    return result
+
+
+def _link(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
+def _regular(path: Path) -> bool:
+    try:
+        return not _link(path) and stat.S_ISREG(path.lstat().st_mode)
+    except FileNotFoundError:
+        return False
+
+
+def _within(root: Path, path: Path) -> bool:
+    """Check all components below the trusted root, including the final one."""
+    return path.is_relative_to(root) and all(not _link(p) for p in (path, *path.parents) if p.is_relative_to(root))
+
+
+def _digest(path: Path) -> str:
+    return f"sha256:{sha256_file(path)}"
+
+
+def _stage(pkg: Package, workspace: Path, staged: dict[str, str], expected: dict[str, str],
+           patched: dict[str, bytes], ctx: jobs.JobContext) -> dict[str, str]:
+    hashes = {}
+    for src, name in staged.items():
+        if status := ctx.stop_status():
+            raise jobs.JobStopped(status)
+        source = pkg.path(src)
+        if not _within(pkg.root, source) or not _regular(source):
+            raise ValueError(f"{src} is missing or is not a regular input file.")
+        destination = workspace / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, destination)
+        actual = _digest(destination)
+        if actual != expected[src]:
+            raise ValueError(f"{src} differs from its manifest hash.")
+        if src in patched:
+            destination.write_bytes(patched[src])
+            actual = _digest(destination)
+        hashes[name] = actual
+    return hashes
+
+
+def _workspace_files(workspace: Path) -> Iterator[tuple[str, Path]]:
+    if _link(workspace):
+        raise ValueError("The staged workspace was replaced with a link.")
+    for current, dirs, names in workspace.walk():
+        dirs[:] = sorted(d for d in dirs if d not in _RUNTIME_CACHE_DIRS and not _link(current / d))
+        for name in sorted(names):
+            if name in _RUNTIME_CACHE_NAMES or name.endswith(".pyc") or name.startswith(".reprocrowd-stata-"):
+                continue
+            path = current / name
+            if _regular(path):
+                yield path.relative_to(workspace).as_posix(), path
+
+
+def _safe_artifact(rel: str) -> bool:
+    # Preserve the exact workspace-relative name used by selectors. Ignore names
+    # that cannot be recorded portably, including alternate data streams.
+    try:
+        rel.encode("utf-8")
+        return safe_relative(rel) == rel and not re.search(r'[<>:"|?*]', rel)
+    except ValueError:
+        return False
+
+
+def _collect(workspace: Path, baseline: dict[str, str], staged_hashes: set[str], folder: Path,
+             log_path: Path, step: EntrypointRunRecord) -> dict[str, str]:
+    folder.mkdir(parents=True, exist_ok=True)
+    total = 0
+
+    def copy(rel: str, source: Path) -> None:
+        nonlocal total
+        limit = min(extractor.MAX_ARTIFACT_BYTES, _MAX_ARTIFACT_BYTES_PER_STEP - total)
+        if source.stat().st_size > limit or len(step.artifacts) >= _MAX_ARTIFACTS:
+            return
+        with source.open("rb") as src:
+            data = src.read(limit + 1)
+        if len(data) > limit:
+            return
+        dest = folder / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with dest.open("xb") as out:
+            out.write(data)
+        digest = "sha256:" + hashlib.sha256(data).hexdigest()
+        step.artifacts[rel] = digest
+        if digest in staged_hashes:
+            step.copied_from_workspace.append(rel)
+        total += len(data)
+
+    copy("stdout.log", log_path)
+    current = {}
+    for rel, path in _workspace_files(workspace):
+        digest = current[rel] = _digest(path)
+        # stdout.log is reserved for the backend's per-step stream.
+        if digest != baseline.get(rel) and rel.split("/", 1)[0].casefold() != "stdout.log" and _safe_artifact(rel):
+            copy(rel, path)
+    return current
+
+
+def _runtime_info() -> tuple[dict[str, list[str] | None], bool]:
+    env = jobs.job_env(base=childenv.for_script())
+    runtime = {name: find_program(name) for name in ("Rscript", "python3", "quarto", "jupyter")}
+    runtime["stata"] = drivers.find_stata_cli()
+    pandoc = drivers.check_pandoc(env)
+    return runtime, pandoc
+
+
+def _probe(ctx: jobs.JobContext, argv: list[str], cwd: Path, env: dict[str, str]) -> str | None:
+    try:
+        proc = ctx.run(argv, cwd=cwd, env=env, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return proc.stdout.decode("utf-8", errors="replace").strip() if proc.returncode == 0 else None
+
+
+def _installed_libraries(workspace: Path, staged: dict[str, str]) -> dict[str, list[str]]:
+    r: set[str] = set()
+    python: set[str] = set()
+    for dest in staged.values():
+        suffix = Path(dest).suffix.lower()
+        if suffix not in {".r", ".py", ".rmd", ".qmd", ".ipynb"}:
+            continue
+        text = discovery._read(workspace / dest)
+        if text is None:
+            continue
+        for script in discovery._scripts(dest, text):
+            if script.language == "r":
+                lint._check_r_file(dest, script.code, workspace, [], r, [])
+            elif script.language == "python":
+                lint._check_python_file(dest, script.code, workspace, [], python, [])
+    return {"r": sorted(r), "python": sorted(python - set(sys.stdlib_module_names))}
+
+
+def _environment(ctx: jobs.JobContext, runtime: dict[str, list[str] | None], pandoc: bool, scratch: Path,
+                 staged: dict[str, str], envs: dict[str, dict[str, str]], base: dict[str, str], attempt: Attempt) -> dict[str, Any]:
+    workspace = scratch / "workspace"
+    names = _installed_libraries(workspace, staged)
+    versions: dict[str, dict[str, str]] = {"r": {}, "python": {}}
+    python_version = r_version = None
+
+    if python := runtime["python3"]:
+        env = base | envs["python3"]
+        raw = _probe(ctx, [*python, "-I", "-S", "-c",
+                           "import json, site, sys; print(json.dumps([sys.version.split()[0], site.getusersitepackages(), sys.base_prefix]))"],
+                     scratch, env)
+        if raw:
+            python_version, user_site, prefix = json.loads(raw)
+            attempt.python_paths = [Path(p) for p in [user_site, *base.get("PYTHONPATH", "").split(os.pathsep)]
+                                    if Path(p).is_absolute() and Path(p).is_dir()]
+            attempt.python_prefix = Path(prefix)
+            # Discover distributions via metadata. Importing the named modules would
+            # execute code outside the author script's sandbox.
+            code = """
+import importlib.metadata as m, json, site, sys
+names, paths, libs = json.loads(sys.argv[1])
+sys.path[:0] = libs
+sys.path.extend([*site.getsitepackages(), *paths])
+owners = m.packages_distributions()
+result = {}
+for name in names:
+    for distribution in owners.get(name, [name]):
+        try:
+            result[distribution] = m.version(distribution)
+        except m.PackageNotFoundError:
+            pass
+print(json.dumps(result))
+"""
+            installed = _probe(ctx, [*python, "-I", "-S", "-c", code, json.dumps([
+                names["python"], list(map(str, attempt.python_paths)), [str(attempt.libs["python"])] if "python" in attempt.libs else []])],
+                               scratch, env) if names["python"] else None
+            if installed:
+                versions["python"] = json.loads(installed)
+    if r := runtime["Rscript"]:
+        code = ('cat(R.version.string, "\\n"); '
+                'for (p in commandArgs(TRUE)) { d <- suppressWarnings(packageDescription(p)); '
+                'if (!is.na(d[1L])) cat(p, d$Version, sep="\\t"); cat("\\n") }')
+        raw = _probe(ctx, [*r, "--vanilla", "-e", code, *names["r"]], scratch, _with_r_lib(base | envs["Rscript"], attempt.libs))
+        if raw:
+            r_version, *installed = raw.splitlines()
+            versions["r"] = dict(line.split("\t", 1) for line in installed if "\t" in line)
+    return {
+        "os": platform.system(), "platform": platform.platform(),
+        "python_version": python_version, "r_version": r_version,
+        "pandoc_available": pandoc, "stata_cli_available": bool(runtime["stata"]),
+        "renv_lock_detected": any(Path(dest).name == "renv.lock" for dest in staged.values()),
+        "renv_note": "R starts with --vanilla, which skips automatic renv activation.",
+        "installed_libraries": versions,
+        "dependency_install_scope": settings().run_dependency_install_scope,
+        "isolated_libraries": {lang: deps.library_versions(lang, p) for lang, p in attempt.libs.items()},
+    }
+
+
+def _with_r_lib(env: dict[str, str], libs: dict[str, Path]) -> dict[str, str]:
+    """The isolated R library ahead of the user's and the system's, after the empty scratch library a script may install into."""
+    if "r" not in libs:
+        return env
+    scratch_lib, _, rest = env["R_LIBS"].partition(os.pathsep)
+    return env | {"R_LIBS": os.pathsep.join(p for p in (scratch_lib, str(libs["r"]), rest) if p),
+                  "R_LIBS_USER": os.pathsep.join([str(libs["r"]), env["R_LIBS_USER"]])}
+
+
+def _isolation(meta: dict[str, Any], clean: RunIsolation) -> RunIsolation:
+    means = {"macos_sandbox_exec": "sandbox", "linux_bwrap": "namespace", "none": "proxy"}[meta["backend"]]
+    return RunIsolation(**(clean.model_dump() | meta | {"network_denied_by": means}))
+
+
+def _read_allow(paths: list[Path], denied: list[Path], libs: Mapping[str, Path] | None = None) -> list[Path]:
+    """The existing paths a step may read. Nothing inside the denied folders (the package among them), except exactly the
+    package's isolated libraries (deps.isolated_lib: real folders, reached without links); those too are never writable."""
+    exempt = set((libs or {}).values())
+    roots = [p.resolve() for p in denied]
+    home = Path.home().resolve()
+    allowed = []
+    for path in paths:
+        if not path.is_absolute() or not path.exists():
+            continue
+        real = path.resolve()
+        if real in exempt:
+            allowed.append(real)
+        elif not home.is_relative_to(real) and not any(real.is_relative_to(root) or root.is_relative_to(real) for root in roots):
+            allowed.append(real)
+    return list(dict.fromkeys(allowed))
+
+
+def _run_step(ctx: jobs.JobContext, cmd: drivers.DriverCommand, argv: list[str],
+              env: dict[str, str], log_path: Path, scratch: Path) -> tuple[int, JobStatus | None]:
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("wb", buffering=0) as writer, log_path.open("rb", buffering=0) as reader:
+        def drain() -> None:
+            while chunk := reader.read(_CHUNK):
+                ctx.stdout.write(chunk)
+                if ctx.stop_status():
+                    break
+
+        terminal = None
+        try:
+            with ctx.process(argv, cwd=cmd.cwd, env=env, stdin=subprocess.DEVNULL,
+                             stdout=writer, stderr=subprocess.STDOUT) as proc:
+                while True:
+                    drain()
+                    if terminal := ctx.stop_status():
+                        break
+                    try:
+                        proc.wait(timeout=min(0.1, ctx.remaining()))
+                    except subprocess.TimeoutExpired:
+                        continue
+                    break
+        finally:
+            while chunk := reader.read(_CHUNK):
+                ctx.stdout.write(chunk)
+        if cmd.log_path and _within(scratch, cmd.log_path) and _regular(cmd.log_path):
+            with cmd.log_path.open("rb") as batch:
+                while chunk := batch.read(_CHUNK):
+                    writer.write(chunk)
+                    ctx.stdout.write(chunk)
+    return proc.returncode, terminal or ctx.stop_status()
+
+
+def _provenance(record: EntrypointRunRecord, ep: EntrypointSpec, prior: dict[str, EntrypointRunRecord],
+                patches: dict[str, RepairPatch], shared_patches: set[str]) -> None:
+    ids = shared_patches | {p.id for p in patches.values() if p.target_file == record.path}
+    deps = [prior[d] for d in ep.depends_on if d in prior] if ep.depends_on else list(prior.values())
+    for dependency in deps:
+        ids.update(dependency.applied_patch_ids)
+    record.applied_patch_ids = sorted(ids)
+    if ep.ported_from is not None or any(d.provenance == "translated" for d in deps):
+        record.provenance = "translated"
+    elif any(patches[p].output_changing for p in ids):
+        record.provenance = "code_correction"
+    else:
+        record.provenance = "technical_adaptation" if ids else "unmodified_author_code"
+
+
+def _extract(folder: Path, repeat: Repeat, spec: OriginalCodeSpec, targets: dict[str, Target],
+             isolation_by_step: dict[str, RunIsolation], ctx: jobs.JobContext, read_deny: list[Path]) -> None:
+    for mapping in spec.mappings:
+        entry = repeat.entrypoints.get(mapping.entrypoint)
+        relative = mapping.artifact_relpath
+        row = dict(target_id=mapping.target_id, entrypoint=mapping.entrypoint, artifact_relpath=relative,
+                   artifact_sha256=None, copied_from_workspace=False, ok=False, value=None, table=None, raw_token=None,
+                   unit=mapping.unit, figure_sha256=None, figure_source_relpath=None, error_code=None, error_detail=None,
+                   mapping_fingerprint=original_code.mapping_fingerprint(mapping), provenance=entry.provenance if entry else None)
+        repeat.extractions.append(row)
+        if entry is None or entry.status != "succeeded":
+            row.update(error_code=(entry.blocker_code if entry else None) or "entrypoint_failed",
+                       error_detail=entry.error if entry else "The mapped entrypoint did not run.")
+            continue
+        confined = isolation_by_step[entry.id].confined is True
+        digest = entry.artifacts.get(relative)
+        row.update(artifact_sha256=digest, copied_from_workspace=relative in entry.copied_from_workspace)
+        status = ctx.stop_status()
+        # Bounded in-process selectors can report a completed step after a
+        # later step times out. External selectors still share the job deadline.
+        if status in {"cancelled", "interrupted"} or (status == "timeout" and mapping.kind in {"rds_path", "log_regex"}):
+            row.update(error_code="extraction_interrupted", error_detail=f"The job {status}.")
+            continue
+        if digest is None and (mapping.kind != "rds_path" or confined):
+            row.update(error_code="artifact_missing", error_detail="No fresh artifact was copied for this mapping.")
+            continue
+        try:
+            outcome = extractor.extract(mapping, folder / entry.id, expected_sha256=digest.removeprefix("sha256:") if digest else None,
+                                        confined=confined, run_process=ctx.run, read_deny=read_deny)
+        except jobs.JobStopped as e:
+            row.update(error_code="extraction_interrupted", error_detail=f"The job {e.status}.")
+            continue
+        row.update(ok=outcome.ok, value=outcome.value, table=outcome.table, raw_token=outcome.raw_token,
+                   error_code=outcome.error_code, error_detail=outcome.error_detail)
+        if not outcome.ok:
+            continue
+        target = targets.get(mapping.target_id)
+        if target is None or not _matches_type(target, outcome):
+            row.update(ok=False, error_code="invalid_extracted_value", error_detail="The extraction does not match the frozen target type.")
+        elif outcome.figure_path is not None and outcome.figure_suffix is not None:
+            row.update(figure_sha256=digest, figure_source_relpath=relative)
+            repeat.figures[mapping.target_id] = (outcome.figure_path, outcome.figure_suffix)
+
+
+def _matches_type(target: Target, outcome: extractor.ExtractionOutcome) -> bool:
+    if target.type == "figure":
+        return outcome.figure_path is not None
+    if target.type == "table":
+        return outcome.table is not None
+    # A numeric extractor may return a string token (e.g., '<.05'), which the
+    # established comparison layer parses according to the target.
+    return isinstance(outcome.value, (str, int, float)) and not isinstance(outcome.value, bool)
+
+
+def _determinism(repeats: list[Repeat], runs: int) -> DeterminismCheck | None:
+    if runs < 2:
+        return None
+    claims = []
+    for repeat in repeats:
+        claims.append({e["target_id"]: {key: e[key] for key in ("value", "table", "raw_token", "unit", "figure_sha256")}
+                       for e in repeat.extractions if e["ok"]})
+    if len(claims) < 2 or not (claims[0] or claims[1]):
+        return DeterminismCheck(runs=runs, status="failed", summary="No extracted claims could be compared across two runs.")
+    a, b = claims[:2]
+    differences = []
+    for target in sorted(a.keys() | b.keys()):
+        if target not in a or target not in b:
+            differences.append(DeterminismDiff(target=target, kind="missing_in_run", detail="Extraction succeeded in only one run."))
+            continue
+        for key in a[target]:
+            # JSON distinguishes 1 from 1.0 and preserves signed zero.
+            if json.dumps(a[target][key]) != json.dumps(b[target][key]):
+                kind = {"table": "table_changed", "figure_sha256": "file_changed"}.get(key, "value_changed")
+                differences.append(DeterminismDiff(target=target, kind=kind, detail=f"Extracted {key} changed."))
+    status = ("different" if any(d.kind != "missing_in_run" for d in differences)
+              else "failed" if differences else "identical")
+    return DeterminismCheck(runs=runs, status=status, differences=differences,
+                            summary={"identical": f"{len(a)} extracted claims match exactly.", "different": "Extracted claims differ.",
+                                     "failed": "Some claims were extracted in only one run."}[status])
+
+
+def _publish(pkg: Package, repeat: Repeat) -> None:
+    outputs = []
+    for row in repeat.extractions:
+        if not row["ok"]:
+            continue
+        target_id = row["target_id"]
+        figure = None
+        if target_id in repeat.figures:
+            source, suffix = repeat.figures[target_id]
+            data = source.read_bytes()
+            if "sha256:" + hashlib.sha256(data).hexdigest() != row["figure_sha256"]:
+                raise ValueError(f"Copied figure for {target_id} changed after extraction.")
+            figure = f"outputs/figures/{target_id}{suffix}"
+            path = pkg.path(figure)
+            if not _within(pkg.root, path.parent):
+                raise ValueError("The figure output directory traverses a link.")
+            atomic_write(path, data)
+        outputs.append(OutputResult(id=target_id, value=row["value"], table=row["table"],
+                                    file=figure, unit=row["unit"], step=row["entrypoint"]))
+    if outputs:
+        atomic_write(pkg.path(RESULTS), dump_json(ReproducedOutput(results=outputs)))
+
+
+def _run_repeat(
+    pkg: Package, repeat: Repeat, run_dir: Path, ctx: jobs.JobContext, scratch: Path,
+    spec: OriginalCodeSpec, staged: dict[str, str], expected: dict[str, str],
+    patched: dict[str, bytes], patches: dict[str, RepairPatch], ordered: list[tuple[EntrypointSpec, str]],
+    targets: dict[str, Target], runtime: dict[str, list[str] | None], pandoc: bool,
+    attempt: Attempt, read_deny: list[Path], enforce: bool, allow_unconfined: bool,
+) -> None:
+    workspace = scratch / "workspace"
+    workspace.mkdir()
+    sentinels = scratch / "sentinels"
+    sentinels.mkdir()
+    initial = _stage(pkg, workspace, staged, expected, patched, ctx)
+    staged_hashes = set(initial.values())
+    baseline = initial
+
+    base = jobs.job_env(base=childenv.for_script())
+    if not attempt.preserved:
+        # A startup probe runs before the author's script is confined.
+        probe_env = {k: v for k, v in base.items() if k.upper() != "PYTHONPATH"}
+        attempt.preserved = {name: _preserve_user_libs(runtime[name] or [], probe_env) for name in ("Rscript", "python3")}
+
+    default_env, clean = _prepare_clean_env([], scratch, preserved={}, means="proxy")
+    clean_envs = {name: _prepare_clean_env(runtime[name] or [], scratch, preserved=libs, means="proxy")[0]
+                  for name, libs in attempt.preserved.items()}
+    if attempt.environment is None:
+        attempt.environment = _environment(ctx, runtime, pandoc, scratch, staged, clean_envs, base, attempt)
+    if os.name == "nt":
+        default_env.update(R_USER=str(scratch / "home"), APPDATA=str(scratch / "config"), LOCALAPPDATA=str(scratch / "cache"))
+
+    def wrap(argv: list[str], allow: list[Path]) -> tuple[list[str], RunIsolation]:
+        wrapped, meta = sandbox.wrap_command(argv, scratch=scratch, read_allow=_read_allow(allow, read_deny, attempt.libs),
+                                            read_deny=read_deny, allow_localhost=spec.allow_localhost,
+                                            enforce_sandbox=enforce, allow_unconfined=allow_unconfined)
+        return wrapped, _isolation(meta, clean)
+
+    script_paths = {path for _, path in ordered}
+    # Scripts can source shared helpers from the workspace without declaring a
+    # separate entrypoint. Treat approved edits to those files as upstream.
+    shared_patches = {p.id for p in patches.values() if p.target_file not in script_paths}
+    _, repeat.isolation = wrap([], [])
+    isolation_by_step = {}
+    art_dir = run_dir / "artifacts" / f"run{repeat.number}"
+    for ep, source in ordered:
+        dest = staged[source]
+        record = EntrypointRunRecord(id=ep.id, path=source, staged_path=dest, runner=ep.runner, status="skipped")
+        _provenance(record, ep, repeat.entrypoints, patches, shared_patches)
+        repeat.entrypoints[ep.id] = record
+        if status := ctx.stop_status():
+            record.status = "timeout" if status == "timeout" else "cancelled"
+            record.blocker_code, record.error = "entrypoint_failed", f"The job {status} before this entrypoint started."
+            continue
+        if any(d not in repeat.entrypoints or repeat.entrypoints[d].status != "succeeded" for d in ep.depends_on):
+            record.blocker_code, record.error = "entrypoint_failed", "An upstream entrypoint did not succeed."
+            continue
+        name = {"r_script": "Rscript", "r_markdown": "Rscript", "python_script": "python3", "stata_do": "stata"}.get(ep.runner, ep.runner)
+        program = runtime[name]
+        missing = name if program is None else None
+        if ep.runner == "r_markdown" and not pandoc:
+            missing = missing or "Pandoc"
+        if ep.runner in {"quarto", "jupyter"} and runtime["python3"] is None:
+            missing = missing or "python3"
+        if missing:
+            record.status, record.blocker_code, record.error = "blocked", "missing_runtime", f"{missing} is unavailable."
+            continue
+
+        started = time.monotonic()
+        try:
+            script, cwd = workspace / dest, workspace / ep.working_dir
+            if (not all(_within(scratch, p) for p in (script, cwd, sentinels)) or not _regular(script) or
+                    not cwd.is_dir() or not sentinels.is_dir()):
+                record.status, record.blocker_code = "blocked", "missing_input"
+                record.error = "The staged script, working directory, or driver directory is missing or unsafe."
+                continue
+
+            python_paths = _read_allow(attempt.python_paths, read_deny)
+            py_lib = [attempt.libs["python"]] if "python" in attempt.libs else []
+            cmd = drivers.build_driver(ep.runner, script, working_dir=cwd, nonce=secrets.token_hex(16),
+                                       sentinel_path=sentinels / f"{ep.id}.nonce", python_paths=python_paths, python_libs=py_lib, runtime=program,
+                                       script_args=ep.args)
+            env = _with_r_lib(base | default_env | clean_envs.get(name, {}), attempt.libs) | cmd.env | {"PWD": str(cwd)}
+            if py_lib:  # for the processes it starts (kernels of notebooks); the Python driver gets it as an argument
+                env["PYTHONPATH"] = os.pathsep.join(p for p in (str(py_lib[0]), env.get("PYTHONPATH", "")) if p)
+            if not spec.allow_localhost:
+                env["NO_PROXY"] = env["no_proxy"] = ""
+            r_libs = [Path(p) for p in env["R_LIBS"].split(os.pathsep) if p]
+            runtime_paths = [Path(program[0]).resolve(), Path(cmd.argv[0]).resolve()]
+            if name in {"Rscript", "stata", "quarto"}:
+                runtime_paths.append(runtime_paths[0].parent.parent)
+            if attempt.python_prefix and ep.runner in {"python_script", "jupyter", "quarto"}:
+                runtime_paths.append(attempt.python_prefix)
+            argv, isolation = wrap(cmd.argv, [*cmd.read_allow, *runtime_paths, *r_libs, *py_lib, *python_paths])
+            isolation_by_step[ep.id] = isolation
+            if repeat.isolation.confined or not isolation.confined:
+                repeat.isolation = isolation
+
+            log_path = run_dir / "logs" / f"run{repeat.number}_{ep.id}.log"
+            record.log_path = log_path.relative_to(pkg.root).as_posix()
+            ctx.stdout.write(f"\n=== Run {repeat.number} {ep.id}: {dest} ===\n".encode())
+            record.exit_code, terminal = _run_step(ctx, cmd, argv, env, log_path, scratch)
+            record.sentinel_ok = (_within(scratch, cmd.sentinel_path) and
+                                  drivers.sentinel_matches(cmd.sentinel_path, cmd.nonce))
+            if terminal:
+                record.status = "timeout" if terminal == "timeout" else "cancelled"
+                record.blocker_code, record.error = "entrypoint_failed", f"The job {terminal} while this entrypoint was running."
+            else:
+                completion = drivers.check_completion(cmd, record.exit_code)
+                record.status = "succeeded" if completion.ok and record.sentinel_ok else "failed"
+                record.blocker_code = completion.error_code
+                record.error = completion.detail
+                if record.status == "failed" and record.blocker_code is None:
+                    record.blocker_code, record.error = "missing_sentinel", "The driver's sentinel path is unsafe."
+                if record.blocker_code == "entrypoint_failed":
+                    with log_path.open("rb") as log:
+                        log.seek(max(0, log_path.stat().st_size - 32768))
+                        hints = [h for h in classify_failure(log.read().decode("utf-8", errors="replace"))
+                                 if h.kind == "missing_package"]
+                    if hints:
+                        record.blocker_code, record.error = "missing_dependency", hints[0].detail
+            try:
+                baseline = _collect(workspace, baseline, staged_hashes, art_dir / ep.id, log_path, record)
+            except (OSError, ValueError) as e:
+                record.status, record.blocker_code, record.error = "failed", "inaccessible_output", str(e)
+                raise RuntimeError(f"Could not record fresh artifacts for {ep.id}: {e}") from e
+        except jobs.JobStopped as e:
+            record.status = "timeout" if e.status == "timeout" else "cancelled"
+            record.blocker_code, record.error = "entrypoint_failed", f"The job {e.status}."
+        except sandbox.IsolationUnavailableError as e:
+            record.status, record.blocker_code, record.error = "blocked", "isolation_unavailable", str(e)
+        except (OSError, ValueError, sandbox.ProcessTreeTerminationError) as e:
+            record.status, record.blocker_code, record.error = "failed", "entrypoint_failed", str(e)
+            if isinstance(e, sandbox.ProcessTreeTerminationError):
+                raise
+        finally:
+            record.duration_ms = int((time.monotonic() - started) * 1000)
+    _extract(art_dir, repeat, spec, targets, isolation_by_step, ctx, read_deny)
+
+
+def start(pkg: Package, *, runs: int, allow_unconfined: bool) -> Job:
+    if runs not in (1, 2):
+        raise ValueError("Original-code runs support one run or two independent repeats.")
+    with pkg.locked():
+        jobs.ensure_idle(pkg)
+        if (spec := original_code.load_spec(pkg)) is None:
+            raise conflict("original_code_blocked", "Configure the author's code first (PUT …/original-code).")
+        if not any(ep.enabled for ep in spec.entrypoints):
+            raise conflict("original_code_blocked", "No original-code entrypoints are enabled.",
+                           {"blockers": [b.model_dump(mode="json") for b in spec.blockers]})
+        if not pkg.path("results_schema.json").is_file():
+            raise conflict("script_missing", "Freeze the original-code targets first (POST …/targets:freeze).")
+        targets = {target.id: target for target in frozen_targets(pkg)}
+        original_code.require_ports(pkg, spec)
+        ports = {e.path: e.port_sha256 for e in spec.entrypoints if e.enabled and e.ported_from}
+        staged = original_code.staging_map(pkg, spec) | {p: p for p in ports}
+        ordered = _entrypoints(spec, staged)
+        patched = repairs.apply_approved(pkg)
+        approved = {p.id: p for p in repairs.load(pkg).patches if p.status == "approved" and p.target_file in staged}
+        expected = {resource.path: resource.hash for resource in original_code.used_inputs(pkg.load())} | ports
+        quarantined = {path: h for path in spec.quarantine_preexisting if (h := evidence.digest(pkg, path)) is not None}
+        cfg = settings()
+        cap = sandbox.probe_sandbox()
+        enforce = cfg.run_enforce_sandbox
+        if enforce and cap.platform != "windows" and not cap.available and not allow_unconfined:
+            raise conflict("isolation_unavailable", cap.detail)
+        if not all(_within(pkg.root, pkg.path(rel)) for rel in ("jobs", "outputs")):
+            raise conflict("original_code_blocked", "The jobs and outputs directories must stay inside the package.")
+        read_deny = [pkg.root, config_path().resolve().parent, cfg.registry.expanduser().resolve().parent]
+        use_git = gitrepo.available()
+        jid = jobs.new_id(pkg)
+        run_dir = pkg.path(f"jobs/{jid}")
+        attempt = Attempt(libs=deps.isolated_libs(pkg))
+        applied = [p.model_dump(mode="json", exclude={"edits"}, exclude_none=True) for p in approved.values()]
+
+        def prepare() -> None:
+            files.sync(pkg)
+            attempt.snapshot = evidence.snapshot(pkg)
+            if use_git:
+                attempt.commit_before = gitrepo.commit(pkg, f"Before original-code run ({jid})") or gitrepo.head(pkg)
+            pkg.path(RESULTS).unlink(missing_ok=True)
+            figs = pkg.path("outputs/figures")
+            if figs.is_dir() and _within(pkg.root, figs):
+                for fig in figs.iterdir():
+                    if _regular(fig):
+                        fig.unlink(missing_ok=True)
+
+        def worker(ctx: jobs.JobContext) -> tuple[JobStatus, int | None]:
+            runtime, pandoc = _runtime_info()
+            for k in range(1, runs + 1):
+                if ctx.stop_status():
+                    break
+                repeat = Repeat(k)
+                attempt.repeats.append(repeat)
+                scratch = Path(tempfile.mkdtemp(prefix=f"reprocrowd-run{k}-")).resolve()
+                try:
+                    _run_repeat(pkg, repeat, run_dir, ctx, scratch, spec, staged, expected, patched, approved, ordered,
+                                targets, runtime, pandoc, attempt, read_deny, enforce, allow_unconfined)
+                finally:
+                    try:
+                        atomic_write(run_dir / f"extraction_run{k}.json", dump_json(repeat.extraction()))
+                    finally:
+                        shutil.rmtree(scratch)
+            required = {ep.id for ep, _ in ordered if ep.required}
+            records = [r for repeat in attempt.repeats for r in repeat.entrypoints.values()]
+            success = any(r.status == "succeeded" for r in records)
+            failure = next((r for r in records if r.id in required and r.status in {"failed", "timeout"}), None)
+            stop = ctx.stop_status()
+            if failure and stop not in {"cancelled", "interrupted"}:
+                return "failed", failure.exit_code or 1
+            if stop:
+                return stop, next((r.exit_code for r in reversed(records) if r.exit_code is not None), None)
+            if success:
+                return "succeeded", 0
+            return "failed", next((r.exit_code for r in records if r.exit_code), 1)
+
+        def finish(job: Job) -> RunResult:
+            repeats = attempt.repeats
+            latest = repeats[-1] if repeats else Repeat(0)
+            det = _determinism(repeats, runs)
+            isolations = [r.isolation for r in repeats if r.isolation is not None]
+            isolation = next((i for i in isolations if not i.confined), isolations[-1] if isolations else None)
+            extraction_file, attempt_file = f"jobs/{jid}/extraction.json", f"jobs/{jid}/attempt.json"
+            atomic_write(pkg.path(extraction_file), dump_json(latest.extraction()))
+            output_errors, output_warnings = [], []
+            try:
+                if job.status not in {"cancelled", "interrupted", "timeout"}:
+                    _publish(pkg, latest)
+                if pkg.path(RESULTS).is_file():
+                    output_errors, output_warnings, _ = check_output(pkg.read_json(RESULTS), list(targets.values()), root=pkg.root)
+                files.sync(pkg)
+                after = gitrepo.commit(pkg, f"Original-code run ({jid}, {job.status}, exit {job.exit_code})") if use_git else None
+            except Exception:
+                job.status = "failed"
+                raise
+            finally:
+                results_sha256 = evidence.digest(pkg, RESULTS)
+                atomic_write(pkg.path(attempt_file), dump_json({
+                    "job_id": jid, "status": job.status, "exit_code": job.exit_code, "snapshot": attempt.snapshot,
+                    "isolation": isolation.model_dump(mode="json", exclude_none=True) if isolation else None,
+                    "environment_snapshot": attempt.environment, "quarantined_preexisting": quarantined, "applied_patches": applied,
+                    "runs": [{"run": r.number, "entrypoints": [ep.model_dump(mode="json", exclude_none=True)
+                                                               for ep in r.entrypoints.values()],
+                              "extractions": r.extractions, "extraction_file": f"jobs/{jid}/extraction_run{r.number}.json",
+                              "isolation": r.isolation.model_dump(mode="json", exclude_none=True) if r.isolation else None} for r in repeats],
+                    "claim_determinism": det.model_dump(mode="json", exclude_none=True) if det else None,
+                    "results_sha256": results_sha256,
+                }))
+            return RunResult(commit_before=attempt.commit_before, commit_after=after, snapshot=attempt.snapshot,
+                             results_file=results_sha256 is not None, results_sha256=results_sha256, command=_COMMAND,
+                             log=job.stdout, log_sha256=evidence.digest(pkg, job.stdout), runs=runs, isolation=isolation,
+                             attempt_file=attempt_file, extraction_file=extraction_file, claim_determinism=det,
+                             entrypoints=list(latest.entrypoints.values()), quarantined_preexisting=quarantined,
+                             applied_patches=applied, environment_snapshot=attempt.environment,
+                             output_errors=output_errors, output_warnings=output_warnings)
+
+        return jobs.start_custom(pkg, jid=jid, type="run", argv=[], stdin="", timeout_s=cfg.run_timeout_s, events_format="text",
+                                 profile=None, request={"track": "original_code", "command": _COMMAND, "runs": runs,
+                                                        "allow_unconfined": allow_unconfined},
+                                 prepare=prepare, worker=worker, finish=finish)

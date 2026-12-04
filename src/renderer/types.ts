@@ -52,8 +52,9 @@ export interface AcquirePreview { links: AcquireLink[]; files: AcquireFile[]; to
 export interface AcquireResult { links: AcquireLink[]; resources: Resource[]; existing: Resource[]; failures: AcquireFailure[] }
 
 export interface Identifier { scheme: string; value: string }
+export type PackageTrack = "recreation" | "original_code";
 export interface PackageSummary {
-  track?: "recreation" | null;
+  track: PackageTrack | null;
   id: string;
   path: string;
   title: string | null;
@@ -153,6 +154,18 @@ export interface RunIsolation {
   locale: string;
   runtime_caches: string[];
 }
+export interface RunIsolationStatus {
+  platform: string;
+  backend: "macos_sandbox_exec" | "linux_bwrap" | "none";
+  available: boolean;
+  active_on_platform: boolean;
+  enforce_sandbox: boolean;
+  probe_verified: boolean;
+  detail: string;
+  residual_risks: string[];
+  dependency_install_scope: DependencyInstallScope;
+}
+export type DependencyInstallScope = "isolated" | "global";
 export interface FailureHint {
   kind: "missing_package" | "path" | "network" | "encoding" | "session_state" | "permission" | "syntax" | "memory";
   detail: string;
@@ -174,9 +187,44 @@ export interface CodeCheckReport {
 }
 
 export type JobStatus = "running" | "succeeded" | "failed" | "cancelled" | "timeout" | "interrupted";
+export interface InstallDepsJobCreate {
+  type: "install_deps";
+  r?: string[];
+  python?: string[];
+  scope?: DependencyInstallScope | null;
+  from_discovery?: boolean;
+}
+export interface InstallDepsResult {
+  type: "install_deps";
+  scope: DependencyInstallScope;
+  r_lib_path: string | null;
+  python_lib_path: string | null;
+  installed: Record<string, Record<string, string>>;
+  already_installed: Record<string, string[]>;
+  unavailable: { language: "r" | "python"; package: string; reason: string }[];
+}
+export interface OriginalCodeAssistJobCreate {
+  type: "original_code_assist";
+  profile?: string | null;
+  model?: string | null;
+  allow_install: boolean;
+  instructions?: string;
+}
+export interface OriginalCodeAssistResult {
+  type: "original_code_assist";
+  commit_before: string | null;
+  commit_after: string | null;
+  changed_files: string[];
+  ports_created: string[];
+  repairs_proposed: string[];
+  rejected: string[];
+  violations: string[];
+  allow_install: boolean;
+  git_note: string | null;
+}
 export interface Job {
   id: string;
-  type: "codegen" | "run";
+  type: "codegen" | "run" | "install_deps" | "original_code_assist";
   status: JobStatus;
   profile?: string | null;
   argv: string[];
@@ -189,7 +237,9 @@ export interface Job {
   stderr: string;
   result?:
     | { type: "codegen"; commit_before?: string | null; commit_after?: string | null; changed_files: string[]; todo: TodoStatus; git_note?: string | null }
-    | { type: "run"; command: string; log: string; results_file: boolean; output_errors: string[]; output_warnings: string[]; commit_after?: string | null; runs?: number; determinism?: DeterminismCheck | null; isolation?: RunIsolation | null; failure_hints?: FailureHint[] }
+    | { type: "run"; command: string; log: string; results_file: boolean; output_errors: string[]; output_warnings: string[]; commit_after?: string | null; runs?: number; determinism?: DeterminismCheck | null; claim_determinism?: DeterminismCheck | null; isolation?: RunIsolation | null; failure_hints?: FailureHint[] }
+    | InstallDepsResult
+    | OriginalCodeAssistResult
     | null;
   error?: string | null;
 }
@@ -215,13 +265,258 @@ export interface CompareRow {
 }
 export interface CompareSettings { rounding: "reported" | number; threshold: number }
 export interface ComparisonBasis { results_sha256: string; results_schema_sha256: string; created_at: string; policy: ComparePolicy }
-export type ComparePolicy = "reprocrowd-compare/3" | "reprocrowd-compare/2";
+export type ComparePolicy = "reprocrowd-compare/4" | "reprocrowd-compare/3" | "reprocrowd-compare/2";
 export interface Comparison { policy: ComparePolicy | null; rounding_mode: "either_direction_at_ties" | "half_even_exact_binary" | null; basis?: ComparisonBasis | null; settings: CompareSettings; summary: Record<string, number>; rows: CompareRow[]; output_errors: string[]; output_warnings: string[] }
 
 export interface FileEntry { path: string; size: number; modified: number; resource: string | null; kind: string | null }
 export interface Issue { stage: string; resource?: string | null; message: string }
 export interface ValidationReport { valid: boolean; errors: Issue[]; warnings: Issue[] }
-export interface ReportResult { matched: number; within: number; path: string; comparison: string; summary: Record<string, number>; reproduced: string }
+export interface ReportResult {
+  matched: number;
+  within: number;
+  path: string;
+  comparison: string | null;
+  summary: Record<string, number>;
+  reproduced: string;
+  verdict?: string | null;
+  package_status?: PackageStatus | null;
+  claim_counts?: ClaimCounts | null;
+}
+
+export type ProvenanceClass = "unmodified_author_code" | "technical_adaptation" | "code_correction" | "translated" | "reconstructed";
+export type BlockerCode = "no_author_code" | "unsupported_language" | "missing_runtime" | "missing_dependency" | "missing_input" |
+  "private_data" | "license_restricted" | "entrypoint_failed" | "inaccessible_output" | "isolation_unavailable" |
+  "rds_requires_sandbox" | "unverified_extraction";
+export type RunnerKind = "r_script" | "r_markdown" | "python_script" | "stata_do" | "quarto" | "jupyter";
+export type ExtractionKind = "csv_cell" | "tsv_cell" | "csv_table" | "tsv_table" | "json_pointer" | "xlsx_cell" |
+  "xlsx_table" | "html_table" | "log_regex" | "rds_path" | "figure_file";
+
+export interface SourceLicenseInfo {
+  declared_license: string | null;
+  redistribution_allowed: "yes" | "no" | "restricted" | "unknown";
+  license_source_file: string | null;
+}
+export interface SourceBundle {
+  source_url: string | null;
+  repository: string | null;
+  record_id: string | null;
+  commit: string | null;
+  archive_name: string | null;
+  archive_sha256: string | null;
+  bundle_fingerprint: string | null;
+  license_info: SourceLicenseInfo;
+  disclosures: {
+    kind: "private_data" | "redaction" | "missing_input" | "inaccessible_output" | "shipped_intermediate";
+    path: string | null;
+    columns: string[];
+    detail: string;
+  }[];
+}
+export interface EntrypointSpec {
+  id: string;
+  path: string;
+  working_dir: string;
+  runner: RunnerKind;
+  args: string[];
+  depends_on: string[];
+  produces_targets: string[];
+  required: boolean;
+  enabled: boolean;
+  ported_from?: string | null;
+  port_rationale?: string | null;
+  port_approved_by?: string | null;
+  port_approved_at?: string | null;
+  port_sha256?: string | null;
+  port_source_sha256?: string | null;
+}
+export interface PortApproval {
+  expected_port_sha256: string;
+  expected_source_sha256: string;
+  attested_by: string;
+}
+export interface ExtractionMapping {
+  target_id: string;
+  entrypoint: string;
+  artifact_relpath: string;
+  kind: ExtractionKind;
+  selector: Record<string, unknown>;
+  unit: "%" | "proportion" | null;
+  specification_status: "same" | "different";
+  specification_note: string | null;
+  uses_shipped_intermediate: boolean;
+  author: "human" | "llm";
+  outputs_seen: boolean;
+  confirmed_by: string | null;
+  confirmed_at: string | null;
+  target_freeze_sha256: string | null;
+  mapping_fingerprint: string | null;
+}
+export interface Blocker {
+  code: BlockerCode;
+  detail: string;
+  entrypoint: string | null;
+  target_ids: string[];
+  origin: "backend" | "declared";
+}
+export interface OriginalCodeSpec {
+  schema_version: "1.0";
+  author_root: string;
+  staged_paths: Record<string, string>;
+  source_bundle: SourceBundle;
+  entrypoints: EntrypointSpec[];
+  quarantine_preexisting: string[];
+  mappings: ExtractionMapping[];
+  blockers: Blocker[];
+  allow_localhost: boolean;
+}
+export interface ResultsSchema {
+  schema_version: "1.0";
+  paper: { doi: string | null; title: string | null; identifier: Identifier | null; identifiers: Record<string, string> };
+  results: Target[];
+  target_set_sha256: string | null;
+  disabled_targets?: string[];
+}
+
+export interface DiscoveryReport {
+  author_root_candidates: string[];
+  executable_entrypoints: EntrypointSpec[];
+  metadata_code_files: string[];
+  unsupported_language_files: string[];
+  dependency_edges: {
+    source_file: string;
+    target_expr: string;
+    resolved_path: string | null;
+    kind: "script" | "data" | "output";
+    confidence: "resolved" | "ambiguous" | "unresolved";
+    candidates: string[];
+  }[];
+  preexisting_outputs: string[];
+  detected_libraries: Record<string, string[]>;
+  installed_libraries: Record<string, string[]>;
+  missing_libraries: Record<string, string[]>;
+  runtimes: { name: string; available: boolean; path: string | null }[];
+  renv_lock_detected: boolean;
+  hazards: {
+    rule: string;
+    severity: "warning" | "info";
+    file: string | null;
+    line: number | null;
+    message: string;
+    suggestion: string | null;
+  }[];
+  suggested_blockers: Blocker[];
+  bundle_fingerprint: string;
+}
+
+export type PatchCategory = "path_portability" | "encoding" | "non_interactive" | "output_dir_creation" |
+  "dependency_compat" | "bugfix" | "seed_added" | "estimator_change" | "data_filter_change" | "dependency_substitution";
+export interface LineEdit {
+  start_line: number;
+  end_line: number;
+  expected_lines: string[];
+  replacement_lines: string[];
+}
+export interface RepairCreate {
+  target_file: string;
+  edits: LineEdit[];
+  category: PatchCategory;
+  rationale: string;
+  output_changing?: boolean | null;
+  working_dir?: string;
+  target_input_resource?: string | null;
+}
+export interface RepairPatch extends Required<RepairCreate> {
+  id: string;
+  output_changing: boolean;
+  file_sha256: string;
+  bundle_fingerprint: string;
+  target_input_sha256: string | null;
+  resulting_sha256: string;
+  plan_fingerprint: string;
+  composed_plan_fingerprint: string | null;
+  status: "proposed" | "approved" | "rejected" | "superseded";
+  attested_by: string | null;
+  attested_at: string | null;
+  created_at: string;
+}
+export interface RepairsFile {
+  schema_version: "1.0";
+  patches: RepairPatch[];
+  last_patch: number;
+}
+export interface RepairApproval {
+  expected_plan_fingerprint: string;
+  expected_composed_plan_fingerprint: string;
+  attested_by: string;
+}
+
+export interface AttestationCreate {
+  verdict: "match" | "mismatch";
+  attested_by: string;
+  note?: string;
+  expected_reproduced_figure_sha256?: string | null;
+  expected_original_figure_sha256?: string | null;
+}
+export interface FigureAttestation {
+  target_id: string;
+  attempt_job_id: string;
+  original_figure_sha256: string | null;
+  reproduced_figure_sha256: string;
+  verdict: AttestationCreate["verdict"];
+  attested_by: string;
+  attested_at: string;
+  note: string;
+}
+export type ClaimStatus = "verified" | "verified_within_rounding" | "different_specification" | "unverifiable_blocked" | "failed_verification";
+export type ClaimCounts = Record<ClaimStatus, number>;
+export type PackageStatus = "reproduced_original" | "reproduced_with_technical_adaptations" | "reproduced_with_code_corrections" | "partial_reproduction" |
+  "blocked" | "failed_reproduction" | "inconclusive" | "stale_or_invalid";
+export interface ClaimVerdict {
+  target_id: string;
+  external_id: string | null;
+  type: ResultType;
+  status: ClaimStatus;
+  reason: string;
+  match_basis: "exact" | "rounded" | "tie" | "bound_satisfied" | "categorical_exact" | "figure_attested" | null;
+  bound_satisfied: boolean;
+  provenance: ProvenanceClass | null;
+  entrypoint: string | null;
+  artifact_relpath: string | null;
+  artifact_sha256: string | null;
+  copied_from_workspace: boolean;
+  blocker_code: string | null;
+  observed_raw: string | null;
+  deviation: number | null;
+  figure_attestation: FigureAttestation | null;
+}
+export interface PackageVerdict {
+  schema_version: "1.0";
+  policy: "reprocrowd-verdict/1";
+  track: "original_code";
+  package_status: PackageStatus;
+  reason: string;
+  basis: {
+    policy: "reprocrowd-verdict/1";
+    compare_policy: string;
+    results_schema_sha256: string | null;
+    target_set_sha256: string | null;
+    original_code_sha256: string | null;
+    attempt_job_id: string | null;
+    results_sha256: string | null;
+    attestations_sha256: string | null;
+    created_at: string;
+  };
+  total_targets: number;
+  disabled_targets: string[];
+  counts: ClaimCounts;
+  figures_pending_visual: number;
+  provenance_counts: Record<string, number>;
+  blockers: Blocker[];
+  confined: boolean | null;
+  claim_determinism_status: string | null;
+  claims: ClaimVerdict[];
+}
+
 export interface ArchiveInfo { path: string; bytes: number; sha256: string; created_at: string; manifest_sha256: string; files: number }
 export interface CropOutcome { target: string; ok: boolean; path?: string | null; page?: number | null; method?: "published" | "crop" | "page" | null; note?: string | null; error?: string | null; code?: string | null }
 export interface FigureOriginal { target: string; path: string; method: "published" | "crop" | "page"; page?: number | null; source?: string | null }

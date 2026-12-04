@@ -6,12 +6,12 @@ import { isBackendDown, type Info } from "../api";
 import type { UiState } from "../state";
 import type { Document, PackageSummary } from "../types";
 import { $, esc, showError } from "../util";
-import { CodegenStep } from "./codegen";
+import { CodegenStep, LookupMappingsStep } from "./codegen";
 import { CurationStep } from "./curation";
 import { InputsStep } from "./inputs";
 import { ReportStep } from "./report";
 import { RunStep } from "./run";
-import { ScriptStep } from "./script";
+import { OriginalCodeStep, ScriptStep } from "./script";
 
 export interface AppContext {
   readonly state: UiState;
@@ -19,6 +19,7 @@ export interface AppContext {
   info(): Info;
   summary(): PackageSummary;
   refreshSummary(): Promise<void>;
+  refreshMetadata(): Promise<void>;
   meta(): any;
   /** The extraction of the paper's JATS XML: the text everything is extracted from and points into. */
   jats(): string;
@@ -70,8 +71,16 @@ export class Wizard {
     return Math.max(0, Math.min(this.app.state.step, this.steps.length - 1));
   }
 
+  get originalCode() {
+    return this.app.summary().track === "original_code";
+  }
+
   /** Show the saved step (once the tab has restored its state). */
   async start() {
+    if (this.originalCode) {
+      this.steps[3] = new OriginalCodeStep(this);
+      this.steps[4] = new LookupMappingsStep();
+    }
     this.started = true;
     await this.render();
   }

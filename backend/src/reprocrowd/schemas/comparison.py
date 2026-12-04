@@ -10,9 +10,11 @@ from pydantic import Field
 from .common import Model
 
 Status = Literal["match", "within", "deviation", "missing", "figure", "unparsable"]
-# /3 (current): decimal reading of reproduced values; a tie matches either neighbour.
+# /4 (current): omitted numbers in tables are missing; undeclared fractions for % targets are not comparable;
+# no relative tolerance for bounds and likelihood-based criteria.
+# /3: decimal reading of reproduced values; a tie matches either neighbour.
 # /2 (recorded by earlier reports): exact binary value, half-even rounding.
-Policy = Literal["reprocrowd-compare/3", "reprocrowd-compare/2"]
+Policy = Literal["reprocrowd-compare/4", "reprocrowd-compare/3", "reprocrowd-compare/2"]
 RoundingMode = Literal["either_direction_at_ties", "half_even_exact_binary"]
 STATUS_LABEL: dict[str, str] = {
     "match": "✓ match",
@@ -60,7 +62,7 @@ class ComparisonBasis(Model):
     results_sha256: str
     results_schema_sha256: str
     created_at: datetime
-    policy: Policy = "reprocrowd-compare/3"
+    policy: Policy = "reprocrowd-compare/4"
 
 
 class Comparison(Model):

@@ -8,6 +8,18 @@ import { commandLine, esc, modal, showError, showPrompt, sizeText, when } from "
 import { appendEvents, JobFollower, statusBadge } from "./jobs";
 import type { Step, Wizard } from "./wizard";
 
+export function agentModelOptions(models: LlmModels | undefined, profile: AgentProfile | undefined) {
+  const byProvider = new Map<string, LlmModel[]>();
+  for (const model of models?.available ?? []) {
+    if (models?.disabled.includes(model.id) || !modelCompatible(model, profile?.argv)) continue;
+    const group = byProvider.get(model.provider) ?? [];
+    group.push(model);
+    byProvider.set(model.provider, group);
+  }
+  return `<option value="">(profile default)</option>${[...byProvider].map(([provider, group]) =>
+    `<optgroup label="${esc(provider)}">${group.map((model) => `<option value="${esc(model.id)}">${esc(model.name)}</option>`).join("")}</optgroup>`).join("")}`;
+}
+
 export class CodegenStep implements Step {
   title = "Code generation";
   private job = new JobFollower("codegen");
@@ -98,15 +110,7 @@ export class CodegenStep implements Step {
     const fillModels = () => {
       const m = this.models;
       if (!m) return;
-      const byProv = new Map<string, LlmModel[]>();
-      for (const x of m.available) if (!m.disabled.includes(x.id) && modelCompatible(x, this.profiles.find((p) => p.name === prof.value)?.argv)) {
-        const a = byProv.get(x.provider) ?? [];
-        a.push(x);
-        byProv.set(x.provider, a);
-      }
-      modelSel.innerHTML = `<option value="">(the CLI's default)</option>${[...byProv.entries()]
-        .map(([p, arr]) => `<optgroup label="${esc(p)}">${arr.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}</optgroup>`)
-        .join("")}`;
+      modelSel.innerHTML = agentModelOptions(m, this.profiles.find((p) => p.name === prof.value));
       if (st.agentModel && [...modelSel.options].some((x) => x.value === st.agentModel)) modelSel.value = st.agentModel;
       else if (st.agentModel) {
         st.agentModel = "";
@@ -141,7 +145,7 @@ export class CodegenStep implements Step {
           instructions: body.querySelector<HTMLTextAreaElement>("#rp-instr")!.value.trim(),
           model: st.agentModel ? cliModel(st.agentModel) : undefined,
         }),
-        st.allowExec,
+        st.allowExec ? "none: the agent may run the analysis" : undefined,
       ),
     );
     body.querySelector("#rp-gen")!.addEventListener("click", () => this.start());
@@ -219,5 +223,19 @@ export class CodegenStep implements Step {
     this.w.app.save();
     await this.w.busy("codegen-start", "Starting the coding agent", () => this.job.start(request));
     this.w.repoll();
+  }
+}
+
+export class LookupMappingsStep implements Step {
+  title = "Lookup mappings";
+
+  async load() {}
+
+  draw(body: HTMLElement) {
+    body.innerHTML = `<section class="card">
+      <h3>Lookup mappings</h3>
+      <p>Original-code packages run the authors' scripts in step 6. The backend uses the mappings in <code>original_code.json</code> to look up each frozen target in the files or logs the scripts produce.</p>
+      <p class="hint">Add or review the mappings in Original code (step 4), where you can also ask a coding agent for troubleshooting help.</p>
+    </section>`;
   }
 }

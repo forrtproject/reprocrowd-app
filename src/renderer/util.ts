@@ -1,9 +1,12 @@
 // Small DOM and formatting helpers shared by the views and dialogs.
 import { ApiError, isBackendDown, RESTRICTION_LABELS, type PilotRecord } from "./api";
-import type { PromptPreview } from "./types";
+import type { PackageTrack, PromptPreview } from "./types";
 
 export const $ = <T extends HTMLElement = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector<T>(sel)!;
 export const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+export const trackBadge = (track: PackageTrack | null) => track === "original_code"
+  ? `<span class="badge track-badge original-track">original code</span>`
+  : `<span class="badge track-badge">recreation</span>`;
 export const trunc = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 export const sizeText = (n: number) => (n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`);
 export const when = (iso: string | number | null | undefined) => (iso ? new Date(iso).toLocaleString() : "");
@@ -92,7 +95,7 @@ export function showError(label: string, e: unknown) {
 }
 
 /** Show the prompt a call would send. The backend renders it, from the same request the call itself would make. */
-export async function showPrompt(title: string, preview: () => Promise<PromptPreview>, executionAllowed = false) {
+export async function showPrompt(title: string, preview: () => Promise<PromptPreview>, executionDescription?: string) {
   let p: PromptPreview;
   try {
     p = await preview();
@@ -106,7 +109,7 @@ export async function showPrompt(title: string, preview: () => Promise<PromptPre
       <span>Command</span><code>${esc(commandLine(p.argv))}</code>
       <span>Availability</span><span>${p.available ? "Executable found" : "Executable not found"} · ${esc(p.output_protocol)} · timeout ${p.timeout_s}s</span>
       ${p.env && Object.keys(p.env).length ? `<span>Environment</span><code>${esc(Object.entries(p.env).map(([k, v]) => `${k}=${v}`).join(" "))}</code>` : ""}
-      ${RESTRICTION_LABELS[p.exec_restriction] ? `<span>Execution restriction</span><span>${esc(executionAllowed ? "none: the agent may run the analysis" : RESTRICTION_LABELS[p.exec_restriction])}</span>` : ""}
+      ${(executionDescription ?? RESTRICTION_LABELS[p.exec_restriction]) ? `<span>Execution restriction</span><span>${esc(executionDescription ?? RESTRICTION_LABELS[p.exec_restriction]!)}</span>` : ""}
     </div>
     <h4>Prompt</h4><textarea class="mono big" readonly>${esc(p.prompt)}</textarea>
     <form method="dialog"><menu><button class="primary">Close</button></menu></form>`);

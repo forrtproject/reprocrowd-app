@@ -4,12 +4,14 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, create_model
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, create_model, model_validator
 
+from .. import deps
 from ..schemas.common import Identifier, Model
-from ..schemas.curation import Action, ActionFields, Target, TargetFields
+from ..schemas.curation import Action, ActionFields, Comparator, Ref, Target, TargetFields, TargetType
 from ..schemas.jobs import Job, TodoStatus
 from ..schemas.manifest import ZenodoCreator, Resource, Role
+from ..schemas.original_code import SHA256, ClaimStatus, LineEdit, PackageStatus, PatchCategory
 
 
 class Req(Model):
@@ -80,7 +82,7 @@ class PackageCreate(Req):
 
 
 class PackageSummary(BaseModel):
-    track: Literal["recreation"] | None = None
+    track: Literal["recreation", "original_code"] | None = None
     id: str
     path: str
     title: str | None
@@ -109,6 +111,15 @@ class MetadataSummary(BaseModel):
 class FulltextFromPath(Req):
     path: str = Field(description="local file (pdf, TEI/JATS XML, Docling JSON) on the service's machine")
     name: str | None = Field(default=None, description="resource name; default ft-<file stem>-<format>")
+
+
+class DetectDoiRequest(Req):
+    path: str = Field(description="local paper file (PDF, DOCX, Markdown) on the service's machine")
+
+
+class DetectDoiResponse(BaseModel):
+    doi: str | None = Field(default=None, description="canonical DOI if one was found in the file's metadata or inspected text")
+    source: Literal["pdf_metadata", "text"] | None = Field(default=None, description="where the DOI was found")
 
 
 class FulltextFromCandidate(Req):
@@ -274,6 +285,73 @@ class TargetView(BaseModel):
     origin: Origin
 
 
+class BlindedTarget(Model):
+    """A target without its reported value (expected, printed) or note. ``refs`` are ids; no passage text is included."""
+
+    blinded: Literal[True]
+    id: str
+    external_id: str | None = None
+    type: TargetType
+    description: str
+    comparator: Comparator | None = None
+    decimals: int | None = None
+    unit: str | None = None
+    refs: list[Ref]
+    unreferenced: bool = False
+
+
+class BlindedTargetView(BaseModel):
+    item: BlindedTarget
+    origin: Origin
+
+
+class TargetsImport(Req):
+    source_namespace: str = Field(default="", pattern=r"^[A-Za-z0-9._/-]*$", description="where the ids come from; stored as a prefix of external_id (namespace:id), so two sources may use the same ids")
+    items: list[TargetFields] = Field(min_length=1, description="targets, each with an external_id")
+
+
+class TargetsImported(BaseModel):
+    imported: int = Field(description="targets added; items imported before with the same content are not added again")
+    id_map: dict[str, str] = Field(description="external_id as sent → target id in this package")
+
+
+# ---------- original code (Track A) ----------
+
+
+class RepairCreate(Req):
+    target_file: str = Field(description="package-relative path of the author's code file")
+    edits: list[LineEdit] = Field(min_length=1)
+    category: PatchCategory
+    output_changing: bool | None = Field(default=None, description="default: false for path_portability, encoding, non_interactive and output_dir_creation, true otherwise")
+    working_dir: str = Field(default=".", description="folder of the staged workspace the script is run in")
+    target_input_resource: str | None = Field(default=None, description="path_portability: name of the input the new path points to")
+    rationale: str = Field(min_length=1)
+
+
+class RepairApproval(Req):
+    """The fingerprints as the person saw them; any drift is refused."""
+
+    expected_plan_fingerprint: str
+    expected_composed_plan_fingerprint: str
+    attested_by: str = Field(min_length=1, description="who takes responsibility for the approval")
+
+
+class PortApproval(Req):
+    """The translation and the original as the person reviewed them; any other file is refused."""
+
+    expected_port_sha256: str = Field(pattern=SHA256, description="the translation (ports/…)")
+    expected_source_sha256: str = Field(pattern=SHA256, description="the author script it translates")
+    attested_by: str = Field(min_length=1, description="who takes responsibility for the approval")
+
+
+class AttestationCreate(Req):
+    verdict: Literal["match", "mismatch"]
+    attested_by: str = Field(min_length=1, description="who compared the two figures")
+    note: str = ""
+    expected_reproduced_figure_sha256: str | None = Field(default=None, description="the reproduced figure as the person saw it; another one is refused")
+    expected_original_figure_sha256: str | None = Field(default=None, description="the original figure as the person saw it; another one is refused")
+
+
 class ActionView(BaseModel):
     item: Action
     origin: Origin
@@ -364,16 +442,60 @@ class CodegenJobCreate(Req):
 
 
 class RunJobCreate(Req):
-    """Run the master script with the template's command."""
+    """Run the package's configured reproduction."""
 
     type: Literal["run"]
     runs: Literal[1, 2] = Field(
         default=1,
-        description="1 (default): single run. 2: run the master script twice sequentially and compare outputs/results.json and produced output files for determinism.",
+        description="1 (default): single run. 2: repeat and compare for determinism (extracted claims for original_code, outputs for recreation).",
     )
+    allow_unconfined: bool = Field(default=False, description="Allow an original-code run when OS sandbox enforcement is unavailable.")
 
 
-JobCreate = Annotated[Union[CodegenJobCreate, RunJobCreate], Field(discriminator="type")]
+class InstallDepsJobCreate(Req):
+    """Install R and Python packages an original-code package needs."""
+
+    type: Literal["install_deps"]
+    r: list[str] = Field(default_factory=list, description="R package names (CRAN)")
+    python: list[str] = Field(default_factory=list, description="Python distributions (PyPI), each with at most one version condition, e.g. pandas or numpy==1.26.4")
+    scope: Literal["isolated", "global"] | None = Field(default=None, description="isolated: the package's own library; global: the user's libraries; "
+                                                                                   "default: dependency_install_scope of the service config")
+    from_discovery: bool = Field(default=False, description="also install what a scan of the inputs reports as missing")
+
+    @model_validator(mode="after")
+    def _names(self):
+        self.r, self.python = deps.check_names("r", self.r), deps.check_names("python", self.python)
+        if not (self.r or self.python or self.from_discovery):
+            raise ValueError("name at least one package, or set from_discovery")
+        return self
+
+
+class OriginalCodeAssistJobCreate(Req):
+    """Let a coding agent look for what stops the authors' code from running, and propose repairs and translations."""
+
+    type: Literal["original_code_assist"]
+    profile: str | None = Field(default=None, description="agent profile; default from the service config")
+    model: str | None = Field(default=None, description="override the profile's model")
+    allow_install: bool = Field(default=False, description="let the agent run commands to install packages and look at what is installed (the profile's "
+                                                           "exec_tools, outside the sandbox); false: it only reads and edits")
+    instructions: str = Field(default="", description="added to the agent prompt")
+
+
+class RunIsolationStatus(BaseModel):
+    platform: str
+    backend: Literal["macos_sandbox_exec", "linux_bwrap", "none"]
+    available: bool
+    active_on_platform: bool
+    enforce_sandbox: bool
+    probe_verified: bool
+    detail: str
+    residual_risks: list[str]
+    dependency_install_scope: Literal["isolated", "global"] = Field(description="where install jobs put packages by default")
+
+
+JobCreate = Annotated[Union[CodegenJobCreate, RunJobCreate, InstallDepsJobCreate, OriginalCodeAssistJobCreate], Field(discriminator="type")]
+#: Jobs that send a prompt to an agent.
+AgentJobCreate = Annotated[Union[CodegenJobCreate, OriginalCodeAssistJobCreate], Field(discriminator="type")]
 
 
 class FileEntry(BaseModel):
@@ -402,9 +524,12 @@ class ReportResult(BaseModel):
     matched: int = Field(description="targets with status match (same as summary.match)")
     within: int = Field(description="targets within the exploratory tolerance (same as summary.within)")
     path: str
-    comparison: str
+    comparison: str | None = Field(description="null: a blocked original-code package, which has no results to compare")
     summary: dict[str, int]
-    reproduced: str = Field(description="non-figure targets that match or are within tolerance, e.g. 12/20")
+    reproduced: str = Field(description="non-figure targets with status match, of all of them, e.g. 12/20; targets within tolerance are not counted")
+    verdict: str | None = Field(default=None, description="original code: path of verdict.json")
+    package_status: PackageStatus | None = Field(default=None, description="original code: the fail-closed verdict, independent of the comparison's settings")
+    claim_counts: dict[ClaimStatus, int] | None = Field(default=None, description="original code: targets per verdict status, not comparison counts")
 
 
 # ---------- package database ----------

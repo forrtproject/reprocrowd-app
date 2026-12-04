@@ -1,0 +1,112 @@
+import type { Blocker, ClaimCounts, ClaimStatus, PackageStatus, ProvenanceClass } from "../types";
+import { esc, modal } from "../util";
+
+const CLAIM_LABELS: Record<ClaimStatus, string> = {
+  verified: "Verified",
+  verified_within_rounding: "Verified within rounding",
+  different_specification: "Different specification",
+  unverifiable_blocked: "Unverifiable (blocked)",
+  failed_verification: "Failed verification",
+};
+const PACKAGE_LABELS: Record<PackageStatus, string> = {
+  reproduced_original: "Reproduced (unmodified author code)",
+  reproduced_with_technical_adaptations: "Reproduced (technical adaptations only)",
+  reproduced_with_code_corrections: "Reproduced (code corrections or translations)",
+  partial_reproduction: "Partial reproduction",
+  blocked: "Blocked",
+  failed_reproduction: "Failed reproduction",
+  inconclusive: "Inconclusive",
+  stale_or_invalid: "Stale or invalid",
+};
+const PROVENANCE_LABELS: Record<ProvenanceClass, string> = {
+  unmodified_author_code: "Unmodified author code",
+  technical_adaptation: "Technical adaptation",
+  code_correction: "Code correction",
+  translated: "Translated script",
+  reconstructed: "Reconstructed",
+};
+const BLOCKER_LABELS: Record<string, string> = {
+  no_author_code: "No author code",
+  unsupported_language: "Unsupported language",
+  missing_runtime: "Missing runtime",
+  missing_dependency: "Missing package",
+  missing_input: "Missing input",
+  private_data: "Private data",
+  license_restricted: "License restricted",
+  entrypoint_failed: "Script failed",
+  inaccessible_output: "Output inaccessible",
+  isolation_unavailable: "Sandbox unavailable",
+  rds_requires_sandbox: "RDS requires sandbox",
+  unverified_extraction: "Unverified extraction",
+};
+const HAZARD_LABELS: Record<string, string> = {
+  external_path: "External file path",
+  absolute_path: "Absolute path",
+  missing_seed: "No random seed",
+  network_access: "Network access",
+  interactive_prompt: "Interactive prompt",
+  setwd: "Working directory change",
+};
+const RUNNER_LABELS: Record<string, string> = {
+  r_script: "R",
+  r_markdown: "R Markdown",
+  python_script: "Python",
+  stata_do: "Stata",
+  quarto: "Quarto",
+  jupyter: "Jupyter",
+};
+
+export const claimLabel = (status: ClaimStatus) => CLAIM_LABELS[status] ?? status;
+export const provenanceLabel = (provenance: string) => PROVENANCE_LABELS[provenance as ProvenanceClass] ?? provenance.replaceAll("_", " ");
+export const blockerLabel = (code: string) => BLOCKER_LABELS[code] ?? code.replaceAll("_", " ");
+export const hazardLabel = (rule: string) => HAZARD_LABELS[rule] ?? rule.replaceAll("_", " ");
+export const runnerLabel = (runner: string) => RUNNER_LABELS[runner] ?? runner.replaceAll("_", " ");
+
+export function infoPopup(title: string, bodyHtml: string) {
+  modal("dlg-info", `<form method="dialog">
+    <h3>${esc(title)}</h3>
+    ${bodyHtml}
+    <menu><button value="close" class="primary">Close</button></menu>
+  </form>`);
+}
+
+export function claimCountsHtml(counts: ClaimCounts) {
+  return `<dl class="verdict-counts">${(Object.keys(CLAIM_LABELS) as ClaimStatus[]).map((status) =>
+    `<div><dt>${esc(claimLabel(status))}</dt><dd>${counts[status] ?? 0}</dd></div>`).join("")}</dl>`;
+}
+export function verdictBadge(status: PackageStatus) {
+  const tone = ["reproduced_original", "reproduced_with_technical_adaptations", "reproduced_with_code_corrections"].includes(status) ? "ok-badge" : "warn-badge";
+  return `<span class="badge ${tone}">${esc(PACKAGE_LABELS[status] ?? status)}</span>`;
+}
+export function blockersHtml(blockers: Blocker[]) {
+  return `<ul class="original-findings">${blockers.map((b) =>
+    `<li><b>${esc(blockerLabel(b.code))}:</b> ${esc(b.detail)}${b.entrypoint ? ` (${esc(b.entrypoint)})` : ""}${b.target_ids.length ? ` · ${esc(b.target_ids.join(", "))}` : ""}</li>`).join("")}</ul>`;
+}
+
+/** Record the name of the person who reviewed this evidence. */
+export function reviewDecision<T extends string>(
+  title: string, preview: string, choices: [T, string][], withNote = false,
+) {
+  return new Promise<{ decision: T; name: string; note: string } | undefined>((resolve) => {
+    const dlg = modal("dlg-wide", `<form method="dialog">
+      <h3>${esc(title)}</h3>${preview}
+      <label>Your name <input name="reviewer" required /></label>
+      ${withNote ? `<label>Note (optional) <textarea name="note" rows="2"></textarea></label>` : ""}
+      <menu><button value="cancel" formnovalidate>Cancel</button>${choices.map(([value, label]) =>
+        `<button value="${esc(value)}" class="primary">${esc(label)}</button>`).join("")}</menu>
+    </form>`);
+    const name = dlg.querySelector<HTMLInputElement>("[name=reviewer]")!;
+    name.addEventListener("input", () => name.setCustomValidity(""));
+    dlg.querySelector("form")!.addEventListener("submit", (e) => {
+      if ((e.submitter as HTMLButtonElement | null)?.value === "cancel" || name.value.trim()) return;
+      e.preventDefault();
+      name.setCustomValidity("Enter the name of the reviewer.");
+      name.reportValidity();
+    });
+    dlg.addEventListener("close", () => {
+      const decision = choices.find(([value]) => value === dlg.returnValue)?.[0];
+      const note = dlg.querySelector<HTMLTextAreaElement>("[name=note]")?.value.trim() ?? "";
+      resolve(decision ? { decision, name: name.value.trim(), note } : undefined);
+    });
+  });
+}

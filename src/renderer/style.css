@@ -159,7 +159,8 @@ code.path { background: var(--surface-2); padding: 1px 5px; border-radius: 3px; 
 
 /* ---------- header and layout ---------- */
 header { display: flex; gap: 12px; align-items: center; padding: 6px 14px; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--panel) 92%, transparent); backdrop-filter: blur(8px); position: relative; z-index: 5; }
-#paper-title { flex: 0 1 420px; min-width: 120px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.package-heading { display: flex; align-items: center; gap: 8px; flex: 0 1 300px; min-width: 120px; }
+#paper-title { min-width: 0; font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #route { flex: 1; display: flex; gap: 2px; align-items: center; overflow-x: auto; min-width: 0; }
 #route button { border: 0; border-radius: 999px; background: transparent; white-space: nowrap; padding: 3px 8px; color: var(--muted); }
 #route button.done { color: var(--ink); }
@@ -512,7 +513,35 @@ body.view-library .lib-header { padding-right: 96px; }
 .submit-card .groups label { flex-direction: row; align-items: baseline; gap: 6px; }
 #route { scrollbar-width: none; }
 #route::-webkit-scrollbar { display: none; }
-#paper-title { flex: 0 1 300px; font-size: 13.5px; }
+
+/* ---------- original-code workflow ---------- */
+.track-badge { text-transform: none; letter-spacing: normal; }
+.track-badge.original-track { background: var(--accent-soft); color: var(--accent); }
+.track-choices { border: 1px solid var(--border); border-radius: 8px; margin: 4px 0; padding: 8px 10px 10px; }
+.track-choices .hint { margin: 2px 0 6px 20px; }
+.track-choices .hint:last-child { margin-bottom: 0; }
+.sandbox-setting { border-top: 1px solid var(--line-soft); padding-top: 8px; }
+.sandbox-setting .hint { margin: 4px 0; }
+.original-note { background: var(--accent-soft); border-left: 3px solid var(--accent-line); margin: 8px 0; padding: 8px 10px; }
+.original-code-cols { flex: 0 0 auto; align-items: start; }
+.original-spec { width: 100%; margin-top: 8px; resize: vertical; }
+.original-discovery, .original-repair { border-top: 1px solid var(--line-soft); margin-top: 10px; padding-top: 6px; }
+.original-findings { margin: 4px 0; padding-left: 20px; overflow-wrap: anywhere; }
+.original-code-cols .code-view, .original-repair .code-view { padding-inline: 8px; max-height: 260px; }
+.original-events { max-height: 280px; }
+.original-hashes { margin-bottom: 10px; }
+pre.port-review-code { padding-inline: 8px; max-height: 50vh; }
+.original-verdict { border-left: 3px solid var(--accent); }
+.verdict-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(85px, 1fr)); gap: 6px 12px; margin: 8px 0; }
+.verdict-counts div { display: flex; flex-direction: column; justify-content: space-between; border-top: 1px solid var(--border); padding-top: 4px; }
+.verdict-counts dt { font-size: 12px; color: var(--muted); }
+.verdict-counts dd { margin: 0; font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.verdict-table { min-width: 580px; }
+.verdict-table td:last-child { width: 24%; overflow-wrap: anywhere; }
+.attestation-figures { --fig-h: 40vh; margin-bottom: 6px; }
+@media (max-width: 760px) {
+  .original-code-cols { grid-template-columns: minmax(0, 1fr); }
+}
 
 /* ---------- targets and analysis plan: the paper with the items aligned next to it ---------- */
 .cur-reader > .card-head { position: sticky; top: -10px; z-index: 4; background: var(--panel); padding: 8px 0 4px; margin-top: -8px; }

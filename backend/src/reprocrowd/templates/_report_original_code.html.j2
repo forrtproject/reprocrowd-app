@@ -1,0 +1,90 @@
+{#- Sections of the report of an original-code package (Track A), included by _report.html.j2. -#}
+<style>.st-v-verified{color:#2e7d32}.st-v-verified_within_rounding{color:#558b2f}.st-v-different_specification{color:#6a1b9a}.st-v-unverifiable_blocked{color:#757575}.st-v-failed_verification{color:#c62828}pre{white-space:pre-wrap;font-size:12px}</style>
+{% set spec = original.spec %}{% set n = verdict.counts %}
+<h2>Original-Code Verification Summary</h2>
+<div class="summary">
+<div class="v-{{ verdict.package_status }}"><b>{{ original.package_label[verdict.package_status] }}</b> (<code>{{ verdict.package_status }}</code>)</div>
+{% for k, v in n.items() %}<div class="st-v-{{ k }}">{{ original.status_label[k] }}: <b>{{ v }}/{{ verdict.total_targets }}</b></div>{% endfor %}
+</div>
+<p><b>{{ verdict.reason }}</b> Policy {{ verdict.policy }}, over {{ verdict.total_targets }} frozen target(s){% if verdict.disabled_targets %}; not counted, because disabled before freezing: {{ verdict.disabled_targets|join(", ") }}{% endif %}. {% if verdict.figures_pending_visual %}{{ verdict.figures_pending_visual }} figure(s) await a visual comparison. {% endif %}The verdict compares strictly (as reported, no tolerance), whatever the settings of the exploratory comparison. “Failed” means that a value did not reproduce in this environment; it says nothing about why. This is not a certificate of the study's validity.</p>
+<table>
+<tr><th>Confinement</th><td>{% if verdict.confined is none %}no run{% elif verdict.confined %}every run was confined by an OS sandbox{% else %}<span class="warn">unconfined execution</span>: results are shown, but the package can't be more than inconclusive{% endif %}{% if evidence.isolation and evidence.isolation.backend %} ({{ evidence.isolation.backend }}{% if evidence.isolation.localhost_allowed %}, localhost allowed{% endif %}){% endif %}</td></tr>
+<tr><th>Independent repeats</th><td>{% if evidence.claim_determinism %}{{ evidence.claim_determinism.runs }} runs: {{ evidence.claim_determinism.status }}. {{ evidence.claim_determinism.summary }}{% for d in evidence.claim_determinism.differences %}<br><code>{{ d.target }}</code>: {{ d.detail }}{% endfor %}{% else %}not repeated{% endif %}</td></tr>
+<tr><th>Run</th><td>{% if evidence.run %}{{ evidence.run.status }} (exit {{ evidence.run.exit_code }}, {{ evidence.run.created_at }}){% else %}none{% endif %}</td></tr>
+<tr><th>Package validation</th><td>{% if validation.valid %}passed{% else %}<span class="warn">{{ validation.errors|length }} error(s)</span>{% endif %}{% if validation.warnings %}, {{ validation.warnings|length }} warning(s){% endif %}</td></tr>
+<tr><th>Provenance</th><td>{% for k, v in verdict.provenance_counts.items() %}{{ k }}: {{ v }}{{ ", " if not loop.last }}{% else %}none{% endfor %}</td></tr>
+</table>
+
+<h3>Blockers</h3>
+{% if verdict.blockers %}<table><tr><th>Code</th><th>Origin</th><th>Entrypoint</th><th>Targets</th><th>Detail</th></tr>
+{% for b in verdict.blockers %}<tr><td><code>{{ b.code }}</code></td><td>{{ b.origin }}</td><td>{{ b.entrypoint or "" }}</td><td>{{ b.target_ids|join(", ") }}</td><td>{{ b.detail }}</td></tr>{% endfor %}
+</table>{% else %}<p>None.</p>{% endif %}
+{% if verdict.package_status == "blocked" %}<p>Nothing was recomputed, so this report holds the frozen targets and the blockers, and no results. To recreate the analysis from the article and its published data instead, create a separate package with track <code>recreation</code> (Track B), in the app or with <code>rc package create FOLDER --id DOI</code>. Its results are not evidence about the authors' code.</p>{% endif %}
+
+<h2>Source bundle</h2>
+{% if spec %}{% set b = spec.source_bundle %}{% set lic = b.license_info %}
+<table>
+<tr><th>Source</th><td>{% if b.source_url %}<code>{{ b.source_url }}</code>{% else %}not stated{% endif %}{% if b.repository %}; {{ b.repository }}{% endif %}{% if b.record_id %} {{ b.record_id }}{% endif %}{% if b.commit %}, commit <code>{{ b.commit }}</code>{% endif %}{% if b.archive_name %}, archive {{ b.archive_name }}{% if b.archive_sha256 %} <code class="hash">{{ b.archive_sha256 }}</code>{% endif %}{% endif %}</td></tr>
+<tr><th>Bundle fingerprint</th><td><code class="hash">{{ b.bundle_fingerprint }}</code></td></tr>
+<tr><th>Licence</th><td>{{ lic.declared_license or "not stated" }}; redistribution: {{ lic.redistribution_allowed }}{% if lic.license_source_file %} (from {{ lic.license_source_file }}){% endif %}</td></tr>
+{% for d in b.disclosures %}<tr><th>Disclosure</th><td>{{ d.kind }}{% if d.path %} <code>{{ d.path }}</code>{% endif %}{% if d.columns %} ({{ d.columns|join(", ") }}){% endif %}: {{ d.detail }}</td></tr>{% endfor %}
+</table>
+{% else %}<p>Not configured (<code>original_code.json</code> is missing).</p>{% endif %}
+
+<h2>Entrypoints</h2>
+{% if spec and spec.entrypoints %}{% set ran = {} %}{% for r in evidence.entrypoints %}{% if ran.update({r.id: r}) %}{% endif %}{% endfor %}
+<table><tr><th>ID</th><th>Script</th><th>Runner</th><th>Depends on</th><th>Status</th><th>Provenance</th><th>Patches</th></tr>
+{% for e in spec.entrypoints %}{% set r = ran.get(e.id) %}<tr><td><b>{{ e.id }}</b></td><td><code>{{ e.path }}</code>{% if e.args %} <code>{{ e.args|join(" ") }}</code>{% endif %}{% if e.ported_from %}<br>translated from <code>{{ e.ported_from }}</code>{% if not e.port_approved_by %} <span class="warn">(not approved)</span>{% endif %}{% endif %}<br>in <code>{{ e.working_dir }}</code></td><td>{{ e.runner }}</td><td>{{ e.depends_on|join(", ") }}</td><td>{% if not e.enabled %}disabled{% elif r %}{{ r.status }}{% if r.exit_code is not none %} (exit {{ r.exit_code }}){% endif %}{% if r.blocker_code %}, <code>{{ r.blocker_code }}</code>{% endif %}{% if r.error %}<div class="source">{{ trunc(r.error, 300) }}</div>{% endif %}{% else %}not run{% endif %}</td><td>{{ (r.provenance if r else "") or "" }}</td><td>{{ r.applied_patch_ids|join(", ") if r else "" }}</td></tr>{% endfor %}
+</table>{% else %}<p>None.</p>{% endif %}
+{% if spec and spec.quarantine_preexisting %}<p>Outputs shipped by the authors were kept out of the workspace: {% for q in spec.quarantine_preexisting %}<code>{{ q }}</code>{{ ", " if not loop.last }}{% endfor %}.</p>{% endif %}
+
+<h2>Environment</h2>
+{% if evidence.environment_snapshot %}{% set env = evidence.environment_snapshot %}
+<p>{{ env.platform }}{% if env.r_version %} · {{ env.r_version }}{% endif %}{% if env.python_version %} · Python {{ env.python_version }}{% endif %} · Pandoc {{ "available" if env.pandoc_available else "not available" }} · Stata {{ "available" if env.stata_cli_available else "not available" }}.</p>
+{% if env.renv_lock_detected %}<p class="warn"><code>renv.lock</code> is part of the authors' code, but the packages it pins were not restored: installed versions were used. {{ env.renv_note }}</p>{% endif %}
+{% for lang, libs in (env.isolated_libraries or {}).items() %}{% if libs %}<p>{{ lang }} packages installed for this package only (<code>.reprocrowd/libs</code>, not archived): {% for k, v in libs.items() %}{{ k }} {{ v }}{{ ", " if not loop.last }}{% endfor %}.</p>{% endif %}{% endfor %}
+{% for lang, libs in env.installed_libraries.items() %}{% if libs %}<p>{{ lang }} packages: {% for k, v in libs.items() %}{{ k }} {{ v }}{{ ", " if not loop.last }}{% endfor %}.</p>{% endif %}{% endfor %}
+{% else %}<p>No run, so no environment was recorded.</p>{% endif %}
+
+<h2>Approved repairs and ported scripts</h2>
+{% if original.notes %}<pre>{{ original.notes }}</pre>{% else %}<p>None: the authors' code was not changed.</p>{% endif %}
+{% if original.ports %}<h3>Approved ported scripts</h3>
+<table><tr><th>ID</th><th>Translation</th><th>Original</th><th>Approved by</th></tr>
+{% for e in original.ports %}<tr><td><b>{{ e.id }}</b></td><td><a href="{{ e.path }}"><code>{{ e.path }}</code></a><br><code class="hash">{{ e.port_sha256[7:] }}</code></td><td><code>{{ e.ported_from }}</code><br><code class="hash">{{ e.port_source_sha256[7:] }}</code></td><td>{{ e.port_approved_by }}, {{ e.port_approved_at.isoformat() }}</td></tr>{% endfor %}
+</table>{% endif %}
+
+<h2>Verdict per target</h2>
+<table><tr><th>ID</th><th>Result</th><th>Reported</th><th>Observed</th><th>Deviation</th><th>Verdict</th><th>Match basis</th><th>Provenance</th><th>Read from</th></tr>
+{% for t in targets.values() %}{% set c = original.claims[t.id] %}
+<tr id="target-{{ t.id }}"><td><b>{{ t.id }}</b>{% if c.external_id %}<br><small>{{ c.external_id }}</small>{% endif %}</td><td>{{ t.description }}{% set src = source_text(t.refs) %}{% if src %}<div class="source">“{{ trunc(src, 300) }}”</div>{% endif %}
+{% set tr = traces[t.id] %}<details class="trace"><summary>Provenance</summary>
+{% if tr.passage %}<h4>Text</h4><ul>{% for p in tr.passage %}<li><code>{{ p.extraction }} {{ p.id }}</code> “{{ trunc(p.text, 400) }}”</li>{% endfor %}</ul>{% elif t.unreferenced %}<h4>Text</h4><p>Not from the paper's text: {{ t.note }}</p>{% endif %}
+{% if tr.step %}<h4>Entrypoints</h4><ul>{% for s in tr.step %}<li><b>{{ s.id }}</b> {{ s.summary }}</li>{% endfor %}</ul>{% endif %}
+<p><a href="#provenance" onclick="focusNode('t:{{ t.id }}')">Show in the diagram</a></p>
+</details></td>
+<td>{% if t.type == "table" %}table{% elif t.type == "figure" %}figure{% else %}{{ t.comparator or "" }} {{ t.printed or t.expected }}{{ " " ~ t.unit if t.unit else "" }}{% endif %}</td><td>{{ c.observed_raw or "" }}</td><td>{{ "%.2f %%"|format(c.deviation) if c.deviation is not none else "" }}</td>
+<td class="st-v-{{ c.status }}"><b>{{ original.status_label[c.status] }}</b><div class="source">{{ c.reason }}</div></td><td>{{ c.match_basis or "" }}{% if c.bound_satisfied and c.match_basis != "bound_satisfied" %} (with bounds){% endif %}</td><td>{{ c.provenance or "" }}</td>
+<td>{% if c.entrypoint %}{{ c.entrypoint }}: <code>{{ c.artifact_relpath }}</code>{% endif %}{% if c.artifact_sha256 %}<br><code class="hash">{{ c.artifact_sha256[7:] }}</code>{% endif %}{% if c.copied_from_workspace %}<br><span class="warn">copied from the workspace</span>{% endif %}</td></tr>
+{% if t.id in figures %}{% set f = figures[t.id] %}<tr><td colspan="9"><div class="figs">
+<figure><figcaption>Original{% if f.method == "published" %} (published image){% elif f.method == "page" %} (full page {{ f.page }}, no exact crop){% endif %}</figcaption>{% if f.original %}<img src="{{ f.original }}" alt="original {{ t.id }}">{% else %}<em>not available</em>{% endif %}</figure>
+<figure><figcaption>Reproduced{% if c.figure_attestation %}: {{ c.figure_attestation.verdict }}, attested by {{ c.figure_attestation.attested_by }} on {{ c.figure_attestation.attested_at }}{% if c.figure_attestation.note %} ({{ c.figure_attestation.note }}){% endif %}{% endif %}</figcaption>{% if f.reproduced %}<img src="{{ f.reproduced }}" alt="reproduced {{ t.id }}">{% else %}<em>not produced</em>{% endif %}</figure>
+</div></td></tr>{% endif %}
+{% else %}<tr><td colspan="9">There are no frozen targets.</td></tr>{% endfor %}</table>
+
+{% if cmp %}
+<h2>Exploratory comparison</h2>
+<p>Separate from the verdict above and with the settings chosen for this report: {{ cmp.summary.get("match", 0) }}/{{ numeric }} match ({{ "numbers at printed precision" if settings.rounding == "reported" else "numbers rounded to " ~ settings.rounding ~ " decimals" }}; text exactly); {{ cmp.summary.get("within", 0) }} more within {{ settings.threshold }} %. Policy {{ cmp.policy }}, rounding mode {{ cmp.rounding_mode }}. A match or a value within tolerance here does not verify anything.</p>
+{% if cmp.output_errors %}<p class="warn"><b>outputs/results.json does not have the required format:</b><br>{% for e in cmp.output_errors %}{{ e }}<br>{% endfor %}</p>{% endif %}
+<table><tr><th>ID</th><th>Reported</th><th>Reproduced</th><th>Deviation</th><th>Comparison</th></tr>
+{% for r in cmp.rows %}<tr><td><b>{{ r.target }}</b></td><td>{{ r.expected_text }}</td><td>{{ r.reproduced_text }}{% if r.note %}<div class="source">Note: {{ r.note }}</div>{% endif %}</td><td>{{ "%.2f %%"|format(r.deviation) if r.deviation is not none else "" }}</td><td class="st st-{{ r.status }}">{{ labels[r.status] }}</td></tr>
+{% if r.cells %}<tr><td colspan="5"><details><summary>Cell comparison</summary><table class="cells">
+{% for row in r.cells %}<tr>{% for c in row %}<td class="st-{{ c.status }}" title="expected {{ c.expected }}">{{ c.reproduced }}<br><small>{{ c.expected }}</small></td>{% endfor %}</tr>{% endfor %}
+</table></details></td></tr>{% endif %}{% endfor %}</table>
+{% else %}
+<h2>Exploratory comparison</h2>
+<p>There are no results to compare.</p>
+{% endif %}
+
+<h2>Execution evidence</h2>
+<p>Changed since the recorded run: {% if evidence.stale is none %}not known ({{ evidence.stale_reason }}){% elif evidence.stale or evidence.added_since_run %}{{ (evidence.stale + evidence.added_since_run)|join(", ") }}{% else %}nothing{% endif %}. <a href="evidence/execution.json">Machine-readable evidence</a> · <a href="verdict.json">Machine-readable verdict</a>. Run logs stay on the computer that ran the code, because they can quote the authors' source and data{% if evidence.log_sha256 %}; the log's hash is <code class="hash">{{ evidence.log_sha256 }}</code>{% endif %}. Process evidence does not independently verify the scientific method.</p>
+

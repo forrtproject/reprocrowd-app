@@ -14,7 +14,7 @@ from typing import Any
 
 from .package import MANIFEST, Package, sha256_file, slug
 from .schemas.common import now
-from .schemas.manifest import Manifest, OtherMeta
+from .schemas.manifest import Manifest, OtherMeta, unsafe_parts
 
 REFRESHABLE = {"script", "code", "output"}
 # Top-level folders that are bookkeeping, and folder names that are tool caches.
@@ -24,18 +24,37 @@ SKIP_ANY = {"__pycache__", "_targets", "node_modules"}
 
 def _skipped(rel: str) -> bool:
     parts = rel.split("/")
+    # Names no manifest can hold (line breaks, control characters, bytes that aren't text) can't be registered or served.
+    if unsafe_parts(parts) or not _is_text(rel):
+        return True
     return parts[0] in SKIP_TOP or any(p.startswith(".") or p in SKIP_ANY for p in parts) or rel == MANIFEST
+
+
+def _is_text(rel: str) -> bool:
+    try:
+        rel.encode("utf-8")
+    except UnicodeEncodeError:  # undecodable bytes, as surrogates
+        return False
+    return True
+
+
+def _local_only(pkg: Package) -> set[str]:
+    """Files kept on this machine: never registered, so never archived. repairs.json quotes the authors' code; what is
+    disclosed instead is REPRODUCTION-NOTES.txt. Elsewhere than in original-code packages the name has no meaning."""
+    return {"repairs.json"} if pkg.load().reprocrowd.track == "original_code" else set()
 
 
 def disk_files(pkg: Package) -> list[Path]:
     """Regular files only: a symlink (to ~/.ssh, say) is never registered, so never archived or deposited."""
-    return sorted(p for p in pkg.root.rglob("*") if p.is_file() and not p.is_symlink() and not _skipped(p.relative_to(pkg.root).as_posix()))
+    local = _local_only(pkg)
+    return sorted(p for p in pkg.root.rglob("*") if p.is_file() and not p.is_symlink()
+                  and (rel := p.relative_to(pkg.root).as_posix()) not in local and not _skipped(rel))
 
 
 def file_path(pkg: Package, rel: str) -> Path | None:
     """The file at a package-relative path, if it is one that ``listing`` shows (no traversal, no bookkeeping)."""
     rel = rel.strip("/")
-    if not rel or "\\" in rel or any(part in ("", ".", "..") for part in rel.split("/")) or _skipped(rel):
+    if not rel or "\\" in rel or any(part in ("", ".", "..") for part in rel.split("/")) or _skipped(rel) or rel in _local_only(pkg):
         return None
     p = pkg.root / rel
     try:
@@ -77,7 +96,12 @@ def untracked(pkg: Package, m: Manifest) -> list[str]:
 def sync(pkg: Package) -> dict[str, list[str]]:
     report: dict[str, list[str]] = {"added": [], "updated": [], "removed": []}
     with pkg.edit() as m:
+        local = _local_only(pkg)
         for r in list(m.resources):
+            if r.path in local:
+                pkg.remove(m, r.name, delete_file=False)
+                report["removed"].append(r.path)
+                continue
             if r.reprocrowd.kind not in REFRESHABLE:
                 continue
             p = pkg.path(r.path)
@@ -87,6 +111,9 @@ def sync(pkg: Package) -> dict[str, list[str]]:
             elif r.hash != f"sha256:{sha256_file(p)}":
                 pkg.refresh(m, r.name)
                 report["updated"].append(r.path)
+        if pkg.path("outputs/results.json").exists() and (not any(r.path == "outputs/results.json" for r in m.resources)
+                                                          or not pkg.path("schemas/results-output.schema.json").exists()):
+            pkg.ensure_schema(m, "results-output")  # packages made by older versions may lack the copy it is checked against
         for rel in untracked(pkg, m):
             kind = "output" if rel.startswith("outputs/") else "code"
             name = Package.free_name(m, ("out-" if kind == "output" else "code-") + slug(rel.removeprefix("outputs/"), 60))

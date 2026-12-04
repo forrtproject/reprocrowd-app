@@ -1,0 +1,767 @@
+"""Track A from the run to the verdict, the report, the archive and its publication. Synthetic author code only."""
+import io
+import json
+import zipfile
+
+import httpx
+import pytest
+import respx
+
+from reprocrowd import evidence, original_code_run, sandbox, verdict
+from reprocrowd.config import settings
+from reprocrowd.package import Registry, sha256_file
+from test_api import mock_openalex, problem
+from test_original_code_run import approve, configure, read, run_job
+from test_original_code_stage1 import add_inputs, entry, mapping, pkg_a, propose, spec, target  # noqa: F401
+from test_pilots import FORK, REPO, TOKEN, gh  # noqa: F401
+from test_zenodo import ME, mock_zenodo, uploaded_zip
+
+
+@pytest.fixture
+def confined(client, monkeypatch):
+    """Runs without a sandbox, recorded as confined: what depends on confinement is tested here, confinement in test_sandbox."""
+    monkeypatch.setattr(settings(), "run_enforce_sandbox", False)
+    real = original_code_run._isolation
+    monkeypatch.setattr(original_code_run, "_isolation", lambda meta, clean: real(meta, clean).model_copy(update={"confined": True}))
+    return client
+
+
+def writes(**files):
+    return "from pathlib import Path\n" + "".join(f"Path({n.replace('__', '.')!r}).write_text({t!r})\n" for n, t in files.items())
+
+
+def py(path="a.py", **kw):
+    return entry(path=path, runner="python_script") | kw
+
+
+def cell(tid="T001", file="res.csv", **kw):
+    return mapping(tid, artifact_relpath=file, selector={"row": 1, "col": "n"}, **kw)
+
+
+def grid(tid="T001", file="table.csv", **kw):
+    return mapping(tid, artifact_relpath=file, kind="csv_table", selector={"header": False}, **kw)
+
+
+def verdict_of(client, url):
+    r = client.get(url + "/verdict")
+    assert r.status_code == 200, r.text
+    v = r.json()
+    assert sum(v["counts"].values()) == v["total_targets"] == len(v["claims"])
+    return v
+
+
+def claim(v, tid="T001"):
+    return next(c for c in v["claims"] if c["target_id"] == tid)
+
+
+def one(client, pkg, tmp_path, value, expected, *, m=None, runs=2, **options):
+    url, names = configure(client, pkg, tmp_path, {"a.py": writes(res__csv=f"n\n{value}\n")}, targets=[target(expected, **options)], mappings=[m or cell()])
+    assert run_job(client, pkg, url, runs=runs)["status"] == "succeeded"
+    return url
+
+
+def report(client, url, **body):
+    r = client.put(url + "/report", json=body)
+    assert r.status_code in (200, 201), r.text
+    return r.json()
+
+
+# ---------- statuses ----------
+
+
+def test_reproduced_original_report_and_archive(confined, pkg_a, tmp_path):
+    url = one(confined, pkg_a, tmp_path, 1.23, "1.23")
+    v = verdict_of(confined, url)
+    assert (v["package_status"], v["confined"], v["claim_determinism_status"]) == ("reproduced_original", True, "identical")
+    c = claim(v)
+    assert (c["status"], c["match_basis"], c["provenance"], c["entrypoint"], c["artifact_relpath"]) == ("verified", "exact", "unmodified_author_code", "E01", "res.csv")
+    job = confined.get(url + "/jobs").json()[-1]
+    assert c["artifact_sha256"] == "sha256:" + sha256_file(pkg_a.path(f"jobs/{job['id']}/artifacts/run2/E01/res.csv"))
+    r = report(confined, url)
+    assert (r["package_status"], r["claim_counts"]["verified"], r["reproduced"], r["verdict"]) == ("reproduced_original", 1, "1/1", "verdict.json")
+    stored = read(pkg_a, "verdict.json")
+    assert stored["counts"] == v["counts"] and stored["basis"]["attempt_job_id"] == job["id"]
+    ev = read(pkg_a, "evidence/execution.json")
+    assert ev["verdict_summary"]["package_status"] == "reproduced_original" and ev["entrypoints"][0]["status"] == "succeeded"
+    assert ev["targets"] == [{"target": "T001", "refs": [], "step": "E01", "step_evidence": "extracted", "level": "process", "artifact_relpath": "res.csv",
+                              "artifact_sha256": c["artifact_sha256"], "copied_from_workspace": False, "provenance": "unmodified_author_code"}]
+    assert confined.get(url + "/evidence").json()["verdict_summary"]["counts"] == v["counts"]
+    html = pkg_a.path("report.html").read_text()
+    for text in ("Original-Code Verification Summary", "reproduced_original", "Exploratory comparison", "Entrypoints", "unmodified_author_code", "Environment"):
+        assert text in html
+    assert "analysis_plan.json is missing" not in html and "Analysis plan" not in html and str(tmp_path) not in html
+    first = confined.put(url + "/archive")
+    assert first.status_code == 201, first.text
+    names = set(zipfile.ZipFile(pkg_a.path(first.json()["path"])).namelist())
+    assert {"verdict.json", "comparison.json", "report.html", "original_code.json", "evidence/execution.json"} <= names
+    assert not {n for n in names if n.startswith("jobs/") or n in ("repairs.json", "evidence/run.log")}
+
+
+def test_reproduced_original_in_a_real_sandbox(client, pkg_a, tmp_path):
+    if not sandbox.probe_sandbox().available:
+        pytest.skip("no OS sandbox on this machine")
+    v = verdict_of(client, one(client, pkg_a, tmp_path, 1.234, "1.23"))
+    assert (v["package_status"], v["confined"], claim(v)["match_basis"]) == ("reproduced_original", True, "rounded"), v
+
+
+def test_number_claims(confined, pkg_a, tmp_path):
+    v = verdict_of(confined, one(confined, pkg_a, tmp_path, 1.5, "1.23"))
+    assert (claim(v)["status"], v["package_status"]) == ("failed_verification", "failed_reproduction")
+    assert claim(v)["reason"] == "did not reproduce in this environment" and claim(v)["deviation"] > 20 and claim(v)["observed_raw"] == "1.5"
+
+
+def test_report_settings_never_reach_the_verdict(confined, pkg_a, tmp_path):
+    url = one(confined, pkg_a, tmp_path, 1.4, "1.23")
+    for settings_ in ({"rounding": 0}, {"threshold": 50}):
+        r = report(confined, url, **settings_)
+        assert r["matched"] + r["within"] == 1  # the exploratory comparison is lenient
+        assert r["package_status"] == "failed_reproduction" and r["claim_counts"]["failed_verification"] == 1
+        assert claim(read(pkg_a, "verdict.json"))["status"] == "failed_verification"
+
+
+def test_unconfined_single_and_unstable_runs_are_inconclusive(client, pkg_a, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings(), "run_enforce_sandbox", False)
+    url = one(client, pkg_a, tmp_path, 1.23, "1.23")
+    v = verdict_of(client, url)
+    assert (v["package_status"], v["reason"], v["confined"], claim(v)["status"]) == ("inconclusive", "unconfined execution", False, "verified")
+    html = report(client, url) and pkg_a.path("report.html").read_text()
+    assert "unconfined execution" in html
+
+
+def test_different_repeats_are_inconclusive(confined, pkg_a, tmp_path):
+    code = "from pathlib import Path\nfrom random import random\nPath('res.csv').write_text(f'n\\n{0.1 + random() / 1e6}\\n')\n"
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": code}, targets=[target("0.10")], mappings=[cell()])
+    run_job(confined, pkg_a, url, runs=2)
+    v = verdict_of(confined, url)
+    assert (v["package_status"], v["claim_determinism_status"], claim(v)["status"]) == ("inconclusive", "different", "verified_within_rounding")
+
+
+def test_percentages(confined, pkg_a, tmp_path):
+    code = writes(res__csv="n\n0.063\n", far__csv="n\n0.0006\n")
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": code}, targets=[target("6.3", unit="%"), target("6.3", unit="%"), target("6.32", unit="%")],
+                       mappings=[cell(), cell("T002", unit="proportion"), cell("T003", "far.csv", unit="proportion")])
+    run_job(confined, pkg_a, url, runs=2)
+    v = verdict_of(confined, url)
+    assert (claim(v)["status"], claim(v)["blocker_code"]) == ("unverifiable_blocked", "unparsable")
+    assert (claim(v, "T002")["status"], claim(v, "T002")["match_basis"]) == ("verified", "exact")
+    assert claim(v, "T003")["status"] == "failed_verification" and claim(v, "T003")["deviation"] > 99
+    assert v["package_status"] == "failed_reproduction"
+
+
+def test_tables_and_text(confined, pkg_a, tmp_path):
+    rows = [["", "M"], ["a", "1.2"], ["b", "3.4"]]
+    t = target(rows, type="table")
+    code = writes(ok__csv=",M\na,1.2\nb,3.4\n", hole__csv=",M\na,1.2\nb,\n", bad__csv=",M\na,1.2\nb,9\n", text__csv="n\nHigher\n")
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": code}, targets=[t, t, t, target("higher", type="categorical")],
+                       mappings=[grid(file="ok.csv"), grid("T002", "hole.csv"), grid("T003", "bad.csv"), cell("T004", "text.csv")])
+    run_job(confined, pkg_a, url, runs=2)
+    v = verdict_of(confined, url)
+    assert [(c["status"], c.get("blocker_code"), c.get("match_basis")) for c in v["claims"]] == [
+        ("verified", None, "exact"), ("unverifiable_blocked", "incomplete_table_extraction", None), ("failed_verification", None, None),
+        ("verified", None, "categorical_exact")]
+    assert v["package_status"] == "failed_reproduction"
+
+
+def test_a_bound_in_the_output_verifies_nothing(confined, pkg_a, tmp_path):
+    v = verdict_of(confined, one(confined, pkg_a, tmp_path, "<.05", ".05"))
+    assert (claim(v)["status"], claim(v)["blocker_code"]) in {("unverifiable_blocked", "bound_in_output"), ("unverifiable_blocked", "invalid_extracted_value")}
+
+
+# ---------- mappings ----------
+
+
+def test_copied_files_verify_nothing(confined, pkg_a, tmp_path):
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": "import shutil\nshutil.copy('shipped.csv', 'res.csv')\n", "shipped.csv": "n\n42\n"},
+                       targets=[target(42)], mappings=[cell()])
+    run_job(confined, pkg_a, url, runs=2)
+    v = verdict_of(confined, url)
+    assert (claim(v)["status"], claim(v)["blocker_code"], claim(v)["copied_from_workspace"]) == ("unverifiable_blocked", "copied_from_workspace", True)
+    assert v["package_status"] == "inconclusive"
+
+
+@pytest.mark.parametrize("flags", [{"author": "llm"}, {"outputs_seen": True}])
+def test_unconfirmed_mappings(confined, pkg_a, tmp_path, flags):
+    url = one(confined, pkg_a, tmp_path, 1.23, "1.23", m=cell(**flags))
+    v = verdict_of(confined, url)
+    assert (claim(v)["status"], claim(v)["blocker_code"], v["package_status"]) == ("unverifiable_blocked", "unconfirmed_mapping", "inconclusive")
+    s = confined.get(url + "/original-code").json()
+    s["mappings"][0]["confirmed_by"] = "LW"
+    assert confined.put(url + "/original-code", json=s).status_code == 200
+    v = verdict_of(confined, url)  # the mapping is part of what the run was launched from
+    assert v["package_status"] == "stale_or_invalid" and "original_code.json" in v["reason"] and claim(v)["blocker_code"] == "stale_or_invalid"
+    run_job(confined, pkg_a, url, runs=2)
+    v = verdict_of(confined, url)
+    assert (claim(v)["status"], v["package_status"]) == ("verified", "reproduced_original")
+
+
+def test_different_specifications_show_their_deviation(confined, pkg_a, tmp_path):
+    code = writes(res__csv="n\n1.5\n", two__csv="n\n2.0\n")
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": code}, targets=[target("1.23"), target("2.0")], mappings=[
+        cell(specification_status="different", specification_note="other exclusions"), cell("T002", "two.csv", uses_shipped_intermediate=True)])
+    run_job(confined, pkg_a, url, runs=2)
+    v = verdict_of(confined, url)
+    assert [c["status"] for c in v["claims"]] == ["different_specification"] * 2 and v["package_status"] == "inconclusive"
+    assert claim(v)["deviation"] == pytest.approx(21.95, abs=0.01) and "other exclusions" in claim(v)["reason"]
+
+
+def test_partial_with_a_blocked_entrypoint(confined, pkg_a, tmp_path):
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n"), "b.py": "raise SystemExit(3)\n"},
+                       entrypoints=[py(), py("b.py", id="E02", required=False, produces_targets=["T003"])],
+                       targets=[target(42), target(42), target(42)], mappings=[cell(), cell("T002", entrypoint="E02")])
+    run_job(confined, pkg_a, url, runs=2)
+    v = verdict_of(confined, url)
+    assert [c["status"] for c in v["claims"]] == ["verified", "unverifiable_blocked", "unverifiable_blocked"]
+    assert v["package_status"] == "partial_reproduction"
+    assert claim(v, "T002")["blocker_code"] == claim(v, "T003")["blocker_code"] == "entrypoint_failed"
+    b, = v["blockers"]
+    assert (b["origin"], b["entrypoint"], b["target_ids"]) == ("backend", "E02", ["T002", "T003"])
+
+
+def test_a_run_that_computes_nothing_is_blocked_with_a_report(confined, pkg_a, tmp_path):
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": "raise SystemExit(3)\n"}, mappings=[cell()])
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "failed"
+    v = verdict_of(confined, url)
+    assert (v["package_status"], claim(v)["blocker_code"]) == ("blocked", "entrypoint_failed")
+    assert report(confined, url)["comparison"] is None and confined.put(url + "/archive").status_code == 201
+    assert not pkg_a.path("outputs/results.json").exists() and not pkg_a.path("comparison.json").exists()
+
+
+def test_a_blocked_run_replaces_an_earlier_comparison(confined, pkg_a, tmp_path):
+    url = one(confined, pkg_a, tmp_path, 1.23, "1.23")
+    report(confined, url)
+    s = confined.get(url + "/original-code").json()
+    s["blockers"] = [{"code": "private_data", "detail": "not shared", "target_ids": ["T001"]}]
+    s["mappings"] = []
+    s["entrypoints"][0]["produces_targets"] = ["T001"]
+    assert confined.put(url + "/original-code", json=s).status_code == 200
+    problem(confined.put(url + "/archive"), 409, "report_stale")
+    run_job(confined, pkg_a, url, runs=2)
+    v = verdict_of(confined, url)
+    assert (v["package_status"], claim(v)["blocker_code"]) == ("blocked", "private_data")
+    assert report(confined, url)["comparison"] is None
+    assert not pkg_a.path("comparison.json").exists() and pkg_a.load().get("comparison") is None
+    assert confined.put(url + "/archive").status_code == 201
+
+
+def test_results_are_needed_unless_blocked(confined, pkg_a, tmp_path):
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": "x = 1\n"}, mappings=[cell()])
+    v = verdict_of(confined, url)
+    assert (v["package_status"], claim(v)["blocker_code"]) == ("inconclusive", "not_run")
+    problem(confined.put(url + "/report", json={}), 409, "results_missing")
+    run_job(confined, pkg_a, url, runs=2)  # runs, but writes nothing
+    v = verdict_of(confined, url)
+    assert (v["package_status"], claim(v)["blocker_code"]) == ("inconclusive", "artifact_missing")
+    problem(confined.put(url + "/report", json={}), 409, "results_missing")
+
+
+def test_all_failed_entrypoints_block_unmapped_targets(confined, pkg_a, tmp_path):
+    """When every enabled script fails or blocks, unmapped targets are still blocked without listing produces_targets."""
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": "raise RuntimeError('boom')\n"}, mappings=[])
+    assert run_job(confined, pkg_a, url, runs=1)["status"] == "failed"
+    v = verdict_of(confined, url)
+    assert (v["package_status"], claim(v)["status"], claim(v)["blocker_code"]) == ("blocked", "unverifiable_blocked", "entrypoint_failed")
+    assert report(confined, url)["comparison"] is None
+    assert confined.put(url + "/archive").status_code == 201
+
+
+# ---------- repairs ----------
+
+
+def patched(confined, pkg, tmp_path, category, text, **kw):
+    script = "open('/old/data.csv').read()\n" + writes(res__csv="n\n42\n")
+    url, names = configure(confined, pkg, tmp_path, {"a.py": script, "data.csv": "x\n"}, targets=[target(42)], mappings=[cell()])
+    approve(confined, url, propose((confined, url + "/repairs", names, pkg), "a.py", (1, text), category=category, **kw))
+    run_job(confined, pkg, url, runs=2)
+    return url, verdict_of(confined, url)
+
+
+def test_path_patch_gives_compat(confined, pkg_a, tmp_path):
+    quoted = "open('/old/data.csv').read()"
+    url, v = patched(confined, pkg_a, tmp_path, "path_portability", "open('data.csv').read()", resource="data.csv", rationale=f"was {quoted}")
+    assert (v["package_status"], claim(v)["provenance"], v["provenance_counts"]) == ("reproduced_with_technical_adaptations", "technical_adaptation", {"technical_adaptation": 1})
+    report(confined, url)
+    assert "path_portability" in pkg_a.path("report.html").read_text() and confined.put(url + "/archive").status_code == 201
+    z = zipfile.ZipFile(pkg_a.path(pkg_a.load().reprocrowd.archive.path))
+    assert "REPRODUCTION-NOTES.txt" in z.namelist() and "repairs.json" not in z.namelist()
+    texts = {n: z.read(n).decode() for n in z.namelist() if not n.startswith(("inputs/", "outputs/"))}
+    assert "[code omitted]" in texts["REPRODUCTION-NOTES.txt"] and [n for n, t in texts.items() if quoted in t or "/old/data.csv" in t] == []
+
+
+def test_semantic_patch_is_verified_as_a_documented_fix(confined, pkg_a, tmp_path):
+    url, v = patched(confined, pkg_a, tmp_path, "bugfix", "pass")
+    assert (v["package_status"], claim(v)["status"], claim(v)["provenance"]) == ("reproduced_with_code_corrections", "verified", "code_correction")
+    r = report(confined, url)
+    assert r["package_status"] == "reproduced_with_code_corrections"
+    assert "Reproduced (code corrections or translations)" in pkg_a.path("report.html").read_text() and confined.put(url + "/archive").status_code == 201
+
+
+def test_semantic_patch_with_a_wrong_number_fails(confined, pkg_a, tmp_path):
+    script = "x = 1\n" + writes(res__csv="n\n43\n")
+    url, names = configure(confined, pkg_a, tmp_path, {"a.py": script}, targets=[target(42)], mappings=[cell()])
+    approve(confined, url, propose((confined, url + "/repairs", names, pkg_a), "a.py", (1, "x = 2"), category="bugfix"))
+    run_job(confined, pkg_a, url, runs=2)
+    v = verdict_of(confined, url)
+    assert (v["package_status"], claim(v)["status"], claim(v)["provenance"]) == ("failed_reproduction", "failed_verification", "code_correction")
+
+
+def test_other_specification_rules_hold_for_patched_code(confined, pkg_a, tmp_path):
+    script = "x = 1\n" + writes(res__csv="n\n42\n", two__csv="n\n42\n")
+    url, names = configure(confined, pkg_a, tmp_path, {"a.py": script}, targets=[target(42), target(42)], mappings=[
+        cell(uses_shipped_intermediate=True), cell("T002", "two.csv", specification_status="different", specification_note="other sample")])
+    approve(confined, url, propose((confined, url + "/repairs", names, pkg_a), "a.py", (1, "x = 2"), category="bugfix"))
+    run_job(confined, pkg_a, url, runs=2)
+    v = verdict_of(confined, url)
+    assert [c["status"] for c in v["claims"]] == ["different_specification"] * 2 and v["package_status"] == "inconclusive"
+
+
+@pytest.mark.parametrize("category", ["estimator_change", "data_filter_change"])
+def test_estimator_and_data_filter_patches_stay_different_specification(confined, pkg_a, tmp_path, category):
+    _, v = patched(confined, pkg_a, tmp_path, category, "pass")
+    assert (v["package_status"], claim(v)["status"], claim(v)["provenance"]) == ("inconclusive", "different_specification", "code_correction")
+
+
+# ---------- figures ----------
+
+
+def _png():
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (4, 4), "red").save(buf, format="PNG")
+    return repr(buf.getvalue())
+
+
+PNG = _png()
+
+
+def figure_package(client, pkg, tmp_path, data=PNG):
+    url, _ = configure(client, pkg, tmp_path, {"a.py": f"from pathlib import Path\nPath('fig.png').write_bytes({data})\n"},
+                       targets=[target(None, type="figure")], mappings=[mapping(artifact_relpath="fig.png", kind="figure_file", selector={})])
+    assert run_job(client, pkg, url, runs=2)["status"] == "succeeded"
+    return url
+
+
+def attest(client, url, verdict_="match", **kw):
+    return client.put(url + "/figures/T001/attestation", json={"verdict": verdict_, "attested_by": "LW"} | kw)
+
+
+def put_original(pkg, data=b"original"):
+    from reprocrowd.figures import _store
+
+    p = pkg.path("targets/figures/T001.png")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(data)
+    _store(pkg, "T001", "targets/figures/T001.png", "crop", 1)
+
+
+def test_figure_attestation_lifecycle(confined, pkg_a, tmp_path):
+    url = figure_package(confined, pkg_a, tmp_path)
+    v = verdict_of(confined, url)
+    assert (claim(v)["blocker_code"], v["figures_pending_visual"], v["package_status"]) == ("figure_pending_visual", 1, "inconclusive")
+    report(confined, url)
+    assert confined.put(url + "/archive").status_code == 201
+    assert confined.get(url + "/figures/attestations").json() == {"schema_version": "1.0", "figures": []}
+
+    snapshot = evidence.snapshot(pkg_a)
+    r = attest(confined, url, note="same curves")
+    assert r.status_code == 200, r.text
+    assert evidence.snapshot(pkg_a) == snapshot and "attestations.json" not in snapshot
+    ev = confined.get(url + "/evidence").json()
+    assert ev["stale"] == [] and ev["added_since_run"] == [] and ev.get("verdict_summary") is None
+    problem(confined.put(url + "/archive"), 409, "report_stale")
+    assert report(confined, url)["package_status"] == "reproduced_original"
+    assert (claim(read(pkg_a, "verdict.json"))["match_basis"], read(pkg_a, "verdict.json")["figures_pending_visual"]) == ("figure_attested", 0)
+    assert confined.put(url + "/archive").status_code in (200, 201)
+    html = pkg_a.path("report.html").read_text()
+    assert "attested by LW" in html and "same curves" in html
+
+    put_original(pkg_a)  # another original than the one compared (none)
+    assert claim(verdict_of(confined, url))["blocker_code"] == "figure_pending_visual"
+    problem(confined.put(url + "/archive"), 409, "report_stale")
+    assert attest(confined, url, "mismatch").status_code == 200
+    v = verdict_of(confined, url)
+    assert (claim(v)["status"], claim(v)["reason"], v["package_status"]) == ("failed_verification", "did not reproduce in this environment", "failed_reproduction")
+    assert attest(confined, url).status_code == 200 and verdict_of(confined, url)["package_status"] == "reproduced_original"
+    assert len(confined.get(url + "/figures/attestations").json()["figures"]) == 1
+
+    run_job(confined, pkg_a, url, runs=2)  # the same figure from another run was not compared
+    assert claim(verdict_of(confined, url))["blocker_code"] == "figure_pending_visual"
+
+
+def test_a_changed_figure_is_no_longer_attested(confined, pkg_a, tmp_path):
+    url = figure_package(confined, pkg_a, tmp_path)
+    assert attest(confined, url).status_code == 200 and claim(verdict_of(confined, url))["status"] == "verified"
+    pkg_a.path("outputs/figures/T001.png").write_bytes(b"swapped")
+    for _ in range(2):  # as an integrity error, and after the change was registered
+        v = verdict_of(confined, url)
+        assert claim(v)["status"] == "unverifiable_blocked" and v["package_status"] == "stale_or_invalid"
+        problem(attest(confined, url), 409, "figure_not_reproduced")
+        assert confined.post(url + ":sync").status_code == 200
+
+
+def test_attestations_are_refused(confined, client, pkg, pkg_a, tmp_path):
+    problem(client.get(f"/v1/packages/{pkg}/figures/attestations"), 409, "track_mismatch")
+    problem(client.get(f"/v1/packages/{pkg}/verdict"), 409, "track_mismatch")
+    problem(attest(client, f"/v1/packages/{pkg}"), 409, "track_mismatch")
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n")},
+                       targets=[target(None, type="figure"), target(42)], mappings=[cell("T002")])
+    problem(attest(confined, url), 409, "figure_not_reproduced")
+    problem(confined.put(url + "/figures/T002/attestation", json={"verdict": "match", "attested_by": "LW"}), 422, "not_a_figure_target")
+    problem(confined.put(url + "/figures/T009/attestation", json={"verdict": "match", "attested_by": "LW"}), 404, "not_found")
+    problem(attest(confined, url, attested_by=" "), 422, "schema_invalid")
+    problem(attest(confined, url, "perfect"), 422, "request_invalid")
+
+
+def test_an_attestation_names_what_was_seen(confined, pkg_a, tmp_path):
+    url = figure_package(confined, pkg_a, tmp_path)
+    put_original(pkg_a)
+    bad = "sha256:" + "0" * 64
+    problem(attest(confined, url, expected_reproduced_figure_sha256=bad), 409, "attestation_stale")
+    problem(attest(confined, url, expected_original_figure_sha256=bad), 409, "attestation_stale")
+    digests = {"expected_reproduced_figure_sha256": evidence.digest(pkg_a, "outputs/figures/T001.png"),
+               "expected_original_figure_sha256": evidence.digest(pkg_a, "targets/figures/T001.png")}
+    assert attest(confined, url, **digests).status_code == 200
+
+
+# ---------- tampering ----------
+
+
+def edit_json(pkg, rel, change):
+    data = read(pkg, rel)
+    change(data)
+    pkg.path(rel).write_text(json.dumps(data))
+
+
+def latest(client, url):
+    return client.get(url + "/jobs").json()[-1]["id"]
+
+
+def _set(path, value):
+    def change(data):
+        for k in path[:-1]:
+            data = data[k]
+        data[path[-1]] = value
+    return change
+
+
+def test_missing_and_edited_files(confined, pkg_a, tmp_path):
+    url = one(confined, pkg_a, tmp_path, 1.5, "1.23")
+    jid = latest(confined, url)
+    for rel in (f"jobs/{jid}/attempt.json", f"jobs/{jid}/artifacts/run2/E01/res.csv"):
+        data = pkg_a.path(rel).read_bytes()
+        pkg_a.path(rel).unlink()
+        assert verdict_of(confined, url)["package_status"] == "stale_or_invalid", rel
+        pkg_a.path(rel).write_bytes(b"{" if rel.endswith("json") else b"n\n1.23\n")
+        assert verdict_of(confined, url)["package_status"] == "stale_or_invalid", rel
+        pkg_a.path(rel).write_bytes(data)
+    assert verdict_of(confined, url)["package_status"] == "failed_reproduction"
+    edit_json(pkg_a, "outputs/results.json", _set(["results", 0, "value"], 1.23))
+    assert verdict_of(confined, url)["package_status"] == "stale_or_invalid"
+    assert confined.post(url + ":sync").status_code == 200  # valid again, but not what the run wrote
+    v = verdict_of(confined, url)
+    assert v["package_status"] == "stale_or_invalid" and "outputs/results.json" in v["reason"]
+
+
+def test_input_change_after_the_run(confined, pkg_a, tmp_path):
+    url = one(confined, pkg_a, tmp_path, 1.23, "1.23")
+    report(confined, url)
+    add_inputs(confined, pkg_a, tmp_path, {"more.csv": "1"}, name="extra")
+    v = verdict_of(confined, url)
+    assert v["package_status"] == "stale_or_invalid" and "inputs/extra/more.csv" in v["reason"]
+    problem(confined.put(url + "/archive"), 409, "report_stale")
+    assert report(confined, url)["package_status"] == "stale_or_invalid"  # reportable, and disclosed
+    assert confined.put(url + "/archive").status_code == 201
+
+
+def test_a_damaged_generated_file_doesn_t_invalidate_the_run(confined, pkg_a, tmp_path):
+    url = one(confined, pkg_a, tmp_path, 1.23, "1.23")
+    report(confined, url)
+    edit_json(pkg_a, "verdict.json", _set(["package_status"], "blocked"))
+    assert verdict_of(confined, url)["package_status"] == "reproduced_original"
+    problem(confined.put(url + "/archive"), 409, "report_stale")
+    pkg_a.path("verdict.json").write_text("{")
+    problem(confined.put(url + "/archive"), 409, "report_stale")
+    assert report(confined, url)["package_status"] == "reproduced_original" and confined.put(url + "/archive").status_code == 201
+
+
+def test_the_archive_refuses_any_drift(confined, pkg_a, tmp_path):
+    url = one(confined, pkg_a, tmp_path, 1.23, "1.23")
+    report(confined, url)
+    run_job(confined, pkg_a, url, runs=2)  # a newer, identical run
+    problem(confined.put(url + "/archive"), 409, "report_stale")
+    report(confined, url)
+    pkg_a.path("evidence/execution.json").unlink()
+    problem(confined.put(url + "/archive"), 409, "report_stale")
+    report(confined, url)
+    assert confined.put(url + "/archive").status_code == 201
+
+
+# ---------- blocked packages ----------
+
+
+def blocked_package(client, pkg, tree=None, tmp_path=None, **options):
+    """A control without author code (as Kiss & Linnell)."""
+    url = f"/v1/packages/{pkg.id}"
+    if tree:
+        add_inputs(client, pkg, tmp_path, tree)
+    assert client.post(url + "/targets", json=target(42)).status_code == 201
+    assert client.put(url + "/original-code", json=spec(entrypoints=[], **options)).status_code == 201
+    return url
+
+
+@pytest.mark.parametrize("tree,blockers,code", [
+    (None, [], "no_author_code"), ({"d.csv": "x\n1\n"}, [], "no_author_code"), ({"a.sas": "run;\n", "d.csv": "x\n"}, [], "unsupported_language"),
+    (None, [{"code": "no_author_code", "detail": "Not shared by the authors."}], "no_author_code"), ({"a.py": "x\n"}, [], "no_enabled_entrypoint"),
+])
+def test_blocked_package_without_code(client, pkg_a, tmp_path, tree, blockers, code):
+    url = blocked_package(client, pkg_a, tree, tmp_path, blockers=blockers)
+    v = verdict_of(client, url)
+    assert (v["package_status"], claim(v)["blocker_code"], v.get("confined")) == ("blocked", code, None)
+    r = client.put(url + "/report", json={})
+    assert r.status_code == 201, r.text
+    assert (r.json()["package_status"], r.json()["comparison"], r.json()["summary"], r.json()["verdict"]) == ("blocked", None, {}, "verdict.json")
+    html = pkg_a.path("report.html").read_text()
+    assert "T001" in html and "Track B" in html and code in html
+    archive = client.put(url + "/archive")
+    assert archive.status_code == 201, archive.text
+    names = set(zipfile.ZipFile(pkg_a.path(archive.json()["path"])).namelist())
+    assert {"verdict.json", "report.html", "evidence/execution.json"} <= names and not names & {"outputs/results.json", "comparison.json"}
+    assert not pkg_a.path("outputs/results.json").exists()
+    assert client.get(url + "/validation").json()["valid"]
+    # what the report rests on is still checked
+    add_inputs(client, pkg_a, tmp_path, {"late.R": "x <- 1\n"}, name="late")
+    problem(client.put(url + "/archive"), 409, "report_stale")
+
+
+def test_unconfigured_package_with_code_is_not_blocked(client, pkg_a, tmp_path):
+    url = f"/v1/packages/{pkg_a.id}"
+    add_inputs(client, pkg_a, tmp_path, {"a.R": "x <- 1\n"})
+    client.post(url + "/targets", json=target(42))
+    problem(client.put(url + "/report", json={}), 409, "script_missing")
+    client.post(url + "/targets:freeze")
+    v = verdict_of(client, url)
+    assert (v["package_status"], claim(v)["blocker_code"]) == ("inconclusive", "not_configured")
+
+
+def test_an_invalid_package_is_not_blocked(client, pkg_a, tmp_path):
+    url = blocked_package(client, pkg_a, {"d.csv": "x\n1\n"}, tmp_path)
+    pkg_a.path("inputs/proj/d.csv").write_text("changed")
+    assert verdict_of(client, url)["package_status"] == "stale_or_invalid"
+    pkg_a.path("inputs/proj/d.csv").write_text("x\n1\n")
+    assert verdict_of(client, url)["package_status"] == "blocked"
+    pkg_a.path("datapackage.json").write_text("{}")
+    assert verdict.evaluate(pkg_a).package_status == "stale_or_invalid"
+
+
+# ---------- publication ----------
+
+
+DOI = "10.1371/journal.pbio.1002106"
+
+
+@pytest.fixture
+def published(confined, tmp_path):
+    def make(redistribution="unknown", licence=None, value=1.23, expected="1.23"):
+        pkg = Registry().create(tmp_path / "pub", None, track="original_code")
+        with pkg.edit() as m:
+            m.reprocrowd.identifiers = {"doi": DOI}
+        url, _ = configure(confined, pkg, tmp_path, {"a.py": writes(res__csv=f"n\n{value}\n")}, targets=[target(expected)], mappings=[cell()],
+                           source_bundle={"license_info": {"redistribution_allowed": redistribution, "declared_license": licence}})
+        run_job(confined, pkg, url, runs=2)
+        report(confined, url)
+        assert confined.put(url + "/archive").status_code == 201
+        return pkg, url
+    return make
+
+
+@pytest.mark.parametrize("redistribution", ["no", "restricted"])
+@respx.mock
+def test_restricted_inputs_go_nowhere(confined, published, redistribution):
+    mock_openalex()
+    pkg, url = published(redistribution, "CC-BY-NC-ND-4.0")
+    files = {f["path"]: f for f in read(pkg, "licenses.json")["files"]}
+    assert (files["inputs/proj/a.py"]["license"], files["inputs/proj/a.py"]["source_license"]) == (None, "CC-BY-NC-ND-4.0")
+    assert {p: files[p]["license"] for p in ("verdict.json", "original_code.json", "report.html")} == {
+        "verdict.json": "CC-BY-4.0", "original_code.json": "CC0-1.0", "report.html": "CC-BY-4.0"}
+    problem(confined.post(url + "/submissions", json={}), 409, "redistribution_restricted")
+    for exclude in ([], ["paper"]):
+        problem(confined.post(url + "/deposits:preview", json={"exclude": exclude}), 409, "redistribution_restricted")
+        problem(confined.post(url + "/deposits", json={"exclude": exclude, "creators": ME, "zenodo_token": "t"}), 409, "redistribution_restricted")
+        problem(confined.post(url + "/pilots:preview", json={"exclude": exclude}), 409, "redistribution_restricted")
+    z = mock_zenodo()
+    pv = confined.post(url + "/deposits:preview", json={}).json()
+    assert pv["exclude"] == ["inputs"] and pv["contents"]["default_exclude"] == ["inputs"]
+    md = pv["metadata"]["description"]
+    assert "reproduced_original" in md and "authors' own code" in md and "master script" not in md and "Exploratory comparison" in md
+    assert confined.post(url + "/pilots:preview", json={}).json()["exclude"] == ["inputs"]
+    r = confined.post(url + "/deposits", json={"creators": ME, "zenodo_token": "t"})
+    assert r.status_code == 201, r.text
+    names = set(uploaded_zip(z["upload"]).namelist())
+    assert not any(n.startswith("inputs/") for n in names) and "verdict.json" in names
+
+
+@respx.mock
+def test_unrestricted_inputs_as_before(confined, published):
+    mock_openalex()
+    pkg, url = published("yes", "MIT")
+    assert confined.post(url + "/deposits:preview", json={}).json()["exclude"] == []
+    upload = respx.post("http://db.test/api/uploads").mock(return_value=httpx.Response(201, json={
+        "id": "u", "finish_url": "http://db.test/s", "status_url": "http://db.test/api/uploads/u", "expires": "2026-11-01T00:00:00Z"}))
+    assert confined.post(url + "/submissions", json={}).status_code == 201 and upload.called
+
+
+def test_blocked_package_is_not_published(client, tmp_path):
+    pkg = Registry().create(tmp_path / "kiss", None, track="original_code")
+    with pkg.edit() as m:
+        m.reprocrowd.identifiers = {"doi": DOI}
+    url = blocked_package(client, pkg)
+    report(client, url)
+    assert client.put(url + "/archive").status_code == 201
+    for path in ("/submissions", "/deposits:preview", "/pilots:preview"):
+        problem(client.post(url + path, json={}), 409, "run_not_succeeded")
+
+
+def test_pilot_is_submitted_and_copied(gh, confined, published):  # noqa: F811
+    _, url = published(value=1.5)
+    pv = confined.post(url + "/pilots:preview", json={})
+    assert pv.status_code == 200, pv.text
+    assert "failed_reproduction" in pv.json()["summary"] and "verdict.json" in {a["name"] for a in pv.json()["assets"]}
+    rec = confined.post(url + "/pilots", json={"github_token": TOKEN}).json()
+    assert rec["status"] == "submitted", rec
+    pilot = json.loads(gh.blob(FORK, rec["tag"], "pilot.json"))
+    assert pilot["track"] == "original_code" and pilot["verdict"]["package_status"] == "failed_reproduction" and "authors' own code" in pilot["statement"]
+    assert "is copied" in gh.run_action()[0]
+    notes = gh.releases[REPO][0]["body"]
+    assert "verdict **failed_reproduction**" in notes and "Exploratory comparison" in notes and "0 of 1 match" in notes
+    assert "running the article's authors' own code" in notes and "recreating the analysis" not in notes
+    assert "failed_reproduction" in gh.issues[0]["body"] and "Track: original_code" in gh.issues[0]["body"]
+    from reprocrowd import pilots
+    assert "failed_reproduction" in pilots.find(DOI)[0]["latest_summary"]
+
+
+def test_pilot_of_a_run_without_results(gh, confined, tmp_path):  # noqa: F811
+    """One entrypoint ran, but every target is blocked: a verdict, and no comparison."""
+    pkg = Registry().create(tmp_path / "part", None, track="original_code")
+    with pkg.edit() as m:
+        m.reprocrowd.identifiers = {"doi": DOI}
+    url, _ = configure(confined, pkg, tmp_path, {"a.py": "x = 1\n"}, targets=[target(42)], mappings=[], blockers=[{"code": "private_data", "detail": "not shared"}])
+    assert run_job(confined, pkg, url, runs=2)["status"] == "succeeded"
+    assert report(confined, url)["package_status"] == "blocked" and confined.put(url + "/archive").status_code == 201
+    rec = confined.post(url + "/pilots", json={"github_token": TOKEN}).json()
+    assert "is copied" in gh.run_action()[0]
+    notes = gh.releases[REPO][0]["body"]
+    assert "verdict **blocked**" in notes and "none, there are no results" in notes and "match" not in notes.split("Exploratory comparison")[1].split("|")[0]
+    assert "comparison.json" not in {a["name"] for a in rec["assets"]}
+    assert confined.post(url + "/deposits:preview", json={}).status_code == 200
+
+
+def pilot_zip(track="original_code", v=None, comparison=True, extra=None):
+    statuses = ("verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification")
+    v = {"policy": "reprocrowd-verdict/1", "track": "original_code", "package_status": "reproduced_original", "total_targets": 1, "confined": True,
+         "claim_determinism_status": "identical", "counts": {s: int(s == "verified") for s in statuses},
+         "claims": [{"status": "verified", "provenance": "unmodified_author_code"}]} | (v or {})
+    members = {"datapackage.json": {"reprocrowd": {"track": track}}, "original_code.json": {}, **(extra or {})}
+    if comparison:
+        members["comparison.json"] = {"policy": "reprocrowd-compare/4", "settings": {"threshold": 5, "rounding": "reported"}, "summary": {"match": 1}, "rows": [{"type": "number"}]}
+    if v.get("policy"):
+        members["verdict.json"] = v
+    kinds = {"datapackage.json": "manifest", "original_code.json": "curation", "comparison.json": "report", "verdict.json": "report", "licenses.json": "export"}
+    files = [{"path": p, "kind": kinds[p], "rights": "ours", "license": "CC-BY-4.0" if kinds[p] == "report" else "CC0-1.0"} for p in [*members, "licenses.json"]]
+    members["licenses.json"] = {"policy": "reprocrowd-licensing/1", "files": files}
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for name, data in members.items():
+            z.writestr(name, json.dumps(data))
+    return buf.getvalue()
+
+
+def test_the_action_reads_track_and_verdict_from_the_zip():
+    from reprocrowd.pilot_copy import DISCLAIMER, ORIGINAL_CODE_DISCLAIMER, Refused, _from_zip, _release_body, disclaimer, summary_line
+    s, code = _from_zip(pilot_zip())
+    assert s["track"] == "original_code" and s["verdict"]["package_status"] == "reproduced_original" and code == "none in this package"
+    assert "1 verified" in summary_line(s) and "1 of 1 match" in summary_line(s)
+    pilot = {"reproduction_id": "repro-0123456789", "run_key": "k", "tag": "t", "paper": {"doi": "10.1234/x"}}
+    body = _release_body(pilot, s | {"version": 1}, code, "alice", 1, [])
+    assert ORIGINAL_CODE_DISCLAIMER in body and DISCLAIMER not in body and "reproduced_original" in body
+    # Track B, and packages without a track: nothing of this, even with a file called verdict.json
+    for track in ("recreation", None):
+        s, _ = _from_zip(pilot_zip(track))
+        assert set(s) == {"match", "within", "numeric", "threshold", "rounding", "policy"} and DISCLAIMER in _release_body(pilot, s | {"version": 1}, code, "alice", 1, [])
+    assert disclaimer("recreation") == disclaimer(None) == DISCLAIMER
+    for provenance, status in (("code_correction", "reproduced_with_code_corrections"), ("translated", "reproduced_with_code_corrections"),
+                               ("technical_adaptation", "reproduced_with_technical_adaptations"), ("unmodified_author_code", "reproduced_original")):
+        s, _ = _from_zip(pilot_zip(v={"package_status": status, "claims": [{"status": "verified", "provenance": provenance}]}))
+        assert s["verdict"]["package_status"] == status and f"verdict **{status}**" in summary_line(s)
+    claims = {"verified": 0, "verified_within_rounding": 0, "different_specification": 0, "unverifiable_blocked": 1, "failed_verification": 0}
+    blocked = {"package_status": "blocked", "counts": claims, "claims": [{"status": "unverifiable_blocked"}], "confined": None, "claim_determinism_status": None}
+    s, _ = _from_zip(pilot_zip(v=blocked, comparison=False))
+    assert s["verdict"]["package_status"] == "blocked" and "no results" in summary_line(s)
+    for bad in ({"v": {"policy": None}}, {"comparison": False}, {"track": "recreation", "comparison": False}, {"v": {"confined": False}}, {"v": {"claim_determinism_status": None}},
+                {"v": {"total_targets": 2}}, {"v": {"counts": {"verified": 1}}}, {"v": {"package_status": "certified"}}, {"v": {"package_status": "blocked"}},
+                {"v": {"claims": [{"status": "verified", "provenance": "code_correction"}]}}, {"v": {"claims": [{"status": "verified", "provenance": "translated"}]}},
+                {"v": {"package_status": "reproduced_with_code_corrections"}}, {"v": {"package_status": "reproduced_with_code_corrections", "confined": False, "claims": [{"status": "verified", "provenance": "translated"}]}},
+                {"v": {"package_status": "reproduced_with_code_corrections", "claim_determinism_status": "different", "claims": [{"status": "verified", "provenance": "translated"}]}},
+                {"v": {"package_status": "reproduced_with_code_corrections", "claims": [{"status": "verified", "provenance": "reconstructed"}]}},
+                {"v": {"package_status": "reproduced_with_code_corrections", "claims": [{"status": "verified", "provenance": ["translated"]}]}},
+                {"v": {"package_status": "reproduced_with_technical_adaptations", "claims": [{"status": "verified", "provenance": "translated"}]}},
+                {"v": {"package_status": "reproduced_with_technical_adaptations", "claims": [{"status": "verified", "provenance": "code_correction"}]}},
+                {"v": {"package_status": "reproduced_with_code_corrections", "claims": [{"status": "verified", "provenance": "technical_adaptation"}]}}, {"v": {"claims": [{"status": "verified", "provenance": "technical_adaptation"}]}},
+                {"v": {"package_status": "failed_reproduction"}}, {"v": {"claims": []}}, {"v": {"policy": "reprocrowd-verdict/9"}}, {"v": blocked | {"package_status": "inconclusive"}, "comparison": False}):
+        with pytest.raises(Refused):
+            _from_zip(pilot_zip(**bad))
+
+
+# ---------- rc ----------
+
+
+def test_cli(confined, tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from reprocrowd import cli
+
+    def route(method, url, **kw):
+        assert url.startswith(cli._state["url"])
+        return confined.request(method, url, json=kw.get("json"), params=kw.get("params"), headers=kw.get("headers"))
+    monkeypatch.setattr(cli.httpx, "request", route)
+    runner = CliRunner()
+
+    def rc(*args, code=0):
+        r = runner.invoke(cli.app, [str(a) for a in args])
+        assert r.exit_code == code, r.output
+        return json.loads(r.stdout) if code == 0 and r.stdout.startswith(("{", "[")) else r.output
+
+    assert rc("package", "create", tmp_path / "plain")["track"] == "recreation"
+    pid = rc("package", "create", tmp_path / "study", "--track", "original_code")
+    assert pid["track"] == "original_code"
+    rc("package", "create", tmp_path / "x", "--track", "other", code=2)
+    pkg = Registry().get(pid["id"])
+    url = f"/v1/packages/{pkg.id}"
+    add_inputs(confined, pkg, tmp_path, {"a.py": "input('Enter')\n" + writes(res__csv="n\n42\n") + f"Path('fig.png').write_bytes({PNG})\n"})
+    for t in (target(42), target(None, type="figure")):
+        assert confined.post(url + "/targets", json=t).status_code == 201
+    assert rc("original-code", "discover", pkg.id)["executable_entrypoints"][0]["path"].endswith("a.py")
+    f = tmp_path / "oc.json"
+    f.write_text(json.dumps(spec(entrypoints=[py()], mappings=[cell(), mapping("T002", artifact_relpath="fig.png", kind="figure_file", selector={})])))
+    assert rc("original-code", "set", pkg.id, f) == rc("original-code", "get", pkg.id)
+
+    f.write_text(json.dumps({"target_file": "inputs/proj/a.py", "category": "non_interactive", "rationale": "no terminal",
+                             "edits": [{"start_line": 1, "end_line": 1, "expected_lines": ["input('Enter')"], "replacement_lines": []}]}))
+    p = rc("repairs", "propose", pkg.id, f)
+    assert p["output_changing"] is False and p["status"] == "approved" and rc("repairs", "list", pkg.id)["patches"][0]["id"] == p["id"]
+    rc("repairs", "approve", pkg.id, p["id"], "--by", "LW", code=2)  # fingerprints required
+
+    job = rc("run", pkg.id, "--runs", "2", "--allow-unconfined", "--detach")
+    assert job["request"]["allow_unconfined"] is True
+    from test_jobs import wait
+    assert wait(confined, pkg.id, job["id"], timeout=55)["status"] == "succeeded"
+    text = rc("verdict", pkg.id)
+    assert text.startswith("partial_reproduction:") and "figure_pending_visual" in text
+    assert rc("figures", "attest", pkg.id, "T002", "--verdict", "match", "--by", "LW")["attested_by"] == "LW"
+    assert len(rc("figures", "attestations", pkg.id)["figures"]) == 1
+    v = rc("verdict", pkg.id, "--json")
+    assert (v["package_status"], v["provenance_counts"]) == ("reproduced_with_technical_adaptations", {"technical_adaptation": 2})
+    assert rc("report", pkg.id)["package_status"] == "reproduced_with_technical_adaptations"
+    assert rc("archive", pkg.id)["files"] > 1
+    assert "error 404 not_found" in rc("figures", pkg.id, "T009", code=1)  # still gets the original of a target
+    assert rc("repairs", "reject", pkg.id, p["id"])["status"] == "rejected"
+    assert rc("verdict", pkg.id, "--json")["package_status"] == "stale_or_invalid"

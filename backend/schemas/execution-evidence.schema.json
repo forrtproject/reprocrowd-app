@@ -138,6 +138,159 @@
       "title": "DeterminismDiff",
       "type": "object"
     },
+    "EntrypointRunRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "staged_path": {
+          "title": "Staged Path",
+          "type": "string"
+        },
+        "runner": {
+          "title": "Runner",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "succeeded",
+            "failed",
+            "blocked",
+            "skipped",
+            "timeout",
+            "cancelled"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "exit_code": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Exit Code"
+        },
+        "duration_ms": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Duration Ms"
+        },
+        "sentinel_ok": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sentinel Ok"
+        },
+        "blocker_code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Blocker Code"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "log_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Log Path"
+        },
+        "artifacts": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Artifacts",
+          "type": "object"
+        },
+        "copied_from_workspace": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Copied From Workspace",
+          "type": "array"
+        },
+        "provenance": {
+          "anyOf": [
+            {
+              "enum": [
+                "unmodified_author_code",
+                "technical_adaptation",
+                "code_correction",
+                "translated"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Provenance"
+        },
+        "applied_patch_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Applied Patch Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "staged_path",
+        "runner",
+        "status"
+      ],
+      "title": "EntrypointRunRecord",
+      "type": "object"
+    },
     "Ref": {
       "additionalProperties": false,
       "description": "Points at one sentence, figure or table of an extraction.",
@@ -197,6 +350,126 @@
           },
           "title": "Runtime Caches",
           "type": "array"
+        },
+        "platform": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Platform"
+        },
+        "backend": {
+          "anyOf": [
+            {
+              "enum": [
+                "macos_sandbox_exec",
+                "linux_bwrap",
+                "none"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Backend"
+        },
+        "confined": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Confined"
+        },
+        "fs_write_confined": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fs Write Confined"
+        },
+        "home_read_denied": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Home Read Denied"
+        },
+        "localhost_allowed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Localhost Allowed"
+        },
+        "sandbox_inactive_platform": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sandbox Inactive Platform"
+        },
+        "override_unconfined": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Override Unconfined"
+        },
+        "requested_policy": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Requested Policy"
+        },
+        "residual_risks": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Residual Risks",
+          "type": "array"
         }
       },
       "required": [
@@ -232,12 +505,16 @@
           "title": "Step"
         },
         "step_evidence": {
+          "description": "recreation: the plan step the output names, against the plan; original code (the last three): the backend's extraction from the files the entrypoint wrote",
           "enum": [
             "declared_matches_plan",
             "declared_conflicts_plan",
             "declared_unchecked",
             "planned_only",
-            "none"
+            "none",
+            "extracted",
+            "extraction_failed",
+            "not_extracted"
           ],
           "title": "Step Evidence",
           "type": "string"
@@ -247,6 +524,67 @@
           "default": "process",
           "title": "Level",
           "type": "string"
+        },
+        "artifact_relpath": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "original code: the file the value was read from",
+          "title": "Artifact Relpath"
+        },
+        "artifact_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Artifact Sha256"
+        },
+        "copied_from_workspace": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Copied From Workspace"
+        },
+        "provenance": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Provenance"
+        },
+        "error_code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error Code"
         }
       },
       "required": [
@@ -269,7 +607,10 @@
     "track": {
       "anyOf": [
         {
-          "const": "recreation",
+          "enum": [
+            "recreation",
+            "original_code"
+          ],
           "type": "string"
         },
         {
@@ -425,6 +766,75 @@
       ],
       "default": null,
       "title": "Log Sha256"
+    },
+    "launch_basis": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "original code: hashes of the files a run would be launched from now",
+      "title": "Launch Basis"
+    },
+    "verdict_summary": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "original code: from verdict.json, if it is up to date",
+      "title": "Verdict Summary"
+    },
+    "environment_snapshot": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Environment Snapshot"
+    },
+    "applied_patches": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Applied Patches",
+      "type": "array"
+    },
+    "entrypoints": {
+      "items": {
+        "$ref": "#/$defs/EntrypointRunRecord"
+      },
+      "title": "Entrypoints",
+      "type": "array"
+    },
+    "claim_determinism": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DeterminismCheck"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     }
   },
   "type": "object"

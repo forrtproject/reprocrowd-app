@@ -85,6 +85,7 @@ class FulltextMeta(Model):
     kind: Literal["fulltext"] = "fulltext"
     added_at: datetime
     flavor: Flavor
+    document_role: Literal["article", "supplement", "codebook", "preregistration", "other"] | None = Field(default=None, description="what the document is; null: not stated")
     origin: Annotated[Union[LocalOrigin, UrlOrigin, ConvertedOrigin, UploadOrigin], Field(discriminator="type")]
     check: CheckResult
 
@@ -256,7 +257,7 @@ class GithubPilot(Model):
 
 
 class PackageMeta(Model):
-    track: Literal["recreation"] | None = Field(default=None, description="None: older package with unspecified workflow; recreation is not certified blinding")
+    track: Literal["recreation", "original_code"] | None = Field(default=None, description="None: older package with unspecified workflow; recreation is not certified blinding")
     version: Literal["1.0"] = "1.0"
     created_at: datetime
     identifier: Identifier | None = Field(default=None, description="identifier the package was created for")

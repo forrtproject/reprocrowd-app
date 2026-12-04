@@ -1,0 +1,434 @@
+"""Patches to author code: proposed, approved or rejected by a person, and applied only to staged copies.
+
+inputs/ is never changed. repairs.json is local (it holds author source lines); REPRODUCTION-NOTES.txt, which is archived, discloses
+the approved patches with hashes and line ranges, without source lines.
+
+A patch is bound to the exact file, the exact bundle and, for several patches to one file, to all of them together: an approval
+names the fingerprints the person saw, and any drift since is refused (``patch_stale``).
+"""
+from __future__ import annotations
+
+import hashlib
+import posixpath
+import re
+from typing import Any
+
+from pydantic import ValidationError
+
+from . import jobs
+from .curation import canonical_sha256
+from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
+from .inputs import guess_role
+from .original_code import bundle_fingerprint, file_digest, load_spec, require_track, resolve_script, staging_map, used_inputs
+from .package import Package, atomic_write, dump_json
+from .portability import NotMechanical, PathChange, path_changes, verify_mechanical
+from .schemas.common import now
+from .schemas.manifest import CONTROL_CHARS, OtherMeta, Resource
+from .schemas.original_code import MECHANICAL, LineEdit, OriginalCodeSpec, RepairPatch, RepairsFile
+
+FILE = "repairs.json"
+NOTES = "REPRODUCTION-NOTES.txt"
+AUTO_ATTESTER = "auto:technical_adaptation"
+_BOM = b"\xef\xbb\xbf"
+_LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
+
+
+def _sha(data: bytes) -> str:
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+# ---------- applying edits ----------
+
+
+def decode(data: bytes) -> tuple[str, str, bytes]:
+    """(text, encoding, byte order mark). Latin-1 maps every byte to itself, so any file comes back unchanged."""
+    bom = _BOM if data.startswith(_BOM) else b""
+    body = data[len(bom):]
+    try:
+        return body.decode("utf-8"), "utf-8", bom
+    except UnicodeDecodeError:
+        return body.decode("latin-1"), "latin-1", bom
+
+
+def apply_edits(data: bytes, edits: list[LineEdit]) -> bytes:
+    """The file with the edits applied. Everything else stays byte for byte: encoding, line ends, the end of the file."""
+    text, encoding, bom = decode(data)
+    lines = _LINE.findall(text)
+    ends = [line[len(line.rstrip("\r\n")):] for line in lines]
+    newline = next((e for e in ends if e), "\n")
+    out: list[str] = []
+    at = 0
+    for e in sorted(edits, key=lambda e: e.start_line):
+        first, last = e.start_line - 1, e.end_line
+        if first < at:
+            raise invalid("patch_apply_failed", f"edits overlap at line {e.start_line}", {"line": e.start_line})
+        if last > len(lines):
+            raise invalid("patch_apply_failed", f"line {e.end_line} is past the end of the file ({len(lines)} lines)", {"line": e.end_line})
+        for i, want in enumerate(e.expected_lines, first):
+            if lines[i][:len(lines[i]) - len(ends[i])] != want:
+                raise invalid("patch_apply_failed", f"line {i + 1} is not the expected line", {"line": i + 1})
+        out += lines[at:first]
+        out += [line + (newline if k < len(e.replacement_lines) - 1 else ends[last - 1]) for k, line in enumerate(e.replacement_lines)]
+        at = last
+    try:
+        return bom + "".join(out + lines[at:]).encode(encoding)
+    except UnicodeEncodeError as e:
+        raise invalid("patch_apply_failed", f"a replacement line can't be written in the file's encoding ({encoding}): {e.reason}")
+
+
+# ---------- the stored file ----------
+
+
+def load(pkg: Package) -> RepairsFile:
+    p = pkg.path(FILE)
+    return RepairsFile.model_validate(pkg.read_json(FILE)) if p.exists() else RepairsFile()
+
+
+def _save(pkg: Package, f: RepairsFile) -> None:
+    atomic_write(pkg.path(FILE), dump_json(RepairsFile.model_validate(f.model_dump())))
+
+
+def _find(f: RepairsFile, patch_id: str) -> RepairPatch:
+    p = next((p for p in f.patches if p.id == patch_id), None)
+    if p is None:
+        raise not_found("repair", patch_id)
+    return p
+
+
+def _replace(f: RepairsFile, p: RepairPatch) -> None:
+    f.patches = [p if x.id == p.id else x for x in f.patches]
+
+
+# ---------- fingerprints ----------
+
+
+def plan_fingerprint(p: RepairPatch) -> str:
+    """Everything an approval of this patch covers, except the other patches to the file."""
+    return canonical_sha256(p.model_dump(mode="json", include={
+        "target_file", "file_sha256", "bundle_fingerprint", "working_dir", "target_input_resource", "target_input_sha256", "edits",
+        "category", "output_changing", "resulting_sha256", "rationale"}))
+
+
+def composed_fingerprint(data: bytes, patches: list[RepairPatch]) -> str:
+    """All patches of one file together, with the file they result in."""
+    result = apply_edits(data, [e for p in patches for e in p.edits])
+    return canonical_sha256([_sha(data), sorted([p.id, p.plan_fingerprint] for p in patches), _sha(result)])
+
+
+def _approved(f: RepairsFile, target_file: str) -> list[RepairPatch]:
+    return [p for p in f.patches if p.status == "approved" and p.target_file == target_file]
+
+
+def apply_approved(pkg: Package) -> dict[str, bytes]:
+    """The patched content of every file with approved patches, by package path. Refused if a file changed since."""
+    f = load(pkg)
+    bundle = bundle_fingerprint(pkg)
+    out = {}
+    for path in sorted({p.target_file for p in f.patches if p.status == "approved"}):
+        patches = _approved(f, path)
+        data = pkg.path(path).read_bytes() if pkg.path(path).is_file() else b""
+        for p in patches:
+            if p.file_sha256 != _sha(data) or p.plan_fingerprint != plan_fingerprint(p) or _sha(apply_edits(data, p.edits)) != p.resulting_sha256:
+                raise conflict("patch_stale", f"{path} or patch {p.id} changed since the patch was approved", {"patch": p.id})
+            if p.bundle_fingerprint != bundle:
+                raise conflict("patch_stale", f"the inputs changed since patch {p.id} was approved", {"patch": p.id})
+            if not p.output_changing:
+                # Where files are staged and scripts run isn't part of the approval, and decides what a path names. The rules for
+                # what may claim not to change outputs can also have become stricter since.
+                try:
+                    _, _, input_sha = _checked(pkg, target_file=p.target_file, edits=p.edits, category=p.category, output_changing=False,
+                                               working_dir=p.working_dir, target_input=p.target_input_resource)
+                except ApiError as e:
+                    raise conflict("patch_stale", f"patch {p.id} can no longer be applied as approved: {e.message}", {"patch": p.id})
+                if input_sha != p.target_input_sha256:
+                    raise conflict("patch_stale", f"the input patch {p.id} points to changed", {"patch": p.id})
+        # A person approved exactly this combination (the latest approval names all patches before it).
+        if composed_fingerprint(data, patches) not in {p.composed_plan_fingerprint for p in patches}:
+            raise conflict("patch_stale", f"the approved patches to {path} were not approved together", {"patches": [p.id for p in patches]})
+        out[path] = apply_edits(data, [e for p in patches for e in p.edits])
+    return out
+
+
+# ---------- path_portability ----------
+
+
+def _requires(reason: str) -> Exception:
+    return invalid("patch_requires_output_changing", f"this patch must be marked output_changing: {reason}", {"reason": reason})
+
+
+def _tail(path: str) -> list[str]:
+    return [p for p in re.split(r"[/\\]", path) if p not in ("", ".")]
+
+
+def _common_tail(a: str, b: str) -> int:
+    n = 0
+    for x, y in zip(reversed(_tail(a)), reversed(_tail(b))):
+        if x != y:
+            break
+        n += 1
+    return n
+
+
+def _project_root(staged: set[str], working_dir: str) -> str:
+    """Where R's here package starts: the nearest folder at or above the working directory with a project file."""
+    d = working_dir
+    while True:
+        names = {posixpath.basename(s) for s in staged if (posixpath.dirname(s) or ".") == d}
+        if names & {".here", "DESCRIPTION", "_quarto.yml"} or any(n.endswith(".Rproj") for n in names):
+            return d
+        if d == ".":
+            return working_dir
+        d = posixpath.dirname(d) or "."
+
+
+def _resolve(base: str, path: str) -> str | None:
+    """The workspace path a relative path stands for; None if it is absolute, a URL or leaves the workspace."""
+    if not path or "\\" in path or path.startswith(("/", "~")) or ":" in path or re.search(f"[{CONTROL_CHARS}]", path):
+        return None
+    full = posixpath.normpath(posixpath.join(base, path))
+    return None if full == ".." or full.startswith("../") else full
+
+
+def verify_path_portability(pkg: Package, target_file: str, old: bytes, edits: list[LineEdit], working_dir: str, target: Resource) -> None:
+    """Only paths of reading calls changed, and each now names ``target`` instead of the same file somewhere else."""
+    a, _, _ = decode(old)
+    try:
+        found = path_changes(a, edits, posixpath.splitext(target_file)[1])
+    except NotMechanical as e:
+        raise _requires(str(e))
+    spec = load_spec(pkg)
+    staged = staging_map(pkg, spec)
+    dest = staged.get(target.path)
+    if dest is None:
+        raise _requires(f"{target.path} is not staged")
+    for e in spec.entrypoints if spec else []:
+        if resolve_script(staged, e) == target_file and e.working_dir != working_dir:
+            raise _requires(f"entrypoint {e.id} runs this file in {e.working_dir}, not in {working_dir}")
+    root = _project_root(set(staged.values()), working_dir)
+    if found.dir_changes > 1 or (found.dir_changes and any(c.kind == "file" for c in found.paths)):
+        raise _requires("the code sets its own working directory, so the new path can't be resolved")
+    for c in found.paths:
+        _verify_change(c, root if c.kind == "here" else working_dir, dest, target, staged)
+
+
+def _verify_change(c: PathChange, base: str, dest: str, target: Resource, staged: dict[str, str]) -> None:
+    old_tail, resolved = _tail(c.old), _resolve(base, c.new)
+    if resolved is None:
+        raise _requires(f"{c.new!r} is not a relative path inside the workspace")
+    if c.kind == "dir":
+        if not old_tail or posixpath.basename(resolved) != old_tail[-1] or posixpath.dirname(dest) != resolved:
+            raise _requires("the new working directory must be the target input's folder and keep the old folder's name")
+        return
+    if resolved != dest:
+        raise _requires(f"{c.new!r} is not the target input ({dest} in the workspace)")
+    if not old_tail or old_tail[-1] != posixpath.basename(target.path) or old_tail[-1] != posixpath.basename(dest):
+        raise _requires("the file name changed")
+    # Same name is not same file: the old path must not stand for another input, in the workspace or by its folders.
+    before = _resolve(base, c.old)
+    if before != dest and before in staged.values():
+        raise _requires(f"the old path already names another input ({before})")
+    score = _common_tail(c.old, dest)
+    rivals = [s for s in staged.values() if s != dest and posixpath.basename(s) == old_tail[-1] and _common_tail(c.old, s) >= score]
+    if rivals:
+        raise _requires(f"the old path could as well stand for {', '.join(sorted(rivals))}")
+
+
+# ---------- proposing, approving, rejecting ----------
+
+
+def list_repairs(pkg: Package) -> RepairsFile:
+    """As stored, with each open proposal's composed fingerprint as it is now (other patches may have been approved since)."""
+    f = load(pkg)
+    for p in [p for p in f.patches if p.status == "proposed"]:
+        _replace(f, p.model_copy(update={"composed_plan_fingerprint": _composed_now(pkg, f, p)}))
+    return f
+
+
+def _composed_now(pkg: Package, f: RepairsFile, p: RepairPatch) -> str | None:
+    path = pkg.path(p.target_file)
+    if file_digest(pkg, p.target_file) != p.file_sha256:
+        return None
+    try:
+        return composed_fingerprint(path.read_bytes(), [*_approved(f, p.target_file), p])
+    except ApiError:  # no longer applies together with the approved patches
+        return None
+
+
+def _checked(pkg: Package, *, target_file: str, edits: list[LineEdit], category: str, output_changing: bool, working_dir: str,
+             target_input: str | None) -> tuple[bytes, bytes, str | None]:
+    """The file, the patched file, and the hash of the input the new path names; refused unless the patch may be recorded as asked."""
+    resource = next((r for r in used_inputs(pkg.load()) if r.path == target_file), None)
+    if resource is None or not pkg.path(target_file).is_file():
+        raise invalid("invalid_reference", f"{target_file!r} is not a used input")
+    if guess_role(target_file) != "code":
+        raise invalid("invalid_reference", f"{target_file!r} is not a code file; data are never patched")
+    old = pkg.path(target_file).read_bytes()
+    new = apply_edits(old, edits)
+    if new == old:
+        raise invalid("patch_apply_failed", "the patch changes nothing")
+    target = None
+    if target_input is not None:
+        target = next((r for r in used_inputs(pkg.load()) if r.name == target_input), None)
+        if target is None or not pkg.path(target.path).is_file():
+            raise invalid("invalid_reference", f"no used input {target_input!r}")
+    if not output_changing and category not in MECHANICAL:
+        raise _requires(f"a {category} patch can change results")
+    if category == "path_portability" and not output_changing:
+        if target is None:
+            raise _requires("target_input_resource must name the input the new path points to")
+        verify_path_portability(pkg, target_file, old, edits, working_dir, target)
+    elif not output_changing:
+        (a, encoding, _), (_, now_in, _) = decode(old), decode(new)
+        try:
+            if encoding != now_in:
+                raise NotMechanical("the encoding of the file itself changed")
+            verify_mechanical(category, a, edits, posixpath.splitext(target_file)[1])
+        except NotMechanical as e:
+            raise _requires(str(e))
+    return old, new, file_digest(pkg, target.path) if target else None
+
+
+def propose_repair(pkg: Package, data: dict[str, Any]) -> RepairPatch:
+    """``data``: target_file, edits, category, rationale, and optionally working_dir, target_input_resource and
+    output_changing (default: whether the category can change results). Verified technical adaptations
+    (``output_changing = False``) are auto-approved and disclosed in REPRODUCTION-NOTES.txt; code corrections
+    remain ``proposed`` until a person approves them."""
+    require_track(pkg)
+    category = data["category"]
+    output_changing = data.get("output_changing")
+    if output_changing is None:
+        output_changing = category not in MECHANICAL
+    with pkg.locked():
+        f = load(pkg)
+        zero = "sha256:" + "0" * 64
+        try:  # shape and paths first; the hashes are filled in below
+            p = RepairPatch.model_validate({
+                **data, "id": f"P{f.last_patch + 1:02d}", "output_changing": output_changing or category not in MECHANICAL,
+                "created_at": now(), "file_sha256": zero, "bundle_fingerprint": zero, "resulting_sha256": zero, "plan_fingerprint": zero})
+        except ValidationError as e:
+            raise invalid("schema_invalid", "invalid repair", {"errors": pydantic_errors(e)})
+        old, new, input_sha = _checked(pkg, target_file=p.target_file, edits=p.edits, category=category, output_changing=output_changing,
+                                       working_dir=p.working_dir, target_input=p.target_input_resource)
+        p = p.model_copy(update={"file_sha256": _sha(old), "bundle_fingerprint": bundle_fingerprint(pkg), "resulting_sha256": _sha(new),
+                                 "target_input_sha256": input_sha})
+        p = p.model_copy(update={"plan_fingerprint": plan_fingerprint(p)})
+        composed = composed_fingerprint(old, [*_approved(f, p.target_file), p])
+        p = p.model_copy(update={"composed_plan_fingerprint": composed})
+        if not p.output_changing:
+            p = p.model_copy(update={"status": "approved", "attested_by": AUTO_ATTESTER, "attested_at": now()})
+        for q in f.patches:  # an open proposal for the same lines, or for an older version of the file, is replaced by this one
+            overlaps = any(x.start_line <= y.end_line and y.start_line <= x.end_line for x in q.edits for y in p.edits)
+            if q.status == "proposed" and q.target_file == p.target_file and (overlaps or q.file_sha256 != p.file_sha256):
+                _replace(f, q.model_copy(update={"status": "superseded"}))
+        f.patches.append(p)
+        f.last_patch += 1
+        _save(pkg, f)
+        if p.status == "approved":
+            write_reproduction_notes(pkg)
+        return p
+
+
+def approve_repair(pkg: Package, patch_id: str, *, expected_plan_fingerprint: str, expected_composed_plan_fingerprint: str,
+                   attested_by: str) -> RepairPatch:
+    require_track(pkg)
+    jobs.ensure_idle(pkg)
+    with pkg.locked():
+        f = load(pkg)
+        p = _find(f, patch_id)
+        if p.status != "proposed":
+            raise conflict("patch_stale", f"{patch_id} is {p.status}, not proposed", {"status": p.status})
+        live = {"file_sha256": file_digest(pkg, p.target_file), "bundle_fingerprint": bundle_fingerprint(pkg), "plan_fingerprint": plan_fingerprint(p)}
+        # plan_fingerprint covers file_sha256 and bundle_fingerprint as well as the edits and rationale.
+        drift = [k for k, v in live.items() if v != getattr(p, k)]
+        if expected_plan_fingerprint != p.plan_fingerprint and "plan_fingerprint" not in drift:
+            drift.append("plan_fingerprint")
+        if drift:
+            raise conflict("patch_stale", f"{patch_id} no longer fits: {', '.join(drift)} changed", {"changed": drift})
+        old, new, input_sha = _checked(pkg, target_file=p.target_file, edits=p.edits, category=p.category, output_changing=p.output_changing,
+                                       working_dir=p.working_dir, target_input=p.target_input_resource)
+        composed = composed_fingerprint(old, [*_approved(f, p.target_file), p])
+        drift = [k for k, same in (("resulting_sha256", _sha(new) == p.resulting_sha256), ("target_input_sha256", input_sha == p.target_input_sha256),
+                                   ("composed_plan_fingerprint", composed == expected_composed_plan_fingerprint)) if not same]
+        if drift:
+            raise conflict("patch_stale", f"{patch_id} no longer fits: {', '.join(drift)} changed", {"changed": drift})
+        if not attested_by or not attested_by.strip():
+            raise invalid("invalid_reference", "attested_by must not be empty")
+        p = p.model_copy(update={"status": "approved", "attested_by": attested_by.strip(), "attested_at": now(), "composed_plan_fingerprint": composed})
+        _replace(f, p)
+        _save(pkg, f)
+        write_reproduction_notes(pkg)
+        return p
+
+
+def reject_repair(pkg: Package, patch_id: str) -> RepairPatch:
+    """Reject a proposal, or withdraw an approval. Patches to the file approved later were approved together with a withdrawn
+    one, so they go back to being proposals."""
+    require_track(pkg)
+    jobs.ensure_idle(pkg)
+    with pkg.locked():
+        f = load(pkg)
+        p = _find(f, patch_id)
+        if p.status == "superseded":
+            raise conflict("patch_stale", f"{patch_id} was replaced by a newer proposal", {"status": p.status})
+        for q in _approved(f, p.target_file) if p.status == "approved" else []:
+            if q.id != p.id and q.attested_at >= p.attested_at:
+                _replace(f, q.model_copy(update={"status": "proposed", "attested_by": None, "attested_at": None}))
+        p = p.model_copy(update={"status": "rejected", "attested_by": None, "attested_at": None})
+        _replace(f, p)
+        _save(pkg, f)
+        write_reproduction_notes(pkg)
+        return p
+
+
+# ---------- REPRODUCTION-NOTES.txt ----------
+
+
+def _prose(text: str, lines: list[str]) -> str:
+    """One line, without any of these lines of code (the notes are archived; the authors' code is not ours)."""
+    out = re.sub(rf"[{CONTROL_CHARS}\s]+", " ", text).strip()
+    code = {re.sub(r"\s+", " ", line).strip() for line in lines}
+    for line in sorted((c for c in code if len(c) >= 6), key=len, reverse=True):
+        out = out.replace(line, "[code omitted]")
+    return out
+
+
+def _port_notes(pkg: Package, spec: OriginalCodeSpec | None) -> list[str]:
+    """Every approved translation. Without source lines of the original or of the translation, which can repeat them."""
+    ports = [e for e in spec.entrypoints if e.ported_from and e.port_approved_by] if spec else []
+    if not ports:
+        return []
+    out = ["PORTED SCRIPTS", "", "Translations that were run instead of an author script whose runtime wasn't available. Each was reviewed and approved",
+           "by a person; the translations are in ports/, the originals in inputs/ are unchanged.", ""]
+    for e in ports:
+        lines = [line for rel in (e.ported_from, e.path) if pkg.path(rel).is_file() for line in decode(pkg.path(rel).read_bytes())[0].splitlines()]
+        out += [f"{e.id}  {e.path}", f"  original: {e.ported_from} {e.port_source_sha256}", f"  translation: {e.path} {e.port_sha256}",
+                f"  rationale: {_prose(e.port_rationale or '', lines)}",
+                f"  approved by: {_prose(e.port_approved_by or '', lines)}, {e.port_approved_at.isoformat() if e.port_approved_at else ''}", ""]
+    return out
+
+
+def write_reproduction_notes(pkg: Package) -> str | None:
+    """Write (and register) the disclosure of the approved patches and ported scripts; None if there is nothing to disclose."""
+    f = load(pkg)
+    approved = [p for p in f.patches if p.status == "approved"]
+    ports = _port_notes(pkg, load_spec(pkg))
+    if not approved and not ports and not pkg.path(NOTES).exists():
+        return None
+    code = [line for p in f.patches for e in p.edits for line in (*e.expected_lines, *e.replacement_lines)]
+    lines = ["REPRODUCTION NOTES", "", "Changes made to copies of the authors' code before it was run. The files in inputs/ are unchanged.",
+             "Source lines are not quoted here: line numbers refer to the authors' file with the first hash.", ""]
+    if not approved:
+        lines += ["No changes.", ""]
+    for p in sorted(approved, key=lambda p: (p.target_file, p.id)):
+        ranges = ", ".join(str(e.start_line) if e.start_line == e.end_line else f"{e.start_line}-{e.end_line}"
+                           for e in sorted(p.edits, key=lambda e: e.start_line))
+        lines += [f"{p.id}  {p.target_file}", f"  lines: {ranges}", f"  file: {p.file_sha256} -> {p.resulting_sha256}", f"  category: {p.category}",
+                  f"  output_changing: {'yes' if p.output_changing else 'no'}", f"  rationale: {_prose(p.rationale, code)}",
+                  f"  attested by: {_prose(p.attested_by or '', code)}, {p.attested_at.isoformat() if p.attested_at else ''}", ""]
+    text = "\n".join(lines + ports)
+    if pkg.path(NOTES).is_file() and pkg.path(NOTES).read_bytes() == text.encode() and pkg.load().get("reproduction-notes"):
+        return text
+    with pkg.edit() as m:
+        atomic_write(pkg.path(NOTES), text.encode())
+        pkg.put(m, pkg.describe("reproduction-notes", NOTES, type="file", format="txt", mediatype="text/plain", meta=OtherMeta(kind="export", added_at=now())))
+    return text

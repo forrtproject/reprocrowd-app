@@ -1,0 +1,639 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/original-code.schema.json",
+  "title": "OriginalCodeSpec (original_code.json)",
+  "$defs": {
+    "Blocker": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "no_author_code",
+            "unsupported_language",
+            "missing_runtime",
+            "missing_dependency",
+            "missing_input",
+            "private_data",
+            "license_restricted",
+            "entrypoint_failed",
+            "inaccessible_output",
+            "isolation_unavailable",
+            "rds_requires_sandbox",
+            "unverified_extraction"
+          ],
+          "title": "Code",
+          "type": "string"
+        },
+        "detail": {
+          "title": "Detail",
+          "type": "string"
+        },
+        "entrypoint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Entrypoint"
+        },
+        "target_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Target Ids",
+          "type": "array"
+        },
+        "origin": {
+          "default": "declared",
+          "enum": [
+            "backend",
+            "declared"
+          ],
+          "title": "Origin",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "detail"
+      ],
+      "title": "Blocker",
+      "type": "object"
+    },
+    "EntrypointSpec": {
+      "additionalProperties": false,
+      "description": "A script to run: the authors' own, or (``ported_from``) a translation of one whose runtime isn't available, kept under\nports/. The four ``port_approved_*``/``port_*sha256`` fields are the server's: only POST …/ports/{id}:approve sets them, and\nsaving the configuration keeps them only while the translation, the original and the rationale are the approved ones.",
+      "properties": {
+        "id": {
+          "pattern": "^E\\d{2,}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "path": {
+          "description": "the script: package-relative path of a used input, or its path in the staged workspace; ported: a file under ports/",
+          "title": "Path",
+          "type": "string"
+        },
+        "working_dir": {
+          "default": ".",
+          "description": "relative to the staged workspace",
+          "title": "Working Dir",
+          "type": "string"
+        },
+        "runner": {
+          "enum": [
+            "r_script",
+            "r_markdown",
+            "python_script",
+            "stata_do",
+            "quarto",
+            "jupyter"
+          ],
+          "title": "Runner",
+          "type": "string"
+        },
+        "args": {
+          "description": "passed as separate arguments, never through a shell",
+          "items": {
+            "type": "string"
+          },
+          "title": "Args",
+          "type": "array"
+        },
+        "depends_on": {
+          "description": "entrypoints that must run first",
+          "items": {
+            "type": "string"
+          },
+          "title": "Depends On",
+          "type": "array"
+        },
+        "produces_targets": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Produces Targets",
+          "type": "array"
+        },
+        "required": {
+          "default": true,
+          "title": "Required",
+          "type": "boolean"
+        },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "ported_from": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "ported: package-relative path of the author script that was translated",
+          "title": "Ported From"
+        },
+        "port_rationale": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "ported: why a translation is needed and what differs; required",
+          "title": "Port Rationale"
+        },
+        "port_approved_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "set by the server: who reviewed and approved the translation",
+          "title": "Port Approved By"
+        },
+        "port_approved_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "set by the server",
+          "title": "Port Approved At"
+        },
+        "port_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "set by the server: the translation as approved",
+          "title": "Port Sha256"
+        },
+        "port_source_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "set by the server: the original as approved",
+          "title": "Port Source Sha256"
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "runner"
+      ],
+      "title": "EntrypointSpec",
+      "type": "object"
+    },
+    "ExtractionMapping": {
+      "additionalProperties": false,
+      "description": "Where one target's value is in the outputs of an entrypoint. A lookup, never code.",
+      "properties": {
+        "target_id": {
+          "title": "Target Id",
+          "type": "string"
+        },
+        "entrypoint": {
+          "title": "Entrypoint",
+          "type": "string"
+        },
+        "artifact_relpath": {
+          "description": "file the entrypoint writes, relative to the staged workspace",
+          "title": "Artifact Relpath",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "csv_cell",
+            "tsv_cell",
+            "csv_table",
+            "tsv_table",
+            "json_pointer",
+            "xlsx_cell",
+            "xlsx_table",
+            "html_table",
+            "log_regex",
+            "rds_path",
+            "figure_file"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "selector": {
+          "additionalProperties": true,
+          "title": "Selector",
+          "type": "object"
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "enum": [
+                "%",
+                "proportion"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unit"
+        },
+        "specification_status": {
+          "default": "same",
+          "enum": [
+            "same",
+            "different"
+          ],
+          "title": "Specification Status",
+          "type": "string"
+        },
+        "specification_note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "required when the specification differs from the article's",
+          "title": "Specification Note"
+        },
+        "uses_shipped_intermediate": {
+          "default": false,
+          "title": "Uses Shipped Intermediate",
+          "type": "boolean"
+        },
+        "author": {
+          "default": "human",
+          "enum": [
+            "human",
+            "llm"
+          ],
+          "title": "Author",
+          "type": "string"
+        },
+        "outputs_seen": {
+          "default": false,
+          "description": "the outputs or reported values were visible when the mapping was written",
+          "title": "Outputs Seen",
+          "type": "boolean"
+        },
+        "confirmed_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Confirmed By"
+        },
+        "confirmed_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Confirmed At"
+        },
+        "target_freeze_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "set by the server: the frozen targets the confirmation was given for",
+          "title": "Target Freeze Sha256"
+        },
+        "mapping_fingerprint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "set by the server: hash of everything a confirmation covers",
+          "title": "Mapping Fingerprint"
+        }
+      },
+      "required": [
+        "target_id",
+        "entrypoint",
+        "artifact_relpath",
+        "kind",
+        "selector"
+      ],
+      "title": "ExtractionMapping",
+      "type": "object"
+    },
+    "InputDisclosure": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "private_data",
+            "redaction",
+            "missing_input",
+            "inaccessible_output",
+            "shipped_intermediate"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Path"
+        },
+        "columns": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Columns",
+          "type": "array"
+        },
+        "detail": {
+          "title": "Detail",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "detail"
+      ],
+      "title": "InputDisclosure",
+      "type": "object"
+    },
+    "SourceBundle": {
+      "additionalProperties": false,
+      "description": "Where the authors' code and data came from. The two fingerprints are computed by the server on every save.",
+      "properties": {
+        "source_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Url"
+        },
+        "repository": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Repository"
+        },
+        "record_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Record Id"
+        },
+        "commit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Commit"
+        },
+        "archive_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Archive Name"
+        },
+        "archive_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Archive Sha256"
+        },
+        "bundle_fingerprint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "hash over path and content of every used input",
+          "title": "Bundle Fingerprint"
+        },
+        "license_info": {
+          "$ref": "#/$defs/SourceLicenseInfo"
+        },
+        "disclosures": {
+          "items": {
+            "$ref": "#/$defs/InputDisclosure"
+          },
+          "title": "Disclosures",
+          "type": "array"
+        }
+      },
+      "title": "SourceBundle",
+      "type": "object"
+    },
+    "SourceLicenseInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "declared_license": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "licence the source states for the code/data, as found",
+          "title": "Declared License"
+        },
+        "redistribution_allowed": {
+          "default": "unknown",
+          "enum": [
+            "yes",
+            "no",
+            "restricted",
+            "unknown"
+          ],
+          "title": "Redistribution Allowed",
+          "type": "string"
+        },
+        "license_source_file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "file or page the licence was read from",
+          "title": "License Source File"
+        }
+      },
+      "title": "SourceLicenseInfo",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "original_code.json",
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "author_root": {
+      "default": "inputs",
+      "description": "package folder that becomes the root of the staged workspace",
+      "title": "Author Root",
+      "type": "string"
+    },
+    "staged_paths": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "package-relative input path → path in the staged workspace, where the default is wrong",
+      "title": "Staged Paths",
+      "type": "object"
+    },
+    "source_bundle": {
+      "$ref": "#/$defs/SourceBundle"
+    },
+    "entrypoints": {
+      "items": {
+        "$ref": "#/$defs/EntrypointSpec"
+      },
+      "title": "Entrypoints",
+      "type": "array"
+    },
+    "quarantine_preexisting": {
+      "description": "package-relative paths of author outputs shipped with the code; never staged",
+      "items": {
+        "type": "string"
+      },
+      "title": "Quarantine Preexisting",
+      "type": "array"
+    },
+    "mappings": {
+      "items": {
+        "$ref": "#/$defs/ExtractionMapping"
+      },
+      "title": "Mappings",
+      "type": "array"
+    },
+    "blockers": {
+      "items": {
+        "$ref": "#/$defs/Blocker"
+      },
+      "title": "Blockers",
+      "type": "array"
+    },
+    "allow_localhost": {
+      "default": false,
+      "title": "Allow Localhost",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "source_bundle"
+  ],
+  "type": "object"
+}

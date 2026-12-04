@@ -16,7 +16,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import { applyProfileChange, replaceProfile, configuredProfiles, type ProfileKind, type Profile } from "./profiles";
+import { applyProfileChange, replaceDependencyInstallScope, replaceProfile, replaceSandboxEnforcement, configuredProfiles, type ProfileKind, type Profile } from "./profiles";
 import { parse, stringify } from "smol-toml";
 import * as docling from "./docling";
 import { searchPath, splitCommand, which } from "./processes";
@@ -99,6 +99,8 @@ license = "cc-by-4.0"
 # Runs of the master script (the template's command, in your environment: R, Python, …).
 [run]
 timeout_s = 7200
+enforce_sandbox = true
+dependency_install_scope = "isolated"   # original code: "isolated" (a library in the package folder) or "global" (your own R and Python libraries)
 
 [llm]
 default_profile = "claude"
@@ -211,7 +213,7 @@ export function readUserConfig(): string {
 }
 
 /** Check and save the user's part of the config; the caller restarts the backend. */
-export function writeUserConfig(text: string) {
+function writeUserConfig(text: string) {
   const user = parse(text) as Record<string, any>;
   for (const k of ["server", "database"]) if (k in user) throw new Error(`[${k}] is set by the app; remove it from the backend configuration.`);
   fs.writeFileSync(userConfigFile(), text, { mode: 0o600 }); // it may hold API keys (OpenAlex)
@@ -441,12 +443,45 @@ export async function saveProfile(kind: ProfileKind, name: string, profile: Prof
   const previous = readUserConfig();
   const next = replaceProfile(previous, kind, name, profile);
   await confirm?.(previous, next);
-  return applyProfileChange(previous, next, {
+  return saveConfigChange(previous, next, "profile");
+}
+
+export async function saveSandboxEnforcement(enforce: boolean): Promise<string> {
+  const previous = readUserConfig();
+  const next = replaceSandboxEnforcement(previous, enforce);
+  if (previous === next) return previous;
+  return saveConfigChange(previous, next, "sandbox setting");
+}
+
+export async function saveDependencyInstallScope(scope: Parameters<typeof replaceDependencyInstallScope>[1]): Promise<string> {
+  const previous = readUserConfig();
+  const next = replaceDependencyInstallScope(previous, scope);
+  if (previous === next) return previous;
+  return saveConfigChange(previous, next, "package install location");
+}
+
+export async function saveRawConfig(previous: string, next: string): Promise<void> {
+  await saveConfigChange(previous, next, "configuration");
+}
+
+let configChangePending = false;
+async function withConfigChange<T>(previous: string, change: () => Promise<T>): Promise<T> {
+  if (configChangePending || readUserConfig() !== previous) throw new Error("The backend configuration changed. Reopen Settings and try again.");
+  configChangePending = true;
+  try {
+    return await change();
+  } finally {
+    configChangePending = false;
+  }
+}
+
+function saveConfigChange(previous: string, next: string, subject: string) {
+  return withConfigChange(previous, () => applyProfileChange(previous, next, {
     backup(text) {
       const backup = userConfigFile() + ".bak";
       if (!fs.existsSync(backup)) fs.writeFileSync(backup, text, { mode: 0o600 });
     },
     write: writeUserConfig,
     restart,
-  });
+  }, subject));
 }

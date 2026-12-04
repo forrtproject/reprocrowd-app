@@ -114,6 +114,6 @@ def compare_num(expected: Decimal, reproduced: Decimal, comparator: str, exponen
                "<=": min(rounded) <= max(wanted), ">=": max(rounded) >= min(wanted)}.get(comparator, bool(rounded & wanted))
     if matches:
         return "match", deviation
-    if comparator not in ("<", ">") and deviation <= threshold:
+    if comparator in ("=", "~") and deviation <= threshold:
         return "within", deviation
     return "deviation", deviation

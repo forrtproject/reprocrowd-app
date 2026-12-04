@@ -1,7 +1,7 @@
 // Step 1: the inputs of the reproduction.
 //   The paper's text: its JATS XML from Europe PMC or PLOS, parsed (retrieved by the app; shown here, nothing to choose).
 //   Input files:      the study's published data (POST …/inputs; zip archives are unpacked).
-import { ApiError, host, pkg } from "../api";
+import { ApiError, host, pkg, type Work } from "../api";
 import { countSentences } from "../doc";
 import { ROLES, type AcquireFailure, type Action, type AcquirePreview, type AcquireResult, type Document, type Resource, type Role } from "../types";
 import { choose, confirmDialog, esc, modal, sizeText } from "../util";
@@ -119,6 +119,7 @@ export class InputsStep implements Step {
   /** Imported code can be run by the coding agent while running the analysis is allowed (#91): say so, and offer to
    * turn running off. Nothing is shown when running is already off or no code came in. */
   private async warnAboutCode(added: unknown, source: string) {
+    if (this.w.originalCode) return;
     const st = this.w.app.state;
     const code = (Array.isArray(added) ? added.flat(2) : []).filter((r): r is InputRes => (r as InputRes)?.reprocrowd?.role === "code");
     if (!st.allowExec || !code.length) return;
@@ -249,6 +250,7 @@ export class InputsStep implements Step {
     const unusedCount = unusedTops.reduce((n, r) => n + (deadArchives.includes(r) ? members(r).length : 1), 0);
     const keptUnused = archives.filter((a) => !deadArchives.includes(a)).reduce((n, a) => n + members(a).filter((m) => !m.reprocrowd.used).length, 0);
     const files = this.inputs.filter((r) => !archives.includes(r));
+    const authorCode = this.w.originalCode ? files.filter((r) => r.reprocrowd.role === "code") : [];
     const keptNote = keptUnused ? ` ${keptUnused} unticked file(s) in partly used archives stay: files can't be removed from an archive, only left out.` : "";
     const bulkButtons = `<button id="rp-del-unused" ${locked || !unusedCount ? "disabled" : ""} title="Delete the files that aren't ticked as used; an archive goes when none of its files is used.${keptNote}">Delete unselected${unusedCount ? ` (${unusedCount})` : ""}</button>
          <button id="rp-del-all" ${locked ? "disabled" : ""} title="Delete every input file from the package">Delete all</button>`;
@@ -256,22 +258,35 @@ export class InputsStep implements Step {
       ? `<div class="rp-bulk"><span class="muted small">${files.filter((r) => r.reprocrowd.used).length} of ${files.length} file(s) used${keptUnused ? ` · ${keptUnused} unticked file(s) in partly used archives can only be left out` : ""}</span><span class="spacer"></span>${bulkButtons}</div>`
       : "";
 
+    const doi = ids.doi ?? (app.summary().identifier?.scheme === "doi" ? app.summary().identifier!.value : "");
+    const hasMeta = !!app.meta()?.title;
+    const doiLine = doi
+      ? `<p class="small muted">DOI: <code>${esc(doi)}</code>${hasMeta ? "" : " (metadata not yet fetched)"} · <a href="#" id="rp-link-doi">${hasMeta ? "Change DOI…" : "Fetch / change DOI…"}</a></p>`
+      : `<p class="small muted">No DOI linked — <a href="#" id="rp-link-doi">Link a DOI…</a> to fetch bibliographic metadata from OpenAlex.</p>`;
+
     body.innerHTML = `
     <div class="card">
       <div class="card-head"><h3>The paper's text</h3><span class="ok small">✓ ${ids.pmcid ? `JATS XML from Europe PMC (${esc(ids.pmcid)})` : "Text extracted"}</span></div>
       <p class="small">${contents}</p>
+      ${doiLine}
       <p class="hint">Targets (step 2) and analysis steps (step 3) are extracted from this text and point into it.</p>
     </div>
     <div class="card rp-drop">
       <div class="card-head"><h3>Input files</h3><span class="muted">${counts}</span><span class="spacer"></span>
         <button id="rp-fetch" ${busy ? "disabled" : ""} title="Find data/code repository links in the manuscript and download them here">Fetch supplemental materials…</button>
         <label class="btn primary ${busy ? "disabled" : ""}">Add files…<input type="file" multiple hidden id="rp-add-files" /></label><button id="rp-add-dir" ${busy ? "disabled" : ""}>Add a folder…</button></div>
-      <p class="hint">The study's published data. The analysis is rebuilt from the procedures described in the paper, so the authors' code isn't needed. The backend guesses the role from the file type; notes are passed on to the LLM and the report. Zip archives are unpacked; files in an archive can be left out (unticked) without changing it. You can also drop files here. <b>Fetch supplemental materials…</b> looks for data/code links (Zenodo, GitHub, GitLab, OSF, Figshare) in the manuscript and downloads them here.</p>
+      <p class="hint">${this.w.originalCode ? "Add the data and the authors' analysis scripts. Keep the files needed for the run ticked so Original code (step 4) can scan them." : "The study's published data. The analysis is rebuilt from the procedures described in the paper, so the authors' code isn't needed."} The backend guesses the role from the file type; notes are passed on to the LLM and the report. Zip archives are unpacked; files in an archive can be left out (unticked) without changing it. You can also drop files here. <b>Fetch supplemental materials…</b> looks for data/code links (Zenodo, GitHub, GitLab, OSF, Figshare) in the manuscript and downloads them here.</p>
+      ${this.w.originalCode ? `<div class="original-note">${authorCode.length ? `<details><summary>${authorCode.length} file${authorCode.length === 1 ? "" : "s"} marked as code · ${authorCode.filter((r) => r.reprocrowd.used).length} in use</summary>
+        <ul class="original-findings">${authorCode.map((r) => `<li><code>${esc(r.path)}</code>${r.reprocrowd.used ? "" : " (unticked)"}</li>`).join("")}</ul></details>` : "No files marked as code yet."}</div>` : ""}
       ${toolbar}
       <table class="tbl-list rp-inputs"><thead><tr><th title="Used">Use</th><th>File</th><th>Role</th><th>Note</th><th>Size</th><th></th></tr></thead>
         <tbody>${rows || `<tr><td colspan="6" class="muted">No input files yet.</td></tr>`}</tbody></table>
     </div>${this.fetchList()}`;
 
+    body.querySelector("#rp-link-doi")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      this.openLinkDoiDialog(doi, d instanceof Error ? undefined : d);
+    });
     const add = async (files: File[]) => {
       const added: unknown[] = [];
       await this.w.busy("upload", `Adding ${files.length} file(s)`, async () => {
@@ -353,7 +368,7 @@ export class InputsStep implements Step {
       try {
         const r = (await pkg.patch<Resource>(`/inputs/${encodeURIComponent(name)}`, { [f]: value })) as InputRes;
         this.inputs = this.inputs.map((x) => (x.name === name ? r : x));
-        if (f === "used") this.w.draw();
+        if (f === "used" || f === "role") this.w.draw();
       } catch (err) {
         this.w.setStatus(`Changing ${name} failed: ${(err as Error).message}`, "error");
         this.w.render();
@@ -373,6 +388,121 @@ export class InputsStep implements Step {
           throw err instanceof ApiError && err.code === "in_use" ? await this.inUse(err, false) : err;
         }
       });
+    });
+  }
+
+  private detectDoiInDoc(doc?: Document): string {
+    if (!doc) return "";
+    const parts: string[] = [];
+    for (const sec of doc.sections) {
+      if (sec.title) parts.push(sec.title);
+      for (const p of sec.paragraphs) {
+        for (const s of p.sentences) {
+          parts.push(s.text);
+          if (parts.length >= 40) break;
+        }
+        if (parts.length >= 40) break;
+      }
+      if (parts.length >= 40) break;
+    }
+    const text = parts.join("\n");
+    const raw = (/(?:https?:\/\/(?:dx\.)?doi\.org\/\s*|(?<![\w./-])(?:dx\.)?doi\.org\/\s*|doi\s*:\s*)(10\.\d{4,9}\/[^\s"{}|\\^\[\]`]+)/i.exec(text)
+      ?? /(?<![\w./-])(10\.\d{4,9}\/[^\s"{}|\\^\[\]`]+)/i.exec(text))?.[1] ?? "";
+    let s = raw.trim();
+    if (s.includes("</")) s = s.split("</", 1)[0];
+    while (s) {
+      if (/[.,;:!?'"<]$/.test(s)) { s = s.slice(0, -1); continue; }
+      const last = s[s.length - 1];
+      const open = last === ")" ? "(" : last === "]" ? "[" : last === "}" ? "{" : last === ">" ? "<" : "";
+      if (open && s.split(last).length > s.split(open).length) { s = s.slice(0, -1); continue; }
+      break;
+    }
+    return s.toLowerCase();
+  }
+
+  private openLinkDoiDialog(currentDoi: string, doc?: Document) {
+    const suggested = currentDoi ? "" : this.detectDoiInDoc(doc);
+    const dlg = modal("dlg-new", `<form method="dialog">
+      <h3>${currentDoi ? "Change linked DOI" : "Link paper DOI"}</h3>
+      <p class="hint">Linking the paper's DOI fetches its title, authors, venue, and bibliographic metadata from OpenAlex.</p>
+      <label>DOI of the paper <span class="row"><input name="doi" value="${esc(currentDoi || suggested)}" placeholder="10.1371/journal.pbio.1002106 or https://doi.org/…" spellcheck="false" autofocus /><button type="button" id="ld-lookup">Look up</button></span></label>
+      ${suggested ? `<p class="hint">Suggested from the extracted paper text — edit or clear if this isn't the paper's DOI.</p>` : ""}
+      <div id="ld-work" class="work-box" hidden></div>
+      <p class="nd-error warn-inline" hidden></p>
+      <menu><button value="cancel" formnovalidate>Cancel</button><button value="save" class="primary" id="ld-save" ${currentDoi || suggested ? "" : "disabled"}>Link DOI &amp; fetch metadata</button></menu>
+    </form>`);
+    const doiIn = dlg.querySelector<HTMLInputElement>("[name=doi]")!;
+    const workBox = dlg.querySelector<HTMLElement>("#ld-work")!;
+    const errEl = dlg.querySelector<HTMLElement>(".nd-error")!;
+    const saveBtn = dlg.querySelector<HTMLButtonElement>("#ld-save")!;
+    let work: Work | undefined;
+    let lookedUp = "";
+    let seq = 0;
+    const setErr = (msg: string) => {
+      errEl.textContent = msg;
+      errEl.hidden = !msg;
+    };
+    const lookup = async () => {
+      const raw = doiIn.value.trim();
+      if (!raw || raw === lookedUp) return;
+      lookedUp = raw;
+      const n = ++seq;
+      work = undefined;
+      workBox.hidden = false;
+      workBox.innerHTML = `<span class="muted">Looking up ${esc(raw)} in OpenAlex…</span>`;
+      setErr("");
+      try {
+        const resolved = await host.lookupDoi(raw);
+        if (n !== seq || doiIn.value.trim() !== raw) return;
+        work = resolved;
+      } catch (e) {
+        if (n !== seq || doiIn.value.trim() !== raw) return;
+        workBox.innerHTML = `<span class="warn-inline">${esc((e as Error).message)}</span>`;
+        return;
+      }
+      workBox.innerHTML = `<b class="serif">${esc(work.title ?? "(no title)")}</b><br><span class="small">${esc(work.authors.slice(0, 5).join(", "))}${work.authors.length > 5 ? " et al." : ""}${work.year ? ` (${work.year})` : ""}${work.venue ? ` · <i>${esc(work.venue)}</i>` : ""}</span>`;
+    };
+    doiIn.addEventListener("input", () => {
+      saveBtn.disabled = !doiIn.value.trim();
+      setErr("");
+      if (doiIn.value.trim() !== lookedUp) {
+        lookedUp = "";
+        seq++;
+        work = undefined;
+        if (!doiIn.value.trim()) workBox.hidden = true;
+      }
+    });
+    doiIn.addEventListener("change", () => void lookup());
+    doiIn.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        void lookup();
+      }
+    });
+    dlg.querySelector("#ld-lookup")!.addEventListener("click", () => {
+      lookedUp = "";
+      void lookup();
+    });
+    if (currentDoi || suggested) void lookup();
+    dlg.querySelector<HTMLFormElement>("form")!.addEventListener("submit", async (e) => {
+      if ((e.submitter as HTMLButtonElement | null)?.value !== "save") return;
+      e.preventDefault();
+      const raw = (work?.doi ?? doiIn.value.trim());
+      if (!raw) return;
+      saveBtn.disabled = true;
+      saveBtn.textContent = "Fetching…";
+      setErr("");
+      try {
+        await pkg.put("/metadata", { identifier: raw });
+        await this.w.app.refreshMetadata();
+        dlg.close("save");
+        this.w.setStatus(`Linked DOI ${raw} and fetched OpenAlex metadata.`);
+        this.w.draw();
+      } catch (e2) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = "Link DOI & fetch metadata";
+        setErr((e2 as Error).message);
+      }
     });
   }
 }

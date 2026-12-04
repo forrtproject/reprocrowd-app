@@ -8,13 +8,13 @@ import { Wizard } from "./repro/wizard";
 import { settingsDialog } from "./settings";
 import { loadUiState, UiState } from "./state";
 import type { Document, PackageSummary, Resource } from "./types";
-import { $, esc } from "./util";
+import { $, esc, trackBadge } from "./util";
 
 document.querySelector("#app")!.innerHTML = `
 <header>
   ${brandHtml()}
   <button id="library-btn" class="ghost" title="All reproductions">← Library</button>
-  <span id="paper-title"></span>
+  <div class="package-heading"><span id="paper-title"></span><span id="package-track" hidden></span></div>
   <nav id="route"></nav>
   <button id="settings-btn" title="Settings">⚙ Settings</button>
 </header>
@@ -67,13 +67,30 @@ const wizard = new Wizard({
   refreshSummary: async () => {
     summary = { ...(await pkg.get<PackageSummary>("")), jats: summary?.jats };
   },
+  refreshMetadata: async () => {
+    const [freshSummary, freshInfo, freshMeta] = await Promise.all([
+      pkg.get<PackageSummary>(""),
+      host.info(),
+      pkg.get<any>("/metadata").catch(() => null),
+    ]);
+    summary = { ...freshSummary, jats: summary?.jats, example: summary?.example };
+    info = freshInfo;
+    meta = freshMeta;
+    const title = meta?.title || info.title;
+    $("#paper-title").textContent = title;
+    document.title = `ReproCrowd — ${title}`;
+  },
   meta: () => meta,
   jats: () => summary?.jats ?? "",
   loadDoc,
   status,
 });
 
-$("#settings-btn").addEventListener("click", () => settingsDialog((reconnect) => (reconnect ? location.reload() : status("Settings saved"))));
+$("#settings-btn").addEventListener("click", () => settingsDialog((reconnect) => {
+  if (reconnect) return location.reload();
+  status("Settings saved");
+  if (summary?.track === "original_code") void wizard.render();
+}));
 let leaving = false;
 $("#library-btn").addEventListener("click", async () => {
   if (!restoring) await host.saveState(state).catch(() => {});
@@ -146,6 +163,9 @@ export async function start(id: string) {
     const body = $("#rp-body");
     body.innerHTML = `<div class="opening"><div class="opening-progress" hidden></div></div>`;
     summary = await withProgress($(".opening-progress", body), host.connect());
+    const track = $("#package-track");
+    track.innerHTML = trackBadge(summary.track);
+    track.hidden = false;
     const problems = [...(summary.text_notes ?? []), ...(summary.metadata_error ? [`OpenAlex metadata: ${summary.metadata_error}`] : [])];
     status(problems.join(" "), problems.length ? "error" : "info");
     meta = await pkg.get<any>("/metadata").catch(() => null);

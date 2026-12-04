@@ -4,8 +4,9 @@
 // A GitHub pilot is the lighter, unreviewed alternative: an issue per reproduction, the files of each run in a release.
 import { ApiError, DepositPreview, host, PilotAccount, PilotPreview, PilotRecord, pkg, ZenodoAccount, ZenodoRecord } from "../api";
 import { settingsDialog } from "../settings";
-import type { ArchiveInfo, GithubPilot, Job, PackageSummary, ReportResult, ValidationReport, ZenodoDeposit } from "../types";
+import type { ArchiveInfo, GithubPilot, Job, PackageSummary, PackageVerdict, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
 import { confirmDialog, dataUrl, esc, modal, pilotLabel, showError, sizeText, when } from "../util";
+import { claimCountsHtml, provenanceLabel, verdictBadge } from "./original-code";
 import { packageImage, STATUS_LABEL } from "./run";
 import type { Step, Wizard } from "./wizard";
 
@@ -53,6 +54,9 @@ export class ReportStep implements Step {
   title = "Report & deposit";
   private report?: string;
   private reportResult?: ReportResult;
+  private recordedVerdict?: PackageVerdict;
+  private sourceLicense?: SourceLicenseInfo;
+  private hasRecordedComparison = false;
   private manifest?: { resources?: any[]; reprocrowd: { archive?: ArchiveInfo | null; identifiers?: Record<string, string>; reproduction_id?: string | null } };
   private validation?: ValidationReport;
   private deposits: ZenodoDeposit[] = [];
@@ -76,13 +80,14 @@ export class ReportStep implements Step {
   constructor(private w: Wizard) {}
 
   async load() {
-    const [manifest, deposits, pilots, jobs, validation, report] = await Promise.all([
+    const [manifest, deposits, pilots, jobs, validation, report, spec] = await Promise.all([
       pkg.get<any>("/manifest"),
       pkg.get<ZenodoDeposit[]>("/deposits"),
       pkg.get<GithubPilot[]>("/pilots").catch((e) => e as Error),
       pkg.get<Job[]>("/jobs"),
       pkg.get<ValidationReport>("/validation").catch(() => undefined),
       pkg.text("/report").catch(() => undefined),
+      this.w.originalCode ? pkg.originalCode() : undefined,
     ]);
     this.manifest = manifest;
     this.deposits = deposits;
@@ -90,6 +95,13 @@ export class ReportStep implements Step {
     this.lastRun = jobs.filter((j) => j.type === "run").pop();
     this.validation = validation;
     this.report = report && (await inlineImages(report));
+    if (this.w.originalCode) {
+      this.sourceLicense = spec?.source_bundle.license_info;
+      this.hasRecordedComparison = !!manifest.resources?.some((r: { path: string }) => r.path === "comparison.json");
+      this.recordedVerdict = report && manifest.resources?.some((r: { path: string }) => r.path === "verdict.json")
+        ? await pkg.get<PackageVerdict>("/files/verdict.json").catch(() => undefined)
+        : undefined;
+    }
     const doi = this.doi();
     // A preview for an earlier choice of files that is still on its way is superseded by this one.
     const seq = ++this.pilotSeq;
@@ -130,12 +142,20 @@ export class ReportStep implements Step {
     const errs = this.validation?.errors ?? [];
     const warns = this.validation?.warnings ?? [];
     const server = a?.sandbox ? "the Zenodo sandbox" : "Zenodo";
+    const original = this.w.originalCode;
+    const verdict = this.recordedVerdict;
+    const packageStatus = verdict?.package_status ?? this.reportResult?.package_status;
+    const counts = verdict?.counts ?? this.reportResult?.claim_counts;
+    const provenance = Object.entries(verdict?.provenance_counts ?? {}).filter(([, count]) => count > 0);
+    const comparison = original && verdict ? this.hasRecordedComparison : this.reportResult?.comparison != null;
     const local = localFulltexts(this.manifest?.resources ?? []);
+    const runCheck = this.lastRun ? `Last run: ${this.lastRun.status}${this.lastRun.status === "succeeded" ? "" : " (step 6)"}` :
+      original ? "The authors' scripts ran successfully (step 6)" : "The master script ran successfully (step 6)";
     const checks: [boolean, string, string?][] = [
       local.length
         ? [false, LOCAL_PAPER.zenodo]
         : [!!doi, doi ? `DOI ${doi}` : "The paper has a DOI (the record links to it, and OpenAlex provides its metadata)"],
-      [this.lastRun?.status === "succeeded", this.lastRun ? `Last run: ${this.lastRun.status}${this.lastRun.status === "succeeded" ? "" : " (step 6)"}` : "The master script ran successfully (step 6)"],
+      [this.lastRun?.status === "succeeded", runCheck],
       [!!this.report, "Report created"],
       [!!archive, archive ? `ZIP created ${when(archive.created_at)}` : "ZIP created"],
       [!!a?.creator.name, a?.creator.name ? `Signed as ${a.creator.name}${a.creator.orcid ? ` (ORCID ${a.creator.orcid})` : ""}` : "Your name for the record (Settings)", "you"],
@@ -147,7 +167,8 @@ export class ReportStep implements Step {
     // report and then the ZIP are made again.
     const reportStale = [this.preview, this.pilotPreview].find((p): p is ApiError => p instanceof ApiError && p.code === "report_stale");
     // The same archive with the same files left out is already on Zenodo (the backend would refuse it).
-    const exNow = [...(this.exclude ?? [])].sort().join();
+    const exclusions = new Set(this.excludeList());
+    const exNow = [...exclusions].sort().join();
     const already = archive && this.deposits.find((d) => (d.status === "draft" || d.status === "published") && d.archive_sha256 === archive.sha256 && [...d.exclude].sort().join() === exNow);
     const ready = checks.every(([ok]) => ok) && !!pv && !already && !this.w.running.has("deposit");
     const c = st.compare;
@@ -159,10 +180,16 @@ export class ReportStep implements Step {
       <div class="col-flex">
         <section class="card">
           <h3>Report</h3>
-          <p class="hint">The comparison (rounding ${c.rounding === "reported" ? "as reported" : `${c.rounding} decimals`}, tolerance ${c.threshold} %, as set in step 6), the provenance of every target, the sources, LLM calls, inputs, plan and every file with its hash.</p>
+          <p class="hint">${original ? "Records the verification verdict, target provenance, and any blockers, alongside the comparison when results are available." : `The comparison (rounding ${c.rounding === "reported" ? "as reported" : `${c.rounding} decimals`}, tolerance ${c.threshold} %, as set in step 6), the provenance of every target, the sources, LLM calls, inputs, plan and every file with its hash.`}</p>
           <div class="actions"><button id="rp-report" class="primary" ${this.w.running.has("report") ? "disabled" : ""}>${this.report ? "Regenerate report" : "Create report"}</button>${this.report ? `<button id="rp-report-show">Show file</button>` : ""}</div>
           ${reportStale ? `<p class="warn-inline">The package or its results changed since this report was generated (${esc(reportStale.message.split(";")[0])}). Regenerate the report, then recreate the ZIP, before depositing or submitting a pilot.</p>` : ""}
-          ${this.reportResult ? `<p class="ok">✓ ${this.reportResult.matched} of ${esc(this.reportResult.reproduced.split("/")[1] ?? "?")} match; ${this.reportResult.within} more within tolerance (exploratory) · ${Object.entries(this.reportResult.summary).map(([k, v]) => `${STATUS_LABEL[k as keyof typeof STATUS_LABEL] ?? k}: ${v}`).join(", ")}</p>` : ""}
+          ${original && packageStatus ? `<div class="original-note">${verdictBadge(packageStatus)}
+            ${verdict?.reason ? `<p>${esc(verdict.reason)}</p>` : ""}
+            ${counts ? claimCountsHtml(counts) : ""}
+            ${provenance.length ? `<p class="small">Target provenance · ${provenance.map(([kind, count]) => `${esc(provenanceLabel(kind))} (${count})`).join(" · ")}</p>` : ""}
+            ${comparison ? "" : `<p class="hint">This report has no reproduced results to compare.${packageStatus === "blocked" && this.lastRun?.status !== "succeeded" ? " You can still create a local ZIP." : ""}</p>`}
+          </div>` : ""}
+          ${comparison && this.reportResult?.comparison != null ? `<p class="ok">✓ ${this.reportResult.matched} of ${esc(this.reportResult.reproduced.split("/")[1] ?? "?")} match; ${this.reportResult.within} more within tolerance (exploratory) · ${Object.entries(this.reportResult.summary).map(([k, v]) => `${STATUS_LABEL[k as keyof typeof STATUS_LABEL] ?? k}: ${v}`).join(", ")}</p>` : ""}
         </section>
         <section class="card">
           <h3>Package archive</h3>
@@ -170,6 +197,7 @@ export class ReportStep implements Step {
           ${warns.length ? `<details class="warn-soft"><summary>${warns.length} advisory warning${warns.length === 1 ? "" : "s"} (do not block archiving)</summary><ul>${warns.slice(0, 40).map((w) => `<li><code>${esc(w.stage)}</code> ${esc(w.resource ?? "")} ${esc(w.message)}</li>`).join("")}</ul></details>` : ""}
           <div class="actions"><button id="rp-zip" ${this.report && !this.w.running.has("zip") ? "" : "disabled"}>${archive ? "Recreate ZIP" : "Create ZIP"}</button>${archive ? `<button id="rp-zip-show">Show file</button>` : ""}</div>
           ${archive ? `<p class="small"><code>${esc(archive.path)}</code> · ${sizeText(archive.bytes)} · ${archive.files} files · SHA-256 <code title="${esc(archive.sha256)}">${esc(archive.sha256.slice(0, 12))}…</code></p>` : `<p class="hint">A Frictionless zipped data package: <code>datapackage.json</code> and every file it lists.</p>`}
+          ${original ? this.licenseHint() : ""}
           ${reportStale ? `<p class="warn-inline small">The report is out of date: regenerate it first, then recreate the ZIP.</p>` : stale ? `<p class="warn-inline small">The package changed since the ZIP was made; recreate it before depositing.</p>` : ""}
         </section>
         <section class="card submit-card">
@@ -177,10 +205,10 @@ export class ReportStep implements Step {
           <ul class="checklist">${checks.map(([ok, label, fix]) => `<li class="${ok ? "ok" : "no"}">${ok ? "✓" : "✗"} ${esc(label)}${!ok && fix ? ` <a href="#" data-settings="${fix}">Settings…</a>` : ""}</li>`).join("")}</ul>
           ${pv ? `
           <h4>What is uploaded</h4>
-          <p class="hint">A Zenodo record is public and permanent. The ZIP always holds the targets, plan, script, outputs, comparison and report.</p>
-          <div class="groups">${groups.map(([g, info]) => `<label class="inline"><input type="checkbox" data-group="${esc(g)}" ${this.exclude?.has(g) ? "" : "checked"} /> ${esc(GROUP_LABEL[g] ?? info.description)} <span class="muted small">(${info.resources.length} file${info.resources.length === 1 ? "" : "s"}, ${sizeText(info.bytes)})</span></label>`).join("") || `<span class="muted small">Nothing optional in this package.</span>`}</div>
+          <p class="hint">A Zenodo record is public and permanent. ${original ? "The ZIP includes the targets, verdict and report, with outputs and comparison when available." : "The ZIP always holds the targets, plan, script, outputs, comparison and report."}</p>
+          <div class="groups">${groups.map(([g, info]) => `<label class="inline"><input type="checkbox" data-group="${esc(g)}" ${exclusions.has(g) ? "" : "checked"} ${g === "inputs" && this.inputsRestricted ? "disabled" : ""} /> ${esc(GROUP_LABEL[g] ?? info.description)} <span class="muted small">(${info.resources.length} file${info.resources.length === 1 ? "" : "s"}, ${sizeText(info.bytes)})</span></label>`).join("") || `<span class="muted small">Nothing optional in this package.</span>`}</div>
           ${pv.contents.groups.paper?.resources.length ? `<p class="small ${lic && !pv.contents.default_exclude.includes("paper") ? "ok" : "warn-soft"}">${lic ? `OpenAlex reports the license <b>${esc(lic)}</b> for the paper.` : "OpenAlex reports no license for the paper."} ${pv.contents.default_exclude.includes("paper") ? "Include its material only if you may redistribute it." : "Its material may be redistributed with attribution."}</p>` : ""}
-          ${pv.contents.groups.inputs?.resources.length ? `<p class="hint">Include the input files only if their license allows redistribution (most open data repositories use CC-BY or CC0).</p>` : ""}
+          ${pv.contents.groups.inputs?.resources.length && !this.inputsRestricted ? `<p class="hint">Include the input files only if their license allows redistribution (most open data repositories use CC-BY or CC0).</p>` : ""}
           ${this.fileList(pv)}
           <label>Note for the record (optional) <textarea id="rp-note" rows="2" placeholder="e.g. what didn't reproduce and why">${esc(this.note)}</textarea></label>
           <div class="actions"><button id="rp-deposit" class="primary big" ${ready ? "" : "disabled"}>${this.w.running.has("deposit") ? "Uploading…" : `Upload to ${server} as a draft`}</button><button id="rp-metadata">Show metadata</button></div>
@@ -195,6 +223,7 @@ export class ReportStep implements Step {
     </div>`;
     body.querySelector<HTMLIFrameElement>("#rp-preview")!.srcdoc = this.report ?? `<p style="font:15px 'Source Sans 3',system-ui;color:#6b7280;padding:2em">No report yet.</p>`;
     body.querySelector("#rp-report")!.addEventListener("click", async () => {
+      this.recordedVerdict = undefined;
       const r = await this.w.busy("report", "Creating the report", () => pkg.put<ReportResult>("/report", { rounding: c.rounding, threshold: c.threshold }));
       if (r) {
         this.reportResult = r.data;
@@ -240,7 +269,8 @@ export class ReportStep implements Step {
 
   /** Every file the upload would hold (#91), flagged ones first and named above the list. */
   private fileList(pv: DepositPreview) {
-    const sent = (pv.contents.files ?? []).filter((f) => !f.group || !this.exclude?.has(f.group));
+    const excluded = new Set(this.excludeList());
+    const sent = (pv.contents.files ?? []).filter((f) => !f.group || !excluded.has(f.group));
     if (!sent.length) return "";
     const flagged = sent.filter((f) => f.flags.length);
     const unchecked = sent.filter((f) => !f.checked).length;
@@ -265,7 +295,7 @@ export class ReportStep implements Step {
     const label = busy ? "Submitting…" : same?.status === "partial" ? "Resume the submission" : "Submit this run as a GitHub pilot";
     return `<section class="card submit-card">
       <h3>Pilot on GitHub <span class="badge sandbox" title="public, unreviewed; not a certificate">Unreviewed</span></h3>
-      <p class="hint">A public record to discuss before anything goes to Zenodo: one issue per reproduction in <code>${esc(acct?.repo ?? "")}</code>, and for each run a release with the ZIP, report, comparison, evidence, licences and their SHA-256 hashes. A numeric match is not a scientific certificate. The files left out above are left out here too.</p>
+      <p class="hint">${this.w.originalCode ? `Each reproduction gets an issue in <code>${esc(acct?.repo ?? "")}</code>. Each submitted run gets a release with the ZIP, verdict, report, evidence, licences and comparison if available. The file exclusions above also apply to the release.` : `A public record to discuss before anything goes to Zenodo: one issue per reproduction in <code>${esc(acct?.repo ?? "")}</code>, and for each run a release with the ZIP, report, comparison, evidence, licences and their SHA-256 hashes. A numeric match is not a scientific certificate. The files left out above are left out here too.`}</p>
       <ul class="checklist">${checks.map(([ok, l, fix]) => `<li class="${ok ? "ok" : "no"}">${ok ? "✓" : "✗"} ${esc(l)}${!ok && fix ? ` <a href="#" data-settings="${fix}">Settings…</a>` : ""}</li>`).join("")}</ul>
       ${this.pilotPending ? `<p class="hint">Checking the files for this choice…</p>` : pv ? `<p class="small">${esc(pv.summary)}. Licences: metadata ${esc(pv.licenses.metadata)}, report and outputs ${esc(pv.licenses.outputs)}, new code ${esc(pv.licenses.code)}; third-party material keeps its own (<code>licenses.json</code>).</p>` : this.pilotPreview instanceof Error && !(this.pilotPreview instanceof ApiError && this.pilotPreview.code === "report_stale") ? `<p class="hint">${esc(this.pilotPreview.message)}</p>` : ""}
       ${this.pilotsError ? `<p class="warn-inline small">Couldn't read this package's pilot records: ${esc(this.pilotsError.message)}</p>` : ""}
@@ -331,8 +361,23 @@ export class ReportStep implements Step {
     </li>`;
   }
 
+  private get inputsRestricted() {
+    const allowed = this.sourceLicense?.redistribution_allowed;
+    return allowed === "no" || allowed === "restricted";
+  }
+
+  private licenseHint() {
+    const allowed = this.sourceLicense?.redistribution_allowed ?? "unknown";
+    const declared = this.sourceLicense?.declared_license;
+    const detail = this.inputsRestricted ? "Zenodo and GitHub pilots exclude the authors' data and code." :
+      allowed === "unknown" ? "Check the source terms before including the authors' data or code in a public record." : "";
+    return `<p class="hint">Source redistribution <span class="badge ${allowed === "yes" ? "ok-badge" : "warn-badge"}">${allowed}</span>
+      ${declared ? `<code>${esc(declared)}</code>` : ""} ${detail}</p>`;
+  }
+
   private excludeList() {
-    return this.exclude ? [...this.exclude] : undefined;
+    if (!this.exclude) return undefined;
+    return [...new Set([...this.exclude, ...(this.inputsRestricted ? ["inputs"] : [])])];
   }
 
   private async showMetadata() {

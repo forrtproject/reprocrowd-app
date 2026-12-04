@@ -236,6 +236,20 @@
           "default": null,
           "title": "Unit"
         },
+        "external_id": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "id of this result in the source it was imported from (namespace:id)",
+          "title": "External Id"
+        },
         "id": {
           "pattern": "^T\\d{3,}$",
           "title": "Id",
@@ -269,6 +283,27 @@
         "$ref": "#/$defs/Target"
       },
       "title": "Results",
+      "type": "array"
+    },
+    "target_set_sha256": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "hash of the targets alone (set when they are frozen without a master script)",
+      "title": "Target Set Sha256"
+    },
+    "disabled_targets": {
+      "description": "ids of targets disabled when the targets were frozen",
+      "items": {
+        "type": "string"
+      },
+      "title": "Disabled Targets",
       "type": "array"
     }
   },

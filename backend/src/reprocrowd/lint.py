@@ -312,7 +312,7 @@ def _declared_r_packages(root: Path) -> tuple[bool, set[str]]:
 def _local_py_modules(root: Path, script_paths: list[str]) -> set[str]:
     names = {Path(p).stem for p in script_paths if p.endswith(".py")}
     for p in root.rglob("__init__.py"):
-        if ".git" not in p.parts:
+        if not {".git", ".reprocrowd"} & set(p.relative_to(root).parts):
             names.add(p.parent.name)
     return names
 
@@ -696,7 +696,7 @@ def _check_package_hygiene(pkg: Package, findings: list[CodeFinding]) -> None:
     root = pkg.root.resolve()
     m = pkg.load()
 
-    skip_dirs = {".git", "jobs", "llm-calls", "archive"}
+    skip_dirs = {".git", ".reprocrowd", "jobs", "llm-calls", "archive"}
     for current, dirs, names in os.walk(root):
         dirs[:] = sorted(d for d in dirs if d not in skip_dirs)
         for name in sorted(names):

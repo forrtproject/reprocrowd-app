@@ -16,9 +16,10 @@ import { openInTerminal, searchPath, spawnDetached, splitCommand, which } from "
 import { get, post, request, ResponseType, ServiceError } from "./service";
 import { loadSettings, saveSettings, secretStorageKind, serverOf, setSecret, getSecret, userData, zenodoKey, ZenodoServer } from "./settings";
 import * as updater from "./updater";
+import type { PackageTrack, RunIsolationStatus } from "../renderer/types";
 
 /** Read-only backend endpoints any window may call. */
-const GLOBAL_GETS = new Set(["/v1/health", "/v1/templates", "/v1/llm-profiles", "/v1/agent-profiles", "/v1/zenodo"]);
+const GLOBAL_GETS = new Set(["/v1/health", "/v1/templates", "/v1/llm-profiles", "/v1/agent-profiles", "/v1/zenodo", "/v1/run-isolation"]);
 export const JATS_ONLY = "Only articles with JATS XML full text (the open-access subset of PubMed Central, or PLOS journals) are supported at this time.";
 const EDITORS = ["code", "codium", "cursor", "zed", "subl", "xdg-open"];
 const LONG = 3 * 3600_000; // LLM calls and conversions are synchronous requests bounded by the backend's own timeouts
@@ -413,14 +414,14 @@ export function makeApi(wc: WebContents) {
       return r.canceled ? null : r.filePaths[0];
     },
     /** A package for the paper's DOI, with its JATS XML retrieved and parsed. Undone if that fails. */
-    createPackage: (opts: { doi: string; folder: string }) => track(["create", "metadata", "locate", "download", "parse"], async (p) => {
+    createPackage: (opts: { doi: string; folder: string; track?: PackageTrack }) => track(["create", "metadata", "locate", "download", "parse"], async (p) => {
       const doi = normalizeDoi(opts.doi);
       if (!doi) throw new Error("A DOI is needed: the paper's JATS XML is found through it.");
       const target = path.resolve(opts.folder);
       const existed = fs.existsSync(target);
       if (existed && fs.readdirSync(target).length) throw new Error(`${target} isn't empty; choose another folder.`);
       p.to("create");
-      const created = (await request("POST", "/v1/packages", { json: { path: target, identifier: doi }, timeout: 60_000 })).data as any;
+      const created = (await request("POST", "/v1/packages", { json: { path: target, identifier: doi, track: opts.track ?? "recreation" }, timeout: 60_000 })).data as any;
       try {
         p.to("metadata");
         await request("POST", `/v1/packages/${enc(created.id)}/metadata`, { json: {}, timeout: 60_000 });
@@ -434,29 +435,45 @@ export function makeApi(wc: WebContents) {
       }
       return { id: created.id as string };
     }),
+    /** Detect a DOI in a local paper file (PDF metadata/opening pages, DOCX, Markdown) before creating a package. */
+    detectDoi: async (filePath: string) => post<{ doi: string | null; source: "pdf_metadata" | "text" | null }>("/v1/fulltexts:detect-doi", { path: filePath }, 15_000),
     /** A package from a local paper file (PDF, DOCX or Markdown), with its text parsed (a PDF converted with Docling
-     * when it is installed). No DOI or JATS needed. `notes`: what the user should know about the text, e.g. that
-     * Docling failed, so the PDF's tables came out as plain text. */
-    createPackageFromFile: (opts: { path: string; folder: string }) => track(["create", "upload", "convert", "extract"], async (p) => {
-      const target = path.resolve(opts.folder);
-      const existed = fs.existsSync(target);
-      if (existed && fs.readdirSync(target).length) throw new Error(`${target} isn't empty; choose another folder.`);
-      p.to("create");
-      const created = (await request("POST", "/v1/packages", { json: { path: target }, timeout: 60_000 })).data as any;
-      const notes: string[] = [];
-      try {
-        p.to("upload");
-        await request("POST", `/v1/packages/${enc(created.id)}/fulltexts`, { json: { path: opts.path, name: "ft-local" }, timeout: 300_000 });
-        await ensureText(created.id, p, (msg) => notes.push(msg));
-        p.check();
-      } catch (e) {
-        await request("DELETE", `/v1/packages/${enc(created.id)}`).catch(() => {});
-        if (existed) for (const f of fs.readdirSync(target)) fs.rmSync(path.join(target, f), { recursive: true, force: true });
-        else fs.rmSync(target, { recursive: true, force: true });
-        throw e;
-      }
-      return { id: created.id as string, notes };
-    }),
+     * when it is installed). An optional DOI links the paper and fetches OpenAlex metadata. `notes`: what the user
+     * should know about the text or metadata, e.g. that Docling failed, so the PDF's tables came out as plain text. */
+    createPackageFromFile: (opts: { path: string; folder: string; track?: PackageTrack; doi?: string }) => {
+      const rawDoi = opts.doi?.trim() ?? "";
+      const doi = rawDoi ? normalizeDoi(rawDoi) : "";
+      if (rawDoi && !doi) return Promise.reject(new Error(`“${rawDoi}” doesn't look like a DOI (10.xxxx/…).`));
+      const steps: Step[] = doi ? ["create", "metadata", "upload", "convert", "extract"] : ["create", "upload", "convert", "extract"];
+      return track(steps, async (p) => {
+        const target = path.resolve(opts.folder);
+        const existed = fs.existsSync(target);
+        if (existed && fs.readdirSync(target).length) throw new Error(`${target} isn't empty; choose another folder.`);
+        p.to("create");
+        const created = (await request("POST", "/v1/packages", { json: { path: target, ...(doi ? { identifier: doi } : {}), track: opts.track ?? "recreation" }, timeout: 60_000 })).data as any;
+        const notes: string[] = [];
+        try {
+          if (doi) {
+            p.to("metadata");
+            try {
+              await request("POST", `/v1/packages/${enc(created.id)}/metadata`, { json: {}, timeout: 60_000 });
+            } catch (e) {
+              notes.push(`Could not fetch OpenAlex metadata for ${doi} (${(e as Error).message}). The DOI is linked and you can retry later.`);
+            }
+          }
+          p.to("upload");
+          await request("POST", `/v1/packages/${enc(created.id)}/fulltexts`, { json: { path: opts.path, name: "ft-local" }, timeout: 300_000 });
+          await ensureText(created.id, p, (msg) => notes.push(msg));
+          p.check();
+        } catch (e) {
+          await request("DELETE", `/v1/packages/${enc(created.id)}`).catch(() => {});
+          if (existed) for (const f of fs.readdirSync(target)) fs.rmSync(path.join(target, f), { recursive: true, force: true });
+          else fs.rmSync(target, { recursive: true, force: true });
+          throw e;
+        }
+        return { id: created.id as string, notes };
+      });
+    },
     /** What the window's creation or opening of a package is doing (null when there is none): for its progress bar. */
     textProgress: async () => running?.snapshot() ?? null,
     /** Cancel the window's creation of a package: it stops when the running step ends, and is undone. */
@@ -556,6 +573,12 @@ export function makeApi(wc: WebContents) {
     /** Whether a profile's command is installed; no model call. */
     commandFound: async (command: string) => !!which(String(command ?? "").trim()),
     saveProfile: (kind: Parameters<typeof backend.saveProfile>[0], name: string, profile: Parameters<typeof backend.saveProfile>[2]) => backend.saveProfile(kind, name, profile, (previous, next) => confirmCommands(win(), changedCommands(previous, next))),
+    saveSandboxEnforcement: async (enforce: boolean) => {
+      const isolation = await get<RunIsolationStatus>("/v1/run-isolation");
+      if (!isolation.active_on_platform) throw new Error(`OS sandbox enforcement is inactive on ${isolation.platform}.`);
+      return backend.saveSandboxEnforcement(enforce);
+    },
+    saveDependencyInstallScope: (scope: Parameters<typeof backend.saveDependencyInstallScope>[0]) => backend.saveDependencyInstallScope(scope),
     runningJobs: async () => get<any[]>("/v1/jobs"),
     /** `repo` as typed in Settings ("" = the default pilots repository, as Save would store it); omitted = the saved one. */
     checkGithubToken: async (repo?: string) => {
@@ -576,9 +599,9 @@ export function makeApi(wc: WebContents) {
     confirmSettings: async (patch: Parameters<typeof saveSettings>[0], backendConfig?: string) =>
       preconfirmCommands(win(), [...settingsCommands(loadSettings(), patch), ...(backendConfig === undefined ? [] : changedCommands(backend.readUserConfig(), backendConfig))]),
     saveBackendConfig: async (text: string) => {
-      await confirmCommands(win(), changedCommands(backend.readUserConfig(), text));
-      backend.writeUserConfig(text);
-      await backend.restart();
+      const previous = backend.readUserConfig();
+      await confirmCommands(win(), changedCommands(previous, text));
+      await backend.saveRawConfig(previous, text);
     },
     backendStatus: async () => backend.status(),
     backendLog: async () => backend.logTail(200),

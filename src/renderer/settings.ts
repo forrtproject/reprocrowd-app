@@ -2,6 +2,9 @@
 // the app's backend (status, output, its configuration: LLM and agent profiles, OpenAlex), and updates.
 import { profileEditor } from "./profiles";
 import { Config, host, UpdateStatus } from "./api";
+import { sandboxControls, sandboxPlatform } from "./isolation";
+import { infoPopup } from "./repro/original-code";
+import type { DependencyInstallScope, RunIsolationStatus } from "./types";
 import { confirmDialog, esc, modal, showError } from "./util";
 
 const ZENODO = { zenodo: "https://zenodo.org", sandbox: "https://sandbox.zenodo.org" } as const;
@@ -66,6 +69,17 @@ export async function settingsDialog(onSaved: (changed: boolean) => void, focus?
       <p class="backend-line small"></p>
       <div class="actions"><button type="button" id="be-restart">Restart</button><button type="button" id="be-log">Show output</button><button type="button" id="be-profiles">Coding and extraction profiles…</button></div>
       <pre class="log" id="be-log-text" hidden></pre>
+      <div class="sandbox-setting">
+        <label class="inline"><input type="checkbox" id="be-enforce-sandbox" aria-describedby="be-isolation" disabled /> Enforce OS sandbox for original-code runs</label>
+        <p id="be-isolation" class="hint" aria-live="polite">Checking sandbox status…</p>
+        <label>Package install location
+          <select id="be-dependency-install-scope" aria-describedby="be-dependency-install-hint" disabled>
+            <option value="isolated">Per-package library (recommended)</option>
+            <option value="global">Global R &amp; Python library</option>
+          </select>
+        </label>
+        <p id="be-dependency-install-hint" class="hint" aria-live="polite"></p>
+      </div>
       <details ${focus === "backend" ? "open" : ""}><summary>Configuration: LLM and coding-agent profiles, OpenAlex</summary>
         <p class="hint">TOML, as in the backend's <code>config.example.toml</code>, without <code>[server]</code> and <code>[database]</code> (the app sets those). LLM calls and the coding agent run the commands configured here, e.g. Claude Code (<code>claude</code>) on your PATH.</p>
         <textarea class="mono big" name="becfg" spellcheck="false">${esc(cfg.backendConfig)}</textarea>
@@ -171,6 +185,84 @@ export async function settingsDialog(onSaved: (changed: boolean) => void, focus?
   });
 
   // ---------- backend ----------
+  const rawConfig = q<HTMLTextAreaElement>("[name=becfg]");
+  const enforce = q<HTMLInputElement>("#be-enforce-sandbox");
+  const installScope = q<HTMLSelectElement>("#be-dependency-install-scope");
+  const installHint = q<HTMLElement>("#be-dependency-install-hint");
+  let isolation: RunIsolationStatus | undefined;
+  let isolationError = "";
+  let savingIsolation: "sandbox" | "scope" | undefined;
+  let isolationChanged = false;
+  let isolationSeq = 0;
+  const rawConfigEdited = () => rawConfig.value !== cfg.backendConfig.replace(/\r\n?/g, "\n");
+  const showIsolation = () => {
+    const controls = sandboxControls(isolation);
+    if (savingIsolation !== "sandbox") enforce.checked = controls.checked;
+    if (savingIsolation !== "scope") installScope.value = isolation?.dependency_install_scope ?? "isolated";
+    enforce.disabled = !!savingIsolation || !controls.editable || rawConfigEdited();
+    installScope.disabled = !!savingIsolation || !isolation?.dependency_install_scope || rawConfigEdited();
+    installHint.innerHTML = !isolation ? esc(isolationError || "Checking backend settings…")
+      : !isolation.dependency_install_scope ? "This backend does not support configuring the install location."
+      : rawConfigEdited() ? "Save or undo edits in the raw configuration to change this setting."
+      : `Used when installing missing R and Python packages for original-code runs. <a href="#" id="be-scope-info">How it works…</a>`;
+    installHint.querySelector("#be-scope-info")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      infoPopup("Package install location", `
+        <p><b>Per-package library (recommended)</b> installs R and Python packages into <code>.reprocrowd/libs/</code> inside each package folder. Runs mount it read-only, your global libraries stay clean, and it is never included in published archives.</p>
+        <p><b>Global R &amp; Python library</b> installs into your user library so packages can be reused across papers.</p>
+        <p class="hint">Changing this setting saves it to the backend configuration and restarts the backend.</p>`);
+    });
+    const line = q("#be-isolation");
+    if (!isolation) {
+      line.textContent = isolationError || "Checking sandbox status…";
+      return;
+    }
+    const platform = sandboxPlatform(isolation.platform);
+    const capability = !controls.editable ? `Inactive on ${platform}`
+      : !isolation.enforce_sandbox ? "Sandbox off"
+      : isolation.available ? `Active on ${platform}` : "Sandbox unavailable";
+    const active = controls.editable && isolation.available && isolation.enforce_sandbox;
+    const badgeCls = active ? "ok-badge" : "warn-badge";
+    const statusText = rawConfigEdited() && controls.editable
+      ? "Save or undo raw configuration edits to change this."
+      : active
+        ? "Blocks writes outside the workspace, private folders, and network access."
+        : !controls.editable
+          ? "Original-code runs execute without an OS sandbox on this platform."
+          : !isolation.enforce_sandbox
+            ? "Enforcement is off; original-code runs execute without OS confinement."
+            : "The OS sandbox is unavailable here; runs require explicit per-run confirmation.";
+    line.innerHTML = `<span class="badge ${badgeCls}">${esc(capability)}</span>
+      ${statusText}
+      <a href="#" id="be-sandbox-info">Sandbox details…</a>`;
+    line.querySelector("#be-sandbox-info")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      const iso = isolation!;
+      const risks = iso.residual_risks?.length
+        ? `<h4>Limits</h4><ul class="original-findings">${iso.residual_risks.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>`
+        : "";
+      infoPopup("OS sandbox details", `
+        <div class="kv">
+          <span>Platform</span><span>${esc(platform)}</span>
+          <span>Backend</span><code>${esc(iso.backend)}</code>
+          <span>Enforcement</span><span>${!controls.editable ? `Inactive on ${esc(platform)}` : iso.enforce_sandbox ? "On" : "Off"}</span>
+          <span>Status</span><span>${esc(iso.detail)}</span>
+        </div>
+        ${risks}
+        <p class="hint">Changing the toggle saves it to the backend configuration and restarts the backend.</p>`);
+    });
+  };
+  const refreshIsolation = async (running: boolean) => {
+    const seq = ++isolationSeq;
+    isolation = undefined;
+    isolationError = "";
+    showIsolation();
+    const result = running ? await host.runIsolation().catch((e) => e as Error) : new Error("Start the backend to read these settings.");
+    if (seq !== isolationSeq) return;
+    if (result instanceof Error) isolationError = result.message;
+    else isolation = result;
+    showIsolation();
+  };
   const showBackend = async () => {
     const st = await host.backendStatus().catch(() => cfg.backend);
     const where = { bundled: "bundled with the app", development: "development checkout", custom: "custom start command" } as const;
@@ -180,8 +272,40 @@ export async function settingsDialog(onSaved: (changed: boolean) => void, focus?
         : st.state === "starting"
           ? "Starting…"
           : `<span class="warn-inline">${st.state === "failed" ? "Couldn't start" : "Not running"}</span>${st.message ? `: ${esc(st.message.split("\n")[0])}` : ""}`;
+    await refreshIsolation(st.state === "running");
   };
   showBackend();
+  rawConfig.addEventListener("input", showIsolation);
+  const saveRunSetting = async (setting: "sandbox" | "scope", save: () => Promise<string>) => {
+    if (savingIsolation || rawConfigEdited()) return showIsolation();
+    savingIsolation = setting;
+    showIsolation();
+    try {
+      if ((await host.runningJobs()).length && !(await confirmDialog("Restart the backend?", "<p>Running jobs will stop and be recorded as interrupted.</p>", "Stop jobs and save"))) return;
+      if (!dlg.open || rawConfigEdited()) return;
+      q(setting === "scope" ? "#be-dependency-install-hint" : "#be-isolation").textContent = "Saving and restarting…";
+      const text = await save();
+      if (!rawConfigEdited()) rawConfig.value = text;
+      cfg.backendConfig = text;
+      if (dlg.open) isolationChanged = true;
+      else onSaved(false);
+    } catch (e) {
+      showError(setting === "scope" ? "Saving the package install location" : "Saving OS sandbox enforcement", e);
+    } finally {
+      savingIsolation = undefined;
+      if (dlg.open) await showBackend();
+    }
+  };
+  enforce.addEventListener("change", () => {
+    if (!sandboxControls(isolation).editable) return showIsolation();
+    const checked = enforce.checked;
+    return saveRunSetting("sandbox", () => host.saveSandboxEnforcement(checked));
+  });
+  installScope.addEventListener("change", () => {
+    if (!isolation?.dependency_install_scope) return showIsolation();
+    const scope = installScope.value as DependencyInstallScope;
+    return saveRunSetting("scope", () => host.saveDependencyInstallScope(scope));
+  });
   q("#be-restart").addEventListener("click", async (e) => {
     const b = e.target as HTMLButtonElement;
     b.disabled = true;
@@ -197,6 +321,7 @@ export async function settingsDialog(onSaved: (changed: boolean) => void, focus?
   });
   q("#be-reset").addEventListener("click", () => {
     q<HTMLTextAreaElement>("[name=becfg]").value = cfg.defaultBackendConfig;
+    showIsolation();
   });
   q("#be-save").addEventListener("click", async (e) => {
     const b = e.target as HTMLButtonElement;
@@ -278,6 +403,9 @@ export async function settingsDialog(onSaved: (changed: boolean) => void, focus?
   upd.install.addEventListener("click", () => host.installUpdate().catch((err) => showError("Installing the update", err)));
   upd.page.addEventListener("click", () => updUrl && host.openUrl(updUrl).catch((err) => showError("Opening the release page", err)));
   dlg.addEventListener("close", () => window.clearTimeout(updPoll));
+  dlg.addEventListener("close", () => {
+    if (isolationChanged && dlg.returnValue !== "save") onSaved(false);
+  });
 
   if (focus) dlg.querySelector(`#set-${focus === "zenodo" ? "you" : focus}`)?.scrollIntoView();
 

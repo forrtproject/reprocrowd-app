@@ -44,7 +44,7 @@ _DEAD_PROXY = "http://127.0.0.1:9"
 _SANDBOX_PROFILE = '(version 1)(allow default)(deny network*)(allow network* (local ip "localhost:*"))'
 _RUNTIME_CACHE_NAMES = frozenset({".RData", ".Rhistory", ".DS_Store", "Thumbs.db"})
 _RUNTIME_CACHE_DIRS = frozenset({"__pycache__", ".Rproj.user", ".ipynb_checkpoints"})
-_SKIP_WALK_DIRS = frozenset({".git", "jobs", "llm-calls", "archive"})
+_SKIP_WALK_DIRS = frozenset({".git", ".reprocrowd", "jobs", "llm-calls", "archive"})
 _TIME_OF_DAY = re.compile(r"\b\d{1,2}:\d{2}:\d{2}\b|\b\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}")
 _PDF_STAMPS = re.compile(rb"/(?:CreationDate|ModDate)\s*\([^)]*\)|/ID\s*\[[^\]]*\]")
 _PDF_STREAM = re.compile(rb"<<(.*?)>>\s*stream\r?\n(.*?)endstream", re.DOTALL)
@@ -149,10 +149,13 @@ def _preserve_user_libs(argv: list[str], base_env: dict[str, str]) -> dict[str, 
     return preserved
 
 
-def _prepare_clean_env(argv: list[str], scratch: Path) -> tuple[dict[str, str], RunIsolation]:
+def _prepare_clean_env(argv: list[str], scratch: Path, *,
+                       preserved: dict[str, str] | None = None,
+                       means: Literal["namespace", "sandbox", "proxy"] | None = None) -> tuple[dict[str, str], RunIsolation]:
     """Build deterministic clean-room env vars while keeping already-installed user R/Python libraries readable."""
     base = jobs.job_env(base=childenv.for_script())
-    preserved = _preserve_user_libs(argv, base)
+    if preserved is None:
+        preserved = _preserve_user_libs(argv, base)
     home = scratch / "home"
     tmp = scratch / "tmp"
     cache = scratch / "cache"
@@ -164,7 +167,8 @@ def _prepare_clean_env(argv: list[str], scratch: Path) -> tuple[dict[str, str], 
     (mpl / "matplotlibrc").write_text("backend: Agg\nsvg.hashsalt: reprocrowd\n", encoding="utf-8")
 
     loc = _clean_locale()
-    means = network_means()
+    if means is None:
+        means = network_means()
     env: dict[str, str] = {
         "TZ": "UTC",
         "LC_ALL": loc,
@@ -262,7 +266,8 @@ def classify_failure(log_text: str, network_denied_by: str | None = None) -> lis
 def frozen_targets(pkg: Package) -> list[Target]:
     """The targets the code was written against (results_schema.json from the script step)."""
     if not pkg.path("results_schema.json").exists():
-        raise conflict("script_missing", "create the master script first (PUT …/script)")
+        track_a = pkg.load().reprocrowd.track == "original_code"
+        raise conflict("script_missing", "freeze the targets first (POST …/targets:freeze)" if track_a else "create the master script first (PUT …/script)")
     return ResultsSchema.model_validate(pkg.read_json("results_schema.json")).results
 
 
@@ -458,7 +463,9 @@ def _compare_runs(run1_bytes: bytes | None, run1_outputs: dict[str, str],
                             summary=f"Two runs produced different outputs ({len(diffs)} difference(s)). Check for unseeded randomness or timestamps.")
 
 
-def start(pkg: Package, runs: int = 1) -> Job:
+def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
+    if pkg.load().reprocrowd.track == "original_code":
+        return start_original_code(pkg, runs=runs, allow_unconfined=allow_unconfined)
     tpl = current_template(pkg)
     if tpl is None:
         raise conflict("script_missing", "create the master script first (PUT …/script)")
@@ -545,6 +552,12 @@ def start(pkg: Package, runs: int = 1) -> Job:
                       cleanup=lambda: shutil.rmtree(scratch, ignore_errors=True))
 
 
+def start_original_code(pkg: Package, *, runs: int = 1, allow_unconfined: bool = False) -> Job:
+    from .original_code_run import start
+
+    return start(pkg, runs=runs, allow_unconfined=allow_unconfined)
+
+
 # Other names for a template's program. On Windows, Python is usually `python` or the `py` launcher; `python3` there
 # may be only the Microsoft Store's stand-in, which asks to install Python instead of running the script.
 ALTERNATIVES: dict[str, list[list[str]]] = {"python3": [["python3"], ["python"], ["py", "-3"]]}
@@ -616,15 +629,16 @@ def load_plan(pkg: Package) -> AnalysisPlan | None:
 
 def comparison(pkg: Package, st: CompareSettings) -> Comparison:
     targets = frozen_targets(pkg)
+    track_a = pkg.load().reprocrowd.track == "original_code"
     if not pkg.path(RESULTS).exists():
-        raise conflict("results_missing", f"{RESULTS} doesn't exist; run the master script first")
+        raise conflict("results_missing", f"{RESULTS} doesn't exist; run the {'authors’ code' if track_a else 'master script'} first")
     try:
         raw: Any = pkg.read_json(RESULTS)
     except ValueError as e:
         raw = {"error": str(e)}
     result = compare(targets, raw, st, root=pkg.root)
     result.basis = ComparisonBasis(results_sha256=evidence.digest(pkg, RESULTS), results_schema_sha256=evidence.digest(pkg, "results_schema.json"), created_at=now())
-    plan = load_plan(pkg)
+    plan = None if track_a else load_plan(pkg)  # original code has entrypoints, not a plan
     _, warnings, _ = check_output(raw, targets, plan, root=pkg.root)
-    result.output_warnings = warnings + ([] if plan else [NO_PLAN])
+    result.output_warnings = warnings + ([] if plan or track_a else [NO_PLAN])
     return result

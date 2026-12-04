@@ -23,9 +23,17 @@ def run(client, pkg):
 def test_track(client, pkg, tmp_path):
     assert client.get(f"/v1/packages/{pkg}").json()["track"] == "recreation"
     path = tmp_path / "original"
-    problem(client.post("/v1/packages", json={"path": str(path), "track": "original_code"}), 422, "track_unavailable")
-    assert not path.exists()
+    r = client.post("/v1/packages", json={"path": str(path), "track": "original_code"})
+    assert r.status_code == 201 and r.json()["track"] == "original_code" and (path / "datapackage.json").is_file()
     from reprocrowd.package import Registry
+    Registry().remove(r.json()["id"])  # adopting keeps the stored track; asking for the other one is refused
+    problem(client.post("/v1/packages", json={"path": str(path), "adopt": True, "track": "recreation"}), 409, "track_mismatch")
+    again = client.post("/v1/packages", json={"path": str(path), "adopt": True, "track": "original_code"})
+    assert again.status_code == 201 and again.json()["track"] == "original_code"
+    recreation = Registry().get(pkg).root
+    Registry().remove(pkg)
+    problem(client.post("/v1/packages", json={"path": str(recreation), "adopt": True, "track": "original_code"}), 409, "track_mismatch")
+    assert client.post("/v1/packages", json={"path": str(recreation), "adopt": True}).json()["id"] == pkg
     package = Registry().get(pkg)
     raw = package.read_json("datapackage.json")
     raw["reprocrowd"].pop("track")

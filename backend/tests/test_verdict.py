@@ -1,0 +1,192 @@
+"""The verdict's two decision tables as pure functions, and how numbers and tables match."""
+from itertools import product
+
+import pytest
+
+from reprocrowd import verdict
+from reprocrowd.compare import compare
+from reprocrowd.schemas.comparison import CompareSettings
+from reprocrowd.schemas.curation import Target
+from reprocrowd.schemas.exports import OutputResult
+from reprocrowd.verdict import ClaimFacts, PackageFacts, decide_claim, decide_package
+
+OK = {"verified", "verified_within_rounding"}
+
+
+# ---------- one claim ----------
+
+
+FACTS = dict(
+    invalid=[None, "stale"], blocker=[None, ("missing_runtime", "Stata is unavailable.")],
+    unverified=[None, ("copied_from_workspace", "copied"), ("incomplete_table_extraction", "cells")],
+    provenance=["unmodified_author_code", "technical_adaptation", "code_correction", "translated", "reconstructed", None],
+    shipped_intermediate=[False, True], different=[None, "other sample"], figure=[None, "pending", "match", "mismatch"],
+    row=["match", "within", "deviation", "missing", "unparsable", "figure", None],
+    basis=["exact", "rounded", "tie", "bound_satisfied", "categorical_exact", None])
+
+
+def test_every_claim_gets_the_first_tier_that_applies():
+    for values in product(*FACTS.values()):
+        f = ClaimFacts(**dict(zip(FACTS, values)))
+        d = decide_claim(f)
+        assert d.status in verdict.STATUSES and d.reason and (d.status == "unverifiable_blocked") == (d.code is not None)
+        if f.invalid:
+            assert (d.tier, d.status, d.code) == (1, "unverifiable_blocked", "stale_or_invalid")
+        elif f.blocker:
+            assert (d.tier, d.status, d.code) == (2, "unverifiable_blocked", f.blocker[0])
+        elif f.unverified:
+            assert (d.tier, d.status, d.code) == (3, "unverifiable_blocked", f.unverified[0])
+        elif f.row in (None, "missing", "unparsable"):
+            assert (d.tier, d.status) == (3, "unverifiable_blocked")
+        elif f.shipped_intermediate:
+            assert (d.tier, d.status) == (4, "different_specification")
+        elif f.different:
+            assert (d.tier, d.status) == (5, "different_specification") and f.different in d.reason
+        # whatever else is true, these can never come out verified
+        if d.status in OK:
+            assert f.provenance in ("unmodified_author_code", "technical_adaptation", "code_correction", "translated") and not f.shipped_intermediate and not f.different
+            assert f.row in ("match", "figure") and (f.figure == "match" if f.row == "figure" else f.basis is not None)
+            assert (d.status == "verified_within_rounding") == (d.basis in ("rounded", "tie"))
+        if d.status == "failed_verification":
+            assert d.reason == "did not reproduce in this environment" and d.basis is None
+            assert f.row in ("deviation", "within") or (f.row == "figure" and f.figure == "mismatch")
+
+
+def test_figures_need_an_attestation():
+    figure = dict(row="figure", basis=None)
+    assert decide_claim(ClaimFacts(figure="pending", **figure)).code == "figure_pending_visual"
+    assert decide_claim(ClaimFacts(figure="mismatch", **figure)).status == "failed_verification"
+    d = decide_claim(ClaimFacts(figure="match", **figure))
+    assert (d.status, d.basis) == ("verified", "figure_attested")
+
+
+# ---------- the package ----------
+
+
+def package_states():
+    for total in range(4):
+        for verified, rounded, different, failed in product(range(total + 1), repeat=4):
+            unverifiable = total - verified - rounded - different - failed
+            if unverifiable < 0:
+                continue
+            for blocked in range(unverifiable + 1):
+                for problem, no_code, has_run, confined, determinism, compat, other, documented in product(
+                        (None, "stale"), (None, "no_author_code"), (True, False), (True, False, None),
+                        ("identical", "numerically_close", "different", "failed", None), (False, True), (False, True), (False, True)):
+                    yield PackageFacts(problem, no_code, total, verified, rounded, different, unverifiable, failed, blocked, has_run, confined,
+                                       determinism, compat, other, documented)
+
+
+def conditions(f: PackageFacts) -> dict[str, bool]:
+    """Each status's condition stated in full, without relying on the order of the rules."""
+    ok, sound = f.verified + f.rounded, f.has_run and f.confined is True and f.determinism == "identical" and not f.other_provenance
+    blocked = f.no_code is not None or (f.total > 0 and f.blocked == f.total)
+    live = f.problem is None and not blocked
+    every = f.total >= 1 and ok == f.total
+    return {
+        "stale_or_invalid": f.problem is not None,
+        "blocked": f.problem is None and blocked,
+        "failed_reproduction": live and f.failed >= 1,
+        "inconclusive": live and f.failed == 0 and (f.total == 0 or not sound or ok == 0),
+        "reproduced_original": live and sound and every and not f.compat and not f.documented,
+        "reproduced_with_technical_adaptations": live and sound and every and f.compat and not f.documented,
+        "reproduced_with_code_corrections": live and sound and every and f.documented,
+        "partial_reproduction": live and sound and f.failed == 0 and 1 <= ok < f.total,
+    }
+
+
+def test_package_verdict_is_total_and_mutually_exclusive():
+    seen = set()
+    for f in package_states():
+        holds = [k for k, v in conditions(f).items() if v]
+        status, reason = decide_package(f)
+        assert holds == [status] and reason, f
+        seen.add(status)
+    assert seen == set(verdict.PACKAGE_LABEL)
+
+
+@pytest.mark.parametrize("f,status", [
+    (PackageFacts(total=1, verified=1, confined=False), "inconclusive"),
+    (PackageFacts(total=1, verified=1, confined=None), "inconclusive"),  # fails closed
+    (PackageFacts(total=1, verified=1, determinism=None), "inconclusive"),  # one run
+    (PackageFacts(total=2, verified=1, failed=1, confined=False), "failed_reproduction"),
+    (PackageFacts(total=2, verified=1, failed=1, documented=True), "failed_reproduction"),
+    (PackageFacts(total=1, verified=1, documented=True, compat=True), "reproduced_with_code_corrections"),
+    (PackageFacts(total=1, verified=1, documented=True, confined=False), "inconclusive"),
+    (PackageFacts(total=1, verified=1, documented=True, determinism="different"), "inconclusive"),
+    (PackageFacts(total=2, verified=1, unverifiable=1, documented=True), "partial_reproduction"),
+    (PackageFacts(total=2, different=2), "inconclusive"),
+    (PackageFacts(total=2, unverifiable=2, blocked=1), "inconclusive"),
+    (PackageFacts(total=2, unverifiable=2, blocked=2, confined=False), "blocked"),
+    (PackageFacts(total=0, no_code="no_author_code", has_run=False), "blocked"),
+    (PackageFacts(total=0), "inconclusive"),
+    (PackageFacts(problem="edited", no_code="no_author_code"), "stale_or_invalid"),
+])
+def test_package_edge_cases(f, status):
+    assert decide_package(f)[0] == status
+
+
+# ---------- match basis ----------
+
+
+def number(printed, **kw):
+    return Target.model_validate({"id": "T001", "type": "number", "description": "d", "unreferenced": True, "note": "n", "expected": printed} | kw)
+
+
+@pytest.mark.parametrize("printed,kw,value,unit,basis", [
+    ("0.17", {}, 0.17, None, "exact"),
+    ("0.170", {}, 0.17, None, "exact"),
+    ("0.17", {}, 0.1712, None, "rounded"),
+    ("2.67", {}, 2.675, None, "tie"), ("2.68", {}, 2.675, None, "tie"),
+    ("<.001", {}, 0.00004, None, "bound_satisfied"), (">2", {}, 2.5, None, "bound_satisfied"),
+    ("<=0.05", {}, 0.05, None, "bound_satisfied"), (">=3", {}, 3, None, "bound_satisfied"),
+    ("6.3", {"unit": "%"}, 0.063, "proportion", "exact"), ("6.3", {"unit": "%"}, 0.0632, "proportion", "rounded"),
+    ("6.3", {"unit": "percent"}, 6.3, "%", "exact"),
+    ("120", {}, 120, None, "exact"), ("1.2e3", {}, 1212, None, "rounded"),
+])
+def test_number_basis(printed, kw, value, unit, basis):
+    t, out = number(printed, **kw), OutputResult(id="T001", value=value, unit=unit)
+    row, = compare([t], {"results": [out.model_dump()]}, CompareSettings(threshold=0)).rows
+    assert row.status == "match"
+    assert verdict.number_basis(t, out) == basis
+    assert decide_claim(ClaimFacts(row=row.status, basis=basis)).status == ("verified_within_rounding" if basis in ("rounded", "tie") else "verified")
+
+
+@pytest.mark.parametrize("raw,bound", [("<.05", True), ("≤ .05", True), ("~0.05", True), (">1", True), ("0.05", False), ("=0.05", False), (0.05, False), ("text", False)])
+def test_bounds_in_the_output_are_no_values(raw, bound):
+    assert verdict._is_bound(raw) is bound
+
+
+def table(rows, rep):
+    t = Target.model_validate({"id": "T001", "type": "table", "description": "d", "unreferenced": True, "note": "n", "expected": rows})
+    return verdict.table_facts(t, OutputResult(id="T001", table=rep))
+
+
+def test_tables():
+    expected = [["", "M", "p"], ["a", "1.23", "<.001"], ["b", "4.5", "0.20"]]
+    full = [["", "M", "p"], ["a", 1.23, 0.0001], ["b", 4.5, 0.2]]
+
+    def change(i, j, value):
+        return [[value if (r, c) == (i, j) else x for c, x in enumerate(row)] for r, row in enumerate(full)]
+
+    assert table(expected, full) == (None, "match", "exact", True)
+    assert table(expected, change(1, 1, 1.2345)) == (None, "match", "rounded", True)
+    assert table(expected, change(1, 1, 1.23000001)) == (None, "match", "rounded", True)  # from the raw value, not its shortened text
+    assert table(expected, change(2, 1, 4.55)) == (None, "match", "tie", True)
+    assert table(expected, change(1, 1, 9))[1] == "deviation"
+    for hole in (None, "", "NA"):
+        assert table(expected, change(1, 1, hole))[1] == "missing"
+    assert table(expected, change(1, 1, None) + [])[0]  # says why
+    assert table(expected, change(1, 2, "<.001"))[1] == "missing"  # a bound, not a value
+    assert table(expected, change(2, 2, "<.2"))[1] == "missing"
+    assert table(expected, change(1, 0, None))[1] == "missing"  # a label
+    assert table(expected, change(1, 0, "z"))[1] == "deviation"
+    both = change(1, 1, None)
+    both[2][1] = 99
+    assert table(expected, both)[1] == "missing"  # incomplete comes before wrong
+    assert table(expected, full[1:])[1:3] == ("match", "exact")  # without the header
+    assert table(expected, [r[1:] for r in full])[1:3] == ("match", "exact")  # without the labels
+    assert table(expected, full[:2])[1] == "missing"  # without a row of numbers
+    assert table([["a", "b"]], [["A", " b"]]) == (None, "match", "categorical_exact", False)
+    assert table([["p"], ["<.05"]], [["p"], [0.01]]) == (None, "match", "bound_satisfied", True)
+    assert table([[""]], [[""]])[1] == "missing" and table([], [])[1] == "missing"  # nothing to verify

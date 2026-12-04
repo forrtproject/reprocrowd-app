@@ -22,7 +22,8 @@ markers on GitHub) and only creates what is missing. A failure leaves a ``partia
 Preconditions are those of a Zenodo deposit (``database.Prepared`` + the paper's text retrieved for its DOI): the
 recorded comparison (refused when stale), a run that succeeded and an up-to-date archive. The uploaded ZIP is the
 archive, or the copy without the left-out groups, built once per run key and kept under archive/ so a retry uploads
-the same bytes. report.html, comparison.json, execution.json and licenses.json are copied out of that ZIP. A run's
+the same bytes. report.html, comparison.json, execution.json and licenses.json (original code: also verdict.json) are copied out
+of that ZIP. A run's
 files must total under MAX_RUN, the limit the Action enforces.
 
 The token is passed per request and never stored.
@@ -45,16 +46,16 @@ from typing import Any, Iterator
 
 import httpx
 
-from . import __version__, identifiers, licensing, pilot_copy
+from . import __version__, identifiers, licensing, pilot_copy, verdict
 from .config import settings
 from .database import Prepared, verify_archive_contents
 from .errors import ApiError, conflict, invalid
 from .package import Package, sha256_file
-from .pilot_copy import ACTION_LOGIN, DISCLAIMER, MAX_RUN, doi_tag, doi_url, RUNS_END, RUNS_START, files_mark, issue_mark, refused_mark, release_mark, run_mark, summary_line
+from .pilot_copy import ACTION_LOGIN, MAX_RUN, disclaimer, doi_tag, doi_url, RUNS_END, RUNS_START, files_mark, issue_mark, refused_mark, release_mark, run_mark, summary_line
 from .report import ARCHIVE_DIR, archive_path
 from .schemas.common import now
 from .schemas.manifest import GithubPilot, PilotAsset
-from .zenodo import GROUPS, _check_published_paper, _group, _publication_zip, contents
+from .zenodo import GROUPS, _check_published_paper, _group, _publication_zip, contents, exclusions
 
 BODY_LIMIT = 65_000  # GitHub's issue/comment body limit is 65,536 characters
 ROW_LIMIT = 60
@@ -252,7 +253,7 @@ def _plan(pkg: Package, repo: str | None, exclude: list[str] | None, note: str, 
     _check_published_paper(pkg)
     p = Prepared(pkg)  # recorded comparison (report_stale), run succeeded, archive up to date, OpenAlex record
     c = contents(pkg, p.work)
-    ex = sorted(set(c["default_exclude"] if exclude is None else [g for g in exclude if c["groups"][g]["resources"]]))
+    ex = sorted(set(exclusions(pkg, c, exclude)))
     archive_sha = p.m.reprocrowd.archive.sha256
     key = hashlib.sha256(f"{archive_sha}|{','.join(ex)}".encode()).hexdigest()[:12]
     return Plan(pkg, p, repo or settings().github_pilots_repo, ex, key, p.m.reprocrowd.reproduction_id, synthetic, note)
@@ -271,7 +272,7 @@ def _build_files(plan: Plan, tmp: Path) -> None:
     files = [kept]
     with zipfile.ZipFile(kept) as z:
         names = set(z.namelist())
-        for inner, name in EXTRACT.items():
+        for inner, name in (EXTRACT | {verdict.FILE: verdict.FILE} if plan.p.verdict else EXTRACT).items():
             if inner in names:
                 out = tmp / name
                 out.write_bytes(z.read(inner))
@@ -326,10 +327,15 @@ def _archived_licences(path: Path | None) -> dict[str, Any]:
 
 
 def _summary(plan: Plan) -> dict[str, Any]:
-    cmp = plan.p.cmp
-    return {"run_key": plan.run_key, "match": cmp.summary.get("match", 0), "within": cmp.summary.get("within", 0),
-            "numeric": sum(r.type != "figure" for r in cmp.rows), "threshold": cmp.settings.threshold,
-            "rounding": cmp.settings.rounding, "policy": cmp.policy}
+    cmp, v = plan.p.cmp, plan.p.verdict
+    s = {"run_key": plan.run_key, "match": 0, "within": 0, "numeric": 0, "threshold": 0, "rounding": "reported", "policy": None}
+    if cmp is not None:  # a blocked original-code package has none
+        s |= {"match": cmp.summary.get("match", 0), "within": cmp.summary.get("within", 0),
+              "numeric": sum(r.type != "figure" for r in cmp.rows), "threshold": cmp.settings.threshold,
+              "rounding": cmp.settings.rounding, "policy": cmp.policy}
+    if v is not None:
+        s |= {"track": v.track, "verdict": {"policy": v.policy, "package_status": v.package_status, "total": v.total_targets, "counts": dict(v.counts)}}
+    return s
 
 
 def _pilot_json(plan: Plan) -> bytes:
@@ -338,7 +344,7 @@ def _pilot_json(plan: Plan) -> bytes:
     record = {
         "schema": "reprocrowd-pilot/1",
         "status": "pilot-unreviewed",
-        "statement": DISCLAIMER.replace("**", ""),
+        "statement": disclaimer(m.reprocrowd.track).replace("**", ""),
         "synthetic": plan.synthetic,
         "reproduction_id": plan.reproduction_id,
         "run_key": plan.run_key,
@@ -346,13 +352,28 @@ def _pilot_json(plan: Plan) -> bytes:
         "paper": {"doi": plan.p.doi},
         "track": m.reprocrowd.track,
         "comparison": {"policy": cmp.policy, "rounding_mode": cmp.rounding_mode, "settings": cmp.settings.model_dump(mode="json"),
-                       "summary": cmp.summary, "numeric_targets": _summary(plan)["numeric"]},
+                       "summary": cmp.summary, "numeric_targets": _summary(plan)["numeric"]} if cmp else None,
+        **({"verdict": verdict.summary(plan.p.verdict)} if plan.p.verdict else {}),
         "evidence": _evidence(plan),
         "archive": {"sha256": m.reprocrowd.archive.sha256, "exclude": plan.exclude, "excluded": plan.excluded},
         "assets": {a.name: f"sha256:{a.sha256}" for a in plan.files},
         "licenses": plan.licences | {"this_file": licensing.METADATA},
     }
     return (json.dumps(record, indent=2, ensure_ascii=False) + "\n").encode()
+
+
+def _results(plan: Plan) -> str:
+    """The comparison, and first, for original code, the verdict on every target."""
+    out = ""
+    if v := plan.p.verdict:
+        lines = ["| Target | Verdict | Match basis | Provenance | Why |", "|---|---|---|---|---|"]
+        lines += [f"| `{c.target_id}` | {c.status} | {c.match_basis or ''} | {c.provenance or ''} | {_cell(c.reason)} |" for c in v.claims[:ROW_LIMIT]]
+        if len(v.claims) > ROW_LIMIT:
+            lines.append(f"| … | {len(v.claims) - ROW_LIMIT} more rows in `verdict.json` | | | |")
+        out += f"<details><summary>Verdict ({len(v.claims)} targets)</summary>\n\n" + "\n".join(lines) + "\n\n</details>\n\n"
+    if plan.p.cmp:
+        out += f"<details><summary>Comparison ({len(plan.p.cmp.rows)} targets)</summary>\n\n{_comparison_table(plan)}\n\n</details>\n\n"
+    return out
 
 
 def _comparison_table(plan: Plan) -> str:
@@ -395,7 +416,7 @@ def _issue_title(plan: Plan) -> str:
 
 
 def _banner(plan: Plan) -> str:
-    return (f"> [!CAUTION]\n> {SYNTHETIC}\n\n" if plan.synthetic else "") + f"> [!WARNING]\n> {DISCLAIMER}\n"
+    return (f"> [!CAUTION]\n> {SYNTHETIC}\n\n" if plan.synthetic else "") + f"> [!WARNING]\n> {disclaimer(plan.p.m.reprocrowd.track)}\n"
 
 
 def _release_body(plan: Plan, assets: list[Asset]) -> str:
@@ -406,13 +427,13 @@ def _release_body(plan: Plan, assets: list[Asset]) -> str:
 
 def _comment_body(plan: Plan, rec: GithubPilot) -> str:
     s = _summary(plan)
+    policy = f" Policy `{s['policy']}`, rounding `{plan.p.cmp.rounding_mode}`." if plan.p.cmp else ""
     note = f"\n**Submitter's note:** {' '.join(plan.note.split())[:2000]}\n" if plan.note else ""
     return _clip(f"{run_mark(plan.reproduction_id, plan.run_key)}\n{files_mark(rec.files_repo)}\n### Run `{plan.run_key}`\n\n"
-                 f"{summary_line(s)}. Policy `{s['policy']}`, rounding `{plan.p.cmp.rounding_mode}`.\n\n{_evidence_line(plan)}{note}\n"
+                 f"{summary_line(s)}.{policy}\n\n{_evidence_line(plan)}{note}\n"
                  f"Files: [release {rec.tag}]({rec.files_url}) in {rec.files_repo}. This repository's Action checks them, copies them "
                  "into its own immutable pre-release, numbers the run and replies below.\n\n"
-                 f"{_assets_table(rec.assets)}\n\n<details><summary>Comparison ({len(plan.p.cmp.rows)} targets)</summary>\n\n"
-                 f"{_comparison_table(plan)}\n\n</details>\n\n{_licence_lines(plan)}\n\n_Status: pilot, unreviewed. Reviewers: "
+                 f"{_assets_table(rec.assets)}\n\n{_results(plan)}{_licence_lines(plan)}\n\n_Status: pilot, unreviewed. Reviewers: "
                  "reply here, or open a new issue for a separate reproduction._\n")
 
 

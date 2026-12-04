@@ -5,8 +5,8 @@ import { backendProblem } from "./backend";
 import { brandHtml } from "./brand";
 import { withProgress } from "./progress";
 import { settingsDialog } from "./settings";
-import type { ZenodoDeposit } from "./types";
-import { $, choose, confirmDialog, esc, modal, pilotLabel, showError } from "./util";
+import type { PackageTrack, ZenodoDeposit } from "./types";
+import { $, choose, confirmDialog, esc, modal, pilotLabel, showError, trackBadge } from "./util";
 import type { DoclingStatus } from "./api";
 import sticker from "../../resources/hex-sticker.gif";
 
@@ -333,7 +333,7 @@ function card(p: LibraryEntry) {
     <h3 class="pkg-title">${esc(p.title ?? p.path.split(/[\\/]/).pop())}${p.example ? ` <span class="badge example-badge" title="A bundled example reproduction">example</span>` : ""}</h3>
     ${doi ? `<p class="small"><a href="#" data-doi="${esc(doi)}">doi:${esc(doi)}</a></p>` : `<p class="small muted">No DOI</p>`}
     <p class="small muted mono path" title="${esc(p.path)}">${esc(p.path)}</p>
-    <p class="small">${p.missing ? `<span class="warn-inline">The folder is missing.</span>` : esc(counts || "Empty so far")}</p>
+    <p class="small">${trackBadge(p.track)} ${p.missing ? `<span class="warn-inline">The folder is missing.</span>` : esc(counts || "Empty so far")}</p>
     <p class="small deposit-line" data-dep-for="${esc(p.id)}"></p>
     <div class="actions">${p.missing ? "" : `<button class="btn-primary small-btn" data-open="${esc(p.id)}">Open</button><button data-reveal="${esc(p.id)}">Show folder</button>`}<button data-remove="${esc(p.id)}" title="Remove from the list (the files stay on disk)">Remove</button></div>
   </article>`;
@@ -470,6 +470,13 @@ async function creating<T>(dlg: HTMLDialogElement, run: () => Promise<T>): Promi
   }
 }
 
+const TRACK_CHOICES = `<fieldset class="track-choices"><legend>Reproduction track</legend>
+  <label class="inline"><input type="radio" name="track" value="recreation" aria-describedby="track-recreation-help" checked /> <b>Recreation (from paper &amp; data)</b></label>
+  <p id="track-recreation-help" class="hint">Rebuild the analysis from the methods in the paper and the study data.</p>
+  <label class="inline"><input type="radio" name="track" value="original_code" aria-describedby="track-original-help" /> <b>Original code (run authors' scripts)</b></label>
+  <p id="track-original-help" class="hint">Run the authors' scripts on their data and verify the reported results.</p>
+</fieldset>`;
+
 function newDialog() {
   const dlg = modal("dlg-new", `<form method="dialog">
     <h3>New from DOI</h3>
@@ -477,6 +484,7 @@ function newDialog() {
     <div id="nd-work" class="work-box" hidden></div>
     <div id="nd-jats" hidden></div>
     <div id="nd-records" hidden></div>
+    ${TRACK_CHOICES}
     <label>Save the reproduction in <span class="row"><input name="folder" spellcheck="false" /><button type="button" id="nd-folder">Choose…</button></span></label>
     <p class="hint">A new or empty folder: ReproCrowd keeps everything for this reproduction there (the paper’s text, data, code and results).</p>
     <div class="nd-progress" hidden></div>
@@ -541,7 +549,14 @@ function newDialog() {
     }
     if (n !== seq) return;
     if (!jats.available) {
-      jbox.innerHTML = `<div class="refusal"><b>This article isn't supported.</b> ${esc(JATS_ONLY)}<br><span class="small">${esc(jats.reason ?? "")}</span></div>`;
+      jbox.innerHTML = `<div class="refusal"><b>This article isn't supported.</b> ${esc(JATS_ONLY)}<br><span class="small">${esc(jats.reason ?? "")}</span>
+        <p style="margin-top:8px"><button type="button" id="nd-use-file">Use a local PDF / file with this DOI…</button></p></div>`;
+      jbox.querySelector("#nd-use-file")!.addEventListener("click", () => {
+        const track = q("[name=track]:checked").value as PackageTrack;
+        const doi = work!.doi;
+        dlg.close("cancel");
+        newFileDialog({ doi, track });
+      });
       return;
     }
     jbox.innerHTML = `<p class="ok small">✓ JATS XML available from ${esc(jats.source ?? "Europe PMC")}${jats.pmcid ? ` (${esc(jats.pmcid)})` : ""}.</p>`;
@@ -596,7 +611,8 @@ function newDialog() {
     create.textContent = "Creating…";
     err("");
     try {
-      const r = await creating(dlg, () => host.createPackage({ doi: work!.doi, folder: folderIn.value.trim() }));
+      const track = q("[name=track]:checked").value as PackageTrack;
+      const r = await creating(dlg, () => host.createPackage({ doi: work!.doi, folder: folderIn.value.trim(), track }));
       dlg.close("create");
       openPackage(r.id);
     } catch (e2) {
@@ -665,13 +681,18 @@ function doclingPanel(p: HTMLElement, dlg: HTMLDialogElement) {
   refresh();
 }
 
-/** A reproduction from a paper the user already has on disk: a PDF, DOCX or Markdown file. No DOI or JATS needed. */
-function newFileDialog() {
+/** A reproduction from a paper the user already has on disk: a PDF, DOCX or Markdown file. Auto-detects a DOI when present. */
+function newFileDialog(initial?: { doi?: string; track?: PackageTrack }) {
   const dlg = modal("dlg-new", `<form method="dialog">
     <h3>New from file</h3>
-    <p class="hint">Point ReproCrowd at a paper you already have. The text is extracted (PDF, DOCX and Markdown) and you work from it; no DOI or JATS XML is needed.</p>
+    <p class="hint">Point ReproCrowd at a paper you already have. The text is extracted (PDF, DOCX and Markdown) and you work from it; no JATS XML is needed.</p>
     <p class="warn-soft small">A reproduction from a local file stays on your computer: it can't be deposited on Zenodo, since the file may be unpublished research (a draft or a manuscript under review). For a published paper, start from its DOI.</p>
     <label>Paper file <span class="row"><input name="file" placeholder="paper.pdf, paper.docx or paper.md" spellcheck="false" /><button type="button" id="nf-file">Choose…</button></span></label>
+    <label>DOI of the paper <span class="muted">(optional — auto-detected when present)</span> <span class="row"><input name="doi" placeholder="10.1371/journal.pbio.1002106 or https://doi.org/…" spellcheck="false" /><button type="button" id="nf-lookup">Look up</button></span></label>
+    <p id="nf-doi-note" class="hint" hidden></p>
+    <div id="nf-work" class="work-box" hidden></div>
+    <div id="nf-records" hidden></div>
+    ${TRACK_CHOICES}
     <label>Save the reproduction in <span class="row"><input name="folder" spellcheck="false" /><button type="button" id="nf-folder">Choose…</button></span></label>
     <p class="hint">A new or empty folder: ReproCrowd keeps everything for this reproduction there (the paper’s text, data, code and results).</p>
     <div class="nf-pdf" hidden></div>
@@ -680,17 +701,145 @@ function newFileDialog() {
     <menu><button value="cancel" formnovalidate>Cancel</button><button value="create" class="primary" id="nf-create" disabled>Create</button></menu></form>`);
   const q = <T extends HTMLElement = HTMLInputElement>(s: string) => dlg.querySelector<T>(s)!;
   const fileIn = q("[name=file]");
+  const doiIn = q("[name=doi]");
   const folderIn = q("[name=folder]");
   const create = q<HTMLButtonElement>("#nf-create");
+  const doiNote = q<HTMLElement>("#nf-doi-note");
+  const workBox = q<HTMLElement>("#nf-work");
+  const recBox = q<HTMLElement>("#nf-records");
+  let work: Work | undefined;
   let folderTouched = false;
+  let doiTouched = false;
+  let autoDetectedDoi = "";
+  let lookedUp = "";
+  let lookupSeq = 0;
+  let detectSeq = 0;
+  if (initial?.track) {
+    const r = dlg.querySelector<HTMLInputElement>(`[name=track][value="${initial.track}"]`);
+    if (r) r.checked = true;
+  }
   const err = (msg: string) => {
     q<HTMLElement>(".nd-error").textContent = msg;
     q<HTMLElement>(".nd-error").hidden = !msg;
   };
+  const setDoiNote = (msg: string) => {
+    doiNote.textContent = msg;
+    doiNote.hidden = !msg;
+  };
   const canCreate = () => {
     create.disabled = !(fileIn.value.trim() && folderIn.value.trim());
   };
+  const suggestFrom = async (seed: string) => {
+    if (!folderTouched && seed.trim()) {
+      const suggested = await host.suggestFolder(seed).catch(() => folderIn.value);
+      if (!folderTouched) folderIn.value = suggested;
+      canCreate();
+    }
+  };
+  async function lookupDoi() {
+    const raw = doiIn.value.trim();
+    if (!raw) {
+      lookedUp = "";
+      work = undefined;
+      workBox.hidden = recBox.hidden = true;
+      return;
+    }
+    if (raw === lookedUp) return;
+    lookedUp = raw;
+    const n = ++lookupSeq;
+    work = undefined;
+    workBox.hidden = false;
+    recBox.hidden = true;
+    workBox.innerHTML = `<span class="muted">Looking up ${esc(raw)} in OpenAlex…</span>`;
+    try {
+      const resolved = await host.lookupDoi(raw);
+      if (n !== lookupSeq || doiIn.value.trim() !== raw) return;
+      work = resolved;
+    } catch (e) {
+      if (n !== lookupSeq || doiIn.value.trim() !== raw) return;
+      workBox.innerHTML = `<span class="warn-inline">${esc((e as Error).message)}</span>`;
+      return;
+    }
+    workBox.innerHTML = `<b class="serif">${esc(work.title ?? "(no title)")}</b><br><span class="small">${esc(work.authors.slice(0, 5).join(", "))}${work.authors.length > 5 ? " et al." : ""}${work.year ? ` (${work.year})` : ""}${work.venue ? ` · <i>${esc(work.venue)}</i>` : ""}</span>
+      <br><span class="small muted">${work.open_access ? "Open access" : "Not open access"}${work.license ? ` · license ${esc(work.license)}` : ""}</span>`;
+    await suggestFrom(work.doi);
+    const [records, pilots] = await Promise.all([
+      host.zenodoRecords(work.doi).catch(() => [] as ZenodoRecord[]),
+      host.pilotRecords(work.doi).catch(() => [] as PilotRecord[]),
+    ]);
+    if (n !== lookupSeq || !(records.length || pilots.length)) return;
+    recBox.hidden = false;
+    const zenodo = records.length
+      ? `Already on Zenodo: ${records.length} ReproCrowd record${records.length > 1 ? "s" : ""} for this paper — ${records.map((r) => `<a href="#" data-url="${esc(r.url)}">${esc(r.creators.join("; ") || "record")}, ${esc(r.published ?? "")}</a>`).join(" · ")}.`
+      : "";
+    const github = pilots.length
+      ? `Pilots on GitHub (unreviewed): ${pilots.length} reproduction${pilots.length > 1 ? "s" : ""} of this paper — ${pilots.map((p) => `<a href="#" data-url="${esc(p.url)}">${pilotLabel(p)}</a>`).join(" · ")}.`
+      : "";
+    recBox.innerHTML = `<p class="notice small">${[zenodo, github].filter(Boolean).join("<br>")} You can still make your own.</p>`;
+    recBox.querySelectorAll<HTMLElement>("[data-url]").forEach((a) =>
+      a.addEventListener("click", (e) => {
+        e.preventDefault();
+        host.openUrl(a.dataset.url!);
+      }),
+    );
+  }
+  async function detectFromFile(filePath: string) {
+    const p = filePath.trim();
+    if (!p || doiTouched) return;
+    const n = ++detectSeq;
+    setDoiNote("Checking the file for a DOI…");
+    try {
+      const res = await host.detectDoi(p);
+      if (n !== detectSeq || doiTouched) return;
+      if (res.doi) {
+        autoDetectedDoi = res.doi;
+        doiIn.value = res.doi;
+        setDoiNote(res.source === "pdf_metadata"
+          ? "Detected from PDF metadata — clear or edit if this isn't the paper's DOI."
+          : "Detected from the file's opening text — clear or edit if this isn't the paper's DOI.");
+        lookedUp = "";
+        void lookupDoi();
+      } else {
+        if (autoDetectedDoi && doiIn.value.trim() === autoDetectedDoi) {
+          doiIn.value = "";
+          lookedUp = "";
+          work = undefined;
+          workBox.hidden = recBox.hidden = true;
+        }
+        autoDetectedDoi = "";
+        setDoiNote("No DOI detected in this file. Add one above if this is a published paper, or leave blank for a draft.");
+      }
+    } catch {
+      if (n === detectSeq && !doiTouched) setDoiNote("");
+    }
+  }
   fileIn.addEventListener("input", canCreate);
+  fileIn.addEventListener("change", () => {
+    const p = fileIn.value.trim();
+    if (p) void detectFromFile(p);
+  });
+  doiIn.addEventListener("input", () => {
+    doiTouched = true;
+    autoDetectedDoi = "";
+    setDoiNote("");
+    if (doiIn.value.trim() !== lookedUp) {
+      lookedUp = "";
+      lookupSeq++;
+      work = undefined;
+      if (!doiIn.value.trim()) workBox.hidden = recBox.hidden = true;
+    }
+  });
+  doiIn.addEventListener("change", () => void lookupDoi());
+  doiIn.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      void lookupDoi();
+    }
+  });
+  q("#nf-lookup").addEventListener("click", () => {
+    lookedUp = "";
+    void lookupDoi();
+  });
   doclingPanel(q<HTMLElement>(".nf-pdf"), dlg);
   folderIn.addEventListener("input", () => {
     folderTouched = true;
@@ -700,8 +849,10 @@ function newFileDialog() {
     const f = await host.chooseFile();
     if (!f) return;
     fileIn.value = f;
-    if (!folderTouched) folderIn.value = await host.suggestFolder(f.split(/[\\/]/).pop()!.replace(/\.[^.]+$/, "") || "paper").catch(() => folderIn.value);
+    if (!doiIn.value.trim() || doiIn.value.trim() === autoDetectedDoi) doiTouched = false;
+    await suggestFrom((doiTouched ? work?.doi : undefined) || f.split(/[\\/]/).pop()!.replace(/\.[^.]+$/, "") || "paper");
     canCreate();
+    void detectFromFile(f);
   });
   q("#nf-folder").addEventListener("click", async () => {
     const dir = await host.chooseFolder(folderIn.value);
@@ -711,6 +862,11 @@ function newFileDialog() {
       canCreate();
     }
   });
+  if (initial?.doi) {
+    doiIn.value = initial.doi;
+    doiTouched = true;
+    void lookupDoi();
+  }
   q<HTMLFormElement>("form").addEventListener("submit", async (e) => {
     if ((e.submitter as HTMLButtonElement | null)?.value !== "create") return;
     e.preventDefault();
@@ -719,7 +875,9 @@ function newFileDialog() {
     create.textContent = "Creating…";
     err("");
     try {
-      const r = await creating(dlg, () => host.createPackageFromFile({ path: fileIn.value.trim(), folder: folderIn.value.trim() }));
+      const track = q("[name=track]:checked").value as PackageTrack;
+      const doi = (work?.doi ?? doiIn.value.trim()) || undefined;
+      const r = await creating(dlg, () => host.createPackageFromFile({ path: fileIn.value.trim(), folder: folderIn.value.trim(), track, doi }));
       dlg.close("create");
       // Before opening it: opening reloads the window.
       if (r.notes?.length) await choose("The paper’s text", r.notes.map((n) => `<p>${esc(n)}</p>`).join(""), [["ok", "Open the package", "primary"]]);

@@ -37,12 +37,8 @@ class Plan(NamedTuple):
     env: dict[str, str]
 
 
-def plan(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: str, model: str | None = None) -> Plan:
-    """What a code-generation job would run; nothing is written."""
-    name, prof = agent_profile(profile)
-    tpl = current_template(pkg)
-    if tpl is None:
-        raise conflict("script_missing", "create the master script first (PUT …/script)")
+def command(name: str, prof: AgentProfile, *, allow_exec: bool, model: str | None) -> tuple[list[str], list[str], dict[str, str]]:
+    """(allowed tools, command line, added environment) of an agent, which may run commands only with ``allow_exec``."""
     tools = prof.tools + (prof.exec_tools if allow_exec else [])
     restriction = exec_restriction(prof, tools)
     if not allow_exec and restriction == "unsupported":
@@ -51,7 +47,19 @@ def plan(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: s
     restricted = not allow_exec and restriction == "cli_settings"
     # {python}: the backend's interpreter, for helper servers such as reprocrowd.mcp_files (Codex's read-only file tools).
     argv += expand_argv(prof.no_exec_argv, {"python": sys.executable, "model": model or prof.model, "effort": prof.effort}) if restricted else []
-    return Plan(name, prof, tpl, tools, isolate_argv(argv), agent_prompt(pkg, tpl, instructions, allow_exec=allow_exec), dict(prof.no_exec_env) if restricted else {})
+    return tools, isolate_argv(argv), dict(prof.no_exec_env) if restricted else {}
+
+
+def plan(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: str, model: str | None = None) -> Plan:
+    """What a code-generation job would run; nothing is written."""
+    if allow_exec and pkg.load().reprocrowd.track == "original_code":
+        raise conflict("track_exec_disallowed", "in an original-code package an agent may not execute code; results come only from the authors' code")
+    name, prof = agent_profile(profile)
+    tpl = current_template(pkg)
+    if tpl is None:
+        raise conflict("script_missing", "create the master script first (PUT …/script)")
+    tools, argv, env = command(name, prof, allow_exec=allow_exec, model=model)
+    return Plan(name, prof, tpl, tools, argv, agent_prompt(pkg, tpl, instructions, allow_exec=allow_exec), env)
 
 
 def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: str, model: str | None = None) -> Job:

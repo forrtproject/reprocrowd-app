@@ -1,6 +1,11 @@
 // The UI runs in a sandboxed window; every call goes to the main process (src/main/api.ts) through the preload's
 // bridge. Errors keep the backend's problem details (code, detail, extra members) so callers can react to specific
 // problems.
+import type {
+  AcquirePreview, AcquireResult, AttestationCreate, DependencyInstallScope, DiscoveryReport, EntrypointSpec, FigureAttestation,
+  GithubPilot, OriginalCodeSpec, PackageSummary, PackageTrack, PackageVerdict, PortApproval, RepairApproval, RepairPatch, RepairsFile, ResultsSchema, RunIsolationStatus,
+  ZenodoDeposit,
+} from "./types";
 
 /** Docling (PDF → sections and tables): usable now, and the app's own install of it (src/main/docling.ts). */
 export interface DoclingStatus {
@@ -12,7 +17,6 @@ export interface DoclingStatus {
   available: boolean; canInstall: boolean; installed: boolean; running: boolean;
   stepNo: number; steps: number; step: string | null; line: string | null; elapsed: number; stepElapsed: number; error: string | null;
 }
-import type { AcquirePreview, AcquireResult, GithubPilot, PackageSummary, ZenodoDeposit } from "./types";
 
 export interface Problem { status: number; code: string; title?: string; detail?: string; [k: string]: unknown }
 
@@ -158,6 +162,19 @@ export const pkg = {
   acquire: (opts: { fulltext?: string; role?: string; note?: string; unpack?: boolean; repos?: string[]; selected?: string[] } = {}) => pkg.post<AcquireResult>("/acquire", opts),
   /** What an acquire would download: the files with their sizes and the total, without downloading anything. */
   acquirePreview: (opts: { fulltext?: string; repos?: string[] } = {}) => pkg.post<AcquirePreview>("/acquire:preview", opts),
+  discoverOriginalCode: () => pkg.post<DiscoveryReport>("/original-code:discover"),
+  originalCode: () => pkg.get<OriginalCodeSpec>("/original-code").catch((e) => {
+    if (e instanceof ApiError && e.code === "not_found") return undefined;
+    throw e;
+  }),
+  saveOriginalCode: (spec: OriginalCodeSpec) => data(pkg.put<OriginalCodeSpec>("/original-code", spec)),
+  approvePort: (id: string, approval: PortApproval) => pkg.post<EntrypointSpec>(`/original-code/ports/${encodeURIComponent(id)}:approve`, approval),
+  freezeTargets: () => pkg.post<ResultsSchema>("/targets:freeze"),
+  repairs: () => pkg.get<RepairsFile>("/repairs"),
+  approveRepair: (id: string, approval: RepairApproval) => pkg.post<RepairPatch>(`/repairs/${encodeURIComponent(id)}:approve`, approval),
+  rejectRepair: (id: string) => pkg.post<RepairPatch>(`/repairs/${encodeURIComponent(id)}:reject`),
+  verdict: () => pkg.get<PackageVerdict>("/verdict"),
+  attestFigure: (id: string, attestation: AttestationCreate) => data(pkg.put<FigureAttestation>(`/figures/${encodeURIComponent(id)}/attestation`, attestation)),
 };
 
 export const host = {
@@ -177,8 +194,9 @@ export const host = {
   suggestFolder: (name: string) => call<string>("suggestFolder", name),
   chooseFolder: (defaultPath?: string) => call<string | null>("chooseFolder", defaultPath),
   jatsAvailability: (doi: string) => call<JatsAvailability>("jatsAvailability", doi),
-  createPackage: (opts: { doi: string; folder: string }) => call<{ id: string }>("createPackage", opts),
-  createPackageFromFile: (opts: { path: string; folder: string }) => call<{ id: string; notes: string[] }>("createPackageFromFile", opts),
+  createPackage: (opts: { doi: string; folder: string; track?: PackageTrack }) => call<{ id: string }>("createPackage", opts),
+  detectDoi: (filePath: string) => call<{ doi: string | null; source: "pdf_metadata" | "text" | null }>("detectDoi", filePath),
+  createPackageFromFile: (opts: { path: string; folder: string; track?: PackageTrack; doi?: string }) => call<{ id: string; notes: string[] }>("createPackageFromFile", opts),
   doclingStatus: () => call<DoclingStatus>("doclingStatus"),
   installDocling: () => call<void>("installDocling"),
   cancelDoclingInstall: () => call<void>("cancelDoclingInstall"),
@@ -203,6 +221,9 @@ export const host = {
   verifyZenodoToken: (sandbox: boolean, token?: string) => call<{ ok: boolean; url: string; sandbox: boolean }>("verifyZenodoToken", sandbox, token),
   profileConfig: () => call<Record<"llm" | "agent", Record<string, ConfiguredProfile>>>("profileConfig"),
   saveProfile: (kind: "llm" | "agent", name: string, profile: ConfiguredProfile) => call<string>("saveProfile", kind, name, profile),
+  runIsolation: () => host.service<RunIsolationStatus>("/v1/run-isolation"),
+  saveSandboxEnforcement: (enforce: boolean) => call<string>("saveSandboxEnforcement", enforce),
+  saveDependencyInstallScope: (scope: DependencyInstallScope) => call<string>("saveDependencyInstallScope", scope),
   runningJobs: () => call<unknown[]>("runningJobs"),
   commandFound: (command: string) => call<boolean>("commandFound", command),
   checkGithubToken: (repo?: string) => call<GithubCheck>("checkGithubToken", repo),
