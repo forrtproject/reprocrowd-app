@@ -47,7 +47,10 @@ def test_technical_adaptations_accepted(category, suffix, old, new):
     ("encoding", ".py", ['d = pd.read_csv("a.csv")'], ['d = pd.read_csv("b.csv", encoding="utf-8")']),
     ("non_interactive", ".R", ["ans <- readline('y/n')"], []),
     ("non_interactive", ".py", ["ans = input('y/n')"], []),
+    ("non_interactive", ".py", ['input(open("marker", "w"))'], []),
     ("non_interactive", ".py", ['input("x")'], ["x = 1"]),
+    ("output_dir_creation", ".R", ["x <- 1"], ['os.makedirs("out", exist_ok=True)', "x <- 1"]),
+    ("encoding", ".py", ['df = pd.read_csv("a.csv")'], ['df = pd.read_csv("a.csv", fileEncoding="latin1")']),
     ("output_dir_creation", ".Rmd", ["Prose line", "```{r}", "x <- 1", "```"], ['dir.create("out")', "Prose line", "```{r}", "x <- 1", "```"]),
 ])
 def test_unsafe_edits_rejected(category, suffix, old, new):
@@ -61,3 +64,5 @@ def test_path_changes_r_python_stata():
     assert [(c.old, c.new, c.kind) for c in path_changes('quietly use "C:/a/x.dta", clear\n', ed(['quietly use "C:/a/x.dta", clear'], ['quietly use "x.dta", clear']), ".do").paths] == [("C:/a/x.dta", "x.dta", "file")]
     with pytest.raises(NotMechanical):
         path_changes('f = open("out.txt", "w")\n', ed(['f = open("out.txt", "w")'], ['f = open("other.txt", "w")']), ".py")
+    with pytest.raises(NotMechanical):
+        verify_mechanical("output_dir_creation", "```{bash}\necho hi\n```\n", ed(["echo hi"], ['dir.create("out")', "echo hi"], start=2), ".Rmd")

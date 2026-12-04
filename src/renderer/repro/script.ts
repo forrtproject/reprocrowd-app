@@ -554,7 +554,7 @@ function patchDetails(p: RepairPatch) {
 }
 
 function patchHtml(p: RepairPatch, disabled: string) {
-  const autoApproved = p.status === "approved" && p.attested_by === "auto:technical_adaptation";
+  const autoApproved = p.status === "approved" && !p.output_changing && p.attested_by === "auto:technical_adaptation";
   const badge = autoApproved ? "auto-approved" : p.status;
   return `<details class="original-repair">
     <summary><b>${esc(p.id)}</b> <code>${esc(p.target_file)}</code> <span class="badge">${esc(badge)}</span></summary>

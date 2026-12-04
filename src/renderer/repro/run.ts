@@ -195,9 +195,9 @@ export class RunStep implements Step {
       infoPopup("How verification verdicts work", `
         <p>Verdicts compare every frozen target strictly at the paper's printed precision with zero tolerance, independent of the exploratory comparison settings below.</p>
         <ul class="original-findings">
-          <li><b>Reproduced original:</b> all targets verified from unmodified author scripts, sandboxed, and identical across 2 independent runs.</li>
-          <li><b>Reproduced with compatibility patches:</b> only approved portability repairs (paths, encoding, non-interactive flags, output folders).</li>
-          <li><b>Reproduced with documented fixes:</b> includes approved dependency workarounds, bug fixes, or translated scripts, all disclosed in <code>REPRODUCTION-NOTES.txt</code>.</li>
+          <li><b>Reproduced (unmodified author code):</b> all targets verified from unmodified author scripts, sandboxed, and identical across 2 independent runs.</li>
+          <li><b>Reproduced (technical adaptations only):</b> only auto-approved technical adaptations (paths, encoding, non-interactive calls, output folders).</li>
+          <li><b>Reproduced (code corrections or translations):</b> includes human-approved dependency workarounds, bug fixes, or translated scripts, all disclosed in <code>REPRODUCTION-NOTES.txt</code>.</li>
           <li><b>Blocked / Failed / Inconclusive:</b> any missing runtime, unapproved change, unconfined run, or numeric mismatch fails closed.</li>
         </ul>`);
     });

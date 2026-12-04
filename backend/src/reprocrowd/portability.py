@@ -207,38 +207,54 @@ def code_chunks(text: str) -> list[tuple[str, int, int]]:
 
 _STR_LIT = re.compile(r"""(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*')""")
 _HERE_CALL = re.compile(r"""\b(?:here::)?here\s*\(\s*((?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*')(?:\s*,\s*(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'))*)\s*\)""")
-_READ_CALL = re.compile(
-    r"""\b(?:""" + "|".join(re.escape(n) for n in sorted(R_READS | PY_READS)) + r""")\s*\(|^\s*(?:(?:quietly|qui|capture|cap)\s+)*(?:use|import\s+(?:excel|delimited|spss|sasxport\d*)|insheet\s+using|infile\b|do|run|include)\b""",
-)
-_DIR_CALL = re.compile(r"""\b(?:setwd|chdir)\s*\(|^\s*cd\s+""")
+_READ_CALLS = {
+    "r": re.compile(r"""\b(?:""" + "|".join(re.escape(n) for n in sorted(R_READS)) + r""")\s*\("""),
+    "python": re.compile(r"""\b(?:""" + "|".join(re.escape(n) for n in sorted(PY_READS)) + r""")\s*\("""),
+    "stata": re.compile(r"""^\s*(?:(?:quietly|qui|capture|cap)\s+)*(?:use|import\s+(?:excel|delimited|spss|sasxport\d*)|insheet\s+using|infile\b|do|run|include)\b"""),
+}
+_DIR_CALLS = {
+    "r": re.compile(r"""\bsetwd\s*\("""),
+    "python": re.compile(r"""\bchdir\s*\("""),
+    "stata": re.compile(r"""^\s*cd\s+"""),
+}
+_ANY_DIR_CALL = re.compile(r"""\b(?:setwd|chdir)\s*\(|^\s*cd\s+""")
 _SAFE_REL = re.compile(r"""^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$""")
 _BOOL_R = r"(?:TRUE|FALSE|T|F)"
 _BOOL_PY = r"(?:True|False)"
 _QREL = r"""["']([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)["']"""
-_MKDIR_PATTERNS = (
-    # R: dir.create("out", recursive = TRUE, showWarnings = FALSE) / fs::dir_create("out")
-    re.compile(rf"""^\s*(?:base::)?dir\.create\(\s*{_QREL}(?:\s*,\s*(?:recursive|showWarnings)\s*=\s*{_BOOL_R})*\s*\)\s*(?:#.*)?$"""),
-    re.compile(rf"""^\s*fs::dir_create\(\s*{_QREL}(?:\s*,\s*recurse\s*=\s*{_BOOL_R})*\s*\)\s*(?:#.*)?$"""),
-    # Python: os.makedirs("out", exist_ok=True) / os.mkdir("out") / Path("out").mkdir(parents=True, exist_ok=True)
-    re.compile(rf"""^\s*os\.makedirs\(\s*{_QREL}(?:\s*,\s*exist_ok\s*=\s*{_BOOL_PY})?\s*\)\s*(?:#.*)?$"""),
-    re.compile(rf"""^\s*os\.mkdir\(\s*{_QREL}\s*\)\s*(?:#.*)?$"""),
-    re.compile(rf"""^\s*(?:pathlib\.)?Path\(\s*{_QREL}\s*\)\.mkdir\(\s*(?:(?:parents|exist_ok)\s*=\s*{_BOOL_PY}(?:\s*,\s*(?:parents|exist_ok)\s*=\s*{_BOOL_PY})?)?\s*\)\s*(?:#.*)?$"""),
-    # Stata: cap mkdir "out" / mkdir out
-    re.compile(r"""^\s*(?:cap(?:ture)?\s+)?mkdir\s+(?:"([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)"|([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*))\s*(?://.*)?$"""),
-)
-_INTERACTIVE_PATTERNS = (
-    # R standalone calls (no assignment or semicolon)
-    re.compile(r"""^\s*(?:(?:utils|grDevices|tcltk)::)?(?:View|browseURL|readline|menu|askYesNo|select\.list|fix|edit|file\.choose|choose\.files|choose\.dir|windows|quartz|X11|x11|dev\.new|win\.graph)\s*\([^;=\n]*\)\s*(?:#.*)?$"""),
-    # Python standalone calls (no assignment or semicolon)
-    re.compile(r"""^\s*(?:input|(?:plt|pyplot|fig)\.show)\s*\([^;=\n]*\)\s*(?:#.*)?$"""),
-    # Stata interactive pause/more
-    re.compile(r"""^\s*(?:pause(?:\s+(?:on|off))?|more|set\s+more\s+on)\s*(?://.*)?$"""),
-)
-_ENCODING_ARG = re.compile(
-    r"""(?:,\s*(?:fileEncoding|encoding)\s*=\s*["']([^"']+)["']|\b(?:fileEncoding|encoding)\s*=\s*["']([^"']+)["']\s*,\s*)""",
-)
+_MKDIR_PATTERNS = {
+    "r": (
+        re.compile(rf"""^\s*(?:base::)?dir\.create\(\s*{_QREL}(?:\s*,\s*(?:recursive|showWarnings)\s*=\s*{_BOOL_R})*\s*\)\s*(?:#.*)?$"""),
+        re.compile(rf"""^\s*fs::dir_create\(\s*{_QREL}(?:\s*,\s*recurse\s*=\s*{_BOOL_R})*\s*\)\s*(?:#.*)?$"""),
+    ),
+    "python": (
+        re.compile(rf"""^\s*os\.makedirs\(\s*{_QREL}(?:\s*,\s*exist_ok\s*=\s*{_BOOL_PY})?\s*\)\s*(?:#.*)?$"""),
+        re.compile(rf"""^\s*os\.mkdir\(\s*{_QREL}\s*\)\s*(?:#.*)?$"""),
+        re.compile(rf"""^\s*(?:pathlib\.)?Path\(\s*{_QREL}\s*\)\.mkdir\(\s*(?:(?:parents|exist_ok)\s*=\s*{_BOOL_PY}(?:\s*,\s*(?:parents|exist_ok)\s*=\s*{_BOOL_PY})?)?\s*\)\s*(?:#.*)?$"""),
+    ),
+    "stata": (
+        re.compile(r"""^\s*(?:cap(?:ture)?\s+)?mkdir\s+(?:"([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)"|([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*))\s*(?://.*)?$"""),
+    ),
+}
+_INTERACTIVE_PATTERNS = {
+    "r": (
+        re.compile(r"""^\s*(?:(?:utils|grDevices|tcltk)::)?(?:View|browseURL|readline|menu|askYesNo|select\.list|fix|edit|file\.choose|choose\.files|choose\.dir|windows|quartz|X11|x11|dev\.new|win\.graph)\s*\([^;=(\n]*\)\s*(?:#.*)?$"""),
+    ),
+    "python": (
+        re.compile(r"""^\s*(?:input|(?:plt|pyplot|fig)\.show)\s*\([^;=(\n]*\)\s*(?:#.*)?$"""),
+    ),
+    "stata": (
+        re.compile(r"""^\s*(?:pause(?:\s+(?:on|off))?|more|set\s+more\s+on)\s*(?://.*)?$"""),
+    ),
+}
+_ENCODING_ARGS = {
+    "r": re.compile(r"""(?:,\s*(?:fileEncoding|encoding)\s*=\s*["']([^"']+)["']|\b(?:fileEncoding|encoding)\s*=\s*["']([^"']+)["']\s*,\s*)"""),
+    "python": re.compile(r"""(?:,\s*encoding\s*=\s*["']([^"']+)["']|\bencoding\s*=\s*["']([^"']+)["']\s*,\s*)"""),
+}
 _OPEN_WRITE = re.compile(r"""\bopen\s*\([^)]*(?:mode\s*=\s*|,\s*)["'][^"']*[wax+]""", re.IGNORECASE)
 _OPEN_NON_TEXT_READ = re.compile(r"""\bopen\s*\([^)]*(?:mode\s*=\s*|,\s*)["'][^"']*[waxb+]""", re.IGNORECASE)
+_SUFFIX_LANG = {".r": "r", ".py": "python", ".do": "stata"}
+_CHUNK_LANGS = frozenset({"r", "python", "stata"})
 _SUPPORTED_SUFFIXES = frozenset({".r", ".py", ".do", ".rmd", ".qmd"})
 
 
@@ -251,13 +267,22 @@ def _safe_folder(path: str) -> bool:
     return bool(_SAFE_REL.fullmatch(path)) and ".." not in path.split("/")
 
 
-def _check_chunk_bounds(old_text: str, edits: list[LineEdit], suffix: str) -> None:
-    if suffix not in (".rmd", ".qmd"):
-        return
-    inside = {i + 1 for _, start, end in code_chunks(old_text) for i in range(start, end)}
+def _edit_languages(old_text: str, edits: list[LineEdit], suffix: str, exc_cls: type[NotMechanical] = NotMechanical) -> list[str]:
+    if suffix in _SUFFIX_LANG:
+        return [_SUFFIX_LANG[suffix]] * len(edits)
+    line_lang = {i + 1: lang for lang, start, end in code_chunks(old_text) for i in range(start, end)}
+    out: list[str] = []
     for e in edits:
-        if any(line not in inside for line in range(e.start_line, e.end_line + 1)):
-            raise NotMechanical("edits outside executable code chunks cannot be auto-verified")
+        langs = {line_lang.get(line) for line in range(e.start_line, e.end_line + 1)}
+        if None in langs:
+            raise exc_cls("edits outside executable code chunks cannot be auto-verified")
+        if len(langs) != 1:
+            raise exc_cls("edit spans multiple code chunks with different languages")
+        lang = next(iter(langs))
+        if lang not in _CHUNK_LANGS:
+            raise exc_cls(f"code chunk language {lang!r} cannot be auto-verified")
+        out.append(lang)
+    return out
 
 
 def _split_lits(line: str) -> tuple[list[str], list[str]]:
@@ -271,18 +296,20 @@ def _split_lits(line: str) -> tuple[list[str], list[str]]:
     return segs, lits
 
 
-def _path_change_on_line(old_line: str, new_line: str) -> PathChange:
+def _path_change_on_line(old_line: str, new_line: str, lang: str) -> PathChange:
     if old_line.lstrip().startswith(("#", "*", "//")):
         raise NotPathOnly("comment lines are not reading calls")
-    # Support swapping between a string literal and here::here("a", "b") or editing inside here(...)
-    old_here, new_here = _HERE_CALL.findall(old_line), _HERE_CALL.findall(new_line)
-    if new_here and len(new_here) == 1:
-        old_norm = _HERE_CALL.sub("__PATH__", old_line) if old_here else _STR_LIT.sub("__PATH__", old_line, count=1)
-        new_norm = _HERE_CALL.sub("__PATH__", new_line)
-        if old_norm == new_norm and _READ_CALL.search(old_line):
-            old_val = "/".join(_unquote(s) for s in _STR_LIT.findall(old_here[0])) if old_here else _unquote(_STR_LIT.search(old_line).group(0))  # type: ignore[union-attr]
-            new_val = "/".join(_unquote(s) for s in _STR_LIT.findall(new_here[0]))
-            return PathChange(old_val, new_val, "here")
+    read_re, dir_re = _READ_CALLS[lang], _DIR_CALLS[lang]
+    # Support swapping between a string literal and here::here("a", "b") or editing inside here(...) in R
+    if lang == "r":
+        old_here, new_here = _HERE_CALL.findall(old_line), _HERE_CALL.findall(new_line)
+        if new_here and len(new_here) == 1:
+            old_norm = _HERE_CALL.sub("__PATH__", old_line) if old_here else _STR_LIT.sub("__PATH__", old_line, count=1)
+            new_norm = _HERE_CALL.sub("__PATH__", new_line)
+            if old_norm == new_norm and read_re.search(old_line):
+                old_val = "/".join(_unquote(s) for s in _STR_LIT.findall(old_here[0])) if old_here else _unquote(_STR_LIT.search(old_line).group(0))  # type: ignore[union-attr]
+                new_val = "/".join(_unquote(s) for s in _STR_LIT.findall(new_here[0]))
+                return PathChange(old_val, new_val, "here")
 
     segs_a, lits_a = _split_lits(old_line)
     segs_b, lits_b = _split_lits(new_line)
@@ -292,10 +319,10 @@ def _path_change_on_line(old_line: str, new_line: str) -> PathChange:
     if len(diffs) != 1:
         raise NotPathOnly("expected exactly one path literal to change per edited line")
     idx = diffs[0]
-    if _DIR_CALL.search(old_line):
+    if dir_re.search(old_line):
         kind: Kind = "dir"
-    elif _READ_CALL.search(old_line):
-        if "open(" in old_line and _OPEN_WRITE.search(old_line):
+    elif read_re.search(old_line):
+        if lang == "python" and "open(" in old_line and _OPEN_WRITE.search(old_line):
             raise NotPathOnly("write/append open() calls cannot be auto-verified")
         kind = "file"
     else:
@@ -308,25 +335,25 @@ def path_changes(old_text: str, edits: list[LineEdit], suffix: str) -> Changes:
     suffix = suffix.lower()
     if suffix not in _SUPPORTED_SUFFIXES:
         raise NotPathOnly(f"path changes in {suffix or 'such'} files can't be auto-verified")
-    _check_chunk_bounds(old_text, edits, suffix)
+    langs = _edit_languages(old_text, edits, suffix, NotPathOnly)
     paths: list[PathChange] = []
-    for e in edits:
+    for e, lang in zip(edits, langs):
         if len(e.expected_lines) != len(e.replacement_lines):
             raise NotPathOnly("path_portability edits must replace lines 1-to-1")
         for old_line, new_line in zip(e.expected_lines, e.replacement_lines):
             if old_line != new_line:
-                paths.append(_path_change_on_line(old_line, new_line))
+                paths.append(_path_change_on_line(old_line, new_line, lang))
     if not paths:
         raise NotPathOnly("no path changes")
-    dir_changes = sum(1 for line in _lines(old_text) if _DIR_CALL.search(line) and not line.lstrip().startswith(("#", "*", "//")))
+    dir_changes = sum(1 for line in _lines(old_text) if _ANY_DIR_CALL.search(line) and not line.lstrip().startswith(("#", "*", "//")))
     return Changes(paths, dir_changes)
 
 
-def _is_comment(line: str, suffix: str) -> bool:
+def _is_comment(line: str, lang: str) -> bool:
     s = line.lstrip()
     if not s:
         return True
-    return s.startswith(("*", "//")) if suffix == ".do" else s.startswith("#")
+    return s.startswith(("*", "//")) if lang == "stata" else s.startswith("#")
 
 
 def verify_mechanical(category: str, old_text: str, edits: list[LineEdit], suffix: str) -> None:
@@ -334,11 +361,11 @@ def verify_mechanical(category: str, old_text: str, edits: list[LineEdit], suffi
     suffix = suffix.lower()
     if suffix not in _SUPPORTED_SUFFIXES:
         raise NotMechanical(f"{category} in {suffix or 'such'} files can't be auto-verified")
-    _check_chunk_bounds(old_text, edits, suffix)
+    langs = _edit_languages(old_text, edits, suffix)
 
     if category == "output_dir_creation":
         added_any = False
-        for e in edits:
+        for e, lang in zip(edits, langs):
             # All original lines must stay intact in order; only safe mkdir lines may be inserted around them.
             it = iter(e.replacement_lines)
             kept: list[str] = []
@@ -352,10 +379,11 @@ def verify_mechanical(category: str, old_text: str, edits: list[LineEdit], suffi
                     added.append(line)
             if idx != len(e.expected_lines):
                 raise NotMechanical("output_dir_creation may only insert directory-creation lines without modifying existing lines")
+            patterns = _MKDIR_PATTERNS[lang]
             for line in added:
                 if not line.strip():
                     continue
-                m = next((p.fullmatch(line) for p in _MKDIR_PATTERNS if p.fullmatch(line)), None)
+                m = next((p.fullmatch(line) for p in patterns if p.fullmatch(line)), None)
                 if m is None:
                     raise NotMechanical(f"line is not a recognised safe directory-creation call: {line.strip()!r}")
                 folder = next(g for g in m.groups() if g)
@@ -368,16 +396,17 @@ def verify_mechanical(category: str, old_text: str, edits: list[LineEdit], suffi
 
     if category == "non_interactive":
         removed_any = False
-        for e in edits:
+        for e, lang in zip(edits, langs):
             if len(e.replacement_lines) > len(e.expected_lines):
                 raise NotMechanical("non_interactive may only remove or comment out standalone interactive calls")
+            patterns = _INTERACTIVE_PATTERNS[lang]
             for k, old_line in enumerate(e.expected_lines):
                 new_line = e.replacement_lines[k] if k < len(e.replacement_lines) else ""
                 if new_line == old_line:
                     continue
-                if new_line and not _is_comment(new_line, suffix):
+                if new_line and not _is_comment(new_line, lang):
                     raise NotMechanical("non_interactive replacement must be empty or a comment")
-                if not any(p.fullmatch(old_line) for p in _INTERACTIVE_PATTERNS):
+                if not any(p.fullmatch(old_line) for p in patterns):
                     raise NotMechanical(f"line is not a recognised standalone interactive call: {old_line.strip()!r}")
                 removed_any = True
         if not removed_any:
@@ -386,15 +415,19 @@ def verify_mechanical(category: str, old_text: str, edits: list[LineEdit], suffi
 
     if category == "encoding":
         changed_any = False
-        for e in edits:
+        for e, lang in zip(edits, langs):
+            enc_re = _ENCODING_ARGS.get(lang)
+            if enc_re is None:
+                raise NotMechanical(f"encoding in {lang} files can't be auto-verified")
+            read_re = _READ_CALLS[lang]
             if len(e.expected_lines) != len(e.replacement_lines):
                 raise NotMechanical("encoding edits must replace lines 1-to-1")
             for old_line, new_line in zip(e.expected_lines, e.replacement_lines):
                 if old_line == new_line:
                     continue
-                if not _READ_CALL.search(old_line) or ("open(" in old_line and _OPEN_NON_TEXT_READ.search(old_line)):
+                if not read_re.search(old_line) or (lang == "python" and "open(" in old_line and _OPEN_NON_TEXT_READ.search(old_line)):
                     raise NotMechanical("encoding may only be added to a recognised file-reading call")
-                matches = list(_ENCODING_ARG.finditer(new_line))
+                matches = list(enc_re.finditer(new_line))
                 if len(matches) != 1:
                     raise NotMechanical("expected a single added encoding/fileEncoding argument")
                 enc = (matches[0].group(1) or matches[0].group(2) or "").lower()
