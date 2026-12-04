@@ -304,7 +304,7 @@ def llm_profiles():
 def list_converters():
     from ..converters import CONVERTERS
 
-    return [M.ConverterView(name=c.name, configured=c.configured(), output=c.output, detail=c.detail()) for c in CONVERTERS.values()]
+    return [M.ConverterView(name=c.name, configured=c.configured(), available=c.available(), output=c.output, detail=c.detail()) for c in CONVERTERS.values()]
 
 
 @api.get("/templates", tags=["service"], response_model=list[M.TemplateView], summary="Master-script templates")

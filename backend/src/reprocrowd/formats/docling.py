@@ -48,6 +48,12 @@ def _boxes(item: dict) -> list[Box] | None:
     return out or None
 
 
+def _icon(item: dict, max_pt: float = 72) -> bool:
+    """A picture under an inch on both sides: an icon or logo, not a figure."""
+    boxes = _boxes(item)
+    return bool(boxes) and all(abs(b.x1 - b.x0) < max_pt and abs(b.y1 - b.y0) < max_pt for b in boxes)
+
+
 def _table_rows(item: dict) -> list[list[str]]:
     data = item.get("data") or {}
     if data.get("grid"):  # repeats a spanned cell in every slot it covers: keep its text in the top-left one only
@@ -111,6 +117,8 @@ def parse(path: Path) -> DocumentDraft:
             return
         elif collection == "pictures":
             cap = caption(item)
+            if not cap and _icon(item):
+                return  # e.g. ORCID icons next to author names
             first = cap[0].text if cap else ""
             sec.figures.append(DraftFigure(label=label(first, r"(Fig(?:ure|\.)?\s*\S+?)[.:]?(\s|$)", "Figure"), caption=cap, boxes=_boxes(item)))
             return  # text inside pictures (axis labels etc.) is not body text

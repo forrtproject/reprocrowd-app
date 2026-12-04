@@ -85,4 +85,56 @@ assert.equal(r.calls.at(-1), 'DELETE /fulltexts/ft-jats');
 r = await run({ 'c-epmc': { parse: 'backend_timeout' }, 'c-plos': {} });
 assert.equal(r.error.problem.code, 'backend_timeout');
 assert.ok(!r.calls.includes('POST /fulltexts c-plos'));
+
+/** Runs ensureText on a package with a local PDF (ft-local) and nothing parsed; `docling`: whether it is installed,
+ * `convert` / `parseDocling`: the error code converting / parsing its output gives, if any. */
+async function runPdf({ docling, convert, parseDocling }) {
+  const calls = [], notes = [];
+  globalThis.__backend = async (method, p, opts) => {
+    calls.push(`${method} ${p.replace('/v1/packages/pkg', '')}${opts.json?.converter ? ` ${opts.json.converter}` : ''}${opts.json?.fulltext ? ` ${opts.json.fulltext}` : ''}`);
+    if (method === 'GET' && p.endsWith('/fulltexts')) return { data: [{ name: 'ft-local', reprocrowd: { flavor: 'pdf' } }] };
+    if (method === 'GET' && p.endsWith('/extractions')) return { data: [] };
+    if (method === 'GET' && p === '/v1/converters') return { data: [{ name: 'grobid', available: false }, { name: 'docling', available: docling }] };
+    if (method === 'POST' && p.endsWith('/fulltexts')) {
+      if (convert) fail(convert);
+      return { data: { name: 'ft-docling' } };
+    }
+    if (method === 'POST' && p.endsWith('/extractions')) {
+      if (opts.json.fulltext === 'ft-docling' && parseDocling) fail(parseDocling);
+      return { data: { name: opts.json.fulltext === 'ft-docling' ? 'ex-docling' : 'ex-local' } };
+    }
+    if (method === 'DELETE') return { data: null };
+    throw new Error(`unexpected ${method} ${p}`);
+  };
+  try {
+    return { name: await ensureText('pkg', undefined, (n) => notes.push(n)), calls, notes };
+  } catch (e) {
+    return { error: e, calls, notes };
+  }
+}
+
+// Docling installed: the PDF is converted, and the conversion parsed.
+r = await runPdf({ docling: true });
+assert.equal(r.name, 'ex-docling');
+assert.deepEqual(r.calls.slice(2), ['GET /v1/converters', 'POST /fulltexts docling', 'POST /extractions ft-docling']);
+assert.deepEqual(r.notes, []);
+// Not installed: the PDF's text layer, with a note that tables are plain text.
+r = await runPdf({ docling: false });
+assert.equal(r.name, 'ex-local');
+assert.ok(!r.calls.some((c) => c.includes('docling')));
+assert.match(r.notes[0], /plain text.*install Docling/s);
+// Docling fails: the PDF's text layer all the same, and the user is told why.
+r = await runPdf({ docling: true, convert: 'conversion_timeout' });
+assert.equal(r.name, 'ex-local');
+assert.match(r.notes[0], /Docling couldn't convert the PDF \(conversion_timeout!\)/);
+assert.ok(!r.calls.some((c) => c.startsWith('DELETE')));
+// Its output can't be parsed: removed (opening the package again would pick it), then the PDF's text layer.
+r = await runPdf({ docling: true, parseDocling: 'parse_failed' });
+assert.equal(r.name, 'ex-local');
+assert.deepEqual(r.calls.slice(-2), ['DELETE /fulltexts/ft-docling', 'POST /extractions ft-local']);
+// Anything else (the backend gone, cancelled) stops there.
+r = await runPdf({ docling: true, convert: 'backend_timeout' });
+assert.equal(r.error.problem.code, 'backend_timeout');
+assert.ok(!r.calls.includes('POST /extractions ft-local'));
 console.log('ensureText falls back between JATS sources and cleans up after a parse failure.');
+console.log('ensureText converts a local PDF with Docling when it is installed, and falls back to its text layer with a note.');

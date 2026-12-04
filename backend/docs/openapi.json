@@ -11023,6 +11023,11 @@
             "type": "boolean",
             "title": "Configured"
           },
+          "available": {
+            "type": "boolean",
+            "title": "Available",
+            "description": "can run now: the docling command is installed, or a GROBID URL is set"
+          },
           "output": {
             "type": "string",
             "title": "Output"
@@ -11036,6 +11041,7 @@
         "required": [
           "name",
           "configured",
+          "available",
           "output",
           "detail"
         ],

@@ -34,6 +34,17 @@ def test_convert_pdf(client, pkg, tmp_path):
     problem(client.post(P + "/fulltexts", json={"source": "ft-paper-pdf", "converter": "grobid"}), 422, "integrity_check_failed")
 
 
+def test_converter_available(client):
+    from reprocrowd.config import settings
+
+    view = lambda: {c["name"]: (c["configured"], c["available"]) for c in client.get("/v1/converters").json()}
+    assert view() == {"grobid": (True, True), "docling": (True, True)}
+    settings().docling_argv = ["no-such-docling-command", "--output", "{outdir}", "{input}"]
+    assert view()["docling"] == (True, False)  # configured (the default argv), but not installed
+    settings().docling_argv = []
+    assert view()["docling"] == (False, False)
+
+
 def test_converter_not_configured(client, pkg):
     from reprocrowd.config import settings
 

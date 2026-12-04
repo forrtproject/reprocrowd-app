@@ -1,12 +1,18 @@
 """Converters: PDF → a full-text format the parsers read. Each converter is configured in the service
 (``[converters.<name>]``) and registered in CONVERTERS; it writes its output to a given file.
 
-- grobid: POST to a GROBID service (processFulltextDocument) with sentence segmentation and coordinates → TEI
-- docling: run the docling command → Docling JSON
+- docling: run the docling command → Docling JSON. The best route for tables and the numbers in them (layout and
+  TableFormer models); the Desktop app converts local PDFs with it when the command is installed.
+- grobid: POST to a GROBID service (processFulltextDocument) with sentence segmentation and coordinates → TEI. Good
+  at headers, sections and references, weaker on tables.
+
+`configured` means the service has settings for it; `available` that it can run now (the docling command is on the
+PATH). A GROBID URL counts as available: whether the service answers shows when it is used.
 """
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -28,6 +34,7 @@ class Converter:
     name: str
     output: str  # file name suffix of the result, e.g. ".tei.xml"
     configured: Callable[[], bool]
+    available: Callable[[], bool]
     detail: Callable[[], str]
     run: Callable[[Path, Path], None]  # (pdf, output file)
 
@@ -50,15 +57,20 @@ def _docling(pdf: Path, out: Path) -> None:
     cfg = settings()
     with tempfile.TemporaryDirectory(prefix="rc-docling-") as tmp:
         argv = expand_argv(cfg.docling_argv, {"input": str(pdf), "outdir": tmp})
+        argv = [shutil.which(argv[0]) or argv[0], *argv[1:]]  # docling.exe on Windows
         try:
-            proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+            proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                                    start_new_session=True,
                                     env={k: v for k, v in os.environ.items() if not k.upper().startswith("REPROCROWD_")})  # not the backend's token file
         except OSError as e:
             raise ApiError(502, "conversion_failed", f"could not start docling: {e}", {"argv": argv})
         try:
             stdout, stderr = proc.communicate(timeout=cfg.docling_timeout_s)
         except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
+            if hasattr(os, "killpg"):  # the whole process group; Windows has none
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
             proc.communicate()
             raise ApiError(504, "conversion_timeout", f"docling exceeded {cfg.docling_timeout_s} s")
         if proc.returncode != 0:
@@ -69,7 +81,14 @@ def _docling(pdf: Path, out: Path) -> None:
         out.write_bytes(produced[0].read_bytes())
 
 
+def _docling_available() -> bool:
+    argv = settings().docling_argv
+    return bool(argv) and shutil.which(argv[0]) is not None
+
+
 CONVERTERS: dict[str, Converter] = {
-    "grobid": Converter("grobid", ".tei.xml", lambda: bool(settings().grobid_url), lambda: settings().grobid_url, _grobid),
-    "docling": Converter("docling", ".docling.json", lambda: bool(settings().docling_argv), lambda: " ".join(settings().docling_argv), _docling),
+    "grobid": Converter("grobid", ".tei.xml", lambda: bool(settings().grobid_url), lambda: bool(settings().grobid_url),
+                        lambda: settings().grobid_url, _grobid),
+    "docling": Converter("docling", ".docling.json", lambda: bool(settings().docling_argv), _docling_available,
+                         lambda: " ".join(settings().docling_argv), _docling),
 }

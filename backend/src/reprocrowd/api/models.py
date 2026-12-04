@@ -128,6 +128,7 @@ FulltextCreate = Union[FulltextFromPath, FulltextFromCandidate, FulltextFromConv
 class ConverterView(BaseModel):
     name: str
     configured: bool
+    available: bool = Field(description="can run now: the docling command is installed, or a GROBID URL is set")
     output: str
     detail: str
 

@@ -6,7 +6,7 @@ import { brandHtml } from "./brand";
 import { withProgress } from "./progress";
 import { settingsDialog } from "./settings";
 import type { ZenodoDeposit } from "./types";
-import { $, confirmDialog, esc, modal, pilotLabel, showError } from "./util";
+import { $, choose, confirmDialog, esc, modal, pilotLabel, showError } from "./util";
 import sticker from "../../resources/hex-sticker.gif";
 
 const STEPS: [string, string][] = [
@@ -616,6 +616,7 @@ function newFileDialog() {
     <label>Paper file <span class="row"><input name="file" placeholder="paper.pdf, paper.docx or paper.md" spellcheck="false" /><button type="button" id="nf-file">Choose…</button></span></label>
     <label>Folder <span class="row"><input name="folder" spellcheck="false" /><button type="button" id="nf-folder">Choose…</button></span></label>
     <p class="hint">The package is a folder of plain files (a Frictionless data package); the folder must be new or empty.</p>
+    <p class="nf-pdf small" hidden></p>
     <div class="nd-progress" hidden></div>
     <p class="nd-error warn-inline" hidden></p>
     <menu><button value="cancel" formnovalidate>Cancel</button><button value="create" class="primary" id="nf-create" disabled>Create</button></menu></form>`);
@@ -632,6 +633,16 @@ function newFileDialog() {
     create.disabled = !(fileIn.value.trim() && folderIn.value.trim());
   };
   fileIn.addEventListener("input", canCreate);
+  // How a PDF will be read: with Docling, tables keep their rows and columns; without it they come out as plain text.
+  host.doclingAvailable().then((ok) => {
+    const p = q<HTMLElement>(".nf-pdf");
+    p.className = `nf-pdf small ${ok ? "hint" : "warn-soft"}`;
+    p.innerHTML = ok
+      ? "PDFs are converted with Docling, which keeps sections and tables’ rows and columns."
+      : "Docling isn’t installed, so a PDF would be read as plain text and its tables would lose their rows and columns. "
+        + "For structured tables, install it (e.g. <code>uv tool install docling</code>) and restart ReproCrowd. DOCX and Markdown files don’t need it.";
+    p.hidden = false;
+  }).catch(() => {});
   folderIn.addEventListener("input", () => {
     folderTouched = true;
     canCreate();
@@ -661,6 +672,8 @@ function newFileDialog() {
     try {
       const r = await creating(dlg, () => host.createPackageFromFile({ path: fileIn.value.trim(), folder: folderIn.value.trim() }));
       dlg.close("create");
+      // Before opening it: opening reloads the window.
+      if (r.notes?.length) await choose("The paper’s text", r.notes.map((n) => `<p>${esc(n)}</p>`).join(""), [["ok", "Open the package", "primary"]]);
       openPackage(r.id);
     } catch (e2) {
       if (e2 instanceof ApiError && e2.code === "cancelled") return dlg.close("cancel");

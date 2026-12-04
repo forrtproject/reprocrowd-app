@@ -46,6 +46,21 @@ def test_docling():
     assert d.tables[0].label == "Table 1" and d.tables[0].rows[1] == ["A", "512.4"]
 
 
+def test_docling_skips_icons(tmp_path: Path):
+    """A captionless picture under an inch on both sides (an ORCID icon) isn't a figure; a larger one is."""
+    import json
+
+    doc = json.loads((FIXTURES / "paper.docling.json").read_text(encoding="utf-8"))
+    box = lambda w, h: [{"page_no": 1, "bbox": {"l": 100, "t": 500 + h, "r": 100 + w, "b": 500, "coord_origin": "BOTTOMLEFT"}}]
+    doc["pictures"] = [{"self_ref": "#/pictures/0", "label": "picture", "captions": [], "children": [], "prov": box(10, 10)},
+                       {"self_ref": "#/pictures/1", "label": "picture", "captions": [], "children": [], "prov": box(400, 300)}]
+    doc["body"]["children"] += [{"$ref": "#/pictures/0"}, {"$ref": "#/pictures/1"}]
+    (tmp_path / "p.docling.json").write_text(json.dumps(doc), encoding="utf-8")
+    fmt = formats.BY_NAME["docling"]
+    d = build_document(fmt.parse(tmp_path / "p.docling.json"), DocumentSource(method="parse", format="docling", fulltexts=["ft"]))
+    assert [f.boxes[0].x1 - f.boxes[0].x0 for f in d.figures] == [400]
+
+
 def test_pdf_check():
     fmt, report = formats.check(FIXTURES / "paper.pdf")
     assert fmt.name == "pdf" and report.passed and fmt.parse is not None
