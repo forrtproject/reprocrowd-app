@@ -13483,17 +13483,12 @@
           "bundle_fingerprint": {
             "type": "string",
             "title": "Bundle Fingerprint"
-          },
-          "article_bundle_sha256": {
-            "type": "string",
-            "title": "Article Bundle Sha256"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "bundle_fingerprint",
-          "article_bundle_sha256"
+          "bundle_fingerprint"
         ],
         "title": "DiscoveryReport",
         "description": "Result of a static scan of the used inputs. No author code is run."
@@ -17711,14 +17706,6 @@
       },
       "RepairApproval": {
         "properties": {
-          "expected_file_sha256": {
-            "type": "string",
-            "title": "Expected File Sha256"
-          },
-          "expected_bundle_fingerprint": {
-            "type": "string",
-            "title": "Expected Bundle Fingerprint"
-          },
           "expected_plan_fingerprint": {
             "type": "string",
             "title": "Expected Plan Fingerprint"
@@ -17737,8 +17724,6 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "expected_file_sha256",
-          "expected_bundle_fingerprint",
           "expected_plan_fingerprint",
           "expected_composed_plan_fingerprint",
           "attested_by"
@@ -19256,18 +19241,6 @@
             ],
             "title": "Bundle Fingerprint",
             "description": "hash over path and content of every used input"
-          },
-          "article_bundle_sha256": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Article Bundle Sha256",
-            "description": "hash over the full texts and their roles"
           },
           "license_info": {
             "$ref": "#/components/schemas/SourceLicenseInfo"

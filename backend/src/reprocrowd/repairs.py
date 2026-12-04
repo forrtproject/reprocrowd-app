@@ -320,8 +320,8 @@ def propose_repair(pkg: Package, data: dict[str, Any]) -> RepairPatch:
         return p
 
 
-def approve_repair(pkg: Package, patch_id: str, *, expected_file_sha256: str, expected_bundle_fingerprint: str,
-                   expected_plan_fingerprint: str, expected_composed_plan_fingerprint: str, attested_by: str) -> RepairPatch:
+def approve_repair(pkg: Package, patch_id: str, *, expected_plan_fingerprint: str, expected_composed_plan_fingerprint: str,
+                   attested_by: str) -> RepairPatch:
     require_track(pkg)
     jobs.ensure_idle(pkg)
     with pkg.locked():
@@ -330,9 +330,10 @@ def approve_repair(pkg: Package, patch_id: str, *, expected_file_sha256: str, ex
         if p.status != "proposed":
             raise conflict("patch_stale", f"{patch_id} is {p.status}, not proposed", {"status": p.status})
         live = {"file_sha256": file_digest(pkg, p.target_file), "bundle_fingerprint": bundle_fingerprint(pkg), "plan_fingerprint": plan_fingerprint(p)}
-        expected = {"file_sha256": expected_file_sha256, "bundle_fingerprint": expected_bundle_fingerprint, "plan_fingerprint": expected_plan_fingerprint}
-        # Three-way: what the person saw, what the patch was made for, and what is there now.
-        drift = [k for k, v in live.items() if not (v == getattr(p, k) == expected[k])]
+        # plan_fingerprint covers file_sha256 and bundle_fingerprint as well as the edits and rationale.
+        drift = [k for k, v in live.items() if v != getattr(p, k)]
+        if expected_plan_fingerprint != p.plan_fingerprint and "plan_fingerprint" not in drift:
+            drift.append("plan_fingerprint")
         if drift:
             raise conflict("patch_stale", f"{patch_id} no longer fits: {', '.join(drift)} changed", {"changed": drift})
         old, new, input_sha = _checked(pkg, target_file=p.target_file, edits=p.edits, category=p.category, output_changing=p.output_changing,

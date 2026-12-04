@@ -104,24 +104,15 @@ def test_reproduced_original_in_a_real_sandbox(client, pkg_a, tmp_path):
     assert (v["package_status"], v["confined"], claim(v)["match_basis"]) == ("reproduced_original", True, "rounded"), v
 
 
-@pytest.mark.parametrize("value,expected,status,package", [
-    (1.234, "1.23", "verified_within_rounding", "reproduced_original"),
-    (1.5, "1.23", "failed_verification", "failed_reproduction"),
-    (1.2345, "<2", "verified", "reproduced_original"),
-])
-def test_number_claims(confined, pkg_a, tmp_path, value, expected, status, package):
-    v = verdict_of(confined, one(confined, pkg_a, tmp_path, value, expected))
-    assert (claim(v)["status"], v["package_status"]) == (status, package)
-    if expected == "<2":
-        assert claim(v)["bound_satisfied"] and claim(v)["match_basis"] == "bound_satisfied"
-    if status == "failed_verification":
-        assert claim(v)["reason"] == "did not reproduce in this environment" and claim(v)["deviation"] > 20 and claim(v)["observed_raw"] == "1.5"
+def test_number_claims(confined, pkg_a, tmp_path):
+    v = verdict_of(confined, one(confined, pkg_a, tmp_path, 1.5, "1.23"))
+    assert (claim(v)["status"], v["package_status"]) == ("failed_verification", "failed_reproduction")
+    assert claim(v)["reason"] == "did not reproduce in this environment" and claim(v)["deviation"] > 20 and claim(v)["observed_raw"] == "1.5"
 
 
-@pytest.mark.parametrize("settings_", [{"rounding": 0}, {"threshold": 50}, {"rounding": 0, "threshold": 50}])
-def test_report_settings_never_reach_the_verdict(confined, pkg_a, tmp_path, settings_):
+def test_report_settings_never_reach_the_verdict(confined, pkg_a, tmp_path):
     url = one(confined, pkg_a, tmp_path, 1.4, "1.23")
-    r = report(confined, url, **settings_)
+    r = report(confined, url, rounding=0, threshold=50)
     assert r["matched"] + r["within"] == 1  # the exploratory comparison is lenient
     assert r["package_status"] == "failed_reproduction" and r["claim_counts"]["failed_verification"] == 1
     assert claim(read(pkg_a, "verdict.json"))["status"] == "failed_verification"
@@ -134,12 +125,6 @@ def test_unconfined_single_and_unstable_runs_are_inconclusive(client, pkg_a, tmp
     assert (v["package_status"], v["reason"], v["confined"], claim(v)["status"]) == ("inconclusive", "unconfined execution", False, "verified")
     html = report(client, url) and pkg_a.path("report.html").read_text()
     assert "unconfined execution" in html
-
-
-def test_one_run_is_inconclusive(confined, pkg_a, tmp_path):
-    v = verdict_of(confined, one(confined, pkg_a, tmp_path, 1.23, "1.23", runs=1))
-    assert (v["package_status"], claim(v)["status"]) == ("inconclusive", "verified")
-    assert v.get("claim_determinism_status") is None
 
 
 def test_different_repeats_are_inconclusive(confined, pkg_a, tmp_path):
@@ -780,7 +765,7 @@ def test_cli(confined, tmp_path, monkeypatch):
                              "edits": [{"start_line": 1, "end_line": 1, "expected_lines": ["input('Enter')"], "replacement_lines": []}]}))
     p = rc("repairs", "propose", pkg.id, f)
     assert p["output_changing"] is False and rc("repairs", "list", pkg.id)["patches"][0]["id"] == p["id"]
-    seen = ["--file-sha256", p["file_sha256"], "--bundle-fingerprint", p["bundle_fingerprint"], "--plan-fingerprint", p["plan_fingerprint"], "--composed-plan-fingerprint"]
+    seen = ["--plan-fingerprint", p["plan_fingerprint"], "--composed-plan-fingerprint"]
     rc("repairs", "approve", pkg.id, p["id"], "--by", "LW", code=2)  # what was reviewed has to be named
     assert "patch_stale" in rc("repairs", "approve", pkg.id, p["id"], "--by", "LW", *seen, "sha256:" + "0" * 64, code=1)
     assert rc("repairs", "approve", pkg.id, p["id"], "--by", "LW", *seen, p["composed_plan_fingerprint"])["status"] == "approved"

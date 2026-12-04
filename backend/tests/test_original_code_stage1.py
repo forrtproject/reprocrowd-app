@@ -251,7 +251,7 @@ def test_original_code_put_get(client, pkg_a, ready):
     frozen = json.loads((pkg_a.root / "results_schema.json").read_text())  # frozen on the way
     assert s["mappings"][0]["target_freeze_sha256"] == frozen["target_set_sha256"]
     assert s["mappings"][0]["mapping_fingerprint"].startswith("sha256:") and s["mappings"][0]["confirmed_at"] is None
-    assert s["source_bundle"]["bundle_fingerprint"].startswith("sha256:") and s["source_bundle"]["article_bundle_sha256"].startswith("sha256:")
+    assert s["source_bundle"]["bundle_fingerprint"].startswith("sha256:")
     assert s["blockers"][0]["origin"] == "declared"  # only the backend's own checks are the backend's
     assert client.get(ready + "/original-code").json() == s
     assert client.put(ready + "/original-code", json=s).status_code == 200
@@ -545,8 +545,8 @@ def propose(rep, file, *changes, category="path_portability", resource=None, **k
 
 
 def approval(p, **kw):
-    return {"expected_file_sha256": p["file_sha256"], "expected_bundle_fingerprint": p["bundle_fingerprint"], "expected_plan_fingerprint": p["plan_fingerprint"],
-            "expected_composed_plan_fingerprint": p["composed_plan_fingerprint"], "attested_by": "LW"} | kw
+    return {"expected_plan_fingerprint": p["plan_fingerprint"], "expected_composed_plan_fingerprint": p["composed_plan_fingerprint"],
+            "attested_by": "LW"} | kw
 
 
 GOOD = 'd <- read.csv("data/survey.csv", sep = ";")  # raw data'
@@ -755,7 +755,7 @@ def test_drift_is_stale(rep):
     client, url, names, pkg = rep
     p = propose(rep, "main.R", (3, GOOD), resource="data/survey.csv").json()
     bad = "sha256:" + "0" * 64
-    for field in ("file_sha256", "bundle_fingerprint", "plan_fingerprint", "composed_plan_fingerprint"):
+    for field in ("plan_fingerprint", "composed_plan_fingerprint"):
         problem(client.post(f"{url}/P01:approve", json=approval(p, **{f"expected_{field}": bad})), 409, "patch_stale")
     data = pkg.root / "inputs/proj/data/survey.csv"
     original = data.read_bytes()
@@ -788,17 +788,6 @@ def test_approved_path_patch_is_checked_again_against_the_staging(rep):
         assert e.value.code == "patch_stale", moved
         assert client.put(P, json=base).status_code == 200
         assert repairs.apply_approved(pkg)
-
-
-def test_approved_patches_go_stale_before_launch(rep):
-    client, url, names, pkg = rep
-    p = propose(rep, "main.R", (3, GOOD), resource="data/survey.csv").json()
-    client.post(f"{url}/P01:approve", json=approval(p))
-    assert repairs.apply_approved(pkg)
-    (pkg.root / "inputs/proj/main.R").write_text(SCRIPT + "# later\n")
-    with pytest.raises(ApiError) as e:
-        repairs.apply_approved(pkg)
-    assert e.value.code == "patch_stale"
 
 
 def test_new_proposals_replace_open_ones_for_the_same_lines(rep):

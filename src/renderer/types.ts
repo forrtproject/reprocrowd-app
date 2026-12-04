@@ -303,7 +303,6 @@ export interface SourceBundle {
   archive_name: string | null;
   archive_sha256: string | null;
   bundle_fingerprint: string | null;
-  article_bundle_sha256: string | null;
   license_info: SourceLicenseInfo;
   disclosures: {
     kind: "private_data" | "redaction" | "missing_input" | "inaccessible_output" | "shipped_intermediate";
@@ -406,7 +405,6 @@ export interface DiscoveryReport {
   }[];
   suggested_blockers: Blocker[];
   bundle_fingerprint: string;
-  article_bundle_sha256: string;
 }
 
 export type PatchCategory = "path_portability" | "encoding" | "non_interactive" | "output_dir_creation" |
@@ -446,8 +444,6 @@ export interface RepairsFile {
   last_patch: number;
 }
 export interface RepairApproval {
-  expected_file_sha256: string;
-  expected_bundle_fingerprint: string;
   expected_plan_fingerprint: string;
   expected_composed_plan_fingerprint: string;
   attested_by: string;

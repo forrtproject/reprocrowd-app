@@ -21,7 +21,7 @@ from typing import Mapping, Protocol
 from pydantic import ValidationError
 
 from . import childenv, jobs, lint
-from .original_code import article_bundle_sha256, bundle_fingerprint, used_inputs
+from .original_code import bundle_fingerprint, used_inputs
 from .package import Package
 from .portability import R_READS, NotPathOnly, Token, r_calls, code_chunks, r_tokens
 from .schemas.original_code import Blocker, DiscoveryEdge, DiscoveryHazard, DiscoveryReport, EntrypointSpec, RuntimeProbe
@@ -463,7 +463,7 @@ def discover(pkg: Package, probe: Probe | None = None) -> DiscoveryReport:
         installed_libraries=installed, missing_libraries=missing, runtimes=runtimes,
         renv_lock_detected=any(posixpath.basename(p) == "renv.lock" for p in paths), hazards=hazards,
         suggested_blockers=_blockers(entrypoints, unsupported, available, missing, missing_inputs),
-        bundle_fingerprint=bundle_fingerprint(pkg), article_bundle_sha256=article_bundle_sha256(pkg))
+        bundle_fingerprint=bundle_fingerprint(pkg))
 
 
 def _scan(pkg: Package, scripts: list[Script], hazards: list[DiscoveryHazard]) -> dict[str, list[str]]:

@@ -320,8 +320,6 @@ class RepairCreate(Req):
 class RepairApproval(Req):
     """The fingerprints as the person saw them; any drift is refused."""
 
-    expected_file_sha256: str
-    expected_bundle_fingerprint: str
     expected_plan_fingerprint: str
     expected_composed_plan_fingerprint: str
     attested_by: str = Field(min_length=1, description="who takes responsibility for the approval")

@@ -459,8 +459,6 @@ export class OriginalCodeStep implements Step {
     const reviewer = await reviewDecision(`Approve repair ${patch.id}`, patchDetails(patch), [["approve", "Approve repair"]]);
     if (!reviewer) return;
     await this.w.busy("original-code", "Approving repair", () => pkg.approveRepair(patch.id, {
-      expected_file_sha256: patch.file_sha256,
-      expected_bundle_fingerprint: patch.bundle_fingerprint,
       expected_plan_fingerprint: patch.plan_fingerprint,
       expected_composed_plan_fingerprint: composed,
       attested_by: reviewer.name,

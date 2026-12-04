@@ -42,12 +42,6 @@ def bundle_fingerprint(pkg: Package) -> str:
     return canonical_sha256([[r.path, file_digest(pkg, r.path)] for r in used_inputs(pkg.load())])
 
 
-def article_bundle_sha256(pkg: Package) -> str:
-    """Path, role and content of every full text."""
-    texts = sorted(pkg.load().by_kind("fulltext"), key=lambda r: r.path)
-    return canonical_sha256([[r.path, r.reprocrowd.document_role, file_digest(pkg, r.path)] for r in texts])
-
-
 def mapping_fingerprint(x: ExtractionMapping) -> str:
     """Everything a confirmation covers: the frozen targets, where the value is, its unit and the specification."""
     covered = {"target_id", "entrypoint", "artifact_relpath", "kind", "selector", "unit", "specification_status", "specification_note",
@@ -280,8 +274,7 @@ def save_spec(pkg: Package, spec: OriginalCodeSpec, *, within_job: bool = False)
         before = load_spec(pkg)
         old = {x.target_id: x for x in before.mappings} if before else {}
         old_entrypoints = {e.id: e for e in before.entrypoints} if before else {}
-        bundle: SourceBundle = spec.source_bundle.model_copy(update={"bundle_fingerprint": bundle_fingerprint(pkg),
-                                                                     "article_bundle_sha256": article_bundle_sha256(pkg)})
+        bundle: SourceBundle = spec.source_bundle.model_copy(update={"bundle_fingerprint": bundle_fingerprint(pkg)})
         spec = spec.model_copy(update={
             "source_bundle": bundle,
             "entrypoints": [_complete_port(pkg, e, old_entrypoints.get(e.id)) for e in spec.entrypoints],

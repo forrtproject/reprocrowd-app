@@ -78,7 +78,6 @@ class SourceBundle(Model):
     archive_name: str | None = None
     archive_sha256: str | None = None
     bundle_fingerprint: str | None = Field(default=None, description="hash over path and content of every used input")
-    article_bundle_sha256: str | None = Field(default=None, description="hash over the full texts and their roles")
     license_info: SourceLicenseInfo = Field(default_factory=SourceLicenseInfo)
     disclosures: list[InputDisclosure] = Field(default_factory=list)
 
@@ -368,7 +367,6 @@ class DiscoveryReport(Model):
     hazards: list[DiscoveryHazard] = Field(default_factory=list)
     suggested_blockers: list[Blocker] = Field(default_factory=list)
     bundle_fingerprint: str
-    article_bundle_sha256: str
 
 
 # ---------- attestations ----------

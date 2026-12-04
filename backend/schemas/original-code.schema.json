@@ -512,19 +512,6 @@
           "description": "hash over path and content of every used input",
           "title": "Bundle Fingerprint"
         },
-        "article_bundle_sha256": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "hash over the full texts and their roles",
-          "title": "Article Bundle Sha256"
-        },
         "license_info": {
           "$ref": "#/$defs/SourceLicenseInfo"
         },

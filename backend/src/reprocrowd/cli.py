@@ -705,14 +705,11 @@ def repairs_propose(pkg: str, json_file: Path = typer.Argument(..., help="target
 
 @rp.command("approve")
 def repairs_approve(pkg: str, patch: str, by: str = typer.Option(..., "--by", help="who takes responsibility"),
-                    file_sha256: str = typer.Option(..., help="file_sha256, as reviewed (rc repairs list)"),
-                    bundle_fingerprint: str = typer.Option(..., help="bundle_fingerprint, as reviewed"),
-                    plan_fingerprint: str = typer.Option(..., help="plan_fingerprint, as reviewed"),
+                    plan_fingerprint: str = typer.Option(..., help="plan_fingerprint, as reviewed (rc repairs list)"),
                     composed_plan_fingerprint: str = typer.Option(..., help="composed_plan_fingerprint, as reviewed")):
     """Approve exactly the repair you reviewed: anything that changed since is refused."""
     out(call("POST", f"/packages/{pkg}/repairs/{patch}:approve", {
-        "attested_by": by, "expected_file_sha256": file_sha256, "expected_bundle_fingerprint": bundle_fingerprint,
-        "expected_plan_fingerprint": plan_fingerprint, "expected_composed_plan_fingerprint": composed_plan_fingerprint}))
+        "attested_by": by, "expected_plan_fingerprint": plan_fingerprint, "expected_composed_plan_fingerprint": composed_plan_fingerprint}))
 
 
 @rp.command("reject")

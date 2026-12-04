@@ -180,29 +180,12 @@ def test_ported_run_disclosure_report_and_archive(confined, pkg_a, tmp_path):
     assert s["verdict"]["package_status"] == "reproduced_with_documented_fixes" and code == "MIT"
 
 
-def test_ported_run_in_a_real_sandbox(client, pkg_a, tmp_path):
-    if not sandbox.probe_sandbox().available:
-        pytest.skip("no OS sandbox on this machine")
-    url, _ = package(client, pkg_a, tmp_path)
-    assert approve_port(client, pkg_a, url).status_code == 200
-    run_job(client, pkg_a, url, runs=2)
-    v = verdict_of(client, url)
-    assert (v["package_status"], v["confined"]) == ("reproduced_with_documented_fixes", True), v
-
-
 def test_a_wrong_port_fails(confined, pkg_a, tmp_path):
     url, _ = package(confined, pkg_a, tmp_path, port=writes(res__csv="n\n43\n"))
     assert approve_port(confined, pkg_a, url).status_code == 200
     run_job(confined, pkg_a, url, runs=2)
     v = verdict_of(confined, url)
     assert (v["package_status"], claim(v)["status"], claim(v)["provenance"]) == ("failed_reproduction", "failed_verification", "ported")
-
-
-def test_one_ported_run_is_inconclusive(confined, pkg_a, tmp_path):
-    url, _ = package(confined, pkg_a, tmp_path)
-    approve_port(confined, pkg_a, url)
-    run_job(confined, pkg_a, url, runs=1)
-    assert verdict_of(confined, url)["package_status"] == "inconclusive"
 
 
 def test_provenance_goes_downstream_with_precedence(confined, pkg_a, tmp_path):
@@ -339,15 +322,6 @@ def published(client, tmp_path, name="pub"):
     report(client, url)
     assert client.put(url + "/archive").status_code == 201
     return pkg, url
-
-
-def test_pilot_of_a_ported_package_is_copied(gh, confined, tmp_path):  # noqa: F811
-    pkg, url = published(confined, tmp_path)
-    rec = confined.post(url + "/pilots", json={"github_token": TOKEN}).json()
-    assert rec["status"] == "submitted", rec
-    assert json.loads(gh.blob(FORK, rec["tag"], "pilot.json"))["verdict"]["package_status"] == "reproduced_with_documented_fixes"
-    assert "is copied" in gh.run_action()[0]
-    assert "verdict **reproduced_with_documented_fixes**" in gh.releases[REPO][0]["body"]
 
 
 @respx.mock

@@ -1152,7 +1152,6 @@ Where the authors' code and data came from. The two fingerprints are computed by
 | `archive_name` | string \| null |  |  |
 | `archive_sha256` | string \| null |  |  |
 | `bundle_fingerprint` | string \| null |  | hash over path and content of every used input |
-| `article_bundle_sha256` | string \| null |  | hash over the full texts and their roles |
 | `license_info` | [SourceLicenseInfo](#sourcelicenseinfo) |  |  |
 | `disclosures` | list of [InputDisclosure](#inputdisclosure) |  |  |
 
