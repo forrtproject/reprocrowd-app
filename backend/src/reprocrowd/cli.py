@@ -693,7 +693,7 @@ app.add_typer(rp, name="repairs")
 
 @rp.command("list")
 def repairs_list(pkg: str):
-    """Repairs with their edits and the four fingerprints an approval names."""
+    """Repairs with their edits and the two fingerprints an approval names."""
     out(call("GET", f"/packages/{pkg}/repairs"))
 
 

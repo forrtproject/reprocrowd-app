@@ -112,10 +112,11 @@ def test_number_claims(confined, pkg_a, tmp_path):
 
 def test_report_settings_never_reach_the_verdict(confined, pkg_a, tmp_path):
     url = one(confined, pkg_a, tmp_path, 1.4, "1.23")
-    r = report(confined, url, rounding=0, threshold=50)
-    assert r["matched"] + r["within"] == 1  # the exploratory comparison is lenient
-    assert r["package_status"] == "failed_reproduction" and r["claim_counts"]["failed_verification"] == 1
-    assert claim(read(pkg_a, "verdict.json"))["status"] == "failed_verification"
+    for settings_ in ({"rounding": 0}, {"threshold": 50}):
+        r = report(confined, url, **settings_)
+        assert r["matched"] + r["within"] == 1  # the exploratory comparison is lenient
+        assert r["package_status"] == "failed_reproduction" and r["claim_counts"]["failed_verification"] == 1
+        assert claim(read(pkg_a, "verdict.json"))["status"] == "failed_verification"
 
 
 def test_unconfined_single_and_unstable_runs_are_inconclusive(client, pkg_a, tmp_path, monkeypatch):
