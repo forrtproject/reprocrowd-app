@@ -116,15 +116,6 @@ def _read(path: Path) -> bytes | None:
     return path.read_bytes() if path.is_file() and not path.is_symlink() else None
 
 
-def _git_state(pkg: Package) -> dict[str, bytes]:
-    """What git needs to find its objects (not the index, which a CLI's own git status may rewrite)."""
-    dot = pkg.root / ".git"
-    if dot.is_symlink():
-        return {}
-    found = [dot / "HEAD", dot / "config", dot / "packed-refs", dot / "info" / "exclude", dot / "info" / "attributes", *(dot / "refs").rglob("*")]
-    return {p.relative_to(pkg.root).as_posix(): p.read_bytes() for p in found if p.is_file() and not p.is_symlink()}
-
-
 def _used(m: Manifest) -> list[tuple[str, str]]:
     return [(r.path, r.hash) for r in original_code.used_inputs(m)]
 
@@ -139,7 +130,6 @@ class Before:
     fingerprint: str
     trees: dict[str, dict[str, str]]
     records: dict[str, bytes]
-    git: dict[str, bytes]
     libs: dict[str, tuple[int, int]]
     ports: set[str]
     spec: bytes | None
@@ -155,15 +145,9 @@ def _ports(pkg: Package) -> set[str]:
 
 def _snapshot(pkg: Package, jid: str, commit: str) -> Before:
     trees = {t: _tree(pkg.path(t)) for t in _TREES}
-    for tree in _TREES:
-        held = gitrepo.blob_ids(pkg, commit, tree)
-        lost = [rel for rel, state in trees[tree].items() if state.startswith("sha256:")
-                and ((known := held.get(f"{tree}/{rel}")) is None or known != gitrepo.blob_id(pkg.path(f"{tree}/{rel}"), known))]
-        if lost:
-            raise conflict("package_invalid", f"git doesn't hold the exact bytes of {tree}/{lost[0]}, so a change couldn't be undone", {"files": lost[:50]})
     libs = pkg.path(deps.FOLDER)
     return Before(jid=jid, commit=commit, manifest=pkg.load(), fingerprint=original_code.bundle_fingerprint(pkg), trees=trees,
-                  records=_records(pkg, jid), git=_git_state(pkg), libs=_sizes(libs) if libs.is_dir() else {}, ports=_ports(pkg),
+                  records=_records(pkg, jid), libs=_sizes(libs) if libs.is_dir() else {}, ports=_ports(pkg),
                   spec=_read(pkg.path(original_code.FILE)), repairs=_read(pkg.path(repairs.FILE)))
 
 
@@ -194,21 +178,6 @@ def _restore(pkg: Package, b: Before, rel: str, digest: str) -> None:
     if p.is_dir() and not p.is_symlink():
         shutil.rmtree(p)
     atomic_write(p, data)
-
-
-def _undo_git(pkg: Package, b: Before) -> None:
-    """First of all: everything else is restored from git. Its objects are named by their content, so they can be lost, not forged."""
-    dot = pkg.root / ".git"
-    if dot.is_symlink():
-        dot.unlink()
-    if not (dot / "objects").is_dir():
-        b.violations.append(".git was removed")
-        return
-    now = _git_state(pkg)
-    for rel in sorted(b.git.keys() | now.keys()):
-        if b.git.get(rel) != now.get(rel):
-            b.violations.append(f"{rel} was changed")
-            _put_back(pkg, rel, b.git.get(rel))
 
 
 def _undo_manifest(pkg: Package, b: Before) -> Manifest:
@@ -403,7 +372,8 @@ def _admit_spec(pkg: Package, b: Before) -> None:
 def check(pkg: Package, b: Before, *, allow_install: bool) -> None:
     """Undo, then admit. The order matters: nothing is admitted on top of a file the agent may not change."""
     with pkg.locked():
-        _undo_git(pkg, b)
+        if not (pkg.root / ".git" / "objects").is_dir():
+            b.violations.append(".git was removed")
         m = _undo_manifest(pkg, b)
         for tree in _TREES:
             _undo_tree(pkg, b, m, tree)

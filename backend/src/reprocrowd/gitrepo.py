@@ -2,7 +2,6 @@
 change made by an agent can be inspected and undone. Optional: without git, jobs still run (with a note)."""
 from __future__ import annotations
 
-import hashlib
 import os
 import shutil
 import subprocess
@@ -97,23 +96,6 @@ def blob(pkg: Package, commit: str, rel: str) -> bytes | None:
     root = pkg.root.resolve()
     r = subprocess.run(["git", f"--git-dir={root / '.git'}", *SAFE_CONFIG, "cat-file", "blob", f"{commit}:{rel}"], cwd=pkg.root, capture_output=True, timeout=600)
     return r.stdout if r.returncode == 0 else None
-
-
-def blob_ids(pkg: Package, commit: str, rel: str) -> dict[str, str]:
-    """path → git object id of the files below a folder in a commit."""
-    r = _git(pkg, "ls-tree", "-r", "-z", commit, "--", rel)
-    entries = [x.split("\t", 1) for x in r.stdout.split("\0") if "\t" in x]
-    return {path: meta.split()[2] for meta, path in entries if meta.split()[1] == "blob"}
-
-
-def blob_id(path: Path, like: str) -> str:
-    """The object id git gives a file's exact bytes (in the hash of ``like``)."""
-    h = hashlib.sha256() if len(like) == 64 else hashlib.sha1(usedforsecurity=False)
-    h.update(b"blob %d\0" % path.stat().st_size)
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def changed_files(pkg: Package, a: str | None, b: str | None) -> list[str]:

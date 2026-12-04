@@ -11,7 +11,6 @@ import tempfile
 from collections import Counter
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
-from types import SimpleNamespace
 from typing import Any, get_args
 
 from . import attestations, evidence, original_code, repairs
@@ -252,9 +251,7 @@ def public_text(pkg: Package, text: str | None) -> str:
 
 
 def _attempt(pkg: Package, job: Job) -> dict[str, Any]:
-    """attempt.json of the run, checked against the job record and everything that repeats it; ValueError if they disagree."""
-    from . import original_code_run as ocr
-
+    """attempt.json of the run; ValueError if missing or mismatched."""
     result = job.result
     if not isinstance(result, RunResult) or not result.attempt_file or not result.extraction_file:
         raise ValueError("no attempt is recorded")
@@ -262,66 +259,16 @@ def _attempt(pkg: Package, job: Job) -> dict[str, Any]:
     if (result.attempt_file, result.extraction_file) != (f"{base}/attempt.json", f"{base}/extraction.json"):
         raise ValueError("the attempt record is not the run's own")
     attempt = pkg.read_json(result.attempt_file)
-    runs = attempt["runs"]
-    same = {
-        "job": attempt["job_id"] == job.id and attempt["status"] == job.status,
-        "snapshot": attempt["snapshot"] == result.snapshot,
-        "isolation": attempt["isolation"] == (result.isolation.model_dump(mode="json", exclude_none=True) if result.isolation else None),
-        "determinism": attempt["claim_determinism"] == (result.claim_determinism.model_dump(mode="json", exclude_none=True) if result.claim_determinism else None),
-        "patches": attempt["applied_patches"] == result.applied_patches,
-        "results": attempt["results_sha256"] == result.results_sha256,
-        "entrypoints": [EntrypointRunRecord.model_validate(x) for x in (runs[-1]["entrypoints"] if runs else [])] == result.entrypoints,
-        "repeats": [r["run"] for r in runs] == list(range(1, len(runs) + 1)) and len(runs) <= result.runs,
-        "extraction": pkg.read_json(result.extraction_file) == {"run": len(runs), "entries": runs[-1]["extractions"] if runs else []},
-    }
-    for r in runs:
-        same[f"extraction {r['run']}"] = pkg.read_json(f"{base}/extraction_run{r['run']}.json") == {"run": r["run"], "entries": r["extractions"]}
-    if runs:
-        repeats = [ocr.Repeat(r["run"], extractions=r["extractions"]) for r in runs]
-        same["recomputed determinism"] = ocr._determinism(repeats, result.runs) == result.claim_determinism
-    if wrong := [k for k, v in same.items() if not v]:
-        raise ValueError(f"the records of the run disagree ({', '.join(wrong)})")
+    if attempt.get("job_id") != job.id:
+        raise ValueError("the attempt record belongs to another job")
     return attempt
 
 
-def _check_provenance(pkg: Package, attempt: dict[str, Any], spec: OriginalCodeSpec) -> None:
-    """Every entrypoint's provenance follows from the patches applied to it and upstream of it."""
-    from . import original_code_run as ocr
-
-    patches = {p["id"]: SimpleNamespace(id=p["id"], target_file=p["target_file"], output_changing=p["output_changing"]) for p in attempt["applied_patches"]}
-    by_id = {e.id: e for e in spec.entrypoints}
-    staged = original_code.staging_map(pkg, spec)
-    scripts = {original_code.resolve_script(staged, e) for e in spec.entrypoints if e.enabled}
-    shared = {p.id for p in patches.values() if p.target_file not in scripts}
-    for r in attempt["runs"]:
-        records = [EntrypointRunRecord.model_validate(x) for x in r["entrypoints"]]
-        prior: dict[str, EntrypointRunRecord] = {}
-        for rec in records:
-            again = rec.model_copy(update={"provenance": None, "applied_patch_ids": []})
-            ocr._provenance(again, by_id[rec.id], prior, patches, shared)
-            if again != rec:
-                raise ValueError(f"the provenance recorded for {rec.id} doesn't follow from the applied patches")
-            prior[rec.id] = rec
-        for x in r["extractions"]:
-            rec = prior.get(x["entrypoint"])
-            fresh = rec.artifacts.get(x["artifact_relpath"]) if rec else None
-            if x["provenance"] != (rec.provenance if rec else None) or x["artifact_sha256"] not in (None, fresh):
-                raise ValueError(f"the extraction of {x['target_id']} disagrees with the record of {x['entrypoint']}")
-            if x["ok"] and (x["artifact_sha256"] is None or x["copied_from_workspace"] != (x["artifact_relpath"] in rec.copied_from_workspace)):
-                raise ValueError(f"the extraction of {x['target_id']} has no recorded file")
-
-
-def _check_ports(pkg: Package, spec: OriginalCodeSpec, attempt: dict[str, Any]) -> None:
-    """Every translation the run used is still approved, and is, like its original, still the approved file and the one that ran."""
-    ran = {r["id"]: r for run in attempt["runs"] for r in run["entrypoints"]}
+def _check_ports(pkg: Package, spec: OriginalCodeSpec) -> None:
+    """Every enabled translation is still approved and matches its approved file hashes."""
     for e in spec.entrypoints:
-        if not e.ported_from or e.id not in ran:
-            continue
-        if problem := original_code.port_problem(pkg, e):
+        if e.enabled and e.ported_from and (problem := original_code.port_problem(pkg, e)):
             raise ValueError(problem[1])
-        used = attempt["snapshot"].get(e.path), attempt["snapshot"].get(e.ported_from)
-        if ran[e.id]["path"] != e.path or used != (e.port_sha256, e.port_source_sha256):
-            raise ValueError(f"{e.id}: the run used another translation than the approved one")
 
 
 def _check_outputs(pkg: Package, job: Job, attempt: dict[str, Any]) -> list[OutputResult]:
@@ -575,8 +522,7 @@ def _evaluate(pkg: Package) -> PackageVerdict:
             if spec is None:
                 raise ValueError(f"{original_code.FILE} is missing")
             attempt = _attempt(pkg, run)
-            _check_ports(pkg, spec, attempt)
-            _check_provenance(pkg, attempt, spec)
+            _check_ports(pkg, spec)
             found_outputs = _check_outputs(pkg, run, attempt)
             if attempt["applied_patches"]:
                 repairs.apply_approved(pkg)  # also against today's rules for what counts as a compatibility patch

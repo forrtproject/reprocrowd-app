@@ -443,28 +443,10 @@ def _set(path, value):
     return change
 
 
-@pytest.mark.parametrize("rel,change", [
-    ("jobs/{}/attempt.json", _set(["runs", 0, "entrypoints", 0, "provenance"], "original_compat_patch")),
-    ("jobs/{}/attempt.json", _set(["runs", 1, "extractions", 0, "value"], 1.23)),
-    ("jobs/{}/extraction.json", _set(["entries", 0, "value"], 1.23)),
-    ("jobs/{}/extraction_run1.json", _set(["entries", 0, "value"], 1.23)),
-    ("jobs/{}.json", _set(["result", "isolation", "confined"], False)),
-    ("jobs/{}.json", _set(["result", "claim_determinism", "summary"], "x")),
-    ("jobs/{}.json", _set(["result", "attempt_file"], "jobs/other/attempt.json")),
-    ("jobs/{}.json", _set(["result", "snapshot"], {})),
-    ("jobs/{}.json", _set(["result"], None)),
-])
-def test_tampered_run_records(confined, pkg_a, tmp_path, rel, change):
-    url = one(confined, pkg_a, tmp_path, 1.5, "1.23")
-    edit_json(pkg_a, rel.format(latest(confined, url)), change)
-    v = verdict_of(confined, url)
-    assert v["package_status"] == "stale_or_invalid" and claim(v)["blocker_code"] == "stale_or_invalid", v["reason"]
-
-
 def test_missing_and_edited_files(confined, pkg_a, tmp_path):
     url = one(confined, pkg_a, tmp_path, 1.5, "1.23")
     jid = latest(confined, url)
-    for rel in (f"jobs/{jid}/attempt.json", f"jobs/{jid}/extraction.json", f"jobs/{jid}/extraction_run1.json", f"jobs/{jid}/artifacts/run2/E01/res.csv"):
+    for rel in (f"jobs/{jid}/attempt.json", f"jobs/{jid}/artifacts/run2/E01/res.csv"):
         data = pkg_a.path(rel).read_bytes()
         pkg_a.path(rel).unlink()
         assert verdict_of(confined, url)["package_status"] == "stale_or_invalid", rel

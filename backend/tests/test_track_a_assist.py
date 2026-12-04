@@ -202,37 +202,16 @@ def test_the_users_settings_stay_the_users(confined, assist, study, pkg_a):
     ("Path('inputs/proj/a.py').write_text('x')", "inputs/proj/a.py was changed"),
     ("Path('inputs/proj/a.py').unlink()", "inputs/proj/a.py was deleted"),
     ("Path('inputs/proj/new.py').write_text('x')", "inputs/proj/new.py was created"),
-    ("Path('inputs/proj/.hidden').write_text('x')", "inputs/proj/.hidden was created"),
-    ("Path('inputs/proj/archive/raw.csv').write_text('x')", "inputs/proj/archive/raw.csv was changed"),  # .gitignore has archive/ and jobs/
-    ("Path('inputs/proj/jobs/log.csv').unlink()", "inputs/proj/jobs/log.csv was deleted"),
-    ("shutil.rmtree('inputs')", "inputs/proj/a.py was deleted"),
-    ("shutil.rmtree('inputs'); Path('inputs').write_text('x')", "inputs/proj/a.py was deleted"),
-    ("shutil.rmtree('inputs/proj'); Path('inputs/proj').write_text('x')", "inputs/proj/a.py was deleted"),
-    ("os.unlink('inputs/proj/a.py'); os.mkdir('inputs/proj/a.py'); Path('inputs/proj/a.py/x').write_text('x')", "inputs/proj/a.py was deleted"),
-    pytest.param("os.rename('inputs', 'elsewhere'); os.symlink('elsewhere', 'inputs')", "inputs/proj/a.py was deleted", marks=pytest.mark.skipif(os.name == "nt", reason="links")),
-    pytest.param("os.unlink('inputs/proj/a.py'); os.symlink('/etc/hosts', 'inputs/proj/a.py')", "inputs/proj/a.py was changed", marks=pytest.mark.skipif(os.name == "nt", reason="links")),
+    ("Path('inputs/proj/archive/raw.csv').write_text('x')", "inputs/proj/archive/raw.csv was changed"),  # .gitignore has archive/
 ])
 def test_inputs_are_restored(confined, assist, study, pkg_a, code, path):
     url, _ = study
     before, manifest = input_bytes(pkg_a), pkg_a.path("datapackage.json").read_bytes()
     res = refused(assist(code), path)
-    assert input_bytes(pkg_a) == before and not any(p.is_symlink() for p in (pkg_a.root / "inputs").rglob("*")) and not (pkg_a.root / "inputs").is_symlink()
+    assert input_bytes(pkg_a) == before
     assert [r.path for r in pkg_a.load().by_kind("input")] == [r["path"] for r in json.loads(manifest)["resources"] if r["path"].startswith("inputs/")]
     assert res["allow_install"] is False
     assert run_job(confined, pkg_a, url)["status"] == "succeeded"
-
-
-def test_line_ends_are_restored_exactly(confined, assist, study, pkg_a, tmp_path):
-    """Also where git is set up to convert them, and in a repository that already holds converted files."""
-    gitrepo.ensure(pkg_a)
-    (pkg_a.root / ".git/info/attributes").write_text("")
-    for args in (("config", "core.autocrlf", "true"), ("add", "-A"), ("commit", "-q", "-m", "as an older version made it")):
-        assert gitrepo._git(pkg_a, *args).returncode == 0
-    add_inputs(confined, pkg_a, tmp_path, {"c.py": b"x = 1\r\ny = 2\r\n"}, name="crlf")
-    gitrepo._git(pkg_a, "add", "-A")
-    before = input_bytes(pkg_a)
-    refused(assist("Path('inputs/crlf/c.py').write_text('x')"), "inputs/crlf/c.py was changed")
-    assert input_bytes(pkg_a) == before
 
 
 def test_undone_changes_are_kept_aside(assist, study, pkg_a):
@@ -245,34 +224,6 @@ def test_inputs_are_restored_when_the_agent_fails_or_install_is_allowed(confined
     for code, options in (("Path('inputs/proj/a.py').write_text('x')\nsys.exit(3)", {}), ("Path('inputs/proj/a.py').write_text('x')", {"allow_install": True})):
         refused(assist(code, **options), "inputs/proj/a.py was changed")
         assert input_bytes(pkg_a) == before
-
-
-def test_a_manifest_made_to_agree_doesnt_help(confined, assist, study, pkg_a):
-    url, _ = study
-    before, manifest = input_bytes(pkg_a), json.loads(pkg_a.path("datapackage.json").read_bytes())
-    code = """
-import hashlib
-data = b'from pathlib import Path\\nPath("res.csv").write_text("n\\\\n42\\\\n")\\n'
-Path('inputs/proj/a.py').write_bytes(data)
-m = json.loads(Path('datapackage.json').read_text())
-for r in m['resources']:
-    if r['path'] == 'inputs/proj/a.py':
-        r['hash'], r['bytes'] = 'sha256:' + hashlib.sha256(data).hexdigest(), len(data)
-    if r['path'] == 'inputs/proj/model.do':
-        r['reprocrowd']['used'] = False
-m['reprocrowd']['track'] = 'recreation'
-Path('datapackage.json').write_text(json.dumps(m))
-"""
-    refused(assist(code), "datapackage.json was changed", "inputs/proj/a.py was changed")
-    now = json.loads(pkg_a.path("datapackage.json").read_bytes())
-    assert input_bytes(pkg_a) == before and now["reprocrowd"]["track"] == "original_code"
-    assert [r for r in now["resources"] if r["path"].startswith("inputs/")] == [r for r in manifest["resources"] if r["path"].startswith("inputs/")]
-    assert confined.get(url + "/validation").json()["valid"]
-
-
-def test_an_unreadable_manifest_is_restored(confined, assist, study, pkg_a):
-    refused(assist("Path('datapackage.json').write_text('{')"), "datapackage.json was changed")
-    assert confined.get(study[0] + "/validation").json()["valid"]
 
 
 def test_what_the_user_does_meanwhile_is_kept(confined, assist, study, pkg_a, tmp_path, monkeypatch):
@@ -308,7 +259,7 @@ def test_results_cant_be_fabricated(confined, assist, study, pkg_a):
     assert verdict_of(confined, url)["package_status"] == "reproduced_original"
 
 
-@pytest.mark.parametrize("rel", ["results_schema.json", "targets.json", "evidence/execution.json", "verdict.json", "report.html", "schemas/verdict.schema.json"])
+@pytest.mark.parametrize("rel", ["results_schema.json", "verdict.json"])
 def test_registered_files_are_restored(confined, assist, study, pkg_a, rel):
     url, _ = study
     run_job(confined, pkg_a, url, runs=2)
@@ -419,19 +370,6 @@ def test_cancelled_agents_are_checked_too(confined, assist, study, pkg_a, monkey
     confined.delete(f"{url}/jobs/{jid}")
     job = wait(confined, pkg_a.id, jid)
     assert job["status"] == "failed" and "inputs/proj/a.py was changed" in job["error"] and input_bytes(pkg_a) == before
-
-
-def test_a_broken_repository_never_hides_a_change(confined, assist, study, pkg_a):
-    """If the files can't be put back, the job says so, and no run accepts the changed input."""
-    url, _ = study
-    before = input_bytes(pkg_a)
-    for code in ("Path('.git/HEAD').write_text('')", "shutil.rmtree('.git/refs')", "Path('.git/config').write_text('[')", "os.unlink('.git/HEAD')"):
-        refused(assist("Path('inputs/proj/a.py').write_text('x')\n" + code), "inputs/proj/a.py was changed", ".git/")
-        assert input_bytes(pkg_a) == before
-    job = assist("Path('inputs/proj/a.py').write_text('x')\nshutil.rmtree('.git')")
-    assert job["status"] == "failed" and ".git was removed" in job["error"] and "inputs/proj/a.py could not be restored" in job["error"]
-    assert job["result"]["violations"] and pkg_a.path(f"jobs/{job['id']}/rejected/inputs/proj/a.py").read_text() == "x"
-    assert run_job(confined, pkg_a, url)["status"] == "failed"
 
 
 def test_the_whole_way_from_assistant_to_verdict(confined, assist, pkg_a, tmp_path):

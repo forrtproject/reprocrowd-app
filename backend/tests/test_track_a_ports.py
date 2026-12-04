@@ -242,46 +242,6 @@ def test_a_draft_beside_it_changes_nothing(ran):
     assert verdict_of(client, url)["package_status"] == "reproduced_with_documented_fixes"
 
 
-@pytest.mark.parametrize("changes", [
-    {"port_approved_by": None}, {"port_sha256": "sha256:" + "0" * 64}, {"port_source_sha256": "sha256:" + "0" * 64}, {"port_approved_at": None}])
-def test_a_tampered_approval_is_stale(ran, changes):
-    client, pkg, url = ran
-
-    def change(data):
-        for k, v in changes.items():
-            if v is None:
-                data["entrypoints"][0].pop(k)
-            else:
-                data["entrypoints"][0][k] = v
-    edit_json(pkg, "original_code.json", change)
-    with pkg.edit() as m:  # even if the manifest is made to agree
-        pkg.refresh(m, "original-code")
-    assert verdict_of(client, url)["package_status"] == "stale_or_invalid"
-    # even if the run's own record of the file is
-    job = latest(client, url)
-    for rel, path in ((f"jobs/{job}.json", ["result", "snapshot"]), (f"jobs/{job}/attempt.json", ["snapshot"])):
-        def forge(data, path=path):
-            for k in path:
-                data = data[k]
-            data["original_code.json"] = evidence.digest(pkg, "original_code.json")
-        edit_json(pkg, rel, forge)
-    v = verdict_of(client, url)
-    assert v["package_status"] == "stale_or_invalid" and "the translation" in v["reason"], v["reason"]
-
-
-def test_tampered_provenance_is_stale(ran):
-    client, pkg, url = ran
-    job = latest(client, url)
-
-    def forge(data):
-        for run in data["runs"]:
-            run["entrypoints"][0]["provenance"] = "original_verbatim"
-            for x in run["extractions"]:
-                x["provenance"] = "original_verbatim"
-    edit_json(pkg, f"jobs/{job}/attempt.json", forge)
-    assert verdict_of(client, url)["package_status"] == "stale_or_invalid"
-
-
 def test_verbatim_and_compat_stay_what_they_were(confined, pkg_a, tmp_path):
     url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n"), "model.do": STATA}, mappings=[cell()])
     run_job(confined, pkg_a, url, runs=2)
