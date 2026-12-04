@@ -186,17 +186,14 @@ export class Progress {
   }
 }
 
-/** Why a PDF's text has no structure, when Docling isn't installed. */
-export const NO_DOCLING = "The PDF was read as plain text: tables lost their rows and columns, so check numbers from tables against the PDF. "
-  + "For structured tables, install Docling (e.g. with: uv tool install docling), restart ReproCrowd and create the package again.";
-
 /** Conversion failures that leave the plain-text route open; anything else (cancelled, backend down) stops. */
 const CONVERSION_FAILED = ["conversion_failed", "conversion_timeout", "integrity_check_failed", "parse_failed", "converter_not_configured"];
 
 /**
  * A PDF full text into the paper's text. Docling, when installed, converts it first: its layout and table models keep
  * sections and tables' rows and columns, which a PDF's text layer doesn't have. Without Docling, or if it fails, the
- * PDF's text layer is parsed as plain text, and `note` hears why.
+ * PDF's text layer is parsed as plain text; `note` hears when Docling failed (the new-from-file dialog already says
+ * when it isn't installed).
  */
 async function pdfText(P: string, ft: string, progress?: Progress, note?: (msg: string) => void): Promise<string> {
   const parse = async (name: string) => ((await request("POST", `${P}/extractions`, { json: { method: "parse", fulltext: name }, timeout: 300_000 })).data as any).name as string;
@@ -214,7 +211,7 @@ async function pdfText(P: string, ft: string, progress?: Progress, note?: (msg: 
       if (converted) await request("DELETE", `${P}/fulltexts/${enc(converted)}`).catch(() => {});
       note?.(`Docling couldn't convert the PDF (${(e as Error).message}), so it was read as plain text: tables lost their rows and columns, so check numbers from tables against the PDF.`);
     }
-  } else note?.(NO_DOCLING);
+  }
   progress?.to("extract");
   return parse(ft);
 }
@@ -222,7 +219,7 @@ async function pdfText(P: string, ft: string, progress?: Progress, note?: (msg: 
 /**
  * The paper's text: a full text parsed into the common document schema. Returns the extraction's name, retrieving and
  * parsing the JATS XML first if the package has no full text yet. Throws `jats_unavailable` if there is no JATS XML.
- * A PDF is converted with Docling when it is installed (pdfText); `note` hears when its text has no structure.
+ * A PDF is converted with Docling when it is installed (pdfText); `note` hears when Docling failed.
  */
 export async function ensureText(id: string, progress?: Progress, note?: (msg: string) => void): Promise<string> {
   const P = `/v1/packages/${enc(id)}`;
@@ -396,8 +393,8 @@ export function makeApi(wc: WebContents) {
       return { id: created.id as string };
     }),
     /** A package from a local paper file (PDF, DOCX or Markdown), with its text parsed (a PDF converted with Docling
-     * when it is installed). No DOI or JATS needed. `notes`: what the user should know about the text, e.g. that a
-     * PDF's tables came out as plain text. */
+     * when it is installed). No DOI or JATS needed. `notes`: what the user should know about the text, e.g. that
+     * Docling failed, so the PDF's tables came out as plain text. */
     createPackageFromFile: (opts: { path: string; folder: string }) => track(["create", "upload", "convert", "extract"], async (p) => {
       const target = path.resolve(opts.folder);
       const existed = fs.existsSync(target);

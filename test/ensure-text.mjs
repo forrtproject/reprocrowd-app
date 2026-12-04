@@ -118,11 +118,11 @@ r = await runPdf({ docling: true });
 assert.equal(r.name, 'ex-docling');
 assert.deepEqual(r.calls.slice(2), ['GET /v1/converters', 'POST /fulltexts docling', 'POST /extractions ft-docling']);
 assert.deepEqual(r.notes, []);
-// Not installed: the PDF's text layer, with a note that tables are plain text.
+// Not installed: the PDF's text layer (the dialog said so before).
 r = await runPdf({ docling: false });
 assert.equal(r.name, 'ex-local');
 assert.ok(!r.calls.some((c) => c.includes('docling')));
-assert.match(r.notes[0], /plain text.*install Docling/s);
+assert.deepEqual(r.notes, []);
 // Docling fails: the PDF's text layer all the same, and the user is told why.
 r = await runPdf({ docling: true, convert: 'conversion_timeout' });
 assert.equal(r.name, 'ex-local');

@@ -61,6 +61,35 @@ def test_docling_skips_icons(tmp_path: Path):
     assert [f.boxes[0].x1 - f.boxes[0].x0 for f in d.figures] == [400]
 
 
+def test_docling_unlinked_captions(tmp_path: Path):
+    """Docling doesn't always link a caption to its figure: one that starts like a caption joins the nearest float on
+    its page; a line of body text labelled caption ("Figure 4).") stays text. Either way its numbers are kept."""
+    import json
+
+    doc = json.loads((FIXTURES / "paper.docling.json").read_text(encoding="utf-8"))
+    prov = lambda page, y: [{"page_no": page, "bbox": {"l": 100, "t": y + 20, "r": 400, "b": y, "coord_origin": "BOTTOMLEFT"}}]
+    n = len(doc["texts"])
+    doc["texts"] += [
+        {"self_ref": f"#/texts/{n}", "label": "caption", "text": "Figure 2 Variance components.", "prov": prov(2, 700)},
+        {"self_ref": f"#/texts/{n + 1}", "label": "caption", "text": "Note. Bars show 95% intervals; .50 is chance.", "prov": prov(2, 300)},
+        {"self_ref": f"#/texts/{n + 2}", "label": "caption", "text": "Figure 4).", "prov": prov(2, 200)},
+        {"self_ref": f"#/texts/{n + 3}", "label": "caption", "text": "Table 9 Nothing on this page takes it.", "prov": prov(3, 500)},
+    ]
+    doc["pictures"] = [{"self_ref": "#/pictures/0", "label": "picture", "captions": [], "children": [],
+                        "prov": [{"page_no": 2, "bbox": {"l": 80, "t": 680, "r": 500, "b": 320, "coord_origin": "BOTTOMLEFT"}}]}]
+    doc["body"]["children"] += [{"$ref": f"#/texts/{n}"}, {"$ref": "#/pictures/0"}, *({"$ref": f"#/texts/{n + i}"} for i in (1, 2, 3))]
+    (tmp_path / "p.docling.json").write_text(json.dumps(doc), encoding="utf-8")
+    fmt = formats.BY_NAME["docling"]
+    d = build_document(fmt.parse(tmp_path / "p.docling.json"), DocumentSource(method="parse", format="docling", fulltexts=["ft"]))
+    fig = d.figures[0]
+    assert fig.label == "Figure 2"
+    assert " ".join(c.text for c in fig.caption) == "Figure 2 Variance components. Note. Bars show 95% intervals; .50 is chance."
+    body = [x.text for sec in d.sections for p in sec.paragraphs for x in p.sentences]
+    assert "Figure 4)." in body and "Table 9 Nothing on this page takes it." in body
+    assert [loc.caption for loc in fmt.locate(tmp_path / "p.docling.json") if loc.kind == "figure"] == [
+        "Figure 2 Variance components. Note. Bars show 95% intervals; .50 is chance."]
+
+
 def test_pdf_check():
     fmt, report = formats.check(FIXTURES / "paper.pdf")
     assert fmt.name == "pdf" and report.passed and fmt.parse is not None
