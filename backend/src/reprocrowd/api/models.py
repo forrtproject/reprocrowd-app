@@ -113,6 +113,15 @@ class FulltextFromPath(Req):
     name: str | None = Field(default=None, description="resource name; default ft-<file stem>-<format>")
 
 
+class DetectDoiRequest(Req):
+    path: str = Field(description="local paper file (PDF, DOCX, Markdown) on the service's machine")
+
+
+class DetectDoiResponse(BaseModel):
+    doi: str | None = Field(default=None, description="canonical DOI if one was found in the file's metadata or opening pages")
+    source: Literal["pdf_metadata", "text"] | None = Field(default=None, description="where the DOI was found")
+
+
 class FulltextFromCandidate(Req):
     candidate: str = Field(description="id from GET …/fulltexts/candidates")
     name: str | None = None

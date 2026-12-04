@@ -19,6 +19,7 @@ export interface AppContext {
   info(): Info;
   summary(): PackageSummary;
   refreshSummary(): Promise<void>;
+  refreshMetadata(): Promise<void>;
   meta(): any;
   /** The extraction of the paper's JATS XML: the text everything is extracted from and points into. */
   jats(): string;

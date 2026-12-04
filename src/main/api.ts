@@ -435,29 +435,45 @@ export function makeApi(wc: WebContents) {
       }
       return { id: created.id as string };
     }),
+    /** Detect a DOI in a local paper file (PDF metadata/opening pages, DOCX, Markdown) before creating a package. */
+    detectDoi: async (filePath: string) => post<{ doi: string | null; source: "pdf_metadata" | "text" | null }>("/v1/fulltexts:detect-doi", { path: filePath }, 15_000),
     /** A package from a local paper file (PDF, DOCX or Markdown), with its text parsed (a PDF converted with Docling
-     * when it is installed). No DOI or JATS needed. `notes`: what the user should know about the text, e.g. that
-     * Docling failed, so the PDF's tables came out as plain text. */
-    createPackageFromFile: (opts: { path: string; folder: string; track?: PackageTrack }) => track(["create", "upload", "convert", "extract"], async (p) => {
-      const target = path.resolve(opts.folder);
-      const existed = fs.existsSync(target);
-      if (existed && fs.readdirSync(target).length) throw new Error(`${target} isn't empty; choose another folder.`);
-      p.to("create");
-      const created = (await request("POST", "/v1/packages", { json: { path: target, track: opts.track ?? "recreation" }, timeout: 60_000 })).data as any;
-      const notes: string[] = [];
-      try {
-        p.to("upload");
-        await request("POST", `/v1/packages/${enc(created.id)}/fulltexts`, { json: { path: opts.path, name: "ft-local" }, timeout: 300_000 });
-        await ensureText(created.id, p, (msg) => notes.push(msg));
-        p.check();
-      } catch (e) {
-        await request("DELETE", `/v1/packages/${enc(created.id)}`).catch(() => {});
-        if (existed) for (const f of fs.readdirSync(target)) fs.rmSync(path.join(target, f), { recursive: true, force: true });
-        else fs.rmSync(target, { recursive: true, force: true });
-        throw e;
-      }
-      return { id: created.id as string, notes };
-    }),
+     * when it is installed). An optional DOI links the paper and fetches OpenAlex metadata. `notes`: what the user
+     * should know about the text or metadata, e.g. that Docling failed, so the PDF's tables came out as plain text. */
+    createPackageFromFile: (opts: { path: string; folder: string; track?: PackageTrack; doi?: string }) => {
+      const rawDoi = opts.doi?.trim() ?? "";
+      const doi = rawDoi ? normalizeDoi(rawDoi) : "";
+      if (rawDoi && !doi) return Promise.reject(new Error(`“${rawDoi}” doesn't look like a DOI (10.xxxx/…).`));
+      const steps: Step[] = doi ? ["create", "metadata", "upload", "convert", "extract"] : ["create", "upload", "convert", "extract"];
+      return track(steps, async (p) => {
+        const target = path.resolve(opts.folder);
+        const existed = fs.existsSync(target);
+        if (existed && fs.readdirSync(target).length) throw new Error(`${target} isn't empty; choose another folder.`);
+        p.to("create");
+        const created = (await request("POST", "/v1/packages", { json: { path: target, ...(doi ? { identifier: doi } : {}), track: opts.track ?? "recreation" }, timeout: 60_000 })).data as any;
+        const notes: string[] = [];
+        try {
+          if (doi) {
+            p.to("metadata");
+            try {
+              await request("POST", `/v1/packages/${enc(created.id)}/metadata`, { json: {}, timeout: 60_000 });
+            } catch (e) {
+              notes.push(`Could not fetch OpenAlex metadata for ${doi} (${(e as Error).message}). The DOI is linked and you can retry later.`);
+            }
+          }
+          p.to("upload");
+          await request("POST", `/v1/packages/${enc(created.id)}/fulltexts`, { json: { path: opts.path, name: "ft-local" }, timeout: 300_000 });
+          await ensureText(created.id, p, (msg) => notes.push(msg));
+          p.check();
+        } catch (e) {
+          await request("DELETE", `/v1/packages/${enc(created.id)}`).catch(() => {});
+          if (existed) for (const f of fs.readdirSync(target)) fs.rmSync(path.join(target, f), { recursive: true, force: true });
+          else fs.rmSync(target, { recursive: true, force: true });
+          throw e;
+        }
+        return { id: created.id as string, notes };
+      });
+    },
     /** What the window's creation or opening of a package is doing (null when there is none): for its progress bar. */
     textProgress: async () => running?.snapshot() ?? null,
     /** Cancel the window's creation of a package: it stops when the running step ends, and is undone. */

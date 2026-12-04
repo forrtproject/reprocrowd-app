@@ -67,6 +67,19 @@ const wizard = new Wizard({
   refreshSummary: async () => {
     summary = { ...(await pkg.get<PackageSummary>("")), jats: summary?.jats };
   },
+  refreshMetadata: async () => {
+    const [freshSummary, freshInfo, freshMeta] = await Promise.all([
+      pkg.get<PackageSummary>(""),
+      host.info(),
+      pkg.get<any>("/metadata").catch(() => null),
+    ]);
+    summary = { ...freshSummary, jats: summary?.jats, example: summary?.example };
+    info = freshInfo;
+    meta = freshMeta;
+    const title = meta?.title || info.title;
+    $("#paper-title").textContent = title;
+    document.title = `ReproCrowd — ${title}`;
+  },
   meta: () => meta,
   jats: () => summary?.jats ?? "",
   loadDoc,

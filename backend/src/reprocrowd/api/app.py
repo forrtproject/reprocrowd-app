@@ -421,6 +421,22 @@ def jats_availability(doi: Annotated[str, Query(min_length=3)]):
     return openalex.jats_availability(ident.value)
 
 
+@api.post("/fulltexts:detect-doi", tags=["fulltexts"], response_model=M.DetectDoiResponse, summary="Detect a DOI in a local paper file",
+          description="Inspects a local PDF (metadata and first two pages), DOCX, or text/Markdown file for a DOI, "
+                      "without creating a package or running Docling.",
+          responses=errors("not_a_file", "path_not_allowed"))
+async def detect_fulltext_doi(body: M.DetectDoiRequest):
+    from ..identifiers import detect_doi
+
+    src = FsPath(body.path).expanduser().resolve()
+    if not settings().path_allowed(src):
+        raise ApiError(403, "path_not_allowed", f"{src} is outside the configured allowed_roots")
+    if not src.is_file():
+        raise ApiError(400, "not_a_file", f"{src} is not a readable file")
+    found, source = await run_in_threadpool(detect_doi, src)
+    return M.DetectDoiResponse(doi=found, source=source)
+
+
 @api.get("/packages/{pkg}/fulltexts/candidates", tags=["fulltexts"], response_model=M.CandidateList, summary="Download candidates from OpenAlex",
          description="URLs named in the OpenAlex record (PDF locations, OpenAlex cached content if an API key is configured) "
                      "Europe PMC JATS when a PMCID is known, and PLOS JATS for PLOS DOIs.", responses=errors("metadata_missing"))
