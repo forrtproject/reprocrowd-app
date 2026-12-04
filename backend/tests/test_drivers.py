@@ -22,7 +22,7 @@ def rscript():
 @pytest.mark.parametrize("fail", [False, True])
 def test_r_driver(rscript, tmp_path, fail):
     script = tmp_path / "analysis with spaces.R"
-    script.write_text('stop("boom")' if fail else 'writeLines("ok", "analysis.txt")')
+    script.write_text('stop("boom")' if fail else 'writeLines("ok", "analysis.txt")\nx <- 21 * 2\nx\n')
     sentinel = tmp_path / "completion"
     driver = build_driver("r_script", script, working_dir=tmp_path, nonce=NONCE,
                           sentinel_path=sentinel, runtime=rscript)
@@ -31,6 +31,7 @@ def test_r_driver(rscript, tmp_path, fail):
     assert sentinel.exists() is not fail
     if not fail:
         assert sentinel.read_text().strip() == NONCE
+        assert "[1] 42" in result.stdout
 
 
 @pytest.mark.parametrize("fail", [False, True])
