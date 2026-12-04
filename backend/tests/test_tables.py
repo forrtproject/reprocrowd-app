@@ -152,6 +152,18 @@ def test_cals_colspecs_numbered_by_position():
     assert g == [["", "3"], ["1", ""]]
 
 
+def test_cals_section_colspecs_override_the_tgroup():
+    """A <thead> with its own <colspec>s names its columns itself; the body keeps the <tgroup>'s."""
+    g = cals_grid(xml(
+        '<tgroup cols="3"><colspec colname="c1"/><colspec colname="c2"/><colspec colname="c3"/>'
+        '<thead><colspec colname="h1"/><colspec colname="h2"/><colspec colname="h3"/>'
+        '<row><entry>Predictor</entry><entry namest="h2" nameend="h3">Model 1</entry></row>'
+        '<row><entry colname="h2">b</entry><entry>SE</entry></row></thead>'
+        '<tfoot><row><entry namest="c2" nameend="c3">foot</entry></row></tfoot>'
+        '<tbody><row><entry>Age</entry><entry colname="c3">0.05</entry></row></tbody></tgroup>'))
+    assert g == [["Predictor", "Model 1", ""], ["", "b", "SE"], ["Age", "", "0.05"], ["", "foot", ""]]
+
+
 def test_stacked_tgroups_and_tables_keep_shared_columns():
     """A column blank in one tgroup/table but used in another must not be dropped from the first alone."""
     cals = ('<tgroup cols="3"><colspec colname="c1"/><colspec colname="c2"/><colspec colname="c3"/><tbody><row>{}</row></tbody></tgroup>')

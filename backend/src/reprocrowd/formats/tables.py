@@ -110,17 +110,24 @@ def xhtml_groups(table: Element) -> list[Group]:
               for c in tr if c.tag in ("th", "td")] for tr in rows] for rows in _groups(table, "tr")]
 
 
-def cals_groups(tgroup: Element) -> list[Group]:
-    """Column names are resolved against the <tgroup>'s own <colspec>s and <spanspec>s."""
+def _colnums(el: Element) -> dict[str, int]:
+    """0-based column of each named <colspec> directly in ``el`` (numbered by ``colnum``, else by position)."""
     colnum: dict[str, int] = {}
     n = 0
-    for cs in (c for c in tgroup if c.tag == "colspec"):
+    for cs in (c for c in el if c.tag == "colspec"):
         n = span(cs.get("colnum"), n + 1) or n + 1
         if cs.get("colname"):
             colnum.setdefault(cs.get("colname"), n - 1)
+    return colnum
+
+
+def cals_groups(tgroup: Element) -> list[Group]:
+    """Column names are resolved against the <tgroup>'s <colspec>s and <spanspec>s; a <thead> or <tfoot> with its
+    own <colspec>s uses those instead, as CALS specifies."""
+    default = _colnums(tgroup)
     spanspec = {s.get("spanname"): (s.get("namest"), s.get("nameend")) for s in tgroup if s.tag == "spanspec" and s.get("spanname")}
 
-    def cell(e: Element) -> Cell:
+    def cell(e: Element, colnum: dict[str, int]) -> Cell:
         start, end = spanspec.get(e.get("spanname"), (e.get("namest"), e.get("nameend")))
         if start is None:
             start = e.get("colname")
@@ -128,7 +135,12 @@ def cals_groups(tgroup: Element) -> list[Group]:
         cols = last - first + 1 if first is not None and last is not None and last >= first else 1
         return Cell(text_of(e), first, cols, span(e.get("morerows"), 0) + 1)
 
-    return [[[cell(e) for e in row if e.tag in ("entry", "entrytbl")] for row in rows] for rows in _groups(tgroup, "row")]
+    def colnums_of(row: Element) -> dict[str, int]:
+        section = row.getparent()
+        return (_colnums(section) or default) if section is not None and section.tag in ("thead", "tfoot") else default
+
+    return [[[cell(e, colnums_of(row)) for e in row if e.tag in ("entry", "entrytbl")] for row in rows]
+            for rows in _groups(tgroup, "row")]
 
 
 def xhtml_grid(table: Element) -> list[list[str]]:
