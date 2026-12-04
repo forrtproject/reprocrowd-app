@@ -433,6 +433,11 @@ async def detect_fulltext_doi(body: M.DetectDoiRequest):
         raise ApiError(403, "path_not_allowed", f"{src} is outside the configured allowed_roots")
     if not src.is_file():
         raise ApiError(400, "not_a_file", f"{src} is not a readable file")
+    try:
+        with src.open("rb"):
+            pass
+    except OSError:
+        raise ApiError(400, "not_a_file", f"{src} is not a readable file")
     found, source = await run_in_threadpool(detect_doi, src)
     return M.DetectDoiResponse(doi=found, source=source)
 

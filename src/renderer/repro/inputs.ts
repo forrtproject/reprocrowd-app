@@ -406,13 +406,14 @@ export class InputsStep implements Step {
       if (parts.length >= 40) break;
     }
     const text = parts.join("\n");
-    const raw = (/(?:https?:\/\/(?:dx\.)?doi\.org\/\s*|doi\s*:\s*)(10\.\d{4,9}\/[^\s<>"{}|\\^\[\]`]+)/i.exec(text)
-      ?? /(?<![\w./-])(10\.\d{4,9}\/[^\s<>"{}|\\^\[\]`]+)/i.exec(text))?.[1] ?? "";
+    const raw = (/(?:https?:\/\/(?:dx\.)?doi\.org\/\s*|(?<![\w./-])(?:dx\.)?doi\.org\/\s*|doi\s*:\s*)(10\.\d{4,9}\/[^\s"{}|\\^\[\]`]+)/i.exec(text)
+      ?? /(?<![\w./-])(10\.\d{4,9}\/[^\s"{}|\\^\[\]`]+)/i.exec(text))?.[1] ?? "";
     let s = raw.trim();
+    if (s.includes("</")) s = s.split("</", 1)[0];
     while (s) {
-      if (/[.,;:!?'"<>]$/.test(s)) { s = s.slice(0, -1); continue; }
+      if (/[.,;:!?'"<]$/.test(s)) { s = s.slice(0, -1); continue; }
       const last = s[s.length - 1];
-      const open = last === ")" ? "(" : last === "]" ? "[" : last === "}" ? "{" : "";
+      const open = last === ")" ? "(" : last === "]" ? "[" : last === "}" ? "{" : last === ">" ? "<" : "";
       if (open && s.split(last).length > s.split(open).length) { s = s.slice(0, -1); continue; }
       break;
     }
@@ -451,13 +452,14 @@ export class InputsStep implements Step {
       workBox.innerHTML = `<span class="muted">Looking up ${esc(raw)} in OpenAlex…</span>`;
       setErr("");
       try {
-        work = await host.lookupDoi(raw);
+        const resolved = await host.lookupDoi(raw);
+        if (n !== seq || doiIn.value.trim() !== raw) return;
+        work = resolved;
       } catch (e) {
-        if (n !== seq) return;
+        if (n !== seq || doiIn.value.trim() !== raw) return;
         workBox.innerHTML = `<span class="warn-inline">${esc((e as Error).message)}</span>`;
         return;
       }
-      if (n !== seq) return;
       workBox.innerHTML = `<b class="serif">${esc(work.title ?? "(no title)")}</b><br><span class="small">${esc(work.authors.slice(0, 5).join(", "))}${work.authors.length > 5 ? " et al." : ""}${work.year ? ` (${work.year})` : ""}${work.venue ? ` · <i>${esc(work.venue)}</i>` : ""}</span>`;
     };
     doiIn.addEventListener("input", () => {
@@ -465,6 +467,7 @@ export class InputsStep implements Step {
       setErr("");
       if (doiIn.value.trim() !== lookedUp) {
         lookedUp = "";
+        seq++;
         work = undefined;
         if (!doiIn.value.trim()) workBox.hidden = true;
       }

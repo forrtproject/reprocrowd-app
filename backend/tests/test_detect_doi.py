@@ -37,8 +37,10 @@ def _make_pdf(path: Path, *, meta: dict[str, str] | None = None, text: str | Non
 
 @pytest.mark.parametrize("text,expected", [
     ("Published online: https://doi.org/10.1037/pspi0000438.", "10.1037/pspi0000438"),
+    ("Scheme-less: doi.org/10.1037/pspi0000438.", "10.1037/pspi0000438"),
     ("Cite as (doi: 10.1177/0956797620912345).", "10.1177/0956797620912345"),
-    ("Legacy Wiley: 10.1002/(SICI)1097-0266(200001)21:1<1::AID-SMJ75>3.0.CO;2-N.", "10.1002/(sici)1097-0266(200001)21:1"),
+    ("Legacy Wiley: 10.1002/(SICI)1097-0266(200001)21:1<1::AID-SMJ75>3.0.CO;2-N.", "10.1002/(sici)1097-0266(200001)21:1<1::aid-smj75>3.0.co;2-n"),
+    ("<dc:identifier>10.1000/xml-wrapped</dc:identifier>", "10.1000/xml-wrapped"),
     ("Mentions 10.1234/bare first, then https://doi.org/10.5678/explicit.", "10.5678/explicit"),
     ("No identifier here at all.", None),
 ])
@@ -49,6 +51,12 @@ def test_extract_doi_from_text(text, expected):
 def test_detect_doi_pdf_docx_md(tmp_path):
     pdf_meta = _make_pdf(tmp_path / "meta.pdf", meta={"/doi": "10.1037/META001"}, text="Body with 10.9999/other")
     assert detect_doi(pdf_meta) == ("10.1037/meta001", "pdf_metadata")
+
+    pdf_subject_vs_page = _make_pdf(tmp_path / "subj.pdf", meta={"/Subject": "Cites 10.9999/cited"}, text="Article doi.org/10.1037/paper001")
+    assert detect_doi(pdf_subject_vs_page) == ("10.1037/paper001", "text")
+
+    pdf_subject_fallback = _make_pdf(tmp_path / "subj_only.pdf", meta={"/Subject": "doi:10.1037/fallback001"}, text="Scanned or bare text")
+    assert detect_doi(pdf_subject_fallback) == ("10.1037/fallback001", "pdf_metadata")
 
     pdf_text = _make_pdf(tmp_path / "text.pdf", text="Article DOI: https://doi.org/10.1371/journal.pone.0123456.")
     assert detect_doi(pdf_text) == ("10.1371/journal.pone.0123456", "text")

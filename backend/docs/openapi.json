@@ -13238,7 +13238,7 @@
               }
             ],
             "title": "Doi",
-            "description": "canonical DOI if one was found in the file's metadata or opening pages"
+            "description": "canonical DOI if one was found in the file's metadata or inspected text"
           },
           "source": {
             "anyOf": [

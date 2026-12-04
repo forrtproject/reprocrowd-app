@@ -731,7 +731,8 @@ function newFileDialog(initial?: { doi?: string; track?: PackageTrack }) {
   };
   const suggestFrom = async (seed: string) => {
     if (!folderTouched && seed.trim()) {
-      folderIn.value = await host.suggestFolder(seed).catch(() => folderIn.value);
+      const suggested = await host.suggestFolder(seed).catch(() => folderIn.value);
+      if (!folderTouched) folderIn.value = suggested;
       canCreate();
     }
   };
@@ -751,13 +752,14 @@ function newFileDialog(initial?: { doi?: string; track?: PackageTrack }) {
     recBox.hidden = true;
     workBox.innerHTML = `<span class="muted">Looking up ${esc(raw)} in OpenAlex…</span>`;
     try {
-      work = await host.lookupDoi(raw);
+      const resolved = await host.lookupDoi(raw);
+      if (n !== lookupSeq || doiIn.value.trim() !== raw) return;
+      work = resolved;
     } catch (e) {
-      if (n !== lookupSeq) return;
+      if (n !== lookupSeq || doiIn.value.trim() !== raw) return;
       workBox.innerHTML = `<span class="warn-inline">${esc((e as Error).message)}</span>`;
       return;
     }
-    if (n !== lookupSeq) return;
     workBox.innerHTML = `<b class="serif">${esc(work.title ?? "(no title)")}</b><br><span class="small">${esc(work.authors.slice(0, 5).join(", "))}${work.authors.length > 5 ? " et al." : ""}${work.year ? ` (${work.year})` : ""}${work.venue ? ` · <i>${esc(work.venue)}</i>` : ""}</span>
       <br><span class="small muted">${work.open_access ? "Open access" : "Not open access"}${work.license ? ` · license ${esc(work.license)}` : ""}</span>`;
     await suggestFrom(work.doi);
@@ -822,6 +824,7 @@ function newFileDialog(initial?: { doi?: string; track?: PackageTrack }) {
     setDoiNote("");
     if (doiIn.value.trim() !== lookedUp) {
       lookedUp = "";
+      lookupSeq++;
       work = undefined;
       if (!doiIn.value.trim()) workBox.hidden = recBox.hidden = true;
     }

@@ -118,7 +118,7 @@ class DetectDoiRequest(Req):
 
 
 class DetectDoiResponse(BaseModel):
-    doi: str | None = Field(default=None, description="canonical DOI if one was found in the file's metadata or opening pages")
+    doi: str | None = Field(default=None, description="canonical DOI if one was found in the file's metadata or inspected text")
     source: Literal["pdf_metadata", "text"] | None = Field(default=None, description="where the DOI was found")
 
 

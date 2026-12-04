@@ -10,11 +10,11 @@ from .errors import ApiError
 from .schemas.common import Identifier
 
 _DOI_PREFIXES = ("https://doi.org/", "http://doi.org/", "https://dx.doi.org/", "http://dx.doi.org/", "doi:")
-_DOI_BODY = r"""10\.\d{4,9}/[^\s<>"{}|\\^\[\]`]+"""
-_DOI_EXPLICIT = re.compile(rf"(?:https?://(?:dx\.)?doi\.org/\s*|doi\s*:\s*)({_DOI_BODY})", re.I)
+_DOI_BODY = r"""10\.\d{4,9}/[^\s"{}|\\^\[\]`]+"""
+_DOI_EXPLICIT = re.compile(rf"(?:https?://(?:dx\.)?doi\.org/\s*|(?<![\w./-])(?:dx\.)?doi\.org/\s*|doi\s*:\s*)({_DOI_BODY})", re.I)
 _DOI_BARE = re.compile(rf"(?<![\w./-])({_DOI_BODY})", re.I)
-_TRAILING_PUNCT = ".,;:!?'\"<>"
-_BRACKETS = {")": "(", "]": "[", "}": "{"}
+_TRAILING_PUNCT = ".,;:!?'\"<"
+_BRACKETS = {")": "(", "]": "[", "}": "{", ">": "<"}
 DoiSource = Literal["pdf_metadata", "text"]
 
 
@@ -55,8 +55,10 @@ def openalex_key(ident: Identifier) -> str:
 
 
 def _clean_doi(raw: str) -> str | None:
-    """Trim trailing sentence punctuation and unmatched brackets, then validate as a canonical DOI."""
+    """Trim markup closing tags, trailing sentence punctuation, and unmatched brackets, then validate."""
     s = raw.strip()
+    if "</" in s:
+        s = s.split("</", 1)[0]
     while s:
         if s[-1] in _TRAILING_PUNCT:
             s = s[:-1]
@@ -87,35 +89,51 @@ def extract_doi_from_text(text: str, *, explicit_only: bool = False) -> str | No
     return None
 
 
-def _pdf_metadata_doi(path: Path) -> str | None:
+def _pdf_metadata_dois(path: Path) -> tuple[str | None, str | None]:
+    """Return ``(dedicated_doi, generic_doi)`` from PDF Info/XMP metadata.
+
+    Dedicated keys (``/doi``, ``/WPS-ARTICLEDOI``, XMP ``dc:identifier``) are trusted ahead of opening-page text;
+    generic keys (``/Subject``, ``/Keywords``, other XMP text) are deferred as a fallback after opening pages.
+    """
     from pypdf import PdfReader
 
     logging.getLogger("pypdf").setLevel(logging.ERROR)
+    dedicated: str | None = None
+    generic: str | None = None
     try:
         reader = PdfReader(str(path), strict=False)
         if reader.is_encrypted:
-            return None
+            return None, None
         meta = reader.metadata or {}
-        # Prefer dedicated DOI keys (e.g. /doi, /WPS-ARTICLEDOI) over generic /Subject or /Keywords.
-        ordered = sorted(meta.items(), key=lambda kv: ("doi" not in str(kv[0]).lower(), str(kv[0]).lower()))
-        for _, val in ordered:
-            if val is not None and (found := extract_doi_from_text(str(val))):
-                return found
+        for key, val in sorted(meta.items(), key=lambda kv: str(kv[0]).lower()):
+            if val is None or not (found := extract_doi_from_text(str(val))):
+                continue
+            if "doi" in str(key).lower():
+                dedicated = dedicated or found
+            else:
+                generic = generic or found
         xmp = reader.xmp_metadata
         if xmp is not None:
-            for attr in ("dc_identifier", "custom_properties"):
-                v = getattr(xmp, attr, None)
-                if v is not None and (found := extract_doi_from_text(str(v))):
-                    return found
+            dc_id = getattr(xmp, "dc_identifier", None)
+            if dc_id is not None and (found := extract_doi_from_text(str(dc_id))):
+                dedicated = dedicated or found
+            custom = getattr(xmp, "custom_properties", None)
+            if isinstance(custom, dict):
+                for k, v in custom.items():
+                    if v is not None and (found := extract_doi_from_text(str(v))):
+                        if "doi" in str(k).lower():
+                            dedicated = dedicated or found
+                        else:
+                            generic = generic or found
             root = getattr(xmp, "rdf_root", None)
-            if root is not None:
+            if root is not None and generic is None and dedicated is None:
                 from xml.etree import ElementTree as ET
 
                 if found := extract_doi_from_text(ET.tostring(root, encoding="unicode")):
-                    return found
+                    generic = found
     except Exception:  # noqa: BLE001 - corrupt/unusual PDF metadata should fall back to text layer
-        return None
-    return None
+        return None, None
+    return dedicated, generic
 
 
 def _pdf_opening_pages(path: Path, max_pages: int = 2) -> list[str]:
@@ -172,8 +190,9 @@ def detect_doi(path: Path) -> tuple[str | None, DoiSource | None]:
         return None, None
     suffix = path.suffix.lower()
     if b"%PDF-" in head or suffix == ".pdf":
-        if found := _pdf_metadata_doi(path):
-            return found, "pdf_metadata"
+        dedicated, generic = _pdf_metadata_dois(path)
+        if dedicated:
+            return dedicated, "pdf_metadata"
         pages = _pdf_opening_pages(path, max_pages=2)
         for text in pages:
             if found := extract_doi_from_text(text, explicit_only=True):
@@ -181,6 +200,8 @@ def detect_doi(path: Path) -> tuple[str | None, DoiSource | None]:
         for text in pages:
             if found := extract_doi_from_text(text):
                 return found, "text"
+        if generic:
+            return generic, "pdf_metadata"
         return None, None
     if suffix == ".docx" or (head[:4] == b"PK\x03\x04" and b"word/" in head):
         text = _docx_opening_text(path)
