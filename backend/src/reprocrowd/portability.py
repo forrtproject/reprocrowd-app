@@ -322,7 +322,7 @@ def _path_change_on_line(old_line: str, new_line: str, lang: str) -> PathChange:
     if dir_re.search(old_line):
         kind: Kind = "dir"
     elif read_re.search(old_line):
-        if lang == "python" and "open(" in old_line and _OPEN_WRITE.search(old_line):
+        if lang == "python" and _OPEN_WRITE.search(old_line):
             raise NotPathOnly("write/append open() calls cannot be auto-verified")
         kind = "file"
     else:
@@ -425,7 +425,7 @@ def verify_mechanical(category: str, old_text: str, edits: list[LineEdit], suffi
             for old_line, new_line in zip(e.expected_lines, e.replacement_lines):
                 if old_line == new_line:
                     continue
-                if not read_re.search(old_line) or (lang == "python" and "open(" in old_line and _OPEN_NON_TEXT_READ.search(old_line)):
+                if not read_re.search(old_line) or (lang == "python" and _OPEN_NON_TEXT_READ.search(old_line)):
                     raise NotMechanical("encoding may only be added to a recognised file-reading call")
                 matches = list(enc_re.finditer(new_line))
                 if len(matches) != 1:
