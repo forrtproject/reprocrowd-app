@@ -2,7 +2,7 @@ import sys
 import httpx
 import respx
 
-from conftest import FIXTURES
+from conftest import FIXTURES, HERE
 from test_api import problem
 
 
@@ -51,6 +51,16 @@ def test_converter_available(client, tmp_path):
     runner.write_text("")
     models.mkdir()
     assert view()["docling"] == (True, True)
+
+
+def test_docling_too_old(client, pkg):
+    from reprocrowd.config import settings
+
+    P = f"/v1/packages/{pkg}"
+    client.post(P + "/fulltexts", json={"path": str(FIXTURES / "paper.pdf")})
+    settings().docling_argv = [sys.executable, str(HERE / "fake_docling.py"), "--pretend-old", "--fail-on", "partial", "--output", "{outdir}", "{input}"]
+    r = problem(client.post(P + "/fulltexts", json={"source": "ft-paper-pdf", "converter": "docling"}), 502, "conversion_failed")
+    assert "needs Docling 2.156 or later" in r["detail"]
 
 
 def test_converter_not_configured(client, pkg):

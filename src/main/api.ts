@@ -187,6 +187,13 @@ export class Progress {
   }
 }
 
+/** Whether the backend can run Docling: the command it is configured with exists, unless that is a `docling` command
+ * on the PATH too old for its command line, used only because the app can't install its own (it would fail). */
+async function doclingAvailable(): Promise<boolean> {
+  if (docling.pathDocling()?.tooOld && !docling.status().canInstall && !backend.doclingConfiguredByUser()) return false;
+  return !!(await get<any[]>("/v1/converters")).find((c) => c.name === "docling")?.available;
+}
+
 /** Conversion failures that leave the plain-text route open; anything else (cancelled, backend down) stops. */
 const CONVERSION_FAILED = ["conversion_failed", "conversion_timeout", "integrity_check_failed", "parse_failed", "converter_not_configured"];
 
@@ -198,8 +205,7 @@ const CONVERSION_FAILED = ["conversion_failed", "conversion_timeout", "integrity
  */
 async function pdfText(P: string, ft: { name: string; reprocrowd?: any }, progress?: Progress, note?: (msg: string) => void): Promise<string> {
   const parse = async (name: string) => ((await request("POST", `${P}/extractions`, { json: { method: "parse", fulltext: name }, timeout: 300_000 })).data as any).name as string;
-  const converters = await get<any[]>("/v1/converters").catch(() => []);
-  if (converters.find((c) => c.name === "docling")?.available) {
+  if (await doclingAvailable().catch(() => false)) {
     progress?.to("convert");
     let converted: string | undefined;
     try {
@@ -389,8 +395,8 @@ export function makeApi(wc: WebContents) {
     doclingStatus: async () => {
       const st = docling.status(), configured = backend.doclingConfiguredByUser();
       // A command set in the backend configuration wins over the app's install, so installing wouldn't help.
-      return { ...st, configured, canInstall: st.canInstall && !configured,
-        available: !!(await get<any[]>("/v1/converters")).find((c) => c.name === "docling")?.available };
+      return { ...st, configured, canInstall: st.canInstall && !configured, oldCommand: configured ? null : st.oldCommand,
+        available: await doclingAvailable() };
     },
     /** Install Docling into the app's data folder (bundled Python); progress through doclingStatus. Returns at once. */
     installDocling: async () => {

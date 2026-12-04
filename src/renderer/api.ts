@@ -4,7 +4,9 @@
 
 /** Docling (PDF → sections and tables): usable now, and the app's own install of it (src/main/docling.ts). */
 export interface DoclingStatus {
-  /** configured: the backend configuration sets the Docling command itself */
+  /** configured: the backend configuration sets the Docling command itself; oldCommand: the version of a `docling`
+   *  command on the PATH that is older than minVersion, so it isn't used */
+  oldCommand: string | null; minVersion: string;
   available: boolean; canInstall: boolean; configured: boolean; installed: boolean; running: boolean;
   stepNo: number; steps: number; step: string | null; line: string | null; elapsed: number; stepElapsed: number; error: string | null;
 }

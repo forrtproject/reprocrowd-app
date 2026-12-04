@@ -19,8 +19,10 @@ import { userData } from "./settings";
 
 const MODELS = ["layout", "tableformer", "rapidocr"]; // what a default PDF conversion uses
 const CPU_TORCH = "https://download.pytorch.org/whl/cpu";
-// Tested with 2.156; the backend runs its command line (docling --to json …), which a major version may change.
-const DOCLING = "docling>=2.156,<3";
+// Tested with 2.156; the backend runs its command line (docling --to json … --fail-on partial), which a major version
+// may change. A `docling` command the user installed must be this recent too (pathDocling).
+const MIN_VERSION = "2.156";
+const DOCLING = `docling>=${MIN_VERSION},<3`;
 
 const dir = () => path.join(userData(), "tools", "docling");
 const partial = () => `${dir()}.partial`;
@@ -113,11 +115,6 @@ function installed(): boolean {
   }
 }
 
-/**
- * The [converters.docling] argv for the backend, unless the user configured Docling themselves or has a `docling`
- * command (e.g. from `uv tool install docling`), which the backend's default argv runs. Points at the app's install
- * even before it exists: the backend sees the converter as available once run.py and models/ are there.
- */
 /** Delete a folder, or leave it if that fails (Windows: a file still open); a later attempt tries again. */
 const remove = (p: string) => {
   try {
@@ -127,9 +124,62 @@ const remove = (p: string) => {
   }
 };
 
+/** Whether version `v` ("2.40.0") is older than `min` ("2.156"), comparing the numbers. */
+export const olderThan = (v: string, min: string) => {
+  const a = v.split(".").map((n) => parseInt(n, 10) || 0), b = min.split(".").map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) < (b[i] ?? 0);
+  return false;
+};
+
+/** The Python a `docling` command runs with: its shebang (or, for the /bin/sh trampoline pip and uv write, the
+ * interpreter it execs), else the python next to it (a venv's bin/ or Scripts/). Undefined if neither is found. */
+function commandPython(exe: string): string | undefined {
+  try {
+    const head = fs.readFileSync(exe, { encoding: "latin1" }).slice(0, 2000).split(/\r?\n/);
+    const bang = head[0].startsWith("#!") ? head[0].slice(2).trim().split(/\s+/)[0] : "";
+    const exec = /^'''exec' (?:'([^']+)'|"([^"$]+)")/.exec(head[1] ?? "");
+    const dir = path.dirname(fs.realpathSync(exe));
+    const candidates = [/python[\d.]*$/.test(bang) ? bang : "", exec?.[1] ?? exec?.[2] ?? "",
+      ...["python", "python3", "python.exe"].map((n) => path.join(dir, n))];
+    return candidates.find((c) => c && path.isAbsolute(c) && fs.existsSync(c));
+  } catch {
+    return undefined;
+  }
+}
+
+export interface PathDocling { exe: string; version?: string; tooOld: boolean }
+let pathChecked: { key: string; found: PathDocling } | undefined;
+/** The `docling` command on the PATH, if any, with its version when it can be read (from its Python's package
+ * metadata: `docling --version` takes ~10 s). `tooOld`: older than the backend's command line needs. A version that
+ * can't be read counts as recent enough; the backend says so if a conversion then fails for that reason. */
+export function pathDocling(): PathDocling | undefined {
+  const exe = which("docling");
+  if (!exe) return undefined;
+  let key = exe;
+  try {
+    key += `|${fs.statSync(exe).mtimeMs}`; // an upgrade rewrites the command
+  } catch {
+    /* gone meanwhile */
+  }
+  if (pathChecked?.key !== key) {
+    const python = commandPython(exe);
+    const r = python ? spawnSync(python, ["-I", "-c", "import importlib.metadata as m; print(m.version('docling'))"], { encoding: "utf8", timeout: 20_000 }) : undefined;
+    const out = r?.status === 0 ? r.stdout.trim() : "";
+    const version = /^\d+\.\d+/.test(out) ? out : undefined; // 2.156.0, 2.157.0rc1, …
+    pathChecked = { key, found: { exe, version, tooOld: !!version && olderThan(version, MIN_VERSION) } };
+  }
+  return pathChecked.found;
+}
+
+/**
+ * The [converters.docling] argv for the backend, unless the user configured Docling themselves or has a recent enough
+ * `docling` command (e.g. from `uv tool install docling`), which the backend's default argv runs. Points at the app's
+ * install even before it exists: the backend sees the converter as available once run.py and models/ are there.
+ */
 export function converterArgv(): string[] | undefined {
   if (!state.running) remove(partial()); // an install cut short (the app quit)
-  if (which("docling")) return undefined;
+  const own = pathDocling();
+  if (own && !own.tooOld) return undefined;
   const python = installer()?.python;
   if (!python) return undefined;
   if (!installed()) remove(runner()); // incomplete, or made for another Python: install again
@@ -139,6 +189,9 @@ export function converterArgv(): string[] | undefined {
 // ---------- installing ----------
 
 export interface InstallStatus {
+  /** the version of a `docling` command on the PATH that is too old to use (then the app's install is used, if any) */
+  oldCommand: string | null;
+  minVersion: string;
   /** an installation can be made here (the bundled Python, or uv in a development checkout) */
   canInstall: boolean;
   running: boolean;
@@ -160,7 +213,8 @@ let state: { running: boolean; stepNo: number; line: string | null; since: numbe
   { running: false, stepNo: 0, line: null, since: 0, stepSince: 0, error: null, cancelled: false };
 
 export function status(): InstallStatus {
-  return { canInstall: !!installer(), running: state.running, stepNo: state.stepNo, steps: STEPS.length, step: STEPS[state.stepNo - 1] ?? null,
+  const own = pathDocling();
+  return { oldCommand: own?.tooOld ? own.version! : null, minVersion: MIN_VERSION, canInstall: !!installer(), running: state.running, stepNo: state.stepNo, steps: STEPS.length, step: STEPS[state.stepNo - 1] ?? null,
     line: state.line, elapsed: state.running ? Date.now() - state.since : 0, stepElapsed: state.running ? Date.now() - state.stepSince : 0,
     error: state.error, installed: installed() };
 }

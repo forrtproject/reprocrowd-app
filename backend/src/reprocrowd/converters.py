@@ -14,6 +14,7 @@ service answers shows when it is used.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -27,6 +28,10 @@ import httpx
 
 from .config import expand_argv, settings
 from .errors import ApiError
+
+# The oldest Docling whose command line (default docling_argv) the converter runs: --fail-on came in 2.142, and the
+# Docling JSON parser was tested with 2.156.
+DOCLING_MIN = "2.156"
 
 # Elements GROBID should give coordinates for (used for highlighting and figure crops).
 TEI_COORDINATES = ["s", "p", "head", "figure", "formula", "biblStruct", "title", "persName"]
@@ -102,6 +107,9 @@ def _docling(pdf: Path, out: Path) -> None:
             with _lock:
                 _running.discard(proc)
         if proc.returncode != 0:
+            if re.search(r"No such option:\s*--fail-on\b", stderr):  # the command line's option, unknown to an old Docling
+                raise ApiError(502, "conversion_failed", f"this Docling is too old: ReproCrowd needs Docling {DOCLING_MIN} or later",
+                               {"stderr": stderr[-2000:]})
             raise ApiError(502, "conversion_failed", f"docling exited with {proc.returncode}", {"stderr": stderr[-2000:]})
         produced = sorted(Path(tmp).glob("*.json"))
         if not produced:
