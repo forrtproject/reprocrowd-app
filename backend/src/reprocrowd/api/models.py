@@ -458,6 +458,8 @@ class InstallDepsJobCreate(Req):
 
     type: Literal["install_deps"]
     r: list[str] = Field(default_factory=list, description="R package names (CRAN)")
+    r_github: list[str] = Field(default_factory=list, description="R packages from GitHub, each pinned to the reviewed commit: owner/repo@<40-character commit SHA>; requires allow_github=true")
+    allow_github: bool = Field(default=False, description="Explicit opt-in to install R packages from GitHub after reviewing the repository for untrusted code")
     python: list[str] = Field(default_factory=list, description="Python distributions (PyPI), each with at most one version condition, e.g. pandas or numpy==1.26.4")
     scope: Literal["isolated", "global"] | None = Field(default=None, description="isolated: the package's own library; global: the user's libraries; "
                                                                                    "default: dependency_install_scope of the service config")
@@ -466,7 +468,10 @@ class InstallDepsJobCreate(Req):
     @model_validator(mode="after")
     def _names(self):
         self.r, self.python = deps.check_names("r", self.r), deps.check_names("python", self.python)
-        if not (self.r or self.python or self.from_discovery):
+        self.r_github = deps.check_github_specs(self.r_github)
+        if self.r_github and not self.allow_github:
+            raise ValueError("r_github requires allow_github=true (review each GitHub repository for untrusted code before opting in)")
+        if not (self.r or self.r_github or self.python or self.from_discovery):
             raise ValueError("name at least one package, or set from_discovery")
         return self
 

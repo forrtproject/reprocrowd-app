@@ -912,6 +912,7 @@ if the installer itself couldn't do its work (no network, no pip, a Python that 
 | `installed` | map of map of string |  | language → package → version, of the packages this job installed |
 | `already_installed` | map of list of string |  |  |
 | `unavailable` | list of [UnavailableDependency](#unavailabledependency) |  | packages that don't exist or couldn't be installed, and why |
+| `r_github` | map of string |  | R packages installed from GitHub: package → owner/repo@commit it was built from |
 
 ### OriginalCodeAssistResult
 

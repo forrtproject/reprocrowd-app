@@ -190,6 +190,8 @@ export type JobStatus = "running" | "succeeded" | "failed" | "cancelled" | "time
 export interface InstallDepsJobCreate {
   type: "install_deps";
   r?: string[];
+  r_github?: string[];
+  allow_github?: boolean;
   python?: string[];
   scope?: DependencyInstallScope | null;
   from_discovery?: boolean;
@@ -202,6 +204,7 @@ export interface InstallDepsResult {
   installed: Record<string, Record<string, string>>;
   already_installed: Record<string, string[]>;
   unavailable: { language: "r" | "python"; package: string; reason: string }[];
+  r_github?: Record<string, string>;
 }
 export interface OriginalCodeAssistJobCreate {
   type: "original_code_assist";
