@@ -128,12 +128,13 @@ class Prepared:
             raise conflict("openalex_record_missing", f"the OpenAlex record for doi:{doi} has no title")
         return doi, work
 
-    def __init__(self, pkg: Package, looked_up: tuple[str, dict[str, Any]] | None = None):
+    def __init__(self, pkg: Package, looked_up: tuple[str, dict[str, Any]] | None = None, *, local_only: bool = False):
+        """``local_only``: only the checks that need no network (run before the OpenAlex lookup, so that they come first)."""
         jobs.ensure_idle(pkg)
         m = pkg.load()
         doi = _doi(m)
         if looked_up is not None and looked_up[0] != doi:
-            raise conflict("no_doi", "the package's DOI changed meanwhile; try again")
+            raise conflict("doi_changed", "the package's DOI changed while it was being submitted; try again")
         runs = [j for j in jobs.list_jobs(pkg) if j.type == "run"]
         if not runs or runs[-1].status != "succeeded":
             what = "authors' code (a blocked package stays local)" if m.reprocrowd.track == "original_code" else "master script"
@@ -143,6 +144,8 @@ class Prepared:
 
         require_publishable(pkg)  # an archived assessment must still be the current one
         _check_archive(pkg)
+        if local_only:
+            return
         work = (looked_up or Prepared.lookup(pkg))[1]
         from .scripts import current_template
 
@@ -158,6 +161,7 @@ def submit(pkg: Package, note: str = "", token: str | None = None) -> Submission
     if licensing.redistribution_restricted(pkg):
         raise conflict("redistribution_restricted", "the package database takes the whole archive, and the source's licence doesn't allow "
                        "redistributing the inputs in it; deposit on Zenodo or submit a pilot without them instead")
+    Prepared(pkg, local_only=True)  # local refusals first, then OpenAlex (before the lock)
     looked_up = Prepared.lookup(pkg)
     snapshot = tempfile.TemporaryDirectory(prefix="reprocrowd-submit-")
     try:

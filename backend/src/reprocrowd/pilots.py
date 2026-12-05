@@ -475,7 +475,9 @@ def _save(pkg: Package, rec: GithubPilot) -> GithubPilot:
 def submit(pkg: Package, *, token: str | None, repo: str | None, exclude: list[str] | None, note: str, synthetic: bool) -> GithubPilot:
     gh = GitHub(token)
     with tempfile.TemporaryDirectory() as tmp:
-        looked_up = Prepared.lookup(pkg)  # OpenAlex before the lock
+        _check_published_paper(pkg)  # local refusals first, then OpenAlex (before the lock)
+        Prepared(pkg, local_only=True)
+        looked_up = Prepared.lookup(pkg)
         with pkg.locked():  # checked and copied out together: the files sent are those of the archive that was checked
             plan = _plan(pkg, repo, exclude, note, synthetic, looked_up)
             verify_archive_contents(pkg)

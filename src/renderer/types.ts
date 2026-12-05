@@ -292,12 +292,16 @@ export type OverallAssessment =
   | "conclusions_not_supported"
   | "unassessable_blocked";
 export type ConclusionImpact = "material" | "qualifying" | "negligible" | "undetermined";
-export interface EvidenceExcerpt { source: string; locator: string; quote: string; verbatim: boolean }
+export type ReproducibilityClass = "not_reproduced" | "blocked_or_unverifiable" | "reproduced_with_caveat" | "reproduced_minor_difference";
+export type DiscrepancyCategory = "genuine_numerical_discrepancy" | "blocked_missing_materials" | "blocked_environment_or_runtime" | "specification_or_implementation_difference" | "unit_or_label_mismatch" | "paper_reporting_error" | "minor_rounding_or_precision" | "unverified_or_incomplete_extraction";
+export type FalseAssuranceType = "unit_or_scale" | "estimator_or_method" | "contrast_or_label" | "variable_swap" | "scope_boundary" | "other";
+export type EvidenceSource = "paper" | "run_log" | "comparison" | "verdict" | "script" | "reproduction_notes" | "original_code" | "evidence";
+export interface EvidenceExcerpt { source: EvidenceSource; locator: string; quote: string; verbatim: boolean }
 export interface ClaimAssessment {
   title: string;
   target_ids: string[];
-  reproducibility: string;
-  category: string;
+  reproducibility: ReproducibilityClass;
+  category: DiscrepancyCategory;
   impact: ConclusionImpact;
   affects_headline_conclusion: boolean;
   explanation: string;
@@ -308,7 +312,7 @@ export interface ClaimAssessment {
 export interface FalseAssuranceFlag {
   title: string;
   target_ids: string[];
-  issue_type: string;
+  issue_type: FalseAssuranceType;
   impact: ConclusionImpact;
   explanation: string;
   paper_refs: Ref[];

@@ -679,6 +679,10 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
     full = "\n\n".join(sections)
     text = _truncate_head_tail(full, _CONTEXT_BUDGET, "context")
     kept = set(text.splitlines()) if len(text) < len(full) else None  # cut by the overall cap: only what survived counts as sent
+    if kept is not None:  # cut by the overall cap: the rows of targets whose row was cut aren't citable either
+        alive = {line[4:].split("**", 1)[0] for line in kept if line.startswith("- **")}
+        for src in whole:
+            cite[src] = [[line for g in _rows_by_target([x for lines in cite[src] for x in lines]) if g[0][4:].split("**", 1)[0] in alive for line in g]]
     parts = {src: "\n".join(line for lines in groups for line in lines if kept is None or src in whole or line in kept) for src, groups in cite.items()}
     parts = {src: t for src, t in parts.items() if t.strip()}
     return text, unique_sources, parts
@@ -712,8 +716,8 @@ def preview(pkg: Package, *, instructions: str = "", prompt: str | None = None,
 # ---------- reference validation & deterministic enrichment ----------
 
 
-def _validate_references(pkg: Package, out: InterpretationLlmOutput, valid_targets: set[str]) -> list[str]:
-    """Verify every cited target_id and paper_ref resolves against the package."""
+def _validate_references(pkg: Package, out: InterpretationLlmOutput, valid_targets: set[str], sent_paper: str = "") -> list[str]:
+    """Every cited target_id is frozen, and every paper_ref names a passage of the package that was among the excerpts sent."""
     passages = Passages(pkg)
     errors: list[str] = []
 
@@ -728,6 +732,8 @@ def _validate_references(pkg: Package, out: InterpretationLlmOutput, valid_targe
                 errors.append(f"{path}: unknown extraction {ref.extraction!r}")
             elif ref.id not in passages.index(ref.extraction):
                 errors.append(f"{path}: passage {ref.id!r} not found in {ref.extraction!r}")
+            elif f"[{ref.extraction}:{ref.id}]" not in sent_paper:
+                errors.append(f"{path}: passage {ref.extraction}:{ref.id} wasn't among the paper excerpts that were sent")
 
     for i, item in enumerate(out.claim_assessments):
         check_targets(f"claim_assessments[{i}].target_ids", item.target_ids)
@@ -797,8 +803,9 @@ def _evidence_errors(path: str, items: list[EvidenceExcerpt], parts: dict[str, s
 
 
 def _cited_entry(e: EvidenceExcerpt, cited: str) -> str:
-    """The part of the cited source the locator points at: its numbered lines (L12, L12-L16), or its targets' rows (with their cells);
-    the whole source if the locator names neither."""
+    """The part of the cited source the locator points at: its numbered lines (L12, L12-L16), its targets' rows (with their cells), or
+    its passages. A row-, line- or passage-based source whose locator names none of them points at nothing (so no quote is verbatim);
+    other sources (execution evidence, notes, original_code.json) are checked as a whole."""
     lines = cited.splitlines()
     if e.source in ("run_log", "script") and (nums := [int(n) for n in _LINE_NO.findall(e.locator)]):
         wanted = {f"L{n}: " for n in range(min(nums), max(nums) + 1)} if len(nums) <= 2 else {f"L{n}: " for n in nums}
@@ -813,7 +820,12 @@ def _cited_entry(e: EvidenceExcerpt, cited: str) -> str:
             if keep:
                 out.append(line)
         return "\n".join(out)
+    if e.source in ("run_log", "script", "comparison", "verdict", "paper"):
+        return ""
     return cited
+
+
+_MIN_FRAGMENT = 6  # shorter parts (a number, a word) match by chance
 
 
 def _cite(pkg: Package, items: list[EvidenceExcerpt], parts: dict[str, str]) -> list[CitedEvidence]:
@@ -825,7 +837,7 @@ def _cite(pkg: Package, items: list[EvidenceExcerpt], parts: dict[str, str]) -> 
         frags = [f.strip(" \"'") for f in re.split(r"\s*(?:\u2026|\.\.\.)\s*", _norm(e.quote))]
         frags = [f for f in frags if f]
         out.append(CitedEvidence(source=e.source, locator=verdict.public_text(pkg, e.locator)[:200], quote=verdict.public_text(pkg, e.quote),
-                                 verbatim=bool(frags) and all(f in cited for f in frags)))
+                                 verbatim=bool(frags) and all(len(f) >= _MIN_FRAGMENT and f in cited for f in frags)))
     return out
 
 
@@ -864,7 +876,7 @@ def generate(pkg: Package, *, instructions: str = "", prompt: str | None = None,
     except ValidationError as e:
         raise llm.output_invalid(call, "schema", pydantic_errors(e))
 
-    ref_errors = _validate_references(pkg, parsed, valid_targets)
+    ref_errors = _validate_references(pkg, parsed, valid_targets, parts.get("paper", ""))
     for name in ("claim_assessments", "false_assurance_flags", "paper_error_candidates", "scope_and_limitations"):
         for i, item in enumerate(getattr(parsed, name)):
             ref_errors += _evidence_errors(f"{name}[{i}].evidence", item.evidence, parts, valid_targets)

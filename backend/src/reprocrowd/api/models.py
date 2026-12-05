@@ -540,7 +540,7 @@ class InterpretationRequest(Req):
 
     profile: str | None = Field(default=None, description="LLM profile name; default from the service config")
     model: str | None = Field(default=None, description="override the profile's model, e.g. a model chosen from the CLI's available ones")
-    instructions: str = Field(default="", description="extra instructions added to the interpretive prompt")
+    instructions: str = Field(default="", max_length=4000, description="extra instructions added to the interpretive prompt")
     prompt: str | None = Field(default=None, description="custom prompt template; placeholders $schema, $context, $instructions. Omit for the default")
 
 

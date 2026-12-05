@@ -445,9 +445,20 @@ def test_citations_are_checked_against_what_was_sent(client, pkg, monkeypatch):
                        {"source": "paper", "locator": "T001", "quote": "**T001**"},  # verbatim elsewhere, not in the paper
                        {"source": "comparison", "locator": "T002", "quote": "**T001**"},  # in the source, but in another target's row
                        {"source": "paper", "locator": "ex-paper-tei:sec3.p1.s1", "quote": "[ex-paper-tei:sec3.p1.s1]"},
-                       {"source": "paper", "locator": "ex-paper-tei:sec3.p1.s1", "quote": "[ex-paper-tei:sec3.p1.s2]"}])  # another passage's
+                       {"source": "paper", "locator": "ex-paper-tei:sec3.p1.s1", "quote": "[ex-paper-tei:sec3.p1.s2]"},  # another passage's
+                       {"source": "comparison", "locator": "comparison.json", "quote": "**T001**"},  # no target named: no anchor
+                       {"source": "comparison", "locator": "T001", "quote": "T001"}])  # too short to count
     ev = client.put(p + "/interpretation", json={"profile": "quotes"}).json()["interpretation"]["claim_assessments"][0]["evidence"]
-    assert [x["verbatim"] for x in ev] == [True, False, False, False, False, True, False]
+    assert [x["verbatim"] for x in ev] == [True, False, False, False, False, True, False, False, False]
+    # a paper_ref must be among the excerpts sent, not only in the package
+    from reprocrowd import interpretation as interp_mod
+    from reprocrowd.package import Package
+    from reprocrowd.schemas.interpretation import InterpretationLlmOutput
+
+    out = InterpretationLlmOutput.model_validate({"overall_assessment": "conclusions_supported", "executive_summary": "x", "scope_and_limitations": [
+        {"topic": "t", "summary": "s", "impact": "negligible", "paper_refs": [{"extraction": "ex-paper-tei", "id": "sec3.p1.s1"}]}]})
+    errs = interp_mod._validate_references(Package(pkg, root), out, {"T001"}, sent_paper="")
+    assert any("wasn't among the paper excerpts" in e for e in errs)
     assert "paraphrase, not verbatim" in (root / "report.html").read_text()
 
 

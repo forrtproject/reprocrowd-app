@@ -419,7 +419,8 @@ def create(pkg: Package, *, token: str | None, sandbox: bool | None, exclude: li
     community = community if community is not None else settings().zenodo_community or None
     with tempfile.TemporaryDirectory() as tmp:
         # checked and copied together: what is uploaded is the archive that was checked, whatever happens to the package meanwhile
-        looked_up = Prepared.lookup(pkg)  # OpenAlex before the lock
+        Prepared(pkg, local_only=True)  # local refusals first, then OpenAlex (before the lock)
+        looked_up = Prepared.lookup(pkg)
         with pkg.locked():
             p = Prepared(pkg, looked_up)
             assessment = interpretation.digest(pkg)  # the one in that archive (checked against the package by _check_archive)
@@ -427,6 +428,8 @@ def create(pkg: Package, *, token: str | None, sandbox: bool | None, exclude: li
             c = contents(pkg, p.work)
             ex = exclusions(pkg, c, exclude)
             archive_sha = p.m.reprocrowd.archive.sha256
+            if (str(pkg.root), archive_sha) in _creating:
+                raise conflict("duplicate_submission", "this archive is being deposited on Zenodo right now")
             for d in p.m.reprocrowd.deposits:
                 if d.server == url and d.archive_sha256 == archive_sha and sorted(d.exclude) == sorted(ex) and d.status in ("draft", "published"):
                     raise conflict("duplicate_submission", f"this archive is already on Zenodo ({d.status}, {d.url}); change the package "
@@ -435,22 +438,36 @@ def create(pkg: Package, *, token: str | None, sandbox: bool | None, exclude: li
             zip_path, left_out = _publication_zip(pkg, archive_path(pkg), set(ex), Path(tmp))
             if zip_path == archive_path(pkg):
                 zip_path = Path(shutil.copy2(zip_path, Path(tmp) / zip_path.name))
-        sha = sha256_file(zip_path)
-        r = _request("POST", f"{url}/api/deposit/depositions", tok, json={"metadata": md})
-        dep = _body(r)
+            _creating.add(key := (str(pkg.root), archive_sha))  # until the draft is recorded: a second request can't pass the check
         try:
-            bucket = (dep.get("links") or {}).get("bucket")
-            if not bucket:
-                raise ApiError(502, "zenodo_error", "Zenodo's answer has no file bucket for the new deposit")
-            with zip_path.open("rb") as f:
-                _request("PUT", f"{bucket}/{zip_path.name}", tok, content=f, headers={"Content-Type": "application/octet-stream"}, timeout=3600)
+            return _upload(pkg, url, sb, tok, md, zip_path, archive_sha, ex, left_out, community, creators, note, assessment, publish)
+        finally:
+            _creating.discard(key)
+
+
+#: (package folder, archive hash) of deposits being created
+_creating: set[tuple[str, str]] = set()
+
+
+def _upload(pkg: Package, url: str, sb: bool, tok: str, md: dict, zip_path: Path, archive_sha: str, ex: list[str], left_out: list,
+            community: str | None, creators: list[ZenodoCreator], note: str, assessment: str | None, publish: bool) -> ZenodoDeposit:
+    """Create the draft from the copy checked under the lock, and record it."""
+    sha = sha256_file(zip_path)
+    r = _request("POST", f"{url}/api/deposit/depositions", tok, json={"metadata": md})
+    dep = _body(r)
+    try:
+        bucket = (dep.get("links") or {}).get("bucket")
+        if not bucket:
+            raise ApiError(502, "zenodo_error", "Zenodo's answer has no file bucket for the new deposit")
+        with zip_path.open("rb") as f:
+            _request("PUT", f"{bucket}/{zip_path.name}", tok, content=f, headers={"Content-Type": "application/octet-stream"}, timeout=3600)
+    except ApiError:
+        # Don't leave an empty draft behind.
+        try:
+            _request("DELETE", f"{url}/api/deposit/depositions/{dep['id']}", tok, timeout=15)
         except ApiError:
-            # Don't leave an empty draft behind.
-            try:
-                _request("DELETE", f"{url}/api/deposit/depositions/{dep['id']}", tok, timeout=15)
-            except ApiError:
-                pass
-            raise
+            pass
+        raise
     page, doi = _links(url, dep)
     deposit = ZenodoDeposit(id=f"zen-{secrets.token_hex(4)}", server=url, sandbox=sb, deposition_id=int(dep["id"]), status="draft",
                             title=md["title"], doi=doi, url=page, file=zip_path.name, sha256=sha, archive_sha256=archive_sha,

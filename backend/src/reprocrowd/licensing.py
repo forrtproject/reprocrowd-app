@@ -2,7 +2,7 @@
 
 Policy ``reprocrowd-licensing/1``:
   metadata  (datapackage.json, OpenAlex record, targets/actions, plan, schemas, exports)  CC0-1.0
-  outputs   (report, comparison, execution evidence, run log, results, reproduced figures) CC-BY-4.0
+  outputs   (report, comparison, execution evidence, run log, results, reproduced figures, interpretive assessment) CC-BY-4.0
   code      (master script and other new analysis code)                       [licensing] code (default MIT; or CC-BY-4.0)
   third-party (the article's full texts, extractions and original figures; input data and code): not relicensed.
 Quoted passages of the article inside our files (targets, plan, report) remain under the article's terms. Our
@@ -35,7 +35,7 @@ def code_license() -> str:
 def rules() -> dict[str, str]:
     return {
         "metadata": f"{METADATA}: datapackage.json, bibliographic metadata, targets, actions, plan, schemas and other descriptive files",
-        "outputs": f"{OUTPUTS}: report, comparison, execution evidence, run log, results and reproduced figures",
+        "outputs": f"{OUTPUTS}: report, comparison, execution evidence, run log, results, reproduced figures and the opt-in interpretive assessment",
         "code": f"{code_license()}: the master script and other analysis code written for this reproduction",
         "third_party": "not relicensed: the article's full texts, extractions and original figures keep the article's licence; "
                        "input data and code keep the licence under which they were published at their source",

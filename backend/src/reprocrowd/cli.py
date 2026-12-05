@@ -801,6 +801,10 @@ def interpret_show(pkg: str, as_json: bool = typer.Option(False, "--json", help=
         typer.echo("\nSuspected paper errors:")
         for e in it["paper_error_candidates"]:
             typer.echo(f"  - {', '.join(e['target_ids']) or 'paper'} (impact={e['impact']}): {e['title']}")
+    if it["scope_and_limitations"]:
+        typer.echo("\nScope and limitations:")
+        for sc in it["scope_and_limitations"]:
+            typer.echo(f"  - {sc['topic']} (impact={sc['impact']})")
 
 
 @interp.command("rm")

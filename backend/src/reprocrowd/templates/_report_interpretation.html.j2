@@ -71,7 +71,7 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 <!--rc:interpretation--><section id="interpretive-assessment" class="ai stale">
 <p class="ai-kicker">Interpretive assessment · out of date</p>
 <h2>{{ rm.num(ns) }}Interpretive assessment</h2>
-<p class="ai-label">{{ interpretation_stale }}. Because the underlying report or run changed, the earlier LLM-assisted assessment is not shown here.</p>
+<p class="ai-label">{{ interpretation_stale[:1]|upper }}{{ interpretation_stale[1:] }}. Because the underlying report or run changed, the earlier LLM-assisted assessment is not shown here.</p>
 <ul class="caveats"><li>Regenerate it: <code>PUT …/interpretation</code></li><li>Remove it: <code>DELETE …/interpretation</code></li></ul>
 </section><!--/rc:interpretation-->
 {% endif %}

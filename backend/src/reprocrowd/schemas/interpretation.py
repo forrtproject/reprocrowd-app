@@ -1,8 +1,9 @@
 """Opt-in LLM-assisted interpretive reporting pass (interpretation.json).
 
 Separate from deterministic comparison (comparison.json) and Track A verdicts (verdict.json): never alters
-their counts or statuses. Every claim assessment, false-assurance flag, paper-error candidate, and scope note
-is grounded in verified target IDs, paper passage refs, and cited evidence excerpts.
+their counts or statuses. Every claim assessment, false-assurance flag and paper-error candidate cites at least one
+evidence excerpt; scope notes may cite none. Target IDs, paper passage refs and evidence locators are checked against
+what the model was sent.
 """
 from __future__ import annotations
 
