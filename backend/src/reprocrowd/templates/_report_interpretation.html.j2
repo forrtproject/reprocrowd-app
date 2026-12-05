@@ -1,0 +1,76 @@
+{#- Opt-in LLM-assisted interpretive assessment, included by _report.html.j2 right after the deterministic headline.
+Free text goes through the `prose` filter: paragraphs and "- " lists, everything escaped. -#}
+{% import "_report_macros.j2" as rm with context %}
+{%- macro evidence(items) -%}
+{% if items %}<details><summary>Cited evidence ({{ items|length }})</summary><ol class="ev">{% for ev in items %}<li><span class="where">{{ ev.source|replace("_", " ")|capitalize }} · <code>{{ ev.locator }}</code></span><q>{{ ev.quote }}</q></li>{% endfor %}</ol></details>{% endif %}
+{%- endmacro -%}
+{%- macro targets_line(item, show_status=true) -%}
+{% if item.target_ids %}<p class="tids">{{ item.target_ids|length }} target{{ "s" if item.target_ids|length != 1 }}: {{ rm.tid_links(item.target_ids) }}{% if show_status and item.deterministic_statuses %} &nbsp;·&nbsp; deterministic: {% for k, label, c in item.deterministic_statuses|status_groups %}<span class="st st-{{ k }}">{{ label }} ({{ c }})</span>{{ " · " if not loop.last }}{% endfor %}{% endif %}</p>{% endif %}
+{%- endmacro -%}
+{%- macro paper_refs(item) -%}
+{% if item.paper_refs %}<p class="tids">Paper: {% for ref in item.paper_refs %}{{ rm.passage_link(ref) }}{{ ", " if not loop.last }}{% endfor %}</p>{% endif %}
+{%- endmacro -%}
+{%- macro impact(k) -%}<span class="imp imp-{{ k }}">{{ interp_labels.impact[k] }}</span>{%- endmacro -%}
+{% if interpretation is not none %}
+{% set I = interpretation %}
+<section id="interpretive-assessment" class="ai">
+<p class="ai-kicker">Opt-in · LLM-assisted · advisory</p>
+<h2>{{ rm.num(ns) }}Interpretive assessment</h2>
+<p class="ai-label">Written by a language model from the evidence in this package. Advisory only: it does not change the deterministic results (<code>comparison.json</code>{% if verdict is not none %}, <code>verdict.json</code>{% endif %}) and is not peer review.</p>
+<p class="overall ov-{{ I.overall_assessment }}"><span class="tag">{{ interp_labels.overall[I.overall_assessment] }}</span></p>
+<div class="exec prose">{{ I.executive_summary|prose }}</div>
+
+{% if I.claim_assessments %}
+<h3 id="interp-claims">Results that did not reproduce or could not be checked <span class="count">({{ I.claim_assessments|length }})</span></h3>
+<p class="intro">The impact label says how much each item matters for the paper's conclusions.</p>
+{% for item in I.claim_assessments %}<article class="finding">
+<h4>{{ item.title }}</h4>
+<div class="meta">{{ impact(item.impact) }}<span>{{ interp_labels.reproducibility[item.reproducibility] }}</span><span>{{ interp_labels.category[item.category] }}</span>{% if item.affects_headline_conclusion %}<span class="headline-flag">Affects the headline conclusion</span>{% endif %}</div>
+{{ targets_line(item) }}
+<div class="body">{{ item.explanation|prose }}</div>
+{{ paper_refs(item) }}{{ evidence(item.evidence) }}
+</article>{% endfor %}
+{% endif %}
+
+{% if I.false_assurance_flags %}
+<h3 id="interp-flags">Matches that need caution <span class="count">({{ I.false_assurance_flags|length }})</span></h3>
+<p class="intro">Results the deterministic check counts as matching or within tolerance, where the agreement may be misleading.</p>
+{% for item in I.false_assurance_flags %}<article class="finding">
+<h4>{{ item.title }}</h4>
+<div class="meta">{{ impact(item.impact) }}<span>{{ interp_labels.false_assurance[item.issue_type] }}</span></div>
+{{ targets_line(item) }}
+<div class="body">{{ item.explanation|prose }}</div>
+{{ paper_refs(item) }}{{ evidence(item.evidence) }}
+</article>{% endfor %}
+{% endif %}
+
+{% if I.paper_error_candidates %}
+<h3 id="interp-errors">Possible errors in the published paper <span class="count">({{ I.paper_error_candidates|length }})</span></h3>
+{% for item in I.paper_error_candidates %}<article class="finding">
+<h4>{{ item.title }}</h4>
+<div class="meta">{{ impact(item.impact) }}</div>
+{{ targets_line(item, show_status=false) }}
+<dl class="pe"><dt>Paper says</dt><dd>“{{ item.reported_in_paper }}”</dd><dt>Evidence of error</dt><dd>{{ item.evidence_of_error|prose }}</dd></dl>
+{{ paper_refs(item) }}{{ evidence(item.evidence) }}
+</article>{% endfor %}
+{% endif %}
+
+{% if I.scope_and_limitations %}
+<h3 id="interp-scope">Scope and limitations</h3>
+<dl class="scope">{% for sc in I.scope_and_limitations %}
+<dt>{{ sc.topic }} {{ impact(sc.impact) }}</dt>
+<dd>{{ sc.summary|prose }}{{ targets_line(sc, show_status=false) }}{{ paper_refs(sc) }}{{ evidence(sc.evidence) }}</dd>
+{% endfor %}</dl>
+{% endif %}
+
+{% set P = I.provenance %}
+<div class="ai-foot"><span>Profile {{ P.profile }} · model {{ P.model or "default" }}{% if P.effort %} · effort {{ P.effort }}{% endif %}</span><span>Policy {{ I.policy }}</span><span>Written {{ P.generated_at|shortdate }}</span><span><a href="interpretation.json">Machine-readable interpretation</a></span>{% if P.sources_consulted %}<details><summary>Sources consulted ({{ P.sources_consulted|length }})</summary><ul>{% for s in P.sources_consulted %}<li>{{ s }}</li>{% endfor %}</ul></details>{% endif %}</div>
+</section>
+{% elif interpretation_stale %}
+<section id="interpretive-assessment" class="ai stale">
+<p class="ai-kicker">Interpretive assessment · out of date</p>
+<h2>{{ rm.num(ns) }}Interpretive assessment</h2>
+<p class="ai-label">{{ interpretation_stale }}. Because the underlying report or run changed, the earlier LLM-assisted assessment is not shown here.</p>
+<ul class="caveats"><li>Regenerate it: <code>PUT …/interpretation</code></li><li>Remove it: <code>DELETE …/interpretation</code></li></ul>
+</section>
+{% endif %}

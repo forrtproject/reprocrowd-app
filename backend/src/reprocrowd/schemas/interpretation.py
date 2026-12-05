@@ -1,0 +1,266 @@
+"""Opt-in LLM-assisted interpretive reporting pass (interpretation.json).
+
+Separate from deterministic comparison (comparison.json) and Track A verdicts (verdict.json): never alters
+their counts or statuses. Every claim assessment, false-assurance flag, paper-error candidate, and scope note
+is grounded in verified target IDs, paper passage refs, and cited evidence excerpts.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Literal
+
+from pydantic import Field
+
+from .common import Model
+from .curation import Ref
+
+InterpretationPolicy = Literal["reprocrowd-interpretation/1"]
+
+ADVISORY_NOTICE = (
+    "Opt-in LLM-assisted interpretive assessment grounded in cited evidence from this package. "
+    "Separate from and does not alter the deterministic comparison (comparison.json) or original-code verdict (verdict.json). "
+    "Not peer review and not a certificate of scientific validity."
+)
+
+OverallAssessment = Literal[
+    "conclusions_supported",
+    "conclusions_supported_with_caveats",
+    "conclusions_partially_supported",
+    "conclusions_not_supported",
+    "unassessable_blocked",
+]
+
+OVERALL_LABEL: dict[str, str] = {
+    "conclusions_supported": "Conclusions supported",
+    "conclusions_supported_with_caveats": "Conclusions supported with caveats",
+    "conclusions_partially_supported": "Conclusions partially supported",
+    "conclusions_not_supported": "Conclusions not supported",
+    "unassessable_blocked": "Unassessable / blocked",
+}
+
+ReproducibilityClass = Literal[
+    "not_reproduced",
+    "blocked_or_unverifiable",
+    "reproduced_with_caveat",
+    "reproduced_minor_difference",
+]
+
+REPRODUCIBILITY_LABEL: dict[str, str] = {
+    "not_reproduced": "Not reproduced",
+    "blocked_or_unverifiable": "Blocked / unverifiable",
+    "reproduced_with_caveat": "Reproduced with caveat",
+    "reproduced_minor_difference": "Minor difference",
+}
+
+DiscrepancyCategory = Literal[
+    "genuine_numerical_discrepancy",
+    "blocked_missing_materials",
+    "blocked_environment_or_runtime",
+    "specification_or_implementation_difference",
+    "unit_or_label_mismatch",
+    "paper_reporting_error",
+    "minor_rounding_or_precision",
+    "unverified_or_incomplete_extraction",
+]
+
+CATEGORY_LABEL: dict[str, str] = {
+    "genuine_numerical_discrepancy": "Genuine numerical discrepancy",
+    "blocked_missing_materials": "Blocked: missing code/data/materials",
+    "blocked_environment_or_runtime": "Blocked: runtime/environment failure",
+    "specification_or_implementation_difference": "Specification / implementation difference",
+    "unit_or_label_mismatch": "Unit, scale, or label mismatch",
+    "paper_reporting_error": "Apparent error in the paper",
+    "minor_rounding_or_precision": "Minor rounding / precision",
+    "unverified_or_incomplete_extraction": "Unverified / incomplete extraction",
+}
+
+ConclusionImpact = Literal["material", "qualifying", "negligible", "undetermined"]
+
+IMPACT_LABEL: dict[str, str] = {
+    "material": "Material",
+    "qualifying": "Qualifying caveat",
+    "negligible": "Negligible",
+    "undetermined": "Undetermined",
+}
+
+FalseAssuranceType = Literal[
+    "unit_or_scale",
+    "estimator_or_method",
+    "contrast_or_label",
+    "variable_swap",
+    "scope_boundary",
+    "other",
+]
+
+FALSE_ASSURANCE_LABEL: dict[str, str] = {
+    "unit_or_scale": "Unit / scale ambiguity",
+    "estimator_or_method": "Method / estimator difference",
+    "contrast_or_label": "Contrast / label mismatch",
+    "variable_swap": "Variable / column swap",
+    "scope_boundary": "Scope boundary",
+    "other": "Other caveat",
+}
+
+EvidenceSource = Literal[
+    "paper",
+    "run_log",
+    "comparison",
+    "verdict",
+    "script",
+    "reproduction_notes",
+    "original_code",
+    "evidence",
+    "artifact",
+]
+
+
+class EvidenceExcerpt(Model):
+    """A grounded citation to a specific artifact, log line, target row, or passage in the package."""
+
+    source: EvidenceSource = Field(description="which artifact this evidence comes from")
+    locator: str = Field(min_length=1, max_length=200, description="concrete locator, e.g. 'T046', 'ex-paper:sec3.p2.s1', 'run.log:L12-L16', 'E01', 'REPRODUCTION-NOTES.txt'")
+    quote: str = Field(min_length=1, max_length=600, description="concise verbatim excerpt or concrete observed value/diagnostic from the cited source")
+
+
+# ---------- LLM output models (what the model produces) ----------
+
+
+class ClaimAssessmentLlm(Model):
+    """LLM assessment of a non-reproducible, deviating, blocked, or caveated claim (or homogeneous group of claims)."""
+
+    title: str = Field(min_length=1, max_length=240, description="short headline for this claim or group of related claims")
+    target_ids: list[str] = Field(min_length=1, description="frozen target IDs covered by this assessment (must match results_schema.json)")
+    reproducibility: ReproducibilityClass
+    category: DiscrepancyCategory = Field(description="primary root cause of the discrepancy, block, or caveat")
+    impact: ConclusionImpact = Field(description="whether this matters for the paper's reported scientific conclusions")
+    affects_headline_conclusion: bool = Field(description="true if this changes, undermines, or leaves unsupported a core headline claim of the paper")
+    explanation: str = Field(min_length=1, max_length=2000, description="grounded explanation of why the claim did not reproduce or diverged, and why its impact is rated as above")
+    paper_refs: list[Ref] = Field(default_factory=list, description="paper passages cited (extraction name + passage id)")
+    evidence: list[EvidenceExcerpt] = Field(min_length=1, description="at least one concrete grounded evidence citation")
+
+
+class FalseAssuranceFlagLlm(Model):
+    """A numeric match or within-tolerance result that still carries a substantive unit, estimator, labeling, or scope caveat."""
+
+    title: str = Field(min_length=1, max_length=240)
+    target_ids: list[str] = Field(min_length=1, description="frozen target IDs affected (must match results_schema.json)")
+    issue_type: FalseAssuranceType
+    impact: ConclusionImpact
+    explanation: str = Field(min_length=1, max_length=2000, description="why the apparent numeric match/tolerance hides a meaningful caveat")
+    paper_refs: list[Ref] = Field(default_factory=list)
+    evidence: list[EvidenceExcerpt] = Field(min_length=1)
+
+
+class PaperErrorCandidateLlm(Model):
+    """A suspected reporting error, typo, or internal inconsistency in the published paper itself."""
+
+    title: str = Field(min_length=1, max_length=240)
+    target_ids: list[str] = Field(default_factory=list, description="related frozen target IDs, if any")
+    reported_in_paper: str = Field(min_length=1, max_length=500, description="exact value or statement printed in the paper")
+    evidence_of_error: str = Field(min_length=1, max_length=2000, description="concrete internal contradiction or computational evidence (e.g. estimate outside paper's own CI, prose vs table mismatch, arithmetic impossibility)")
+    impact: ConclusionImpact
+    paper_refs: list[Ref] = Field(default_factory=list)
+    evidence: list[EvidenceExcerpt] = Field(min_length=1)
+
+
+class ScopeNoteLlm(Model):
+    """A study-level or workflow-level scope boundary or limitation affecting interpretation."""
+
+    topic: str = Field(min_length=1, max_length=200)
+    summary: str = Field(min_length=1, max_length=1500)
+    impact: ConclusionImpact
+    target_ids: list[str] = Field(default_factory=list)
+    paper_refs: list[Ref] = Field(default_factory=list)
+    evidence: list[EvidenceExcerpt] = Field(default_factory=list)
+
+
+class InterpretationLlmOutput(Model):
+    """Structured JSON returned by the interpretive-reporting LLM prompt."""
+
+    overall_assessment: OverallAssessment
+    executive_summary: str = Field(min_length=1, max_length=3000, description="2-6 sentence synthesis: what reproduced, what did not and why, and whether deviations alter the scientific conclusions")
+    claim_assessments: list[ClaimAssessmentLlm] = Field(default_factory=list, description="assessments of non-reproducible, deviating, within-tolerance, blocked, failed, or caveated claims")
+    false_assurance_flags: list[FalseAssuranceFlagLlm] = Field(default_factory=list, description="numeric matches or within-tolerance rows that hide unit, estimator, variable-swap, contrast-label, or scope caveats")
+    paper_error_candidates: list[PaperErrorCandidateLlm] = Field(default_factory=list, description="suspected reporting errors or internal inconsistencies in the paper itself (include only with strong concrete evidence)")
+    scope_and_limitations: list[ScopeNoteLlm] = Field(default_factory=list, description="scope boundaries (e.g. recreation vs original code, supplied workbook vs external cohorts, repairs/ports, missing raw data, confinement/determinism caveats)")
+
+
+# ---------- Stored artifact models (interpretation.json) ----------
+
+
+class ClaimAssessment(ClaimAssessmentLlm):
+    """Stored claim assessment enriched with backend-recorded deterministic statuses."""
+
+    deterministic_statuses: dict[str, str] = Field(
+        default_factory=dict,
+        description="backend-populated map of target_id → recorded deterministic status (from comparison.json and/or verdict.json)",
+    )
+
+
+class FalseAssuranceFlag(FalseAssuranceFlagLlm):
+    """Stored false-assurance caveat enriched with backend-recorded deterministic statuses."""
+
+    deterministic_statuses: dict[str, str] = Field(
+        default_factory=dict,
+        description="backend-populated map of target_id → recorded deterministic status",
+    )
+
+
+class PaperErrorCandidate(PaperErrorCandidateLlm):
+    """Stored paper-error candidate enriched with backend-recorded deterministic statuses."""
+
+    deterministic_statuses: dict[str, str] = Field(
+        default_factory=dict,
+        description="backend-populated map of target_id → recorded deterministic status",
+    )
+
+
+class ScopeNote(ScopeNoteLlm):
+    """Stored scope/limitation note."""
+
+
+class InterpretationBasis(Model):
+    """Deterministic artifacts this interpretation was generated from; any drift makes the interpretation stale."""
+
+    policy: InterpretationPolicy = "reprocrowd-interpretation/1"
+    track: Literal["recreation", "original_code"] | None = None
+    results_schema_sha256: str | None = None
+    results_sha256: str | None = None
+    comparison_content_sha256: str | None = Field(default=None, description="canonical hash of comparison.json excluding basis timestamps")
+    verdict_content_sha256: str | None = Field(default=None, description="canonical hash of verdict.json excluding basis timestamps")
+    original_code_sha256: str | None = None
+    attestations_sha256: str | None = None
+    run_job_id: str | None = None
+    compare_rounding: Literal["reported"] | int | None = None
+    compare_threshold: float | None = None
+    created_at: datetime
+
+
+class InterpretationProvenance(Model):
+    """Which LLM profile, model, prompt template, and package files produced this interpretation."""
+
+    llm_call_id: str = Field(description="id under llm-calls/ for full prompt/output audit trail")
+    profile: str
+    model: str
+    effort: str
+    template: Literal["default", "custom"]
+    instructions: str = ""
+    generated_at: datetime
+    duration_ms: int = Field(ge=0)
+    sources_consulted: list[str] = Field(default_factory=list, description="package-relative files included in the prompt context")
+
+
+class Interpretation(Model):
+    """interpretation.json: opt-in LLM-assisted interpretive assessment layered on top of deterministic results."""
+
+    schema_version: Literal["1.0"] = "1.0"
+    policy: InterpretationPolicy = "reprocrowd-interpretation/1"
+    advisory_notice: str = ADVISORY_NOTICE
+    basis: InterpretationBasis
+    provenance: InterpretationProvenance
+    overall_assessment: OverallAssessment
+    executive_summary: str
+    claim_assessments: list[ClaimAssessment] = Field(default_factory=list)
+    false_assurance_flags: list[FalseAssuranceFlag] = Field(default_factory=list)
+    paper_error_candidates: list[PaperErrorCandidate] = Field(default_factory=list)
+    scope_and_limitations: list[ScopeNote] = Field(default_factory=list)

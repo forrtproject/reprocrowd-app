@@ -1,0 +1,868 @@
+"""Opt-in LLM-assisted interpretive reporting pass (interpretation.json).
+
+Reads the paper extraction(s), deterministic comparison (comparison.json), Track A verdict (verdict.json),
+execution evidence, logs, notes, and script/code metadata to produce a structured, citation-grounded
+assessment of:
+  1. Which claims are not reproducible, and why (genuine numerical discrepancy vs missing materials vs
+     runtime/environment blocker vs specification/unit/label mismatch vs apparent paper reporting error).
+  2. Which deviations actually matter for the paper's reported scientific conclusions vs minor rounding
+     or benign implementation differences, including false assurances on numerically matching rows.
+
+Never alters comparison.json or verdict.json. Stored separately in interpretation.json (resource
+"interpretation", kind "report") and rendered in its own clearly labeled section of report.html.
+"""
+from __future__ import annotations
+
+import html as _html
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+from pydantic import ValidationError
+
+from . import attestations, evidence, jobs, lint, llm, original_code, repairs, verdict
+from .curation import canonical_sha256
+from .errors import conflict, not_found, pydantic_errors
+from .extractions import Passages
+from .extractions import get as get_extraction
+from .package import Package
+from .run import RESULTS, frozen_targets, load_plan
+from .schemas import json_schema_text
+from .schemas.common import now
+from .schemas.comparison import Comparison
+from .schemas.curation import Ref
+from .schemas.interpretation import (
+    ADVISORY_NOTICE,
+    ClaimAssessment,
+    EvidenceExcerpt,
+    FalseAssuranceFlag,
+    Interpretation,
+    InterpretationBasis,
+    InterpretationLlmOutput,
+    InterpretationProvenance,
+    PaperErrorCandidate,
+    ScopeNote,
+)
+from .schemas.manifest import OtherMeta
+from .schemas.original_code import PackageVerdict
+from .scripts import current_template
+
+FILE = "interpretation.json"
+RESOURCE = "interpretation"
+SCHEMA = "interpretation"
+LLM_OUTPUT_SCHEMA = "interpretation-llm-output"
+PROMPT_NAME = "interpretation"
+
+# Context budgets (characters) to keep prompts bounded while guaranteeing full coverage of key evidence.
+_PAPER_BUDGET = 60_000
+_LOG_BUDGET = 12_000
+_SCRIPT_BUDGET = 12_000
+_ARTIFACT_BUDGET = 45_000
+_MAX_NON_MATCHING_CELLS = 25
+_TEXT_ARTIFACT_EXTS = {".csv", ".tsv", ".txt", ".log", ".json", ".md", ".html", ".htm"}
+_STYLE_SCRIPT_RE = re.compile(r"<(script|style)\b[^>]*>.*?</\1>", re.I | re.S)
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+# ---------- basis and staleness ----------
+
+
+def _comparison_digest(cmp: Comparison | None) -> str | None:
+    if cmp is None:
+        return None
+    return canonical_sha256(cmp.model_dump(mode="json", exclude={"basis"}))
+
+
+def _verdict_digest(v: PackageVerdict | None) -> str | None:
+    if v is None:
+        return None
+    return canonical_sha256(v.model_dump(mode="json", exclude={"basis"}))
+
+
+def basis(pkg: Package, cmp: Comparison | None = None, v: PackageVerdict | None = None) -> InterpretationBasis:
+    """Compute the current deterministic basis for an interpretation of ``pkg``."""
+    m = pkg.load()
+    if cmp is None and pkg.path("comparison.json").is_file():
+        try:
+            cmp = Comparison.model_validate(pkg.read_json("comparison.json"))
+        except ValueError:
+            cmp = None
+    if v is None and m.reprocrowd.track == "original_code":
+        try:
+            v = verdict.recorded(pkg)
+        except ValueError:
+            v = None
+    run = evidence.latest_run(pkg)
+    return InterpretationBasis(
+        track=m.reprocrowd.track,
+        results_schema_sha256=evidence.digest(pkg, "results_schema.json"),
+        results_sha256=evidence.digest(pkg, RESULTS),
+        comparison_content_sha256=_comparison_digest(cmp),
+        verdict_content_sha256=_verdict_digest(v),
+        original_code_sha256=evidence.digest(pkg, original_code.FILE) if m.reprocrowd.track == "original_code" else None,
+        attestations_sha256=evidence.digest(pkg, attestations.FILE) if m.reprocrowd.track == "original_code" else None,
+        run_job_id=run.id if run else None,
+        compare_rounding=cmp.settings.rounding if cmp else None,
+        compare_threshold=cmp.settings.threshold if cmp else None,
+        created_at=now(),
+    )
+
+
+def same_basis(a: InterpretationBasis, b: InterpretationBasis) -> bool:
+    return a.model_dump(exclude={"created_at"}) == b.model_dump(exclude={"created_at"})
+
+
+def load(pkg: Package) -> Interpretation | None:
+    """Load the stored interpretation.json if present; None if absent."""
+    p = pkg.path(FILE)
+    if not p.is_file():
+        return None
+    return Interpretation.model_validate(pkg.read_json(FILE))
+
+
+def staleness(pkg: Package, saved: Interpretation | None = None, *, cmp: Comparison | None = None,
+              v: PackageVerdict | None = None) -> tuple[bool, str | None]:
+    """(is_stale, reason). Returns (False, None) if no interpretation exists or it matches the current basis."""
+    if saved is None:
+        try:
+            saved = load(pkg)
+        except ValueError:
+            return True, f"{FILE} is not readable"
+    if saved is None:
+        return False, None
+    current = basis(pkg, cmp=cmp, v=v)
+    if same_basis(saved.basis, current):
+        return False, None
+    reasons: list[str] = []
+    if saved.basis.run_job_id != current.run_job_id:
+        reasons.append("a different run is now latest")
+    if saved.basis.results_schema_sha256 != current.results_schema_sha256:
+        reasons.append("targets changed")
+    if saved.basis.results_sha256 != current.results_sha256:
+        reasons.append("outputs/results.json changed")
+    if saved.basis.comparison_content_sha256 != current.comparison_content_sha256:
+        reasons.append("comparison results or settings changed")
+    if saved.basis.verdict_content_sha256 != current.verdict_content_sha256:
+        reasons.append("original-code verdict changed")
+    if saved.basis.original_code_sha256 != current.original_code_sha256:
+        reasons.append("original_code.json changed")
+    if saved.basis.attestations_sha256 != current.attestations_sha256:
+        reasons.append("figure attestations changed")
+    detail = "; ".join(reasons) or "the report inputs changed"
+    return True, f"the stored interpretation is out of date ({detail})"
+
+
+def require_current_if_present(pkg: Package, *, cmp: Comparison | None = None, v: PackageVerdict | None = None) -> Interpretation | None:
+    """Return the stored interpretation if present and current; raise report_stale if present and stale."""
+    if not pkg.path(FILE).is_file():
+        return None
+    try:
+        saved = load(pkg)
+    except ValueError:
+        raise conflict("report_stale", f"{FILE} is not readable; regenerate or remove the interpretation before archiving")
+    stale, reason = staleness(pkg, saved, cmp=cmp, v=v)
+    if stale:
+        raise conflict("report_stale", f"{reason}; regenerate (POST …/interpretation) or remove (DELETE …/interpretation) it before archiving")
+    return saved
+
+
+# ---------- preconditions ----------
+
+
+def _require_report(pkg: Package) -> tuple[Comparison | None, PackageVerdict | None]:
+    """Require an existing, current deterministic report before running the interpretive pass."""
+    from . import report
+
+    m = pkg.load()
+    if not m.get("report"):
+        raise conflict("report_missing", "create the deterministic report first (PUT …/report)")
+    return report.recorded(pkg)
+
+
+# ---------- context assembly ----------
+
+
+def _truncate_head_tail(text: str, budget: int, label: str = "content") -> str:
+    if len(text) <= budget:
+        return text
+    head = int(budget * 0.45)
+    tail = budget - head - 80
+    omitted = len(text) - head - tail
+    return f"{text[:head]}\n\n[... {omitted} characters of {label} omitted ...]\n\n{text[-tail:]}"
+
+
+def _numbered_log(pkg: Package, text: str, budget: int) -> str:
+    lines = text.splitlines()
+    if not lines:
+        return "(empty)"
+    numbered = [f"L{i + 1}: {verdict.public_text(pkg, line)}" for i, line in enumerate(lines)]
+    joined = "\n".join(numbered)
+    return _truncate_head_tail(joined, budget, "log")
+
+
+def _format_passage_line(ex_name: str, pid: str, text: str) -> str:
+    clean = " ".join(text.split())
+    return f"[{ex_name}:{pid}] {clean}"
+
+
+def _collect_paper_excerpts(pkg: Package, targets: list, priority_target_ids: set[str]) -> tuple[str, list[str]]:
+    """Build bounded paper excerpts with [extraction:id] tags, guaranteeing all target-referenced passages.
+    Falls back to readable text fulltexts (e.g. fulltext/paper.md) if no structured extractions exist."""
+    m = pkg.load()
+    ex_resources = m.by_kind("extraction")
+    if not ex_resources:
+        md_chunks: list[str] = []
+        md_sources: list[str] = []
+        for r in m.by_kind("fulltext"):
+            if r.reprocrowd.flavor in ("md", "txt") or r.path.lower().endswith((".md", ".txt")):
+                p = pkg.path(r.path)
+                if p.is_file():
+                    md_sources.append(r.path)
+                    txt = p.read_text(encoding="utf-8", errors="replace")
+                    md_chunks.append(f"### Full text (`{r.path}` — no structured passage IDs; cite via evidence source='paper')\n" + txt)
+        if md_chunks:
+            return _truncate_head_tail("\n\n".join(md_chunks), _PAPER_BUDGET, "paper text"), md_sources
+        return "(no paper extractions or readable text fulltexts in package)", []
+
+    sources: list[str] = []
+    docs: dict[str, Any] = {}
+    for r in ex_resources:
+        try:
+            _, doc = get_extraction(pkg, r.name)
+            docs[r.name] = doc
+            sources.append(r.path)
+        except Exception:
+            continue
+    if not docs:
+        return "(extractions could not be read)", sources
+
+    passages = Passages(pkg, docs)
+
+    # 1. Always guarantee passages referenced by priority targets, then other targets.
+    guaranteed: list[tuple[str, str]] = []
+    seen_guaranteed: set[tuple[str, str]] = set()
+    for group in (
+        [t for t in targets if t.id in priority_target_ids],
+        [t for t in targets if t.id not in priority_target_ids],
+    ):
+        for t in group:
+            for ref in t.refs:
+                key = (ref.extraction, ref.id)
+                if key not in seen_guaranteed and passages.text(ref):
+                    seen_guaranteed.add(key)
+                    guaranteed.append(key)
+
+    # 2. Build full outline across extractions.
+    full_chunks: list[str] = []
+    for ex_name, doc in docs.items():
+        lines = [f"### Extraction: {ex_name}" + (f" ({doc.title})" if doc.title else "")]
+        for sec in doc.sections:
+            lines.append(f"## [{ex_name}:{sec.id}] {sec.title}")
+            for p in sec.paragraphs:
+                for s in p.sentences:
+                    lines.append(_format_passage_line(ex_name, s.id, s.text))
+        for tab in doc.tables:
+            cap = " ".join(s.text for s in tab.caption)
+            rows_preview = " | ".join(" ; ".join(r) for r in tab.rows[:12])
+            if len(tab.rows) > 12:
+                rows_preview += f" | ... ({len(tab.rows)} rows total)"
+            lines.append(_format_passage_line(ex_name, tab.id, f"{tab.label}: {cap} :: {rows_preview}"))
+        for fig in doc.figures:
+            cap = " ".join(s.text for s in fig.caption)
+            lines.append(_format_passage_line(ex_name, fig.id, f"{fig.label}: {cap}"))
+        full_chunks.append("\n".join(lines))
+
+    full_text = "\n\n".join(full_chunks)
+    if len(full_text) <= _PAPER_BUDGET:
+        return full_text, sources
+
+    # Over budget: put guaranteed target-referenced passages first, then fill remaining budget with outline.
+    out_lines: list[str] = ["### Target-referenced passages (guaranteed)"]
+    used = len(out_lines[0])
+    for ex_name, pid in guaranteed:
+        txt = passages.text(Ref(extraction=ex_name, id=pid)) or ""
+        line = _format_passage_line(ex_name, pid, txt)
+        if used + len(line) + 1 > int(_PAPER_BUDGET * 0.55):
+            break
+        out_lines.append(line)
+        used += len(line) + 1
+
+    remaining = _PAPER_BUDGET - used - 200
+    if remaining > 500:
+        out_lines.append("\n### Full document outline (excerpted to budget)")
+        out_lines.append(_truncate_head_tail(full_text, remaining, "paper outline"))
+    return "\n".join(out_lines), sources
+
+
+def _strip_html(raw: str) -> str:
+    """Convert knitted HTML output (e.g. R Markdown) into compact readable text preserving table cells and line breaks."""
+    cleaned = _STYLE_SCRIPT_RE.sub("", raw)
+    cleaned = re.sub(r"</(tr|p|div|li|h[1-6]|pre|br)\s*>", "\n", cleaned, flags=re.I)
+    cleaned = re.sub(r"</(td|th)\s*>", " | ", cleaned, flags=re.I)
+    cleaned = _TAG_RE.sub("", cleaned)
+    cleaned = _html.unescape(cleaned)
+    lines = [" ".join(line.split()) for line in cleaned.splitlines()]
+    return "\n".join(line for line in lines if line)
+
+
+def _collect_track_a_artifacts(pkg: Package) -> tuple[str | None, list[str]]:
+    """Collect bounded excerpts of freshly computed text/CSV/HTML output artifacts from the latest Track A run."""
+    run = evidence.latest_run(pkg)
+    if run is None or not run.result or run.result.type != "run":
+        return None, []
+    attempt_rel = getattr(run.result, "attempt_file", None)
+    if not attempt_rel or not pkg.path(attempt_rel).is_file():
+        return None, []
+    try:
+        attempt = pkg.read_json(attempt_rel)
+    except ValueError:
+        return None, []
+    runs = attempt.get("runs") or []
+    if not runs:
+        return None, []
+    latest_repeat = runs[-1]
+    run_num = latest_repeat.get("run", len(runs))
+    base_dir = pkg.path(f"jobs/{run.id}/artifacts/run{run_num}")
+    if not base_dir.is_dir():
+        return None, []
+
+    blocks: list[str] = []
+    consulted: list[str] = []
+    # Prioritize tabular outputs (CSV/TSV/JSON) before HTML/logs so regression tables are never crowded out.
+    candidates: list[tuple[int, str, str, Path]] = []
+    for ep in latest_repeat.get("entrypoints") or []:
+        ep_id = ep.get("id", "E?")
+        copied = set(ep.get("copied_from_workspace") or [])
+        artifacts = ep.get("artifacts") or {}
+        for rel in sorted(artifacts):
+            if rel in copied:
+                continue  # skip unchanged files shipped with workspace
+            p = base_dir / ep_id / rel
+            if not p.is_file():
+                continue
+            ext = p.suffix.lower()
+            if ext not in _TEXT_ARTIFACT_EXTS:
+                continue
+            if rel == "stdout.log":
+                continue  # already included in execution logs section
+            prio = 0 if ext in (".csv", ".tsv", ".json") else 1 if ext in (".txt", ".md") else 2
+            candidates.append((prio, ep_id, rel, p))
+
+    if not candidates:
+        return None, []
+    candidates.sort(key=lambda x: (x[0], x[1], x[2]))
+
+    used = 0
+    per_file_cap = max(4_000, _ARTIFACT_BUDGET // max(1, min(len(candidates), 4)))
+    for _, ep_id, rel, p in candidates:
+        if used >= _ARTIFACT_BUDGET:
+            blocks.append(f"- `{ep_id}:{rel}` (omitted: artifact budget reached)")
+            continue
+        raw = p.read_text(encoding="utf-8", errors="replace")
+        text = _strip_html(raw) if p.suffix.lower() in (".html", ".htm") else raw
+        text = "\n".join(verdict.public_text(pkg, line) for line in text.splitlines())
+        rem = min(per_file_cap, _ARTIFACT_BUDGET - used)
+        excerpt = _truncate_head_tail(text.strip(), rem, f"artifact {ep_id}:{rel}")
+        header = f"#### Artifact `{ep_id}:{rel}` ({p.stat().st_size} bytes)"
+        block = f"{header}\n{excerpt}"
+        blocks.append(block)
+        consulted.append(f"artifact:{ep_id}:{rel}")
+        used += len(block)
+
+    header_note = (
+        "### Computed Track A Output Artifacts (fresh outputs written by the authors' code; cite with source='artifact', locator='<entrypoint>:<relpath>')\n"
+    )
+    return header_note + "\n\n".join(blocks), consulted
+
+
+def _script_excerpt(pkg: Package, priority_target_ids: set[str]) -> tuple[str | None, list[str]]:
+    """Bounded summary of the Track B master script focusing on comments, notes, and non-matching target blocks."""
+    tpl = current_template(pkg)
+    if tpl is None or not pkg.path(tpl.master).is_file():
+        return None, []
+    rel = tpl.master
+    text = pkg.path(rel).read_text(encoding="utf-8", errors="replace")
+    lines = text.splitlines()
+    if len(text) <= _SCRIPT_BUDGET:
+        numbered = "\n".join(f"L{i + 1}: {line}" for i, line in enumerate(lines))
+        return f"### Master script (`{rel}`, {len(lines)} lines)\n{numbered}", [rel]
+
+    # Select lines mentioning priority targets, notes/warnings/caveats, or statistical model calls.
+    target_pat = re.compile(r"\b(" + "|".join(re.escape(tid) for tid in sorted(priority_target_ids)) + r")\b") if priority_target_ids else None
+    keyword_pat = re.compile(r"(note\s*=|REML|ML\b|center|centr|swap|interchange|proportion|percent|unit|discrep|typo|missing|omitted|excl|filter|lmer|glm|lm\(|aov|t\.test|cor\.test|mediate|bootstrap)", re.I)
+    keep_idx: set[int] = set(range(min(60, len(lines))))
+    for i, line in enumerate(lines):
+        if (target_pat and target_pat.search(line)) or keyword_pat.search(line):
+            for j in range(max(0, i - 1), min(len(lines), i + 3)):
+                keep_idx.add(j)
+
+    selected: list[str] = []
+    last = -2
+    total_chars = 0
+    for i in sorted(keep_idx):
+        if i > last + 1 and last >= 0:
+            selected.append("...")
+        entry = f"L{i + 1}: {lines[i]}"
+        if total_chars + len(entry) + 1 > _SCRIPT_BUDGET:
+            selected.append(f"[... truncated at {_SCRIPT_BUDGET} chars of {len(lines)} lines ...]")
+            break
+        selected.append(entry)
+        total_chars += len(entry) + 1
+        last = i
+    return f"### Master script excerpts (`{rel}`, {len(lines)} lines total)\n" + "\n".join(selected), [rel]
+
+
+def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict | None) -> str:
+    cmp_by_id = {r.target: r for r in cmp.rows} if cmp else {}
+    claim_by_id = {c.target_id: c for c in v.claims} if v else {}
+    lines: list[str] = []
+    for t in targets:
+        r = cmp_by_id.get(t.id)
+        c = claim_by_id.get(t.id)
+        parts = [f"- **{t.id}** [{t.type}]"]
+        if c:
+            v_str = f"verdict={c.status}"
+            if c.match_basis:
+                v_str += f" ({c.match_basis})"
+            if c.blocker_code:
+                v_str += f" blocker={c.blocker_code}"
+            if c.provenance:
+                v_str += f" prov={c.provenance}"
+            parts.append(v_str)
+        if r:
+            parts.append(f"cmp={r.status}")
+            parts.append(f"expected={r.expected_text!r}")
+            parts.append(f"reproduced={r.reproduced_text!r}")
+            if r.deviation is not None:
+                parts.append(f"dev={r.deviation:.2f}%")
+        else:
+            exp_desc = f"{t.comparator or ''} {t.printed or t.expected}{(' ' + t.unit) if t.unit else ''}".strip() if t.type != "table" else "table"
+            parts.append(f"expected={exp_desc!r}")
+            if c and c.observed_raw is not None:
+                parts.append(f"observed={c.observed_raw!r}")
+            if c and c.deviation is not None:
+                parts.append(f"dev={c.deviation:.2f}%")
+        if t.unit:
+            parts.append(f"unit={t.unit!r}")
+        if t.refs:
+            parts.append("refs=[" + ", ".join(f"{ref.extraction}:{ref.id}" for ref in t.refs) + "]")
+        parts.append(f"desc={t.description!r}")
+        if r and r.note:
+            parts.append(f"note={r.note!r}")
+        elif t.note:
+            parts.append(f"target_note={t.note!r}")
+        if c and c.reason:
+            parts.append(f"verdict_reason={c.reason!r}")
+        if c and c.figure_attestation:
+            att = c.figure_attestation
+            parts.append(f"figure_attestation={att.verdict!r} (by {att.attested_by}: {att.note!r})")
+        lines.append(" | ".join(parts))
+
+        # Include non-matching table cells so the LLM sees exactly what differed inside tables.
+        if r and r.cells:
+            diffs = []
+            headers = [cell.expected for cell in r.cells[0]] if r.cells else []
+            for ri, row in enumerate(r.cells):
+                row_lbl = row[0].expected if row else str(ri)
+                for ci, cell in enumerate(row):
+                    if cell.status != "match":
+                        col_lbl = headers[ci] if ci < len(headers) else str(ci)
+                        dev_s = f", dev={cell.deviation:.2f}%" if cell.deviation is not None else ""
+                        diffs.append(f"    cell({row_lbl!r}, {col_lbl!r}): exp={cell.expected!r} vs rep={cell.reproduced!r} [{cell.status}{dev_s}]")
+            if diffs:
+                lines.extend(diffs[:_MAX_NON_MATCHING_CELLS])
+                if len(diffs) > _MAX_NON_MATCHING_CELLS:
+                    lines.append(f"    ... ({len(diffs) - _MAX_NON_MATCHING_CELLS} more non-matching table cells)")
+    return "\n".join(lines) if lines else "(no frozen targets)"
+
+
+def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None) -> tuple[str, list[str]]:
+    """Assemble grounded prompt context for both Track B (recreation) and Track A (original_code)."""
+    m = pkg.load()
+    track = m.reprocrowd.track
+    sources: list[str] = ["results_schema.json"]
+    if cmp is not None and pkg.path("comparison.json").is_file():
+        sources.append("comparison.json")
+    if v is not None and pkg.path(verdict.FILE).is_file():
+        sources.append(verdict.FILE)
+
+    targets = frozen_targets(pkg)
+    sections: list[str] = []
+
+    # 1. Package metadata & inputs
+    from .report import _report_title
+
+    work = pkg.read_json("metadata/openalex.json") if m.get("metadata-openalex") else {}
+    idents = ", ".join(f"{k}:{val}" for k, val in m.reprocrowd.identifiers.items()) or "none"
+    inp_lines = [
+        f"- `{r.path}` (role={r.reprocrowd.role}, used={'yes' if r.reprocrowd.used else 'no'}"
+        + (f", note={r.reprocrowd.note!r}" if r.reprocrowd.note else "") + ")"
+        for r in m.by_kind("input")
+    ]
+    sections.append(
+        "### Package metadata\n"
+        f"- Title: {_report_title(m, work if isinstance(work, dict) else {}, {}, pkg)}\n"
+        f"- Identifiers: {idents}\n"
+        f"- Track: {track or 'unspecified (older package)'}\n"
+        "### Input files\n" + ("\n".join(inp_lines) if inp_lines else "(none)")
+    )
+
+    # 2. Deterministic summaries
+    det_lines: list[str] = []
+    if v is not None:
+        det_lines.append(f"- Track A verdict status: `{v.package_status}` — {v.reason}")
+        det_lines.append(f"- Verdict policy: `{v.policy}`, total frozen targets: {v.total_targets}, claim counts: {json.dumps(v.counts)}")
+        if v.disabled_targets:
+            det_lines.append(f"- Disabled targets (excluded from denominator): {', '.join(v.disabled_targets)}")
+        if v.provenance_counts:
+            det_lines.append(f"- Provenance counts: {json.dumps(v.provenance_counts)}")
+        det_lines.append(f"- Confinement: {v.confined}, determinism: {v.claim_determinism_status}")
+        if v.blockers:
+            det_lines.append("- Blockers:")
+            for b in v.blockers:
+                det_lines.append(f"  - `{b.code}` ({b.origin}, entrypoint={b.entrypoint or '—'}, targets={b.target_ids}): {b.detail}")
+    if cmp is not None:
+        det_lines.append(
+            f"- Comparison ({cmp.policy}, rounding={cmp.settings.rounding}, threshold={cmp.settings.threshold}%): "
+            f"summary={json.dumps(cmp.summary)}"
+        )
+        if cmp.output_errors:
+            det_lines.append(f"- Output format errors: {cmp.output_errors}")
+        if cmp.output_warnings:
+            det_lines.append(f"- Output coverage warnings: {cmp.output_warnings}")
+    sections.append("### Deterministic summary\n" + "\n".join(det_lines))
+
+    # 3. Execution evidence & Track A/B metadata
+    ev_lines: list[str] = []
+    if pkg.path("evidence/execution.json").is_file():
+        sources.append("evidence/execution.json")
+        ev = pkg.read_json("evidence/execution.json")
+        ev_lines.append(f"- Run: {json.dumps(ev.get('run'))}")
+        ev_lines.append(f"- Stale files: {ev.get('stale')}, added since run: {ev.get('added_since_run')}, results_match_run: {ev.get('results_match_run')}")
+        if ev.get("determinism"):
+            ev_lines.append(f"- Determinism: {json.dumps(ev['determinism'])}")
+        if ev.get("claim_determinism"):
+            ev_lines.append(f"- Claim determinism: {json.dumps(ev['claim_determinism'])}")
+        if ev.get("isolation"):
+            ev_lines.append(f"- Isolation: {json.dumps(ev['isolation'])}")
+        if ev.get("environment_snapshot"):
+            env_snap = ev["environment_snapshot"]
+            ev_lines.append(
+                f"- Environment: platform={env_snap.get('platform')}, R={env_snap.get('r_version')}, "
+                f"Python={env_snap.get('python_version')}, renv_lock_detected={env_snap.get('renv_lock_detected')}"
+                + (f" ({env_snap.get('renv_note')})" if env_snap.get("renv_note") else "")
+            )
+    code_checks = lint.check_package(pkg)
+    if code_checks.findings:
+        ev_lines.append("- Static code checks:")
+        for f in code_checks.findings[:20]:
+            loc = f"{f.file}:{f.line}" if f.file and f.line else (f.file or "")
+            ev_lines.append(f"  - [{f.rule}] ({loc}): {f.message}")
+
+    if track == "original_code":
+        spec = original_code.load_spec(pkg)
+        if spec is not None:
+            sources.append(original_code.FILE)
+            lic = spec.source_bundle.license_info
+            ev_lines.append(f"- Source bundle license: {lic.declared_license or 'not stated'}, redistribution={lic.redistribution_allowed}")
+            for d in spec.source_bundle.disclosures:
+                ev_lines.append(f"- Disclosure ({d.kind}, path={d.path}, cols={d.columns}): {d.detail}")
+            if spec.quarantine_preexisting:
+                ev_lines.append(f"- Quarantined pre-existing outputs: {spec.quarantine_preexisting}")
+            for ep in spec.entrypoints:
+                ep_s = f"- Entrypoint {ep.id}: `{ep.path}` ({ep.runner}, enabled={ep.enabled})"
+                if ep.ported_from:
+                    ep_s += f" PORTED from `{ep.ported_from}` (approved_by={ep.port_approved_by}, rationale={ep.port_rationale!r})"
+                ev_lines.append(ep_s)
+            diff_maps = [mp for mp in spec.mappings if mp.specification_status == "different" or mp.uses_shipped_intermediate]
+            if diff_maps:
+                ev_lines.append("- Extraction mappings with specification differences or shipped intermediates:")
+                for mp in diff_maps:
+                    ev_lines.append(
+                        f"  - {mp.target_id} ({mp.entrypoint}:{mp.artifact_relpath}): "
+                        f"spec={mp.specification_status} ({mp.specification_note or '—'}), shipped_intermediate={mp.uses_shipped_intermediate}"
+                    )
+        notes_path = pkg.path(repairs.NOTES)
+        if notes_path.is_file():
+            sources.append(repairs.NOTES)
+            ev_lines.append(f"### Approved repairs and ported scripts (`{repairs.NOTES}`)\n" + _truncate_head_tail(notes_path.read_text(encoding="utf-8", errors="replace"), 4000, repairs.NOTES))
+    else:
+        plan = load_plan(pkg)
+        if plan and plan.steps:
+            sources.append("analysis_plan.json")
+            plan_lines = [
+                f"- {s.id} [{s.kind}]: {s.summary} (inputs={s.inputs}, produces={s.produces})"
+                + (f" note={s.note!r}" if s.note else "")
+                for s in plan.steps[:60]
+            ]
+            ev_lines.append("### Analysis plan\n" + "\n".join(plan_lines))
+
+    sections.append("### Execution evidence & workflow context\n" + ("\n".join(ev_lines) if ev_lines else "(none)"))
+
+    # Identify priority targets (non-matching, failed, blocked, different-spec, or carrying notes)
+    priority_ids: set[str] = set()
+    if cmp:
+        for r in cmp.rows:
+            if r.status != "match" or r.note:
+                priority_ids.add(r.target)
+    if v:
+        for c in v.claims:
+            if c.status not in ("verified", "verified_within_rounding"):
+                priority_ids.add(c.target_id)
+
+    # 4. Target-by-target comparison / verdict table
+    sections.append("### Targets, comparison, and verdict details\n" + _format_target_rows(targets, cmp, v))
+
+    # 5. Track B master script excerpts OR Track A computed output artifacts
+    if track != "original_code":
+        script_text, script_sources = _script_excerpt(pkg, priority_ids)
+        if script_text:
+            sections.append(script_text)
+            sources.extend(script_sources)
+    else:
+        art_text, art_sources = _collect_track_a_artifacts(pkg)
+        if art_text:
+            sections.append(art_text)
+            sources.extend(art_sources)
+
+    # 6. Execution logs (bounded, path-sanitized)
+    log_block = None
+    if pkg.path("evidence/run.log").is_file():
+        sources.append("evidence/run.log")
+        raw_log = pkg.path("evidence/run.log").read_text(encoding="utf-8", errors="replace")
+        log_block = "### Execution log (`evidence/run.log`)\n" + _numbered_log(pkg, raw_log, _LOG_BUDGET)
+    else:
+        run = evidence.latest_run(pkg)
+        if run and pkg.path(run.stdout).is_file():
+            raw_log = pkg.path(run.stdout).read_text(encoding="utf-8", errors="replace")
+            if raw_log.strip():
+                privacy_note = " (local Track A log — cite concisely without reproducing bulk author source code or raw data)" if track == "original_code" else ""
+                log_block = f"### Execution log (`run.log`{privacy_note})\n" + _numbered_log(pkg, raw_log, _LOG_BUDGET)
+    if log_block:
+        sections.append(log_block)
+
+    # 7. Paper excerpts
+    paper_text, paper_sources = _collect_paper_excerpts(pkg, targets, priority_ids)
+    sources.extend(paper_sources)
+    sections.append("### Paper excerpts (cite using `[extraction:passage_id]`)\n" + paper_text)
+
+    # Deduplicate sources preserving order
+    unique_sources = list(dict.fromkeys(sources))
+    return "\n\n".join(sections), unique_sources
+
+
+# ---------- prompt rendering & preview ----------
+
+
+def render_prompt(pkg: Package, *, instructions: str = "", prompt: str | None = None) -> tuple[str, list[str]]:
+    """Build the full interpretive prompt and the list of package-relative sources consulted."""
+    cmp, v = _require_report(pkg)
+    context_text, sources = build_context(pkg, cmp, v)
+    tpl = prompt if prompt is not None else llm.load_prompt(PROMPT_NAME)
+    extra = f"\nAdditional instructions from the user:\n{instructions.strip()}\n" if instructions.strip() else ""
+    rendered = llm.render(
+        tpl,
+        {
+            "instructions": extra,
+            "schema": json_schema_text(LLM_OUTPUT_SCHEMA),
+            "context": context_text,
+        },
+        required=("schema", "context"),
+    )
+    return rendered, sources
+
+
+def preview(pkg: Package, *, instructions: str = "", prompt: str | None = None,
+            profile: str | None = None, model: str | None = None) -> tuple[str, list[str], str, Any, list[str], str | None]:
+    """Build the prompt and resolved LLM command without running anything."""
+    text, sources = render_prompt(pkg, instructions=instructions, prompt=prompt)
+    name, prof, argv, structured = llm.command(profile, read_files=False, schema=LLM_OUTPUT_SCHEMA, model=model)
+    return text, sources, name, prof, argv, structured
+
+
+# ---------- reference validation & deterministic enrichment ----------
+
+
+def _validate_references(pkg: Package, out: InterpretationLlmOutput, valid_targets: set[str]) -> list[str]:
+    """Verify every cited target_id and paper_ref resolves against the package."""
+    passages = Passages(pkg)
+    errors: list[str] = []
+
+    def check_targets(path: str, ids: list[str]) -> None:
+        for tid in ids:
+            if tid not in valid_targets:
+                errors.append(f"{path}: unknown target_id {tid!r}")
+
+    def check_refs(path: str, refs: list[Ref]) -> None:
+        for ref in refs:
+            if passages.doc(ref.extraction) is None:
+                errors.append(f"{path}: unknown extraction {ref.extraction!r}")
+            elif ref.id not in passages.index(ref.extraction):
+                errors.append(f"{path}: passage {ref.id!r} not found in {ref.extraction!r}")
+
+    for i, item in enumerate(out.claim_assessments):
+        check_targets(f"claim_assessments[{i}].target_ids", item.target_ids)
+        check_refs(f"claim_assessments[{i}].paper_refs", item.paper_refs)
+    for i, item in enumerate(out.false_assurance_flags):
+        check_targets(f"false_assurance_flags[{i}].target_ids", item.target_ids)
+        check_refs(f"false_assurance_flags[{i}].paper_refs", item.paper_refs)
+    for i, item in enumerate(out.paper_error_candidates):
+        check_targets(f"paper_error_candidates[{i}].target_ids", item.target_ids)
+        check_refs(f"paper_error_candidates[{i}].paper_refs", item.paper_refs)
+    for i, item in enumerate(out.scope_and_limitations):
+        check_targets(f"scope_and_limitations[{i}].target_ids", item.target_ids)
+        check_refs(f"scope_and_limitations[{i}].paper_refs", item.paper_refs)
+    return errors
+
+
+def _deterministic_status_map(cmp: Comparison | None, v: PackageVerdict | None) -> dict[str, str]:
+    cmp_status = {r.target: r.status for r in cmp.rows} if cmp else {}
+    if v is not None:
+        out: dict[str, str] = {}
+        for c in v.claims:
+            extra = f" (comparison: {cmp_status[c.target_id]})" if c.target_id in cmp_status else ""
+            out[c.target_id] = f"{c.status}{extra}"
+        return out
+    return cmp_status
+
+
+def _sanitize_evidence(pkg: Package, items: list[EvidenceExcerpt]) -> list[EvidenceExcerpt]:
+    return [
+        e.model_copy(update={"quote": verdict.public_text(pkg, e.quote), "locator": verdict.public_text(pkg, e.locator)[:200]})
+        for e in items
+    ]
+
+
+def _dedup(seq: list[str]) -> list[str]:
+    return list(dict.fromkeys(seq))
+
+
+# ---------- generate / delete ----------
+
+
+def generate(pkg: Package, *, instructions: str = "", prompt: str | None = None,
+             profile: str | None = None, model: str | None = None) -> Interpretation:
+    """Run the opt-in interpretive LLM pass, validate grounding, save interpretation.json, and refresh report.html."""
+    from . import report
+
+    jobs.ensure_idle(pkg)
+    cmp, v = _require_report(pkg)
+    targets = frozen_targets(pkg)
+    valid_targets = {t.id for t in targets}
+    current_basis = basis(pkg, cmp=cmp, v=v)
+
+    prompt_text, sources = render_prompt(pkg, instructions=instructions, prompt=prompt)
+    call = llm.run(
+        pkg,
+        "interpretation",
+        prompt_text,
+        profile_name=profile,
+        template="custom" if prompt is not None else "default",
+        instructions=instructions,
+        read_files=False,
+        schema=LLM_OUTPUT_SCHEMA,
+        model=model,
+    )
+    try:
+        raw = llm.output_json(call)
+    except ValueError as e:
+        raise llm.output_invalid(call, "json", [str(e)])
+    try:
+        parsed = InterpretationLlmOutput.model_validate(raw)
+    except ValidationError as e:
+        raise llm.output_invalid(call, "schema", pydantic_errors(e))
+
+    ref_errors = _validate_references(pkg, parsed, valid_targets)
+    if ref_errors:
+        raise llm.output_invalid(call, "references", ref_errors)
+
+    status_map = _deterministic_status_map(cmp, v)
+
+    def statuses_for(tids: list[str]) -> dict[str, str]:
+        return {tid: status_map[tid] for tid in tids if tid in status_map}
+
+    claims = [
+        ClaimAssessment(
+            **item.model_dump(exclude={"target_ids", "evidence"}),
+            target_ids=(tids := _dedup(item.target_ids)),
+            evidence=_sanitize_evidence(pkg, item.evidence),
+            deterministic_statuses=statuses_for(tids),
+        )
+        for item in parsed.claim_assessments
+    ]
+    flags = [
+        FalseAssuranceFlag(
+            **item.model_dump(exclude={"target_ids", "evidence"}),
+            target_ids=(tids := _dedup(item.target_ids)),
+            evidence=_sanitize_evidence(pkg, item.evidence),
+            deterministic_statuses=statuses_for(tids),
+        )
+        for item in parsed.false_assurance_flags
+    ]
+    paper_errors = [
+        PaperErrorCandidate(
+            **item.model_dump(exclude={"target_ids", "evidence"}),
+            target_ids=(tids := _dedup(item.target_ids)),
+            evidence=_sanitize_evidence(pkg, item.evidence),
+            deterministic_statuses=statuses_for(tids),
+        )
+        for item in parsed.paper_error_candidates
+    ]
+    scopes = [
+        ScopeNote(
+            **item.model_dump(exclude={"target_ids", "evidence"}),
+            target_ids=_dedup(item.target_ids),
+            evidence=_sanitize_evidence(pkg, item.evidence),
+        )
+        for item in parsed.scope_and_limitations
+    ]
+
+    interp = Interpretation(
+        advisory_notice=ADVISORY_NOTICE,
+        basis=current_basis,
+        provenance=InterpretationProvenance(
+            llm_call_id=call.id,
+            profile=call.profile,
+            model=call.model,
+            effort=call.effort,
+            template=call.template,
+            instructions=instructions,
+            generated_at=now(),
+            duration_ms=call.duration_ms,
+            sources_consulted=sources,
+        ),
+        overall_assessment=parsed.overall_assessment,
+        executive_summary=parsed.executive_summary,
+        claim_assessments=claims,
+        false_assurance_flags=flags,
+        paper_error_candidates=paper_errors,
+        scope_and_limitations=scopes,
+    )
+
+    with pkg.locked():
+        # Re-check that nothing drifted while the LLM call ran.
+        live_cmp, live_v = _require_report(pkg)
+        if not same_basis(current_basis, basis(pkg, cmp=live_cmp, v=live_v)):
+            raise conflict("report_stale", "the package, results, or report changed while the interpretation was running; regenerate the report and try again")
+        with pkg.edit() as m:
+            pkg.write_json(m, RESOURCE, FILE, interp, schema=SCHEMA, meta=OtherMeta(kind="report", added_at=now()))
+        report.refresh_html(pkg)
+    return interp
+
+
+def delete(pkg: Package) -> None:
+    """Remove interpretation.json (opt back out) and refresh report.html without touching deterministic files."""
+    from . import report
+
+    jobs.ensure_idle(pkg)
+    with pkg.locked():
+        m = pkg.load()
+        if not m.get(RESOURCE) and not pkg.path(FILE).exists():
+            raise not_found("interpretation", FILE)
+        with pkg.edit() as m:
+            if m.get(RESOURCE):
+                pkg.remove(m, RESOURCE)
+        pkg.path(FILE).unlink(missing_ok=True)
+        if pkg.load().get("report"):
+            report.refresh_html(pkg)

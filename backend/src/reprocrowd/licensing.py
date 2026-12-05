@@ -98,7 +98,12 @@ def _entry(r: Resource, paper: str | None, doi: str | None, declared: str | None
         note = "a translation of a script of the authors; their rights in the original are unaffected" if r.path in ports else ""
         return LicenseEntry(path=r.path, kind=kind, rights="ours", license=code_license(), note=note)
     if kind in ("output", "report"):
-        note = QUOTES + "; original figures shown in it keep the article's licence" if r.path == "report.html" else ""
+        if r.path == "report.html":
+            note = QUOTES + "; original figures shown in it keep the article's licence"
+        elif r.path == "interpretation.json":
+            note = QUOTES
+        else:
+            note = ""
         return LicenseEntry(path=r.path, kind=kind, rights="ours", license=OUTPUTS, note=note)
     note = QUOTES if kind in ("curation", "export") and r.path not in OWN_LISTS else ""
     return LicenseEntry(path=r.path, kind=kind, rights="ours", license=METADATA, note=note)

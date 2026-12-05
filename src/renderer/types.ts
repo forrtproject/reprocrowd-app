@@ -281,7 +281,96 @@ export interface ReportResult {
   verdict?: string | null;
   package_status?: PackageStatus | null;
   claim_counts?: ClaimCounts | null;
+  interpretation?: string | null;
+  interpretation_stale?: boolean;
 }
+
+export type OverallAssessment =
+  | "conclusions_supported"
+  | "conclusions_supported_with_caveats"
+  | "conclusions_partially_supported"
+  | "conclusions_not_supported"
+  | "unassessable_blocked";
+export type ConclusionImpact = "material" | "qualifying" | "negligible" | "undetermined";
+export interface EvidenceExcerpt { source: string; locator: string; quote: string }
+export interface ClaimAssessment {
+  title: string;
+  target_ids: string[];
+  reproducibility: string;
+  category: string;
+  impact: ConclusionImpact;
+  affects_headline_conclusion: boolean;
+  explanation: string;
+  paper_refs: Ref[];
+  evidence: EvidenceExcerpt[];
+  deterministic_statuses: Record<string, string>;
+}
+export interface FalseAssuranceFlag {
+  title: string;
+  target_ids: string[];
+  issue_type: string;
+  impact: ConclusionImpact;
+  explanation: string;
+  paper_refs: Ref[];
+  evidence: EvidenceExcerpt[];
+  deterministic_statuses: Record<string, string>;
+}
+export interface PaperErrorCandidate {
+  title: string;
+  target_ids: string[];
+  reported_in_paper: string;
+  evidence_of_error: string;
+  impact: ConclusionImpact;
+  paper_refs: Ref[];
+  evidence: EvidenceExcerpt[];
+  deterministic_statuses: Record<string, string>;
+}
+export interface ScopeNote {
+  topic: string;
+  summary: string;
+  impact: ConclusionImpact;
+  target_ids: string[];
+  paper_refs: Ref[];
+  evidence: EvidenceExcerpt[];
+}
+export interface Interpretation {
+  schema_version: "1.0";
+  policy: "reprocrowd-interpretation/1";
+  advisory_notice: string;
+  basis: {
+    policy: "reprocrowd-interpretation/1";
+    track: PackageTrack | null;
+    results_schema_sha256: string | null;
+    results_sha256: string | null;
+    comparison_content_sha256: string | null;
+    verdict_content_sha256: string | null;
+    original_code_sha256: string | null;
+    attestations_sha256: string | null;
+    run_job_id: string | null;
+    compare_rounding: "reported" | number | null;
+    compare_threshold: number | null;
+    created_at: string;
+  };
+  provenance: {
+    llm_call_id: string;
+    profile: string;
+    model: string;
+    effort: string;
+    template: "default" | "custom";
+    instructions: string;
+    generated_at: string;
+    duration_ms: number;
+    sources_consulted: string[];
+  };
+  overall_assessment: OverallAssessment;
+  executive_summary: string;
+  claim_assessments: ClaimAssessment[];
+  false_assurance_flags: FalseAssuranceFlag[];
+  paper_error_candidates: PaperErrorCandidate[];
+  scope_and_limitations: ScopeNote[];
+}
+export interface InterpretationRequest { profile?: string; model?: string; instructions?: string; prompt?: string }
+export interface InterpretationView { interpretation: Interpretation; stale: boolean; stale_reason: string | null }
 
 export type ProvenanceClass = "unmodified_author_code" | "technical_adaptation" | "code_correction" | "translated" | "reconstructed";
 export type BlockerCode = "no_author_code" | "unsupported_language" | "missing_runtime" | "missing_dependency" | "missing_input" |

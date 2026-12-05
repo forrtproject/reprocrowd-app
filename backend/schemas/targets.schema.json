@@ -16,7 +16,8 @@
           "enum": [
             "reconcile",
             "targets",
-            "actions"
+            "actions",
+            "interpretation"
           ],
           "title": "Task",
           "type": "string"

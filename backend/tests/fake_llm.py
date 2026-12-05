@@ -21,7 +21,74 @@ if mode == "garbage":
     print("Sorry, I can't help with that.")
     sys.exit(0)
 
-if "reconciling" in prompt:
+elif "interpretive assessment" in prompt.lower():
+    tids = re.findall(r"^- \*\*(T\d+)\*\*", prompt, re.M) or ["T001"]
+    ref_match = re.search(r"\[(ex-[^:\]]+):([^\]]+)\]", prompt)
+    paper_refs = [{"extraction": ref_match.group(1), "id": ref_match.group(2)}] if ref_match else []
+    first = tids[0]
+    second = tids[1] if len(tids) > 1 else first
+    blocked = "package_status: `blocked`" in prompt or "Track A verdict status: `blocked`" in prompt
+    out = {
+        "overall_assessment": "unassessable_blocked" if blocked else "conclusions_supported_with_caveats",
+        "executive_summary": (
+            "All targets are blocked because no author code is available."
+            if blocked
+            else "Core findings largely reproduced, with one unit/scale caveat and one suspected paper typo that do not overturn the main conclusion. <script>alert(1)</script>\n\n"
+            "What needs a caveat:\n- Percent versus proportion scaling.\n- A suspected typo in the paper."
+        ),
+        "claim_assessments": [
+            {
+                "title": "Blocked claim without author code" if blocked else "Primary discrepancy assessment",
+                "target_ids": [first],
+                "reproducibility": "blocked_or_unverifiable" if blocked else "not_reproduced",
+                "category": "blocked_missing_materials" if blocked else "genuine_numerical_discrepancy",
+                "impact": "undetermined" if blocked else "qualifying",
+                "affects_headline_conclusion": not blocked,
+                "explanation": "Grounded assessment of the first target based on supplied evidence.",
+                "paper_refs": paper_refs,
+                "evidence": [{"source": "verdict" if blocked else "comparison", "locator": first, "quote": f"Observed evidence for {first}"}],
+            }
+        ],
+        "false_assurance_flags": [] if blocked else [
+            {
+                "title": "Unit/scale caveat on matching target",
+                "target_ids": [second],
+                "issue_type": "unit_or_scale",
+                "impact": "qualifying",
+                "explanation": "Matched numerically at printed precision but requires verifying percent vs proportion scaling.",
+                "paper_refs": paper_refs,
+                "evidence": [{"source": "comparison", "locator": second, "quote": f"Matched value for {second} needs unit check"}],
+            }
+        ],
+        "paper_error_candidates": [] if blocked else [
+            {
+                "title": "Suspected reporting discrepancy in prose",
+                "target_ids": [first],
+                "reported_in_paper": "Printed value contradicts CI/table",
+                "evidence_of_error": "Recomputed value matches table and CI while prose prints an inconsistent figure.",
+                "impact": "negligible",
+                "paper_refs": paper_refs,
+                "evidence": [{"source": "paper", "locator": f"{paper_refs[0]['extraction']}:{paper_refs[0]['id']}" if paper_refs else first, "quote": "Reported text excerpt"}],
+            }
+        ],
+        "scope_and_limitations": [
+            {
+                "topic": "Workflow scope",
+                "summary": "Assessment covers only files supplied in this package.",
+                "impact": "qualifying",
+                "target_ids": [first],
+                "paper_refs": paper_refs,
+                "evidence": [{"source": "evidence", "locator": "evidence/execution.json", "quote": "Recorded run scope"}],
+            }
+        ],
+    }
+    if mode == "badschema":
+        out = {"overall_assessment": "not_a_valid_enum"}
+    elif mode == "badtarget":
+        out["claim_assessments"][0]["target_ids"] = ["T999"]
+    elif mode == "badref":
+        out["claim_assessments"][0]["paper_refs"] = [{"extraction": "ex-paper-tei", "id": "sec99.p9.s9"}]
+elif "reconciling" in prompt:
     out = {"title": "A Test Paper", "sections": [
         {"title": "Results", "level": 1, "paragraphs": [{"sentences": ["The effect was significant, t(38) = 2.31, p = .026."]}],
          "tables": [{"label": "Table 1", "caption": ["Descriptives."], "rows": [["Group", "M"], ["A", "512.4"]]}]}]}

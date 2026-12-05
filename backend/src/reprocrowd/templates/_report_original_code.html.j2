@@ -1,5 +1,5 @@
 {#- Sections of the report of an original-code package (Track A), included twice by _report.html.j2:
-part "summary" (the verdict) and part "body" (everything after it). -#}
+part "summary" (the verdict, before the interpretive assessment) and part "body" (everything after it). -#}
 {% import "_report_macros.j2" as rm with context %}
 {% set spec = original.spec %}{% set n = verdict.counts %}
 {%- macro reported(t) -%}{% if t.type == "table" %}table{% elif t.type == "figure" %}figure{% else %}{{ t.comparator or "" }} {{ t.printed or t.expected }}{{ " " ~ t.unit if t.unit else "" }}{% endif %}{%- endmacro -%}

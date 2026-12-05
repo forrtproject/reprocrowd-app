@@ -29,7 +29,7 @@ from ..schemas.evidence import ExecutionEvidence
 from ..schemas.exports import ResultsSchema
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile
 from .. import attestations, evidence, lint, providers, sandbox, verdict
-from .. import __version__, acquire, converters, openalex, pilots, zenodo, codegen, coordinates, curation, database, deps, discovery, figures, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
+from .. import __version__, acquire, converters, openalex, pilots, zenodo, codegen, coordinates, curation, database, deps, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
 from ..config import settings
 from ..errors import ApiError, not_found
 from ..extractions import Scope
@@ -1075,6 +1075,57 @@ def get_report(pkg: Pkg):
     if not pkg.load().get("report"):
         raise ApiError(409, "report_missing", "create the report first (PUT …/report)")
     return FileResponse(pkg.path(report.REPORT), media_type="text/html")
+
+
+@api.get("/packages/{pkg}/interpretation", tags=["report"], response_model=M.InterpretationView,
+         summary="Get the stored opt-in interpretive assessment",
+         description="Returns `interpretation.json` together with whether it still matches the current report/run.",
+         responses=errors("not_found"))
+def get_interpretation(pkg: Pkg):
+    saved = interpretation.load(pkg)
+    if saved is None:
+        raise not_found("interpretation", interpretation.FILE)
+    stale, reason = interpretation.staleness(pkg, saved)
+    return M.InterpretationView(interpretation=saved, stale=stale, stale_reason=reason)
+
+
+@api.post("/packages/{pkg}/interpretation:preview", tags=["report"], response_model=M.PromptPreview,
+          summary="Show the prompt of the opt-in interpretive reporting pass",
+          description="Builds the grounded interpretive prompt (paper passages, comparison/verdict, logs, notes) without calling an LLM or writing files.",
+          responses=errors("report_missing", "report_stale", "unknown_profile"))
+def preview_interpretation(pkg: Pkg, body: M.InterpretationRequest = Body(default_factory=M.InterpretationRequest)):
+    text, _, name, prof, argv, structured = interpretation.preview(
+        pkg, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model
+    )
+    return M.PromptPreview(
+        prompt=text, argv=argv, profile=name, model=prof.model if body.model is None else body.model,
+        effort=prof.effort, output_schema=structured, **providers.preview(prof, argv)
+    )
+
+
+@api.put("/packages/{pkg}/interpretation", tags=["report"], response_model=M.InterpretationView,
+         summary="Generate or replace the opt-in LLM-assisted interpretive assessment",
+         description="Reads the paper, deterministic comparison/verdict, execution evidence, logs, and notes; runs an LLM call to produce a "
+                     "citation-grounded assessment (`interpretation.json`) and refreshes `report.html`. Never alters `comparison.json` or `verdict.json`. "
+                     "201 the first time, 200 when replacing.",
+         responses={201: {"model": M.InterpretationView, "description": "created"},
+                    **errors("report_missing", "report_stale", "job_running", "unknown_profile", "llm_call_failed", "llm_timeout", "llm_output_invalid")})
+def put_interpretation(pkg: Pkg, response: Response, body: M.InterpretationRequest = Body(default_factory=M.InterpretationRequest)):
+    first = pkg.load().get(interpretation.RESOURCE) is None
+    saved = interpretation.generate(
+        pkg, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model
+    )
+    if first:
+        created(response, f"/v1/packages/{pkg.id}/interpretation")
+    return M.InterpretationView(interpretation=saved, stale=False, stale_reason=None)
+
+
+@api.delete("/packages/{pkg}/interpretation", tags=["report"], status_code=204,
+            summary="Remove the opt-in interpretive assessment",
+            description="Deletes `interpretation.json` and refreshes `report.html` without it. Never alters `comparison.json` or `verdict.json`.",
+            responses=errors("not_found", "job_running"))
+def delete_interpretation(pkg: Pkg):
+    interpretation.delete(pkg)
 
 
 @api.put("/packages/{pkg}/archive", tags=["report"], response_model=ArchiveInfo, summary="Create or replace the ZIP of the package",

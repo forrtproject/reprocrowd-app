@@ -3,7 +3,7 @@
 // problems.
 import type {
   AcquirePreview, AcquireResult, AttestationCreate, DependencyInstallScope, DiscoveryReport, EntrypointSpec, FigureAttestation,
-  GithubPilot, OriginalCodeSpec, PackageSummary, PackageTrack, PackageVerdict, PortApproval, RepairApproval, RepairPatch, RepairsFile, ResultsSchema, RunIsolationStatus,
+  GithubPilot, InterpretationRequest, InterpretationView, OriginalCodeSpec, PackageSummary, PackageTrack, PackageVerdict, PortApproval, PromptPreview, RepairApproval, RepairPatch, RepairsFile, ResultsSchema, RunIsolationStatus,
   ZenodoDeposit,
 } from "./types";
 
@@ -175,6 +175,13 @@ export const pkg = {
   rejectRepair: (id: string) => pkg.post<RepairPatch>(`/repairs/${encodeURIComponent(id)}:reject`),
   verdict: () => pkg.get<PackageVerdict>("/verdict"),
   attestFigure: (id: string, attestation: AttestationCreate) => data(pkg.put<FigureAttestation>(`/figures/${encodeURIComponent(id)}/attestation`, attestation)),
+  interpretation: () => pkg.get<InterpretationView>("/interpretation").catch((e) => {
+    if (e instanceof ApiError && e.code === "not_found") return undefined;
+    throw e;
+  }),
+  previewInterpretation: (req: InterpretationRequest = {}) => pkg.post<PromptPreview>("/interpretation:preview", req),
+  runInterpretation: (req: InterpretationRequest = {}) => data(pkg.put<InterpretationView>("/interpretation", req)),
+  deleteInterpretation: () => pkg.del("/interpretation"),
 };
 
 export const host = {
