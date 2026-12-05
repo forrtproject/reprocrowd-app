@@ -208,6 +208,12 @@ def test_track_a_interpretation_verified_and_blocked(confined, pkg_a, tmp_path):
     assert confined.get(url + "/verdict").status_code == 200
     assert confined.get(url + "/validation").json()["valid"] is True
     assert "Interpretive assessment</h2>" in pkg_a.path("report.html").read_text()
+    # citations of the comparison and of the verdict are checked against their own fields
+    from reprocrowd import interpretation as interp_mod, report as report_mod
+
+    _, _, parts = interp_mod.build_context(pkg_a, *report_mod.recorded(pkg_a))
+    assert "cmp=" in parts["comparison"] and "verdict=" not in parts["comparison"]
+    assert "verdict=" in parts["verdict"] and "cmp=" not in parts["verdict"]
 
     # 2. Blocked Track A package (no author code, no comparison.json)
     blocked_dir = tmp_path / "track_a_blocked"
@@ -496,6 +502,9 @@ def test_generation_is_committed_with_its_report_or_not_at_all(client, pkg, monk
     root, p = _track_b_with_report(client, pkg)
     assert client.put(p + "/interpretation", json={}).status_code == 201
     first = (root / "interpretation.json").read_bytes()
+    # the report's file summary lists the assessment it shows, with its hash
+    import hashlib as _h
+    assert _h.sha256(first).hexdigest()[:12] in (root / "report.html").read_text()
 
     def fail(pkg, **kw):
         raise RuntimeError("rendering failed")
@@ -507,6 +516,7 @@ def test_generation_is_committed_with_its_report_or_not_at_all(client, pkg, monk
         pass
     monkeypatch.undo()
     assert (root / "interpretation.json").read_bytes() == first  # the earlier assessment is back
+    assert client.get(p + "/validation").json()["valid"]  # with the manifest's record of it
     assert report.shown_interpretation((root / "report.html").read_text()) == json.loads(first)["provenance"]["llm_call_id"]
 
     real, step = llm.run, []

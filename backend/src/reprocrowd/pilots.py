@@ -472,11 +472,12 @@ def _save(pkg: Package, rec: GithubPilot) -> GithubPilot:
 
 
 def submit(pkg: Package, *, token: str | None, repo: str | None, exclude: list[str] | None, note: str, synthetic: bool) -> GithubPilot:
-    plan = _plan(pkg, repo, exclude, note, synthetic)
-    verify_archive_contents(pkg)
     gh = GitHub(token)
     with tempfile.TemporaryDirectory() as tmp:
-        _build_files(plan, Path(tmp))  # size checks before anything is written on GitHub
+        with pkg.locked():  # checked and copied out together: the files sent are those of the archive that was checked
+            plan = _plan(pkg, repo, exclude, note, synthetic)
+            verify_archive_contents(pkg)
+            _build_files(plan, Path(tmp))  # size checks before anything is written on GitHub
         info = gh.json("GET", f"/repos/{plan.repo}")
         if info.get("private"):
             raise ApiError(403, "github_forbidden", f"{plan.repo} is private; pilots are public records, so submit them to a public repository")

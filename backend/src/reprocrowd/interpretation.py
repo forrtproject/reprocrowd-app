@@ -28,7 +28,7 @@ from .curation import canonical_sha256
 from .errors import ApiError, conflict, not_found, pydantic_errors
 from .extractions import Passages
 from .extractions import get as get_extraction
-from .package import Package, atomic_write
+from .package import MANIFEST, Package, atomic_write
 from .run import RESULTS, frozen_targets, load_plan
 from .schemas import json_schema_text
 from .schemas.common import now
@@ -47,7 +47,7 @@ from .schemas.interpretation import (
     PaperErrorCandidate,
     ScopeNote,
 )
-from .schemas.manifest import OtherMeta
+from .schemas.manifest import Manifest, OtherMeta
 from .schemas.original_code import PackageVerdict
 from .scripts import current_template
 
@@ -487,6 +487,7 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
     targets = frozen_targets(pkg)
     sections: list[str] = []
     cite: dict[str, list[list[str]]] = {}
+    whole: set[str] = set()  # sources registered from text built only for checking, not filtered by what survived the cap
 
     def by(source: str, lines: list[str]) -> list[str]:
         """Register ``lines`` (the list itself: lines appended later count too) as sent under ``source``."""
@@ -628,10 +629,15 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
 
     # 4. Target-by-target comparison / verdict table
     rows = _truncate_head_tail(_format_target_rows(targets, cmp, v), _TARGETS_BUDGET, "target rows").splitlines()
-    for source, sent in (("comparison", cmp is not None), ("verdict", v is not None)):
-        if sent:
-            by(source, rows)
     sections.append("### Targets, comparison, and verdict details\n" + "\n".join(rows))
+    # each source is checked against its own fields: the comparison's rows without the verdict's, and the other way round
+    # (the rows sent hold both; a quote that spans both counts as a paraphrase)
+    if cmp is not None:
+        whole.add("comparison")
+        by("comparison", _truncate_head_tail(_format_target_rows(targets, cmp, None), _TARGETS_BUDGET, "target rows").splitlines())
+    if v is not None:
+        whole.add("verdict")
+        by("verdict", _truncate_head_tail(_format_target_rows(targets, None, v), _TARGETS_BUDGET, "target rows").splitlines())
 
     # 5. Track B: the generated master script. Track A sends nothing the archive wouldn't publish: not the authors' outputs
     #    (jobs/…/artifacts, which can hold participant-level data) and not the run log (it can echo their source and data);
@@ -661,7 +667,7 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
     full = "\n\n".join(sections)
     text = _truncate_head_tail(full, _CONTEXT_BUDGET, "context")
     kept = set(text.splitlines()) if len(text) < len(full) else None  # cut by the overall cap: only what survived counts as sent
-    parts = {src: "\n".join(line for lines in groups for line in lines if kept is None or line in kept) for src, groups in cite.items()}
+    parts = {src: "\n".join(line for lines in groups for line in lines if kept is None or src in whole or line in kept) for src, groups in cite.items()}
     parts = {src: t for src, t in parts.items() if t.strip()}
     return text, unique_sources, parts
 
@@ -883,17 +889,20 @@ def generate(pkg: Package, *, instructions: str = "", prompt: str | None = None,
         created = pkg.load().get(RESOURCE) is None
         # interpretation.json and report.html change together: the report is rendered first (nothing written if that fails), and if
         # saving fails part-way, both files get their earlier bytes back (the manifest isn't saved then either)
-        html = report.render_html(pkg, assessment=interp)
-        saved = {rel: (pkg.path(rel).read_bytes() if pkg.path(rel).is_file() else None) for rel in (FILE, report.REPORT)}
+        saved = {rel: (pkg.path(rel).read_bytes() if pkg.path(rel).is_file() else None) for rel in (FILE, report.REPORT, MANIFEST)}
         try:
-            with pkg.edit() as m:
+            with pkg.edit() as m:  # first the assessment, so that the report's file summary shows it with its hash
                 pkg.write_json(m, RESOURCE, FILE, interp, schema=SCHEMA, meta=OtherMeta(kind="report", added_at=now()))
+            html = report.render_html(pkg, assessment=interp)
+            with pkg.edit() as m:
                 report._put_report(pkg, m, html)
-                _bump(pkg)  # before the manifest is saved: if this fails, nothing changed (and a spurious bump only refuses more)
+                _bump(pkg)  # before the manifest is saved: if this fails, all three files go back (and a spurious bump only refuses more)
         except BaseException:
             for rel, data in saved.items():
                 if data is None:
                     pkg.path(rel).unlink(missing_ok=True)
+                elif rel == MANIFEST:
+                    pkg.save(Manifest.model_validate_json(data))  # through save, which records it as the package's own write
                 else:
                     atomic_write(pkg.path(rel), data)
             raise

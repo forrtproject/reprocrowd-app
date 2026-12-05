@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import shutil
 import tempfile
 import zipfile
 from datetime import date
@@ -415,20 +416,24 @@ def create(pkg: Package, *, token: str | None, sandbox: bool | None, exclude: li
     _check_published_paper(pkg)
     tok = _token(token)
     creators = _creators(creators)
-    p = Prepared(pkg)
-    revision = interpretation.revision(pkg)  # of the assessment in the archive just checked: an opt-out during the upload changes it
-    verify_archive_contents(pkg)
-    c = contents(pkg, p.work)
-    ex = exclusions(pkg, c, exclude)
     community = community if community is not None else settings().zenodo_community or None
-    archive_sha = p.m.reprocrowd.archive.sha256
-    for d in p.m.reprocrowd.deposits:
-        if d.server == url and d.archive_sha256 == archive_sha and sorted(d.exclude) == sorted(ex) and d.status in ("draft", "published"):
-            raise conflict("duplicate_submission", f"this archive is already on Zenodo ({d.status}, {d.url}); change the package "
-                                                   "and create the archive again for a new deposit", {"existing": d.model_dump(mode="json")})
-    md = metadata(p, creators, note, ex, community)
     with tempfile.TemporaryDirectory() as tmp:
-        zip_path, left_out = _publication_zip(pkg, archive_path(pkg), set(ex), Path(tmp))
+        # checked and copied together: what is uploaded is the archive that was checked, whatever happens to the package meanwhile
+        with pkg.locked():
+            p = Prepared(pkg)
+            revision = interpretation.revision(pkg)  # of the assessment in that archive: an opt-out during the upload changes it
+            verify_archive_contents(pkg)
+            c = contents(pkg, p.work)
+            ex = exclusions(pkg, c, exclude)
+            archive_sha = p.m.reprocrowd.archive.sha256
+            for d in p.m.reprocrowd.deposits:
+                if d.server == url and d.archive_sha256 == archive_sha and sorted(d.exclude) == sorted(ex) and d.status in ("draft", "published"):
+                    raise conflict("duplicate_submission", f"this archive is already on Zenodo ({d.status}, {d.url}); change the package "
+                                                           "and create the archive again for a new deposit", {"existing": d.model_dump(mode="json")})
+            md = metadata(p, creators, note, ex, community)
+            zip_path, left_out = _publication_zip(pkg, archive_path(pkg), set(ex), Path(tmp))
+            if zip_path == archive_path(pkg):
+                zip_path = Path(shutil.copy2(zip_path, Path(tmp) / zip_path.name))
         sha = sha256_file(zip_path)
         r = _request("POST", f"{url}/api/deposit/depositions", tok, json={"metadata": md})
         dep = _body(r)
