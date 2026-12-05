@@ -87,7 +87,7 @@ def test_reproduced_original_report_and_archive(confined, pkg_a, tmp_path):
                               "artifact_sha256": c["artifact_sha256"], "copied_from_workspace": False, "provenance": "unmodified_author_code"}]
     assert confined.get(url + "/evidence").json()["verdict_summary"]["counts"] == v["counts"]
     html = pkg_a.path("report.html").read_text()
-    for text in ("Original-Code Verification Summary", "reproduced_original", "Exploratory comparison", "Entrypoints", "unmodified_author_code", "Environment"):
+    for text in ("Verdict</h2>", "Reproduced (unmodified author code)", "Exploratory comparison", "Entrypoints", "unmodified author code", "Environment"):
         assert text in html
     assert "analysis_plan.json is missing" not in html and "Analysis plan" not in html and str(tmp_path) not in html
     first = confined.put(url + "/archive")
@@ -280,7 +280,7 @@ def test_path_patch_gives_compat(confined, pkg_a, tmp_path):
     url, v = patched(confined, pkg_a, tmp_path, "path_portability", "open('data.csv').read()", resource="data.csv", rationale=f"was {quoted}")
     assert (v["package_status"], claim(v)["provenance"], v["provenance_counts"]) == ("reproduced_with_technical_adaptations", "technical_adaptation", {"technical_adaptation": 1})
     report(confined, url)
-    assert "path_portability" in pkg_a.path("report.html").read_text() and confined.put(url + "/archive").status_code == 201
+    assert "path portability" in pkg_a.path("report.html").read_text() and confined.put(url + "/archive").status_code == 201
     z = zipfile.ZipFile(pkg_a.path(pkg_a.load().reprocrowd.archive.path))
     assert "REPRODUCTION-NOTES.txt" in z.namelist() and "repairs.json" not in z.namelist()
     texts = {n: z.read(n).decode() for n in z.namelist() if not n.startswith(("inputs/", "outputs/"))}

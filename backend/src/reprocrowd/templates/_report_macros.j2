@@ -1,0 +1,52 @@
+{#- Shared pieces of report.html, imported with context by the _report*.html.j2 templates. -#}
+{%- macro trunc(s, n) -%}{{ s[:n - 1] ~ "…" if s and s|length > n else (s or "") }}{%- endmacro -%}
+
+{%- macro num(ns) -%}{% set ns.i = ns.i + 1 %}<span class="num">{{ ns.i }}</span>{%- endmacro -%}
+
+{#- A count list with a proportional bar: items are (status, label, count). -#}
+{%- macro counts(items, total) -%}
+{% if total %}<div class="bar" aria-hidden="true">{% for k, label, c in items if c %}<i class="k-{{ k }}" style="width:{{ "%.2f"|format(100 * c / total) }}%"></i>{% endfor %}</div>{% endif %}
+<ul class="counts">{% for k, label, c in items %}<li><span><span class="sw k-{{ k }}"></span>{{ label }}</span><b>{{ c }} <span class="of">/ {{ total }}</span></b></li>{% endfor %}</ul>
+{%- endmacro -%}
+
+{%- macro passage_link(p) -%}<a href="#passage-{{ p.extraction }}-{{ p.id }}"><code>{{ p.extraction }} {{ p.id }}</code></a>{%- endmacro -%}
+
+{#- What went into a target, compact: passages link to the appendix, where each is printed once. -#}
+{%- macro trace(tid, steps_label="Procedure") -%}
+{% set tr = traces[tid] %}{% set t = targets[tid] %}
+<details class="trace"><summary>Source and provenance</summary>
+{% if tr.passage %}<div>Text: {% for p in tr.passage %}{{ passage_link(p) }}{{ ", " if not loop.last }}{% endfor %}</div>{% elif t.unreferenced %}<div>Not from the paper's text: {{ t.note }}</div>{% endif %}
+{% if tr.step %}<div>{{ steps_label }}:</div><ul>{% for s in tr.step %}<li><a href="#step-{{ s.id }}"><b>{{ s.id }}</b></a> {{ trunc(s.summary, 90) }}</li>{% endfor %}</ul>{% endif %}
+{% if tr.data %}<div>Data: {% for d in tr.data %}<code>{{ d.path }}</code>{{ ", " if not loop.last }}{% endfor %}</div>{% endif %}
+{% if tr.extraction or tr.fulltext or tr.paper %}<div>Sources: {% for e in tr.extraction %}extraction <code>{{ e.path }}</code> ({{ e.method }}){{ "; " }}{% endfor %}{% for f in tr.fulltext %}full text <code>{{ f.path }}</code> ({{ f.origin }}){{ "; " }}{% endfor %}{% for p in tr.paper %}{{ p.identifier }}{{ "; " if not loop.last }}{% endfor %}</div>{% endif %}
+<a href="#provenance" onclick="focusNode('t:{{ tid }}')">Show in the diagram</a>
+</details>
+{%- endmacro -%}
+
+{#- One row of the comparison (Track B results, Track A exploratory comparison). anchor: the row carries the target's anchor. -#}
+{%- macro cmp_row(r, anchor=true, with_trace=true, link=false) -%}
+<tr{% if anchor %} id="target-{{ r.target }}"{% endif %}><td class="id">{% if link %}<a href="#target-{{ r.target }}">{{ r.target }}</a>{% else %}{{ r.target }}{% endif %}</td>
+<td>{{ r.description }}{% if r.note %}<span class="why">Note: {{ r.note }}</span>{% endif %}{% if with_trace %}{{ trace(r.target) }}{% endif %}</td>
+<td class="n">{{ r.expected_text }}</td><td class="n">{{ r.reproduced_text }}</td>
+<td class="n hide-sm">{{ "%.2f %%"|format(r.deviation) if r.deviation is not none else "" }}</td>
+<td><span class="st st-{{ r.status }}">{{ labels[r.status] }}</span></td></tr>
+{% if with_trace and r.cells %}<tr><td></td><td colspan="5"><details{% if r.status == "match" %} class="print-collapse"{% endif %}><summary>Cell comparison (reproduced, with the paper's value below)</summary><div class="tw"><table class="cells">
+{% for row in r.cells %}<tr>{% for c in row %}<td class="st-{{ c.status }}" title="expected {{ c.expected }}{% if c.deviation is not none %}, deviation {{ "%.2f"|format(c.deviation) }} %{% endif %}">{{ c.reproduced }}<small>{{ c.expected }}</small></td>{% endfor %}</tr>{% endfor %}
+</table></div></details></td></tr>{% endif %}
+{% if with_trace and r.target in figures %}{{ figure_pair(r.target, figures[r.target]) }}{% endif %}
+{%- endmacro -%}
+
+{%- macro cmp_table(rows, anchor=true, with_trace=true, link=false) -%}
+<div class="tw"><table><thead><tr><th>ID</th><th>Result</th><th class="n">Reported</th><th class="n">Reproduced</th><th class="n hide-sm">Deviation</th><th>Status</th></tr></thead>
+<tbody>{% for r in rows %}{{ cmp_row(r, anchor, with_trace, link) }}{% endfor %}</tbody></table></div>
+{%- endmacro -%}
+
+{%- macro figure_pair(tid, f, caption="") -%}
+<tr><td></td><td colspan="5"><div class="figpair">
+<figure><figcaption>Original{% if f.method == "published" %} (published image){% elif f.method == "page" %} (full page {{ f.page }}, no exact crop){% endif %}</figcaption>{% if f.original %}<img src="{{ f.original|urlencode }}" alt="original {{ tid }}">{% else %}<em>not available</em>{% endif %}</figure>
+<figure><figcaption>Reproduced{{ caption }}</figcaption>{% if f.reproduced %}<img src="{{ f.reproduced|urlencode }}" alt="reproduced {{ tid }}">{% else %}<em>not produced</em>{% endif %}</figure>
+</div></td></tr>
+{%- endmacro -%}
+
+{#- Target IDs as ranges; an ID that is no longer a frozen target (removed when the targets were refrozen) stays plain text. -#}
+{%- macro tid_links(ids) -%}{% set gone = ids|reject("in", targets)|list %}{% for r in ids|select("in", targets)|id_ranges %}<a href="#target-{{ r.split("–")[0] }}">{{ r }}</a>{{ ", " if not loop.last }}{% endfor %}{% if gone %}{{ ", " if gone|length < ids|length }}{{ gone|id_ranges|join(", ") }} <span class="sub">(no longer {{ "a target" if gone|length == 1 else "targets" }})</span>{% endif %}{%- endmacro -%}

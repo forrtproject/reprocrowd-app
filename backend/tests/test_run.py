@@ -349,7 +349,7 @@ json.dump({"results": [{"id": "T001", "value": 2.31, "step": "A01"}]}, open("out
     ev = client.get(P + "/evidence").json()
     assert ev["isolation"]["network_denied_by"] == iso["network_denied_by"]
     assert client.put(P + "/report", json={"threshold": 5}).status_code == 201
-    assert "Clean-room run settings:" in client.get(P + "/report").text
+    assert "<dt>Clean room</dt>" in client.get(P + "/report").text
 
 
 def test_runtime_failure_hints_live_and_classifier(client, pkg):

@@ -19,7 +19,7 @@ from . import jobs
 from .curation import canonical_sha256
 from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
 from .inputs import guess_role
-from .original_code import bundle_fingerprint, file_digest, load_spec, require_track, resolve_script, staging_map, used_inputs
+from .original_code import bundle_fingerprint, file_digest, load_spec, port_problem, require_track, resolve_script, staging_map, used_inputs
 from .package import Package, atomic_write, dump_json
 from .portability import NotMechanical, PathChange, path_changes, verify_mechanical
 from .schemas.common import now
@@ -400,11 +400,47 @@ def _port_notes(pkg: Package, spec: OriginalCodeSpec | None) -> list[str]:
     out = ["PORTED SCRIPTS", "", "Translations that were run instead of an author script whose runtime wasn't available. Each was reviewed and approved",
            "by a person; the translations are in ports/, the originals in inputs/ are unchanged.", ""]
     for e in ports:
-        lines = [line for rel in (e.ported_from, e.path) if pkg.path(rel).is_file() for line in decode(pkg.path(rel).read_bytes())[0].splitlines()]
+        rationale, approved_by = _port_text(pkg, e)
         out += [f"{e.id}  {e.path}", f"  original: {e.ported_from} {e.port_source_sha256}", f"  translation: {e.path} {e.port_sha256}",
-                f"  rationale: {_prose(e.port_rationale or '', lines)}",
-                f"  approved by: {_prose(e.port_approved_by or '', lines)}, {e.port_approved_at.isoformat() if e.port_approved_at else ''}", ""]
+                f"  rationale: {rationale}", f"  approved by: {approved_by}, {e.port_approved_at.isoformat() if e.port_approved_at else ''}", ""]
     return out
+
+
+PORT_CHANGED = "[withheld: the original or the translation changed since the approval]"
+
+
+def _port_text(pkg: Package, e) -> tuple[str, str]:
+    """(rationale, approved_by) of an approved translation without source lines. Only while both files are the approved ones:
+    the lines that are redacted are those on disk, so after a change a quoted line of the approved files could slip through."""
+    if port_problem(pkg, e):
+        return PORT_CHANGED, PORT_CHANGED
+    lines = [line for rel in (e.ported_from, e.path) if pkg.path(rel).is_file() for line in decode(pkg.path(rel).read_bytes())[0].splitlines()]
+    return _prose(e.port_rationale or "", lines), _prose(e.port_approved_by or "", lines)
+
+
+def disclosure(pkg: Package, spec: OriginalCodeSpec | None) -> dict[str, Any]:
+    """The approved patches and ported scripts for report.html, with the same rules as the notes: no source lines.
+    error: why repairs.json can't be read (the patches are then unknown, not absent)."""
+    try:
+        f = load(pkg)
+    except (ValueError, OSError) as e:
+        f, error = RepairsFile(), f"{FILE} can't be read: {str(e).splitlines()[0] if str(e) else type(e).__name__}"
+    else:
+        error = None
+    code = [line for p in f.patches for e in p.edits for line in (*e.expected_lines, *e.replacement_lines)]
+    patches = []
+    for p in sorted((p for p in f.patches if p.status == "approved"), key=lambda p: (p.target_file, p.id)):
+        lines = ", ".join(str(e.start_line) if e.start_line == e.end_line else f"{e.start_line}–{e.end_line}"
+                          for e in sorted(p.edits, key=lambda e: e.start_line))
+        patches.append({"id": p.id, "target_file": p.target_file, "lines": lines, "category": p.category, "output_changing": p.output_changing,
+                        "rationale": _prose(p.rationale, code), "attested_by": _prose(p.attested_by or "", code), "attested_at": p.attested_at,
+                        "file_sha256": p.file_sha256, "resulting_sha256": p.resulting_sha256})
+    ports = []
+    for e in [e for e in spec.entrypoints if e.ported_from and e.port_approved_by] if spec else []:
+        rationale, approved_by = _port_text(pkg, e)
+        ports.append({"id": e.id, "path": e.path, "ported_from": e.ported_from, "port_sha256": e.port_sha256, "port_source_sha256": e.port_source_sha256,
+                      "rationale": rationale, "approved_by": approved_by, "approved_at": e.port_approved_at, "changed": rationale == PORT_CHANGED})
+    return {"patches": patches, "ports": ports, "error": error}
 
 
 def write_reproduction_notes(pkg: Package) -> str | None:

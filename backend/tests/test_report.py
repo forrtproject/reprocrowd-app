@@ -27,7 +27,7 @@ def test_report_and_archive(client, pkg, tmp_path):
     html = client.get(P + "/report")
     assert html.headers["content-type"].startswith("text/html")
     text = html.text
-    assert "3/4</b> match (numbers at printed precision; text exactly)" in text and "✓ match" in text and "<svg" in text and "local file" in text
+    assert "3 of 4 results match the paper" in text and "at the precision printed in the paper, and text exactly" in text and "✓ match" in text and "<svg" in text and "local file" in text
     assert "<script>alert" not in text and "&lt;script&gt;alert(1)&lt;/script&gt;" in text  # paper/LLM text is escaped
 
     r = client.put(P + "/archive")
@@ -60,16 +60,16 @@ def test_report_names_added_files_and_survives_an_unknown_template(client, pkg):
     assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
     assert client.put(P + "/report", json={}).status_code == 201
     html = (root / "report.html").read_text()
-    assert "Changed inputs/scripts: none since the recorded run. Files added since the run: none." in html
+    assert "<li>Inputs and scripts: none</li><li>Files added: none</li>" in html
     legend = html.split('<p class="legend">')[1].split("</p>")[0]
     assert all(f">{s}</span>" in legend for s in ("match", "within", "deviation", "missing", "figure", "unparsable"))
-    assert "Re-run with <code>" in html and "Pipeline: Monolithic Python script, <code>" in html
+    assert "Re-run with <code>" in html and "<dt>Pipeline</dt><dd>Monolithic Python script · <code>" in html
 
     (root / "helper.py").write_text("x = 1\n")
     assert client.post(f"{P}:sync").status_code == 200  # registered as code: not in the run's snapshot
     assert client.put(P + "/report", json={}).status_code == 200
     html = (root / "report.html").read_text()
-    assert "Changed inputs/scripts: none since the recorded run. Files added since the run: helper.py." in html
+    assert "<li>Inputs and scripts: none</li><li>Files added: helper.py</li>" in html
 
     with Registry().get(pkg).edit() as m:
         next(r for r in m.resources if r.reprocrowd.kind == "script").reprocrowd.template = "retired-template"
@@ -78,7 +78,7 @@ def test_report_names_added_files_and_survives_an_unknown_template(client, pkg):
     r = client.put(P + "/report", json={})
     assert r.status_code == 200, r.text
     html = (root / "report.html").read_text()
-    assert "Pipeline: template unavailable (the master script&#39;s template isn&#39;t one this version of ReproCrowd knows), <code>command unknown</code>" in html
+    assert "<dd>template unavailable (the master script&#39;s template isn&#39;t one this version of ReproCrowd knows) · <code>command unknown</code>" in html
     assert "Re-run with" not in html and "The command to re-run it is unavailable" in html
 
 
@@ -112,8 +112,11 @@ def test_provenance_graph(client, pkg):
     assert "paper.pdf" not in svg and "paper.tei.xml" in svg
     assert 'data-from="t:' not in svg and all(f'data-node="t:T00{i}"' in svg for i in range(1, 5))
     # the trace of T001 reaches its text, the procedure, the data file and the sources
-    trace = html.split("<b>T001</b>")[1].split("</details>")[0]
-    assert "The effect was significant" in trace and "Load and clean" in trace and "everything" in trace
+    # each passage is printed once, in the appendix; the trace links to it
+    trace = html.split('<tr id="target-T001">')[1].split("</details>")[0]
+    assert 'href="#passage-ex-paper-tei-sec2.p1.s2"' in trace and "Load and clean" in trace and "everything" in trace
+    passages = html.split('<section id="passages"')[1].split("</section>")[0]
+    assert "The effect was significant" in passages and "Used by T001" in passages
     assert "inputs/data.csv" in trace and "fulltext/paper.tei.xml" in trace and "doi:10.1371/journal.pbio.1002106" in trace
     lineage = json.loads(html.split('id="lineage">')[1].split("</script>")[0])
     assert "in:inputs/data.csv" in lineage["t:T001"] and "paper" in lineage["t:T001"]
@@ -166,3 +169,30 @@ def test_symlinks_never_reach_the_archive(client, pkg, tmp_path):
     os.mkfifo(root / "outputs" / "schema.json")
     report = client.get(P + "/validation").json()
     assert any(e["resource"] == name and "outputs/schema.json is not a regular file" in e["message"] for e in report["errors"]), report
+
+
+def test_report_text_helpers():
+    """report.html renders free text as paragraphs and lists (escaped), and collapses target IDs into ranges."""
+    from reprocrowd.report import id_ranges, prose, shortdate, shorthash, status_groups
+
+    html = str(prose("Bottom line <b>here</b>.\nSecond line.\n\nWhat reproduced:\n- one\n- two & three\n\nTail."))
+    assert html == ('<p>Bottom line &lt;b&gt;here&lt;/b&gt;. Second line.</p>\n<p class="listhead">What reproduced</p>\n'
+                    '<ul><li>one</li><li>two &amp; three</li></ul>\n<p>Tail.</p>')
+    assert str(prose("")) == "" and str(prose(None)) == ""
+    assert id_ranges(["T003", "T001", "T002", "T007", "T009", "T010", "X"]) == ["T001–T003", "T007", "T009–T010", "X"]
+    assert status_groups({"T1": "unverifiable_blocked (comparison: missing)", "T2": "unverifiable_blocked", "T3": "match"}) == [
+        ("unverifiable_blocked", "∅ unverifiable / blocked", 2), ("match", "✓ match", 1)]
+    assert shortdate("2026-12-04T12:25:27.704681+00:00") == "4 Dec 2026, 12:25 UTC" and shorthash("sha256:abcdef0123456789") == "abcdef012345"
+
+
+def test_target_links_skip_removed_targets():
+    """A blocker can name a target that was removed when the targets were refrozen: only frozen targets are linked."""
+    from jinja2 import Environment, PackageLoader
+
+    from reprocrowd.report import id_ranges
+
+    env = Environment(loader=PackageLoader("reprocrowd", "templates"), autoescape=True)
+    env.filters["id_ranges"] = id_ranges
+    tpl = env.from_string('{% import "_report_macros.j2" as rm with context %}{{ rm.tid_links(ids) }}')
+    html = tpl.render(ids=["T001", "T002", "T003"], targets={"T002": 1, "T003": 1})
+    assert html == '<a href="#target-T002">T002–T003</a>, T001 <span class="sub">(no longer a target)</span>'
