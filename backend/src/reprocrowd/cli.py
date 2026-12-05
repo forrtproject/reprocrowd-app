@@ -662,14 +662,24 @@ def original_code_set(pkg: str, json_file: Path = typer.Argument(..., help="orig
 
 
 @oc.command("install-deps")
-def original_code_install_deps(pkg: str, r: str = typer.Option("", "--r", help="R packages, separated by commas"),
+def original_code_install_deps(pkg: str, r: str = typer.Option("", "--r", help="R packages (CRAN), separated by commas"),
+                               r_github: str = typer.Option("", "--r-github", help="GitHub R packages pinned to a commit (owner/repo@<commit SHA>), comma-separated; needs --allow-github"),
+                               allow_github: bool = typer.Option(False, "--allow-github", help="explicitly opt in to installing GitHub R packages after reviewing the repo"),
                                python: str = typer.Option("", "--python", help="Python packages, separated by commas (e.g. pandas,numpy==1.26.4)"),
                                from_discovery: bool = typer.Option(False, "--from-discovery", help="also what a scan of the inputs reports as missing"),
                                scope: Optional[str] = typer.Option(None, help="isolated (the package's own library) or global (your libraries); default: the service's setting"),
                                follow_: bool = typer.Option(True, "--follow/--detach", help="print the log until it ends")):
     """Install R and Python packages the authors' code needs (a job). Runs no author code; reports packages that don't exist."""
     names = {lang: [n.strip() for n in text.split(",") if n.strip()] for lang, text in (("r", r), ("python", python))}
-    start_job(pkg, {"type": "install_deps", **names, "from_discovery": from_discovery} | ({"scope": scope} if scope else {}), follow_)
+    gh_list = [n.strip() for n in r_github.split(",") if n.strip()]
+    body: dict[str, Any] = {**names, "from_discovery": from_discovery}
+    if gh_list:
+        body["r_github"] = gh_list
+    if allow_github:
+        body["allow_github"] = True
+    if scope:
+        body["scope"] = scope
+    start_job(pkg, {"type": "install_deps", **body}, follow_)
 
 
 @oc.command("assist")

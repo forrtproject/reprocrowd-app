@@ -169,6 +169,7 @@ class InstallDepsResult(Model):
     installed: dict[str, dict[str, str]] = Field(default_factory=lambda: {"r": {}, "python": {}}, description="language → package → version, of the packages this job installed")
     already_installed: dict[str, list[str]] = Field(default_factory=lambda: {"r": [], "python": []})
     unavailable: list[UnavailableDependency] = Field(default_factory=list, description="packages that don't exist or couldn't be installed, and why")
+    r_github: dict[str, str] = Field(default_factory=dict, description="R packages installed from GitHub: package → owner/repo@commit it was built from")
 
 
 class OriginalCodeAssistResult(Model):
