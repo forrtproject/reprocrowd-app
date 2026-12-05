@@ -223,6 +223,7 @@ def _environment(ctx: jobs.JobContext, runtime: dict[str, list[str] | None], pan
     workspace = scratch / "workspace"
     names = _installed_libraries(workspace, staged)
     versions: dict[str, dict[str, str]] = {"r": {}, "python": {}}
+    github: dict[str, dict[str, str]] = {"r": {}}
     python_version = r_version = None
 
     if python := runtime["python3"]:
@@ -260,11 +261,14 @@ print(json.dumps(result))
     if r := runtime["Rscript"]:
         code = ('cat(R.version.string, "\\n"); '
                 'for (p in commandArgs(TRUE)) { d <- suppressWarnings(packageDescription(p)); '
-                'if (!is.na(d[1L])) cat(p, d$Version, sep="\\t"); cat("\\n") }')
+                'if (!is.na(d[1L])) cat(p, d$Version, if (identical(d$RemoteType, "github")) '
+                'paste0(d$RemoteUsername, "/", d$RemoteRepo, "@", d$RemoteSha) else "", sep="\\t"); cat("\\n") }')
         raw = _probe(ctx, [*r, "--vanilla", "-e", code, *names["r"]], scratch, _with_r_lib(base | envs["Rscript"], attempt.libs))
         if raw:
             r_version, *installed = raw.splitlines()
-            versions["r"] = dict(line.split("\t", 1) for line in installed if "\t" in line)
+            rows = [line.split("\t") for line in installed if "\t" in line]
+            versions["r"] = {row[0]: row[1] for row in rows}
+            github["r"] = {row[0]: row[2] for row in rows if len(row) > 2 and row[2]}
     return {
         "os": platform.system(), "platform": platform.platform(),
         "python_version": python_version, "r_version": r_version,
@@ -274,6 +278,8 @@ print(json.dumps(result))
         "installed_libraries": versions,
         "dependency_install_scope": settings().run_dependency_install_scope,
         "isolated_libraries": {lang: deps.library_versions(lang, p) for lang, p in attempt.libs.items()},
+        # R packages installed from GitHub: name → owner/repo@commit (a version number alone doesn't tell two commits apart)
+        "r_github_packages": github["r"] | (deps.library_github_sources(attempt.libs["r"]) if "r" in attempt.libs else {}),
     }
 
 

@@ -93,6 +93,27 @@ def library_versions(language: str, folder: Path) -> dict[str, str]:
     return out
 
 
+def github_source(description: str) -> str | None:
+    """owner/repo@commit of an R package installed from GitHub (the Remote* fields that this installer and remotes write), else None."""
+    if _field(description, "RemoteType") != "github":
+        return None
+    owner, repo, sha = (_field(description, f) for f in ("RemoteUsername", "RemoteRepo", "RemoteSha"))
+    return f"{owner}/{repo}@{sha}" if owner and repo and sha else None
+
+
+def library_github_sources(folder: Path) -> dict[str, str]:
+    """name → owner/repo@commit of the R packages in a library folder that were installed from GitHub. Starts nothing."""
+    out: dict[str, str] = {}
+    for p in sorted(folder.glob("*/DESCRIPTION")):
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if (name := _field(text, "Package")) and (src := github_source(text)):
+            out[name] = src
+    return out
+
+
 def with_libs(env: Mapping[str, str], libs: Mapping[str, Path]) -> dict[str, str]:
     """``env`` with the isolated libraries ahead of the others. R: R_LIBS, which R searches before R_LIBS_USER, so that the user's
     default library stays in place."""
@@ -221,6 +242,12 @@ for (spec in specs) tryCatch({
   dcf <- read.dcf(file.path(dirs[[1]], "DESCRIPTION"))
   if (!all(c("Package", "Version") %in% colnames(dcf))) stop("the DESCRIPTION file names no Package or Version")
   package_version(dcf[1, "Version"])
+  # where it came from, in the fields remotes::install_github writes, so that runs can record the commit
+  repo <- strsplit(parts[[1]], "/", fixed = TRUE)[[1]]
+  dcf <- dcf[, !startsWith(colnames(dcf), "Remote"), drop = FALSE]
+  dcf <- cbind(dcf, RemoteType = "github", RemoteHost = "api.github.com", RemoteUsername = repo[[1]], RemoteRepo = repo[[2]],
+               RemoteRef = parts[[2]], RemoteSha = parts[[2]])
+  write.dcf(dcf, file.path(dirs[[1]], "DESCRIPTION"))
   src[[spec]] <- list(dir = dirs[[1]], pkg = dcf[1, "Package"], version = dcf[1, "Version"], deps = deps_of(dcf))
 }, error = function(e) fail(spec, paste("can't be read:", conditionMessage(e))))
 # two repositories with the same package: neither, since one would replace the other

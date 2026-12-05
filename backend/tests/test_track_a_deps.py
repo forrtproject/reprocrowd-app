@@ -256,12 +256,14 @@ def python_library(pkg, name="rcdemo", version="1.2"):
     return lib
 
 
-def r_library(pkg, tmp_path, name="rcdemo", version="1.2"):
-    """A real R package, built and installed offline."""
+def r_library(pkg, tmp_path, name="rcdemo", version="1.2", github=None):
+    """A real R package, built and installed offline; github: owner/repo@sha it says it came from."""
     require_r()
     src = tmp_path / "rsrc" / name
     (src / "R").mkdir(parents=True)
-    (src / "DESCRIPTION").write_text(f"Package: {name}\nVersion: {version}\nTitle: T\nDescription: D.\nAuthor: A\nMaintainer: A <a@example.org>\nLicense: MIT\n")
+    (src / "DESCRIPTION").write_text(f"Package: {name}\nVersion: {version}\nTitle: T\nDescription: D.\nAuthor: A\nMaintainer: A <a@example.org>\nLicense: MIT\n"
+                                     + (f"RemoteType: github\nRemoteUsername: {github.split('/')[0]}\nRemoteRepo: {github.split('/')[1].split('@')[0]}\n"
+                                        f"RemoteSha: {github.split('@')[1]}\n" if github else ""))
     (src / "NAMESPACE").write_text("export(answer)\n")
     (src / "R/a.R").write_text("answer <- function() 42\n")
     lib = deps.make_isolated_lib(pkg, "r")
@@ -375,7 +377,7 @@ Path('res.csv').write_text(f'n\\n{{rcdemo.VALUE}}\\n')
 def test_r_library_is_read_only_in_the_sandbox(client, pkg_a, tmp_path):
     if not sandbox.probe_sandbox().available:
         pytest.skip("no OS sandbox on this machine")
-    lib = r_library(pkg_a, tmp_path)
+    lib = r_library(pkg_a, tmp_path, github=f"o/rcdemo@{SHA}")
     code = f"""
 library(rcdemo)
 stopifnot(startsWith(normalizePath(find.package("rcdemo")), {json.dumps(str(lib))}))
@@ -388,6 +390,7 @@ write.csv(data.frame(n = answer()), "res.csv", row.names = FALSE)
     assert job["status"] == "succeeded", pkg_a.path(job["stdout"]).read_text()
     env = job["result"]["environment_snapshot"]
     assert env["isolated_libraries"] == {"r": {"rcdemo": "1.2"}} and env["installed_libraries"]["r"] == {"rcdemo": "1.2"}
+    assert env["r_github_packages"] == {"rcdemo": f"o/rcdemo@{SHA}"}  # the commit, not only the version
     assert not (lib / "new").exists()
 
 
@@ -522,3 +525,8 @@ assign("download.file", function(url, destfile, ...) {{
     assert "needs parent (>= 9.0)" in failed[specs[2]] and "invalid version" in failed[specs[3]] and "R CMD INSTALL ended" in failed[specs[4]]
     assert out.index(f"RC-GH-OK\t{specs[6]}") < out.index(f"RC-GH-OK\t{specs[5]}")
     assert sorted(p.name for p in lib.iterdir() if not p.name.startswith("00")) == ["child", "parent"]
+    # the commit is stamped where remotes puts it, so runs can record it
+    assert deps.library_github_sources(lib) == {"child": f"o/child@{SHA}", "parent": f"o/parent@{SHA}"}
+    meta = subprocess.run([*rscript, "--vanilla", "-e", f'd <- packageDescription("child", lib.loc = "{lib.as_posix()}"); cat(d$RemoteType, d$RemoteSha)'],
+                          capture_output=True, text=True, timeout=60).stdout
+    assert meta == f"github {SHA}"
