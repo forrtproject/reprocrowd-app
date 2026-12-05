@@ -505,7 +505,7 @@ def test_github_installer_with_r(tmp_path):
         ("toonew", "Package: toonew\nVersion: 1.0\nImports: parent (>= 9.0)\n", None),
         ("badmin", "Package: badmin\nVersion: 1.0\nImports: parent (>= not.a.version)\n", None),
         ("broken", "Package: broken\nVersion: 1.0\n", "this is not R ((\n"),
-        ("child", "Package: child\nVersion: 1.0\nImports: parent (>= 0.5)\n", 'importFrom(parent, f)\n'),
+        ("child", "Package: child\nVersion: 1.0\nImports: parent (>= 0.5)\nRemotes: o/parent\n", 'importFrom(parent, f)\n'),
         ("parent", "Package: parent\nVersion: 0.5\n", None), ("alsocran", "Package: lonely\nVersion: 1.0\n", None)]:
         _r_package(archives, repo, desc, *([ns] if ns else []))
     mock = f'''ns <- asNamespace("utils"); unlockBinding("download.file", ns)
@@ -527,6 +527,8 @@ assign("download.file", function(url, destfile, ...) {{
     assert sorted(p.name for p in lib.iterdir() if not p.name.startswith("00")) == ["child", "parent"]
     # the commit is stamped where remotes puts it, so runs can record it
     assert deps.library_github_sources(lib) == {"child": f"o/child@{SHA}", "parent": f"o/parent@{SHA}"}
+    assert deps.github_source("RemoteType: github\nRemoteUsername: o\nRemoteRepo: r\nRemoteSha: main\n") is None  # not a commit
     meta = subprocess.run([*rscript, "--vanilla", "-e", f'd <- packageDescription("child", lib.loc = "{lib.as_posix()}"); cat(d$RemoteType, d$RemoteSha)'],
                           capture_output=True, text=True, timeout=60).stdout
     assert meta == f"github {SHA}"
+    assert "Remotes: o/parent" in (lib / "child" / "DESCRIPTION").read_text()  # the package's own field stays

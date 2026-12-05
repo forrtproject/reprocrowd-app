@@ -268,7 +268,7 @@ print(json.dumps(result))
             r_version, *installed = raw.splitlines()
             rows = [line.split("\t") for line in installed if "\t" in line]
             versions["r"] = {row[0]: row[1] for row in rows}
-            github["r"] = {row[0]: row[2] for row in rows if len(row) > 2 and row[2]}
+            github["r"] = {row[0]: row[2] for row in rows if len(row) > 2 and deps.GITHUB_SPEC.fullmatch(row[2])}
     return {
         "os": platform.system(), "platform": platform.platform(),
         "python_version": python_version, "r_version": r_version,

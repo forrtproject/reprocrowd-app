@@ -94,11 +94,13 @@ def library_versions(language: str, folder: Path) -> dict[str, str]:
 
 
 def github_source(description: str) -> str | None:
-    """owner/repo@commit of an R package installed from GitHub (the Remote* fields that this installer and remotes write), else None."""
+    """owner/repo@commit of an R package installed from GitHub (the Remote* fields that this installer and remotes write), else None:
+    also when they don't name a repository and a full commit SHA."""
     if _field(description, "RemoteType") != "github":
         return None
     owner, repo, sha = (_field(description, f) for f in ("RemoteUsername", "RemoteRepo", "RemoteSha"))
-    return f"{owner}/{repo}@{sha}" if owner and repo and sha else None
+    spec = f"{owner}/{repo}@{sha}"
+    return spec if owner and repo and sha and GITHUB_SPEC.fullmatch(spec) else None
 
 
 def library_github_sources(folder: Path) -> dict[str, str]:
@@ -244,7 +246,7 @@ for (spec in specs) tryCatch({
   package_version(dcf[1, "Version"])
   # where it came from, in the fields remotes::install_github writes, so that runs can record the commit
   repo <- strsplit(parts[[1]], "/", fixed = TRUE)[[1]]
-  dcf <- dcf[, !startsWith(colnames(dcf), "Remote"), drop = FALSE]
+  dcf <- dcf[, !(colnames(dcf) %in% c("RemoteType", "RemoteHost", "RemoteUsername", "RemoteRepo", "RemoteRef", "RemoteSha", "RemoteSubdir")), drop = FALSE]
   dcf <- cbind(dcf, RemoteType = "github", RemoteHost = "api.github.com", RemoteUsername = repo[[1]], RemoteRepo = repo[[2]],
                RemoteRef = parts[[2]], RemoteSha = parts[[2]])
   write.dcf(dcf, file.path(dirs[[1]], "DESCRIPTION"))
