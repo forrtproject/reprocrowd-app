@@ -21,7 +21,7 @@ Order: the deterministic headline, the opt-in interpretive assessment (if any), 
 <p class="kicker">Computational reproduction report</p>
 <h1>{{ title }}</h1>
 <p class="byline">{% if authors %}<span>{{ authors }}</span>{% endif %}{% for k, v in identifiers.items() %}<span>{{ k }} {% if k == "doi" %}<a href="https://doi.org/{{ v }}">{{ v }}</a>{% else %}{{ v }}{% endif %}</span>{% endfor %}</p>
-<p class="byline"><span>{% if track_a %}Track A · authors' original code{% elif evidence.track == "recreation" %}Track B · recreation from the paper{% else %}Track unspecified (older package){% endif %}</span><span>Generated {{ generated_at|shortdate }} by ReproCrowd</span>{% if interpretation is not none %}<span>Includes an LLM-assisted interpretive assessment</span>{% endif %}</p>
+<p class="byline"><span>{% if track_a %}Track A · authors' original code{% elif evidence.track == "recreation" %}Track B · recreation from the paper{% else %}Track unspecified (older package){% endif %}</span><span>Generated {{ generated_at|shortdate }} by ReproCrowd</span>{% if interpretation is not none %}<!--rc:interpretation--><span>Includes an LLM-assisted interpretive assessment</span><!--/rc:interpretation-->{% endif %}</p>
 <nav class="toc" aria-label="Contents"><ol>{% for a, l, c in toc %}<li{% if c %} class="{{ c }}"{% endif %}><a href="#{{ a }}">{{ l }}</a></li>{% endfor %}</ol></nav>
 </header>
 

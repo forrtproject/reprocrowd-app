@@ -8276,6 +8276,7 @@
           "report"
         ],
         "summary": "The report (HTML)",
+        "description": "report.html; an interpretive assessment that was removed or no longer matches the package is left out of the response.",
         "operationId": "get_report_v1_packages__pkg__report_get",
         "security": [
           {
@@ -8297,12 +8298,19 @@
         ],
         "responses": {
           "200": {
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "401": {
             "content": {
               "application/problem+json": {},
-              "application/json": {
+              "text/html": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -8313,7 +8321,7 @@
           "422": {
             "content": {
               "application/problem+json": {},
-              "application/json": {
+              "text/html": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -8324,7 +8332,7 @@
           "409": {
             "content": {
               "application/problem+json": {},
-              "application/json": {
+              "text/html": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -8404,6 +8412,17 @@
               }
             },
             "description": "`not_found`: No such resource"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {},
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "`interpretation_invalid`: interpretation.json can't be read; regenerate or remove it"
           }
         }
       },
@@ -8535,7 +8554,7 @@
           "report"
         ],
         "summary": "Remove the opt-in interpretive assessment",
-        "description": "Deletes `interpretation.json` and refreshes `report.html` without it. Never alters `comparison.json` or `verdict.json`.",
+        "description": "Deletes `interpretation.json` and takes the assessment out of `report.html`, also when the report itself is out of date. Never alters `comparison.json` or `verdict.json`.",
         "operationId": "delete_interpretation_v1_packages__pkg__interpretation_delete",
         "security": [
           {
@@ -12311,6 +12330,54 @@
         ],
         "title": "CheckResult"
       },
+      "CitedEvidence": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "paper",
+              "run_log",
+              "comparison",
+              "verdict",
+              "script",
+              "reproduction_notes",
+              "original_code",
+              "evidence"
+            ],
+            "title": "Source",
+            "description": "which artifact this evidence comes from"
+          },
+          "locator": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Locator",
+            "description": "concrete locator, e.g. 'T046', 'ex-paper:sec3.p2.s1', 'run.log:L12-L16', 'E01', 'REPRODUCTION-NOTES.txt'"
+          },
+          "quote": {
+            "type": "string",
+            "maxLength": 600,
+            "minLength": 1,
+            "title": "Quote",
+            "description": "concise verbatim excerpt or concrete observed value/diagnostic from the cited source"
+          },
+          "verbatim": {
+            "type": "boolean",
+            "title": "Verbatim",
+            "description": "the quote appears word for word (ignoring case, spacing and quote marks; parts joined by '…') in the context sent to the model; false: a paraphrase or a combination, not checked against the source"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "locator",
+          "quote",
+          "verbatim"
+        ],
+        "title": "CitedEvidence",
+        "description": "Stored citation, checked by the backend against the context the model was sent."
+      },
       "ClaimAssessment": {
         "properties": {
           "title": {
@@ -12387,12 +12454,11 @@
           },
           "evidence": {
             "items": {
-              "$ref": "#/components/schemas/EvidenceExcerpt"
+              "$ref": "#/components/schemas/CitedEvidence"
             },
             "type": "array",
             "minItems": 1,
-            "title": "Evidence",
-            "description": "at least one concrete grounded evidence citation"
+            "title": "Evidence"
           },
           "deterministic_statuses": {
             "additionalProperties": {
@@ -14499,49 +14565,6 @@
         "title": "EntrypointSpec",
         "description": "A script to run: the authors' own, or (``ported_from``) a translation of one whose runtime isn't available, kept under\nports/. The four ``port_approved_*``/``port_*sha256`` fields are the server's: only POST …/ports/{id}:approve sets them, and\nsaving the configuration keeps them only while the translation, the original and the rationale are the approved ones."
       },
-      "EvidenceExcerpt": {
-        "properties": {
-          "source": {
-            "type": "string",
-            "enum": [
-              "paper",
-              "run_log",
-              "comparison",
-              "verdict",
-              "script",
-              "reproduction_notes",
-              "original_code",
-              "evidence",
-              "artifact"
-            ],
-            "title": "Source",
-            "description": "which artifact this evidence comes from"
-          },
-          "locator": {
-            "type": "string",
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Locator",
-            "description": "concrete locator, e.g. 'T046', 'ex-paper:sec3.p2.s1', 'run.log:L12-L16', 'E01', 'REPRODUCTION-NOTES.txt'"
-          },
-          "quote": {
-            "type": "string",
-            "maxLength": 600,
-            "minLength": 1,
-            "title": "Quote",
-            "description": "concise verbatim excerpt or concrete observed value/diagnostic from the cited source"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "source",
-          "locator",
-          "quote"
-        ],
-        "title": "EvidenceExcerpt",
-        "description": "A grounded citation to a specific artifact, log line, target row, or passage in the package."
-      },
       "ExecutionEvidence": {
         "properties": {
           "schema_version": {
@@ -15177,7 +15200,7 @@
           },
           "evidence": {
             "items": {
-              "$ref": "#/components/schemas/EvidenceExcerpt"
+              "$ref": "#/components/schemas/CitedEvidence"
             },
             "type": "array",
             "minItems": 1,
@@ -16498,6 +16521,18 @@
               }
             ],
             "title": "Compare Threshold"
+          },
+          "context_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context Sha256",
+            "description": "hash of the evidence sent to the model (paper excerpts, targets, comparison, verdict, execution evidence, scripts, plan, log): any change to it makes the interpretation stale"
           },
           "created_at": {
             "type": "string",
@@ -18212,7 +18247,7 @@
           },
           "evidence": {
             "items": {
-              "$ref": "#/components/schemas/EvidenceExcerpt"
+              "$ref": "#/components/schemas/CitedEvidence"
             },
             "type": "array",
             "minItems": 1,
@@ -20143,7 +20178,7 @@
           },
           "evidence": {
             "items": {
-              "$ref": "#/components/schemas/EvidenceExcerpt"
+              "$ref": "#/components/schemas/CitedEvidence"
             },
             "type": "array",
             "title": "Evidence"

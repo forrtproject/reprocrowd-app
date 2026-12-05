@@ -103,7 +103,8 @@ def _new_call_folder(pkg: Package, task: str) -> tuple[str, Path]:
 
 
 def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, template: str, instructions: str, read_files: bool = False,
-        schema: str | None = None, model: str | None = None) -> LlmCall:
+        schema: str | None = None, model: str | None = None, cwd: Path | None = None) -> LlmCall:
+    """``cwd``: where the CLI starts; default the package folder."""
     name, p, argv, structured = command(profile_name, read_files=read_files, schema=schema, model=model)
     used_model = model if model is not None else p.model
     call_id, folder = _new_call_folder(pkg, task)
@@ -121,7 +122,8 @@ def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, templ
 
     try:
         # PWD follows cwd: some CLIs (OpenCode) resolve relative paths from $PWD, which would otherwise be the service's folder.
-        proc = subprocess.Popen(resolve_argv(argv), cwd=pkg.root, env={**childenv.for_cli(argv, p.env_pass), **ISOLATION_ENV, "PWD": str(pkg.root)}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        start = cwd or pkg.root
+        proc = subprocess.Popen(resolve_argv(argv), cwd=start, env={**childenv.for_cli(argv, p.env_pass), **ISOLATION_ENV, "PWD": str(start)}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, encoding="utf-8", errors="replace", start_new_session=True)
     except OSError as e:
         record("", str(e), None)

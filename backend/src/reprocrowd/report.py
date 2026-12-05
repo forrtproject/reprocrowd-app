@@ -6,6 +6,7 @@ from a package that passes validation, and its hash is recorded in the manifest 
 """
 from __future__ import annotations
 
+import logging
 import re
 import zipfile
 from datetime import datetime
@@ -40,6 +41,7 @@ from .scripts import current_template
 from .validation import validate_package
 
 REPORT = "report.html"
+log = logging.getLogger(__name__)
 COMPARISON = "comparison.json"
 ARCHIVE_DIR = "archive"
 
@@ -161,15 +163,83 @@ def _interpretation_context(pkg: Package, cmp: Comparison | None, v: PackageVerd
     return (None, reason) if stale else (saved, None)
 
 
+_INTERP_BLOCK = re.compile(r"<!--rc:interpretation-->(.*?)<!--/rc:interpretation-->", re.S)
+
+
+def has_live_interpretation(html: str) -> bool:
+    """report.html shows an assessment (not only the out-of-date notice)."""
+    return any('class="ai"' in m[1] for m in _INTERP_BLOCK.finditer(html))
+
+
+def strip_interpretation(html: str, reason: str) -> str:
+    """report.html without the assessment: the section becomes a notice (same id and number, so the contents still link to it)."""
+    def notice(m: re.Match) -> str:
+        if "<section" not in m[1]:
+            return ""  # the byline
+        num = re.search(r'<span class="num">(\d+)</span>', m[1])
+        return ('<!--rc:interpretation--><section id="interpretive-assessment" class="ai stale">'
+                '<p class="ai-kicker">Interpretive assessment · withdrawn</p>'
+                f'<h2>{num[0] if num else ""}Interpretive assessment</h2><p class="ai-label">{escape(reason)} '
+                'The LLM-assisted assessment is not shown.</p></section><!--/rc:interpretation-->')
+    return _INTERP_BLOCK.sub(notice, html)
+
+
+def withdraw_interpretation(pkg: Package, reason: str) -> None:
+    """Take the assessment out of report.html on disk, by text: it works when the report can't be re-rendered (report_stale)."""
+    with pkg.locked():
+        p = pkg.path(REPORT)
+        m = pkg.load()
+        if m.get("report") and p.is_file() and has_live_interpretation(html := p.read_text(encoding="utf-8")):
+            with pkg.edit() as m:
+                _put_report(pkg, m, strip_interpretation(html, reason))
+
+
+def _withdrawal(pkg: Package) -> str | None:
+    """Why the assessment in report.html must not be shown; None while it is the current one."""
+    try:
+        saved = interpretation.load(pkg)
+    except ValueError:
+        return f"{interpretation.FILE} can't be read."
+    if saved is None:
+        return "The interpretive assessment was removed."
+    stale, reason = interpretation.staleness(pkg, saved)
+    return f"{reason[0].upper()}{reason[1:]}." if stale and reason else None
+
+
+def served_html(pkg: Package) -> str:
+    """report.html as served: an assessment that was removed, or no longer matches the package, is left out (in this response;
+    the file itself is rewritten by reconcile_interpretation, a new report or a new assessment)."""
+    html = pkg.path(REPORT).read_text(encoding="utf-8")
+    if has_live_interpretation(html) and (why := _withdrawal(pkg)):
+        return strip_interpretation(html, why)
+    return html
+
+
+def reconcile_interpretation(pkg: Package) -> None:
+    """After a change that can make the assessment out of date (a finished job, a figure attestation): take it out of
+    report.html on disk as well. Never raises: the served report and the archive check it again."""
+    try:
+        with pkg.locked():
+            p = pkg.path(REPORT)
+            if p.is_file() and has_live_interpretation(p.read_text(encoding="utf-8")) and (why := _withdrawal(pkg)):
+                withdraw_interpretation(pkg, why)
+    except Exception:
+        log.exception("could not reconcile report.html with interpretation.json")
+
+
 def _last_run(pkg: Package):
     return evidence.latest_run(pkg)
 
 
 def write_report(pkg: Package, st: CompareSettings) -> dict[str, Any]:
     jobs.ensure_idle(pkg)
-    if pkg.load().reprocrowd.track == "original_code":
-        with pkg.locked():
+    with pkg.locked():  # also against a concurrent change of interpretation.json (generate, delete)
+        if pkg.load().reprocrowd.track == "original_code":
             return _write_original_code(pkg, st)
+        return _write_recreation(pkg, st)
+
+
+def _write_recreation(pkg: Package, st: CompareSettings) -> dict[str, Any]:
     tpl = current_template(pkg)
     cmp = comparison(pkg, st)  # raises script_missing / results_missing
     execution = evidence.write(pkg)
@@ -426,7 +496,8 @@ def write_archive(pkg: Package) -> ArchiveInfo:
         if not m.get("report"):
             raise conflict("report_missing", "create the report first (PUT …/report)")
         cmp, v = recorded(pkg)
-        interpretation.require_current_if_present(pkg, cmp=cmp, v=v)
+        if interpretation.require_current_if_present(pkg, cmp=cmp, v=v) is None and has_live_interpretation(pkg.path(REPORT).read_text(encoding="utf-8")):
+            raise conflict("report_stale", "report.html shows an interpretive assessment that was removed; regenerate the report before archiving")
         report = validate_package(pkg)
         if not report.valid:
             raise conflict("package_invalid", "the package doesn't validate; fix it before archiving",

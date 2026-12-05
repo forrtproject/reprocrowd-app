@@ -136,6 +136,11 @@ def test_track_b_interpretation_lifecycle_isolation_and_archive(client, pkg, tmp
         lics = {e["path"]: e for e in json.loads(z.read("licenses.json"))["files"]}
         assert lics["interpretation.json"]["license"] == "CC-BY-4.0"
         assert "quote" in lics["interpretation.json"]["note"]
+    # the pilots repository's copier (pilot_copy.py, mirrored there) accepts an archive that carries an assessment
+    from reprocrowd.pilot_copy import _from_zip
+
+    summary, _ = _from_zip((root / arc.json()["path"]).read_bytes())
+    assert "match" in summary  # not refused
 
     # Changing comparison settings makes interpretation stale: hidden from report.html and blocks archiving.
     rep2 = client.put(p + "/report", json={"threshold": 10})
@@ -266,7 +271,8 @@ def test_track_a_privacy_excludes_repairs_source_and_sanitizes_paths(confined, p
         confined,
         pkg_a,
         tmp_path,
-        {"a.py": f"{secret_source}\nfrom pathlib import Path\nPath('res.csv').write_text('n\\n1.23\\n')\n"},
+        {"a.py": f"{secret_source}\nfrom pathlib import Path\nPath('res.csv').write_text('n\\n1.23\\n')\n"
+                 "Path('participants.csv').write_text('id,score\\nP0001,PARTICIPANT_ROW_7\\n')\nprint('ECHOED_AUTHOR_DATA')\n"},
         targets=[target("1.23")],
         mappings=[mapping("T001", artifact_relpath="res.csv", selector={"row": 1, "col": "n"})],
     )
@@ -288,6 +294,8 @@ def test_track_a_privacy_excludes_repairs_source_and_sanitizes_paths(confined, p
     assert "REPRODUCTION-NOTES.txt" in pv["prompt"]
     assert "P01" in pv["prompt"]
     assert secret_source not in pv["prompt"]
+    # only what the archive publishes: not the authors' other outputs, not their run log
+    assert "PARTICIPANT_ROW_7" not in pv["prompt"] and "ECHOED_AUTHOR_DATA" not in pv["prompt"]
 
     # Custom fake LLM echoing pkg_a.root inside an evidence quote: must be sanitized out in stored JSON.
     script = (
@@ -335,6 +343,14 @@ def test_context_includes_table_cell_diffs_notes_and_rerun_staleness(client, pkg
     got = client.get(p + "/interpretation").json()
     assert got["stale"] is True and "different run" in (got["stale_reason"] or "")
     problem(client.put(p + "/interpretation", json={}), 409, "report_stale")
+    # the stale prose is gone from the served report and, after the run, from the file too (same id, so the contents still link)
+    served, on_disk = client.get(p + "/report").text, (root / "report.html").read_text()
+    for html in (served, on_disk):
+        assert "Opt-in · LLM-assisted" not in html and "Interpretive assessment · withdrawn" in html and 'id="interpretive-assessment"' in html
+    # removal works although the deterministic report is out of date (it can't be re-rendered)
+    problem(client.put(p + "/archive"), 409, "report_stale")
+    assert client.delete(p + "/interpretation").status_code == 204
+    assert "Opt-in · LLM-assisted" not in (root / "report.html").read_text()
 
 
 def test_interpretation_placement_and_title_fallback(client, pkg, confined, pkg_a, tmp_path, monkeypatch):
@@ -383,3 +399,58 @@ def test_interpretation_placement_and_title_fallback(client, pkg, confined, pkg_
         < html_a.index('<section id="targets">')
         < html_a.index('<section id="code"')
     )
+
+
+def test_evidence_change_makes_it_stale_and_served_report_drops_it(client, pkg, monkeypatch):
+    """The basis covers the evidence the model was sent: a script edit that changes nothing else still makes the assessment stale."""
+    root, p = _track_b_with_report(client, pkg)
+    assert client.put(p + "/interpretation", json={}).status_code == 201
+    assert client.get(p + "/interpretation").json()["stale"] is False  # writing interpretation.json doesn't change its own basis
+    assert "Opt-in · LLM-assisted" in client.get(p + "/report").text
+    (root / "analysis.py").write_text((root / "analysis.py").read_text() + "\n# a comment the model would now see\n")
+    got = client.get(p + "/interpretation").json()
+    assert got["stale"] is True and "evidence it was based on changed" in got["stale_reason"]
+    served = client.get(p + "/report").text
+    assert "Opt-in · LLM-assisted" not in served and "withdrawn" in served
+    assert "Opt-in · LLM-assisted" in (root / "report.html").read_text()  # a GET doesn't write
+
+
+def test_citations_are_checked_against_what_was_sent(client, pkg, monkeypatch):
+    root, p = _track_b_with_report(client, pkg)
+
+    def profile(name, evidence):
+        out = {"overall_assessment": "conclusions_supported", "executive_summary": "Fine.", "false_assurance_flags": [], "paper_error_candidates": [],
+               "scope_and_limitations": [], "claim_assessments": [{
+                   "title": "t", "target_ids": ["T001"], "reproducibility": "reproduced_minor_difference", "category": "minor_rounding_or_precision", "impact": "negligible",
+                   "affects_headline_conclusion": False, "explanation": "e", "paper_refs": [], "evidence": evidence}]}
+        script = f"import sys; sys.stdin.read(); print({json.dumps(json.dumps(out))})"
+        monkeypatch.setitem(settings().llm_profiles, name, LlmProfile(argv=[sys.executable, "-c", script], timeout_s=30, output="text"))
+
+    profile("ghost", [{"source": "run_log", "locator": "run.log:L99999 and T777", "quote": "x"}])
+    e = problem(client.put(p + "/interpretation", json={"profile": "ghost"}), 422, "llm_output_invalid")
+    assert any("T777" in m for m in e["errors"]) and any("L99999" in m for m in e["errors"]), e
+    profile("quotes", [{"source": "comparison", "locator": "T001", "quote": "**T001**"},
+                       {"source": "comparison", "locator": "T001", "quote": "the effect was enormous and unprecedented"}])
+    ev = client.put(p + "/interpretation", json={"profile": "quotes"}).json()["interpretation"]["claim_assessments"][0]["evidence"]
+    assert [x["verbatim"] for x in ev] == [True, False]
+    assert "paraphrase, not verbatim" in (root / "report.html").read_text()
+
+
+def test_unreadable_interpretation_is_reported_and_removable(client, pkg):
+    root, p = _track_b_with_report(client, pkg)
+    assert client.put(p + "/interpretation", json={}).status_code == 201
+    (root / "interpretation.json").write_text("{")
+    problem(client.get(p + "/interpretation"), 409, "interpretation_invalid")
+    assert "Opt-in · LLM-assisted" not in client.get(p + "/report").text
+    assert client.delete(p + "/interpretation").status_code == 204
+    problem(client.get(p + "/interpretation"), 404, "not_found")
+
+
+def test_prompt_budgets_hold_at_the_edges():
+    from reprocrowd.interpretation import _truncate_head_tail
+
+    for budget in (0, 10, 50, 120, 1_000):
+        for n in (0, 49, 51, 1_000, 100_000):
+            out = _truncate_head_tail("x" * n, budget)
+            assert len(out) <= max(budget, 0) or n <= budget, (budget, n, len(out))
+    assert _truncate_head_tail("a" * 600 + "b" * 600, 300).startswith("a") and _truncate_head_tail("a" * 600 + "b" * 600, 300).endswith("b")

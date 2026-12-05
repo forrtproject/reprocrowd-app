@@ -282,6 +282,9 @@ def _settle(pkg: Package, key: str, job: Job) -> None:
     job.finished_at = now()
     try:
         save(pkg, job)
+        from . import report  # a run (or any job) can leave the opt-in assessment in report.html out of date
+
+        report.reconcile_interpretation(pkg)
     finally:
         with _guard:
             _procs.pop(key, None)

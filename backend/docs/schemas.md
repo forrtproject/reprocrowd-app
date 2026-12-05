@@ -1323,6 +1323,17 @@ interpretation.json: opt-in LLM-assisted interpretive assessment layered on top 
 | `paper_error_candidates` | list of [PaperErrorCandidate](#papererrorcandidate) |  |  |
 | `scope_and_limitations` | list of [ScopeNote](#scopenote) |  |  |
 
+### CitedEvidence
+
+Stored citation, checked by the backend against the context the model was sent.
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `source` | `"paper"` \| `"run_log"` \| `"comparison"` \| `"verdict"` \| `"script"` \| `"reproduction_notes"` \| `"original_code"` \| `"evidence"` | yes | which artifact this evidence comes from |
+| `locator` | string | yes | concrete locator, e.g. 'T046', 'ex-paper:sec3.p2.s1', 'run.log:L12-L16', 'E01', 'REPRODUCTION-NOTES.txt' |
+| `quote` | string | yes | concise verbatim excerpt or concrete observed value/diagnostic from the cited source |
+| `verbatim` | boolean | yes | the quote appears word for word (ignoring case, spacing and quote marks; parts joined by '…') in the context sent to the model; false: a paraphrase or a combination, not checked against the source |
+
 ### ClaimAssessment
 
 Stored claim assessment enriched with backend-recorded deterministic statuses.
@@ -1337,18 +1348,8 @@ Stored claim assessment enriched with backend-recorded deterministic statuses.
 | `affects_headline_conclusion` | boolean | yes | true if this changes, undermines, or leaves unsupported a core headline claim of the paper |
 | `explanation` | string | yes | grounded explanation of why the claim did not reproduce or diverged, and why its impact is rated as above |
 | `paper_refs` | list of [Ref](#ref) |  | paper passages cited (extraction name + passage id) |
-| `evidence` | list of [EvidenceExcerpt](#evidenceexcerpt) | yes | at least one concrete grounded evidence citation |
+| `evidence` | list of [CitedEvidence](#citedevidence) | yes |  |
 | `deterministic_statuses` | map of string |  | backend-populated map of target_id → recorded deterministic status (from comparison.json and/or verdict.json) |
-
-### EvidenceExcerpt
-
-A grounded citation to a specific artifact, log line, target row, or passage in the package.
-
-| Field | Type | Req. | Description |
-|---|---|---|---|
-| `source` | `"paper"` \| `"run_log"` \| `"comparison"` \| `"verdict"` \| `"script"` \| `"reproduction_notes"` \| `"original_code"` \| `"evidence"` \| `"artifact"` | yes | which artifact this evidence comes from |
-| `locator` | string | yes | concrete locator, e.g. 'T046', 'ex-paper:sec3.p2.s1', 'run.log:L12-L16', 'E01', 'REPRODUCTION-NOTES.txt' |
-| `quote` | string | yes | concise verbatim excerpt or concrete observed value/diagnostic from the cited source |
 
 ### FalseAssuranceFlag
 
@@ -1362,7 +1363,7 @@ Stored false-assurance caveat enriched with backend-recorded deterministic statu
 | `impact` | `"material"` \| `"qualifying"` \| `"negligible"` \| `"undetermined"` | yes |  |
 | `explanation` | string | yes | why the apparent numeric match/tolerance hides a meaningful caveat |
 | `paper_refs` | list of [Ref](#ref) |  |  |
-| `evidence` | list of [EvidenceExcerpt](#evidenceexcerpt) | yes |  |
+| `evidence` | list of [CitedEvidence](#citedevidence) | yes |  |
 | `deterministic_statuses` | map of string |  | backend-populated map of target_id → recorded deterministic status |
 
 ### InterpretationBasis
@@ -1382,6 +1383,7 @@ Deterministic artifacts this interpretation was generated from; any drift makes 
 | `run_job_id` | string \| null |  |  |
 | `compare_rounding` | `"reported"` \| integer \| null |  |  |
 | `compare_threshold` | number \| null |  |  |
+| `context_sha256` | string \| null |  | hash of the evidence sent to the model (paper excerpts, targets, comparison, verdict, execution evidence, scripts, plan, log): any change to it makes the interpretation stale |
 | `created_at` | string (date-time) | yes |  |
 
 ### InterpretationProvenance
@@ -1412,7 +1414,7 @@ Stored paper-error candidate enriched with backend-recorded deterministic status
 | `evidence_of_error` | string | yes | concrete internal contradiction or computational evidence (e.g. estimate outside paper's own CI, prose vs table mismatch, arithmetic impossibility) |
 | `impact` | `"material"` \| `"qualifying"` \| `"negligible"` \| `"undetermined"` | yes |  |
 | `paper_refs` | list of [Ref](#ref) |  |  |
-| `evidence` | list of [EvidenceExcerpt](#evidenceexcerpt) | yes |  |
+| `evidence` | list of [CitedEvidence](#citedevidence) | yes |  |
 | `deterministic_statuses` | map of string |  | backend-populated map of target_id → recorded deterministic status |
 
 ### ScopeNote
@@ -1426,7 +1428,7 @@ Stored scope/limitation note.
 | `impact` | `"material"` \| `"qualifying"` \| `"negligible"` \| `"undetermined"` | yes |  |
 | `target_ids` | list of string |  |  |
 | `paper_refs` | list of [Ref](#ref) |  |  |
-| `evidence` | list of [EvidenceExcerpt](#evidenceexcerpt) |  |  |
+| `evidence` | list of [CitedEvidence](#citedevidence) |  |  |
 
 ## `interpretation-llm-output`: output of the interpretive-reporting prompt
 
@@ -1460,6 +1462,16 @@ LLM assessment of a non-reproducible, deviating, blocked, or caveated claim (or 
 | `explanation` | string | yes | grounded explanation of why the claim did not reproduce or diverged, and why its impact is rated as above |
 | `paper_refs` | list of [Ref](#ref) |  | paper passages cited (extraction name + passage id) |
 | `evidence` | list of [EvidenceExcerpt](#evidenceexcerpt) | yes | at least one concrete grounded evidence citation |
+
+### EvidenceExcerpt
+
+A grounded citation to a specific artifact, log line, target row, or passage in the package.
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `source` | `"paper"` \| `"run_log"` \| `"comparison"` \| `"verdict"` \| `"script"` \| `"reproduction_notes"` \| `"original_code"` \| `"evidence"` | yes | which artifact this evidence comes from |
+| `locator` | string | yes | concrete locator, e.g. 'T046', 'ex-paper:sec3.p2.s1', 'run.log:L12-L16', 'E01', 'REPRODUCTION-NOTES.txt' |
+| `quote` | string | yes | concise verbatim excerpt or concrete observed value/diagnostic from the cited source |
 
 ### FalseAssuranceFlagLlm
 

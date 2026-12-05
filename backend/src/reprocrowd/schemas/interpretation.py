@@ -110,7 +110,6 @@ EvidenceSource = Literal[
     "reproduction_notes",
     "original_code",
     "evidence",
-    "artifact",
 ]
 
 
@@ -120,6 +119,13 @@ class EvidenceExcerpt(Model):
     source: EvidenceSource = Field(description="which artifact this evidence comes from")
     locator: str = Field(min_length=1, max_length=200, description="concrete locator, e.g. 'T046', 'ex-paper:sec3.p2.s1', 'run.log:L12-L16', 'E01', 'REPRODUCTION-NOTES.txt'")
     quote: str = Field(min_length=1, max_length=600, description="concise verbatim excerpt or concrete observed value/diagnostic from the cited source")
+
+
+class CitedEvidence(EvidenceExcerpt):
+    """Stored citation, checked by the backend against the context the model was sent."""
+
+    verbatim: bool = Field(description="the quote appears word for word (ignoring case, spacing and quote marks; parts joined by '…') in the "
+                                       "context sent to the model; false: a paraphrase or a combination, not checked against the source")
 
 
 # ---------- LLM output models (what the model produces) ----------
@@ -191,6 +197,7 @@ class InterpretationLlmOutput(Model):
 class ClaimAssessment(ClaimAssessmentLlm):
     """Stored claim assessment enriched with backend-recorded deterministic statuses."""
 
+    evidence: list[CitedEvidence] = Field(min_length=1)
     deterministic_statuses: dict[str, str] = Field(
         default_factory=dict,
         description="backend-populated map of target_id → recorded deterministic status (from comparison.json and/or verdict.json)",
@@ -200,6 +207,7 @@ class ClaimAssessment(ClaimAssessmentLlm):
 class FalseAssuranceFlag(FalseAssuranceFlagLlm):
     """Stored false-assurance caveat enriched with backend-recorded deterministic statuses."""
 
+    evidence: list[CitedEvidence] = Field(min_length=1)
     deterministic_statuses: dict[str, str] = Field(
         default_factory=dict,
         description="backend-populated map of target_id → recorded deterministic status",
@@ -209,6 +217,7 @@ class FalseAssuranceFlag(FalseAssuranceFlagLlm):
 class PaperErrorCandidate(PaperErrorCandidateLlm):
     """Stored paper-error candidate enriched with backend-recorded deterministic statuses."""
 
+    evidence: list[CitedEvidence] = Field(min_length=1)
     deterministic_statuses: dict[str, str] = Field(
         default_factory=dict,
         description="backend-populated map of target_id → recorded deterministic status",
@@ -217,6 +226,8 @@ class PaperErrorCandidate(PaperErrorCandidateLlm):
 
 class ScopeNote(ScopeNoteLlm):
     """Stored scope/limitation note."""
+
+    evidence: list[CitedEvidence] = Field(default_factory=list)
 
 
 class InterpretationBasis(Model):
@@ -233,6 +244,8 @@ class InterpretationBasis(Model):
     run_job_id: str | None = None
     compare_rounding: Literal["reported"] | int | None = None
     compare_threshold: float | None = None
+    context_sha256: str | None = Field(default=None, description="hash of the evidence sent to the model (paper excerpts, targets, comparison, "
+                                       "verdict, execution evidence, scripts, plan, log): any change to it makes the interpretation stale")
     created_at: datetime
 
 

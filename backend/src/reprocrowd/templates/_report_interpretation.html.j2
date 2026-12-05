@@ -1,8 +1,9 @@
 {#- Opt-in LLM-assisted interpretive assessment, included by _report.html.j2 right after the deterministic headline.
+The rc:interpretation comments delimit it, so that report.withdraw_interpretation can take it out of a report that can't be re-rendered.
 Free text goes through the `prose` filter: paragraphs and "- " lists, everything escaped. -#}
 {% import "_report_macros.j2" as rm with context %}
 {%- macro evidence(items) -%}
-{% if items %}<details><summary>Cited evidence ({{ items|length }})</summary><ol class="ev">{% for ev in items %}<li><span class="where">{{ ev.source|replace("_", " ")|capitalize }} · <code>{{ ev.locator }}</code></span><q>{{ ev.quote }}</q></li>{% endfor %}</ol></details>{% endif %}
+{% if items %}<details><summary>Cited evidence ({{ items|length }})</summary><ol class="ev">{% for ev in items %}<li><span class="where">{{ ev.source|replace("_", " ")|capitalize }} · <code>{{ ev.locator }}</code>{% if not ev.verbatim %} · <i title="This quote is not word for word in the material the model was sent">paraphrase, not verbatim</i>{% endif %}</span><q>{{ ev.quote }}</q></li>{% endfor %}</ol></details>{% endif %}
 {%- endmacro -%}
 {%- macro targets_line(item, show_status=true) -%}
 {% if item.target_ids %}<p class="tids">{{ item.target_ids|length }} target{{ "s" if item.target_ids|length != 1 }}: {{ rm.tid_links(item.target_ids) }}{% if show_status and item.deterministic_statuses %} &nbsp;·&nbsp; deterministic: {% for k, label, c in item.deterministic_statuses|status_groups %}<span class="st st-{{ k }}">{{ label }} ({{ c }})</span>{{ " · " if not loop.last }}{% endfor %}{% endif %}</p>{% endif %}
@@ -13,7 +14,7 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 {%- macro impact(k) -%}<span class="imp imp-{{ k }}">{{ interp_labels.impact[k] }}</span>{%- endmacro -%}
 {% if interpretation is not none %}
 {% set I = interpretation %}
-<section id="interpretive-assessment" class="ai">
+<!--rc:interpretation--><section id="interpretive-assessment" class="ai">
 <p class="ai-kicker">Opt-in · LLM-assisted · advisory</p>
 <h2>{{ rm.num(ns) }}Interpretive assessment</h2>
 <p class="ai-label">Written by a language model from the evidence in this package. Advisory only: it does not change the deterministic results (<code>comparison.json</code>{% if verdict is not none %}, <code>verdict.json</code>{% endif %}) and is not peer review.</p>
@@ -65,12 +66,12 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 
 {% set P = I.provenance %}
 <div class="ai-foot"><span>Profile {{ P.profile }} · model {{ P.model or "default" }}{% if P.effort %} · effort {{ P.effort }}{% endif %}</span><span>Policy {{ I.policy }}</span><span>Written {{ P.generated_at|shortdate }}</span><span><a href="interpretation.json">Machine-readable interpretation</a></span>{% if P.sources_consulted %}<details><summary>Sources consulted ({{ P.sources_consulted|length }})</summary><ul>{% for s in P.sources_consulted %}<li>{{ s }}</li>{% endfor %}</ul></details>{% endif %}</div>
-</section>
+</section><!--/rc:interpretation-->
 {% elif interpretation_stale %}
-<section id="interpretive-assessment" class="ai stale">
+<!--rc:interpretation--><section id="interpretive-assessment" class="ai stale">
 <p class="ai-kicker">Interpretive assessment · out of date</p>
 <h2>{{ rm.num(ns) }}Interpretive assessment</h2>
 <p class="ai-label">{{ interpretation_stale }}. Because the underlying report or run changed, the earlier LLM-assisted assessment is not shown here.</p>
 <ul class="caveats"><li>Regenerate it: <code>PUT …/interpretation</code></li><li>Remove it: <code>DELETE …/interpretation</code></li></ul>
-</section>
+</section><!--/rc:interpretation-->
 {% endif %}

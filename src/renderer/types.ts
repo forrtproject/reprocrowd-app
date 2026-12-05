@@ -292,7 +292,7 @@ export type OverallAssessment =
   | "conclusions_not_supported"
   | "unassessable_blocked";
 export type ConclusionImpact = "material" | "qualifying" | "negligible" | "undetermined";
-export interface EvidenceExcerpt { source: string; locator: string; quote: string }
+export interface EvidenceExcerpt { source: string; locator: string; quote: string; verbatim: boolean }
 export interface ClaimAssessment {
   title: string;
   target_ids: string[];
@@ -349,6 +349,7 @@ export interface Interpretation {
     run_job_id: string | null;
     compare_rounding: "reported" | number | null;
     compare_threshold: number | null;
+    context_sha256: string | null;
     created_at: string;
   };
   provenance: {

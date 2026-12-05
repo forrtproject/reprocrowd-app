@@ -18,7 +18,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Depends, FastAPI, Path, Query, Request, Response, Security
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import TypeAdapter, ValidationError
 from starlette.concurrency import run_in_threadpool
@@ -1070,21 +1070,21 @@ def put_report(pkg: Pkg, body: M.ReportRequest, response: Response):
     return out
 
 
-@api.get("/packages/{pkg}/report", tags=["report"], response_class=FileResponse, summary="The report (HTML)", responses=errors("report_missing"))
+@api.get("/packages/{pkg}/report", tags=["report"], response_class=HTMLResponse, summary="The report (HTML)",
+         description="report.html; an interpretive assessment that was removed or no longer matches the package is left out of the response.",
+         responses=errors("report_missing"))
 def get_report(pkg: Pkg):
     if not pkg.load().get("report"):
         raise ApiError(409, "report_missing", "create the report first (PUT …/report)")
-    return FileResponse(pkg.path(report.REPORT), media_type="text/html")
+    return HTMLResponse(report.served_html(pkg))
 
 
 @api.get("/packages/{pkg}/interpretation", tags=["report"], response_model=M.InterpretationView,
          summary="Get the stored opt-in interpretive assessment",
          description="Returns `interpretation.json` together with whether it still matches the current report/run.",
-         responses=errors("not_found"))
+         responses=errors("not_found", "interpretation_invalid"))
 def get_interpretation(pkg: Pkg):
-    saved = interpretation.load(pkg)
-    if saved is None:
-        raise not_found("interpretation", interpretation.FILE)
+    saved = interpretation.get(pkg)
     stale, reason = interpretation.staleness(pkg, saved)
     return M.InterpretationView(interpretation=saved, stale=stale, stale_reason=reason)
 
@@ -1111,8 +1111,7 @@ def preview_interpretation(pkg: Pkg, body: M.InterpretationRequest = Body(defaul
          responses={201: {"model": M.InterpretationView, "description": "created"},
                     **errors("report_missing", "report_stale", "job_running", "unknown_profile", "llm_call_failed", "llm_timeout", "llm_output_invalid")})
 def put_interpretation(pkg: Pkg, response: Response, body: M.InterpretationRequest = Body(default_factory=M.InterpretationRequest)):
-    first = pkg.load().get(interpretation.RESOURCE) is None
-    saved = interpretation.generate(
+    saved, first = interpretation.generate(
         pkg, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model
     )
     if first:
@@ -1122,7 +1121,8 @@ def put_interpretation(pkg: Pkg, response: Response, body: M.InterpretationReque
 
 @api.delete("/packages/{pkg}/interpretation", tags=["report"], status_code=204,
             summary="Remove the opt-in interpretive assessment",
-            description="Deletes `interpretation.json` and refreshes `report.html` without it. Never alters `comparison.json` or `verdict.json`.",
+            description="Deletes `interpretation.json` and takes the assessment out of `report.html`, also when the report itself is out of date. "
+                        "Never alters `comparison.json` or `verdict.json`.",
             responses=errors("not_found", "job_running"))
 def delete_interpretation(pkg: Pkg):
     interpretation.delete(pkg)

@@ -3,6 +3,54 @@
   "$id": "https://reprocrowd.example/schemas/interpretation.schema.json",
   "title": "Interpretation (interpretation.json (opt-in LLM-assisted interpretive assessment))",
   "$defs": {
+    "CitedEvidence": {
+      "additionalProperties": false,
+      "description": "Stored citation, checked by the backend against the context the model was sent.",
+      "properties": {
+        "source": {
+          "description": "which artifact this evidence comes from",
+          "enum": [
+            "paper",
+            "run_log",
+            "comparison",
+            "verdict",
+            "script",
+            "reproduction_notes",
+            "original_code",
+            "evidence"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "locator": {
+          "description": "concrete locator, e.g. 'T046', 'ex-paper:sec3.p2.s1', 'run.log:L12-L16', 'E01', 'REPRODUCTION-NOTES.txt'",
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Locator",
+          "type": "string"
+        },
+        "quote": {
+          "description": "concise verbatim excerpt or concrete observed value/diagnostic from the cited source",
+          "maxLength": 600,
+          "minLength": 1,
+          "title": "Quote",
+          "type": "string"
+        },
+        "verbatim": {
+          "description": "the quote appears word for word (ignoring case, spacing and quote marks; parts joined by '…') in the context sent to the model; false: a paraphrase or a combination, not checked against the source",
+          "title": "Verbatim",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "source",
+        "locator",
+        "quote",
+        "verbatim"
+      ],
+      "title": "CitedEvidence",
+      "type": "object"
+    },
     "ClaimAssessment": {
       "additionalProperties": false,
       "description": "Stored claim assessment enriched with backend-recorded deterministic statuses.",
@@ -80,9 +128,8 @@
           "type": "array"
         },
         "evidence": {
-          "description": "at least one concrete grounded evidence citation",
           "items": {
-            "$ref": "#/$defs/EvidenceExcerpt"
+            "$ref": "#/$defs/CitedEvidence"
           },
           "minItems": 1,
           "title": "Evidence",
@@ -108,49 +155,6 @@
         "evidence"
       ],
       "title": "ClaimAssessment",
-      "type": "object"
-    },
-    "EvidenceExcerpt": {
-      "additionalProperties": false,
-      "description": "A grounded citation to a specific artifact, log line, target row, or passage in the package.",
-      "properties": {
-        "source": {
-          "description": "which artifact this evidence comes from",
-          "enum": [
-            "paper",
-            "run_log",
-            "comparison",
-            "verdict",
-            "script",
-            "reproduction_notes",
-            "original_code",
-            "evidence",
-            "artifact"
-          ],
-          "title": "Source",
-          "type": "string"
-        },
-        "locator": {
-          "description": "concrete locator, e.g. 'T046', 'ex-paper:sec3.p2.s1', 'run.log:L12-L16', 'E01', 'REPRODUCTION-NOTES.txt'",
-          "maxLength": 200,
-          "minLength": 1,
-          "title": "Locator",
-          "type": "string"
-        },
-        "quote": {
-          "description": "concise verbatim excerpt or concrete observed value/diagnostic from the cited source",
-          "maxLength": 600,
-          "minLength": 1,
-          "title": "Quote",
-          "type": "string"
-        }
-      },
-      "required": [
-        "source",
-        "locator",
-        "quote"
-      ],
-      "title": "EvidenceExcerpt",
       "type": "object"
     },
     "FalseAssuranceFlag": {
@@ -210,7 +214,7 @@
         },
         "evidence": {
           "items": {
-            "$ref": "#/$defs/EvidenceExcerpt"
+            "$ref": "#/$defs/CitedEvidence"
           },
           "minItems": 1,
           "title": "Evidence",
@@ -376,6 +380,19 @@
           "default": null,
           "title": "Compare Threshold"
         },
+        "context_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "hash of the evidence sent to the model (paper excerpts, targets, comparison, verdict, execution evidence, scripts, plan, log): any change to it makes the interpretation stale",
+          "title": "Context Sha256"
+        },
         "created_at": {
           "format": "date-time",
           "title": "Created At",
@@ -504,7 +521,7 @@
         },
         "evidence": {
           "items": {
-            "$ref": "#/$defs/EvidenceExcerpt"
+            "$ref": "#/$defs/CitedEvidence"
           },
           "minItems": 1,
           "title": "Evidence",
@@ -593,7 +610,7 @@
         },
         "evidence": {
           "items": {
-            "$ref": "#/$defs/EvidenceExcerpt"
+            "$ref": "#/$defs/CitedEvidence"
           },
           "title": "Evidence",
           "type": "array"

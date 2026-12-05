@@ -116,8 +116,7 @@
             "script",
             "reproduction_notes",
             "original_code",
-            "evidence",
-            "artifact"
+            "evidence"
           ],
           "title": "Source",
           "type": "string"

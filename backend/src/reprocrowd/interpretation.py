@@ -13,9 +13,11 @@ Never alters comparison.json or verdict.json. Stored separately in interpretatio
 """
 from __future__ import annotations
 
-import html as _html
+import hashlib
 import json
 import re
+import tempfile
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +25,7 @@ from pydantic import ValidationError
 
 from . import attestations, evidence, jobs, lint, llm, original_code, repairs, verdict
 from .curation import canonical_sha256
-from .errors import conflict, not_found, pydantic_errors
+from .errors import ApiError, conflict, not_found, pydantic_errors
 from .extractions import Passages
 from .extractions import get as get_extraction
 from .package import Package
@@ -34,6 +36,7 @@ from .schemas.comparison import Comparison
 from .schemas.curation import Ref
 from .schemas.interpretation import (
     ADVISORY_NOTICE,
+    CitedEvidence,
     ClaimAssessment,
     EvidenceExcerpt,
     FalseAssuranceFlag,
@@ -58,11 +61,12 @@ PROMPT_NAME = "interpretation"
 _PAPER_BUDGET = 60_000
 _LOG_BUDGET = 12_000
 _SCRIPT_BUDGET = 12_000
-_ARTIFACT_BUDGET = 45_000
+_TARGETS_BUDGET = 60_000
+_PASSAGE_CAP = 1_500
+_MAX_INPUT_LINES = 200
+#: The whole context; each part has its own budget, so this only cuts in when they add up past it.
+_CONTEXT_BUDGET = 200_000
 _MAX_NON_MATCHING_CELLS = 25
-_TEXT_ARTIFACT_EXTS = {".csv", ".tsv", ".txt", ".log", ".json", ".md", ".html", ".htm"}
-_STYLE_SCRIPT_RE = re.compile(r"<(script|style)\b[^>]*>.*?</\1>", re.I | re.S)
-_TAG_RE = re.compile(r"<[^>]+>")
 
 
 # ---------- basis and staleness ----------
@@ -80,8 +84,7 @@ def _verdict_digest(v: PackageVerdict | None) -> str | None:
     return canonical_sha256(v.model_dump(mode="json", exclude={"basis"}))
 
 
-def basis(pkg: Package, cmp: Comparison | None = None, v: PackageVerdict | None = None) -> InterpretationBasis:
-    """Compute the current deterministic basis for an interpretation of ``pkg``."""
+def _recorded_inputs(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None) -> tuple[Comparison | None, PackageVerdict | None]:
     m = pkg.load()
     if cmp is None and pkg.path("comparison.json").is_file():
         try:
@@ -93,6 +96,29 @@ def basis(pkg: Package, cmp: Comparison | None = None, v: PackageVerdict | None 
             v = verdict.recorded(pkg)
         except ValueError:
             v = None
+    return cmp, v
+
+
+def context_digest(text: str) -> str:
+    return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
+
+
+def _context_of(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None) -> str | None:
+    """The context the model would be sent now; None if it can't be built (the basis then differs from any saved one)."""
+    try:
+        return build_context(pkg, cmp, v)[0]
+    except (ValueError, OSError):
+        return None
+
+
+def basis(pkg: Package, cmp: Comparison | None = None, v: PackageVerdict | None = None, *, context: str | None = None,
+          with_context: bool = True) -> InterpretationBasis:
+    """The current basis of an interpretation of ``pkg``: the deterministic files, and the hash of the evidence the model is sent
+    (``context``, built here if not given; left out with ``with_context=False``, the cheap part)."""
+    m = pkg.load()
+    cmp, v = _recorded_inputs(pkg, cmp, v)
+    if with_context and context is None:
+        context = _context_of(pkg, cmp, v)
     run = evidence.latest_run(pkg)
     return InterpretationBasis(
         track=m.reprocrowd.track,
@@ -105,20 +131,33 @@ def basis(pkg: Package, cmp: Comparison | None = None, v: PackageVerdict | None 
         run_job_id=run.id if run else None,
         compare_rounding=cmp.settings.rounding if cmp else None,
         compare_threshold=cmp.settings.threshold if cmp else None,
+        context_sha256=context_digest(context) if with_context and context is not None else None,
         created_at=now(),
     )
 
 
-def same_basis(a: InterpretationBasis, b: InterpretationBasis) -> bool:
-    return a.model_dump(exclude={"created_at"}) == b.model_dump(exclude={"created_at"})
+def same_basis(a: InterpretationBasis, b: InterpretationBasis, *, context: bool = True) -> bool:
+    skip = {"created_at"} | (set() if context else {"context_sha256"})
+    return a.model_dump(exclude=skip) == b.model_dump(exclude=skip)
 
 
 def load(pkg: Package) -> Interpretation | None:
-    """Load the stored interpretation.json if present; None if absent."""
+    """The stored interpretation.json; None if absent, ValueError if it can't be read."""
     p = pkg.path(FILE)
     if not p.is_file():
         return None
     return Interpretation.model_validate(pkg.read_json(FILE))
+
+
+def get(pkg: Package) -> Interpretation:
+    """For the API: not_found if absent, interpretation_invalid (409) if it can't be read; removing it still works."""
+    try:
+        saved = load(pkg)
+    except ValueError as e:
+        raise conflict("interpretation_invalid", f"{FILE} can't be read ({str(e).splitlines()[0]}); regenerate it or remove it (DELETE …/interpretation)")
+    if saved is None:
+        raise not_found("interpretation", FILE)
+    return saved
 
 
 def staleness(pkg: Package, saved: Interpretation | None = None, *, cmp: Comparison | None = None,
@@ -131,9 +170,12 @@ def staleness(pkg: Package, saved: Interpretation | None = None, *, cmp: Compari
             return True, f"{FILE} is not readable"
     if saved is None:
         return False, None
-    current = basis(pkg, cmp=cmp, v=v)
-    if same_basis(saved.basis, current):
-        return False, None
+    cmp, v = _recorded_inputs(pkg, cmp, v)
+    current = basis(pkg, cmp=cmp, v=v, with_context=False)
+    if same_basis(saved.basis, current, context=False):  # cheap part first; then the evidence that was sent
+        if saved.basis.context_sha256 == basis(pkg, cmp=cmp, v=v).context_sha256:
+            return False, None
+        return True, "the stored interpretation is out of date (the evidence it was based on changed: paper excerpts, scripts, plan, log or execution evidence)"
     reasons: list[str] = []
     if saved.basis.run_job_id != current.run_job_id:
         reasons.append("a different run is now latest")
@@ -163,7 +205,7 @@ def require_current_if_present(pkg: Package, *, cmp: Comparison | None = None, v
         raise conflict("report_stale", f"{FILE} is not readable; regenerate or remove the interpretation before archiving")
     stale, reason = staleness(pkg, saved, cmp=cmp, v=v)
     if stale:
-        raise conflict("report_stale", f"{reason}; regenerate (POST …/interpretation) or remove (DELETE …/interpretation) it before archiving")
+        raise conflict("report_stale", f"{reason}; regenerate (PUT …/interpretation) or remove (DELETE …/interpretation) it before archiving")
     return saved
 
 
@@ -184,12 +226,16 @@ def _require_report(pkg: Package) -> tuple[Comparison | None, PackageVerdict | N
 
 
 def _truncate_head_tail(text: str, budget: int, label: str = "content") -> str:
+    """At most ``budget`` characters: the head and the tail of ``text`` with a note of what was left out."""
     if len(text) <= budget:
         return text
-    head = int(budget * 0.45)
-    tail = budget - head - 80
-    omitted = len(text) - head - tail
-    return f"{text[:head]}\n\n[... {omitted} characters of {label} omitted ...]\n\n{text[-tail:]}"
+    marker = "\n\n[... {} characters of " + label + " omitted ...]\n\n"
+    room = budget - len(marker.format(len(text)))
+    if room < 40:
+        return text[:max(0, budget)]
+    head = room * 45 // 100
+    tail = room - head
+    return text[:head] + marker.format(len(text) - head - tail) + text[len(text) - tail:]
 
 
 def _numbered_log(pkg: Package, text: str, budget: int) -> str:
@@ -258,7 +304,7 @@ def _collect_paper_excerpts(pkg: Package, targets: list, priority_target_ids: se
     for ex_name, doc in docs.items():
         lines = [f"### Extraction: {ex_name}" + (f" ({doc.title})" if doc.title else "")]
         for sec in doc.sections:
-            lines.append(f"## [{ex_name}:{sec.id}] {sec.title}")
+            lines.append(f"## {sec.title} (section {sec.id}; cite its sentences, not the section)")
             for p in sec.paragraphs:
                 for s in p.sentences:
                     lines.append(_format_passage_line(ex_name, s.id, s.text))
@@ -279,101 +325,24 @@ def _collect_paper_excerpts(pkg: Package, targets: list, priority_target_ids: se
 
     # Over budget: put guaranteed target-referenced passages first, then fill remaining budget with outline.
     out_lines: list[str] = ["### Target-referenced passages (guaranteed)"]
-    used = len(out_lines[0])
+    used, skipped = len(out_lines[0]), 0
     for ex_name, pid in guaranteed:
         txt = passages.text(Ref(extraction=ex_name, id=pid)) or ""
-        line = _format_passage_line(ex_name, pid, txt)
+        line = _truncate_head_tail(_format_passage_line(ex_name, pid, txt), _PASSAGE_CAP, "passage")
         if used + len(line) + 1 > int(_PAPER_BUDGET * 0.55):
-            break
+            skipped += 1
+            continue
         out_lines.append(line)
         used += len(line) + 1
+    if skipped:
+        out_lines.append(f"[... {skipped} more target-referenced passages omitted (budget) ...]")
+        used += 80
 
     remaining = _PAPER_BUDGET - used - 200
     if remaining > 500:
         out_lines.append("\n### Full document outline (excerpted to budget)")
         out_lines.append(_truncate_head_tail(full_text, remaining, "paper outline"))
     return "\n".join(out_lines), sources
-
-
-def _strip_html(raw: str) -> str:
-    """Convert knitted HTML output (e.g. R Markdown) into compact readable text preserving table cells and line breaks."""
-    cleaned = _STYLE_SCRIPT_RE.sub("", raw)
-    cleaned = re.sub(r"</(tr|p|div|li|h[1-6]|pre|br)\s*>", "\n", cleaned, flags=re.I)
-    cleaned = re.sub(r"</(td|th)\s*>", " | ", cleaned, flags=re.I)
-    cleaned = _TAG_RE.sub("", cleaned)
-    cleaned = _html.unescape(cleaned)
-    lines = [" ".join(line.split()) for line in cleaned.splitlines()]
-    return "\n".join(line for line in lines if line)
-
-
-def _collect_track_a_artifacts(pkg: Package) -> tuple[str | None, list[str]]:
-    """Collect bounded excerpts of freshly computed text/CSV/HTML output artifacts from the latest Track A run."""
-    run = evidence.latest_run(pkg)
-    if run is None or not run.result or run.result.type != "run":
-        return None, []
-    attempt_rel = getattr(run.result, "attempt_file", None)
-    if not attempt_rel or not pkg.path(attempt_rel).is_file():
-        return None, []
-    try:
-        attempt = pkg.read_json(attempt_rel)
-    except ValueError:
-        return None, []
-    runs = attempt.get("runs") or []
-    if not runs:
-        return None, []
-    latest_repeat = runs[-1]
-    run_num = latest_repeat.get("run", len(runs))
-    base_dir = pkg.path(f"jobs/{run.id}/artifacts/run{run_num}")
-    if not base_dir.is_dir():
-        return None, []
-
-    blocks: list[str] = []
-    consulted: list[str] = []
-    # Prioritize tabular outputs (CSV/TSV/JSON) before HTML/logs so regression tables are never crowded out.
-    candidates: list[tuple[int, str, str, Path]] = []
-    for ep in latest_repeat.get("entrypoints") or []:
-        ep_id = ep.get("id", "E?")
-        copied = set(ep.get("copied_from_workspace") or [])
-        artifacts = ep.get("artifacts") or {}
-        for rel in sorted(artifacts):
-            if rel in copied:
-                continue  # skip unchanged files shipped with workspace
-            p = base_dir / ep_id / rel
-            if not p.is_file():
-                continue
-            ext = p.suffix.lower()
-            if ext not in _TEXT_ARTIFACT_EXTS:
-                continue
-            if rel == "stdout.log":
-                continue  # already included in execution logs section
-            prio = 0 if ext in (".csv", ".tsv", ".json") else 1 if ext in (".txt", ".md") else 2
-            candidates.append((prio, ep_id, rel, p))
-
-    if not candidates:
-        return None, []
-    candidates.sort(key=lambda x: (x[0], x[1], x[2]))
-
-    used = 0
-    per_file_cap = max(4_000, _ARTIFACT_BUDGET // max(1, min(len(candidates), 4)))
-    for _, ep_id, rel, p in candidates:
-        if used >= _ARTIFACT_BUDGET:
-            blocks.append(f"- `{ep_id}:{rel}` (omitted: artifact budget reached)")
-            continue
-        raw = p.read_text(encoding="utf-8", errors="replace")
-        text = _strip_html(raw) if p.suffix.lower() in (".html", ".htm") else raw
-        text = "\n".join(verdict.public_text(pkg, line) for line in text.splitlines())
-        rem = min(per_file_cap, _ARTIFACT_BUDGET - used)
-        excerpt = _truncate_head_tail(text.strip(), rem, f"artifact {ep_id}:{rel}")
-        header = f"#### Artifact `{ep_id}:{rel}` ({p.stat().st_size} bytes)"
-        block = f"{header}\n{excerpt}"
-        blocks.append(block)
-        consulted.append(f"artifact:{ep_id}:{rel}")
-        used += len(block)
-
-    header_note = (
-        "### Computed Track A Output Artifacts (fresh outputs written by the authors' code; cite with source='artifact', locator='<entrypoint>:<relpath>')\n"
-    )
-    return header_note + "\n\n".join(blocks), consulted
 
 
 def _script_excerpt(pkg: Package, priority_target_ids: set[str]) -> tuple[str | None, list[str]]:
@@ -498,8 +467,10 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
     inp_lines = [
         f"- `{r.path}` (role={r.reprocrowd.role}, used={'yes' if r.reprocrowd.used else 'no'}"
         + (f", note={r.reprocrowd.note!r}" if r.reprocrowd.note else "") + ")"
-        for r in m.by_kind("input")
+        for r in m.by_kind("input")[:_MAX_INPUT_LINES]
     ]
+    if len(m.by_kind("input")) > _MAX_INPUT_LINES:
+        inp_lines.append(f"- ... ({len(m.by_kind('input')) - _MAX_INPUT_LINES} more input files)")
     sections.append(
         "### Package metadata\n"
         f"- Title: {_report_title(m, work if isinstance(work, dict) else {}, {}, pkg)}\n"
@@ -546,6 +517,11 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
             ev_lines.append(f"- Claim determinism: {json.dumps(ev['claim_determinism'])}")
         if ev.get("isolation"):
             ev_lines.append(f"- Isolation: {json.dumps(ev['isolation'])}")
+        for ep in ev.get("entrypoints") or []:
+            ev_lines.append(f"- Entrypoint run {ep.get('id')} (`{ep.get('path')}`): {ep.get('status')}, exit={ep.get('exit_code')}"
+                            + (f", blocker={ep.get('blocker_code')}" if ep.get("blocker_code") else "")
+                            + (f", provenance={ep.get('provenance')}" if ep.get("provenance") else "")
+                            + (f", error={verdict.public_text(pkg, str(ep['error']))[:500]!r}" if ep.get("error") else ""))
         if ev.get("environment_snapshot"):
             env_snap = ev["environment_snapshot"]
             ev_lines.append(
@@ -612,65 +588,47 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
                 priority_ids.add(c.target_id)
 
     # 4. Target-by-target comparison / verdict table
-    sections.append("### Targets, comparison, and verdict details\n" + _format_target_rows(targets, cmp, v))
+    sections.append("### Targets, comparison, and verdict details\n" + _truncate_head_tail(_format_target_rows(targets, cmp, v), _TARGETS_BUDGET, "target rows"))
 
-    # 5. Track B master script excerpts OR Track A computed output artifacts
+    # 5. Track B: the generated master script. Track A sends nothing the archive wouldn't publish: not the authors' outputs
+    #    (jobs/…/artifacts, which can hold participant-level data) and not the run log (it can echo their source and data);
+    #    their values reach the model through the extracted target values and the archived execution evidence above.
     if track != "original_code":
         script_text, script_sources = _script_excerpt(pkg, priority_ids)
         if script_text:
             sections.append(script_text)
             sources.extend(script_sources)
-    else:
-        art_text, art_sources = _collect_track_a_artifacts(pkg)
-        if art_text:
-            sections.append(art_text)
-            sources.extend(art_sources)
 
-    # 6. Execution logs (bounded, path-sanitized)
-    log_block = None
-    if pkg.path("evidence/run.log").is_file():
+    # 6. Execution log: only the archived one (Track B; evidence.write keeps Track A's out of the package)
+    if m.get("evidence-log") and pkg.path("evidence/run.log").is_file():
         sources.append("evidence/run.log")
         raw_log = pkg.path("evidence/run.log").read_text(encoding="utf-8", errors="replace")
-        log_block = "### Execution log (`evidence/run.log`)\n" + _numbered_log(pkg, raw_log, _LOG_BUDGET)
-    else:
-        run = evidence.latest_run(pkg)
-        if run and pkg.path(run.stdout).is_file():
-            raw_log = pkg.path(run.stdout).read_text(encoding="utf-8", errors="replace")
-            if raw_log.strip():
-                privacy_note = " (local Track A log — cite concisely without reproducing bulk author source code or raw data)" if track == "original_code" else ""
-                log_block = f"### Execution log (`run.log`{privacy_note})\n" + _numbered_log(pkg, raw_log, _LOG_BUDGET)
-    if log_block:
-        sections.append(log_block)
+        sections.append("### Execution log (`evidence/run.log`)\n" + _numbered_log(pkg, raw_log, _LOG_BUDGET))
 
     # 7. Paper excerpts
     paper_text, paper_sources = _collect_paper_excerpts(pkg, targets, priority_ids)
     sources.extend(paper_sources)
     sections.append("### Paper excerpts (cite using `[extraction:passage_id]`)\n" + paper_text)
 
-    # Deduplicate sources preserving order
     unique_sources = list(dict.fromkeys(sources))
-    return "\n\n".join(sections), unique_sources
+    return _truncate_head_tail("\n\n".join(sections), _CONTEXT_BUDGET, "context"), unique_sources
 
 
 # ---------- prompt rendering & preview ----------
+
+
+def _render(context_text: str, *, instructions: str = "", prompt: str | None = None) -> str:
+    tpl = prompt if prompt is not None else llm.load_prompt(PROMPT_NAME)
+    extra = f"\nAdditional instructions from the user:\n{instructions.strip()}\n" if instructions.strip() else ""
+    return llm.render(tpl, {"instructions": extra, "schema": json_schema_text(LLM_OUTPUT_SCHEMA), "context": context_text},
+                      required=("schema", "context"))
 
 
 def render_prompt(pkg: Package, *, instructions: str = "", prompt: str | None = None) -> tuple[str, list[str]]:
     """Build the full interpretive prompt and the list of package-relative sources consulted."""
     cmp, v = _require_report(pkg)
     context_text, sources = build_context(pkg, cmp, v)
-    tpl = prompt if prompt is not None else llm.load_prompt(PROMPT_NAME)
-    extra = f"\nAdditional instructions from the user:\n{instructions.strip()}\n" if instructions.strip() else ""
-    rendered = llm.render(
-        tpl,
-        {
-            "instructions": extra,
-            "schema": json_schema_text(LLM_OUTPUT_SCHEMA),
-            "context": context_text,
-        },
-        required=("schema", "context"),
-    )
-    return rendered, sources
+    return _render(context_text, instructions=instructions, prompt=prompt), sources
 
 
 def preview(pkg: Package, *, instructions: str = "", prompt: str | None = None,
@@ -727,11 +685,40 @@ def _deterministic_status_map(cmp: Comparison | None, v: PackageVerdict | None) 
     return cmp_status
 
 
-def _sanitize_evidence(pkg: Package, items: list[EvidenceExcerpt]) -> list[EvidenceExcerpt]:
-    return [
-        e.model_copy(update={"quote": verdict.public_text(pkg, e.quote), "locator": verdict.public_text(pkg, e.locator)[:200]})
-        for e in items
-    ]
+def _norm(text: str) -> str:
+    text = unicodedata.normalize("NFKC", text).lower()
+    for a, b in (("\u2018", "'"), ("\u2019", "'"), ("\u201c", '"'), ("\u201d", '"'), ("\u2013", "-"), ("\u2014", "-")):
+        text = text.replace(a, b)
+    return " ".join(text.split())
+
+
+_TARGET_ID = re.compile(r"\bT\d{2,}\b")
+_LINE_NO = re.compile(r"\bL(\d+)\b")
+
+
+def _evidence_errors(path: str, items: list[EvidenceExcerpt], context_text: str, valid_targets: set[str]) -> list[str]:
+    """Locators that name something the model wasn't sent: a target that isn't frozen, a script or log line that isn't numbered."""
+    errors = []
+    for i, e in enumerate(items):
+        for tid in _TARGET_ID.findall(e.locator):
+            if tid not in valid_targets:
+                errors.append(f"{path}[{i}].locator: unknown target {tid!r}")
+        if e.source in ("run_log", "script"):
+            for n in _LINE_NO.findall(e.locator):
+                if f"L{int(n)}: " not in context_text:
+                    errors.append(f"{path}[{i}].locator: line L{n} isn't in the {e.source.replace('_', ' ')} that was sent")
+    return errors
+
+
+def _cite(pkg: Package, items: list[EvidenceExcerpt], context_norm: str) -> list[CitedEvidence]:
+    """Path-sanitized citations, each marked verbatim if its quote (or every part of it, joined by '…') is in the context."""
+    out = []
+    for e in items:
+        parts = [p.strip(" \"'") for p in re.split(r"\s*(?:\u2026|\.\.\.)\s*", _norm(e.quote))]
+        parts = [p for p in parts if len(p) >= 4]
+        out.append(CitedEvidence(source=e.source, locator=verdict.public_text(pkg, e.locator)[:200], quote=verdict.public_text(pkg, e.quote),
+                                 verbatim=bool(parts) and all(p in context_norm for p in parts)))
+    return out
 
 
 def _dedup(seq: list[str]) -> list[str]:
@@ -742,28 +729,23 @@ def _dedup(seq: list[str]) -> list[str]:
 
 
 def generate(pkg: Package, *, instructions: str = "", prompt: str | None = None,
-             profile: str | None = None, model: str | None = None) -> Interpretation:
-    """Run the opt-in interpretive LLM pass, validate grounding, save interpretation.json, and refresh report.html."""
+             profile: str | None = None, model: str | None = None) -> tuple[Interpretation, bool]:
+    """Run the opt-in interpretive LLM pass, check its grounding, save interpretation.json and refresh report.html.
+    (interpretation, created): created if there was none before. The context is built once: the prompt, the checks of the
+    citations and the basis all use that snapshot, and the commit re-checks the basis (context included) under the lock."""
     from . import report
 
     jobs.ensure_idle(pkg)
     cmp, v = _require_report(pkg)
-    targets = frozen_targets(pkg)
-    valid_targets = {t.id for t in targets}
-    current_basis = basis(pkg, cmp=cmp, v=v)
-
-    prompt_text, sources = render_prompt(pkg, instructions=instructions, prompt=prompt)
-    call = llm.run(
-        pkg,
-        "interpretation",
-        prompt_text,
-        profile_name=profile,
-        template="custom" if prompt is not None else "default",
-        instructions=instructions,
-        read_files=False,
-        schema=LLM_OUTPUT_SCHEMA,
-        model=model,
-    )
+    valid_targets = {t.id for t in frozen_targets(pkg)}
+    context_text, sources = build_context(pkg, cmp, v)
+    current_basis = basis(pkg, cmp=cmp, v=v, context=context_text)
+    prompt_text = _render(context_text, instructions=instructions, prompt=prompt)
+    # The CLI starts in an empty folder, not the package: the package's files aren't its default working directory.
+    # That is an exclusion, not confinement: a CLI that can read files may still open absolute paths.
+    with tempfile.TemporaryDirectory(prefix="reprocrowd-interpretation-") as cwd:
+        call = llm.run(pkg, "interpretation", prompt_text, profile_name=profile, template="custom" if prompt is not None else "default",
+                       instructions=instructions, read_files=False, schema=LLM_OUTPUT_SCHEMA, model=model, cwd=Path(cwd))
     try:
         raw = llm.output_json(call)
     except ValueError as e:
@@ -774,95 +756,64 @@ def generate(pkg: Package, *, instructions: str = "", prompt: str | None = None,
         raise llm.output_invalid(call, "schema", pydantic_errors(e))
 
     ref_errors = _validate_references(pkg, parsed, valid_targets)
+    for name in ("claim_assessments", "false_assurance_flags", "paper_error_candidates", "scope_and_limitations"):
+        for i, item in enumerate(getattr(parsed, name)):
+            ref_errors += _evidence_errors(f"{name}[{i}].evidence", item.evidence, context_text, valid_targets)
     if ref_errors:
         raise llm.output_invalid(call, "references", ref_errors)
 
     status_map = _deterministic_status_map(cmp, v)
+    context_norm = _norm(context_text)
 
-    def statuses_for(tids: list[str]) -> dict[str, str]:
-        return {tid: status_map[tid] for tid in tids if tid in status_map}
-
-    claims = [
-        ClaimAssessment(
-            **item.model_dump(exclude={"target_ids", "evidence"}),
-            target_ids=(tids := _dedup(item.target_ids)),
-            evidence=_sanitize_evidence(pkg, item.evidence),
-            deterministic_statuses=statuses_for(tids),
-        )
-        for item in parsed.claim_assessments
-    ]
-    flags = [
-        FalseAssuranceFlag(
-            **item.model_dump(exclude={"target_ids", "evidence"}),
-            target_ids=(tids := _dedup(item.target_ids)),
-            evidence=_sanitize_evidence(pkg, item.evidence),
-            deterministic_statuses=statuses_for(tids),
-        )
-        for item in parsed.false_assurance_flags
-    ]
-    paper_errors = [
-        PaperErrorCandidate(
-            **item.model_dump(exclude={"target_ids", "evidence"}),
-            target_ids=(tids := _dedup(item.target_ids)),
-            evidence=_sanitize_evidence(pkg, item.evidence),
-            deterministic_statuses=statuses_for(tids),
-        )
-        for item in parsed.paper_error_candidates
-    ]
-    scopes = [
-        ScopeNote(
-            **item.model_dump(exclude={"target_ids", "evidence"}),
-            target_ids=_dedup(item.target_ids),
-            evidence=_sanitize_evidence(pkg, item.evidence),
-        )
-        for item in parsed.scope_and_limitations
-    ]
+    def stored(cls, item, statuses: bool = True):
+        tids = _dedup(item.target_ids)
+        extra = {"deterministic_statuses": {t: status_map[t] for t in tids if t in status_map}} if statuses else {}
+        return cls(**item.model_dump(exclude={"target_ids", "evidence"}), target_ids=tids, evidence=_cite(pkg, item.evidence, context_norm), **extra)
 
     interp = Interpretation(
         advisory_notice=ADVISORY_NOTICE,
         basis=current_basis,
         provenance=InterpretationProvenance(
-            llm_call_id=call.id,
-            profile=call.profile,
-            model=call.model,
-            effort=call.effort,
-            template=call.template,
-            instructions=instructions,
-            generated_at=now(),
-            duration_ms=call.duration_ms,
-            sources_consulted=sources,
+            llm_call_id=call.id, profile=call.profile, model=call.model, effort=call.effort, template=call.template,
+            instructions=instructions, generated_at=now(), duration_ms=call.duration_ms, sources_consulted=sources,
         ),
         overall_assessment=parsed.overall_assessment,
         executive_summary=parsed.executive_summary,
-        claim_assessments=claims,
-        false_assurance_flags=flags,
-        paper_error_candidates=paper_errors,
-        scope_and_limitations=scopes,
+        claim_assessments=[stored(ClaimAssessment, x) for x in parsed.claim_assessments],
+        false_assurance_flags=[stored(FalseAssuranceFlag, x) for x in parsed.false_assurance_flags],
+        paper_error_candidates=[stored(PaperErrorCandidate, x) for x in parsed.paper_error_candidates],
+        scope_and_limitations=[stored(ScopeNote, x, statuses=False) for x in parsed.scope_and_limitations],
     )
 
-    with pkg.locked():
-        # Re-check that nothing drifted while the LLM call ran.
+    with pkg.locked():  # report writes, removal and archiving take the same lock
+        jobs.ensure_idle(pkg)
         live_cmp, live_v = _require_report(pkg)
         if not same_basis(current_basis, basis(pkg, cmp=live_cmp, v=live_v)):
             raise conflict("report_stale", "the package, results, or report changed while the interpretation was running; regenerate the report and try again")
+        created = pkg.load().get(RESOURCE) is None
         with pkg.edit() as m:
             pkg.write_json(m, RESOURCE, FILE, interp, schema=SCHEMA, meta=OtherMeta(kind="report", added_at=now()))
         report.refresh_html(pkg)
-    return interp
+    return interp, created
 
 
 def delete(pkg: Package) -> None:
-    """Remove interpretation.json (opt back out) and refresh report.html without touching deterministic files."""
+    """Remove interpretation.json (opt back out). report.html loses the section first, by text, so that it goes even when the
+    deterministic report is out of date and can't be re-rendered; then it is re-rendered if it can be. Deterministic files stay."""
     from . import report
 
-    jobs.ensure_idle(pkg)
     with pkg.locked():
+        jobs.ensure_idle(pkg)
         m = pkg.load()
         if not m.get(RESOURCE) and not pkg.path(FILE).exists():
             raise not_found("interpretation", FILE)
+        report.withdraw_interpretation(pkg, "The interpretive assessment was removed.")
         with pkg.edit() as m:
             if m.get(RESOURCE):
                 pkg.remove(m, RESOURCE)
         pkg.path(FILE).unlink(missing_ok=True)
         if pkg.load().get("report"):
-            report.refresh_html(pkg)
+            try:
+                report.refresh_html(pkg)
+            except ApiError:
+                pass  # the report itself needs regenerating; it already has no assessment

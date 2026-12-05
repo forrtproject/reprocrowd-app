@@ -9,6 +9,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     # requests
     "target_contradiction": (422, "Printed number, value, comparator or precision contradict each other"),
     "report_stale": (409, "Results or targets changed; regenerate the report and archive"),
+    "interpretation_invalid": (409, "interpretation.json can't be read; regenerate or remove it"),
     "exec_restriction_unsupported": (409, "This profile cannot restrict analysis execution"),
     "request_invalid": (422, "The request body or parameters don't match the API schema"),
     "unauthorized": (401, "Missing or wrong bearer token"),

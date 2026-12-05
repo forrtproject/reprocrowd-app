@@ -62,6 +62,8 @@ export class ReportStep implements Step {
   private report?: string;
   private reportResult?: ReportResult;
   private interpretation?: InterpretationView;
+  /** interpretation.json exists but can't be read: it can still be removed or regenerated. */
+  private interpretationError?: string;
   private llmProfiles: LlmProfile[] = [];
   private recordedVerdict?: PackageVerdict;
   private sourceLicense?: SourceLicenseInfo;
@@ -97,7 +99,7 @@ export class ReportStep implements Step {
       pkg.get<ValidationReport>("/validation").catch(() => undefined),
       pkg.text("/report").catch(() => undefined),
       this.w.originalCode ? pkg.originalCode() : undefined,
-      pkg.interpretation().catch(() => undefined),
+      pkg.interpretation().catch((e) => (e instanceof ApiError && e.code === "interpretation_invalid" ? e : undefined)),
     ]);
     this.manifest = manifest;
     this.deposits = deposits;
@@ -105,7 +107,7 @@ export class ReportStep implements Step {
     this.lastRun = jobs.filter((j) => j.type === "run").pop();
     this.validation = validation;
     this.report = report && (await inlineImages(report));
-    this.interpretation = interp;
+    [this.interpretation, this.interpretationError] = interp instanceof ApiError ? [undefined, interp.problem?.detail ?? interp.message] : [interp, undefined];
     if (!this.llmProfiles.length) this.llmProfiles = await host.service<LlmProfile[]>("/v1/llm-profiles").catch(() => []);
     if (this.w.originalCode) {
       this.sourceLicense = spec?.source_bundle.license_info;
@@ -299,6 +301,7 @@ export class ReportStep implements Step {
     return `<section class="card">
       <h3>Interpretive assessment <span class="badge sandbox" title="Opt-in LLM-assisted assessment; never alters comparison.json or verdict.json">Opt-in · LLM-assisted</span></h3>
       <p class="hint">Optionally asks an LLM to read the paper, deterministic results, logs, and notes to assess which claims did not reproduce, why, and which deviations matter for the scientific conclusions. Separate from <code>comparison.json</code> and <code>verdict.json</code>.</p>
+      ${this.interpretationError ? `<p class="warn-inline small">${esc(this.interpretationError)}</p>` : ""}
       ${view?.stale ? `<p class="warn-inline small">${esc(view.stale_reason ?? "The stored interpretation is out of date.")} It is hidden from <code>report.html</code> until you regenerate or remove it.</p>` : ""}
       ${it && !view?.stale ? `<div class="original-note">
         <span class="badge ${it.overall_assessment === "conclusions_supported" ? "ok-badge" : "warn-badge"}">${esc(OVERALL_LABEL[it.overall_assessment] ?? it.overall_assessment)}</span>
@@ -307,7 +310,7 @@ export class ReportStep implements Step {
       </div>` : ""}
       <div class="actions">
         <button id="rp-interp-run" ${view?.stale ? `class="primary" ` : ""}${disabled}>${busy ? "Generating…" : it ? "Regenerate interpretation…" : "Generate interpretive assessment…"}</button>
-        ${it ? `<button id="rp-interp-show">Show JSON</button><button id="rp-interp-rm" ${busy ? "disabled" : ""}>Remove</button>` : ""}
+        ${it || this.interpretationError ? `<button id="rp-interp-show">Show JSON</button><button id="rp-interp-rm" ${busy ? "disabled" : ""}>Remove</button>` : ""}
       </div>
       ${!this.report ? `<p class="hint">Create the deterministic report first.</p>` : ""}
     </section>`;
@@ -318,7 +321,7 @@ export class ReportStep implements Step {
     const defProfile = this.llmProfiles.find((p) => p.name === st.llmProfile)?.name ?? this.llmProfiles.find((p) => p.default)?.name ?? this.llmProfiles[0]?.name ?? "";
     const dlg = modal("dlg-wide", `<form method="dialog">
       <h3>Opt-in interpretive assessment</h3>
-      <p class="hint">Sends the paper excerpts, deterministic comparison/verdict, execution evidence, and bounded logs to the chosen LLM profile. Stores <code>interpretation.json</code> and refreshes <code>report.html</code> without modifying <code>comparison.json</code> or <code>verdict.json</code>.</p>
+      <p class="hint">Sends what the package's archive would publish to the chosen LLM profile: paper excerpts, targets with their reported and reproduced values, the deterministic comparison/verdict and execution evidence, and (recreation) the generated script and run log. For original code, the authors' output files and run log are not sent. Use <b>Show prompt</b> to see exactly what goes out. Stores <code>interpretation.json</code> and refreshes <code>report.html</code> without modifying <code>comparison.json</code> or <code>verdict.json</code>.</p>
       <div class="form-row">
         <label>LLM profile <select name="profile">${this.llmProfiles.map((p) => `<option value="${esc(p.name)}" ${p.name === defProfile ? "selected" : ""}>${esc(p.name)}${p.available ? "" : " (CLI not found)"}</option>`).join("") || `<option value="">(default)</option>`}</select></label>
         <label class="model-row" hidden>Model <select name="model"><option value="">(the CLI's default)</option></select></label>
