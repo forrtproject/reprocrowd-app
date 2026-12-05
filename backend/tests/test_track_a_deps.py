@@ -86,6 +86,22 @@ class Installer:
             assert argv[1:3] == ["--vanilla", "-e"] and env["R_PROFILE_USER"] != os.environ.get("R_PROFILE_USER")
             if argv[3] == deps._R_STATE:
                 return 0, "".join(f"\nRC-VERSION\t{n}\t{self.have['r'][n]}" for n in argv[4:] if n in self.have["r"]) + "\n"
+            if argv[3] == deps._R_INSTALL_GITHUB:
+                assert argv[4] == "https://cloud.r-project.org"
+                lib, specs = argv[5] or "/user/R", argv[6:]
+                lines = [f"\nRC-LIB\t{lib}"]
+                for spec in specs:
+                    repo = spec.split("@", 1)[0]
+                    pkg_name = repo.split("/", 1)[1]
+                    if repo in self.broken:  # the update failed and R kept the old version: still visible, but a failure
+                        lines.append(f"\nRC-GH-OK\t{spec}\t{pkg_name}\t{self.have['r'].get(pkg_name, '0.0.1')}")
+                        lines.append(f"\nRC-GH-FAIL\t{spec}\tR CMD INSTALL ended with status 1")
+                    elif repo in self.cran:
+                        self.have["r"][pkg_name] = "0.1.0"
+                        lines.append(f"\nRC-GH-OK\t{spec}\t{pkg_name}\t0.1.0")
+                    elif repo != "owner/cutoff":  # cutoff: R stopped before reaching it
+                        lines.append(f"\nRC-GH-FAIL\t{spec}\tthe download from GitHub failed")
+                return 0, "".join(lines) + "\n"
             assert argv[3] == deps._R_INSTALL and argv[4] == "https://cloud.r-project.org"
             lib, wanted = argv[5] or "/user/R", argv[6:]
             self.have["r"] |= {n: "2.0" for n in wanted if n in self.cran - self.broken}
@@ -425,3 +441,83 @@ def test_cli(client, pkg_a, monkeypatch):
         "unavailable": [{"language": "r", "package": "carEx", "reason": "no such package"}]}})
     r = runner.invoke(cli.app, ["original-code", "install-deps", "p", "--r", "car"])
     assert r.exit_code == 0 and "car 1" in r.output and "carEx: no such package" in r.output
+
+
+SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+@pytest.mark.parametrize("bad", ["", "bwrappers", "owner/pkg", "owner/pkg@main", f"owner/pkg@{SHA[:12]}", f"https://github.com/a/b@{SHA}",
+                                 f"a/b;rm@{SHA}", f"a/..@{SHA}", f"a/b@../{SHA}", f"a/b/c@{SHA}", f"owner/pkg@{SHA.upper()}"])
+def test_bad_github_specs_and_gating(client, pkg_a, bad):
+    with pytest.raises(ValueError):
+        deps.check_github_specs([bad])
+    problem(client.post(f"/v1/packages/{pkg_a.id}/jobs", json={"type": "install_deps", "r_github": [bad], "allow_github": True}), 422, "request_invalid")
+
+
+def test_github_specs_are_pinned_and_gated(client, pkg_a):
+    assert deps.check_github_specs([f"owner/pkg@{SHA}", f"Owner/Pkg@{SHA}"]) == [f"owner/pkg@{SHA}"]
+    with pytest.raises(ValueError, match="two commits"):
+        deps.check_github_specs([f"owner/pkg@{SHA}", f"owner/pkg@{'f' * 40}"])
+    # a valid spec without allow_github=true is refused
+    problem(client.post(f"/v1/packages/{pkg_a.id}/jobs", json={"type": "install_deps", "r_github": [f"owner/pkg@{SHA}"]}), 422, "request_invalid")
+
+
+def test_github_r_install_when_opted_in(install, pkg_a):
+    i = Installer(have=["old"], cran=["owner/bwrappers"], broken=["owner/old"])
+    specs = [f"owner/bwrappers@{SHA}", f"owner/missing@{SHA}", f"owner/old@{SHA}", f"owner/cutoff@{SHA}"]
+    job = install(i, r_github=specs, allow_github=True)
+    assert job["status"] == "succeeded", job
+    res = job["result"]
+    assert res["installed"]["r"] == {"bwrappers": "0.1.0"} and res["r_github"] == {"bwrappers": f"owner/bwrappers@{SHA}"}
+    reasons = {u["package"]: u["reason"] for u in res["unavailable"]}
+    assert list(reasons) == specs[1:]
+    assert "download" in reasons[specs[1]]
+    assert "status 1" in reasons[specs[2]]  # a failure wins over an older version still in the library
+    assert "before this package" in reasons[specs[3]]
+    assert job["request"]["r_github"] == specs and job["request"]["allow_github"] is True
+
+
+def _r_package(root, repo, description, namespace='exportPattern(".")\n'):
+    import tarfile
+
+    top = root / repo / f"o-{repo}-abc"
+    (top / "R").mkdir(parents=True)
+    (top / "DESCRIPTION").write_text("Title: t\nDescription: d.\nLicense: MIT\nAuthor: a\nMaintainer: a <a@b.c>\n" + description)
+    (top / "NAMESPACE").write_text(namespace)
+    (top / "R" / "f.R").write_text("f <- function() 1\n")
+    with tarfile.open(root / f"{repo}.tar.gz", "w:gz") as t:
+        t.add(top, arcname=top.name)
+
+
+def test_github_installer_with_r(tmp_path):
+    """The real R installer, offline: GitHub downloads come from local archives. Each spec gets an outcome; a package counts
+    as installed only after R CMD INSTALL succeeded with the declared version; requested packages install in dependency order."""
+    rscript = find_program("Rscript")
+    if rscript is None:
+        pytest.skip("R is not installed")
+    archives, lib = tmp_path / "archives", tmp_path / "lib"
+    lib.mkdir()
+    for repo, desc, ns in [
+        ("dupa", "Package: dup\nVersion: 2.0\n", None), ("dupb", "Package: dup\nVersion: 1.0\n", None),
+        ("toonew", "Package: toonew\nVersion: 1.0\nImports: parent (>= 9.0)\n", None),
+        ("badmin", "Package: badmin\nVersion: 1.0\nImports: parent (>= not.a.version)\n", None),
+        ("broken", "Package: broken\nVersion: 1.0\n", "this is not R ((\n"),
+        ("child", "Package: child\nVersion: 1.0\nImports: parent (>= 0.5)\n", 'importFrom(parent, f)\n'),
+        ("parent", "Package: parent\nVersion: 0.5\n", None)]:
+        _r_package(archives, repo, desc, *([ns] if ns else []))
+    mock = f'''ns <- asNamespace("utils"); unlockBinding("download.file", ns)
+assign("download.file", function(url, destfile, ...) {{
+  repo <- sub("/tarball/.*", "", sub(".*/repos/o/", "", url))
+  file.copy(file.path("{archives.as_posix()}", paste0(repo, ".tar.gz")), destfile, overwrite = TRUE); 0L }}, envir = ns)
+'''
+    specs = [f"o/{r}@{SHA}" for r in ("dupa", "dupb", "toonew", "badmin", "broken", "child", "parent")]
+    out = subprocess.run([*rscript, "--vanilla", "-e", mock + deps._R_INSTALL_GITHUB, deps.R_REPOSITORY, str(lib), *specs],
+                         capture_output=True, text=True, timeout=600).stdout
+    ok = {x[0]: x[1:] for x in deps._lines(out, "RC-GH-OK")}
+    failed = {x[0]: x[1] for x in deps._lines(out, "RC-GH-FAIL")}
+    assert ok == {specs[5]: ["child", "1.0"], specs[6]: ["parent", "0.5"]}, out
+    assert set(failed) == set(specs[:5]), out
+    assert "also the R package dup" in failed[specs[0]] and "also the R package dup" in failed[specs[1]]
+    assert "needs parent (>= 9.0)" in failed[specs[2]] and "invalid version" in failed[specs[3]] and "R CMD INSTALL ended" in failed[specs[4]]
+    assert out.index(f"RC-GH-OK\t{specs[6]}") < out.index(f"RC-GH-OK\t{specs[5]}")
+    assert sorted(p.name for p in lib.iterdir() if not p.name.startswith("00")) == ["child", "parent"]

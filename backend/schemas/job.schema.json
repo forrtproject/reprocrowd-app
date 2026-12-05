@@ -462,6 +462,14 @@
           },
           "title": "Unavailable",
           "type": "array"
+        },
+        "r_github": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "R packages installed from GitHub: package → owner/repo@commit it was built from",
+          "title": "R Github",
+          "type": "object"
         }
       },
       "required": [

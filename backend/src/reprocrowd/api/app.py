@@ -863,7 +863,7 @@ def create_job(pkg: Pkg, body: Annotated[M.JobCreate, Body()], response: Respons
     if isinstance(body, M.RunJobCreate):
         job = run.start(pkg, runs=body.runs, allow_unconfined=body.allow_unconfined)
     elif isinstance(body, M.InstallDepsJobCreate):
-        job = deps.start(pkg, r=body.r, python=body.python, scope=body.scope, from_discovery=body.from_discovery)
+        job = deps.start(pkg, r=body.r, r_github=body.r_github, allow_github=body.allow_github, python=body.python, scope=body.scope, from_discovery=body.from_discovery)
     elif isinstance(body, M.OriginalCodeAssistJobCreate):
         job = original_code_agent.start(pkg, **body.model_dump(exclude={"type"}))
     else:

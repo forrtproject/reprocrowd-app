@@ -15578,6 +15578,20 @@
             "title": "R",
             "description": "R package names (CRAN)"
           },
+          "r_github": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "R Github",
+            "description": "R packages from GitHub, each pinned to the reviewed commit: owner/repo@<40-character commit SHA>; requires allow_github=true"
+          },
+          "allow_github": {
+            "type": "boolean",
+            "title": "Allow Github",
+            "description": "Explicit opt-in to install R packages from GitHub after reviewing the repository for untrusted code",
+            "default": false
+          },
           "python": {
             "items": {
               "type": "string"
@@ -15684,6 +15698,14 @@
             "type": "array",
             "title": "Unavailable",
             "description": "packages that don't exist or couldn't be installed, and why"
+          },
+          "r_github": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "R Github",
+            "description": "R packages installed from GitHub: package → owner/repo@commit it was built from"
           }
         },
         "additionalProperties": false,
