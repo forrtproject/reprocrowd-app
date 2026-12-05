@@ -778,11 +778,30 @@ def _evidence_errors(path: str, items: list[EvidenceExcerpt], parts: dict[str, s
     return errors
 
 
+def _cited_entry(e: EvidenceExcerpt, cited: str) -> str:
+    """The part of the cited source the locator points at: its numbered lines (L12, L12-L16), or its targets' rows (with their cells);
+    the whole source if the locator names neither."""
+    lines = cited.splitlines()
+    if e.source in ("run_log", "script") and (nums := [int(n) for n in _LINE_NO.findall(e.locator)]):
+        wanted = {f"L{n}: " for n in range(min(nums), max(nums) + 1)} if len(nums) <= 2 else {f"L{n}: " for n in nums}
+        return "\n".join(line for line in lines if line.split(": ", 1)[0] + ": " in wanted)
+    if e.source in ("comparison", "verdict") and (tids := set(_TARGET_ID.findall(e.locator))):
+        out, keep = [], False
+        for line in lines:
+            if line.startswith("- **"):
+                keep = line[4:].split("**", 1)[0] in tids
+            if keep:
+                out.append(line)
+        return "\n".join(out)
+    return cited
+
+
 def _cite(pkg: Package, items: list[EvidenceExcerpt], parts: dict[str, str]) -> list[CitedEvidence]:
-    """Path-sanitized citations, each marked verbatim if every part of its quote (parts joined by '…') is in the cited source."""
+    """Path-sanitized citations, each marked verbatim if every part of its quote (parts joined by '…') is in the entry its locator
+    names within the cited source."""
     out = []
     for e in items:
-        cited = _norm(_cited_text(e, parts))
+        cited = _norm(_cited_entry(e, _cited_text(e, parts)))
         frags = [f.strip(" \"'") for f in re.split(r"\s*(?:\u2026|\.\.\.)\s*", _norm(e.quote))]
         frags = [f for f in frags if f]
         out.append(CitedEvidence(source=e.source, locator=verdict.public_text(pkg, e.locator)[:200], quote=verdict.public_text(pkg, e.quote),
@@ -870,6 +889,7 @@ def generate(pkg: Package, *, instructions: str = "", prompt: str | None = None,
             with pkg.edit() as m:
                 pkg.write_json(m, RESOURCE, FILE, interp, schema=SCHEMA, meta=OtherMeta(kind="report", added_at=now()))
                 report._put_report(pkg, m, html)
+                _bump(pkg)  # before the manifest is saved: if this fails, nothing changed (and a spurious bump only refuses more)
         except BaseException:
             for rel, data in saved.items():
                 if data is None:
@@ -877,7 +897,6 @@ def generate(pkg: Package, *, instructions: str = "", prompt: str | None = None,
                 else:
                     atomic_write(pkg.path(rel), data)
             raise
-        _bump(pkg)
     return interp, created
 
 
@@ -897,16 +916,19 @@ _REVISION = ".reprocrowd/interpretation-revision"
 def revision(pkg: Package) -> int:
     """How many times an assessment was saved or removed in this package (bookkeeping, not a resource): a generation, a Zenodo draft
     refer to it, so that a removal or a replacement in between is noticed even when interpretation.json is absent before and after."""
-    try:
-        return int(pkg.path(_REVISION).read_text())
-    except (OSError, ValueError):
+    p = pkg.path(_REVISION)
+    if not p.exists():
         return 0
+    try:
+        return int(p.read_text())
+    except (OSError, ValueError):
+        return -1  # unreadable: matches no recorded revision, so drafts and running generations are refused
 
 
 def _bump(pkg: Package) -> None:
     p = pkg.path(_REVISION)
     p.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write(p, str(revision(pkg) + 1).encode())
+    atomic_write(p, str(max(revision(pkg), 0) + 1).encode())
 
 
 def delete(pkg: Package) -> None:
@@ -927,8 +949,8 @@ def delete(pkg: Package) -> None:
             if m.reprocrowd.archive is not None and FILE in _archive_members(pkg, m.reprocrowd.archive.path):
                 pkg.path(m.reprocrowd.archive.path).unlink(missing_ok=True)
                 m.reprocrowd.archive = None
+            _bump(pkg)
         pkg.path(FILE).unlink(missing_ok=True)
-        _bump(pkg)
         if pkg.load().get("report"):
             try:
                 report.refresh_html(pkg)

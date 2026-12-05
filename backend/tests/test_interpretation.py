@@ -436,9 +436,10 @@ def test_citations_are_checked_against_what_was_sent(client, pkg, monkeypatch):
     profile("quotes", [{"source": "comparison", "locator": "T001", "quote": "**T001**"},
                        {"source": "comparison", "locator": "T001", "quote": "the effect was enormous and unprecedented"},
                        {"source": "comparison", "locator": "T001", "quote": "**T001** … zq"},  # an invented fragment counts
-                       {"source": "paper", "locator": "T001", "quote": "**T001**"}])  # verbatim elsewhere, not in the paper
+                       {"source": "paper", "locator": "T001", "quote": "**T001**"},  # verbatim elsewhere, not in the paper
+                       {"source": "comparison", "locator": "T002", "quote": "**T001**"}])  # in the source, but in another target's row
     ev = client.put(p + "/interpretation", json={"profile": "quotes"}).json()["interpretation"]["claim_assessments"][0]["evidence"]
-    assert [x["verbatim"] for x in ev] == [True, False, False, False]
+    assert [x["verbatim"] for x in ev] == [True, False, False, False, False]
     assert "paraphrase, not verbatim" in (root / "report.html").read_text()
 
 
@@ -533,7 +534,7 @@ def test_generation_is_committed_with_its_report_or_not_at_all(client, pkg, monk
     assert client.put(p + "/archive").status_code == 201 and client.get(p + "/archive").status_code == 200
     pk = Package(pkg, root)
     with pk.edit() as m:
-        m.reprocrowd.deposits.append(ZenodoDeposit(id="zen-1", server="https://zenodo.invalid", sandbox=True, deposition_id=1, status="draft",
+        m.reprocrowd.deposits.append(ZenodoDeposit(id="zen-1", server=zenodo.server(True)[0], sandbox=True, deposition_id=1, status="draft",
                                                    title="t", url="u", file="f.zip", sha256="s", archive_sha256="a", creators=[],
                                                    created_at=now(), interpretation_revision=interpretation.revision(pk)))
     assert client.put(p + "/interpretation", json={}).status_code == 200

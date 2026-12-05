@@ -1146,8 +1146,16 @@ def put_archive(pkg: Pkg, response: Response):
                      "assessment, or the report it sits in, is out of date (`report_stale`).",
          responses=errors("archive_missing", "archive_stale", "report_stale", "interpretation_invalid"))
 def get_archive(pkg: Pkg):
-    path = report.require_archive_matches(pkg)
-    return FileResponse(path, media_type="application/zip", filename=path.name)
+    with pkg.locked():  # checked and opened together: a new archive (written aside, then renamed) doesn't change what this sends
+        path = report.require_archive_matches(pkg)
+        f = path.open("rb")
+
+    def chunks():
+        with f:
+            while data := f.read(1 << 20):
+                yield data
+
+    return StreamingResponse(chunks(), media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{path.name}"'})
 
 
 # ---------- package database ----------
