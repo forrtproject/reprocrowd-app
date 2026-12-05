@@ -173,7 +173,8 @@ _R_INSTALL_GITHUB = """
 args <- commandArgs(TRUE)
 repos <- args[[1]]
 lib <- args[[2]]
-specs <- args[-(1:2)]
+cran <- strsplit(args[[3]], ",", fixed = TRUE)[[1]]
+specs <- args[-(1:3)]
 options(repos = c(CRAN = repos), install.packages.compile.from.source = "never", timeout = 600)
 if (!nzchar(lib)) {
   lib <- .libPaths()[[1]]
@@ -226,6 +227,9 @@ for (spec in specs) tryCatch({
 names_ <- vapply(src, function(s) s$pkg, "")
 for (sp in names(src)[names_ %in% names_[duplicated(names_)]]) fail(sp, paste("another requested repository is also the R package", src[[sp]]$pkg))
 src <- src[!(names_ %in% names_[duplicated(names_)])]
+# a package this job also installs from CRAN: one would silently replace the other
+for (sp in names(src)) if (src[[sp]]$pkg %in% cran) fail(sp, paste("the R package", src[[sp]]$pkg, "is also requested from CRAN in this job"))
+src <- src[!(vapply(src, function(s) s$pkg, "") %in% cran)]
 ours <- vapply(src, function(s) s$pkg, "")
 # 2. their CRAN dependencies (recommended ones too) that are missing or older than required
 needed <- character(0)
@@ -331,12 +335,13 @@ def install_r(program: list[str], names: list[str], lib: Path | None, env: dict[
                            else "the installation failed; see the job's log")
 
 
-def install_r_github(program: list[str], specs: list[str], lib: Path | None, env: dict[str, str], run: Runner, report: Report) -> None:
+def install_r_github(program: list[str], specs: list[str], lib: Path | None, env: dict[str, str], run: Runner, report: Report,
+                     cran: list[str] = ()) -> None:
     """Each spec ends installed (RC-GH-OK: R CMD INSTALL succeeded and the library has that version) or unavailable with the reason."""
     if not specs:
         return
     report.libs["r"] = str(lib) if lib else report.libs["r"]
-    code, out = run([*program, "--vanilla", "-e", _R_INSTALL_GITHUB, R_REPOSITORY, str(lib or ""), *specs], env)
+    code, out = run([*program, "--vanilla", "-e", _R_INSTALL_GITHUB, R_REPOSITORY, str(lib or ""), ",".join(cran), *specs], env)
     report.libs["r"] = next((x[0] for x in _lines(out, "RC-LIB") if x), report.libs["r"])
     if not _lines(out, "RC-LIB"):
         raise InstallerFailed(f"R ended with status {code} before installing GitHub packages")
@@ -471,7 +476,7 @@ def start(pkg: Package, *, r: list[str], python: list[str], r_github: list[str] 
             if "r" in programs and wanted["r"]:
                 install_r(programs["r"], wanted["r"], libs.get("r"), env, run, report)
             if "r" in programs and checked_gh:
-                install_r_github(programs["r"], checked_gh, libs.get("r"), env, run, report)
+                install_r_github(programs["r"], checked_gh, libs.get("r"), env, run, report, wanted["r"])
             if "python" in programs:
                 install_python(programs["python"], wanted["python"], libs.get("python"), env, run, report)
         return "succeeded", 0

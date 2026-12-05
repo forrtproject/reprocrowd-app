@@ -88,7 +88,7 @@ class Installer:
                 return 0, "".join(f"\nRC-VERSION\t{n}\t{self.have['r'][n]}" for n in argv[4:] if n in self.have["r"]) + "\n"
             if argv[3] == deps._R_INSTALL_GITHUB:
                 assert argv[4] == "https://cloud.r-project.org"
-                lib, specs = argv[5] or "/user/R", argv[6:]
+                lib, specs = argv[5] or "/user/R", argv[7:]
                 lines = [f"\nRC-LIB\t{lib}"]
                 for spec in specs:
                     repo = spec.split("@", 1)[0]
@@ -503,20 +503,21 @@ def test_github_installer_with_r(tmp_path):
         ("badmin", "Package: badmin\nVersion: 1.0\nImports: parent (>= not.a.version)\n", None),
         ("broken", "Package: broken\nVersion: 1.0\n", "this is not R ((\n"),
         ("child", "Package: child\nVersion: 1.0\nImports: parent (>= 0.5)\n", 'importFrom(parent, f)\n'),
-        ("parent", "Package: parent\nVersion: 0.5\n", None)]:
+        ("parent", "Package: parent\nVersion: 0.5\n", None), ("alsocran", "Package: lonely\nVersion: 1.0\n", None)]:
         _r_package(archives, repo, desc, *([ns] if ns else []))
     mock = f'''ns <- asNamespace("utils"); unlockBinding("download.file", ns)
 assign("download.file", function(url, destfile, ...) {{
   repo <- sub("/tarball/.*", "", sub(".*/repos/o/", "", url))
   file.copy(file.path("{archives.as_posix()}", paste0(repo, ".tar.gz")), destfile, overwrite = TRUE); 0L }}, envir = ns)
 '''
-    specs = [f"o/{r}@{SHA}" for r in ("dupa", "dupb", "toonew", "badmin", "broken", "child", "parent")]
-    out = subprocess.run([*rscript, "--vanilla", "-e", mock + deps._R_INSTALL_GITHUB, deps.R_REPOSITORY, str(lib), *specs],
+    specs = [f"o/{r}@{SHA}" for r in ("dupa", "dupb", "toonew", "badmin", "broken", "child", "parent", "alsocran")]
+    out = subprocess.run([*rscript, "--vanilla", "-e", mock + deps._R_INSTALL_GITHUB, deps.R_REPOSITORY, str(lib), "lonely", *specs],
                          capture_output=True, text=True, timeout=600).stdout
     ok = {x[0]: x[1:] for x in deps._lines(out, "RC-GH-OK")}
     failed = {x[0]: x[1] for x in deps._lines(out, "RC-GH-FAIL")}
     assert ok == {specs[5]: ["child", "1.0"], specs[6]: ["parent", "0.5"]}, out
-    assert set(failed) == set(specs[:5]), out
+    assert set(failed) == {*specs[:5], specs[7]}, out
+    assert "also requested from CRAN" in failed[specs[7]]
     assert "also the R package dup" in failed[specs[0]] and "also the R package dup" in failed[specs[1]]
     assert "needs parent (>= 9.0)" in failed[specs[2]] and "invalid version" in failed[specs[3]] and "R CMD INSTALL ended" in failed[specs[4]]
     assert out.index(f"RC-GH-OK\t{specs[6]}") < out.index(f"RC-GH-OK\t{specs[5]}")
