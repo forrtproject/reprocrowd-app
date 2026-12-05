@@ -577,5 +577,7 @@ def test_cited_line_ranges_are_checked_line_by_line():
     gap = _evidence_errors("e", [EvidenceExcerpt(source="run_log", locator="run.log:L1-L3", quote="a")], parts, set())
     assert gap and "L2" in gap[0]
     long = _evidence_errors("e", [EvidenceExcerpt(source="script", locator="analysis.py:L1-L399", quote="x")], parts, set())
-    assert long and "at most 200" in long[0]
+    assert long and "more than 200" in long[0]
+    huge = _evidence_errors("e", [EvidenceExcerpt(source="script", locator="L1-L999999999999999999999", quote="x")], parts, set())
+    assert huge and "more than 200" in huge[0]  # counted, not expanded
     assert not _evidence_errors("e", [EvidenceExcerpt(source="script", locator="analysis.py:L5-L9", quote="x")], parts, set())

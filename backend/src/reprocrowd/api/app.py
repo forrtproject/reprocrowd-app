@@ -1199,7 +1199,7 @@ def get_submission(pkg: Pkg, sub: str):
 
 # ---------- Zenodo ----------
 
-DEPOSIT_PRECONDITIONS = ("local_paper_text", "no_doi", "doi_changed", "run_not_succeeded", "archive_missing", "archive_stale", "report_stale", "openalex_record_missing", "job_running",
+DEPOSIT_PRECONDITIONS = ("local_paper_text", "no_doi", "run_not_succeeded", "archive_missing", "archive_stale", "report_stale", "openalex_record_missing", "job_running",
                          "redistribution_restricted")
 
 
@@ -1240,7 +1240,7 @@ def preview_deposit(pkg: Pkg, body: M.DepositOptions = Body(default_factory=M.De
                       "groups of files, and reserves a DOI. With `publish: true` it is published at once; otherwise publish it on Zenodo "
                       "or with `…/deposits/{id}:publish`. Same preconditions as a database submission, and the paper's "
                       "text must have been retrieved for its DOI, not added from a local file or uploaded (`local_paper_text`).",
-          responses=errors(*DEPOSIT_PRECONDITIONS, "duplicate_submission", "zenodo_token_missing", "zenodo_token_invalid",
+          responses=errors(*DEPOSIT_PRECONDITIONS, "doi_changed", "duplicate_submission", "zenodo_token_missing", "zenodo_token_invalid",
                            "zenodo_creators_missing", "zenodo_rejected", "zenodo_unreachable", "zenodo_error"))
 def create_deposit(pkg: Pkg, response: Response, body: M.DepositCreate = Body(default_factory=M.DepositCreate)):
     d = zenodo.create(pkg, token=_tok(body), sandbox=body.sandbox, exclude=body.exclude, note=body.note, creators=body.creators,
@@ -1332,7 +1332,7 @@ def preview_pilot(pkg: Pkg, body: M.PilotOptions = Body(default_factory=M.PilotO
                       "and left-out groups): a retry resumes a `partial` record and creates nothing twice, so it always answers 200 with "
                       "the run's record. Same preconditions as a "
                       "Zenodo deposit; a stale report is refused (`report_stale`). A pilot is unreviewed, not a certificate.",
-          responses=errors(*PILOT_PRECONDITIONS, *GITHUB_ERRORS, "pilot_release_mismatch", "pilot_other_login"))
+          responses=errors(*PILOT_PRECONDITIONS, "doi_changed", *GITHUB_ERRORS, "pilot_release_mismatch", "pilot_other_login"))
 def submit_pilot(pkg: Pkg, body: M.PilotCreate = Body(default_factory=M.PilotCreate)):
     return pilots.submit(pkg, token=_gh(body), repo=body.repo, exclude=body.exclude, note=body.note, synthetic=body.synthetic)
 

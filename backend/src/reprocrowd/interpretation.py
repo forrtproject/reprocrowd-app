@@ -779,8 +779,12 @@ def _cited_text(e: EvidenceExcerpt, parts: dict[str, str]) -> str:
 _MAX_CITED_LINES = 200
 
 
-def _cited_lines(nums: list[int]) -> set[int]:
-    """L12 → {12}; L12-L16 → 12…16; three or more numbers → those lines."""
+def _cited_lines(nums: list[int]) -> set[int] | None:
+    """L12 → {12}; L12-L16 → 12…16; three or more numbers → those lines. None if that is more than _MAX_CITED_LINES lines (counted
+    before any is listed: a locator like L1-L999999999999 is refused, not expanded)."""
+    count = max(nums) - min(nums) + 1 if len(nums) <= 2 else len(set(nums))
+    if count > _MAX_CITED_LINES:
+        return None
     return set(range(min(nums), max(nums) + 1)) if len(nums) <= 2 else set(nums)
 
 
@@ -801,8 +805,8 @@ def _evidence_errors(path: str, items: list[EvidenceExcerpt], parts: dict[str, s
                 errors.append(f"{where}.locator: unknown target {tid!r}")
         if e.source in ("run_log", "script") and (nums := [int(n) for n in _LINE_NO.findall(e.locator)]):
             wanted = _cited_lines(nums)
-            if len(wanted) > _MAX_CITED_LINES:
-                errors.append(f"{where}.locator: cites {len(wanted)} lines; cite at most {_MAX_CITED_LINES}")
+            if wanted is None:
+                errors.append(f"{where}.locator: cites more than {_MAX_CITED_LINES} lines")
             elif missing := [n for n in sorted(wanted) if f"L{n}: " not in cited]:
                 errors.append(f"{where}.locator: line{'s' if len(missing) > 1 else ''} {', '.join(f'L{n}' for n in missing[:5])} "
                               f"isn't in the {e.source.replace('_', ' ')} that was sent")
@@ -819,7 +823,7 @@ def _cited_entry(e: EvidenceExcerpt, cited: str) -> str:
     other sources (execution evidence, notes, original_code.json) are checked as a whole."""
     lines = cited.splitlines()
     if e.source in ("run_log", "script") and (nums := [int(n) for n in _LINE_NO.findall(e.locator)]):
-        wanted = {f"L{n}: " for n in _cited_lines(nums)}
+        wanted = {f"L{n}: " for n in _cited_lines(nums) or ()}
         return "\n".join(line for line in lines if line.split(": ", 1)[0] + ": " in wanted)
     if e.source == "paper" and (refs := _PASSAGE_LOCATOR.findall(e.locator)):
         return "\n".join(line for line in lines if any(line.startswith(f"[{ref}]") for ref in refs))
