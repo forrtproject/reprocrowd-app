@@ -325,8 +325,9 @@ def refresh_html(pkg: Package) -> None:
             _put_report(pkg, m, html)
 
 
-def render_html(pkg: Package) -> str:
-    """report.html as refresh_html would write it; writes nothing."""
+def render_html(pkg: Package, *, assessment: Interpretation | None = None) -> str:
+    """report.html as refresh_html would write it; writes nothing. ``assessment``: render this one (being saved) instead of
+    interpretation.json."""
     from .schemas.evidence import ExecutionEvidence
 
     with pkg.locked():
@@ -334,7 +335,7 @@ def render_html(pkg: Package) -> str:
         targets = frozen_targets(pkg)
         execution = ExecutionEvidence.model_validate(pkg.read_json("evidence/execution.json"))
         st = cmp.settings if cmp else CompareSettings()
-        interp, interp_stale = _interpretation_context(pkg, cmp, v)
+        interp, interp_stale = (assessment, None) if assessment is not None else _interpretation_context(pkg, cmp, v)
         if v is not None:
             try:
                 spec = original_code.load_spec(pkg)
@@ -544,6 +545,19 @@ def write_archive(pkg: Package) -> ArchiveInfo:
         with pkg.edit() as m:
             m.reprocrowd.archive = info
     return info
+
+
+def require_archive_matches(pkg: Package) -> Path:
+    """The archive, refused if it holds another interpretive assessment than the package now has (archive_stale; e.g. made before
+    the assessment was replaced or removed), or if that assessment is out of date (report_stale)."""
+    path = archive_path(pkg)
+    current = pkg.path(interpretation.FILE).read_bytes() if pkg.path(interpretation.FILE).is_file() else None
+    with zipfile.ZipFile(path) as z:
+        archived = z.read(interpretation.FILE) if interpretation.FILE in z.namelist() else None
+    if archived != current:
+        raise conflict("archive_stale", "the archive holds another interpretive assessment than the package; create it again (PUT …/archive)")
+    interpretation.require_publishable(pkg)
+    return path
 
 
 def archive_path(pkg: Package) -> Path:

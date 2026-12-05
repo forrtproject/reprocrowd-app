@@ -1294,6 +1294,19 @@
           "title": "Archive Sha256",
           "type": "string"
         },
+        "interpretation_revision": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "revision of the package's interpretive assessment when the draft was made; publishing is refused once it changed (removed or replaced)",
+          "title": "Interpretation Revision"
+        },
         "exclude": {
           "description": "groups of files left out of the upload",
           "items": {

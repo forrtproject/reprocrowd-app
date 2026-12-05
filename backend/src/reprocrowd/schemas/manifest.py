@@ -207,6 +207,8 @@ class ZenodoDeposit(Model):
     file: str = Field(description="name of the uploaded ZIP")
     sha256: str = Field(description="hash of the uploaded ZIP")
     archive_sha256: str = Field(description="hash of the package archive it was made from")
+    interpretation_revision: int | None = Field(default=None, description="revision of the package's interpretive assessment when the "
+                                                "draft was made; publishing is refused once it changed (removed or replaced)")
     exclude: list[Literal["paper", "inputs"]] = Field(default_factory=list, description="groups of files left out of the upload")
     excluded: list[str] = Field(default_factory=list, description="the resources that were left out")
     community: str | None = None

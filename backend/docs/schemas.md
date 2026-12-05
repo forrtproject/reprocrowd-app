@@ -392,6 +392,7 @@ A deposit of the package on Zenodo: a draft until it is published (then it has i
 | `file` | string | yes | name of the uploaded ZIP |
 | `sha256` | string | yes | hash of the uploaded ZIP |
 | `archive_sha256` | string | yes | hash of the package archive it was made from |
+| `interpretation_revision` | integer \| null |  | revision of the package's interpretive assessment when the draft was made; publishing is refused once it changed (removed or replaced) |
 | `exclude` | list of `"paper"` \| `"inputs"` |  | groups of files left out of the upload |
 | `excluded` | list of string |  | the resources that were left out |
 | `community` | string \| null |  |  |

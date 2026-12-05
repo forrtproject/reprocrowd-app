@@ -8805,7 +8805,7 @@
           "report"
         ],
         "summary": "Download the ZIP",
-        "description": "Refused (`report_stale`) while the package's interpretive assessment is out of date or the report it sits in is.",
+        "description": "Refused while the archive holds another interpretive assessment than the package (`archive_stale`), or while that assessment, or the report it sits in, is out of date (`report_stale`).",
         "operationId": "get_archive_v1_packages__pkg__archive_get",
         "security": [
           {
@@ -8860,7 +8860,7 @@
                 }
               }
             },
-            "description": "`archive_missing`: Create the archive first; `report_stale`: Results or targets changed; regenerate the report and archive; `interpretation_invalid`: interpretation.json can't be read; regenerate or remove it"
+            "description": "`archive_missing`: Create the archive first; `archive_stale`: The package changed since the archive was made; `report_stale`: Results or targets changed; regenerate the report and archive; `interpretation_invalid`: interpretation.json can't be read; regenerate or remove it"
           }
         }
       }
@@ -21982,6 +21982,18 @@
             "type": "string",
             "title": "Archive Sha256",
             "description": "hash of the package archive it was made from"
+          },
+          "interpretation_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interpretation Revision",
+            "description": "revision of the package's interpretive assessment when the draft was made; publishing is refused once it changed (removed or replaced)"
           },
           "exclude": {
             "items": {

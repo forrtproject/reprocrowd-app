@@ -9,6 +9,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import hashlib
 import logging
+import os
 import re
 import secrets
 import uuid
@@ -1141,11 +1142,11 @@ def put_archive(pkg: Pkg, response: Response):
 
 
 @api.get("/packages/{pkg}/archive", tags=["report"], response_class=FileResponse, summary="Download the ZIP",
-         description="Refused (`report_stale`) while the package's interpretive assessment is out of date or the report it sits in is.",
-         responses=errors("archive_missing", "report_stale", "interpretation_invalid"))
+         description="Refused while the archive holds another interpretive assessment than the package (`archive_stale`), or while that "
+                     "assessment, or the report it sits in, is out of date (`report_stale`).",
+         responses=errors("archive_missing", "archive_stale", "report_stale", "interpretation_invalid"))
 def get_archive(pkg: Pkg):
-    path = report.archive_path(pkg)
-    interpretation.require_publishable(pkg)
+    path = report.require_archive_matches(pkg)
     return FileResponse(path, media_type="application/zip", filename=path.name)
 
 
@@ -1345,8 +1346,8 @@ def get_file(pkg: Pkg, path: str):
     p = files.file_path(pkg, path)
     if p is None:
         raise not_found("file", path)
-    if path == report.REPORT:  # the same as GET …/report: without an assessment that is out of date or was removed
-        return HTMLResponse(report.served_html(pkg))
+    if p.is_file() and pkg.path(report.REPORT).is_file() and os.path.samefile(p, pkg.path(report.REPORT)):
+        return HTMLResponse(report.served_html(pkg))  # however it is named: as GET …/report, without a stale or removed assessment
     return FileResponse(p, media_type=files.mediatype(path))
 
 

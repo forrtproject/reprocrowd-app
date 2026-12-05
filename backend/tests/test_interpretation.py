@@ -429,9 +429,10 @@ def test_citations_are_checked_against_what_was_sent(client, pkg, monkeypatch):
     profile("ghost", [{"source": "run_log", "locator": "run.log:L99999 and T777", "quote": "x"}])
     e = problem(client.put(p + "/interpretation", json={"profile": "ghost"}), 422, "llm_output_invalid")
     assert any("T777" in m for m in e["errors"]) and any("L99999" in m for m in e["errors"]), e
-    profile("wrong-source", [{"source": "run_log", "locator": "run.log:L99999", "quote": "x"}, {"source": "paper", "locator": "ex-paper-tei:sec9.p9.s9", "quote": "x"}])
+    profile("wrong-source", [{"source": "run_log", "locator": "run.log:L99999", "quote": "x"}, {"source": "paper", "locator": "[ex-paper-tei:sec9.p9.s9]", "quote": "x"},
+                             {"source": "verdict", "locator": "T001", "quote": "x"}])  # a recreation has no verdict
     e = problem(client.put(p + "/interpretation", json={"profile": "wrong-source"}), 422, "llm_output_invalid")
-    assert any("L99999" in m for m in e["errors"]) and any("sec9.p9.s9" in m for m in e["errors"]), e
+    assert any("L99999" in m for m in e["errors"]) and any("sec9.p9.s9" in m for m in e["errors"]) and any("'verdict' was sent" in m for m in e["errors"]), e
     profile("quotes", [{"source": "comparison", "locator": "T001", "quote": "**T001**"},
                        {"source": "comparison", "locator": "T001", "quote": "the effect was enormous and unprecedented"},
                        {"source": "comparison", "locator": "T001", "quote": "**T001** … zq"},  # an invented fragment counts
@@ -495,10 +496,10 @@ def test_generation_is_committed_with_its_report_or_not_at_all(client, pkg, monk
     assert client.put(p + "/interpretation", json={}).status_code == 201
     first = (root / "interpretation.json").read_bytes()
 
-    def fail(pkg):
+    def fail(pkg, **kw):
         raise RuntimeError("rendering failed")
 
-    monkeypatch.setattr(report, "refresh_html", fail)
+    monkeypatch.setattr(report, "render_html", fail)
     try:
         client.put(p + "/interpretation", json={})
     except RuntimeError:
@@ -507,13 +508,38 @@ def test_generation_is_committed_with_its_report_or_not_at_all(client, pkg, monk
     assert (root / "interpretation.json").read_bytes() == first  # the earlier assessment is back
     assert report.shown_interpretation((root / "report.html").read_text()) == json.loads(first)["provenance"]["llm_call_id"]
 
-    real = llm.run
+    real, step = llm.run, []
 
     def removed_meanwhile(pkg_, *a, **kw):
         call = real(pkg_, *a, **kw)
-        assert client.delete(p + "/interpretation").status_code == 204
+        if not step:  # while this generation waits for the model: another one is saved, then removed
+            step.append(1)
+            assert client.put(p + "/interpretation", json={}).status_code == 200
+            assert client.delete(p + "/interpretation").status_code == 204
         return call
 
     monkeypatch.setattr(interpretation.llm, "run", removed_meanwhile)
-    problem(client.put(p + "/interpretation", json={}), 409, "interpretation_changed")
+    problem(client.put(p + "/interpretation", json={}), 409, "interpretation_changed")  # also with no file before and after
     assert not (root / "interpretation.json").exists() and "Opt-in · LLM-assisted" not in (root / "report.html").read_text()
+    monkeypatch.undo()
+
+    # an archive made with assessment A isn't handed out once B replaced it, and a Zenodo draft of it isn't published
+    from reprocrowd import zenodo
+    from reprocrowd.package import Package
+    from reprocrowd.schemas.common import now
+    from reprocrowd.schemas.manifest import ZenodoDeposit
+
+    assert client.put(p + "/interpretation", json={}).status_code == 201
+    assert client.put(p + "/archive").status_code == 201 and client.get(p + "/archive").status_code == 200
+    pk = Package(pkg, root)
+    with pk.edit() as m:
+        m.reprocrowd.deposits.append(ZenodoDeposit(id="zen-1", server="https://zenodo.invalid", sandbox=True, deposition_id=1, status="draft",
+                                                   title="t", url="u", file="f.zip", sha256="s", archive_sha256="a", creators=[],
+                                                   created_at=now(), interpretation_revision=interpretation.revision(pk)))
+    assert client.put(p + "/interpretation", json={}).status_code == 200
+    problem(client.get(p + "/archive"), 409, "archive_stale")
+    try:
+        zenodo.publish_deposit(pk, "zen-1", None)
+        raise AssertionError("published")
+    except Exception as e:
+        assert getattr(e, "code", None) == "archive_stale", e

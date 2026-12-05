@@ -36,7 +36,7 @@ from typing import Any, Iterable, Literal
 
 import httpx
 
-from . import __version__, identifiers, licensing
+from . import __version__, identifiers, interpretation, licensing
 from .config import settings
 from .database import Prepared, verify_archive_contents
 from .errors import ApiError, conflict, invalid, not_found
@@ -447,7 +447,8 @@ def create(pkg: Package, *, token: str | None, sandbox: bool | None, exclude: li
     page, doi = _links(url, dep)
     deposit = ZenodoDeposit(id=f"zen-{secrets.token_hex(4)}", server=url, sandbox=sb, deposition_id=int(dep["id"]), status="draft",
                             title=md["title"], doi=doi, url=page, file=zip_path.name, sha256=sha, archive_sha256=archive_sha,
-                            exclude=ex, excluded=[r.name for r in left_out], community=community, creators=creators, note=note, created_at=now())
+                            exclude=ex, excluded=[r.name for r in left_out], community=community, creators=creators, note=note, created_at=now(),
+                            interpretation_revision=interpretation.revision(pkg))
     with pkg.edit() as m:
         m.reprocrowd.deposits.append(deposit)
     if publish:
@@ -504,6 +505,11 @@ def publish_deposit(pkg: Package, dep_id: str, token: str | None) -> ZenodoDepos
         return d
     if d.status != "draft":
         raise conflict("deposit_not_draft", f"the deposit is {d.status}; only drafts can be published")
+    with pkg.locked():  # the draft holds the assessment as it was: publish it only while that is still the package's, and current
+        if interpretation.revision(pkg) != (d.interpretation_revision or 0):
+            raise conflict("archive_stale", "the interpretive assessment was removed or replaced after this draft was made; "
+                           "discard the draft and deposit again")
+        interpretation.require_publishable(pkg)
     url = _server_of(d)
     r = _request("POST", f"{url}/api/deposit/depositions/{d.deposition_id}/actions/publish", _token(token), timeout=120)
     dep = _body(r)

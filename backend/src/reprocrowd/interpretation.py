@@ -28,7 +28,7 @@ from .curation import canonical_sha256
 from .errors import ApiError, conflict, not_found, pydantic_errors
 from .extractions import Passages
 from .extractions import get as get_extraction
-from .package import Package
+from .package import Package, atomic_write
 from .run import RESULTS, frozen_targets, load_plan
 from .schemas import json_schema_text
 from .schemas.common import now
@@ -473,16 +473,9 @@ def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict
     return "\n".join(lines) if lines else "(no frozen targets)"
 
 
-#: Which parts of the context each evidence source may cite.
-_SOURCE_PARTS: dict[str, tuple[str, ...]] = {
-    "paper": ("paper",), "run_log": ("log",), "script": ("script",), "comparison": ("targets", "deterministic"),
-    "verdict": ("targets", "deterministic"), "evidence": ("execution", "metadata"), "original_code": ("execution",),
-    "reproduction_notes": ("execution",),
-}
-
-
 def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None) -> tuple[str, list[str], dict[str, str]]:
-    """The grounded prompt context for both tracks: (text, package files it draws on, its parts by kind, for checking citations)."""
+    """The grounded prompt context for both tracks: (text, package files it draws on, the text sent per evidence source, so that a
+    citation is checked against the source it names; a source that wasn't sent has no entry)."""
     m = pkg.load()
     track = m.reprocrowd.track
     sources: list[str] = ["results_schema.json"]
@@ -492,7 +485,13 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
         sources.append(verdict.FILE)
 
     targets = frozen_targets(pkg)
-    sections: list[tuple[str, str]] = []  # (kind, text)
+    sections: list[str] = []
+    cite: dict[str, list[list[str]]] = {}
+
+    def by(source: str, lines: list[str]) -> list[str]:
+        """Register ``lines`` (the list itself: lines appended later count too) as sent under ``source``."""
+        cite.setdefault(source, []).append(lines)
+        return lines
 
     # 1. Package metadata & inputs
     from .report import _report_title
@@ -506,17 +505,14 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
     ]
     if len(m.by_kind("input")) > _MAX_INPUT_LINES:
         inp_lines.append(f"- ... ({len(m.by_kind('input')) - _MAX_INPUT_LINES} more input files)")
-    sections.append(("metadata",
-        "### Package metadata\n"
-        f"- Title: {_report_title(m, work if isinstance(work, dict) else {}, {}, pkg)}\n"
-        f"- Identifiers: {idents}\n"
-        f"- Track: {track or 'unspecified (older package)'}\n"
-        "### Input files\n" + ("\n".join(inp_lines) if inp_lines else "(none)")
-    ))
+    meta_lines = by("evidence", [f"- Title: {_report_title(m, work if isinstance(work, dict) else {}, {}, pkg)}", f"- Identifiers: {idents}",
+                                 f"- Track: {track or 'unspecified (older package)'}"])
+    sections.append("### Package metadata\n" + "\n".join(meta_lines) + "\n### Input files\n" + ("\n".join(by("evidence", inp_lines)) if inp_lines else "(none)"))
 
     # 2. Deterministic summaries
     det_lines: list[str] = []
     if v is not None:
+        det_lines = by("verdict", det_lines)
         det_lines.append(f"- Track A verdict status: `{v.package_status}` — {v.reason}")
         det_lines.append(f"- Verdict policy: `{v.policy}`, total frozen targets: {v.total_targets}, claim counts: {json.dumps(v.counts)}")
         if v.disabled_targets:
@@ -529,18 +525,20 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
             for b in v.blockers:
                 det_lines.append(f"  - `{b.code}` ({b.origin}, entrypoint={b.entrypoint or '—'}, targets={b.target_ids}): {b.detail}")
     if cmp is not None:
-        det_lines.append(
+        cmp_lines = by("comparison", [])
+        cmp_lines.append(
             f"- Comparison ({cmp.policy}, rounding={cmp.settings.rounding}, threshold={cmp.settings.threshold}%): "
             f"summary={json.dumps(cmp.summary)}"
         )
         if cmp.output_errors:
-            det_lines.append(f"- Output format errors: {cmp.output_errors}")
+            cmp_lines.append(f"- Output format errors: {cmp.output_errors}")
         if cmp.output_warnings:
-            det_lines.append(f"- Output coverage warnings: {cmp.output_warnings}")
-    sections.append(("deterministic", "### Deterministic summary\n" + "\n".join(det_lines)))
+            cmp_lines.append(f"- Output coverage warnings: {cmp.output_warnings}")
+        det_lines = det_lines + cmp_lines
+    sections.append("### Deterministic summary\n" + "\n".join(det_lines))
 
     # 3. Execution evidence & Track A/B metadata
-    ev_lines: list[str] = []
+    ev_lines: list[str] = by("evidence", [])
     if pkg.path("evidence/execution.json").is_file():
         sources.append("evidence/execution.json")
         ev = pkg.read_json("evidence/execution.json")
@@ -571,45 +569,51 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
             loc = f"{f.file}:{f.line}" if f.file and f.line else (f.file or "")
             ev_lines.append(f"  - [{f.rule}] ({loc}): {f.message}")
 
+    spec_lines: list[str] = by("original_code", [])
+    notes_lines: list[str] = []
+    plan_lines: list[str] = []
     if track == "original_code":
         spec = original_code.load_spec(pkg)
         if spec is not None:
             sources.append(original_code.FILE)
             lic = spec.source_bundle.license_info
-            ev_lines.append(f"- Source bundle license: {lic.declared_license or 'not stated'}, redistribution={lic.redistribution_allowed}")
+            spec_lines.append(f"- Source bundle license: {lic.declared_license or 'not stated'}, redistribution={lic.redistribution_allowed}")
             for d in spec.source_bundle.disclosures:
-                ev_lines.append(f"- Disclosure ({d.kind}, path={d.path}, cols={d.columns}): {d.detail}")
+                spec_lines.append(f"- Disclosure ({d.kind}, path={d.path}, cols={d.columns}): {d.detail}")
             if spec.quarantine_preexisting:
-                ev_lines.append(f"- Quarantined pre-existing outputs: {spec.quarantine_preexisting}")
+                spec_lines.append(f"- Quarantined pre-existing outputs: {spec.quarantine_preexisting}")
             for ep in spec.entrypoints:
                 ep_s = f"- Entrypoint {ep.id}: `{ep.path}` ({ep.runner}, enabled={ep.enabled})"
                 if ep.ported_from:
                     ep_s += f" PORTED from `{ep.ported_from}` (approved_by={ep.port_approved_by}, rationale={ep.port_rationale!r})"
-                ev_lines.append(ep_s)
+                spec_lines.append(ep_s)
             diff_maps = [mp for mp in spec.mappings if mp.specification_status == "different" or mp.uses_shipped_intermediate]
             if diff_maps:
-                ev_lines.append("- Extraction mappings with specification differences or shipped intermediates:")
+                spec_lines.append("- Extraction mappings with specification differences or shipped intermediates:")
                 for mp in diff_maps:
-                    ev_lines.append(
+                    spec_lines.append(
                         f"  - {mp.target_id} ({mp.entrypoint}:{mp.artifact_relpath}): "
                         f"spec={mp.specification_status} ({mp.specification_note or '—'}), shipped_intermediate={mp.uses_shipped_intermediate}"
                     )
         notes_path = pkg.path(repairs.NOTES)
         if notes_path.is_file():
             sources.append(repairs.NOTES)
-            ev_lines.append(f"### Approved repairs and ported scripts (`{repairs.NOTES}`)\n" + _truncate_head_tail(notes_path.read_text(encoding="utf-8", errors="replace"), 4000, repairs.NOTES))
+            notes_lines = by("reproduction_notes", _truncate_head_tail(notes_path.read_text(encoding="utf-8", errors="replace"), 4000, repairs.NOTES).splitlines())
     else:
         plan = load_plan(pkg)
         if plan and plan.steps:
             sources.append("analysis_plan.json")
-            plan_lines = [
+            plan_lines = by("evidence", [
                 f"- {s.id} [{s.kind}]: {s.summary} (inputs={s.inputs}, produces={s.produces})"
                 + (f" note={s.note!r}" if s.note else "")
                 for s in plan.steps[:60]
-            ]
-            ev_lines.append("### Analysis plan\n" + "\n".join(plan_lines))
-
-    sections.append(("execution", "### Execution evidence & workflow context\n" + ("\n".join(ev_lines) if ev_lines else "(none)")))
+            ])
+    blocks = ev_lines + spec_lines
+    if notes_lines:
+        blocks += [f"### Approved repairs and ported scripts (`{repairs.NOTES}`)", *notes_lines]
+    if plan_lines:
+        blocks += ["### Analysis plan", *plan_lines]
+    sections.append("### Execution evidence & workflow context\n" + ("\n".join(blocks) if blocks else "(none)"))
 
     # Identify priority targets (non-matching, failed, blocked, different-spec, or carrying notes)
     priority_ids: set[str] = set()
@@ -623,7 +627,11 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
                 priority_ids.add(c.target_id)
 
     # 4. Target-by-target comparison / verdict table
-    sections.append(("targets", "### Targets, comparison, and verdict details\n" + _truncate_head_tail(_format_target_rows(targets, cmp, v), _TARGETS_BUDGET, "target rows")))
+    rows = _truncate_head_tail(_format_target_rows(targets, cmp, v), _TARGETS_BUDGET, "target rows").splitlines()
+    for source, sent in (("comparison", cmp is not None), ("verdict", v is not None)):
+        if sent:
+            by(source, rows)
+    sections.append("### Targets, comparison, and verdict details\n" + "\n".join(rows))
 
     # 5. Track B: the generated master script. Track A sends nothing the archive wouldn't publish: not the authors' outputs
     #    (jobs/…/artifacts, which can hold participant-level data) and not the run log (it can echo their source and data);
@@ -631,26 +639,30 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
     if track != "original_code":
         script_text, script_sources = _script_excerpt(pkg, priority_ids)
         if script_text:
-            sections.append(("script", script_text))
+            sections.append(script_text)
+            by("script", script_text.splitlines())
             sources.extend(script_sources)
 
     # 6. Execution log: only the archived one (Track B; evidence.write keeps Track A's out of the package)
     if m.get("evidence-log") and pkg.path("evidence/run.log").is_file():
         sources.append("evidence/run.log")
         raw_log = pkg.path("evidence/run.log").read_text(encoding="utf-8", errors="replace")
-        sections.append(("log", "### Execution log (`evidence/run.log`)\n" + _numbered_log(pkg, raw_log, _LOG_BUDGET)))
+        log_text = _numbered_log(pkg, raw_log, _LOG_BUDGET)
+        sections.append("### Execution log (`evidence/run.log`)\n" + log_text)
+        by("run_log", log_text.splitlines())
 
     # 7. Paper excerpts
     paper_text, paper_sources = _collect_paper_excerpts(pkg, targets, priority_ids)
     sources.extend(paper_sources)
-    sections.append(("paper", "### Paper excerpts (cite using `[extraction:passage_id]`)\n" + paper_text))
+    sections.append("### Paper excerpts (cite using `[extraction:passage_id]`)\n" + paper_text)
+    by("paper", paper_text.splitlines())
 
     unique_sources = list(dict.fromkeys(sources))
-    text = _truncate_head_tail("\n\n".join(t for _, t in sections), _CONTEXT_BUDGET, "context")
-    kept = set(text.splitlines()) if len(text) < sum(len(t) for _, t in sections) else None  # cut by the overall cap: what survived
-    parts: dict[str, str] = {}
-    for kind, t in sections:
-        parts[kind] = parts.get(kind, "") + "\n" + (t if kept is None else "\n".join(line for line in t.splitlines() if line in kept))
+    full = "\n\n".join(sections)
+    text = _truncate_head_tail(full, _CONTEXT_BUDGET, "context")
+    kept = set(text.splitlines()) if len(text) < len(full) else None  # cut by the overall cap: only what survived counts as sent
+    parts = {src: "\n".join(line for lines in groups for line in lines if kept is None or line in kept) for src, groups in cite.items()}
+    parts = {src: t for src, t in parts.items() if t.strip()}
     return text, unique_sources, parts
 
 
@@ -737,7 +749,7 @@ _LINE_NO = re.compile(r"\bL(\d+)\b")
 
 
 def _cited_text(e: EvidenceExcerpt, parts: dict[str, str]) -> str:
-    return "\n".join(parts.get(k, "") for k in _SOURCE_PARTS.get(e.source, ()))
+    return parts.get(e.source, "")
 
 
 _PASSAGE_LOCATOR = re.compile(r"[\w.-]+:[\w.-]+")
@@ -759,8 +771,10 @@ def _evidence_errors(path: str, items: list[EvidenceExcerpt], parts: dict[str, s
             for n in _LINE_NO.findall(e.locator):
                 if f"L{int(n)}: " not in cited:
                     errors.append(f"{where}.locator: line L{n} isn't in the {e.source.replace('_', ' ')} that was sent")
-        if e.source == "paper" and _PASSAGE_LOCATOR.fullmatch(e.locator.strip()) and f"[{e.locator.strip()}]" not in cited:
-            errors.append(f"{where}.locator: passage {e.locator.strip()!r} isn't among the paper excerpts that were sent")
+        if e.source == "paper":
+            for ref in _PASSAGE_LOCATOR.findall(e.locator):
+                if f"[{ref}]" not in cited:
+                    errors.append(f"{where}.locator: passage {ref!r} isn't among the paper excerpts that were sent")
     return errors
 
 
@@ -792,7 +806,7 @@ def generate(pkg: Package, *, instructions: str = "", prompt: str | None = None,
 
     jobs.ensure_idle(pkg)
     cmp, v = _require_report(pkg)
-    before = _revision(pkg)  # a removal or another generation while the model runs wins over this one
+    before = revision(pkg)  # a removal or another generation while the model runs wins over this one
     valid_targets = {t.id for t in frozen_targets(pkg)}
     context_text, sources, parts = build_context(pkg, cmp, v)
     current_basis = basis(pkg, cmp=cmp, v=v, context=context_text)
@@ -842,26 +856,28 @@ def generate(pkg: Package, *, instructions: str = "", prompt: str | None = None,
 
     with pkg.locked():  # report writes, removal and archiving take the same lock
         jobs.ensure_idle(pkg)
-        if _revision(pkg) != before:
+        if revision(pkg) != before:
             raise conflict("interpretation_changed", "the interpretive assessment was removed or replaced while this one was being generated; nothing was saved")
         live_cmp, live_v = _require_report(pkg)
         if not same_basis(current_basis, basis(pkg, cmp=live_cmp, v=live_v)):
             raise conflict("report_stale", "the package, results, or report changed while the interpretation was running; regenerate the report and try again")
         created = pkg.load().get(RESOURCE) is None
-        # interpretation.json and report.html change together: if the report can't be rendered, the earlier state comes back
-        with pkg.edit() as m:
-            pkg.write_json(m, RESOURCE, FILE, interp, schema=SCHEMA, meta=OtherMeta(kind="report", added_at=now()))
+        # interpretation.json and report.html change together: the report is rendered first (nothing written if that fails), and if
+        # saving fails part-way, both files get their earlier bytes back (the manifest isn't saved then either)
+        html = report.render_html(pkg, assessment=interp)
+        saved = {rel: (pkg.path(rel).read_bytes() if pkg.path(rel).is_file() else None) for rel in (FILE, report.REPORT)}
         try:
-            report.refresh_html(pkg)
-        except BaseException:
             with pkg.edit() as m:
-                if before is None:
-                    pkg.remove(m, RESOURCE)
-                    pkg.path(FILE).unlink(missing_ok=True)
+                pkg.write_json(m, RESOURCE, FILE, interp, schema=SCHEMA, meta=OtherMeta(kind="report", added_at=now()))
+                report._put_report(pkg, m, html)
+        except BaseException:
+            for rel, data in saved.items():
+                if data is None:
+                    pkg.path(rel).unlink(missing_ok=True)
                 else:
-                    pkg.write_json(m, RESOURCE, FILE, Interpretation.model_validate_json(before), schema=SCHEMA,
-                                   meta=OtherMeta(kind="report", added_at=now()))
+                    atomic_write(pkg.path(rel), data)
             raise
+        _bump(pkg)
     return interp, created
 
 
@@ -875,10 +891,22 @@ def _archive_members(pkg: Package, rel: str) -> set[str]:
         return set()
 
 
-def _revision(pkg: Package) -> bytes | None:
-    """interpretation.json as it is (None: there is none)."""
-    p = pkg.path(FILE)
-    return p.read_bytes() if p.is_file() else None
+_REVISION = ".reprocrowd/interpretation-revision"
+
+
+def revision(pkg: Package) -> int:
+    """How many times an assessment was saved or removed in this package (bookkeeping, not a resource): a generation, a Zenodo draft
+    refer to it, so that a removal or a replacement in between is noticed even when interpretation.json is absent before and after."""
+    try:
+        return int(pkg.path(_REVISION).read_text())
+    except (OSError, ValueError):
+        return 0
+
+
+def _bump(pkg: Package) -> None:
+    p = pkg.path(_REVISION)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write(p, str(revision(pkg) + 1).encode())
 
 
 def delete(pkg: Package) -> None:
@@ -900,6 +928,7 @@ def delete(pkg: Package) -> None:
                 pkg.path(m.reprocrowd.archive.path).unlink(missing_ok=True)
                 m.reprocrowd.archive = None
         pkg.path(FILE).unlink(missing_ok=True)
+        _bump(pkg)
         if pkg.load().get("report"):
             try:
                 report.refresh_html(pkg)
