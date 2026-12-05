@@ -13,6 +13,7 @@ from .document import Document, DocumentDraft
 from .exports import AnalysisPlan, InputsList, LicenseMap, ReproducedOutput, ResultsSchema
 from .comparison import Comparison
 from .evidence import ExecutionEvidence
+from .interpretation import Interpretation, InterpretationLlmOutput
 from .jobs import Job
 from .manifest import Manifest
 from .original_code import AttestationsFile, OriginalCodeSpec, PackageVerdict, RepairsFile
@@ -38,6 +39,8 @@ SCHEMAS: dict[str, tuple[type[BaseModel], str]] = {
     "repairs": (RepairsFile, "repairs.json (local only, never archived)"),
     "attestations": (AttestationsFile, "attestations.json"),
     "verdict": (PackageVerdict, "verdict.json (written with the report; also GET …/verdict)"),
+    "interpretation": (Interpretation, "interpretation.json (opt-in LLM-assisted interpretive assessment)"),
+    "interpretation-llm-output": (InterpretationLlmOutput, "output of the interpretive-reporting prompt"),
 }
 
 

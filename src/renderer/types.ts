@@ -284,7 +284,101 @@ export interface ReportResult {
   verdict?: string | null;
   package_status?: PackageStatus | null;
   claim_counts?: ClaimCounts | null;
+  interpretation?: string | null;
+  interpretation_stale?: boolean;
 }
+
+export type OverallAssessment =
+  | "conclusions_supported"
+  | "conclusions_supported_with_caveats"
+  | "conclusions_partially_supported"
+  | "conclusions_not_supported"
+  | "unassessable_blocked";
+export type ConclusionImpact = "material" | "qualifying" | "negligible" | "undetermined";
+export type ReproducibilityClass = "not_reproduced" | "blocked_or_unverifiable" | "reproduced_with_caveat" | "reproduced_minor_difference";
+export type DiscrepancyCategory = "genuine_numerical_discrepancy" | "blocked_missing_materials" | "blocked_environment_or_runtime" | "specification_or_implementation_difference" | "unit_or_label_mismatch" | "paper_reporting_error" | "minor_rounding_or_precision" | "unverified_or_incomplete_extraction";
+export type FalseAssuranceType = "unit_or_scale" | "estimator_or_method" | "contrast_or_label" | "variable_swap" | "scope_boundary" | "other";
+export type EvidenceSource = "paper" | "run_log" | "comparison" | "verdict" | "script" | "reproduction_notes" | "original_code" | "evidence";
+export interface EvidenceExcerpt { source: EvidenceSource; locator: string; quote: string; verbatim: boolean }
+export interface ClaimAssessment {
+  title: string;
+  target_ids: string[];
+  reproducibility: ReproducibilityClass;
+  category: DiscrepancyCategory;
+  impact: ConclusionImpact;
+  affects_headline_conclusion: boolean;
+  explanation: string;
+  paper_refs: Ref[];
+  evidence: EvidenceExcerpt[];
+  deterministic_statuses: Record<string, string>;
+}
+export interface FalseAssuranceFlag {
+  title: string;
+  target_ids: string[];
+  issue_type: FalseAssuranceType;
+  impact: ConclusionImpact;
+  explanation: string;
+  paper_refs: Ref[];
+  evidence: EvidenceExcerpt[];
+  deterministic_statuses: Record<string, string>;
+}
+export interface PaperErrorCandidate {
+  title: string;
+  target_ids: string[];
+  reported_in_paper: string;
+  evidence_of_error: string;
+  impact: ConclusionImpact;
+  paper_refs: Ref[];
+  evidence: EvidenceExcerpt[];
+  deterministic_statuses: Record<string, string>;
+}
+export interface ScopeNote {
+  topic: string;
+  summary: string;
+  impact: ConclusionImpact;
+  target_ids: string[];
+  paper_refs: Ref[];
+  evidence: EvidenceExcerpt[];
+}
+export interface Interpretation {
+  schema_version: "1.0";
+  policy: "reprocrowd-interpretation/1";
+  advisory_notice: string;
+  basis: {
+    policy: "reprocrowd-interpretation/1";
+    track: PackageTrack | null;
+    results_schema_sha256: string | null;
+    results_sha256: string | null;
+    comparison_content_sha256: string | null;
+    verdict_content_sha256: string | null;
+    original_code_sha256: string | null;
+    attestations_sha256: string | null;
+    run_job_id: string | null;
+    compare_rounding: "reported" | number | null;
+    compare_threshold: number | null;
+    context_sha256: string | null;
+    created_at: string;
+  };
+  provenance: {
+    llm_call_id: string;
+    profile: string;
+    model: string;
+    effort: string;
+    template: "default" | "custom";
+    instructions: string;
+    generated_at: string;
+    duration_ms: number;
+    sources_consulted: string[];
+  };
+  overall_assessment: OverallAssessment;
+  executive_summary: string;
+  claim_assessments: ClaimAssessment[];
+  false_assurance_flags: FalseAssuranceFlag[];
+  paper_error_candidates: PaperErrorCandidate[];
+  scope_and_limitations: ScopeNote[];
+}
+export interface InterpretationRequest { profile?: string; model?: string; instructions?: string; prompt?: string }
+export interface InterpretationView { interpretation: Interpretation; stale: boolean; stale_reason: string | null }
 
 export type ProvenanceClass = "unmodified_author_code" | "technical_adaptation" | "code_correction" | "translated" | "reconstructed";
 export type BlockerCode = "no_author_code" | "unsupported_language" | "missing_runtime" | "missing_dependency" | "missing_input" |
@@ -536,6 +630,7 @@ export interface ZenodoDeposit {
   file: string;
   sha256: string;
   archive_sha256: string;
+  interpretation_sha256: string | null;
   exclude: ("paper" | "inputs")[];
   excluded: string[];
   community: string | null;

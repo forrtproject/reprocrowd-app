@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, create_model, mode
 from .. import deps
 from ..schemas.common import Identifier, Model
 from ..schemas.curation import Action, ActionFields, Comparator, Ref, Target, TargetFields, TargetType
+from ..schemas.interpretation import Interpretation
 from ..schemas.jobs import Job, TodoStatus
 from ..schemas.manifest import ZenodoCreator, Resource, Role
 from ..schemas.original_code import SHA256, ClaimStatus, LineEdit, PackageStatus, PatchCategory
@@ -535,6 +536,25 @@ class ReportResult(BaseModel):
     verdict: str | None = Field(default=None, description="original code: path of verdict.json")
     package_status: PackageStatus | None = Field(default=None, description="original code: the fail-closed verdict, independent of the comparison's settings")
     claim_counts: dict[ClaimStatus, int] | None = Field(default=None, description="original code: targets per verdict status, not comparison counts")
+    interpretation: str | None = Field(default=None, description="path of interpretation.json if an opt-in interpretation exists and is current")
+    interpretation_stale: bool = Field(default=False, description="true when an earlier interpretation.json exists but is out of date")
+
+
+class InterpretationRequest(Req):
+    """Parameters for the opt-in LLM-assisted interpretive reporting pass."""
+
+    profile: str | None = Field(default=None, description="LLM profile name; default from the service config")
+    model: str | None = Field(default=None, description="override the profile's model, e.g. a model chosen from the CLI's available ones")
+    instructions: str = Field(default="", max_length=4000, description="extra instructions added to the interpretive prompt")
+    prompt: str | None = Field(default=None, description="custom prompt template; placeholders $schema, $context, $instructions. Omit for the default")
+
+
+class InterpretationView(BaseModel):
+    """The stored opt-in interpretive assessment plus whether it still matches the current report."""
+
+    interpretation: Interpretation
+    stale: bool = Field(default=False, description="true if targets, results, run, verdict, or comparison settings changed since this interpretation")
+    stale_reason: str | None = None
 
 
 # ---------- package database ----------

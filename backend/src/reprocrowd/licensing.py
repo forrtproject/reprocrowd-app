@@ -2,7 +2,7 @@
 
 Policy ``reprocrowd-licensing/1``:
   metadata  (datapackage.json, OpenAlex record, targets/actions, plan, schemas, exports)  CC0-1.0
-  outputs   (report, comparison, execution evidence, run log, results, reproduced figures) CC-BY-4.0
+  outputs   (report, comparison, execution evidence, run log, results, reproduced figures, interpretive assessment) CC-BY-4.0
   code      (master script and other new analysis code)                       [licensing] code (default MIT; or CC-BY-4.0)
   third-party (the article's full texts, extractions and original figures; input data and code): not relicensed.
 Quoted passages of the article inside our files (targets, plan, report) remain under the article's terms. Our
@@ -35,7 +35,7 @@ def code_license() -> str:
 def rules() -> dict[str, str]:
     return {
         "metadata": f"{METADATA}: datapackage.json, bibliographic metadata, targets, actions, plan, schemas and other descriptive files",
-        "outputs": f"{OUTPUTS}: report, comparison, execution evidence, run log, results and reproduced figures",
+        "outputs": f"{OUTPUTS}: report, comparison, execution evidence, run log, results, reproduced figures and the opt-in interpretive assessment",
         "code": f"{code_license()}: the master script and other analysis code written for this reproduction",
         "third_party": "not relicensed: the article's full texts, extractions and original figures keep the article's licence; "
                        "input data and code keep the licence under which they were published at their source",
@@ -98,7 +98,12 @@ def _entry(r: Resource, paper: str | None, doi: str | None, declared: str | None
         note = "a translation of a script of the authors; their rights in the original are unaffected" if r.path in ports else ""
         return LicenseEntry(path=r.path, kind=kind, rights="ours", license=code_license(), note=note)
     if kind in ("output", "report"):
-        note = QUOTES + "; original figures shown in it keep the article's licence" if r.path == "report.html" else ""
+        if r.path == "report.html":
+            note = QUOTES + "; original figures shown in it keep the article's licence"
+        elif r.path == "interpretation.json":
+            note = QUOTES
+        else:
+            note = ""
         return LicenseEntry(path=r.path, kind=kind, rights="ours", license=OUTPUTS, note=note)
     note = QUOTES if kind in ("curation", "export") and r.path not in OWN_LISTS else ""
     return LicenseEntry(path=r.path, kind=kind, rights="ours", license=METADATA, note=note)

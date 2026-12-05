@@ -9,6 +9,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import hashlib
 import logging
+import os
 import re
 import secrets
 import uuid
@@ -18,7 +19,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Depends, FastAPI, Path, Query, Request, Response, Security
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import TypeAdapter, ValidationError
 from starlette.concurrency import run_in_threadpool
@@ -29,7 +30,7 @@ from ..schemas.evidence import ExecutionEvidence
 from ..schemas.exports import ResultsSchema
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile
 from .. import attestations, evidence, lint, providers, sandbox, verdict
-from .. import __version__, acquire, converters, openalex, pilots, zenodo, codegen, coordinates, curation, database, deps, discovery, figures, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
+from .. import __version__, acquire, converters, openalex, pilots, zenodo, codegen, coordinates, curation, database, deps, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
 from ..config import settings
 from ..errors import ApiError, not_found
 from ..extractions import Scope
@@ -1070,11 +1071,62 @@ def put_report(pkg: Pkg, body: M.ReportRequest, response: Response):
     return out
 
 
-@api.get("/packages/{pkg}/report", tags=["report"], response_class=FileResponse, summary="The report (HTML)", responses=errors("report_missing"))
+@api.get("/packages/{pkg}/report", tags=["report"], response_class=HTMLResponse, summary="The report (HTML)",
+         description="report.html; an interpretive assessment that was removed or no longer matches the package is left out of the response.",
+         responses=errors("report_missing"))
 def get_report(pkg: Pkg):
     if not pkg.load().get("report"):
         raise ApiError(409, "report_missing", "create the report first (PUT …/report)")
-    return FileResponse(pkg.path(report.REPORT), media_type="text/html")
+    return HTMLResponse(report.served_html(pkg))
+
+
+@api.get("/packages/{pkg}/interpretation", tags=["report"], response_model=M.InterpretationView,
+         summary="Get the stored opt-in interpretive assessment",
+         description="Returns `interpretation.json` together with whether it still matches the current report/run.",
+         responses=errors("not_found", "interpretation_invalid"))
+def get_interpretation(pkg: Pkg):
+    saved = interpretation.get(pkg)
+    stale, reason = interpretation.status(pkg, saved)
+    return M.InterpretationView(interpretation=saved, stale=stale, stale_reason=reason)
+
+
+@api.post("/packages/{pkg}/interpretation:preview", tags=["report"], response_model=M.PromptPreview,
+          summary="Show the prompt of the opt-in interpretive reporting pass",
+          description="Builds the grounded interpretive prompt (paper passages, comparison/verdict, logs, notes) without calling an LLM or writing files.",
+          responses=errors("report_missing", "report_stale", "unknown_profile"))
+def preview_interpretation(pkg: Pkg, body: M.InterpretationRequest = Body(default_factory=M.InterpretationRequest)):
+    text, _, name, prof, argv, structured = interpretation.preview(
+        pkg, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model
+    )
+    return M.PromptPreview(
+        prompt=text, argv=argv, profile=name, model=prof.model if body.model is None else body.model,
+        effort=prof.effort, output_schema=structured, **providers.preview(prof, argv)
+    )
+
+
+@api.put("/packages/{pkg}/interpretation", tags=["report"], response_model=M.InterpretationView,
+         summary="Generate or replace the opt-in LLM-assisted interpretive assessment",
+         description="Reads the paper, deterministic comparison/verdict, execution evidence, logs, and notes; runs an LLM call to produce a "
+                     "citation-grounded assessment (`interpretation.json`) and refreshes `report.html`. Never alters `comparison.json` or `verdict.json`. "
+                     "201 the first time, 200 when replacing.",
+         responses={201: {"model": M.InterpretationView, "description": "created"},
+                    **errors("report_missing", "report_stale", "interpretation_changed", "job_running", "unknown_profile", "llm_call_failed", "llm_timeout", "llm_output_invalid")})
+def put_interpretation(pkg: Pkg, response: Response, body: M.InterpretationRequest = Body(default_factory=M.InterpretationRequest)):
+    saved, first = interpretation.generate(
+        pkg, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model
+    )
+    if first:
+        created(response, f"/v1/packages/{pkg.id}/interpretation")
+    return M.InterpretationView(interpretation=saved, stale=False, stale_reason=None)
+
+
+@api.delete("/packages/{pkg}/interpretation", tags=["report"], status_code=204,
+            summary="Remove the opt-in interpretive assessment",
+            description="Deletes `interpretation.json` and takes the assessment out of `report.html`, also when the report itself is out of date. "
+                        "Never alters `comparison.json` or `verdict.json`.",
+            responses=errors("not_found", "job_running"))
+def delete_interpretation(pkg: Pkg):
+    interpretation.delete(pkg)
 
 
 @api.put("/packages/{pkg}/archive", tags=["report"], response_model=ArchiveInfo, summary="Create or replace the ZIP of the package",
@@ -1089,10 +1141,21 @@ def put_archive(pkg: Pkg, response: Response):
     return info
 
 
-@api.get("/packages/{pkg}/archive", tags=["report"], response_class=FileResponse, summary="Download the ZIP", responses=errors("archive_missing"))
+@api.get("/packages/{pkg}/archive", tags=["report"], response_class=FileResponse, summary="Download the ZIP",
+         description="Refused while the archive holds another interpretive assessment than the package (`archive_stale`), or while that "
+                     "assessment, or the report it sits in, is out of date (`report_stale`).",
+         responses=errors("archive_missing", "archive_stale", "report_stale", "interpretation_invalid"))
 def get_archive(pkg: Pkg):
-    path = report.archive_path(pkg)
-    return FileResponse(path, media_type="application/zip", filename=path.name)
+    with pkg.locked():  # checked and opened together: a new archive (written aside, then renamed) doesn't change what this sends
+        path = report.require_archive_matches(pkg)
+        f = path.open("rb")
+
+    def chunks():
+        with f:
+            while data := f.read(1 << 20):
+                yield data
+
+    return StreamingResponse(chunks(), media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{path.name}"'})
 
 
 # ---------- package database ----------
@@ -1115,7 +1178,7 @@ def database_packages(doi: Annotated[str, Query(min_length=3)]):
                       "the package is published at once (`status: submitted`). Without it, the submission waits for the user "
                       "to sign in and confirm at `finish_url`; `GET …/submissions/{id}` reports whether that happened.",
           responses=errors("database_not_configured", "no_doi", "run_not_succeeded", "archive_missing", "archive_stale", "report_stale", "openalex_record_missing",
-                           "redistribution_restricted", "duplicate_submission", "submission_rejected", "database_token_invalid", "database_forbidden",
+                           "redistribution_restricted", "doi_changed", "duplicate_submission", "submission_rejected", "database_token_invalid", "database_forbidden",
                            "database_unreachable", "database_error", "job_running"))
 def submit(pkg: Pkg, response: Response, body: M.SubmissionCreate = Body(default_factory=M.SubmissionCreate)):
     sub = database.submit(pkg, body.note, body.database_token.get_secret_value() if body.database_token else None)
@@ -1177,7 +1240,7 @@ def preview_deposit(pkg: Pkg, body: M.DepositOptions = Body(default_factory=M.De
                       "groups of files, and reserves a DOI. With `publish: true` it is published at once; otherwise publish it on Zenodo "
                       "or with `…/deposits/{id}:publish`. Same preconditions as a database submission, and the paper's "
                       "text must have been retrieved for its DOI, not added from a local file or uploaded (`local_paper_text`).",
-          responses=errors(*DEPOSIT_PRECONDITIONS, "duplicate_submission", "zenodo_token_missing", "zenodo_token_invalid",
+          responses=errors(*DEPOSIT_PRECONDITIONS, "doi_changed", "duplicate_submission", "zenodo_token_missing", "zenodo_token_invalid",
                            "zenodo_creators_missing", "zenodo_rejected", "zenodo_unreachable", "zenodo_error"))
 def create_deposit(pkg: Pkg, response: Response, body: M.DepositCreate = Body(default_factory=M.DepositCreate)):
     d = zenodo.create(pkg, token=_tok(body), sandbox=body.sandbox, exclude=body.exclude, note=body.note, creators=body.creators,
@@ -1269,7 +1332,7 @@ def preview_pilot(pkg: Pkg, body: M.PilotOptions = Body(default_factory=M.PilotO
                       "and left-out groups): a retry resumes a `partial` record and creates nothing twice, so it always answers 200 with "
                       "the run's record. Same preconditions as a "
                       "Zenodo deposit; a stale report is refused (`report_stale`). A pilot is unreviewed, not a certificate.",
-          responses=errors(*PILOT_PRECONDITIONS, *GITHUB_ERRORS, "pilot_release_mismatch", "pilot_other_login"))
+          responses=errors(*PILOT_PRECONDITIONS, "doi_changed", *GITHUB_ERRORS, "pilot_release_mismatch", "pilot_other_login"))
 def submit_pilot(pkg: Pkg, body: M.PilotCreate = Body(default_factory=M.PilotCreate)):
     return pilots.submit(pkg, token=_gh(body), repo=body.repo, exclude=body.exclude, note=body.note, synthetic=body.synthetic)
 
@@ -1291,6 +1354,8 @@ def get_file(pkg: Pkg, path: str):
     p = files.file_path(pkg, path)
     if p is None:
         raise not_found("file", path)
+    if p.is_file() and pkg.path(report.REPORT).is_file() and os.path.samefile(p, pkg.path(report.REPORT)):
+        return HTMLResponse(report.served_html(pkg))  # however it is named: as GET …/report, without a stale or removed assessment
     return FileResponse(p, media_type=files.mediatype(path))
 
 

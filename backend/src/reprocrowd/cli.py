@@ -764,6 +764,65 @@ def report_cmd(pkg: str, rounding: str = typer.Option("reported", help='"reporte
         webbrowser.open(Path(call("GET", f"/packages/{pkg}")["path"], r["path"]).as_uri())
 
 
+interp = typer.Typer(help="Opt-in LLM-assisted interpretive reporting pass (separate from comparison.json and verdict.json).", no_args_is_help=True)
+app.add_typer(interp, name="interpret")
+
+
+@interp.command("run")
+def interpret_run(pkg: str, profile: Optional[str] = typer.Option(None, help="LLM profile (rc profiles)"),
+                  model: Optional[str] = typer.Option(None, help="override the profile's model"),
+                  instructions: str = "", prompt_file: Optional[Path] = typer.Option(None, help="custom prompt template ('-' = stdin)")):
+    """Generate or replace the opt-in interpretive assessment (interpretation.json) and refresh report.html."""
+    body = {"profile": profile, "model": model, "instructions": instructions, "prompt": read_text(prompt_file)}
+    out(call("PUT", f"/packages/{pkg}/interpretation", body, timeout=LLM_TIMEOUT))
+
+
+@interp.command("preview")
+def interpret_preview(pkg: str, profile: Optional[str] = typer.Option(None, help="LLM profile (rc profiles)"),
+                      model: Optional[str] = typer.Option(None, help="override the profile's model"),
+                      instructions: str = "", prompt_file: Optional[Path] = typer.Option(None, help="custom prompt template ('-' = stdin)")):
+    """Show the prompt and command for the interpretive pass without calling an LLM."""
+    body = {"profile": profile, "model": model, "instructions": instructions, "prompt": read_text(prompt_file)}
+    out(call("POST", f"/packages/{pkg}/interpretation:preview", body))
+
+
+@interp.command("show")
+def interpret_show(pkg: str, as_json: bool = typer.Option(False, "--json", help="full JSON response")):
+    """Show the stored interpretive assessment."""
+    data = call("GET", f"/packages/{pkg}/interpretation")
+    if as_json:
+        out(data)
+        return
+    it = data["interpretation"]
+    if data.get("stale"):
+        typer.echo(f"WARNING: STALE — {data.get('stale_reason')}", err=True)
+    typer.echo(f"[{it['overall_assessment']}] (opt-in LLM-assisted · {it['provenance']['profile']} / {it['provenance']['model'] or 'default'})")
+    typer.echo(it["executive_summary"])
+    if it["claim_assessments"]:
+        typer.echo("\nClaim assessments:")
+        for c in it["claim_assessments"]:
+            headline = " [HEADLINE]" if c["affects_headline_conclusion"] else ""
+            typer.echo(f"  - {', '.join(c['target_ids'])} ({c['category']}, impact={c['impact']}{headline}): {c['title']}")
+    if it["false_assurance_flags"]:
+        typer.echo("\nFalse-assurance caveats:")
+        for f in it["false_assurance_flags"]:
+            typer.echo(f"  - {', '.join(f['target_ids'])} ({f['issue_type']}, impact={f['impact']}): {f['title']}")
+    if it["paper_error_candidates"]:
+        typer.echo("\nSuspected paper errors:")
+        for e in it["paper_error_candidates"]:
+            typer.echo(f"  - {', '.join(e['target_ids']) or 'paper'} (impact={e['impact']}): {e['title']}")
+    if it["scope_and_limitations"]:
+        typer.echo("\nScope and limitations:")
+        for sc in it["scope_and_limitations"]:
+            typer.echo(f"  - {sc['topic']} (impact={sc['impact']})")
+
+
+@interp.command("rm")
+def interpret_rm(pkg: str):
+    """Remove interpretation.json and refresh report.html without it."""
+    out(call("DELETE", f"/packages/{pkg}/interpretation"))
+
+
 @app.command("archive")
 def archive_cmd(pkg: str, download: Optional[Path] = typer.Option(None, help="also save the ZIP here")):
     """Create the ZIP of the package (needs a valid package with a report)."""

@@ -1,14 +1,15 @@
 {#- Reproduction report. Context: see report._render. Figures and files are linked by package-relative path.
-Order: the deterministic headline, the full results, then a numbered appendix. -#}
+Order: the deterministic headline, the opt-in interpretive assessment (if any), the full results, then a numbered appendix. -#}
 {% import "_report_macros.j2" as rm with context %}
 {% set ns = namespace(i=0) %}
 {% set track_a = verdict is not none %}
+{% set has_interp = interpretation is not none or interpretation_stale %}
 {#- No template (a script whose template this version doesn't know): say so where the pipeline and its command are named. #}
 {% set template_known = tpl is not none %}{% if not track_a and not template_known %}{% set tpl = {"label": "template unavailable (the master script's template isn't one this version of ReproCrowd knows)", "command": "command unknown"} %}{% endif %}
 {% if track_a %}
-{% set toc = [("summary", "Verdict", ""), ("targets", "Verdict per target", ""), ("code", "Code and changes", ""), ("environment", "Environment", ""), ("exploratory", "Exploratory comparison", ""), ("evidence", "Execution evidence", "")] %}
+{% set toc = [("summary", "Verdict", "")] + ([("interpretive-assessment", "Interpretive assessment", "ai")] if has_interp else []) + [("targets", "Verdict per target", ""), ("code", "Code and changes", ""), ("environment", "Environment", ""), ("exploratory", "Exploratory comparison", ""), ("evidence", "Execution evidence", "")] %}
 {% else %}
-{% set toc = [("summary", "Results at a glance", ""), ("results", "All results", ""), ("method", "How it was run", ""), ("plan", "Analysis plan", "")] %}
+{% set toc = [("summary", "Results at a glance", "")] + ([("interpretive-assessment", "Interpretive assessment", "ai")] if has_interp else []) + [("results", "All results", ""), ("method", "How it was run", ""), ("plan", "Analysis plan", "")] %}
 {% endif %}
 {% set toc = toc + ([("passages", "Source passages", "")] if passage_list else []) + [("provenance", "Provenance", ""), ("files", "Sources and files", "")] %}
 <!doctype html>
@@ -20,12 +21,13 @@ Order: the deterministic headline, the full results, then a numbered appendix. -
 <p class="kicker">Computational reproduction report</p>
 <h1>{{ title }}</h1>
 <p class="byline">{% if authors %}<span>{{ authors }}</span>{% endif %}{% for k, v in identifiers.items() %}<span>{{ k }} {% if k == "doi" %}<a href="https://doi.org/{{ v }}">{{ v }}</a>{% else %}{{ v }}{% endif %}</span>{% endfor %}</p>
-<p class="byline"><span>{% if track_a %}Track A · authors' original code{% elif evidence.track == "recreation" %}Track B · recreation from the paper{% else %}Track unspecified (older package){% endif %}</span><span>Generated {{ generated_at|shortdate }} by ReproCrowd</span></p>
+<p class="byline"><span>{% if track_a %}Track A · authors' original code{% elif evidence.track == "recreation" %}Track B · recreation from the paper{% else %}Track unspecified (older package){% endif %}</span><span>Generated {{ generated_at|shortdate }} by ReproCrowd</span>{% if interpretation is not none %}<!--rc:interpretation--><span>Includes an LLM-assisted interpretive assessment</span><!--/rc:interpretation-->{% endif %}</p>
 <nav class="toc" aria-label="Contents"><ol>{% for a, l, c in toc %}<li{% if c %} class="{{ c }}"{% endif %}><a href="#{{ a }}">{{ l }}</a></li>{% endfor %}</ol></nav>
 </header>
 
 {% if track_a %}
 {% set part = "summary" %}{% include "_report_original_code.html.j2" %}
+{% include "_report_interpretation.html.j2" %}
 {% set part = "body" %}{% include "_report_original_code.html.j2" %}
 {% else %}
 {% set n_match = cmp.summary.get("match", 0) %}{% set n_within = cmp.summary.get("within", 0) %}
@@ -48,6 +50,8 @@ Order: the deterministic headline, the full results, then a numbered appendix. -
 <p class="src-note" style="margin-top:.5rem">Each ID links to its full entry under <a href="#results">All results</a>.</p>
 {% elif cmp.rows and not n_fig %}<p>Every result matches.</p>{% elif numeric %}<p>Every result that is compared automatically matches; the figures are compared visually.</p>{% endif %}
 </section>
+
+{% include "_report_interpretation.html.j2" %}
 
 <section id="results"><h2>{{ rm.num(ns) }}All results</h2>
 <p class="src-note">Deterministic comparison · rounding {{ "as reported in the paper" if settings.rounding == "reported" else settings.rounding ~ " decimals" }} · deviations above {{ settings.threshold }} % flagged</p>

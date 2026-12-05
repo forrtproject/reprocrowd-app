@@ -436,15 +436,17 @@ ReproCrowd's own virtualenv, so `python3`/`Rscript` are the user's.
 ## Report, provenance and archive
 
 `PUT …/report {rounding, threshold}` writes `report.html` and `comparison.json` (schema `comparison`). The
-report (template `templates/_report.html.j2` with `_report_original_code.html.j2`, `_report_macros.j2` and the
-inline stylesheet `_report.css`; autoescaped) opens with the deterministic headline (counts and the results that
-did not match; for Track A the verdict), then every result (tables cell by cell, original and reproduced figures
-side by side; Track A groups unchecked targets by the verdict's reason), how it was run, the plan, each cited
-passage of the paper once (results link to it), the provenance diagram, sources with their origin, the LLM
-extractions with profile/model/effort, and a summary of the package files with every file and its SHA-256
-collapsed. The stylesheet is inlined and nothing is loaded from the network; figures are linked by
-package-relative path, so the page shows them inside the package or its archive. It prints without the diagram
-and the bulk lists.
+report (template `templates/_report.html.j2` with `_report_original_code.html.j2`,
+`_report_interpretation.html.j2`, `_report_macros.j2` and the inline stylesheet `_report.css`; autoescaped)
+opens with the deterministic headline (counts and the results that did not match; for Track A the verdict), then
+the opt-in interpretive assessment if there is one, then every result (tables cell by cell, original and
+reproduced figures side by side; Track A groups unchecked targets by the verdict's reason), how it was run, the
+plan, each cited passage of the paper once (results link to it), the provenance diagram, sources with their
+origin, the LLM extractions with profile/model/effort, and a summary of the package files with every file and
+its SHA-256 collapsed. Free text from the LLM goes through the `prose` filter (blank lines → paragraphs, `- `
+lines → lists, everything escaped). The stylesheet is inlined and nothing is loaded from the network; figures
+are linked by package-relative path, so the page shows them inside the package or its archive. It prints without
+the diagram and the bulk lists.
 
 **Provenance** is one graph (edges from what was used to what used it), used twice:
 

@@ -2,10 +2,10 @@
 // reserved DOI) that you can look at on Zenodo; publishing registers the DOI for good and is a separate step here or
 // on Zenodo. What goes into the upload can be chosen: the paper's own material only when its license allows.
 // A GitHub pilot is the lighter, unreviewed alternative: an issue per reproduction, the files of each run in a release.
-import { ApiError, DepositPreview, host, PilotAccount, PilotPreview, PilotRecord, pkg, ZenodoAccount, ZenodoRecord } from "../api";
+import { ApiError, cliModel, DepositPreview, host, LlmModel, LlmModels, modelCompatible, PilotAccount, PilotPreview, PilotRecord, pkg, ZenodoAccount, ZenodoRecord } from "../api";
 import { settingsDialog } from "../settings";
-import type { ArchiveInfo, GithubPilot, Job, PackageSummary, PackageVerdict, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
-import { confirmDialog, dataUrl, esc, modal, pilotLabel, showError, sizeText, when } from "../util";
+import type { ArchiveInfo, GithubPilot, InterpretationView, Job, LlmProfile, OverallAssessment, PackageSummary, PackageVerdict, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
+import { confirmDialog, dataUrl, esc, modal, pilotLabel, showError, showPrompt, sizeText, when } from "../util";
 import { claimCountsHtml, provenanceLabel, verdictBadge } from "./original-code";
 import { packageImage, STATUS_LABEL } from "./run";
 import type { Step, Wizard } from "./wizard";
@@ -49,11 +49,22 @@ const LOCAL_PAPER = {
   github: "The paper's text comes from a file on your computer. Only reproductions of published papers, started from their DOI, can be submitted as GitHub pilots; the report and the ZIP are yours to keep.",
 };
 const GROUP_LABEL: Record<string, string> = { paper: "The paper's full texts, extractions and original figures", inputs: "The input files (the original data and code)" };
+const OVERALL_LABEL: Record<OverallAssessment, string> = {
+  conclusions_supported: "Conclusions supported",
+  conclusions_supported_with_caveats: "Conclusions supported with caveats",
+  conclusions_partially_supported: "Conclusions partially supported",
+  conclusions_not_supported: "Conclusions not supported",
+  unassessable_blocked: "Unassessable / blocked",
+};
 
 export class ReportStep implements Step {
   title = "Report & deposit";
   private report?: string;
   private reportResult?: ReportResult;
+  private interpretation?: InterpretationView;
+  /** interpretation.json exists but can't be read: it can still be removed or regenerated. */
+  private interpretationError?: string;
+  private llmProfiles: LlmProfile[] = [];
   private recordedVerdict?: PackageVerdict;
   private sourceLicense?: SourceLicenseInfo;
   private hasRecordedComparison = false;
@@ -80,7 +91,7 @@ export class ReportStep implements Step {
   constructor(private w: Wizard) {}
 
   async load() {
-    const [manifest, deposits, pilots, jobs, validation, report, spec] = await Promise.all([
+    const [manifest, deposits, pilots, jobs, validation, report, spec, interp] = await Promise.all([
       pkg.get<any>("/manifest"),
       pkg.get<ZenodoDeposit[]>("/deposits"),
       pkg.get<GithubPilot[]>("/pilots").catch((e) => e as Error),
@@ -88,6 +99,7 @@ export class ReportStep implements Step {
       pkg.get<ValidationReport>("/validation").catch(() => undefined),
       pkg.text("/report").catch(() => undefined),
       this.w.originalCode ? pkg.originalCode() : undefined,
+      pkg.interpretation().catch((e) => (e instanceof ApiError && e.code === "interpretation_invalid" ? e : undefined)),
     ]);
     this.manifest = manifest;
     this.deposits = deposits;
@@ -95,6 +107,8 @@ export class ReportStep implements Step {
     this.lastRun = jobs.filter((j) => j.type === "run").pop();
     this.validation = validation;
     this.report = report && (await inlineImages(report));
+    [this.interpretation, this.interpretationError] = interp instanceof ApiError ? [undefined, interp.problem?.detail ?? interp.message] : [interp, undefined];
+    if (!this.llmProfiles.length) this.llmProfiles = await host.service<LlmProfile[]>("/v1/llm-profiles").catch(() => []);
     if (this.w.originalCode) {
       this.sourceLicense = spec?.source_bundle.license_info;
       this.hasRecordedComparison = !!manifest.resources?.some((r: { path: string }) => r.path === "comparison.json");
@@ -166,6 +180,8 @@ export class ReportStep implements Step {
     // The package or its results changed after the report was made: the deposit and the pilot refuse it until both the
     // report and then the ZIP are made again.
     const reportStale = [this.preview, this.pilotPreview].find((p): p is ApiError => p instanceof ApiError && p.code === "report_stale");
+    // ...or the opt-in assessment is: regenerating the report doesn't help then, regenerating or removing the assessment does
+    const interpStale = !!reportStale && (!!this.interpretation?.stale || !!this.interpretationError);
     // The same archive with the same files left out is already on Zenodo (the backend would refuse it).
     const exclusions = new Set(this.excludeList());
     const exNow = [...exclusions].sort().join();
@@ -182,7 +198,7 @@ export class ReportStep implements Step {
           <h3>Report</h3>
           <p class="hint">${original ? "Records the verification verdict, target provenance, and any blockers, alongside the comparison when results are available." : `The comparison (rounding ${c.rounding === "reported" ? "as reported" : `${c.rounding} decimals`}, tolerance ${c.threshold} %, as set in step 6), the provenance of every target, the sources, LLM calls, inputs, plan and every file with its hash.`}</p>
           <div class="actions"><button id="rp-report" class="primary" ${this.w.running.has("report") ? "disabled" : ""}>${this.report ? "Regenerate report" : "Create report"}</button>${this.report ? `<button id="rp-report-show">Show file</button>` : ""}</div>
-          ${reportStale ? `<p class="warn-inline">The package or its results changed since this report was generated (${esc(reportStale.message.split(";")[0])}). Regenerate the report, then recreate the ZIP, before depositing or submitting a pilot.</p>` : ""}
+          ${interpStale ? `<p class="warn-inline">The interpretive assessment is out of date (${esc(reportStale!.message.split(";")[0])}). Regenerate or remove it, then recreate the ZIP, before depositing or submitting a pilot.</p>` : reportStale ? `<p class="warn-inline">The package or its results changed since this report was generated (${esc(reportStale.message.split(";")[0])}). Regenerate the report, then recreate the ZIP, before depositing or submitting a pilot.</p>` : ""}
           ${original && packageStatus ? `<div class="original-note">${verdictBadge(packageStatus)}
             ${verdict?.reason ? `<p>${esc(verdict.reason)}</p>` : ""}
             ${counts ? claimCountsHtml(counts) : ""}
@@ -191,6 +207,7 @@ export class ReportStep implements Step {
           </div>` : ""}
           ${comparison && this.reportResult?.comparison != null ? `<p class="ok">✓ ${this.reportResult.matched} of ${esc(this.reportResult.reproduced.split("/")[1] ?? "?")} match; ${this.reportResult.within} more within tolerance (exploratory) · ${Object.entries(this.reportResult.summary).map(([k, v]) => `${STATUS_LABEL[k as keyof typeof STATUS_LABEL] ?? k}: ${v}`).join(", ")}</p>` : ""}
         </section>
+        ${this.interpretationCard()}
         <section class="card">
           <h3>Package archive</h3>
           ${errs.length ? `<details class="warn" open><summary>The package doesn't validate (${errs.length} problem${errs.length > 1 ? "s" : ""}); the ZIP needs a valid package</summary><ul>${errs.slice(0, 40).map((e) => `<li><code>${esc(e.stage)}</code> ${esc(e.resource ?? "")} ${esc(e.message)}</li>`).join("")}</ul></details>` : this.validation ? `<p class="ok">✓ The package validates (manifest, file hashes, schemas, references).</p>` : ""}
@@ -198,7 +215,7 @@ export class ReportStep implements Step {
           <div class="actions"><button id="rp-zip" ${this.report && !this.w.running.has("zip") ? "" : "disabled"}>${archive ? "Recreate ZIP" : "Create ZIP"}</button>${archive ? `<button id="rp-zip-show">Show file</button>` : ""}</div>
           ${archive ? `<p class="small"><code>${esc(archive.path)}</code> · ${sizeText(archive.bytes)} · ${archive.files} files · SHA-256 <code title="${esc(archive.sha256)}">${esc(archive.sha256.slice(0, 12))}…</code></p>` : `<p class="hint">A Frictionless zipped data package: <code>datapackage.json</code> and every file it lists.</p>`}
           ${original ? this.licenseHint() : ""}
-          ${reportStale ? `<p class="warn-inline small">The report is out of date: regenerate it first, then recreate the ZIP.</p>` : stale ? `<p class="warn-inline small">The package changed since the ZIP was made; recreate it before depositing.</p>` : ""}
+          ${interpStale ? `<p class="warn-inline small">The interpretive assessment is out of date: regenerate or remove it, then recreate the ZIP.</p>` : reportStale ? `<p class="warn-inline small">The report is out of date: regenerate it first, then recreate the ZIP.</p>` : stale ? `<p class="warn-inline small">The package changed since the ZIP was made; recreate it before depositing.</p>` : ""}
         </section>
         <section class="card submit-card">
           <h3>Deposit on Zenodo ${a?.sandbox ? `<span class="badge sandbox" title="sandbox.zenodo.org: for testing, DOIs aren't real">Sandbox</span>` : `<span class="badge live">zenodo.org</span>`}</h3>
@@ -231,6 +248,9 @@ export class ReportStep implements Step {
       }
     });
     body.querySelector("#rp-report-show")?.addEventListener("click", () => host.reveal("report.html"));
+    body.querySelector("#rp-interp-run")?.addEventListener("click", () => this.interpretationDialog());
+    body.querySelector("#rp-interp-show")?.addEventListener("click", () => host.reveal("interpretation.json"));
+    body.querySelector("#rp-interp-rm")?.addEventListener("click", () => this.removeInterpretation());
     body.querySelector("#rp-zip")!.addEventListener("click", () => this.w.busy("zip", "Creating the ZIP", () => pkg.put("/archive", {})));
     body.querySelector("#rp-zip-show")?.addEventListener("click", () => archive && host.reveal(archive.path));
     body.querySelectorAll<HTMLInputElement>("[data-group]").forEach((cb) =>
@@ -265,6 +285,107 @@ export class ReportStep implements Step {
       }),
     );
     body.querySelectorAll<HTMLButtonElement>("[data-dep]").forEach((b) => b.addEventListener("click", () => this.action(b.dataset.dep!, b.dataset.action as "refresh" | "publish" | "discard")));
+  }
+
+  /** Opt-in LLM-assisted interpretive reporting pass: clearly separated from deterministic counts/verdicts. */
+  private interpretationCard() {
+    const view = this.interpretation;
+    const it = view?.interpretation;
+    const busy = this.w.running.has("interpretation");
+    const disabled = !this.report || busy ? "disabled" : "";
+    const counts = it
+      ? [
+          `${it.claim_assessments.length} claim assessment${it.claim_assessments.length === 1 ? "" : "s"}`,
+          it.false_assurance_flags.length ? `${it.false_assurance_flags.length} false-assurance caveat${it.false_assurance_flags.length === 1 ? "" : "s"}` : "",
+          it.paper_error_candidates.length ? `${it.paper_error_candidates.length} paper-error candidate${it.paper_error_candidates.length === 1 ? "" : "s"}` : "",
+        ].filter(Boolean).join(" · ")
+      : "";
+    return `<section class="card">
+      <h3>Interpretive assessment <span class="badge sandbox" title="Opt-in LLM-assisted assessment; never alters comparison.json or verdict.json">Opt-in · LLM-assisted</span></h3>
+      <p class="hint">Optionally asks an LLM to read the paper, deterministic results, logs, and notes to assess which claims did not reproduce, why, and which deviations matter for the scientific conclusions. Separate from <code>comparison.json</code> and <code>verdict.json</code>.</p>
+      ${this.interpretationError ? `<p class="warn-inline small">${esc(this.interpretationError)}</p>` : ""}
+      ${view?.stale ? `<p class="warn-inline small">${esc(view.stale_reason ?? "The stored interpretation is out of date.")} It is hidden from <code>report.html</code> until you regenerate or remove it.</p>` : ""}
+      ${it && !view?.stale ? `<div class="original-note">
+        <span class="badge ${it.overall_assessment === "conclusions_supported" ? "ok-badge" : "warn-badge"}">${esc(OVERALL_LABEL[it.overall_assessment] ?? it.overall_assessment)}</span>
+        <p>${esc(it.executive_summary)}</p>
+        <p class="small muted">${esc(counts)} · Profile <code>${esc(it.provenance.profile)}</code> (${esc(it.provenance.model || "default")}) · ${esc(when(it.provenance.generated_at))}</p>
+      </div>` : ""}
+      <div class="actions">
+        <button id="rp-interp-run" ${view?.stale ? `class="primary" ` : ""}${disabled}>${busy ? "Generating…" : it ? "Regenerate interpretation…" : "Generate interpretive assessment…"}</button>
+        ${it || this.interpretationError ? `<button id="rp-interp-show">Show JSON</button><button id="rp-interp-rm" ${busy ? "disabled" : ""}>Remove</button>` : ""}
+      </div>
+      ${!this.report ? `<p class="hint">Create the deterministic report first.</p>` : ""}
+    </section>`;
+  }
+
+  private async interpretationDialog() {
+    const st = this.w.app.state;
+    const defProfile = this.llmProfiles.find((p) => p.name === st.llmProfile)?.name ?? this.llmProfiles.find((p) => p.default)?.name ?? this.llmProfiles[0]?.name ?? "";
+    const dlg = modal("dlg-wide", `<form method="dialog">
+      <h3>Opt-in interpretive assessment</h3>
+      <p class="hint">Sends what the package's archive would publish to the chosen LLM profile: paper excerpts, targets with their reported and reproduced values, the deterministic comparison/verdict and execution evidence, and (recreation) the generated script and run log. For original code, the authors' output files and run log are not sent. Use <b>Show prompt</b> to see exactly what goes out. Stores <code>interpretation.json</code> and refreshes <code>report.html</code> without modifying <code>comparison.json</code> or <code>verdict.json</code>.</p>
+      <div class="form-row">
+        <label>LLM profile <select name="profile">${this.llmProfiles.map((p) => `<option value="${esc(p.name)}" ${p.name === defProfile ? "selected" : ""}>${esc(p.name)}${p.available ? "" : " (CLI not found)"}</option>`).join("") || `<option value="">(default)</option>`}</select></label>
+        <label class="model-row" hidden>Model <select name="model"><option value="">(the CLI's default)</option></select></label>
+      </div>
+      <label>Additional instructions (optional) <textarea name="instructions" rows="3" placeholder="e.g. Focus on Model 3 centering or Study 2 exclusions"></textarea></label>
+      <menu>
+        <button type="button" class="show-prompt">Preview prompt</button>
+        <button value="cancel" formnovalidate>Cancel</button>
+        <button value="ok" class="primary">Generate</button>
+      </menu>
+    </form>`);
+    const form = dlg.querySelector("form")!;
+    const profileSel = form.elements.namedItem("profile") as HTMLSelectElement;
+    const modelSel = form.elements.namedItem("model") as HTMLSelectElement;
+    const modelRow = form.querySelector<HTMLElement>(".model-row")!;
+    let models: LlmModels | undefined;
+    const fillModels = () => {
+      if (!models) return;
+      const argv = this.llmProfiles.find((p) => p.name === profileSel.value)?.argv;
+      const byProv = new Map<string, LlmModel[]>();
+      for (const x of models.available) {
+        if (!models.disabled.includes(x.id) && modelCompatible(x, argv)) {
+          const arr = byProv.get(x.provider) ?? [];
+          arr.push(x);
+          byProv.set(x.provider, arr);
+        }
+      }
+      modelSel.innerHTML = `<option value="">(the CLI's default)</option>${[...byProv.entries()]
+        .map(([p, arr]) => `<optgroup label="${esc(p)}">${arr.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}</optgroup>`)
+        .join("")}`;
+      modelRow.hidden = false;
+      if (st.llmModel && [...modelSel.options].some((x) => x.value === st.llmModel)) modelSel.value = st.llmModel;
+    };
+    profileSel.addEventListener("change", fillModels);
+    host.llmModels().then((m) => { models = m; fillModels(); }).catch(() => {});
+    const req = () => ({
+      profile: profileSel.value || undefined,
+      model: modelSel.value ? cliModel(modelSel.value) : undefined,
+      instructions: (form.elements.namedItem("instructions") as HTMLTextAreaElement).value.trim(),
+    });
+    form.querySelector(".show-prompt")!.addEventListener("click", () => {
+      showPrompt("Prompt for interpretive assessment", () => pkg.previewInterpretation(req()));
+    });
+    form.addEventListener("submit", (e) => {
+      if ((e.submitter as HTMLButtonElement | null)?.value !== "ok") return;
+      const body = req();
+      st.llmProfile = profileSel.value;
+      st.llmModel = modelSel.value;
+      this.w.app.save();
+      void this.w.busy("interpretation", "Generating interpretive assessment", () => pkg.runInterpretation(body));
+    });
+  }
+
+  private async removeInterpretation() {
+    const ok = await confirmDialog(
+      "Remove interpretive assessment",
+      "<p>Deletes <code>interpretation.json</code> and refreshes <code>report.html</code> without the interpretive section. Deterministic results stay unchanged.</p>",
+      "Remove",
+      true,
+    );
+    if (!ok) return;
+    await this.w.busy("interpretation", "Removing interpretive assessment", () => pkg.deleteInterpretation());
   }
 
   /** Every file the upload would hold (#91), flagged ones first and named above the list. */

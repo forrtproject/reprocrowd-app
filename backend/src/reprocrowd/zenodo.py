@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import shutil
 import tempfile
 import zipfile
 from datetime import date
@@ -36,7 +37,7 @@ from typing import Any, Iterable, Literal
 
 import httpx
 
-from . import __version__, identifiers, licensing
+from . import __version__, identifiers, interpretation, licensing
 from .config import settings
 from .database import Prepared, verify_archive_contents
 from .errors import ApiError, conflict, invalid, not_found
@@ -415,39 +416,63 @@ def create(pkg: Package, *, token: str | None, sandbox: bool | None, exclude: li
     _check_published_paper(pkg)
     tok = _token(token)
     creators = _creators(creators)
-    p = Prepared(pkg)
-    verify_archive_contents(pkg)
-    c = contents(pkg, p.work)
-    ex = exclusions(pkg, c, exclude)
     community = community if community is not None else settings().zenodo_community or None
-    archive_sha = p.m.reprocrowd.archive.sha256
-    for d in p.m.reprocrowd.deposits:
-        if d.server == url and d.archive_sha256 == archive_sha and sorted(d.exclude) == sorted(ex) and d.status in ("draft", "published"):
-            raise conflict("duplicate_submission", f"this archive is already on Zenodo ({d.status}, {d.url}); change the package "
-                                                   "and create the archive again for a new deposit", {"existing": d.model_dump(mode="json")})
-    md = metadata(p, creators, note, ex, community)
     with tempfile.TemporaryDirectory() as tmp:
-        zip_path, left_out = _publication_zip(pkg, archive_path(pkg), set(ex), Path(tmp))
-        sha = sha256_file(zip_path)
-        r = _request("POST", f"{url}/api/deposit/depositions", tok, json={"metadata": md})
-        dep = _body(r)
+        # checked and copied together: what is uploaded is the archive that was checked, whatever happens to the package meanwhile
+        Prepared(pkg, local_only=True)  # local refusals first, then OpenAlex (before the lock)
+        looked_up = Prepared.lookup(pkg)
+        with pkg.locked():
+            p = Prepared(pkg, looked_up)
+            assessment = interpretation.digest(pkg)  # the one in that archive (checked against the package by _check_archive)
+            verify_archive_contents(pkg)
+            c = contents(pkg, p.work)
+            ex = exclusions(pkg, c, exclude)
+            archive_sha = p.m.reprocrowd.archive.sha256
+            if (str(pkg.root), archive_sha) in _creating:
+                raise conflict("duplicate_submission", "this archive is being deposited on Zenodo right now")
+            for d in p.m.reprocrowd.deposits:
+                if d.server == url and d.archive_sha256 == archive_sha and sorted(d.exclude) == sorted(ex) and d.status in ("draft", "published"):
+                    raise conflict("duplicate_submission", f"this archive is already on Zenodo ({d.status}, {d.url}); change the package "
+                                                           "and create the archive again for a new deposit", {"existing": d.model_dump(mode="json")})
+            md = metadata(p, creators, note, ex, community)
+            zip_path, left_out = _publication_zip(pkg, archive_path(pkg), set(ex), Path(tmp))
+            if zip_path == archive_path(pkg):
+                zip_path = Path(shutil.copy2(zip_path, Path(tmp) / zip_path.name))
+            _creating.add(key := (str(pkg.root), archive_sha))  # until the draft is recorded: a second request can't pass the check
         try:
-            bucket = (dep.get("links") or {}).get("bucket")
-            if not bucket:
-                raise ApiError(502, "zenodo_error", "Zenodo's answer has no file bucket for the new deposit")
-            with zip_path.open("rb") as f:
-                _request("PUT", f"{bucket}/{zip_path.name}", tok, content=f, headers={"Content-Type": "application/octet-stream"}, timeout=3600)
+            return _upload(pkg, url, sb, tok, md, zip_path, archive_sha, ex, left_out, community, creators, note, assessment, publish)
+        finally:
+            _creating.discard(key)
+
+
+#: (package folder, archive hash) of deposits being created
+_creating: set[tuple[str, str]] = set()
+
+
+def _upload(pkg: Package, url: str, sb: bool, tok: str, md: dict, zip_path: Path, archive_sha: str, ex: list[str], left_out: list,
+            community: str | None, creators: list[ZenodoCreator], note: str, assessment: str | None, publish: bool) -> ZenodoDeposit:
+    """Create the draft from the copy checked under the lock, and record it."""
+    sha = sha256_file(zip_path)
+    r = _request("POST", f"{url}/api/deposit/depositions", tok, json={"metadata": md})
+    dep = _body(r)
+    try:
+        bucket = (dep.get("links") or {}).get("bucket")
+        if not bucket:
+            raise ApiError(502, "zenodo_error", "Zenodo's answer has no file bucket for the new deposit")
+        with zip_path.open("rb") as f:
+            _request("PUT", f"{bucket}/{zip_path.name}", tok, content=f, headers={"Content-Type": "application/octet-stream"}, timeout=3600)
+    except ApiError:
+        # Don't leave an empty draft behind.
+        try:
+            _request("DELETE", f"{url}/api/deposit/depositions/{dep['id']}", tok, timeout=15)
         except ApiError:
-            # Don't leave an empty draft behind.
-            try:
-                _request("DELETE", f"{url}/api/deposit/depositions/{dep['id']}", tok, timeout=15)
-            except ApiError:
-                pass
-            raise
+            pass
+        raise
     page, doi = _links(url, dep)
     deposit = ZenodoDeposit(id=f"zen-{secrets.token_hex(4)}", server=url, sandbox=sb, deposition_id=int(dep["id"]), status="draft",
                             title=md["title"], doi=doi, url=page, file=zip_path.name, sha256=sha, archive_sha256=archive_sha,
-                            exclude=ex, excluded=[r.name for r in left_out], community=community, creators=creators, note=note, created_at=now())
+                            exclude=ex, excluded=[r.name for r in left_out], community=community, creators=creators, note=note, created_at=now(),
+                            interpretation_sha256=assessment)
     with pkg.edit() as m:
         m.reprocrowd.deposits.append(deposit)
     if publish:
@@ -505,7 +530,14 @@ def publish_deposit(pkg: Package, dep_id: str, token: str | None) -> ZenodoDepos
     if d.status != "draft":
         raise conflict("deposit_not_draft", f"the deposit is {d.status}; only drafts can be published")
     url = _server_of(d)
-    r = _request("POST", f"{url}/api/deposit/depositions/{d.deposition_id}/actions/publish", _token(token), timeout=120)
+    # the draft holds the assessment as it was: publish it only while that is still the package's and current, and with the lock
+    # held through the request, so that an opt-out can't come in between
+    with pkg.locked():
+        if interpretation.digest(pkg) != d.interpretation_sha256:
+            raise conflict("archive_stale", "the interpretive assessment was removed or replaced after this draft was made; "
+                           "discard the draft and deposit again")
+        interpretation.require_publishable(pkg)
+        r = _request("POST", f"{url}/api/deposit/depositions/{d.deposition_id}/actions/publish", _token(token), timeout=120)
     dep = _body(r)
     page, doi = _links(url, {**dep, "submitted": True})
     return _update(pkg, dep_id, status="published", url=page, doi=doi or d.doi, published_at=now())

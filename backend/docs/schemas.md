@@ -291,6 +291,7 @@ report: report.html and comparison.json · figure: originals of figure targets (
 | `identifiers` | map of string |  | all identifiers known from OpenAlex (doi, openalex, pmid, pmcid) |
 | `metadata_fetched_at` | string (date-time) \| null |  |  |
 | `archive` | [ArchiveInfo](#archiveinfo) \| null |  |  |
+| `interpretation_revision` | integer |  | advances with every save and removal of interpretation.json: a generation that started at another revision is refused; default `0` |
 | `submissions` | list of [Submission](#submission) |  |  |
 | `deposits` | list of [ZenodoDeposit](#zenododeposit) |  | Zenodo deposits |
 | `reproduction_id` | string \| null |  | identity of this reproduction on pilot destinations (one GitHub issue); set on the first pilot submission |
@@ -392,6 +393,7 @@ A deposit of the package on Zenodo: a draft until it is published (then it has i
 | `file` | string | yes | name of the uploaded ZIP |
 | `sha256` | string | yes | hash of the uploaded ZIP |
 | `archive_sha256` | string | yes | hash of the package archive it was made from |
+| `interpretation_sha256` | string \| null |  | hash of the interpretation.json in the uploaded archive (null: none); publishing is refused unless the package's is the same and current |
 | `exclude` | list of `"paper"` \| `"inputs"` |  | groups of files left out of the upload |
 | `excluded` | list of string |  | the resources that were left out |
 | `community` | string \| null |  |  |
@@ -566,7 +568,7 @@ Everything needed to understand (and repeat) one LLM call.
 | Field | Type | Req. | Description |
 |---|---|---|---|
 | `id` | string | yes | also the folder llm-calls/<id>/ holding prompt.txt, stdout.txt, stderr.txt |
-| `task` | `"reconcile"` \| `"targets"` \| `"actions"` | yes |  |
+| `task` | `"reconcile"` \| `"targets"` \| `"actions"` \| `"interpretation"` | yes |  |
 | `profile` | string | yes | name of the LLM profile in the service config |
 | `argv` | list of string | yes | the exact command line that was run (prompt goes to stdin) |
 | `model` | string | yes | model passed to the CLI; "" = the CLI default |
@@ -1301,3 +1303,216 @@ What the verdict was computed from. A verdict whose basis no longer matches the 
 | `results_sha256` | string \| null |  |  |
 | `attestations_sha256` | string \| null |  |  |
 | `created_at` | string (date-time) | yes |  |
+
+## `interpretation`: interpretation.json (opt-in LLM-assisted interpretive assessment)
+
+File: `schemas/interpretation.schema.json`
+
+### Root
+
+interpretation.json: opt-in LLM-assisted interpretive assessment layered on top of deterministic results.
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `schema_version` | `"1.0"` |  | default `1.0` |
+| `policy` | `"reprocrowd-interpretation/1"` |  | default `reprocrowd-interpretation/1` |
+| `advisory_notice` | string |  | default `Opt-in LLM-assisted interpretive assessment grounded in cited evidence from this package. Separate from and does not alter the deterministic comparison (comparison.json) or original-code verdict (verdict.json). Not peer review and not a certificate of scientific validity.` |
+| `basis` | [InterpretationBasis](#interpretationbasis) | yes |  |
+| `provenance` | [InterpretationProvenance](#interpretationprovenance) | yes |  |
+| `overall_assessment` | `"conclusions_supported"` \| `"conclusions_supported_with_caveats"` \| `"conclusions_partially_supported"` \| `"conclusions_not_supported"` \| `"unassessable_blocked"` | yes |  |
+| `executive_summary` | string | yes |  |
+| `claim_assessments` | list of [ClaimAssessment](#claimassessment) |  |  |
+| `false_assurance_flags` | list of [FalseAssuranceFlag](#falseassuranceflag) |  |  |
+| `paper_error_candidates` | list of [PaperErrorCandidate](#papererrorcandidate) |  |  |
+| `scope_and_limitations` | list of [ScopeNote](#scopenote) |  |  |
+
+### CitedEvidence
+
+Stored citation, checked by the backend against the context the model was sent.
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `source` | `"paper"` \| `"run_log"` \| `"comparison"` \| `"verdict"` \| `"script"` \| `"reproduction_notes"` \| `"original_code"` \| `"evidence"` | yes | which artifact this evidence comes from |
+| `locator` | string | yes | concrete locator, e.g. 'T046', 'ex-paper:sec3.p2.s1', 'run.log:L12-L16', 'E01', 'REPRODUCTION-NOTES.txt' |
+| `quote` | string | yes | concise verbatim excerpt or concrete observed value/diagnostic from the cited source |
+| `verbatim` | boolean | yes | the quote appears word for word (ignoring case, spacing and quote marks; parts joined by '…') in the context sent to the model; false: a paraphrase or a combination, not checked against the source |
+
+### ClaimAssessment
+
+Stored claim assessment enriched with backend-recorded deterministic statuses.
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `title` | string | yes | short headline for this claim or group of related claims |
+| `target_ids` | list of string | yes | frozen target IDs covered by this assessment (must match results_schema.json) |
+| `reproducibility` | `"not_reproduced"` \| `"blocked_or_unverifiable"` \| `"reproduced_with_caveat"` \| `"reproduced_minor_difference"` | yes |  |
+| `category` | `"genuine_numerical_discrepancy"` \| `"blocked_missing_materials"` \| `"blocked_environment_or_runtime"` \| `"specification_or_implementation_difference"` \| `"unit_or_label_mismatch"` \| `"paper_reporting_error"` \| `"minor_rounding_or_precision"` \| `"unverified_or_incomplete_extraction"` | yes | primary root cause of the discrepancy, block, or caveat |
+| `impact` | `"material"` \| `"qualifying"` \| `"negligible"` \| `"undetermined"` | yes | whether this matters for the paper's reported scientific conclusions |
+| `affects_headline_conclusion` | boolean | yes | true if this changes, undermines, or leaves unsupported a core headline claim of the paper |
+| `explanation` | string | yes | grounded explanation of why the claim did not reproduce or diverged, and why its impact is rated as above |
+| `paper_refs` | list of [Ref](#ref) |  | paper passages cited (extraction name + passage id) |
+| `evidence` | list of [CitedEvidence](#citedevidence) | yes |  |
+| `deterministic_statuses` | map of string |  | backend-populated map of target_id → recorded deterministic status (from comparison.json and/or verdict.json) |
+
+### FalseAssuranceFlag
+
+Stored false-assurance caveat enriched with backend-recorded deterministic statuses.
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `title` | string | yes |  |
+| `target_ids` | list of string | yes | frozen target IDs affected (must match results_schema.json) |
+| `issue_type` | `"unit_or_scale"` \| `"estimator_or_method"` \| `"contrast_or_label"` \| `"variable_swap"` \| `"scope_boundary"` \| `"other"` | yes |  |
+| `impact` | `"material"` \| `"qualifying"` \| `"negligible"` \| `"undetermined"` | yes |  |
+| `explanation` | string | yes | why the apparent numeric match/tolerance hides a meaningful caveat |
+| `paper_refs` | list of [Ref](#ref) |  |  |
+| `evidence` | list of [CitedEvidence](#citedevidence) | yes |  |
+| `deterministic_statuses` | map of string |  | backend-populated map of target_id → recorded deterministic status |
+
+### InterpretationBasis
+
+Deterministic artifacts this interpretation was generated from; any drift makes the interpretation stale.
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `policy` | `"reprocrowd-interpretation/1"` |  | default `reprocrowd-interpretation/1` |
+| `track` | `"recreation"` \| `"original_code"` \| null |  |  |
+| `results_schema_sha256` | string \| null |  |  |
+| `results_sha256` | string \| null |  |  |
+| `comparison_content_sha256` | string \| null |  | canonical hash of comparison.json excluding basis timestamps |
+| `verdict_content_sha256` | string \| null |  | canonical hash of verdict.json excluding basis timestamps |
+| `original_code_sha256` | string \| null |  |  |
+| `attestations_sha256` | string \| null |  |  |
+| `run_job_id` | string \| null |  |  |
+| `compare_rounding` | `"reported"` \| integer \| null |  |  |
+| `compare_threshold` | number \| null |  |  |
+| `context_sha256` | string \| null |  | hash of the evidence sent to the model (paper excerpts, targets, comparison, verdict, execution evidence, scripts, plan, log): any change to it makes the interpretation stale |
+| `created_at` | string (date-time) | yes |  |
+
+### InterpretationProvenance
+
+Which LLM profile, model, prompt template, and package files produced this interpretation.
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `llm_call_id` | string | yes | id under llm-calls/ for full prompt/output audit trail |
+| `profile` | string | yes |  |
+| `model` | string | yes |  |
+| `effort` | string | yes |  |
+| `template` | `"default"` \| `"custom"` | yes |  |
+| `instructions` | string |  | default `` |
+| `generated_at` | string (date-time) | yes |  |
+| `duration_ms` | integer | yes |  |
+| `sources_consulted` | list of string |  | package-relative files included in the prompt context |
+
+### PaperErrorCandidate
+
+Stored paper-error candidate enriched with backend-recorded deterministic statuses.
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `title` | string | yes |  |
+| `target_ids` | list of string |  | related frozen target IDs, if any |
+| `reported_in_paper` | string | yes | exact value or statement printed in the paper |
+| `evidence_of_error` | string | yes | concrete internal contradiction or computational evidence (e.g. estimate outside paper's own CI, prose vs table mismatch, arithmetic impossibility) |
+| `impact` | `"material"` \| `"qualifying"` \| `"negligible"` \| `"undetermined"` | yes |  |
+| `paper_refs` | list of [Ref](#ref) |  |  |
+| `evidence` | list of [CitedEvidence](#citedevidence) | yes |  |
+| `deterministic_statuses` | map of string |  | backend-populated map of target_id → recorded deterministic status |
+
+### ScopeNote
+
+Stored scope/limitation note.
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `topic` | string | yes |  |
+| `summary` | string | yes |  |
+| `impact` | `"material"` \| `"qualifying"` \| `"negligible"` \| `"undetermined"` | yes |  |
+| `target_ids` | list of string |  |  |
+| `paper_refs` | list of [Ref](#ref) |  |  |
+| `evidence` | list of [CitedEvidence](#citedevidence) |  |  |
+
+## `interpretation-llm-output`: output of the interpretive-reporting prompt
+
+File: `schemas/interpretation-llm-output.schema.json`
+
+### Root
+
+Structured JSON returned by the interpretive-reporting LLM prompt.
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `overall_assessment` | `"conclusions_supported"` \| `"conclusions_supported_with_caveats"` \| `"conclusions_partially_supported"` \| `"conclusions_not_supported"` \| `"unassessable_blocked"` | yes |  |
+| `executive_summary` | string | yes | 2-6 sentence synthesis: what reproduced, what did not and why, and whether deviations alter the scientific conclusions |
+| `claim_assessments` | list of [ClaimAssessmentLlm](#claimassessmentllm) |  | assessments of non-reproducible, deviating, within-tolerance, blocked, failed, or caveated claims |
+| `false_assurance_flags` | list of [FalseAssuranceFlagLlm](#falseassuranceflagllm) |  | numeric matches or within-tolerance rows that hide unit, estimator, variable-swap, contrast-label, or scope caveats |
+| `paper_error_candidates` | list of [PaperErrorCandidateLlm](#papererrorcandidatellm) |  | suspected reporting errors or internal inconsistencies in the paper itself (include only with strong concrete evidence) |
+| `scope_and_limitations` | list of [ScopeNoteLlm](#scopenotellm) |  | scope boundaries (e.g. recreation vs original code, supplied workbook vs external cohorts, repairs/ports, missing raw data, confinement/determinism caveats) |
+
+### ClaimAssessmentLlm
+
+LLM assessment of a non-reproducible, deviating, blocked, or caveated claim (or homogeneous group of claims).
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `title` | string | yes | short headline for this claim or group of related claims |
+| `target_ids` | list of string | yes | frozen target IDs covered by this assessment (must match results_schema.json) |
+| `reproducibility` | `"not_reproduced"` \| `"blocked_or_unverifiable"` \| `"reproduced_with_caveat"` \| `"reproduced_minor_difference"` | yes |  |
+| `category` | `"genuine_numerical_discrepancy"` \| `"blocked_missing_materials"` \| `"blocked_environment_or_runtime"` \| `"specification_or_implementation_difference"` \| `"unit_or_label_mismatch"` \| `"paper_reporting_error"` \| `"minor_rounding_or_precision"` \| `"unverified_or_incomplete_extraction"` | yes | primary root cause of the discrepancy, block, or caveat |
+| `impact` | `"material"` \| `"qualifying"` \| `"negligible"` \| `"undetermined"` | yes | whether this matters for the paper's reported scientific conclusions |
+| `affects_headline_conclusion` | boolean | yes | true if this changes, undermines, or leaves unsupported a core headline claim of the paper |
+| `explanation` | string | yes | grounded explanation of why the claim did not reproduce or diverged, and why its impact is rated as above |
+| `paper_refs` | list of [Ref](#ref) |  | paper passages cited (extraction name + passage id) |
+| `evidence` | list of [EvidenceExcerpt](#evidenceexcerpt) | yes | at least one concrete grounded evidence citation |
+
+### EvidenceExcerpt
+
+A grounded citation to a specific artifact, log line, target row, or passage in the package.
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `source` | `"paper"` \| `"run_log"` \| `"comparison"` \| `"verdict"` \| `"script"` \| `"reproduction_notes"` \| `"original_code"` \| `"evidence"` | yes | which artifact this evidence comes from |
+| `locator` | string | yes | concrete locator, e.g. 'T046', 'ex-paper:sec3.p2.s1', 'run.log:L12-L16', 'E01', 'REPRODUCTION-NOTES.txt' |
+| `quote` | string | yes | concise verbatim excerpt or concrete observed value/diagnostic from the cited source |
+
+### FalseAssuranceFlagLlm
+
+A numeric match or within-tolerance result that still carries a substantive unit, estimator, labeling, or scope caveat.
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `title` | string | yes |  |
+| `target_ids` | list of string | yes | frozen target IDs affected (must match results_schema.json) |
+| `issue_type` | `"unit_or_scale"` \| `"estimator_or_method"` \| `"contrast_or_label"` \| `"variable_swap"` \| `"scope_boundary"` \| `"other"` | yes |  |
+| `impact` | `"material"` \| `"qualifying"` \| `"negligible"` \| `"undetermined"` | yes |  |
+| `explanation` | string | yes | why the apparent numeric match/tolerance hides a meaningful caveat |
+| `paper_refs` | list of [Ref](#ref) |  |  |
+| `evidence` | list of [EvidenceExcerpt](#evidenceexcerpt) | yes |  |
+
+### PaperErrorCandidateLlm
+
+A suspected reporting error, typo, or internal inconsistency in the published paper itself.
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `title` | string | yes |  |
+| `target_ids` | list of string |  | related frozen target IDs, if any |
+| `reported_in_paper` | string | yes | exact value or statement printed in the paper |
+| `evidence_of_error` | string | yes | concrete internal contradiction or computational evidence (e.g. estimate outside paper's own CI, prose vs table mismatch, arithmetic impossibility) |
+| `impact` | `"material"` \| `"qualifying"` \| `"negligible"` \| `"undetermined"` | yes |  |
+| `paper_refs` | list of [Ref](#ref) |  |  |
+| `evidence` | list of [EvidenceExcerpt](#evidenceexcerpt) | yes |  |
+
+### ScopeNoteLlm
+
+A study-level or workflow-level scope boundary or limitation affecting interpretation.
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `topic` | string | yes |  |
+| `summary` | string | yes |  |
+| `impact` | `"material"` \| `"qualifying"` \| `"negligible"` \| `"undetermined"` | yes |  |
+| `target_ids` | list of string |  |  |
+| `paper_refs` | list of [Ref](#ref) |  |  |
+| `evidence` | list of [EvidenceExcerpt](#evidenceexcerpt) |  |  |

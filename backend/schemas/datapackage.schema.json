@@ -805,6 +805,13 @@
           ],
           "default": null
         },
+        "interpretation_revision": {
+          "default": 0,
+          "description": "advances with every save and removal of interpretation.json: a generation that started at another revision is refused",
+          "minimum": 0,
+          "title": "Interpretation Revision",
+          "type": "integer"
+        },
         "submissions": {
           "items": {
             "$ref": "#/$defs/Submission"
@@ -1293,6 +1300,19 @@
           "description": "hash of the package archive it was made from",
           "title": "Archive Sha256",
           "type": "string"
+        },
+        "interpretation_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "hash of the interpretation.json in the uploaded archive (null: none); publishing is refused unless the package's is the same and current",
+          "title": "Interpretation Sha256"
         },
         "exclude": {
           "description": "groups of files left out of the upload",
