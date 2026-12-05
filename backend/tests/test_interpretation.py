@@ -567,3 +567,15 @@ def test_generation_is_committed_with_its_report_or_not_at_all(client, pkg, monk
         raise AssertionError("published")
     except Exception as e:
         assert getattr(e, "code", None) == "archive_stale", e
+
+
+def test_cited_line_ranges_are_checked_line_by_line():
+    from reprocrowd.interpretation import _evidence_errors
+    from reprocrowd.schemas.interpretation import EvidenceExcerpt
+
+    parts = {"run_log": "L1: a\nL3: c", "script": "\n".join(f"L{i}: x" for i in range(1, 400))}
+    gap = _evidence_errors("e", [EvidenceExcerpt(source="run_log", locator="run.log:L1-L3", quote="a")], parts, set())
+    assert gap and "L2" in gap[0]
+    long = _evidence_errors("e", [EvidenceExcerpt(source="script", locator="analysis.py:L1-L399", quote="x")], parts, set())
+    assert long and "at most 200" in long[0]
+    assert not _evidence_errors("e", [EvidenceExcerpt(source="script", locator="analysis.py:L5-L9", quote="x")], parts, set())

@@ -1178,7 +1178,7 @@ def database_packages(doi: Annotated[str, Query(min_length=3)]):
                       "the package is published at once (`status: submitted`). Without it, the submission waits for the user "
                       "to sign in and confirm at `finish_url`; `GET …/submissions/{id}` reports whether that happened.",
           responses=errors("database_not_configured", "no_doi", "run_not_succeeded", "archive_missing", "archive_stale", "report_stale", "openalex_record_missing",
-                           "redistribution_restricted", "duplicate_submission", "submission_rejected", "database_token_invalid", "database_forbidden",
+                           "redistribution_restricted", "doi_changed", "duplicate_submission", "submission_rejected", "database_token_invalid", "database_forbidden",
                            "database_unreachable", "database_error", "job_running"))
 def submit(pkg: Pkg, response: Response, body: M.SubmissionCreate = Body(default_factory=M.SubmissionCreate)):
     sub = database.submit(pkg, body.note, body.database_token.get_secret_value() if body.database_token else None)
@@ -1199,7 +1199,7 @@ def get_submission(pkg: Pkg, sub: str):
 
 # ---------- Zenodo ----------
 
-DEPOSIT_PRECONDITIONS = ("local_paper_text", "no_doi", "run_not_succeeded", "archive_missing", "archive_stale", "report_stale", "openalex_record_missing", "job_running",
+DEPOSIT_PRECONDITIONS = ("local_paper_text", "no_doi", "doi_changed", "run_not_succeeded", "archive_missing", "archive_stale", "report_stale", "openalex_record_missing", "job_running",
                          "redistribution_restricted")
 
 

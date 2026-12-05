@@ -342,3 +342,23 @@ def test_archive_member_with_another_size_is_refused_early(client, pkg):
             dst.writestr(info.filename, b"0" * 10_000_000 if info.filename == listed else src.read(info))
     shutil.move(tmp, archive)
     assert "size" in problem(client.post(P + "/deposits:preview", json={}), 409, "archive_stale")["detail"]
+
+
+@respx.mock
+def test_concurrent_deposits_of_one_archive_are_refused(client, pkg):
+    """While one deposit of an archive is being created (the reservation is held), a second one is refused."""
+    from reprocrowd import zenodo
+    from reprocrowd.package import Registry
+
+    mock_openalex()
+    ready_published(client, pkg)
+    mock_zenodo()
+    p = Registry().get(pkg)
+    key = (str(p.root), p.load().reprocrowd.archive.sha256)
+    zenodo._creating.add(key)
+    try:
+        problem(client.post(f"/v1/packages/{pkg}/deposits", json={"zenodo_token": "t", "creators": ME}), 409, "duplicate_submission")
+    finally:
+        zenodo._creating.discard(key)
+    assert client.post(f"/v1/packages/{pkg}/deposits", json={"zenodo_token": "t", "creators": ME}).status_code == 201
+    assert not zenodo._creating  # released once the draft is recorded
