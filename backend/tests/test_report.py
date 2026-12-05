@@ -183,3 +183,16 @@ def test_report_text_helpers():
     assert status_groups({"T1": "unverifiable_blocked (comparison: missing)", "T2": "unverifiable_blocked", "T3": "match"}) == [
         ("unverifiable_blocked", "∅ unverifiable / blocked", 2), ("match", "✓ match", 1)]
     assert shortdate("2026-12-04T12:25:27.704681+00:00") == "4 Dec 2026, 12:25 UTC" and shorthash("sha256:abcdef0123456789") == "abcdef012345"
+
+
+def test_target_links_skip_removed_targets():
+    """A blocker can name a target that was removed when the targets were refrozen: only frozen targets are linked."""
+    from jinja2 import Environment, PackageLoader
+
+    from reprocrowd.report import id_ranges
+
+    env = Environment(loader=PackageLoader("reprocrowd", "templates"), autoescape=True)
+    env.filters["id_ranges"] = id_ranges
+    tpl = env.from_string('{% import "_report_macros.j2" as rm with context %}{{ rm.tid_links(ids) }}')
+    html = tpl.render(ids=["T001", "T002", "T003"], targets={"T002": 1, "T003": 1})
+    assert html == '<a href="#target-T002">T002–T003</a>, T001 <span class="sub">(no longer a target)</span>'

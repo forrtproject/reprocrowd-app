@@ -46,7 +46,7 @@ Order: the deterministic headline, the full results, then a numbered appendix. -
 {% if off %}<h3>Results that did not match ({{ off|length }})</h3>
 {{ rm.cmp_table(off, anchor=false, with_trace=false, link=true) }}
 <p class="src-note" style="margin-top:.5rem">Each ID links to its full entry under <a href="#results">All results</a>.</p>
-{% elif cmp.rows %}<p>Every result matches.</p>{% endif %}
+{% elif cmp.rows and not n_fig %}<p>Every result matches.</p>{% elif numeric %}<p>Every result that is compared automatically matches; the figures are compared visually.</p>{% endif %}
 </section>
 
 <section id="results"><h2>{{ rm.num(ns) }}All results</h2>

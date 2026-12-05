@@ -49,4 +49,4 @@
 {%- endmacro -%}
 
 {#- Target IDs as ranges; an ID that is no longer a frozen target (removed when the targets were refrozen) stays plain text. -#}
-{%- macro tid_links(ids) -%}{% for r in ids|id_ranges %}{% set first = r.split("–")[0] %}{% if first in targets %}<a href="#target-{{ first }}">{{ r }}</a>{% else %}{{ r }} <span class="sub">(no longer a target)</span>{% endif %}{{ ", " if not loop.last }}{% endfor %}{%- endmacro -%}
+{%- macro tid_links(ids) -%}{% set gone = ids|reject("in", targets)|list %}{% for r in ids|select("in", targets)|id_ranges %}<a href="#target-{{ r.split("–")[0] }}">{{ r }}</a>{{ ", " if not loop.last }}{% endfor %}{% if gone %}{{ ", " if gone|length < ids|length }}{{ gone|id_ranges|join(", ") }} <span class="sub">(no longer {{ "a target" if gone|length == 1 else "targets" }})</span>{% endif %}{%- endmacro -%}

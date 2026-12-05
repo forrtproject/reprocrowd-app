@@ -442,7 +442,8 @@ did not match; for Track A the verdict), then every result (tables cell by cell,
 side by side; Track A groups unchecked targets by the verdict's reason), how it was run, the plan, each cited
 passage of the paper once (results link to it), the provenance diagram, sources with their origin, the LLM
 extractions with profile/model/effort, and a summary of the package files with every file and its SHA-256
-collapsed. Images are linked by package-relative path. The page is self-contained and prints without the diagram
+collapsed. The stylesheet is inlined and nothing is loaded from the network; figures are linked by
+package-relative path, so the page shows them inside the package or its archive. It prints without the diagram
 and the bulk lists.
 
 **Provenance** is one graph (edges from what was used to what used it), used twice:
