@@ -166,7 +166,7 @@ def test_ported_run_disclosure_report_and_archive(confined, pkg_a, tmp_path):
     assert "[code omitted]" in notes and not any(line in notes for line in STATA.splitlines())
     assert report(confined, url)["package_status"] == "reproduced_with_code_corrections"
     html = pkg_a.path("report.html").read_text()
-    for text in ("Reproduced (code corrections or translations)", "Approved ported scripts", "translated from", "ports/model.py"):
+    for text in ("Reproduced (code corrections or translations)", "Translated scripts", "translated from", "ports/model.py"):
         assert text in html
     r = confined.put(url + "/archive")
     assert r.status_code == 201, r.text
@@ -298,3 +298,19 @@ def test_deposit_of_a_ported_package(confined, tmp_path):
 def test_the_script_an_entrypoint_runs():
     assert original_code.resolve_script({}, EntrypointSpec.model_validate(ported())) == "ports/model.py"
     assert original_code.resolve_script({"inputs/a.R": "a.R"}, EntrypointSpec.model_validate(entry(path="a.R"))) == "inputs/a.R"
+
+
+def test_report_disclosure_never_quotes_a_changed_original(confined, pkg_a, tmp_path):
+    """The rationale is redacted against the files on disk: once they differ from the approved ones, it is withheld."""
+    from reprocrowd import original_code, repairs
+
+    url, _ = package(confined, pkg_a, tmp_path)
+    assert approve_port(confined, pkg_a, url).status_code == 200
+    port = repairs.disclosure(pkg_a, original_code.load_spec(pkg_a))["ports"][0]
+    assert "[code omitted]" in port["rationale"] and "vce(robust)" not in port["rationale"] and not port["changed"]
+    pkg_a.path("inputs/proj/model.do").write_text("* rewritten\n")
+    port = repairs.disclosure(pkg_a, original_code.load_spec(pkg_a))["ports"][0]
+    assert port["changed"] and "vce(robust)" not in port["rationale"] + port["approved_by"]
+    pkg_a.path(repairs.FILE).write_text("{")
+    d = repairs.disclosure(pkg_a, original_code.load_spec(pkg_a))
+    assert d["error"].startswith("repairs.json can't be read") and d["patches"] == []

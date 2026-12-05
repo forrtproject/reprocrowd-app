@@ -6,11 +6,14 @@ from a package that passes validation, and its hash is recorded in the manifest 
 """
 from __future__ import annotations
 
+import re
 import zipfile
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from jinja2 import Environment, PackageLoader, StrictUndefined
+from markupsafe import Markup, escape
 
 from . import evidence, jobs, licensing, lint, original_code, repairs, verdict
 from .errors import conflict
@@ -31,6 +34,103 @@ from .validation import validate_package
 REPORT = "report.html"
 COMPARISON = "comparison.json"
 ARCHIVE_DIR = "archive"
+
+_ALL_STATUS_LABEL = {**STATUS_LABEL, **verdict.STATUS_LABEL}
+
+
+# ---------- presentation helpers (Jinja filters) ----------
+
+
+def prose(text: str | None) -> Markup:
+    """Escaped text as HTML: blank lines separate paragraphs, lines starting with "- " form a list, and a short line
+    ending in ":" right before a list labels it. Nothing else is interpreted."""
+    out: list[str] = []
+    para: list[str] = []
+    items: list[str] = []
+
+    def flush_para() -> None:
+        if para:
+            out.append(f"<p>{escape(' '.join(para))}</p>")
+            para.clear()
+
+    def flush_list() -> None:
+        if items:
+            out.append("<ul>" + "".join(f"<li>{escape(i)}</li>" for i in items) + "</ul>")
+            items.clear()
+
+    for line in (text or "").splitlines():
+        t = line.strip()
+        if t.startswith(("- ", "* ", "• ")):
+            flush_para()
+            items.append(t[2:].strip())
+        elif not t:
+            flush_para()
+            flush_list()
+        elif t.endswith(":") and len(t) <= 80 and not para:
+            flush_list()
+            out.append(f'<p class="listhead">{escape(t[:-1])}</p>')
+        else:
+            flush_list()
+            para.append(t)
+    flush_para()
+    flush_list()
+    return Markup("\n".join(out))
+
+
+def id_ranges(ids) -> list[str]:
+    """["T001", "T002", "T003", "T007"] -> ["T001–T003", "T007"]; IDs without a trailing number are kept as they are."""
+    parsed, other = [], []
+    for i in dict.fromkeys(ids):
+        m = re.fullmatch(r"(.*?)(\d+)", i)
+        (parsed.append((m.group(1), int(m.group(2)), len(m.group(2)), i)) if m else other.append(i))
+    parsed.sort()
+    out: list[str] = []
+    k = 0
+    while k < len(parsed):
+        j = k
+        while j + 1 < len(parsed) and parsed[j + 1][0] == parsed[k][0] and parsed[j + 1][1] == parsed[j][1] + 1:
+            j += 1
+        out.append(parsed[k][3] if j == k else f"{parsed[k][3]}–{parsed[j][3]}")
+        k = j + 1
+    return out + other
+
+
+def status_groups(statuses: dict[str, str]) -> list[tuple[str, str, int]]:
+    """{"T001": "unverifiable_blocked (comparison: missing)", ...} -> [(status, label, count)], in order of first appearance."""
+    counts: dict[str, int] = {}
+    for s in statuses.values():
+        key = s.split(" (")[0]
+        counts[key] = counts.get(key, 0) + 1
+    return [(k, _ALL_STATUS_LABEL.get(k, k.replace("_", " ")), n) for k, n in counts.items()]
+
+
+def shortdate(v) -> str:
+    """A timestamp as "4 Dec 2026, 12:25 UTC"."""
+    if v is None or v == "":
+        return ""
+    d = v
+    if not isinstance(d, datetime):
+        try:
+            d = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+        except ValueError:
+            return str(v)
+    off = d.utcoffset()
+    suffix = "" if off is None else " UTC" if not off else " " + d.strftime("%z")
+    return f"{d.day} {d.strftime('%b %Y, %H:%M')}{suffix}"
+
+
+def plain_reason(text: str | None) -> str:
+    """A verdict reason without its leading code ("no_mapping: No extraction mapping …" -> "No extraction mapping …")."""
+    return re.sub(r"^[a-z][a-z0-9_]*:\s+", "", text or "")
+
+
+def shorthash(h: str | None, n: int = 12) -> str:
+    return (h or "").removeprefix("sha256:")[:n]
+
+
+def _filesize(b: int) -> str:
+    return f"{b / 1024:.1f} KB" if b < 1024 * 1024 else f"{b / 1024 / 1024:.1f} MB"
+
 
 def _last_run(pkg: Package):
     return evidence.latest_run(pkg)
@@ -87,9 +187,8 @@ def _write_original_code(pkg: Package, st: CompareSettings) -> dict[str, Any]:
     if spec:
         plan = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec))
     rows = [provenance.TargetNode(t.id, t.description, c.status, verdict.STATUS_LABEL[c.status]) for t, c in zip(targets, v.claims)]
-    notes = pkg.path(repairs.NOTES)
     original = {"spec": spec, "status_label": verdict.STATUS_LABEL, "package_label": verdict.PACKAGE_LABEL, "claims": {c.target_id: c for c in v.claims},
-                "rows": {r.target: r for r in cmp.rows} if cmp else {}, "notes": notes.read_text(encoding="utf-8") if notes.is_file() else None,
+                "rows": {r.target: r for r in cmp.rows} if cmp else {}, 
                 "ports": [e for e in spec.entrypoints if e.ported_from and e.port_approved_by] if spec else []}
     numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
     html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, reproduced=0, numeric=len(numeric),
@@ -136,9 +235,34 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
     target_refs = {t.id: [(ref.extraction, ref.id) for ref in t.refs] for t in targets}
     graph = provenance.build(m, passages, plan, rows, outputs, target_refs)
     traces = {t.id: provenance.trace(graph, t.id) for t in targets}
+    used_by: dict[str, list[str]] = {}
+    for tid, tr in traces.items():
+        for p in tr["passage"]:
+            used_by.setdefault(f"{p['extraction']}:{p['id']}", []).append(tid)
+    passage_list = sorted(({**n.data, "used_by": used_by.get(f"{n.data['extraction']}:{n.data['id']}", [])}
+                           for n in graph.nodes.values() if n.kind == "passage"), key=lambda d: (d["extraction"], d["id"]))
+    # passages that plan steps cite but no result uses: listed too, so every link resolves
+    cited = [r for st in plan.steps for r in st.refs]
+    have = {(d["extraction"], d["id"]) for d in passage_list}
+    extra = {(r.extraction, r.id): r for r in cited if (r.extraction, r.id) not in have}
+    if extra:
+        passage_list = sorted(passage_list + [{"extraction": e, "id": i, "text": passages.text(r), "used_by": []} for (e, i), r in extra.items()],
+                              key=lambda d: (d["extraction"], d["id"]))
+    v = context.get("verdict")
+    checked, figure_claims, blocked_groups = [], [], {}
+    for c in v.claims if v is not None else []:
+        if c.type == "figure":
+            figure_claims.append(c)
+        elif c.status == "unverifiable_blocked":
+            blocked_groups.setdefault(c.reason, []).append(c)
+        else:
+            checked.append(c)
+    spec = (context.get("original") or {}).get("spec")
+    disclosure = repairs.disclosure(pkg, spec) if v is not None else {"patches": [], "ports": []}
     code_checks = lint.check_package(pkg)
     validation = validate_package(pkg, code_checks=code_checks)
     env = Environment(loader=PackageLoader("reprocrowd", "templates"), undefined=StrictUndefined, autoescape=True, trim_blocks=True, lstrip_blocks=True)
+    env.filters.update(plain_reason=plain_reason, prose=prose, id_ranges=id_ranges, status_groups=status_groups, shortdate=shortdate, shorthash=shorthash, filesize=_filesize)
     return env.get_template("_report.html.j2").render(
         title=m.title or "(untitled)", identifiers=m.reprocrowd.identifiers,
         authors=", ".join(a.get("author", {}).get("display_name", "") for a in work.get("authorships", [])),
@@ -146,7 +270,34 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         plan=plan, source_text=lambda refs: " ".join(t for t in map(passages.text, refs) if t), svg=provenance.svg(graph), lineage=graph.lineage(),
         traces=traces, colors=provenance.COLORS, run=_last_run(pkg),
         inputs=m.by_kind("input"), extractions=m.by_kind("extraction"), fulltexts=m.by_kind("fulltext"), llm_runs=llm_runs,
-        figures=figures, validation=validation, code_checks=code_checks, resources=sorted(m.resources, key=lambda r: r.path), **context)
+        figures=figures, validation=validation, code_checks=code_checks, resources=sorted(m.resources, key=lambda r: r.path),
+        css=Markup((Path(__file__).parent / "templates" / "_report.css").read_text(encoding="utf-8")), passage_list=passage_list, inventory=_inventory(m), checked_claims=checked, figure_claims=figure_claims,
+        blocked_groups=sorted(blocked_groups.items(), key=lambda kv: -len(kv[1])), disclosure=disclosure, **context)
+
+
+def _inventory(m) -> list[dict[str, Any]]:
+    """Every file of the package, summarised by kind (inputs by role, and whether they are used), with the most common folders."""
+    groups: dict[tuple, dict[str, Any]] = {}
+    for r in m.resources:
+        meta = r.reprocrowd
+        if meta.kind == "input":
+            key = ("input", getattr(meta, "role", None) or "other", bool(getattr(meta, "used", True)))
+            label = f"Inputs · {key[1]}" + ("" if key[2] else " (not used)")
+        else:
+            key = (meta.kind or "other",)
+            label = (meta.kind or "other").replace("_", " ").capitalize()
+        g = groups.setdefault(key, {"label": label, "count": 0, "bytes": 0, "folders": {}})
+        g["count"] += 1
+        g["bytes"] += r.bytes
+        folder = r.path.rsplit("/", 1)[0] + "/" if "/" in r.path else "(top level)"
+        g["folders"][folder] = g["folders"].get(folder, 0) + 1
+    out = []
+    for key in sorted(groups, key=lambda k: (k[0] != "input", k)):
+        g = groups[key]
+        g["folders"] = sorted(g["folders"].items(), key=lambda kv: (-kv[1], kv[0]))
+        g["size"] = _filesize(g.pop("bytes"))
+        out.append(g)
+    return out
 
 
 def write_archive(pkg: Package) -> ArchiveInfo:

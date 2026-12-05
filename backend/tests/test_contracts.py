@@ -311,7 +311,7 @@ def test_archive_refuses_evidence_that_no_longer_describes_scripts(client, pkg):
     problem(client.put(p + "/archive"), 409, "report_stale")
     assert client.put(p + "/report", json={}).status_code == 200
     assert json.loads((root / "evidence/execution.json").read_text())["stale"] == ["analysis.py"]
-    assert "Changed inputs/scripts: analysis.py" in (root / "report.html").read_text()
+    assert "<li>Inputs and scripts: analysis.py</li>" in (root / "report.html").read_text()
     archived = client.put(p + "/archive")
     assert archived.status_code == 201, archived.text
 
