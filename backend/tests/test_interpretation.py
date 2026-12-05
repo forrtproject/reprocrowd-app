@@ -443,9 +443,11 @@ def test_citations_are_checked_against_what_was_sent(client, pkg, monkeypatch):
                        {"source": "comparison", "locator": "T001", "quote": "the effect was enormous and unprecedented"},
                        {"source": "comparison", "locator": "T001", "quote": "**T001** … zq"},  # an invented fragment counts
                        {"source": "paper", "locator": "T001", "quote": "**T001**"},  # verbatim elsewhere, not in the paper
-                       {"source": "comparison", "locator": "T002", "quote": "**T001**"}])  # in the source, but in another target's row
+                       {"source": "comparison", "locator": "T002", "quote": "**T001**"},  # in the source, but in another target's row
+                       {"source": "paper", "locator": "ex-paper-tei:sec3.p1.s1", "quote": "[ex-paper-tei:sec3.p1.s1]"},
+                       {"source": "paper", "locator": "ex-paper-tei:sec3.p1.s1", "quote": "[ex-paper-tei:sec3.p1.s2]"}])  # another passage's
     ev = client.put(p + "/interpretation", json={"profile": "quotes"}).json()["interpretation"]["claim_assessments"][0]["evidence"]
-    assert [x["verbatim"] for x in ev] == [True, False, False, False, False]
+    assert [x["verbatim"] for x in ev] == [True, False, False, False, False, True, False]
     assert "paraphrase, not verbatim" in (root / "report.html").read_text()
 
 
@@ -546,7 +548,7 @@ def test_generation_is_committed_with_its_report_or_not_at_all(client, pkg, monk
     with pk.edit() as m:
         m.reprocrowd.deposits.append(ZenodoDeposit(id="zen-1", server=zenodo.server(True)[0], sandbox=True, deposition_id=1, status="draft",
                                                    title="t", url="u", file="f.zip", sha256="s", archive_sha256="a", creators=[],
-                                                   created_at=now(), interpretation_revision=interpretation.revision(pk)))
+                                                   created_at=now(), interpretation_sha256=interpretation.digest(pk)))
     assert client.put(p + "/interpretation", json={}).status_code == 200
     problem(client.get(p + "/archive"), 409, "archive_stale")
     try:

@@ -409,14 +409,17 @@ def _script_excerpt(pkg: Package, priority_target_ids: set[str]) -> tuple[str | 
     return f"### Master script excerpts (`{rel}`, {len(lines)} lines total)\n" + "\n".join(selected), [rel]
 
 
-def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict | None) -> str:
+def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict | None, only: str | None = None) -> str:
+    """One row per target with its comparison and verdict fields; ``only`` ("comparison" or "verdict"): the same rows with the
+    target's own fields and just that source's, as sent (for checking citations against the source they name)."""
     cmp_by_id = {r.target: r for r in cmp.rows} if cmp else {}
     claim_by_id = {c.target_id: c for c in v.claims} if v else {}
     lines: list[str] = []
+    keep = lambda owner: only is None or owner in ("target", only)  # noqa: E731
     for t in targets:
         r = cmp_by_id.get(t.id)
         c = claim_by_id.get(t.id)
-        parts = [f"- **{t.id}** [{t.type}]"]
+        parts: list[tuple[str, str]] = [("target", f"- **{t.id}** [{t.type}]")]
         if c:
             v_str = f"verdict={c.status}"
             if c.match_basis:
@@ -425,38 +428,36 @@ def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict
                 v_str += f" blocker={c.blocker_code}"
             if c.provenance:
                 v_str += f" prov={c.provenance}"
-            parts.append(v_str)
+            parts.append(("verdict", v_str))
         if r:
-            parts.append(f"cmp={r.status}")
-            parts.append(f"expected={r.expected_text!r}")
-            parts.append(f"reproduced={r.reproduced_text!r}")
+            parts += [("comparison", f"cmp={r.status}"), ("comparison", f"expected={r.expected_text!r}"), ("comparison", f"reproduced={r.reproduced_text!r}")]
             if r.deviation is not None:
-                parts.append(f"dev={r.deviation:.2f}%")
+                parts.append(("comparison", f"dev={r.deviation:.2f}%"))
         else:
             exp_desc = f"{t.comparator or ''} {t.printed or t.expected}{(' ' + t.unit) if t.unit else ''}".strip() if t.type != "table" else "table"
-            parts.append(f"expected={exp_desc!r}")
+            parts.append(("target", f"expected={exp_desc!r}"))
             if c and c.observed_raw is not None:
-                parts.append(f"observed={c.observed_raw!r}")
+                parts.append(("verdict", f"observed={c.observed_raw!r}"))
             if c and c.deviation is not None:
-                parts.append(f"dev={c.deviation:.2f}%")
+                parts.append(("verdict", f"dev={c.deviation:.2f}%"))
         if t.unit:
-            parts.append(f"unit={t.unit!r}")
+            parts.append(("target", f"unit={t.unit!r}"))
         if t.refs:
-            parts.append("refs=[" + ", ".join(f"{ref.extraction}:{ref.id}" for ref in t.refs) + "]")
-        parts.append(f"desc={t.description!r}")
+            parts.append(("target", "refs=[" + ", ".join(f"{ref.extraction}:{ref.id}" for ref in t.refs) + "]"))
+        parts.append(("target", f"desc={t.description!r}"))
         if r and r.note:
-            parts.append(f"note={r.note!r}")
+            parts.append(("comparison", f"note={r.note!r}"))
         elif t.note:
-            parts.append(f"target_note={t.note!r}")
+            parts.append(("target", f"target_note={t.note!r}"))
         if c and c.reason:
-            parts.append(f"verdict_reason={c.reason!r}")
+            parts.append(("verdict", f"verdict_reason={c.reason!r}"))
         if c and c.figure_attestation:
             att = c.figure_attestation
-            parts.append(f"figure_attestation={att.verdict!r} (by {att.attested_by}: {att.note!r})")
-        lines.append(" | ".join(parts))
+            parts.append(("verdict", f"figure_attestation={att.verdict!r} (by {att.attested_by}: {att.note!r})"))
+        lines.append(" | ".join(text for owner, text in parts if keep(owner)))
 
         # Include non-matching table cells so the LLM sees exactly what differed inside tables.
-        if r and r.cells:
+        if r and r.cells and keep("comparison"):
             diffs = []
             headers = [cell.expected for cell in r.cells[0]] if r.cells else []
             for ri, row in enumerate(r.cells):
@@ -471,6 +472,17 @@ def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict
                 if len(diffs) > _MAX_NON_MATCHING_CELLS:
                     lines.append(f"    ... ({len(diffs) - _MAX_NON_MATCHING_CELLS} more non-matching table cells)")
     return "\n".join(lines) if lines else "(no frozen targets)"
+
+
+def _rows_by_target(lines: list[str]) -> list[list[str]]:
+    """Target rows with their cell lines, grouped; the first line of each group is the target's own row."""
+    groups: list[list[str]] = []
+    for line in lines:
+        if line.startswith("- **") or not groups:
+            groups.append([line])
+        else:
+            groups[-1].append(line)
+    return groups
 
 
 def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None) -> tuple[str, list[str], dict[str, str]]:
@@ -630,14 +642,14 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
     # 4. Target-by-target comparison / verdict table
     rows = _truncate_head_tail(_format_target_rows(targets, cmp, v), _TARGETS_BUDGET, "target rows").splitlines()
     sections.append("### Targets, comparison, and verdict details\n" + "\n".join(rows))
-    # each source is checked against its own fields: the comparison's rows without the verdict's, and the other way round
-    # (the rows sent hold both; a quote that spans both counts as a paraphrase)
-    if cmp is not None:
-        whole.add("comparison")
-        by("comparison", _truncate_head_tail(_format_target_rows(targets, cmp, None), _TARGETS_BUDGET, "target rows").splitlines())
-    if v is not None:
-        whole.add("verdict")
-        by("verdict", _truncate_head_tail(_format_target_rows(targets, None, v), _TARGETS_BUDGET, "target rows").splitlines())
+    # each source is checked against its own fields of the rows that were sent (the rows hold both; a quote that spans both
+    # counts as a paraphrase); for that, the rows of the targets whose row was sent are rendered again with one source's fields
+    sent_ids = {line[4:].split("**", 1)[0] for line in rows if line.startswith("- **")}
+    for source, sent in (("comparison", cmp is not None), ("verdict", v is not None)):
+        if sent:
+            whole.add(source)
+            by(source, [line for group in _rows_by_target(_format_target_rows(targets, cmp, v, only=source).splitlines())
+                        if group[0][4:].split("**", 1)[0] in sent_ids for line in group])
 
     # 5. Track B: the generated master script. Track A sends nothing the archive wouldn't publish: not the authors' outputs
     #    (jobs/…/artifacts, which can hold participant-level data) and not the run log (it can echo their source and data);
@@ -791,6 +803,8 @@ def _cited_entry(e: EvidenceExcerpt, cited: str) -> str:
     if e.source in ("run_log", "script") and (nums := [int(n) for n in _LINE_NO.findall(e.locator)]):
         wanted = {f"L{n}: " for n in range(min(nums), max(nums) + 1)} if len(nums) <= 2 else {f"L{n}: " for n in nums}
         return "\n".join(line for line in lines if line.split(": ", 1)[0] + ": " in wanted)
+    if e.source == "paper" and (refs := _PASSAGE_LOCATOR.findall(e.locator)):
+        return "\n".join(line for line in lines if any(line.startswith(f"[{ref}]") for ref in refs))
     if e.source in ("comparison", "verdict") and (tids := set(_TARGET_ID.findall(e.locator))):
         out, keep = [], False
         for line in lines:
@@ -889,14 +903,15 @@ def generate(pkg: Package, *, instructions: str = "", prompt: str | None = None,
         created = pkg.load().get(RESOURCE) is None
         # interpretation.json and report.html change together: the report is rendered first (nothing written if that fails), and if
         # saving fails part-way, both files get their earlier bytes back (the manifest isn't saved then either)
-        saved = {rel: (pkg.path(rel).read_bytes() if pkg.path(rel).is_file() else None) for rel in (FILE, report.REPORT, MANIFEST)}
+        schema_copy = f"schemas/{SCHEMA}.schema.json"  # write_json refreshes the package's copy of the schema
+        saved = {rel: (pkg.path(rel).read_bytes() if pkg.path(rel).is_file() else None) for rel in (FILE, report.REPORT, schema_copy, MANIFEST)}
         try:
             with pkg.edit() as m:  # first the assessment, so that the report's file summary shows it with its hash
                 pkg.write_json(m, RESOURCE, FILE, interp, schema=SCHEMA, meta=OtherMeta(kind="report", added_at=now()))
             html = report.render_html(pkg, assessment=interp)
             with pkg.edit() as m:
                 report._put_report(pkg, m, html)
-                _bump(pkg)  # before the manifest is saved: if this fails, all three files go back (and a spurious bump only refuses more)
+                m.reprocrowd.interpretation_revision += 1
         except BaseException:
             for rel, data in saved.items():
                 if data is None:
@@ -919,25 +934,16 @@ def _archive_members(pkg: Package, rel: str) -> set[str]:
         return set()
 
 
-_REVISION = ".reprocrowd/interpretation-revision"
-
-
 def revision(pkg: Package) -> int:
-    """How many times an assessment was saved or removed in this package (bookkeeping, not a resource): a generation, a Zenodo draft
-    refer to it, so that a removal or a replacement in between is noticed even when interpretation.json is absent before and after."""
-    p = pkg.path(_REVISION)
-    if not p.exists():
-        return 0
-    try:
-        return int(p.read_text())
-    except (OSError, ValueError):
-        return -1  # unreadable: matches no recorded revision, so drafts and running generations are refused
+    """How many times an assessment was saved or removed in this package (in the manifest, saved with those changes): a generation
+    compares it, so that a removal or a replacement in between is noticed even when interpretation.json is absent before and after."""
+    return pkg.load().reprocrowd.interpretation_revision
 
 
-def _bump(pkg: Package) -> None:
-    p = pkg.path(_REVISION)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write(p, str(max(revision(pkg), 0) + 1).encode())
+def digest(pkg: Package) -> str | None:
+    """sha256 of interpretation.json as it is; None if there is none."""
+    p = pkg.path(FILE)
+    return "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None
 
 
 def delete(pkg: Package) -> None:
@@ -951,15 +957,17 @@ def delete(pkg: Package) -> None:
         if not m.get(RESOURCE) and not pkg.path(FILE).exists():
             raise not_found("interpretation", FILE)
         report.withdraw_interpretation(pkg, "The interpretive assessment was removed.")
-        with pkg.edit() as m:
+        gone: list[str] = [FILE]
+        with pkg.edit() as m:  # the record first; the files only once it is saved
             if m.get(RESOURCE):
-                pkg.remove(m, RESOURCE)
+                pkg.remove(m, RESOURCE, delete_file=False)
             # the archive made with it would still hand out what was opted out of
             if m.reprocrowd.archive is not None and FILE in _archive_members(pkg, m.reprocrowd.archive.path):
-                pkg.path(m.reprocrowd.archive.path).unlink(missing_ok=True)
+                gone.append(m.reprocrowd.archive.path)
                 m.reprocrowd.archive = None
-            _bump(pkg)
-        pkg.path(FILE).unlink(missing_ok=True)
+            m.reprocrowd.interpretation_revision += 1
+        for rel in gone:
+            pkg.path(rel).unlink(missing_ok=True)
         if pkg.load().get("report"):
             try:
                 report.refresh_html(pkg)

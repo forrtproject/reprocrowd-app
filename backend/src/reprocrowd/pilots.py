@@ -249,9 +249,10 @@ class Plan:
         return f"{self.reproduction_id}-{self.run_key}"
 
 
-def _plan(pkg: Package, repo: str | None, exclude: list[str] | None, note: str, synthetic: bool) -> Plan:
+def _plan(pkg: Package, repo: str | None, exclude: list[str] | None, note: str, synthetic: bool,
+          looked_up: tuple[str, dict] | None = None) -> Plan:
     _check_published_paper(pkg)
-    p = Prepared(pkg)  # recorded comparison (report_stale), run succeeded, archive up to date, OpenAlex record
+    p = Prepared(pkg, looked_up)  # recorded comparison (report_stale), run succeeded, archive up to date, OpenAlex record
     c = contents(pkg, p.work)
     ex = sorted(set(exclusions(pkg, c, exclude)))
     archive_sha = p.m.reprocrowd.archive.sha256
@@ -474,8 +475,9 @@ def _save(pkg: Package, rec: GithubPilot) -> GithubPilot:
 def submit(pkg: Package, *, token: str | None, repo: str | None, exclude: list[str] | None, note: str, synthetic: bool) -> GithubPilot:
     gh = GitHub(token)
     with tempfile.TemporaryDirectory() as tmp:
+        looked_up = Prepared.lookup(pkg)  # OpenAlex before the lock
         with pkg.locked():  # checked and copied out together: the files sent are those of the archive that was checked
-            plan = _plan(pkg, repo, exclude, note, synthetic)
+            plan = _plan(pkg, repo, exclude, note, synthetic, looked_up)
             verify_archive_contents(pkg)
             _build_files(plan, Path(tmp))  # size checks before anything is written on GitHub
         info = gh.json("GET", f"/repos/{plan.repo}")

@@ -291,6 +291,7 @@ report: report.html and comparison.json · figure: originals of figure targets (
 | `identifiers` | map of string |  | all identifiers known from OpenAlex (doi, openalex, pmid, pmcid) |
 | `metadata_fetched_at` | string (date-time) \| null |  |  |
 | `archive` | [ArchiveInfo](#archiveinfo) \| null |  |  |
+| `interpretation_revision` | integer |  | advances with every save and removal of interpretation.json: a generation that started at another revision is refused; default `0` |
 | `submissions` | list of [Submission](#submission) |  |  |
 | `deposits` | list of [ZenodoDeposit](#zenododeposit) |  | Zenodo deposits |
 | `reproduction_id` | string \| null |  | identity of this reproduction on pilot destinations (one GitHub issue); set on the first pilot submission |
@@ -392,7 +393,7 @@ A deposit of the package on Zenodo: a draft until it is published (then it has i
 | `file` | string | yes | name of the uploaded ZIP |
 | `sha256` | string | yes | hash of the uploaded ZIP |
 | `archive_sha256` | string | yes | hash of the package archive it was made from |
-| `interpretation_revision` | integer \| null |  | revision of the package's interpretive assessment when the draft was made; publishing is refused once it changed (removed or replaced) |
+| `interpretation_sha256` | string \| null |  | hash of the interpretation.json in the uploaded archive (null: none); publishing is refused unless the package's is the same and current |
 | `exclude` | list of `"paper"` \| `"inputs"` |  | groups of files left out of the upload |
 | `excluded` | list of string |  | the resources that were left out |
 | `community` | string \| null |  |  |

@@ -419,9 +419,10 @@ def create(pkg: Package, *, token: str | None, sandbox: bool | None, exclude: li
     community = community if community is not None else settings().zenodo_community or None
     with tempfile.TemporaryDirectory() as tmp:
         # checked and copied together: what is uploaded is the archive that was checked, whatever happens to the package meanwhile
+        looked_up = Prepared.lookup(pkg)  # OpenAlex before the lock
         with pkg.locked():
-            p = Prepared(pkg)
-            revision = interpretation.revision(pkg)  # of the assessment in that archive: an opt-out during the upload changes it
+            p = Prepared(pkg, looked_up)
+            assessment = interpretation.digest(pkg)  # the one in that archive (checked against the package by _check_archive)
             verify_archive_contents(pkg)
             c = contents(pkg, p.work)
             ex = exclusions(pkg, c, exclude)
@@ -454,7 +455,7 @@ def create(pkg: Package, *, token: str | None, sandbox: bool | None, exclude: li
     deposit = ZenodoDeposit(id=f"zen-{secrets.token_hex(4)}", server=url, sandbox=sb, deposition_id=int(dep["id"]), status="draft",
                             title=md["title"], doi=doi, url=page, file=zip_path.name, sha256=sha, archive_sha256=archive_sha,
                             exclude=ex, excluded=[r.name for r in left_out], community=community, creators=creators, note=note, created_at=now(),
-                            interpretation_revision=revision)
+                            interpretation_sha256=assessment)
     with pkg.edit() as m:
         m.reprocrowd.deposits.append(deposit)
     if publish:
@@ -515,7 +516,7 @@ def publish_deposit(pkg: Package, dep_id: str, token: str | None) -> ZenodoDepos
     # the draft holds the assessment as it was: publish it only while that is still the package's and current, and with the lock
     # held through the request, so that an opt-out can't come in between
     with pkg.locked():
-        if interpretation.revision(pkg) != (d.interpretation_revision or 0):
+        if interpretation.digest(pkg) != d.interpretation_sha256:
             raise conflict("archive_stale", "the interpretive assessment was removed or replaced after this draft was made; "
                            "discard the draft and deposit again")
         interpretation.require_publishable(pkg)

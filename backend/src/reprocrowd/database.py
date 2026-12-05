@@ -18,7 +18,10 @@ import base64
 import hashlib
 import json
 import secrets
+import shutil
+import tempfile
 import zipfile
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -102,16 +105,35 @@ def verify_archive_contents(pkg: Package) -> None:
                 raise conflict("archive_stale", f"{info.filename} in the archive differs from the package's file; create the archive again (PUT …/archive)")
 
 
+def _doi(m) -> str:
+    doi = m.reprocrowd.identifiers.get("doi") or (m.reprocrowd.identifier.value if m.reprocrowd.identifier and m.reprocrowd.identifier.scheme == "doi" else None)
+    if not doi:
+        raise conflict("no_doi", "only packages for a paper with a DOI can be submitted")
+    return doi
+
+
 class Prepared:
     """What every submission needs, checked: a DOI, a last run that succeeded, a current report, an up-to-date archive and the work's
     OpenAlex record (bibliographic metadata comes only from there, looked up now)."""
 
-    def __init__(self, pkg: Package):
+    @staticmethod
+    def lookup(pkg: Package) -> tuple[str, dict[str, Any]]:
+        """(doi, OpenAlex record): fetched before the package lock is taken, so that a slow OpenAlex doesn't hold up the package."""
+        doi = _doi(pkg.load())
+        try:
+            work = openalex.fetch_work(Identifier(scheme="doi", value=doi))
+        except ApiError as e:
+            raise conflict("openalex_record_missing", f"can't submit without the OpenAlex record for doi:{doi}: {e.message}")
+        if not work.get("title"):
+            raise conflict("openalex_record_missing", f"the OpenAlex record for doi:{doi} has no title")
+        return doi, work
+
+    def __init__(self, pkg: Package, looked_up: tuple[str, dict[str, Any]] | None = None):
         jobs.ensure_idle(pkg)
         m = pkg.load()
-        doi = m.reprocrowd.identifiers.get("doi") or (m.reprocrowd.identifier.value if m.reprocrowd.identifier and m.reprocrowd.identifier.scheme == "doi" else None)
-        if not doi:
-            raise conflict("no_doi", "only packages for a paper with a DOI can be submitted")
+        doi = _doi(m)
+        if looked_up is not None and looked_up[0] != doi:
+            raise conflict("no_doi", "the package's DOI changed meanwhile; try again")
         runs = [j for j in jobs.list_jobs(pkg) if j.type == "run"]
         if not runs or runs[-1].status != "succeeded":
             what = "authors' code (a blocked package stays local)" if m.reprocrowd.track == "original_code" else "master script"
@@ -121,12 +143,7 @@ class Prepared:
 
         require_publishable(pkg)  # an archived assessment must still be the current one
         _check_archive(pkg)
-        try:
-            work = openalex.fetch_work(Identifier(scheme="doi", value=doi))
-        except ApiError as e:
-            raise conflict("openalex_record_missing", f"can't submit without the OpenAlex record for doi:{doi}: {e.message}")
-        if not work.get("title"):
-            raise conflict("openalex_record_missing", f"the OpenAlex record for doi:{doi} has no title")
+        work = (looked_up or Prepared.lookup(pkg))[1]
         from .scripts import current_template
 
         self.m, self.doi, self.work = m, doi, work
@@ -141,8 +158,16 @@ def submit(pkg: Package, note: str = "", token: str | None = None) -> Submission
     if licensing.redistribution_restricted(pkg):
         raise conflict("redistribution_restricted", "the package database takes the whole archive, and the source's licence doesn't allow "
                        "redistributing the inputs in it; deposit on Zenodo or submit a pilot without them instead")
-    p = Prepared(pkg)
-    verify_archive_contents(pkg)
+    looked_up = Prepared.lookup(pkg)
+    snapshot = tempfile.TemporaryDirectory(prefix="reprocrowd-submit-")
+    try:
+        with pkg.locked():  # the metadata and the file sent are those of the archive checked here
+            p = Prepared(pkg, looked_up)
+            verify_archive_contents(pkg)
+            path = Path(shutil.copy2(archive_path(pkg), Path(snapshot.name) / archive_path(pkg).name))
+    except BaseException:
+        snapshot.cleanup()
+        raise
     m, doi, work, tpl = p.m, p.doi, p.work, p.template
     metadata = {
         "doi": doi,
@@ -158,11 +183,10 @@ def submit(pkg: Package, note: str = "", token: str | None = None) -> Submission
         "client": f"ReproCrowd CLI {__version__}",
     }
     header = base64.b64encode(json.dumps({k: v for k, v in metadata.items() if v is not None}).encode()).decode()
-    path = archive_path(pkg)
     headers = {"Content-Type": "application/zip", "X-Package-Metadata": header}
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    with path.open("rb") as f:
+    with snapshot, path.open("rb") as f:
         r = _request("POST", f"{url}/api/uploads", content=f, headers=headers, timeout=600)
     body = _json(r)
     if r.status_code == 401 and token:

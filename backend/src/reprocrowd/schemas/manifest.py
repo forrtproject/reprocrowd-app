@@ -207,8 +207,8 @@ class ZenodoDeposit(Model):
     file: str = Field(description="name of the uploaded ZIP")
     sha256: str = Field(description="hash of the uploaded ZIP")
     archive_sha256: str = Field(description="hash of the package archive it was made from")
-    interpretation_revision: int | None = Field(default=None, description="revision of the package's interpretive assessment when the "
-                                                "draft was made; publishing is refused once it changed (removed or replaced)")
+    interpretation_sha256: str | None = Field(default=None, description="hash of the interpretation.json in the uploaded archive (null: "
+                                              "none); publishing is refused unless the package's is the same and current")
     exclude: list[Literal["paper", "inputs"]] = Field(default_factory=list, description="groups of files left out of the upload")
     excluded: list[str] = Field(default_factory=list, description="the resources that were left out")
     community: str | None = None
@@ -266,6 +266,8 @@ class PackageMeta(Model):
     identifiers: dict[str, str] = Field(default_factory=dict, description="all identifiers known from OpenAlex (doi, openalex, pmid, pmcid)")
     metadata_fetched_at: datetime | None = None
     archive: ArchiveInfo | None = None
+    interpretation_revision: int = Field(default=0, ge=0, description="advances with every save and removal of interpretation.json: "
+                                         "a generation that started at another revision is refused")
     submissions: list[Submission] = Field(default_factory=list)
     deposits: list[ZenodoDeposit] = Field(default_factory=list, description="Zenodo deposits")
     reproduction_id: str | None = Field(default=None, pattern=r"^repro-[0-9a-f]{10}$",

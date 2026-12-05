@@ -623,7 +623,7 @@ export interface ZenodoDeposit {
   file: string;
   sha256: string;
   archive_sha256: string;
-  interpretation_revision: number | null;
+  interpretation_sha256: string | null;
   exclude: ("paper" | "inputs")[];
   excluded: string[];
   community: string | null;
