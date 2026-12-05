@@ -163,20 +163,24 @@ def _interpretation_context(pkg: Package, cmp: Comparison | None, v: PackageVerd
     return (None, reason) if stale else (saved, None)
 
 
-_INTERP_BLOCK = re.compile(r"<!--rc:interpretation-->(.*?)<!--/rc:interpretation-->", re.S)
+_INTERP_BLOCK = re.compile(r"<!--rc:interpretation(?: id=([\w.:-]+))?-->(.*?)<!--/rc:interpretation-->", re.S)
+
+
+def shown_interpretation(html: str) -> str | None:
+    """The id (its LLM call) of the assessment report.html shows; None if it shows none (or only a notice)."""
+    return next((m[1] or "?" for m in _INTERP_BLOCK.finditer(html) if 'class="ai"' in m[2]), None)
 
 
 def has_live_interpretation(html: str) -> bool:
-    """report.html shows an assessment (not only the out-of-date notice)."""
-    return any('class="ai"' in m[1] for m in _INTERP_BLOCK.finditer(html))
+    return shown_interpretation(html) is not None
 
 
 def strip_interpretation(html: str, reason: str) -> str:
     """report.html without the assessment: the section becomes a notice (same id and number, so the contents still link to it)."""
     def notice(m: re.Match) -> str:
-        if "<section" not in m[1]:
+        if "<section" not in m[2]:
             return ""  # the byline
-        num = re.search(r'<span class="num">(\d+)</span>', m[1])
+        num = re.search(r'<span class="num">(\d+)</span>', m[2])
         return ('<!--rc:interpretation--><section id="interpretive-assessment" class="ai stale">'
                 '<p class="ai-kicker">Interpretive assessment · withdrawn</p>'
                 f'<h2>{num[0] if num else ""}Interpretive assessment</h2><p class="ai-label">{escape(reason)} '
@@ -194,15 +198,17 @@ def withdraw_interpretation(pkg: Package, reason: str) -> None:
                 _put_report(pkg, m, strip_interpretation(html, reason))
 
 
-def _withdrawal(pkg: Package) -> str | None:
-    """Why the assessment in report.html must not be shown; None while it is the current one."""
+def _withdrawal(pkg: Package, shown: str) -> str | None:
+    """Why the assessment ``shown`` in report.html must not be shown; None while it is the current one."""
     try:
         saved = interpretation.load(pkg)
     except ValueError:
         return f"{interpretation.FILE} can't be read."
     if saved is None:
         return "The interpretive assessment was removed."
-    stale, reason = interpretation.staleness(pkg, saved)
+    if saved.provenance.llm_call_id != shown:
+        return "report.html shows another assessment than interpretation.json; regenerate the report."
+    stale, reason = interpretation.status(pkg, saved)
     return f"{reason[0].upper()}{reason[1:]}." if stale and reason else None
 
 
@@ -210,7 +216,7 @@ def served_html(pkg: Package) -> str:
     """report.html as served: an assessment that was removed, or no longer matches the package, is left out (in this response;
     the file itself is rewritten by reconcile_interpretation, a new report or a new assessment)."""
     html = pkg.path(REPORT).read_text(encoding="utf-8")
-    if has_live_interpretation(html) and (why := _withdrawal(pkg)):
+    if (shown := shown_interpretation(html)) and (why := _withdrawal(pkg, shown)):
         return strip_interpretation(html, why)
     return html
 
@@ -218,10 +224,12 @@ def served_html(pkg: Package) -> str:
 def reconcile_interpretation(pkg: Package) -> None:
     """After a change that can make the assessment out of date (a finished job, a figure attestation): take it out of
     report.html on disk as well. Never raises: the served report and the archive check it again."""
+    p = pkg.path(REPORT)
     try:
+        if not p.is_file() or b"<!--rc:interpretation" not in p.read_bytes():
+            return  # the usual case, without the lock
         with pkg.locked():
-            p = pkg.path(REPORT)
-            if p.is_file() and has_live_interpretation(p.read_text(encoding="utf-8")) and (why := _withdrawal(pkg)):
+            if (shown := shown_interpretation(p.read_text(encoding="utf-8"))) and (why := _withdrawal(pkg, shown)):
                 withdraw_interpretation(pkg, why)
     except Exception:
         log.exception("could not reconcile report.html with interpretation.json")
@@ -311,6 +319,14 @@ def _write_original_code(pkg: Package, st: CompareSettings) -> dict[str, Any]:
 def refresh_html(pkg: Package) -> None:
     """Re-render only report.html from the already-recorded deterministic files (comparison.json, verdict.json,
     evidence/execution.json) plus the current interpretation.json. Never modifies deterministic JSON outputs."""
+    with pkg.locked():
+        html = render_html(pkg)
+        with pkg.edit() as m:
+            _put_report(pkg, m, html)
+
+
+def render_html(pkg: Package) -> str:
+    """report.html as refresh_html would write it; writes nothing."""
     from .schemas.evidence import ExecutionEvidence
 
     with pkg.locked():
@@ -343,8 +359,7 @@ def refresh_html(pkg: Package) -> None:
             html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=cmp, outputs=outputs, tpl=tpl, codegen=codegen[-1] if codegen else None,
                            reproduced=sum(r.status in ("match", "within") for r in numeric), numeric=len(numeric), verdict=None, original=None,
                            interpretation=interp, interpretation_stale=interp_stale)
-        with pkg.edit() as m:
-            _put_report(pkg, m, html)
+        return html
 
 
 def _pdf_title(pkg: Package, m) -> str | None:
@@ -496,8 +511,10 @@ def write_archive(pkg: Package) -> ArchiveInfo:
         if not m.get("report"):
             raise conflict("report_missing", "create the report first (PUT …/report)")
         cmp, v = recorded(pkg)
-        if interpretation.require_current_if_present(pkg, cmp=cmp, v=v) is None and has_live_interpretation(pkg.path(REPORT).read_text(encoding="utf-8")):
-            raise conflict("report_stale", "report.html shows an interpretive assessment that was removed; regenerate the report before archiving")
+        current = interpretation.require_current_if_present(pkg, cmp=cmp, v=v)
+        shown = shown_interpretation(pkg.path(REPORT).read_text(encoding="utf-8"))
+        if shown and (current is None or current.provenance.llm_call_id != shown):
+            raise conflict("report_stale", "report.html shows an interpretive assessment that isn't the current interpretation.json; regenerate the report before archiving")
         report = validate_package(pkg)
         if not report.valid:
             raise conflict("package_invalid", "the package doesn't validate; fix it before archiving",

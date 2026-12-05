@@ -1085,7 +1085,7 @@ def get_report(pkg: Pkg):
          responses=errors("not_found", "interpretation_invalid"))
 def get_interpretation(pkg: Pkg):
     saved = interpretation.get(pkg)
-    stale, reason = interpretation.staleness(pkg, saved)
+    stale, reason = interpretation.status(pkg, saved)
     return M.InterpretationView(interpretation=saved, stale=stale, stale_reason=reason)
 
 
@@ -1109,7 +1109,7 @@ def preview_interpretation(pkg: Pkg, body: M.InterpretationRequest = Body(defaul
                      "citation-grounded assessment (`interpretation.json`) and refreshes `report.html`. Never alters `comparison.json` or `verdict.json`. "
                      "201 the first time, 200 when replacing.",
          responses={201: {"model": M.InterpretationView, "description": "created"},
-                    **errors("report_missing", "report_stale", "job_running", "unknown_profile", "llm_call_failed", "llm_timeout", "llm_output_invalid")})
+                    **errors("report_missing", "report_stale", "interpretation_changed", "job_running", "unknown_profile", "llm_call_failed", "llm_timeout", "llm_output_invalid")})
 def put_interpretation(pkg: Pkg, response: Response, body: M.InterpretationRequest = Body(default_factory=M.InterpretationRequest)):
     saved, first = interpretation.generate(
         pkg, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model
@@ -1140,9 +1140,12 @@ def put_archive(pkg: Pkg, response: Response):
     return info
 
 
-@api.get("/packages/{pkg}/archive", tags=["report"], response_class=FileResponse, summary="Download the ZIP", responses=errors("archive_missing"))
+@api.get("/packages/{pkg}/archive", tags=["report"], response_class=FileResponse, summary="Download the ZIP",
+         description="Refused (`report_stale`) while the package's interpretive assessment is out of date or the report it sits in is.",
+         responses=errors("archive_missing", "report_stale", "interpretation_invalid"))
 def get_archive(pkg: Pkg):
     path = report.archive_path(pkg)
+    interpretation.require_publishable(pkg)
     return FileResponse(path, media_type="application/zip", filename=path.name)
 
 
@@ -1342,6 +1345,8 @@ def get_file(pkg: Pkg, path: str):
     p = files.file_path(pkg, path)
     if p is None:
         raise not_found("file", path)
+    if path == report.REPORT:  # the same as GET …/report: without an assessment that is out of date or was removed
+        return HTMLResponse(report.served_html(pkg))
     return FileResponse(p, media_type=files.mediatype(path))
 
 

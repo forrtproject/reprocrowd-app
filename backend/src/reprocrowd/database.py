@@ -117,6 +117,9 @@ class Prepared:
             what = "authors' code (a blocked package stays local)" if m.reprocrowd.track == "original_code" else "master script"
             raise conflict("run_not_succeeded", f"the last run of the {what} must have succeeded (POST …/jobs {{type: run}})")
         self.cmp, self.verdict = recorded(pkg)  # original code: a verdict, and no comparison if the package is blocked
+        from .interpretation import require_publishable
+
+        require_publishable(pkg)  # an archived assessment must still be the current one
         _check_archive(pkg)
         try:
             work = openalex.fetch_work(Identifier(scheme="doi", value=doi))

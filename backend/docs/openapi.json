@@ -8512,7 +8512,7 @@
                 }
               }
             },
-            "description": "`report_missing`: Create the report first; `report_stale`: Results or targets changed; regenerate the report and archive; `job_running`: Another job is running in this package"
+            "description": "`report_missing`: Create the report first; `report_stale`: Results or targets changed; regenerate the report and archive; `interpretation_changed`: The interpretive assessment was removed or replaced while another was being generated; `job_running`: Another job is running in this package"
           },
           "400": {
             "content": {
@@ -8805,6 +8805,7 @@
           "report"
         ],
         "summary": "Download the ZIP",
+        "description": "Refused (`report_stale`) while the package's interpretive assessment is out of date or the report it sits in is.",
         "operationId": "get_archive_v1_packages__pkg__archive_get",
         "security": [
           {
@@ -8859,7 +8860,7 @@
                 }
               }
             },
-            "description": "`archive_missing`: Create the archive first"
+            "description": "`archive_missing`: Create the archive first; `report_stale`: Results or targets changed; regenerate the report and archive; `interpretation_invalid`: interpretation.json can't be read; regenerate or remove it"
           }
         }
       }

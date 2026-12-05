@@ -14,7 +14,7 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 {%- macro impact(k) -%}<span class="imp imp-{{ k }}">{{ interp_labels.impact[k] }}</span>{%- endmacro -%}
 {% if interpretation is not none %}
 {% set I = interpretation %}
-<!--rc:interpretation--><section id="interpretive-assessment" class="ai">
+<!--rc:interpretation id={{ I.provenance.llm_call_id }}--><section id="interpretive-assessment" class="ai">
 <p class="ai-kicker">Opt-in · LLM-assisted · advisory</p>
 <h2>{{ rm.num(ns) }}Interpretive assessment</h2>
 <p class="ai-label">Written by a language model from the evidence in this package. Advisory only: it does not change the deterministic results (<code>comparison.json</code>{% if verdict is not none %}, <code>verdict.json</code>{% endif %}) and is not peer review.</p>

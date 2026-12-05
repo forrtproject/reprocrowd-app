@@ -160,7 +160,7 @@ def test_track_b_interpretation_lifecycle_isolation_and_archive(client, pkg, tmp
     clean_html = (root / "report.html").read_text()
     assert "id=\"interpretive-assessment\"" not in clean_html
     problem(client.get(p + "/interpretation"), 404, "not_found")
-    assert client.put(p + "/archive").status_code == 200
+    assert client.put(p + "/archive").status_code == 201  # a new one: the earlier archive held the removed assessment
 
 
 def test_interpretation_grounding_and_schema_validation(client, pkg, monkeypatch):
@@ -429,10 +429,15 @@ def test_citations_are_checked_against_what_was_sent(client, pkg, monkeypatch):
     profile("ghost", [{"source": "run_log", "locator": "run.log:L99999 and T777", "quote": "x"}])
     e = problem(client.put(p + "/interpretation", json={"profile": "ghost"}), 422, "llm_output_invalid")
     assert any("T777" in m for m in e["errors"]) and any("L99999" in m for m in e["errors"]), e
+    profile("wrong-source", [{"source": "run_log", "locator": "run.log:L99999", "quote": "x"}, {"source": "paper", "locator": "ex-paper-tei:sec9.p9.s9", "quote": "x"}])
+    e = problem(client.put(p + "/interpretation", json={"profile": "wrong-source"}), 422, "llm_output_invalid")
+    assert any("L99999" in m for m in e["errors"]) and any("sec9.p9.s9" in m for m in e["errors"]), e
     profile("quotes", [{"source": "comparison", "locator": "T001", "quote": "**T001**"},
-                       {"source": "comparison", "locator": "T001", "quote": "the effect was enormous and unprecedented"}])
+                       {"source": "comparison", "locator": "T001", "quote": "the effect was enormous and unprecedented"},
+                       {"source": "comparison", "locator": "T001", "quote": "**T001** … zq"},  # an invented fragment counts
+                       {"source": "paper", "locator": "T001", "quote": "**T001**"}])  # verbatim elsewhere, not in the paper
     ev = client.put(p + "/interpretation", json={"profile": "quotes"}).json()["interpretation"]["claim_assessments"][0]["evidence"]
-    assert [x["verbatim"] for x in ev] == [True, False]
+    assert [x["verbatim"] for x in ev] == [True, False, False, False]
     assert "paraphrase, not verbatim" in (root / "report.html").read_text()
 
 
@@ -454,3 +459,61 @@ def test_prompt_budgets_hold_at_the_edges():
             out = _truncate_head_tail("x" * n, budget)
             assert len(out) <= max(budget, 0) or n <= budget, (budget, n, len(out))
     assert _truncate_head_tail("a" * 600 + "b" * 600, 300).startswith("a") and _truncate_head_tail("a" * 600 + "b" * 600, 300).endswith("b")
+
+
+def test_publication_paths_refuse_an_assessment_that_is_not_current(client, pkg, monkeypatch):
+    """Removal takes the archive that holds the assessment with it; a stale one blocks the download; the files route serves the
+    guarded report; a change the context can't see (an input's bytes) still hides it through the deterministic report."""
+    from test_api import FIXTURES
+
+    root = package_with_targets(client, pkg)
+    p = f"/v1/packages/{pkg}"
+    r = client.post(p + "/inputs", json={"path": str(FIXTURES / "data.csv")})
+    assert r.status_code == 201, r.text
+    data = root / r.json()[0]["path"]
+    (root / "analysis.py").write_text(SCRIPT)
+    assert wait(client, pkg, client.post(p + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
+    assert client.put(p + "/report", json={}).status_code == 201
+    assert client.put(p + "/interpretation", json={}).status_code == 201
+    assert client.put(p + "/archive").status_code == 201 and client.get(p + "/archive").status_code == 200
+
+    data.write_text(data.read_text() + "\n")  # same path and listing, other bytes: the report is out of date
+    got = client.get(p + "/interpretation").json()
+    assert got["stale"] is True and "deterministic report is out of date" in got["stale_reason"]
+    for html in (client.get(p + "/report").text, client.get(p + "/files/report.html").text):
+        assert "Opt-in · LLM-assisted" not in html
+    problem(client.get(p + "/archive"), 409, "report_stale")
+
+    assert client.delete(p + "/interpretation").status_code == 204
+    problem(client.get(p + "/archive"), 409, "archive_missing")  # it held the assessment that was opted out of
+
+
+def test_generation_is_committed_with_its_report_or_not_at_all(client, pkg, monkeypatch):
+    from reprocrowd import interpretation, llm, report
+
+    root, p = _track_b_with_report(client, pkg)
+    assert client.put(p + "/interpretation", json={}).status_code == 201
+    first = (root / "interpretation.json").read_bytes()
+
+    def fail(pkg):
+        raise RuntimeError("rendering failed")
+
+    monkeypatch.setattr(report, "refresh_html", fail)
+    try:
+        client.put(p + "/interpretation", json={})
+    except RuntimeError:
+        pass
+    monkeypatch.undo()
+    assert (root / "interpretation.json").read_bytes() == first  # the earlier assessment is back
+    assert report.shown_interpretation((root / "report.html").read_text()) == json.loads(first)["provenance"]["llm_call_id"]
+
+    real = llm.run
+
+    def removed_meanwhile(pkg_, *a, **kw):
+        call = real(pkg_, *a, **kw)
+        assert client.delete(p + "/interpretation").status_code == 204
+        return call
+
+    monkeypatch.setattr(interpretation.llm, "run", removed_meanwhile)
+    problem(client.put(p + "/interpretation", json={}), 409, "interpretation_changed")
+    assert not (root / "interpretation.json").exists() and "Opt-in · LLM-assisted" not in (root / "report.html").read_text()
