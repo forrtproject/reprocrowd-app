@@ -68,7 +68,7 @@ def test_no_time(tmp_path):
 
 
 def test_found_in_stdout_tail_and_stderr(tmp_path):
-    got = detect(tmp_path, stdout="x" * 9000 + "\nClaude AI usage limit reached|1796550000\n")
+    got = detect(tmp_path, stdout="x" * 9000 + "\nClaude AI usage limit reached|1796550000\n", fmt="text")
     assert got.reset_at == datetime.fromtimestamp(1796550000, timezone.utc)
     got = detect(tmp_path, stderr="API Error: You've hit your session limit · resets 3pm\n")
     assert got.reset_at is not None
