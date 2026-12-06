@@ -7,6 +7,9 @@ mode (the prompt lists claims/<id> files to implement), it implements the files 
 file records its evidence values (the expected values from results_schema.json, so the claim reproduces).
 FAKE_FAIL_CLAIMS (env, comma-separated claim ids): in claims mode, a prompt naming claims/<id> of one of them fails
 (exit 2, nothing changed), as the fail mode does.
+FAKE_BREAK_CLAIMS (env, likewise): the agent implements such a claim's file but leaves it raising, so its run fails.
+FAKE_TOUCH_PREPARE_CLAIMS (env, likewise): the agent implements such a claim's file and also edits the preparation file
+(prepare.py / prepare.R), which it must not do once the preparation is implemented.
 """
 import json
 import os
@@ -41,7 +44,8 @@ if mode == "slow":
     time.sleep(60)
 TODO = re.compile(r"^(\s*)# TODO\(LLM\):.*$", re.M)
 named = re.findall(r"^\s+- (\S+?)(?: \(claim \w+\))?: implement", prompt, re.M)
-fail_claims = {c.strip() for c in os.environ.get("FAKE_FAIL_CLAIMS", "").split(",") if c.strip()}
+claim_set = lambda var: {c.strip() for c in os.environ.get(var, "").split(",") if c.strip()}
+fail_claims, break_claims, touch_claims = claim_set("FAKE_FAIL_CLAIMS"), claim_set("FAKE_BREAK_CLAIMS"), claim_set("FAKE_TOUCH_PREPARE_CLAIMS")
 if any(Path(f).stem in fail_claims for f in named if f.startswith("claims/")):
     print("agent crashed on a listed claim", file=sys.stderr)
     sys.exit(2)
@@ -56,6 +60,12 @@ if any(f.startswith("claims/") for f in named):
             lit = lambda v: none if v is None else json.dumps(v)
             text += "# ASSUMPTION: the fake agent takes the reported values\n" + "".join(
                 f"record({json.dumps(t)}, {lit(expected.get(t))}, {json.dumps(st)})\n" for t, st in calls)
+            if path.stem in break_claims:
+                text += 'raise RuntimeError("broken claim")\n' if f.endswith(".py") else 'stop("broken claim")\n'
+            if path.stem in touch_claims:
+                for prep in (Path("prepare.py"), Path("prepare.R")):
+                    if prep.exists():
+                        prep.write_text(prep.read_text() + "# edited by the claim's agent\n")
         path.write_text(text)
     emit({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t2", "name": "Edit", "input": {"file_path": named[-1]}}]}})
     emit({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t2", "content": "ok", "is_error": False}]}})

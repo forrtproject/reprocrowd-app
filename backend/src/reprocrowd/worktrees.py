@@ -61,6 +61,12 @@ def create(pkg: Package, name: str) -> Package:
     return Package(pkg.id, wt)
 
 
+def get(pkg: Package, name: str) -> Package | None:
+    """The worktree of that name, if there is one: a Package rooted there."""
+    wt = _path(pkg, name)
+    return Package(pkg.id, wt) if (wt / ".git").exists() else None
+
+
 def remove(pkg: Package, name: str) -> None:
     """Remove a worktree and its folder (whatever it holds); the package's inputs are left alone (only the link goes)."""
     wt = _path(pkg, name)

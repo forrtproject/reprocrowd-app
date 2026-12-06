@@ -245,6 +245,22 @@ def hooked(rid: str | None, finish: Callable[[Job], Any], after: Callable[[Job, 
     return wrapped
 
 
+def applied(pkg: Package, rid: str, commit: str | None) -> None:
+    """The claim ran in a worktree and was applied to the package: the record's commit is the package's commit of it."""
+    with _edit(pkg, rid) as rec:
+        rec.commit = commit or rec.commit
+
+
+def reject(pkg: Package, rid: str, error: str) -> ClaimRun:
+    """The claim's work is not applied to the package (it changed files outside its claim): the record ends failed,
+    whatever its job's end made of it."""
+    with _edit(pkg, rid) as rec:
+        if rec.stage == "done":
+            rec.stage = "run"
+        rec.status, rec.error, rec.finished_at = "failed", error, rec.finished_at or now()
+    return rec
+
+
 def interrupt(pkg: Package, rid: str, error: str) -> ClaimRun:
     """Service start: a record still running belongs to a service that went away (no job of it is alive)."""
     with _edit(pkg, rid) as rec:

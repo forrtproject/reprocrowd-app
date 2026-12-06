@@ -251,13 +251,12 @@ def statuses(pkg: Package, st: CompareSettings | None = None) -> list[ClaimStatu
     cur = Curation(pkg, "claims")
     ran = cur.load().ran
     claims = sorted((c for c, _ in cur.effective()), key=lambda c: int(c.id[1:]))
-    job = jobs.active(pkg)
     running: set[str] = set()
-    if job is not None:
+    for job in jobs.active_any(pkg):  # the package itself and its worktrees (claims of a parallel batch)
         if job.type == "run":
-            running = set(job.request.get("claims") or [])
+            running |= set(job.request.get("claims") or [])
         elif job.request.get("claim"):
-            running = {job.request["claim"]}
+            running.add(job.request["claim"])
     cmp = _comparison(pkg, st)  # the live result of a current claim; None: the report's settings, else the defaults
     live = {r.claim: r for r in results(pkg, cmp)} if cmp else {}
     prep, tpl_id = _prepare_state(pkg)

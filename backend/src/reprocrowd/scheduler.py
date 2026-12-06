@@ -15,7 +15,21 @@ the batches the last service left and brings them back paused (reason "restart")
 
 Records. The batch record is read and written under the package lock (an RLock); the slow steps (git commits, the
 script files, starting a job) run outside it, and the record is read again afterwards: an API call (pause, stop, remove)
-may change it at any time. Phase 2's serial mode runs every claim in the package itself, one job at a time.
+may change it at any time.
+
+Working copies. A serial batch (or concurrency 1) runs every claim in the package itself, one job at a time. A parallel
+batch runs `concurrency` claims at once, each in its own git worktree (worktrees.py, named after its claim run): its
+script step writes the script files in the package and commits the package (so the worktree, made from HEAD, starts from
+the package as it is), then makes the worktree; its codegen and run jobs run there. When its record has ended the claim
+is applied to the package (apply.py: its own files, rows and commit) or, stopped or interrupted, its worktree discarded.
+The agent's changes are checked against the claim's allowed set as soon as its codegen ends, so a claim that broke the
+rule fails before its run.
+
+Prepare first. The prepare claim is decided once, when the batch starts its first claim: if the preparation file then
+has TODO markers, that claim is prepare_claim. It runs in the package itself, and while it is waiting (interrupted, back
+in line) or running nothing else starts. If it doesn't succeed the batch pauses ("prepare_failed"). On Resume after that,
+the next claim to start takes over as the prepare claim if the preparation file still has TODO markers (it runs alone,
+in the package, and a failure pauses the batch again); otherwise the batch fans out.
 """
 from __future__ import annotations
 
@@ -23,7 +37,7 @@ import logging
 import threading
 from typing import Literal
 
-from . import batches, claimruns, codegen, gitrepo, jobs, run, scripts, worktrees
+from . import apply, batches, claimruns, codegen, gitrepo, jobs, run, scripts, worktrees
 from .claims import claim_files
 from .errors import ApiError
 from .package import Package, Registry
@@ -160,6 +174,8 @@ def _advance(r: _Runner) -> float | None:
         steps = [_step(pkg, rec, item) for item in rec.claims if item.state == "running"]
         if "changed" in steps:
             continue
+        if rec.status == "running" and _start_next(pkg, rec):
+            continue
         if any(c.state == "running" for c in rec.claims):
             return SOON_S if "soon" in steps else TICK_S
         # nothing running
@@ -170,8 +186,7 @@ def _advance(r: _Runner) -> float | None:
                 if idle and (rec.status == "stopping" or (rec.status == "running" and not any(c.state == "waiting" for c in rec.claims))):
                     batches.end(pkg, rec, "stopped" if rec.status == "stopping" else "done")
             continue
-        if rec.status != "running" or not _start_next(pkg, rec):
-            return TICK_S
+        return TICK_S
     return None
 
 
@@ -209,6 +224,9 @@ def _step(pkg: Package, rec: ClaimBatch, item: BatchClaim) -> Step:
         # still running: its finish hook kicks; already finished but not yet deregistered: look again shortly
         return "soon" if jobs.load(pkg, live.id).status != "running" else "idle"
     if cr is None or cr.status != "running":
+        if cr is not None and (wt := worktrees.get(pkg, cr.id)) is not None:
+            _apply(pkg, rec, cr, wt)  # applied to the package, or (stopped, interrupted) discarded
+            cr = _record(pkg, cr.id)
         outcome = cr.status if cr is not None else "failed"
         with pkg.locked():
             fresh = batches.load(pkg, rec.id)
@@ -223,33 +241,54 @@ def _step(pkg: Package, rec: ClaimBatch, item: BatchClaim) -> Step:
     if rec.status == "stopping":
         _end_run(pkg, cr.id, "stopped", "Stopped by the user.")
         return "changed"
-    if jobs.active(pkg) is not None:
-        return "idle"  # another job holds the package (started before the batch): wait for it
+    work = worktrees.get(pkg, cr.id) if _in_worktree(rec, cr.claim) else None
+    if jobs.active(pkg, work) is not None:
+        return "idle"  # another job holds its working copy (the package: one started before the batch): wait for it
     _next_job(pkg, rec, cr)
     return "changed"
 
 
+def _in_worktree(rec: ClaimBatch, claim: str) -> bool:
+    """The claim runs in its own worktree: a parallel batch with more than one at a time, and not the prepare claim."""
+    return rec.mode == "parallel" and rec.concurrency > 1 and rec.prepare_claim != claim
+
+
 def _next_job(pkg: Package, rec: ClaimBatch, cr: ClaimRun) -> None:
     """Start the claim's next step: script files and the coding agent (or its run, when the agent is skipped) from stage
-    "script"; its run after a coding agent that succeeded. A step that can't start fails the claim."""
+    "script"; its run after a coding agent that succeeded. A step that can't start fails the claim. A worktree claim's
+    worktree is made in its script step; its agent's changes are checked before its run."""
     s = rec.settings
     then = lambda _job: kick(pkg, rec.id)
+    wt = None
     try:
         if cr.stage == "script":
             template = s.get("template") or (scripts.current_template(pkg).id if scripts.current_template(pkg) else None)
             if template is None:
                 raise ApiError(409, "script_missing", "the batch names no script template")
-            scripts.write(pkg, template, "refuse")
+            if _in_worktree(rec, cr.claim):
+                with pkg.locked():  # no claim is applied meanwhile: the worktree starts from the package as written here
+                    scripts.write(pkg, template, "refuse")
+                    gitrepo.commit(pkg, f"Before claim run {cr.id} ({cr.claim})")
+                    wt = worktrees.create(pkg, cr.id)
+            else:
+                scripts.write(pkg, template, "refuse")
             if batches.load(pkg, rec.id).status == "stopping":
                 _end_run(pkg, cr.id, "stopped", "Stopped by the user.")
                 return
             if not s.get("skip_agent"):
                 codegen.start(pkg, profile=s.get("profile") or None, allow_exec=bool(s.get("allow_exec")),
-                              instructions=s.get("instructions") or "", claim=cr.claim, claim_run=cr.id, on_end=then)
+                              instructions=s.get("instructions") or "", claim=cr.claim, claim_run=cr.id, work=wt, on_end=then)
                 return
         elif cr.stage != "codegen":  # stage run with its job ended and the record still running: never left so by run.py
             raise RuntimeError("the claim's run ended without updating its claim run")
-        run.start(pkg, claim=cr.claim, claim_run=cr.id, on_end=then)
+        elif _in_worktree(rec, cr.claim):
+            wt = worktrees.get(pkg, cr.id)
+            if wt is None:
+                raise RuntimeError(f"the claim's worktree is gone ({worktrees.FOLDER}/{cr.id})")
+            if bad := apply.outside(pkg, wt, cr, False):  # fails it now, rather than after a run that can't be applied
+                _end_run(pkg, cr.id, "failed", apply.OUTSIDE.format(paths=", ".join(bad)))
+                return
+        run.start(pkg, claim=cr.claim, claim_run=cr.id, work=wt, on_end=then)
     except Exception as e:
         if not isinstance(e, ApiError):
             log.exception("batch %s: claim %s failed", rec.id, cr.claim)
@@ -272,22 +311,49 @@ def _end_run(pkg: Package, rid: str, status: Literal["failed", "stopped"], error
             raise
 
 
+def _apply(pkg: Package, rec: ClaimBatch, cr: ClaimRun, wt: Package) -> None:
+    """A worktree claim's record has ended: apply it to the package (apply.py), or discard its worktree. Applying that
+    fails ends the record failed; the worktree goes either way."""
+    try:
+        apply.apply_claim(pkg, wt, cr, rec.prepare_claim == cr.claim)
+    except Exception as e:
+        log.exception("batch %s: applying claim %s failed", rec.id, cr.claim)
+        try:
+            claimruns.reject(pkg, cr.id, f"applying the claim to the package failed: {_error_text(e)}")
+        finally:
+            worktrees.remove(pkg, cr.id)
+
+
+def _prepare_gate(pkg: Package, rec: ClaimBatch, waiting: list[BatchClaim], running: list[BatchClaim]) -> tuple[BatchClaim | None, bool]:
+    """(the claim to start next, whether it becomes the prepare claim); None when nothing may start now. See the module
+    docstring: decided at the batch's first claim, handed over only after a prepare claim that didn't succeed."""
+    prep = next((c for c in rec.claims if c.claim == rec.prepare_claim), None)
+    if prep is not None and prep.state in ("waiting", "running"):  # it runs alone, before anything else
+        return (prep, False) if prep.state == "waiting" and not running else (None, False)
+    first = not any(c.runs for c in rec.claims)
+    retry = prep is not None and prep.outcome != "succeeded"  # Resume after prepare_failed (or it was taken out)
+    if (first or retry) and scripts.prepare_pending(pkg):
+        return (waiting[0], True) if not running else (None, False)
+    return waiting[0], False
+
+
 def _start_next(pkg: Package, rec: ClaimBatch) -> bool:
     """Start the next waiting claim, if the batch allows one now; False when nothing was started."""
     running = [c for c in rec.claims if c.state == "running"]
     waiting = [c for c in rec.claims if c.state == "waiting"]
-    if not waiting or len(running) >= rec.concurrency or jobs.active(pkg) is not None:
+    if not waiting or len(running) >= rec.concurrency:
         return False
-    item = waiting[0]
-    # prepare first: while the shared preparation file has TODO markers, one claim implements it, alone
-    prepare = scripts.prepare_pending(pkg)
-    if prepare and running:
+    item, prepare = _prepare_gate(pkg, rec, waiting, running)
+    if item is None:
         return False
+    if (prepare or not _in_worktree(rec, item.claim)) and jobs.active(pkg) is not None:
+        return False  # it runs in the package, which a job holds (one started before the batch); a worktree claim waits in its script step
     _restore(pkg, rec, item)
     with pkg.locked():
         fresh = batches.load(pkg, rec.id)
         it = next(c for c in fresh.claims if c.claim == item.claim)
-        if fresh.status != "running" or it.state != "waiting" or (prepare and any(c.state == "running" for c in fresh.claims)):
+        alone = it.claim == fresh.prepare_claim or prepare
+        if fresh.status != "running" or it.state != "waiting" or (alone and any(c.state == "running" for c in fresh.claims)):
             return False
         cr = claimruns.create(pkg, it.claim, dict(fresh.settings))
         it.state, it.run, it.outcome = "running", cr.id, None
@@ -306,8 +372,9 @@ def _restore(pkg: Package, rec: ClaimBatch, item: BatchClaim) -> None:
     if prev is None or prev.status != "interrupted" or not prev.codegen_job or not gitrepo.available() or not gitrepo.has_repo(pkg):
         return
     try:
-        before = getattr(jobs.load(pkg, prev.codegen_job).result, "commit_before", None)
-        if not before:
+        job = jobs.load(pkg, prev.codegen_job)
+        before = getattr(job.result, "commit_before", None)
+        if not before or job.workdir is not None:  # a worktree claim: its worktree, and its partial work, are gone
             return
         paths = claim_files(pkg, item.claim)
         if rec.prepare_claim == item.claim and (f := scripts.prepare_file(pkg)):
