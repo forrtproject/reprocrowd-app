@@ -1,6 +1,7 @@
 """The scheduler runs a serial batch's claims one after another in the backend, with no window open."""
 import json
 import time
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -81,8 +82,9 @@ def test_serial_batch_runs_all_in_order(client, pkg, monkeypatch):
     runs = [_run(client, P, c["run"]) for c in b["claims"]]
     assert all(r["status"] == "succeeded" and r["reported_at"] for r in runs), runs
     assert [r["claim"] for r in runs] == list(CLAIMS)
-    assert [r["created_at"] for r in runs] == sorted(r["created_at"] for r in runs)
-    js = sorted(_jobs(root), key=lambda j: j["created_at"])  # one after another: each claim's codegen, then its run
+    at = lambda x: datetime.fromisoformat(x["created_at"])  # parsed: a whole-second stamp prints without a fraction
+    assert [at(r) for r in runs] == sorted(at(r) for r in runs)
+    js = sorted(_jobs(root), key=at)  # one after another: each claim's codegen, then its run
     assert [(j["type"], _job_claim(j)) for j in js] == [(t, c) for c in CLAIMS for t in ("codegen", "run")]
     rows = {r["id"] for r in json.loads((root / "outputs" / "results.json").read_text())["results"]}
     assert {"T001", "T005", "T006", "T007"} <= rows
@@ -112,15 +114,27 @@ def test_runs_without_a_window(client, pkg):
     assert b["status"] == "done" and all(c["outcome"] == "succeeded" for c in b["claims"]), b
 
 
+def _ends(j):
+    """When a job's process ended, at full precision: finished_at is stamped in whole seconds (and after the finish hook),
+    so it can't order jobs started within the same second. created_at + duration_ms is never later than the real end."""
+    return datetime.fromisoformat(j["created_at"]) + timedelta(milliseconds=j["duration_ms"])
+
+
 def test_prepare_first(client, pkg):
+    """C1 is the prepare claim (prepare.py has TODO markers) and runs alone: no job of C2 or C4 starts before C1's last
+    job has ended. (In the package itself the one-job rule serializes claims anyway; the gate on its own is exercised by
+    parallel batches.)"""
     P, root = _three(client, pkg)
     assert "TODO(LLM):" in (root / "prepare.py").read_text()
-    b = _until(client, P, _create(client, P)["id"])
+    bid = _create(client, P)["id"]
+    b = _until(client, P, bid)
     assert b["status"] == "done" and b["prepare_claim"] == "C1", b
     js = _jobs(root)
-    c1 = next(j for j in js if j["type"] == "codegen" and _job_claim(j) == "C1")
+    c1 = [j for j in js if _job_claim(j) == "C1"]
     later = [j for j in js if _job_claim(j) in ("C2", "C4")]
-    assert later and all(j["created_at"] > c1["finished_at"] for j in later)
+    assert sorted(j["type"] for j in c1) == ["codegen", "run"] and later
+    c1_end = max(_ends(j) for j in c1)
+    assert all(datetime.fromisoformat(j["created_at"]) > c1_end for j in later), (c1, later)
     assert "TODO(LLM):" not in (root / "prepare.py").read_text()
 
 
