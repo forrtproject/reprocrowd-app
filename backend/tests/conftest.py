@@ -6,6 +6,8 @@ from fastapi.testclient import TestClient
 
 HERE = Path(__file__).parent
 FIXTURES = HERE / "fixtures"
+# the limit agent profile recognises the fake agent's usage limit as the claude profile does (TOML literal strings)
+LIMIT_PATTERNS = r"['usage limit reached\|(?P<epoch>\d{9,11})', 'usage limit reached']"
 
 
 def _profile(mode: str, timeout: int = 30) -> str:
@@ -27,6 +29,7 @@ def client(tmp_path, monkeypatch):
         + "".join(_profile(m) + 'json_schema_argv = ["--json-schema", "{schema}"]\noutput = "claude-json"\n' for m in ("structured", "structured-error"))
         + '\n[agent]\ndefault_profile = "ok"\n'
         + "".join(f'[agent.profiles.{name}]\nargv = ["{sys.executable}", "{HERE / "fake_agent.py"}", "{mode}", "--tools", "{{tools}}"]\nmodel = "fake-agent-1"\ntimeout_s = {t}\n'
+                  + (f"usage_limit = {LIMIT_PATTERNS}\n" if name == "limit" else "")
                   for name, mode, t in (("ok", "ok", 30), ("limit", "limit", 30), ("slow", "slow", 30), ("fail", "fail", 30), ("short", "slow", 1)))
     )
     monkeypatch.setenv("REPROCROWD_CONFIG", str(cfg))

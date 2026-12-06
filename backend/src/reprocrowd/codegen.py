@@ -6,6 +6,7 @@ markers are counted.
 """
 from __future__ import annotations
 
+import logging
 from typing import Callable, NamedTuple
 
 from . import claimruns, files, gitrepo, jobs
@@ -14,6 +15,8 @@ from .errors import ApiError, conflict
 from .package import Package
 from .schemas.jobs import CodegenResult, Job
 from .scripts import Template, agent_prompt, current_template, mark_revised, outdated_claims, todo_status
+
+log = logging.getLogger("reprocrowd.codegen")
 
 
 def agent_profile(name: str | None) -> tuple[str, AgentProfile]:
@@ -46,10 +49,13 @@ def plan(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: s
 
 
 def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: str, claim: str | None = None,
-          claim_run: str | None = None, work: Package | None = None, on_end: Callable[[Job], None] | None = None) -> Job:
+          claim_run: str | None = None, work: Package | None = None, on_end: Callable[[Job], None] | None = None,
+          on_fail: Callable[[Job], None] | None = None) -> Job:
     """claim_run: the claim run (claimruns) this job is a step of; it moves to stage codegen, and the job's end updates it.
     work: a working copy (worktree) of pkg to generate in; files, git and the prompt are the copy's, the job and claim run stay on pkg.
-    on_end: called once the job has ended completely, its claim run updated and the working copy free (the batch scheduler's wake-up)."""
+    on_end: called once the job has ended completely, its claim run updated and the working copy free (the batch scheduler's wake-up).
+    on_fail: called when the job failed or timed out, in its finish hook before its claim run is updated (the batch scheduler's
+    usage-limit check, which may end the claim run itself: the update then keeps that end)."""
     if claim_run is not None:
         claimruns.check(pkg, claim_run, claim)
     name, prof, tpl, tools, argv, prompt = plan(work or pkg, profile=profile, allow_exec=allow_exec, instructions=instructions, claim=claim)
@@ -57,12 +63,12 @@ def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: 
     jid = jobs.new_id()
     with claimruns.starting(pkg, claim_run, claim, "codegen", jid):
         return _start(pkg, jid, name, prof, tpl, tools, argv, prompt, allow_exec=allow_exec, instructions=instructions, claim=claim,
-                      claim_run=claim_run, work=work, on_end=on_end)
+                      claim_run=claim_run, work=work, on_end=on_end, on_fail=on_fail)
 
 
 def _start(pkg: Package, jid: str, name: str, prof: AgentProfile, tpl: Template, tools: list[str], argv: list[str], prompt: str, *,
            allow_exec: bool, instructions: str, claim: str | None, claim_run: str | None, work: Package | None = None,
-           on_end: Callable[[Job], None] | None = None) -> Job:
+           on_end: Callable[[Job], None] | None = None, on_fail: Callable[[Job], None] | None = None) -> Job:
     wp = work or pkg  # where files and git are; pkg keeps the job and claim run records
     revising = outdated_claims(wp, tpl, claim)  # claim files the prompt asks to revise
 
@@ -89,6 +95,11 @@ def _start(pkg: Package, jid: str, name: str, prof: AgentProfile, tpl: Template,
         request["claim"] = claim
 
     def record(job: Job, result: CodegenResult | None) -> None:
+        if on_fail is not None and job.status in ("failed", "timeout"):
+            try:
+                on_fail(job)
+            except Exception:  # the claim run is still updated below
+                log.exception("job %s: on_fail failed", job.id)
         claimruns.codegen_finished(pkg, claim_run, job, result.commit_before if result else before, result.commit_after if result else None)
 
     return jobs.start(pkg, jid=jid, type="codegen", argv=argv, stdin=prompt, timeout_s=prof.timeout_s, events_format=prof.events,

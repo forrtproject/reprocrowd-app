@@ -262,7 +262,8 @@ def reject(pkg: Package, rid: str, error: str) -> ClaimRun:
 
 
 def interrupt(pkg: Package, rid: str, error: str) -> ClaimRun:
-    """Service start: a record still running belongs to a service that went away (no job of it is alive)."""
+    """A record still running ends interrupted: its claim starts over (service start: it belongs to a service that went
+    away; the usage limit: the batch scheduler interrupts its batch's running claims)."""
     with _edit(pkg, rid) as rec:
         if rec.status == "running":
             rec.status, rec.error, rec.finished_at = "interrupted", error, now()

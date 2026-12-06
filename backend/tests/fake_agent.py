@@ -1,7 +1,10 @@
 """Stand-in for a coding agent emitting Claude Code stream-json. Usage: fake_agent.py MODE (ok | slow | fail | limit).
 
 limit: behaves like ok unless the file named by env FAKE_LIMIT_FILE exists; then it reports the usage limit
-(result "Claude AI usage limit reached|<epoch of env FAKE_RESET, default now+120>") and exits 1.
+(result "Claude AI usage limit reached|<epoch of env FAKE_RESET, default now+120>"; FAKE_RESET=none: no reset time) and
+exits 1. FAKE_SLOW_CLAIMS (env, comma-separated claim ids): a limited agent naming claims/<id> of one of them sleeps 60 s
+first (as slow does), so it is still running when another reports the limit.
+FAKE_WAIT (env, seconds): every agent waits that long before it starts (a run still in its agent a moment later).
 ok: implements every TODO(LLM): marker of analysis.R except the last one, adds R/helpers.R and install.R. In claims
 mode (the prompt lists claims/<id> files to implement), it implements the files the prompt names instead: each claim
 file records its evidence values (the expected values from results_schema.json, so the claim reproduces).
@@ -39,14 +42,19 @@ if mode == "fail":
 emit({"type": "assistant", "message": {"content": [{"type": "text", "text": "I will implement the steps."},
                                                    {"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "analysis.R"}}]}})
 emit({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "# Reproduction of: …"}]}})
-if limited:
-    emit({"type": "result", "subtype": "success", "is_error": True, "result": f"Claude AI usage limit reached|{os.environ.get('FAKE_RESET') or int(time.time()) + 120}"})
-    sys.exit(1)
-if mode == "slow":
-    time.sleep(60)
+time.sleep(float(os.environ.get("FAKE_WAIT") or 0))
 TODO = re.compile(r"^(\s*)# TODO\(LLM\):.*$", re.M)
 named = re.findall(r"^\s+- (\S+?)(?: \(claim \w+\))?: implement", prompt, re.M)
 claim_set = lambda var: {c.strip() for c in os.environ.get(var, "").split(",") if c.strip()}
+if limited:
+    if any(Path(f).stem in claim_set("FAKE_SLOW_CLAIMS") for f in named if f.startswith("claims/")):
+        time.sleep(60)
+    reset = os.environ.get("FAKE_RESET") or str(int(time.time()) + 120)
+    emit({"type": "result", "subtype": "success", "is_error": True,
+          "result": "Claude AI usage limit reached" + ("" if reset == "none" else f"|{reset}")})
+    sys.exit(1)
+if mode == "slow":
+    time.sleep(60)
 fail_claims, break_claims, touch_claims = claim_set("FAKE_FAIL_CLAIMS"), claim_set("FAKE_BREAK_CLAIMS"), claim_set("FAKE_TOUCH_PREPARE_CLAIMS")
 outputs_claims = claim_set("FAKE_OUTPUTS_CLAIMS")
 if any(Path(f).stem in fail_claims for f in named if f.startswith("claims/")):

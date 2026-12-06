@@ -30,6 +30,16 @@ has TODO markers, that claim is prepare_claim. It runs in the package itself, an
 in line) or running nothing else starts. If it doesn't succeed the batch pauses ("prepare_failed"). On Resume after that,
 the next claim to start takes over as the prepare claim if the preparation file still has TODO markers (it runs alone,
 in the package, and a failure pauses the batch again); otherwise the batch fans out.
+
+Pause, stop and the usage limit. A paused batch starts no claim; its running claims go on to their end (a user Pause).
+Stop: the runner cancels the running claims' jobs (their records end "stopped") and the batch ends stopped once none
+runs; waiting claims are never started. The usage limit: a batch claim's coding agent that fails is checked against its
+profile's usage-limit patterns (limits.detect, from the job's finish hook, before its record is updated). On a match the
+batch pauses ("usage_limit", resume_at the reset time when the agent gave one) and every running claim's record, the
+limited one's included, ends "interrupted" ("Paused: will restart", never failed); the runner then cancels the jobs those
+records still have, and each claim goes back to waiting in its place in the line (claims start in their batch order, so
+they are at its front); a worktree claim's worktree is discarded, a package claim's files are restored when it starts
+again. The runner resumes the batch at resume_at; without one it stays paused until Resume.
 """
 from __future__ import annotations
 
@@ -37,7 +47,7 @@ import logging
 import threading
 from typing import Literal
 
-from . import apply, batches, claimruns, codegen, gitrepo, jobs, run, scripts, worktrees
+from . import apply, batches, claimruns, codegen, gitrepo, jobs, limits, run, scripts, worktrees
 from .claims import claim_files
 from .errors import ApiError
 from .package import Package, Registry
@@ -48,6 +58,7 @@ from .schemas.common import now
 log = logging.getLogger("reprocrowd.scheduler")
 TICK_S = 5.0
 SOON_S = 0.1  # a claim's job has ended but is still being deregistered: look again shortly
+RESTART = "Paused: will restart"  # the error of a claim run interrupted by the usage limit (its claim starts over)
 
 _guard = threading.Lock()  # guards _runners and _open
 _runners: dict[str, "_Runner"] = {}  # "<package root>::<batch id>" → its runner
@@ -183,7 +194,7 @@ def _advance(r: _Runner) -> float | None:
         if rec.status == "running" and _start_next(pkg, rec):
             continue
         if any(c.state == "running" for c in rec.claims):
-            return SOON_S if "soon" in steps else TICK_S
+            return SOON_S if "soon" in steps else _tick(rec)
         # nothing running
         if rec.status == "stopping" or (rec.status == "running" and not any(c.state == "waiting" for c in rec.claims)):
             with pkg.locked():
@@ -192,8 +203,15 @@ def _advance(r: _Runner) -> float | None:
                 if idle and (rec.status == "stopping" or (rec.status == "running" and not any(c.state == "waiting" for c in rec.claims))):
                     batches.end(pkg, rec, "stopped" if rec.status == "stopping" else "done")
             continue
-        return TICK_S
+        return _tick(rec)
     return None
+
+
+def _tick(rec: ClaimBatch) -> float:
+    """Until the next look: TICK_S, or sooner when the batch resumes before that."""
+    if rec.status == "paused" and rec.resume_at is not None:
+        return max(0.0, min(TICK_S, (rec.resume_at - now()).total_seconds()))
+    return TICK_S
 
 
 def _record(pkg: Package, rid: str | None) -> ClaimRun | None:
@@ -222,9 +240,9 @@ def _step(pkg: Package, rec: ClaimBatch, item: BatchClaim) -> Step:
     stage_job = None if cr is None else {"codegen": cr.codegen_job, "run": cr.run_job}.get(cr.stage)
     live = _live(pkg, stage_job)
     if live is not None:
-        if rec.status == "stopping":
+        if rec.status == "stopping" or cr.status == "interrupted":  # stopped, or its record ended by the usage limit
             try:
-                jobs.cancel(pkg, live.id)  # its finish hook ends the record "stopped" and kicks
+                jobs.cancel(pkg, live.id)  # its finish hook ends the record "stopped" (or keeps "interrupted") and kicks
             except ApiError:
                 pass  # it ended meanwhile
         # still running: its finish hook kicks; already finished but not yet deregistered: look again shortly
@@ -283,7 +301,8 @@ def _next_job(pkg: Package, rec: ClaimBatch, cr: ClaimRun) -> None:
                 return
             if not s.get("skip_agent"):
                 codegen.start(pkg, profile=s.get("profile") or None, allow_exec=bool(s.get("allow_exec")),
-                              instructions=s.get("instructions") or "", claim=cr.claim, claim_run=cr.id, work=wt, on_end=then)
+                              instructions=s.get("instructions") or "", claim=cr.claim, claim_run=cr.id, work=wt, on_end=then,
+                              on_fail=lambda job: _usage_limit(pkg, rec.id, cr.id, job))
                 return
         elif cr.stage != "codegen":  # stage run with its job ended and the record still running: never left so by run.py
             raise RuntimeError("the claim's run ended without updating its claim run")
@@ -299,6 +318,32 @@ def _next_job(pkg: Package, rec: ClaimBatch, cr: ClaimRun) -> None:
         if not isinstance(e, ApiError):
             log.exception("batch %s: claim %s failed", rec.id, cr.claim)
         _end_run(pkg, cr.id, "failed", _error_text(e))
+
+
+def _usage_limit(pkg: Package, bid: str, rid: str, job: jobs.Job) -> None:
+    """A batch claim's coding agent failed (its finish hook, before its record `rid` is updated): when it stopped at the
+    plan's usage limit, the batch pauses and its running claims are interrupted (see the module docstring)."""
+    _, profile = codegen.agent_profile(batches.load(pkg, bid).settings.get("profile") or None)
+    hit = limits.detect(pkg, job, profile)
+    if hit is None:
+        return  # an ordinary failure: the claim fails
+    with pkg.locked():
+        rec = batches.load(pkg, bid)
+        if rec.status == "stopping":  # the user stopped the batch: the claim ends stopped like the others, not failed
+            _end_run(pkg, rid, "stopped", "Stopped by the user.")
+            return
+        log.info("batch %s: the coding agent reached the usage limit (%s); resumes at %s", bid, hit.message, hit.reset_at)
+        if rec.status == "running":
+            rec.status, rec.pause_reason, rec.resume_at = "paused", "usage_limit", hit.reset_at
+        elif rec.pause_reason == "usage_limit" and hit.reset_at is not None:  # another claim hit it too: the later reset
+            rec.resume_at = max(rec.resume_at or hit.reset_at, hit.reset_at)
+        # (paused by the user: stays so, and resumes on Resume)
+        for item in rec.claims:
+            if item.state == "running" and item.run:
+                claimruns.interrupt(pkg, item.run, RESTART)
+        claimruns.interrupt(pkg, rid, RESTART)
+        batches.save(pkg, rec)
+    kick(pkg, bid)  # the runner cancels the jobs the interrupted claims still have
 
 
 def _error_text(e: Exception) -> str:
