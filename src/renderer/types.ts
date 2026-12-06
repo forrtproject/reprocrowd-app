@@ -178,6 +178,35 @@ export interface ClaimRun {
   reported_at: string | null;
 }
 
+/** Claims run one after another or N at a time (`…/batches`); while one is running the package is locked against edits (409 batch_running). */
+export type BatchMode = "serial" | "parallel";
+export type BatchStatus = "running" | "paused" | "stopping" | "stopped" | "done";
+export type BatchClaimState = "waiting" | "running" | "done" | "removed";
+export type BatchPauseReason = "user" | "usage_limit" | "restart" | "prepare_failed";
+export interface BatchClaim {
+  claim: string;
+  state: BatchClaimState;
+  run: string | null;
+  runs: string[];
+  outcome: ClaimRunStatus | null;
+}
+export interface ClaimBatch {
+  id: string;
+  mode: BatchMode;
+  concurrency: number;
+  settings: Record<string, unknown>;
+  claims: BatchClaim[];
+  status: BatchStatus;
+  pause_reason: BatchPauseReason | null;
+  resume_at: string | null;
+  prepare_claim: string | null;
+  report_error: string | null;
+  created_at: string;
+  updated_at: string;
+  finished_at: string | null;
+}
+export interface BatchOptions { git: boolean; concurrency: { min: number; max: number; default: number } }
+
 export type Status = "match" | "within" | "deviation" | "missing" | "figure" | "unparsable";
 export interface Cell { expected: string; reproduced: string; status: Status; deviation?: number | null }
 export interface CompareRow {

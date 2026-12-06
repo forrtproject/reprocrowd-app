@@ -340,6 +340,24 @@ class ClaimRunPatch(Req):
     reported: Literal[True] | None = Field(default=None, description="the user was told it ended: sets `reported_at`")
 
 
+class BatchCreate(Req):
+    claims: list[Annotated[str, Field(pattern=r"^C\d+$")]] = Field(min_length=1, description="claim ids, run in this order")
+    mode: Literal["serial", "parallel"] = "serial"
+    concurrency: int = Field(default=3, ge=1, le=8, description="claims at a time (parallel mode)")
+    settings: dict[str, Any] = Field(default_factory=dict, description="as for a claim run: template, profile, allow_exec, instructions, skip_agent")
+
+
+class BatchConcurrency(BaseModel):
+    min: int
+    max: int
+    default: int
+
+
+class BatchOptions(BaseModel):
+    git: bool = Field(description="git is installed and the package has a repository: parallel batches are possible")
+    concurrency: BatchConcurrency
+
+
 class FileEntry(BaseModel):
     path: str
     size: int

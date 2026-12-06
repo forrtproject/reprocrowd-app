@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from .curation import ActionLlmOutput, ClaimLlmOutput, ActionsFile, ClaimsFile, TargetLlmOutput, TargetsFile
 from .document import Document, DocumentDraft
 from .exports import AnalysisPlan, InputsList, ReproducedOutput, ResultsSchema
+from .batches import ClaimBatch
 from .claims import ClaimRun, ClaimsTrace
 from .comparison import Comparison
 from .jobs import Job
@@ -33,6 +34,7 @@ SCHEMAS: dict[str, tuple[type[BaseModel], str]] = {
     "results-output": (ReproducedOutput, "outputs/results.json"),
     "job": (Job, "jobs/<id>.json"),
     "claim-run": (ClaimRun, "jobs/claim-runs/<id>.json"),
+    "claim-batch": (ClaimBatch, "jobs/claim-batches/<id>.json"),
     "comparison": (Comparison, "comparison.json (written with the report; also GET …/comparison)"),
     "claims-trace": (ClaimsTrace, "claims_trace.json (written with the report and the archive; also GET …/claims:trace)"),
 }

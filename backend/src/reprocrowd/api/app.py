@@ -24,7 +24,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from .. import __version__, gitrepo, acquire, openalex, zenodo, claimruns, claims, codegen, coordinates, curation, database, figures, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, scripts
+from .. import __version__, gitrepo, acquire, openalex, zenodo, batches, claimruns, claims, codegen, coordinates, curation, database, figures, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, scripts
 from ..config import settings
 from ..errors import ApiError, conflict, not_found
 from ..extractions import Scope
@@ -32,6 +32,7 @@ from ..identifiers import parse_identifier
 from ..package import MANIFEST, Package, Registry
 from ..events import EventReader, read_events
 from ..schemas.document import Document
+from ..schemas.batches import ClaimBatch
 from ..schemas.claims import ClaimRun, ClaimStatus, ClaimsTrace
 from ..schemas.comparison import Comparison, CompareSettings
 from ..schemas.jobs import Job, JobEvent
@@ -288,7 +289,31 @@ def get_problem(code: str):
     return pt
 
 
-api = APIRouter(prefix="/v1", dependencies=[Security(auth)], responses=errors("unauthorized", "request_invalid"))
+async def edit_lock(request: Request) -> None:
+    """While a batch is active (see batches.ensure_no_batch) every write to a package is refused (409 batch_running), so a
+    route added later is covered by default. Exempt: the batch routes themselves, and a claim run's PATCH with only
+    `reported` (the user was told it ended). A request that names no package (create) or an unknown one isn't affected."""
+    if request.method in SAFE or (pid := request.path_params.get("pkg")) is None:
+        return
+    route = request.scope.get("route")
+    path = getattr(route, "path", "")
+    if path.startswith("/v1/packages/{pkg}/batches"):
+        return
+    try:
+        pkg = Registry().get(pid)
+    except ApiError:
+        return  # the route reports it
+    if request.method == "PATCH" and path == "/v1/packages/{pkg}/claim-runs/{claim_run}":
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if isinstance(body, dict) and set(body) == {"reported"}:
+            return
+    await run_in_threadpool(batches.ensure_no_batch, pkg)
+
+
+api = APIRouter(prefix="/v1", dependencies=[Security(auth), Depends(edit_lock)], responses=errors("unauthorized", "request_invalid"))
 
 
 @api.get("/llm-profiles", tags=["service"], response_model=list[M.LlmProfileView], summary="Configured LLM profiles")
@@ -781,6 +806,62 @@ def running_jobs(page: Paged):
 def preview_codegen(pkg: Pkg, body: M.CodegenJobCreate):
     p = codegen.plan(pkg, profile=body.profile, allow_exec=body.allow_exec, instructions=body.instructions, claim=body.claim)
     return M.PromptPreview(prompt=p.prompt, argv=p.argv, profile=p.name, model=p.profile.model, effort=p.profile.effort)
+
+
+BATCH = ("A batch runs claims one after another (`serial`) or `concurrency` at a time (`parallel`, in git worktrees). While one "
+         "is running, stopping or has a claim running, every other write to the package is refused (`batch_running`); pause or stop "
+         "it to edit.")
+
+
+@api.get("/packages/{pkg}/batches:options", tags=["jobs"], response_model=M.BatchOptions, summary="What a batch can be started with",
+         description="`git`: git is installed and the package has a repository, which parallel batches need.")
+def batch_options(pkg: Pkg):
+    return M.BatchOptions(git=batches.git_ready(pkg), concurrency=M.BatchConcurrency(min=1, max=8, default=3))
+
+
+@api.post("/packages/{pkg}/batches", tags=["jobs"], status_code=201, response_model=ClaimBatch, summary="Start a batch of claims",
+          description="Stores the batch, `running` with every claim `waiting`. " + BATCH,
+          responses=errors("batch_running", "git_unavailable", "claim_not_runnable"))
+def create_batch(pkg: Pkg, body: M.BatchCreate, response: Response):
+    rec = batches.create(pkg, body.claims, body.mode, body.concurrency, body.settings)
+    created(response, f"/v1/packages/{pkg.id}/batches/{rec.id}")
+    return rec
+
+
+@api.get("/packages/{pkg}/batches", tags=["jobs"], response_model=list[ClaimBatch], summary="List batches (newest first)", description=BATCH)
+def list_batches(pkg: Pkg, page: Paged):
+    return page(batches.list_batches(pkg))
+
+
+@api.get("/packages/{pkg}/batches/{batch}", tags=["jobs"], response_model=ClaimBatch, summary="Get a batch", responses=errors("not_found"))
+def get_batch(pkg: Pkg, batch: str):
+    return batches.load(pkg, batch)
+
+
+@api.post("/packages/{pkg}/batches/{batch}:pause", tags=["jobs"], response_model=ClaimBatch, summary="Pause a batch",
+          description="No new claim starts; claims already running finish. Pausing a paused batch changes nothing.",
+          responses=errors("not_found", "batch_finished"))
+def pause_batch(pkg: Pkg, batch: str):
+    return batches.pause(pkg, batch)
+
+
+@api.post("/packages/{pkg}/batches/{batch}:resume", tags=["jobs"], response_model=ClaimBatch, summary="Resume a paused batch",
+          responses=errors("not_found", "batch_finished"))
+def resume_batch(pkg: Pkg, batch: str):
+    return batches.resume(pkg, batch)
+
+
+@api.post("/packages/{pkg}/batches/{batch}:stop", tags=["jobs"], response_model=ClaimBatch, summary="Stop a batch",
+          description="`stopped` at once when no claim is running; otherwise `stopping` until the running claims have ended.",
+          responses=errors("not_found", "batch_finished"))
+def stop_batch(pkg: Pkg, batch: str):
+    return batches.stop(pkg, batch)
+
+
+@api.delete("/packages/{pkg}/batches/{batch}/claims/{claim}", tags=["jobs"], response_model=ClaimBatch, summary="Remove a waiting claim from a batch",
+            responses=errors("not_found", "batch_finished", "claim_not_waiting"))
+def remove_batch_claim(pkg: Pkg, batch: str, claim: str):
+    return batches.remove_claim(pkg, batch, claim)
 
 
 @api.get("/packages/{pkg}/jobs", tags=["jobs"], response_model=list[Job], summary="List jobs (oldest first)")

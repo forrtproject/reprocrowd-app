@@ -1,0 +1,216 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/claim-batch.schema.json",
+  "title": "ClaimBatch (jobs/claim-batches/<id>.json)",
+  "$defs": {
+    "BatchClaim": {
+      "additionalProperties": false,
+      "properties": {
+        "claim": {
+          "description": "claim id, \"C1\"",
+          "title": "Claim",
+          "type": "string"
+        },
+        "state": {
+          "description": "waiting to start, running, done (see outcome), or removed from the batch before it started",
+          "enum": [
+            "waiting",
+            "running",
+            "done",
+            "removed"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "run": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the claim run of its current or last attempt",
+          "title": "Run"
+        },
+        "runs": {
+          "description": "every claim run started for it (a retry adds one)",
+          "items": {
+            "type": "string"
+          },
+          "title": "Runs",
+          "type": "array"
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "enum": [
+                "running",
+                "succeeded",
+                "failed",
+                "stopped",
+                "interrupted"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "how the last claim run ended",
+          "title": "Outcome"
+        }
+      },
+      "required": [
+        "claim",
+        "state"
+      ],
+      "title": "BatchClaim",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Claims to run, one after another (serial) or `concurrency` at a time in git worktrees (parallel). Managed by the\nbackend: while it is running, the package's files are locked against edits (409 batch_running).",
+  "properties": {
+    "id": {
+      "description": "\"bt-YYYYmmdd-HHMMSS-xxxx\"",
+      "title": "Id",
+      "type": "string"
+    },
+    "mode": {
+      "enum": [
+        "serial",
+        "parallel"
+      ],
+      "title": "Mode",
+      "type": "string"
+    },
+    "concurrency": {
+      "description": "claims at a time in parallel mode",
+      "maximum": 8,
+      "minimum": 1,
+      "title": "Concurrency",
+      "type": "integer"
+    },
+    "settings": {
+      "additionalProperties": true,
+      "description": "the claim runs' settings: template, profile, allow_exec, instructions, skip_agent",
+      "title": "Settings",
+      "type": "object"
+    },
+    "claims": {
+      "items": {
+        "$ref": "#/$defs/BatchClaim"
+      },
+      "title": "Claims",
+      "type": "array"
+    },
+    "status": {
+      "description": "running; paused (nothing new starts; see pause_reason); stopping (running claims are being stopped); stopped; done (every claim ended)",
+      "enum": [
+        "running",
+        "paused",
+        "stopping",
+        "stopped",
+        "done"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "pause_reason": {
+      "anyOf": [
+        {
+          "enum": [
+            "user",
+            "usage_limit",
+            "restart",
+            "prepare_failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Pause Reason"
+    },
+    "resume_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "when a batch paused by a usage limit resumes by itself",
+      "title": "Resume At"
+    },
+    "prepare_claim": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "the claim whose run is preparing the shared inputs first",
+      "title": "Prepare Claim"
+    },
+    "report_error": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "why the final report could not be written",
+      "title": "Report Error"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "title": "Updated At",
+      "type": "string"
+    },
+    "finished_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Finished At"
+    }
+  },
+  "required": [
+    "id",
+    "mode",
+    "concurrency",
+    "settings",
+    "claims",
+    "status",
+    "created_at",
+    "updated_at"
+  ],
+  "type": "object"
+}

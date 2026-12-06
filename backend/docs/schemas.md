@@ -948,6 +948,41 @@ by the backend (the jobs' finish hooks), so it is accurate even when no window f
 | `finished_at` | string (date-time) \| null |  |  |
 | `reported_at` | string (date-time) \| null |  | when the user was told it ended (set with PATCH reported) |
 
+## `claim-batch`: jobs/claim-batches/<id>.json
+
+File: `schemas/claim-batch.schema.json`
+
+### Root
+
+Claims to run, one after another (serial) or `concurrency` at a time in git worktrees (parallel). Managed by the
+backend: while it is running, the package's files are locked against edits (409 batch_running).
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `id` | string | yes | "bt-YYYYmmdd-HHMMSS-xxxx" |
+| `mode` | `"serial"` \| `"parallel"` | yes |  |
+| `concurrency` | integer | yes | claims at a time in parallel mode |
+| `settings` | object | yes | the claim runs' settings: template, profile, allow_exec, instructions, skip_agent |
+| `claims` | list of [BatchClaim](#batchclaim) | yes |  |
+| `status` | `"running"` \| `"paused"` \| `"stopping"` \| `"stopped"` \| `"done"` | yes | running; paused (nothing new starts; see pause_reason); stopping (running claims are being stopped); stopped; done (every claim ended) |
+| `pause_reason` | `"user"` \| `"usage_limit"` \| `"restart"` \| `"prepare_failed"` \| null |  |  |
+| `resume_at` | string (date-time) \| null |  | when a batch paused by a usage limit resumes by itself |
+| `prepare_claim` | string \| null |  | the claim whose run is preparing the shared inputs first |
+| `report_error` | string \| null |  | why the final report could not be written |
+| `created_at` | string (date-time) | yes |  |
+| `updated_at` | string (date-time) | yes |  |
+| `finished_at` | string (date-time) \| null |  |  |
+
+### BatchClaim
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `claim` | string | yes | claim id, "C1" |
+| `state` | `"waiting"` \| `"running"` \| `"done"` \| `"removed"` | yes | waiting to start, running, done (see outcome), or removed from the batch before it started |
+| `run` | string \| null |  | the claim run of its current or last attempt |
+| `runs` | list of string |  | every claim run started for it (a retry adds one) |
+| `outcome` | `"running"` \| `"succeeded"` \| `"failed"` \| `"stopped"` \| `"interrupted"` \| null |  | how the last claim run ended |
+
 ## `comparison`: comparison.json (written with the report; also GET …/comparison)
 
 File: `schemas/comparison.schema.json`
