@@ -809,7 +809,7 @@ def preview_codegen(pkg: Pkg, body: M.CodegenJobCreate):
 
 
 BATCH = ("A batch runs claims one after another (`serial`) or `concurrency` at a time (`parallel`, in git worktrees). While one "
-         "is running, stopping or has a claim running, every other write to the package is refused (`batch_running`); pause or stop "
+         "is running, paused or stopping, every other write to the package is refused (`batch_running`); pause or stop "
          "it to edit.")
 
 

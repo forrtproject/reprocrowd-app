@@ -1,10 +1,10 @@
 """Claim batches: claims to run one after another or N at a time, as a stored record (jobs/claim-batches/<id>.json, schema
 "claim-batch"; under jobs/, so it is kept out of git, the file listing and the archive like the jobs themselves).
 
-A package has at most one batch that isn't finished (running, paused or stopping). While it is running or stopping, or
-while any of its claims runs, the package's files are locked against edits: ``ensure_no_batch`` (called for every write
-by a dependency of the API router) raises 409 ``batch_running``. A paused batch with nothing running leaves the package
-editable, which is what pausing is for.
+A package has at most one active batch (running, paused or stopping). While there is one, the package's files are locked
+against edits: ``ensure_no_batch`` (called for every write by a dependency of the API router) raises 409 ``batch_running``.
+A paused batch counts as active: a usage-limit pause resumes on its own and must find the setup unchanged. Stopping it
+(or its ending) lifts the lock.
 
 Writes hold the package lock (``pkg.locked()``): the scheduler's threads and API calls can arrive together.
 """
@@ -64,13 +64,9 @@ def active(pkg: Package) -> ClaimBatch | None:
     return next((b for b in list_batches(pkg) if b.status in UNFINISHED), None)
 
 
-def locks_edits(b: ClaimBatch) -> bool:
-    return b.status in ("running", "stopping") or any(c.state == "running" for c in b.claims)
-
-
 def ensure_no_batch(pkg: Package) -> None:
     b = active(pkg)
-    if b is not None and locks_edits(b):
+    if b is not None:
         raise conflict("batch_running", LOCK_MESSAGE, {"batch": b.id})
 
 
@@ -80,6 +76,8 @@ def git_ready(pkg: Package) -> bool:
 
 
 def create(pkg: Package, claim_ids: list[str], mode: BatchMode, concurrency: int, settings: dict[str, Any]) -> ClaimBatch:
+    if mode == "serial":
+        concurrency = 1  # one after another
     with pkg.locked():
         b = active(pkg)
         if b is not None:

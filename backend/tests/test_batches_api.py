@@ -22,7 +22,7 @@ def test_create_and_read_batch(client, pkg):
     assert r.status_code == 201, r.text
     b = r.json()
     assert b["id"].startswith("bt-") and r.headers["location"] == f"{P}/batches/{b['id']}"
-    assert (b["mode"], b["concurrency"], b["status"], b["pause_reason"]) == ("serial", 3, "running", None)
+    assert (b["mode"], b["concurrency"], b["status"], b["pause_reason"]) == ("serial", 1, "running", None)
     assert b["claims"] == [{"claim": c, "state": "waiting", "run": None, "runs": [], "outcome": None} for c in ("C1", "C2")]
     assert b["settings"] == {"template": "python"}
     assert client.get(f"{P}/batches/{b['id']}").json() == b
@@ -132,7 +132,7 @@ def test_pause_and_resume(client, pkg):
     r = client.post(f"{P}/batches/{b['id']}:pause").json()
     assert (r["status"], r["pause_reason"]) == ("paused", "user")
     problem(_batch(client, P), 409, "batch_running")  # still the package's batch
-    assert client.patch(P + "/claims/C1", json={"checked": True}).status_code == 200  # nothing runs: editable
+    problem(client.patch(P + "/claims/C1", json={"checked": True}), 409, "batch_running")  # paused is active: locked
     r = client.post(f"{P}/batches/{b['id']}:resume").json()
     assert (r["status"], r["pause_reason"]) == ("running", None)
 

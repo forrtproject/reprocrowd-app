@@ -7131,7 +7131,7 @@
           "jobs"
         ],
         "summary": "Start a batch of claims",
-        "description": "Stores the batch, `running` with every claim `waiting`. A batch runs claims one after another (`serial`) or `concurrency` at a time (`parallel`, in git worktrees). While one is running, stopping or has a claim running, every other write to the package is refused (`batch_running`); pause or stop it to edit.",
+        "description": "Stores the batch, `running` with every claim `waiting`. A batch runs claims one after another (`serial`) or `concurrency` at a time (`parallel`, in git worktrees). While one is running, paused or stopping, every other write to the package is refused (`batch_running`); pause or stop it to edit.",
         "operationId": "create_batch_v1_packages__pkg__batches_post",
         "security": [
           {
@@ -7212,7 +7212,7 @@
           "jobs"
         ],
         "summary": "List batches (newest first)",
-        "description": "A batch runs claims one after another (`serial`) or `concurrency` at a time (`parallel`, in git worktrees). While one is running, stopping or has a claim running, every other write to the package is refused (`batch_running`); pause or stop it to edit.",
+        "description": "A batch runs claims one after another (`serial`) or `concurrency` at a time (`parallel`, in git worktrees). While one is running, paused or stopping, every other write to the package is refused (`batch_running`); pause or stop it to edit.",
         "operationId": "list_batches_v1_packages__pkg__batches_get",
         "security": [
           {
