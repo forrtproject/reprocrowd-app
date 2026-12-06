@@ -1,13 +1,12 @@
-// The "Run claims" launcher: which claims to run, how (one after another; in parallel is not offered yet), the script
+// The "Run claims" launcher: which claims to run, how (one after another, or N at a time in parallel), the script
 // language and the coding agent's settings. It holds what the old Script and Code screens held. Its run action checks
-// the study's data once, then hands the choices to the queue (runqueue.ts). Two side doors: preview the prompt the
+// the study's data once, then hands the choices back; the caller creates the batch (claims.ts). Two side doors: preview the prompt the
 // agent would get, or implement the claim in the user's own editor instead; "Skip the coding agent" then runs the user's
 // own code without the agent touching it.
-import { host, pkg } from "../api";
-import type { AcquireResult, AgentProfile, Claim, ClaimStatus, ItemOrigin, PromptPreview, Resource, ScriptState } from "../types";
+import { ApiError, host, pkg } from "../api";
+import type { AcquireResult, AgentProfile, BatchOptions, Claim, ClaimStatus, ItemOrigin, PromptPreview, Resource, ScriptState } from "../types";
 import { choose, confirmDialog, esc, modal, showError, showPrompt, trunc } from "../util";
 import { pill } from "./claims";
-import { writeScript } from "./runqueue";
 import type { Wizard } from "./wizard";
 
 export interface LaunchOptions {
@@ -18,6 +17,38 @@ export interface LaunchOptions {
   instructions: string;
   /** Run the claims' code as it is (the user's own): no coding agent. */
   skipAgent: boolean;
+  mode: "serial" | "parallel";
+  /** How many claims run at once (1 for one after another). */
+  concurrency: number;
+}
+
+/** A record's error text: the message, with the backend's problem code (e.g. job_running) when it has one. */
+export function errorText(e: unknown): string {
+  const msg = (e as Error)?.message ?? String(e);
+  const code = e instanceof ApiError ? e.code : undefined;
+  return code && !msg.includes(code) ? `${msg} (${code})` : msg;
+}
+
+/** PUT /script; an edited monolithic master script is kept (moved aside) or overwritten only if the user says so.
+ *  False when the user cancelled. */
+export async function writeScript(template: string): Promise<boolean> {
+  const put = (on_modified: string) => pkg.put("/script", { template, on_modified });
+  try {
+    await put("refuse");
+    return true;
+  } catch (e) {
+    if (!(e instanceof ApiError && e.code === "script_modified")) throw e;
+    const files = (e.problem?.files as string[] | undefined) ?? [];
+    const choice = await choose(
+      "Files were edited",
+      `<p>${esc(e.message)}</p>${files.length ? `<ul>${files.map((f) => `<li><code>${esc(f)}</code></li>`).join("")}</ul>` : ""}
+       <p>Running claims replaces the master script with a runner. <b>Keep</b> moves the edited script aside (as <code>…pre-claims…</code>); <b>Overwrite</b> replaces it, and the edited version stays in the package's git history.</p>`,
+      [["cancel", "Cancel"], ["overwrite", "Overwrite", "danger"], ["keep", "Keep edited files", "primary"]],
+    );
+    if (choice !== "keep" && choice !== "overwrite") return false;
+    await put(choice);
+    return true;
+  }
 }
 
 /** The templates with a claims mode. */
@@ -88,18 +119,22 @@ export async function openLauncher(w: Wizard, preselect: string[]): Promise<Laun
   let status: ClaimStatus[];
   let script: ScriptState | undefined;
   let profiles: AgentProfile[];
+  let batchOpts: BatchOptions;
   try {
-    [claims, status, script, profiles] = await Promise.all([
+    [claims, status, script, profiles, batchOpts] = await Promise.all([
       pkg.get<{ item: Claim; origin: ItemOrigin }[]>("/claims"),
       pkg.get<ClaimStatus[]>("/claims:status"),
       pkg.get<ScriptState>("/script").catch(() => undefined),
       host.service<AgentProfile[]>("/v1/agent-profiles").catch(() => [] as AgentProfile[]),
+      pkg.get<BatchOptions>("/batches:options"),
     ]);
   } catch (e) {
     showError("Opening the launcher", e);
     return undefined;
   }
   const st = w.app.state;
+  const { git, concurrency: cc } = batchOpts;
+  const startMode: LaunchOptions["mode"] = git && st.batchMode === "parallel" ? "parallel" : "serial";
   const byClaim = new Map(status.map((s) => [s.claim, s]));
   const current = script?.template ?? null;
   const template = isLanguage(current) ? current : isLanguage(st.template) ? st.template : "python";
@@ -122,8 +157,9 @@ export async function openLauncher(w: Wizard, preselect: string[]): Promise<Laun
       <div class="rl-claims">${rows || `<p class="muted small">No claims in use.</p>`}</div>
       <p class="muted small">Only reviewed (ticked) claims can be run.</p></section>
     <section class="rl-grp"><h4>How to run them</h4>
-      <div class="seg rl-mode"><button type="button" data-mode="serial" class="on">One after another<small>One agent at a time</small></button><button type="button" data-mode="parallel" disabled>In parallel<small>A tab per claim, all at once</small></button></div>
-      <p class="muted small">Running claims in parallel is coming soon.</p></section>
+      <div class="seg rl-mode"><button type="button" data-mode="serial" class="${startMode === "serial" ? "on" : ""}">One after another<small>One agent at a time</small></button><button type="button" data-mode="parallel" class="${startMode === "parallel" ? "on" : ""}" ${git ? "" : "disabled"}>In parallel<small>A tab per claim, several at once</small></button></div>
+      <label class="inline rl-conc" style="${startMode === "parallel" ? "" : "display:none"}">How many at once <input type="number" name="concurrency" min="${cc.min}" max="${cc.max}" step="1" value="${Math.max(cc.min, Math.min(cc.max, st.concurrency || cc.default))}" style="width:4em" /></label>
+      ${git ? "" : `<p class="muted small">Running claims in parallel needs git, which was not found on this computer.</p>`}</section>
     <section class="rl-grp"><h4>Script language</h4>
       <select name="template">${LANGUAGES.map(([v, label]) => `<option value="${v}" ${v === template ? "selected" : ""}>${label}</option>`).join("")}</select>
       <p class="muted small">Chosen for this package on its first run. Changing it later rewrites every claim's code.</p></section>
@@ -137,6 +173,7 @@ export async function openLauncher(w: Wizard, preselect: string[]): Promise<Laun
 
   const q = <T extends HTMLElement>(sel: string) => dlg.querySelector<T>(sel)!;
   const chosen = () => [...dlg.querySelectorAll<HTMLInputElement>("input[data-claim]:checked")].map((i) => i.dataset.claim!);
+  const mode = () => (dlg.querySelector("[data-mode=parallel].on") ? "parallel" : "serial") as LaunchOptions["mode"];
   const opts = (): LaunchOptions => ({
     claims: chosen(),
     template: q<HTMLSelectElement>("[name=template]").value as LaunchOptions["template"],
@@ -144,10 +181,14 @@ export async function openLauncher(w: Wizard, preselect: string[]): Promise<Laun
     allowExec: q<HTMLInputElement>("[name=allowExec]").checked,
     instructions: q<HTMLTextAreaElement>("[name=instructions]").value.trim(),
     skipAgent: q<HTMLInputElement>("[name=skipAgent]").checked,
+    mode: mode(),
+    concurrency: mode() === "parallel" ? Math.max(cc.min, Math.min(cc.max, Math.round(Number(q<HTMLInputElement>("[name=concurrency]").value)) || cc.default)) : 1,
   });
   /** The settings are the window's own defaults for next time. */
   const remember = (o: LaunchOptions) => {
-    Object.assign(st, { template: o.template, agentProfile: o.profile, allowExec: o.allowExec, agentInstructions: o.instructions });
+    Object.assign(st, { template: o.template, agentProfile: o.profile, allowExec: o.allowExec, agentInstructions: o.instructions, batchMode: o.mode });
+    // the count is remembered even while One after another is chosen
+    st.concurrency = Math.max(cc.min, Math.min(cc.max, Math.round(Number(q<HTMLInputElement>("[name=concurrency]").value)) || cc.default));
     w.app.save();
   };
   let busy = false;
@@ -176,6 +217,12 @@ export async function openLauncher(w: Wizard, preselect: string[]): Promise<Laun
   };
   update();
   dlg.addEventListener("change", update);
+  for (const b of dlg.querySelectorAll<HTMLButtonElement>("[data-mode]"))
+    b.addEventListener("click", () => {
+      if (busy || b.disabled) return;
+      for (const o of dlg.querySelectorAll("[data-mode]")) o.classList.toggle("on", o === b);
+      q<HTMLElement>(".rl-conc").style.display = b.dataset.mode === "parallel" ? "" : "none";
+    });
   // the dialog's own cancel (Escape) while a step runs would leave it half done
   dlg.addEventListener("cancel", (e) => busy && e.preventDefault());
 

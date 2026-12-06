@@ -548,12 +548,17 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await win.waitForSelector(".cl-detail button[data-act=run][data-claim=C1]:not([disabled])");
   await shot("04d-claims-ticked");
   await win.click(".cl-detail button[data-act=run][data-claim=C1]");
-  // The launcher opens with C1 ticked; running claims in parallel is not offered yet.
+  // The launcher opens with C1 ticked; In parallel is offered (the package is under git).
   await win.waitForSelector(".dlg-launch");
   assert.equal((await win.locator(".dlg-launch h3").innerText()).trim(), "Run claims");
   assert.ok(await win.locator(".dlg-launch input[data-claim=C1]").isChecked(), "the claim it was opened from is ticked");
-  assert.ok(await win.locator(".dlg-launch [data-mode=parallel]").isDisabled(), "In parallel is disabled");
-  assert.match(await win.locator(".dlg-launch").innerText(), /Running claims in parallel is coming soon\./);
+  assert.ok(await win.locator(".dlg-launch [data-mode=parallel]").isEnabled(), "In parallel is enabled");
+  assert.ok(!(await win.locator(".dlg-launch input[name=concurrency]").isVisible()), "How many at once is for In parallel only");
+  await win.click(".dlg-launch [data-mode=parallel]");
+  assert.match(await win.locator(".dlg-launch").innerText(), /How many at once/);
+  assert.equal(await win.locator(".dlg-launch input[name=concurrency]").inputValue(), "3");
+  await win.click(".dlg-launch [data-mode=serial]");
+  assert.ok(!(await win.locator(".dlg-launch input[name=concurrency]").isVisible()), "One after another hides it again");
   assert.match(await win.locator(".dlg-launch").innerText(), /Chosen for this package on its first run\. Changing it later rewrites every claim's code\./);
   assert.deepEqual(await win.locator(".dlg-launch select[name=template] option").evaluateAll((os) => os.map((o) => o.value)), ["python", "r"]);
   assert.equal((await win.locator(".dlg-launch #rl-run").innerText()).trim(), "Run 1 claim");
@@ -704,8 +709,8 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await win.click(".dlg-launch #rl-run");
   await win.waitForSelector(".dlg-confirm button[value=anyway]", { timeout: 30_000 });
   await win.click(".dlg-confirm button[value=anyway]");
-  // both tabs at once: C1 running, C2 queued (grey) until its turn
-  await win.waitForFunction(() => !!document.querySelector("#rv-tabs .rv-tab[data-run] .rv-dot.d-run") && !!document.querySelector('#rv-tabs .rv-tab[data-queued="C2"] .rv-dot.d-q'), undefined, { timeout: 30_000 });
+  // the batch's first claim gets a tab as it starts (the window's own queued tabs are gone; the backend's batch tabs come later)
+  await win.waitForFunction(() => !!document.querySelector("#rv-tabs .rv-tab[data-run] .rv-dot"), undefined, { timeout: 30_000 });
   await shot("04g-queue");
   const queueRuns = async () => (await P("/claim-runs")).data.filter((r) => !beforeQ.has(r.id));
   await until("both runs of the queue ended", async () => {
@@ -720,11 +725,19 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   const c2Codegen = (await P(`/jobs/${q2.codegen_job}`)).data;
   assert.ok(new Date(c2Codegen.created_at) >= new Date(c1RunJob.finished_at), `C2's agent started (${c2Codegen.created_at}) after C1's run ended (${c1RunJob.finished_at})`);
   for (const r of [q1, q2]) await win.waitForSelector(`#rv-tabs .rv-tab[data-run="${r.id}"] .rv-dot.d-ok`, { timeout: 30_000 });
-  assert.equal(await win.locator("#rv-tabs .rv-tab[data-queued]").count(), 0, "no queued tab is left");
   await until("both runs marked reported", async () => (await queueRuns()).every((r) => r.reported_at), 600);
+  {
+    // the launcher made a serial batch, and it ended done
+    const bs = (await P("/batches")).data;
+    assert.equal(bs[0].mode, "serial", JSON.stringify(bs[0]));
+    assert.equal(bs[0].concurrency, 1);
+    assert.deepEqual(bs[0].claims.map((c) => c.claim), ["C1", "C2"]);
+    await until("the batch is done", async () => (await P("/batches")).data[0].status === "done", 120);
+    assert.deepEqual((await P("/batches")).data[0].claims.map((c) => c.outcome), ["succeeded", "succeeded"]);
+  }
 
-  step("the launcher: a claim whose first step is refused ends red, with the reason");
-  // Review Focus 5: another claim's job is running in the package, so C1's first step is refused (job_running).
+  step("the launcher: a claim waits while another job runs in the package; stopping the batch ends the wait");
+  // Another claim's job is running in the package: the batch holds C1 back (no record, no failure) until it has ended.
   const busy = (await P("/jobs", "POST", { type: "codegen", claim: "C2", profile: "slow", allow_exec: false })).data;
   await win.click("#rv-tabs .rv-new");
   await win.waitForSelector(".dlg-launch");
@@ -734,12 +747,15 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await win.click(".dlg-launch #rl-run");
   await win.waitForSelector(".dlg-confirm button[value=anyway]", { timeout: 30_000 });
   await win.click(".dlg-confirm button[value=anyway]");
-  await until("the refused run ended", async () => (await P("/claim-runs")).data.some((r) => !before5.has(r.id) && r.status !== "running"));
-  const refused = (await P("/claim-runs")).data.find((r) => !before5.has(r.id));
-  assert.equal(refused.status, "failed", JSON.stringify(refused));
-  assert.match(refused.error ?? "", /job_running/);
-  await win.waitForSelector(`#rv-tabs .rv-tab.on[data-run="${refused.id}"] .rv-dot.d-bad`, { timeout: 30_000 });
-  assert.match(await win.locator(".rv-error").innerText(), /job_running/);
+  await until("the batch exists", async () => (await P("/batches")).data[0]?.status === "running" && (await P("/batches")).data[0].claims[0].claim === "C1" && (await P("/batches")).data[0].created_at > new Date(Date.now() - 120_000).toISOString());
+  await new Promise((r) => setTimeout(r, 4000));
+  assert.deepEqual((await P("/claim-runs")).data.filter((r) => !before5.has(r.id)), [], "C1 is held back while the other job runs");
+  // the package is locked against edits (a job's cancel included) while the batch runs: stop it, then cancel the job
+  const held = (await P("/batches")).data[0];
+  assert.equal(held.claims[0].state, "waiting", JSON.stringify(held));
+  await P(`/batches/${held.id}:stop`, "POST", {});
+  await until("the batch is stopped", async () => (await P("/batches")).data[0].status === "stopped", 120);
+  assert.deepEqual((await P("/claim-runs")).data.filter((r) => !before5.has(r.id)), [], "the stopped batch never started C1");
   await P(`/jobs/${busy.id}`, "DELETE");
   await settled(busy.id);
 

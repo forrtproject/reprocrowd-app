@@ -16,6 +16,9 @@ export interface UiState {
   allowExec: boolean;
   agentInstructions: string;
   template: string;
+  /** The launcher's last choices: one after another or in parallel, and how many at once. */
+  batchMode: "serial" | "parallel";
+  concurrency: number;
   figureHeight: number;
   collapsed: string[]; // LLM run groups collapsed in the tables ("targets:run1")
   /** The claim runs open as tabs in the Claims step's run view (record ids, in tab order), and the one shown. */
@@ -35,6 +38,8 @@ export function loadUiState(raw: any): UiState {
     allowExec: s.allowExec !== false,
     agentInstructions: String(s.agentInstructions ?? ""),
     template: String(s.template ?? ""),
+    batchMode: s.batchMode === "parallel" ? "parallel" : "serial",
+    concurrency: Math.max(1, Math.min(8, Math.round(Number(s.concurrency)) || 3)),
     figureHeight: Math.max(FIGURE_HEIGHT.min, Math.min(FIGURE_HEIGHT.max, Number(s.figureHeight) || FIGURE_HEIGHT.default)),
     collapsed: Array.isArray(s.collapsed) ? s.collapsed.map(String) : [],
     openRuns: Array.isArray(s.openRuns) ? [...new Set(s.openRuns.filter((x: unknown) => typeof x === "string" && x))] as string[] : [],

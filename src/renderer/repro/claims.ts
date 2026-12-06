@@ -7,16 +7,15 @@
 // The header holds the package's comparison settings (rounding, tolerance) every verdict is graded with. A package
 // made before claims reaches its old screens from here: the targets and analysis steps tables, and, while it has no
 // claims in use, the script, code and run screens.
-import { host, pkg } from "../api";
-import { type Action, type Claim, type ClaimResult, type ClaimRun, type ClaimsFile, type CompareSettings, type ClaimsTrace, type ClaimState, type ClaimStatus, type ClaimTrace, type Document, type ItemOrigin, type LlmProfile, type LlmRun, type Resource, type Target } from "../types";
+import { ApiError, host, pkg } from "../api";
+import { type Action, type Claim, type ClaimBatch, type ClaimResult, type ClaimRun, type ClaimsFile, type CompareSettings, type ClaimsTrace, type ClaimState, type ClaimStatus, type ClaimTrace, type Document, type ItemOrigin, type LlmProfile, type LlmRun, type Resource, type Target } from "../types";
 import { choose, confirmDialog, esc, modal, showError, trunc } from "../util";
 import { ClaimsReader, saveMethodField } from "./claimsreader";
 import { CodegenStep } from "./codegen";
 import { CurationStep } from "./curation";
 import { methodIndex } from "./methods";
 import { RunStep } from "./run";
-import { openLauncher } from "./runlauncher";
-import { queuedClaims, queueRunning, runQueue, stopQueue, stopRun } from "./runqueue";
+import { openLauncher, writeScript } from "./runlauncher";
 import { RunView } from "./runview";
 import { ScriptStep } from "./script";
 import type { Step, Wizard } from "./wizard";
@@ -47,6 +46,8 @@ export const PILL: Record<ClaimState, string> = {
 };
 export const pill = (s: ClaimState | undefined, stale = false) => (s ? `<span class="pill st-${s}">${PILL[s]}${stale ? " (stale)" : ""}</span>` : "");
 const isPipeline = (k: LegacyKind) => k === "script" || k === "codegen" || k === "run";
+const LOCKED = "A batch is in progress — stop it to edit.";
+const active = (b: ClaimBatch) => b.status === "running" || b.status === "paused" || b.status === "stopping";
 export const modeText = (c: Claim) => (!c.testable ? "Not testable" : c.sub_claims.length ? `${c.sub_claims.length} sub-claim${c.sub_claims.length > 1 ? "s" : ""}` : "Atomic");
 
 export class ClaimsStep implements Step {
@@ -62,6 +63,8 @@ export class ClaimsStep implements Step {
   /** Each claim's newest claim run (the View last run action). */
   private lastRun = new Map<string, ClaimRun>();
   private trace?: ClaimsTrace;
+  /** A batch of this package is running, paused or stopping (the claims can't be run or edited meanwhile). */
+  private batchActive = false;
   private settings: CompareSettings = { rounding: "reported", threshold: 5 };
   private doc?: Document;
   private profiles: LlmProfile[] = [];
@@ -95,9 +98,9 @@ export class ClaimsStep implements Step {
           return w.app.state;
         },
         launch: (ids) => void step.onRun?.(ids),
-        queued: () => queuedClaims(),
-        stop: (id) => stopRun(id),
-        stopQueue: () => stopQueue(),
+        queued: () => [],
+        stop: (id) => step.stopRun(id),
+        stopQueue: () => step.stopBatch(),
       },
       // a tab opened or shown: save the window's state, and poll fast at once if it is a live run
       () => {
@@ -111,7 +114,7 @@ export class ClaimsStep implements Step {
     // a load comes before every draw of the step after another step was shown: the Runs view, if it is selected,
     // then counts as newly shown (its list and shown record are fetched again, e.g. reported in step 4)
     this.runsShown = false;
-    const [file, status, targets, actions, inputs, trace, doc, settings, runs] = await Promise.all([
+    const [file, status, targets, actions, inputs, trace, doc, settings, runs, batches] = await Promise.all([
       pkg.get<ClaimsFile>("/claims", { view: "raw" }),
       pkg.get<ClaimStatus[]>("/claims:status"),
       pkg.get<{ item: Target }[]>("/targets"),
@@ -122,7 +125,9 @@ export class ClaimsStep implements Step {
       this.w.app.loadDoc(this.w.app.jats()).catch(() => undefined),
       pkg.compareSettings(),
       pkg.get<ClaimRun[]>("/claim-runs").catch(() => [] as ClaimRun[]),
+      pkg.get<ClaimBatch[]>("/batches").catch(() => [] as ClaimBatch[]),
     ]);
+    this.batchActive = batches.some(active);
     this.lastRun = new Map();
     for (const r of runs) if (!this.lastRun.has(r.claim)) this.lastRun.set(r.claim, r); // newest first
     this.settings = settings;
@@ -449,7 +454,7 @@ export class ClaimsStep implements Step {
         ? this.methodHtml(c.method, c.id)
         : `<p class="muted small">This claim is not testable by computation, so it is not run.</p>`;
     const runnable = c.testable && c.checked && !r.off && st?.state !== "running";
-    const queue = queueRunning();
+    const queue = this.batchActive;
     const last = this.lastRun.get(c.id);
     const result = st?.result;
     return `<div class="cl-detail-head"><h4>${esc(c.id)}</h4><span class="badge">${esc(c.mode)}</span>${pill(st?.state, st?.stale)}<span class="spacer"></span>
@@ -460,7 +465,7 @@ export class ClaimsStep implements Step {
       <section><label class="small muted">Notes<textarea rows="2" data-claim="${esc(c.id)}" data-f="notes" placeholder="Your notes; they do not untick the claim">${esc(c.notes)}</textarea></label></section>
       <section class="cl-actions"><label><input type="checkbox" data-claim="${esc(c.id)}" data-f="checked" ${c.checked ? "checked" : ""} ${c.testable ? "" : "disabled"} /> Reviewed (ticked claims are run)</label>
         <span class="spacer"></span>${last ? `<button data-act="last-run" data-claim="${esc(c.id)}" data-run="${esc(last.id)}" title="Its newest run (${esc(last.status)}), in the Runs view">View last run</button>` : ""}
-        <button data-act="run" data-claim="${esc(c.id)}" class="primary" ${runnable && !queue ? "" : "disabled"} title="${queue ? "Claims are running: wait for the queue or stop it" : runnable ? "Generate and run the code for this claim" : "Tick the claim first"}">Run this claim</button></section>
+        <button data-act="run" data-claim="${esc(c.id)}" class="primary" ${runnable && !queue ? "" : "disabled"} title="${queue ? "A batch is in progress — stop it to edit." : runnable ? "Generate and run the code for this claim" : "Tick the claim first"}">Run this claim</button></section>
       ${result ? `<section><h5>Last result ${st!.stale ? `<span class="pill st-stale">stale: ${c.checked ? "the claim changed since" : "unticked or changed since"}</span>` : ""}</h5>${this.resultHtml(result)}</section>` : ""}
       ${tr?.assumptions.length ? `<section><h5>Assumptions made by the coding agent</h5><ul class="cl-assume">${tr.assumptions.map((a) => `<li>${esc(a)}</li>`).join("")}</ul></section>` : ""}`;
   }
@@ -533,17 +538,92 @@ export class ClaimsStep implements Step {
     });
   }
 
-  /** The launcher (these claims ticked), then the queue, followed in the Runs view. */
+  /** The launcher (these claims ticked), then a batch the backend runs, followed in the Runs view. */
   private async launch(ids: string[]) {
-    if (queueRunning()) return this.w.setStatus("Claims are running: wait for the queue or stop it before starting more", "error");
-    const opts = await openLauncher(this.w, ids);
-    if (!opts) return;
-    this.view = "runs";
-    if (this.w.step === 2) this.w.draw();
     try {
-      await runQueue(this.w, opts, this.runs);
+      if ((await pkg.get<ClaimBatch[]>("/batches")).some(active)) return this.w.setStatus(LOCKED, "error");
+      const opts = await openLauncher(this.w, ids);
+      if (!opts) return;
+      this.view = "runs";
+      if (this.w.step === 2) this.w.draw();
+      // an edited monolithic master script is settled before the batch exists
+      this.w.setStatus("⏳ Writing the script files…");
+      let scriptOk = true;
+      try {
+        scriptOk = await writeScript(opts.template);
+      } catch (e) {
+        // any other refusal (e.g. job_running) is the batch's own: it reports it
+        if (e instanceof ApiError && e.code === "batch_running") throw e;
+      }
+      if (!scriptOk) return this.w.setStatus("No claims were run: the edited files were left as they are.", "error");
+      const settings = { template: opts.template, profile: opts.profile, allow_exec: opts.allowExec, instructions: opts.instructions, ...(opts.skipAgent ? { skip_agent: true } : {}) };
+      const batch = await pkg.post<ClaimBatch>("/batches", { claims: opts.claims, mode: opts.mode, concurrency: opts.concurrency, settings });
+      this.batchActive = true;
+      void this.follow(batch.id);
     } catch (e) {
       showError("Running claims", e);
+    } finally {
+      await this.w.render().catch(() => {});
+    }
+  }
+
+  /** Until Task 9's batch tabs: open each claim's run tab as the batch starts it, and say how it ended. */
+  private async follow(id: string) {
+    const opened = new Set<string>();
+    let misses = 0;
+    for (;;) {
+      let b: ClaimBatch;
+      try {
+        b = await pkg.get<ClaimBatch>(`/batches/${encodeURIComponent(id)}`);
+        misses = 0;
+      } catch (e) {
+        if (++misses < 30) {
+          await new Promise((r) => setTimeout(r, 1000));
+          continue;
+        }
+        this.batchActive = false;
+        return showError("Following the batch", e);
+      }
+      for (const c of b.claims) for (const r of c.runs) if (!opened.has(r)) (opened.add(r), this.runs.open(r));
+      this.batchActive = active(b);
+      if (!this.batchActive) {
+        const done = b.claims.filter((c) => c.outcome === "succeeded").length;
+        const n = b.claims.filter((c) => c.state !== "removed").length;
+        this.w.setStatus(`Ran ${n === 1 ? "1 claim" : `${n} claims`}: ${done} succeeded${done < n ? `, ${n - done} did not` : ""}${b.report_error ? `. The report was not built: ${b.report_error}` : ""}`, done < n || b.report_error ? "error" : "info");
+        this.runs.draw();
+        await this.w.render().catch(() => {});
+        return;
+      }
+      this.w.setStatus(`⏳ Running ${b.claims.filter((c) => c.state === "waiting").length + b.claims.filter((c) => c.state === "running").length} claim(s)…`);
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+
+  /** Stop the active batch: the backend cancels its running claims and starts no more. */
+  private async stopBatch() {
+    const b = (await pkg.get<ClaimBatch[]>("/batches")).find(active);
+    if (b) await pkg.post(`/batches/${encodeURIComponent(b.id)}:stop`, {});
+  }
+
+  /** Stop a run: cancel its live job (the backend then ends the record "stopped"); a running record without one is ended. */
+  private async stopRun(runId: string): Promise<void> {
+    const cancel = async (job: string) => {
+      try {
+        await pkg.del(`/jobs/${encodeURIComponent(job)}`);
+        return true;
+      } catch (e) {
+        if (e instanceof ApiError && e.code === "job_finished") return false;
+        throw e;
+      }
+    };
+    const rec = await pkg.get<ClaimRun>(`/claim-runs/${encodeURIComponent(runId)}`);
+    if (rec.status !== "running") return;
+    const job = rec.stage === "run" ? rec.run_job : rec.stage === "codegen" ? rec.codegen_job : null;
+    if (job && (await cancel(job))) return;
+    try {
+      await pkg.patch(`/claim-runs/${encodeURIComponent(runId)}`, { status: "stopped", error: "Stopped by the user." });
+    } catch (e) {
+      if (!(e instanceof ApiError && e.code === "claim_run_finished")) throw e;
     }
   }
 
