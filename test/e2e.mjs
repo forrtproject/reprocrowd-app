@@ -165,7 +165,8 @@ try {
   assert.match(await win.locator("#nd-jats").innerText(), /PMC4359000/);
   assert.equal(await win.inputValue(".dlg-new [name=folder]"), path.join(packagesRoot, "10-1371-journal-pbio-1002106"));
   await shot("02-new-dialog");
-  await Promise.all([win.waitForEvent("load"), win.click("#nd-create:not([disabled])")]);
+  // Create downloads the JATS XML from Europe PMC, which alone can take 30 s; the app allows it 300 s (ensureJats).
+  await Promise.all([win.waitForEvent("load", { timeout: 300_000 }), win.click("#nd-create:not([disabled])")]);
   await win.waitForSelector("#route button", { timeout: 120_000 });
   await win.waitForFunction(() => document.querySelector("#paper-title")?.textContent?.match(/p-hacking/i));
   const pkgId = new URLSearchParams((await win.evaluate(() => location.hash)).slice(1)).get("pkg");

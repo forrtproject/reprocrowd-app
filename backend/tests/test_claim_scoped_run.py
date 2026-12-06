@@ -1,6 +1,7 @@
 """A run of one claim: prepare plus that claim only, merged into outputs/results.json."""
 import json
 import shutil
+import subprocess
 
 import pytest
 
@@ -174,7 +175,14 @@ def test_r_runner_reads_the_claim_and_merges(client, pkg):
     assert "jsonlite::read_json" in text or "jsonlite::fromJSON" in text  # an existing results.json is read, then merged
 
 
-@pytest.mark.skipif(shutil.which("Rscript") is None, reason="needs Rscript")
+def _r_ready() -> bool:
+    """Rscript with jsonlite, which the R runner reads and writes results.json with."""
+    if shutil.which("Rscript") is None:
+        return False
+    return subprocess.run(["Rscript", "-e", "library(jsonlite)"], capture_output=True).returncode == 0
+
+
+@pytest.mark.skipif(not _r_ready(), reason="needs Rscript with the jsonlite package")
 def test_r_runner_scoped(client, pkg):
     P, root, claims_ = _two_claims(client, pkg, template="r")
     (root / "prepare.R").write_text("")
