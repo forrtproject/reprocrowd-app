@@ -9,13 +9,14 @@ from reprocrowd.schemas.jobs import Job
 CLAUDE = settings().agent_profiles["claude"]
 
 
-def job_with(tmp_path, stdout: str = "", stderr: str = "", fmt: str = "claude-stream-json", result: str | None = None):
+def job_with(tmp_path, stdout: str = "", stderr: str = "", fmt: str = "claude-stream-json", result: str | None = None,
+             status: str = "failed", exit_code: int = 1):
     lines = [json.dumps({"type": "result", "subtype": "success", "is_error": True, "result": result})] if result is not None else []
-    (tmp_path / "out.log").write_text("\n".join(lines) + stdout)
+    (tmp_path / "out.log").write_text(stdout + "\n".join(lines))
     (tmp_path / "err.log").write_text(stderr)
     pkg = SimpleNamespace(path=lambda rel: tmp_path / rel)
-    job = Job(id="job-1", type="codegen", status="failed", argv=["x"], created_at=datetime.now(timezone.utc),
-              stdout="out.log", stderr="err.log", events_format=fmt, exit_code=1)
+    job = Job(id="job-1", type="codegen", status=status, argv=["x"], created_at=datetime.now(timezone.utc),
+              stdout="out.log", stderr="err.log", events_format=fmt, exit_code=exit_code)
     return pkg, job
 
 
@@ -71,6 +72,27 @@ def test_found_in_stdout_tail_and_stderr(tmp_path):
     assert got.reset_at == datetime.fromtimestamp(1796550000, timezone.utc)
     got = detect(tmp_path, stderr="API Error: You've hit your session limit · resets 3pm\n")
     assert got.reset_at is not None
+
+
+def stream(*events) -> str:
+    return "".join(json.dumps(e) + "\n" for e in events)
+
+
+MENTION = [{"type": "assistant", "message": {"content": [{"type": "text", "text": "the API says usage limit reached, you've hit your limit"}]}},
+           {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t", "content": "usage limit reached"}]}}]
+
+
+def test_succeeded_job_mentioning_a_limit_is_not_a_limit(tmp_path):
+    assert detect(tmp_path, stdout=stream(*MENTION), result="Done", status="succeeded", exit_code=0) is None
+    assert detect(tmp_path, stdout=stream(*MENTION), result="You've hit your limit", status="succeeded", exit_code=0) is None
+
+
+def test_failed_job_with_limit_only_in_a_tool_result_is_not_a_limit(tmp_path):
+    assert detect(tmp_path, stdout=stream(*MENTION), result="Error: the build failed") is None
+
+
+def test_generic_rate_limit_is_not_a_usage_limit(tmp_path):
+    assert detect(tmp_path, result="API rate limit reached, resets in 20s") is None
 
 
 def test_text_beyond_the_tail_is_ignored(tmp_path):

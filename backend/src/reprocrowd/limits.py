@@ -74,8 +74,14 @@ def _reset_at(match: re.Match, now: datetime) -> datetime | None:
 def detect(pkg: Package, job: Job, profile: AgentProfile) -> UsageLimit | None:
     if not profile.usage_limit:
         return None
-    texts = [e.text for e in read_events(pkg.path(job.stdout), job.events_format) if e.kind == "result"]
-    texts += [_tail(pkg, job.stdout), _tail(pkg, job.stderr)]
+    if job.status not in ("failed", "timeout") and job.exit_code in (0, None):
+        return None  # the agent finished (or was stopped by us): mentions of limits in its output are just text
+    if job.events_format == "claude-stream-json":  # the raw stdout holds assistant text and tool results: only the final result counts
+        results = [e.text for e in read_events(pkg.path(job.stdout), job.events_format) if e.kind == "result"]
+        texts = results[-1:]
+    else:
+        texts = [_tail(pkg, job.stdout)]
+    texts.append(_tail(pkg, job.stderr))
     now = datetime.now().astimezone()
     found: UsageLimit | None = None
     for pattern in profile.usage_limit:

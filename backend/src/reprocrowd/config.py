@@ -65,7 +65,7 @@ def _default_agents() -> dict[str, AgentProfile]:
             effort="high",
             usage_limit=[
                 r"usage limit reached\|(?P<epoch>\d{9,11})",  # older Claude Code: "Claude AI usage limit reached|<epoch>"
-                r"(?:hit your (?:\w+ )?limit|limit reached)[^\n]*?resets (?P<time>[^\"\\\n]+?)\s*(?:\\n|\"|$)",  # "5-hour limit reached ∙ resets 3:40pm", "You've hit your session limit · resets 3:40pm (Europe/Berlin)"
+                r"(?:hit your (?:\w+ )?limit|\d+-hour limit reached)[^\n]*?resets (?P<time>[^\"\\\n]+?)\s*(?:\\n|\"|$)",  # "5-hour limit reached ∙ resets 3:40pm", "You've hit your session limit · resets 3:40pm (Europe/Berlin)"
                 r"hit your (?:\w+ )?limit",
                 r"usage limit reached",  # "usage limit reached · continues automatically when it resets"
             ],
