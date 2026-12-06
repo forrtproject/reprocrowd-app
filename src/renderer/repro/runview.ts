@@ -19,6 +19,8 @@ export interface RunViewCtx {
   launch(claimIds: string[]): void;
   /** Claims waiting their turn in the queue: they have no record yet, so they show as grey tabs. */
   queued(): string[];
+  /** A batch is running, paused or stopping: its Stop is the only stop (the package is locked against per-claim cancels). */
+  batchActive(): boolean;
   stop(runId: string): Promise<void>;
   stopQueue(): Promise<void>;
 }
@@ -538,7 +540,7 @@ export class RunView {
         <details id="rv-earlier" class="rv-menu" ${this.menuOpen ? "open" : ""}><summary>Earlier runs</summary>
           <div class="rv-menu-body">${earlier === undefined ? `<p class="muted small">Loading…</p>` : `<ul class="rv-list">${earlier.map((r) => `<li>${this.runButton(r, "data-earlier", r.id === rec.id)}</li>`).join("")}</ul>`}</div></details>
         <span class="spacer"></span>
-        ${live ? `<button type="button" id="rv-stop">Stop this claim</button><button type="button" id="rv-stop-queue">Stop queue</button>` : ""}
+        ${live ? (this.ctx.batchActive() ? `<button type="button" id="rv-stop-queue">Stop queue</button>` : `<button type="button" id="rv-stop">Stop this claim</button>`) : ""}
         <div class="rv-stages">${this.stagesHtml(rec)}</div>
       </div>
       ${rec.error ? `<div class="rv-error">${esc(rec.status)}: ${esc(rec.error)}</div>` : ""}

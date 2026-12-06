@@ -159,7 +159,7 @@ export async function openLauncher(w: Wizard, preselect: string[]): Promise<Laun
     <section class="rl-grp"><h4>How to run them</h4>
       <div class="seg rl-mode"><button type="button" data-mode="serial" class="${startMode === "serial" ? "on" : ""}">One after another<small>One agent at a time</small></button><button type="button" data-mode="parallel" class="${startMode === "parallel" ? "on" : ""}" ${git ? "" : "disabled"}>In parallel<small>A tab per claim, several at once</small></button></div>
       <label class="inline rl-conc" style="${startMode === "parallel" ? "" : "display:none"}">How many at once <input type="number" name="concurrency" min="${cc.min}" max="${cc.max}" step="1" value="${Math.max(cc.min, Math.min(cc.max, st.concurrency || cc.default))}" style="width:4em" /></label>
-      ${git ? "" : `<p class="muted small">Running claims in parallel needs git, which was not found on this computer.</p>`}</section>
+      ${git ? "" : `<p class="muted small">Running in parallel needs git, which this package doesn't have.</p>`}</section>
     <section class="rl-grp"><h4>Script language</h4>
       <select name="template">${LANGUAGES.map(([v, label]) => `<option value="${v}" ${v === template ? "selected" : ""}>${label}</option>`).join("")}</select>
       <p class="muted small">Chosen for this package on its first run. Changing it later rewrites every claim's code.</p></section>

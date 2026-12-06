@@ -711,6 +711,8 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await win.click(".dlg-confirm button[value=anyway]");
   // the batch's first claim gets a tab as it starts (the window's own queued tabs are gone; the backend's batch tabs come later)
   await win.waitForFunction(() => !!document.querySelector("#rv-tabs .rv-tab[data-run] .rv-dot"), undefined, { timeout: 30_000 });
+  await win.waitForSelector("#rv-stop-queue", { timeout: 30_000 });
+  assert.equal(await win.locator("#rv-stop").count(), 0, "no Stop this claim in a live tab during a batch");
   await shot("04g-queue");
   const queueRuns = async () => (await P("/claim-runs")).data.filter((r) => !beforeQ.has(r.id));
   await until("both runs of the queue ended", async () => {
@@ -758,6 +760,21 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   assert.deepEqual((await P("/claim-runs")).data.filter((r) => !before5.has(r.id)), [], "the stopped batch never started C1");
   await P(`/jobs/${busy.id}`, "DELETE");
   await settled(busy.id);
+
+  step("a live tab during a batch: no Stop this claim; Stop queue stops the batch");
+  await win.click("#rv-tabs .rv-new");
+  await win.waitForSelector(".dlg-launch");
+  await win.check(".dlg-launch input[data-claim=C1]");
+  await win.selectOption(".dlg-launch select[name=profile]", "slow");
+  const before7 = new Set((await P("/claim-runs")).data.map((r) => r.id));
+  await win.click(".dlg-launch #rl-run");
+  await win.waitForSelector(".dlg-confirm button[value=anyway]", { timeout: 30_000 });
+  await win.click(".dlg-confirm button[value=anyway]");
+  await win.waitForFunction(() => !!document.querySelector("#rv-tabs .rv-tab.on[data-run] .rv-dot.d-run") && !!document.querySelector("#rv-stop-queue"), undefined, { timeout: 60_000 });
+  assert.equal(await win.locator("#rv-stop").count(), 0, "no Stop this claim in a live tab during a batch");
+  await win.click("#rv-stop-queue");
+  await until("the batch is stopped", async () => (await P("/batches")).data[0].status === "stopped", 180);
+  await until("the claim's run ended", async () => (await P("/claim-runs")).data.some((r) => !before7.has(r.id) && r.status !== "running"), 180);
 
   step("the launcher: skip the coding agent and run the claim's own code");
   const ownC1 = fs.readFileSync(path.join(folder, "claims", "C1.py"), "utf8");

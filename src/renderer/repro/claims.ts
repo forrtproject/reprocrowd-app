@@ -99,6 +99,7 @@ export class ClaimsStep implements Step {
         },
         launch: (ids) => void step.onRun?.(ids),
         queued: () => [],
+        batchActive: () => step.batchActive,
         stop: (id) => step.stopRun(id),
         stopQueue: () => step.stopBatch(),
       },
