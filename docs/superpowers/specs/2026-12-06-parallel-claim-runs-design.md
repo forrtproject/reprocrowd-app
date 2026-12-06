@@ -54,7 +54,7 @@ claim finishes.
 
 8. **Edits are locked while a batch is active** (running or paused): changing claims, ticks, targets, compare
    settings, the script or its language, and starting any job outside the batch are refused by the backend
-   (`batch_running`) and disabled in the window with "A batch is running — pause or stop it to edit". Reading,
+   (`batch_running`) and disabled in the window with "A batch is in progress — stop it to edit". Reading,
    browsing and the run view stay open. Every claim in a batch is graded against the same setup. (Paused counts as
    active: a usage-limit pause resumes on its own, so it must find the setup unchanged. Stop ends the lock.)
 

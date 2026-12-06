@@ -27,7 +27,7 @@
   - Batch bar, paused by the user: `Paused`; buttons `Resume` · `Stop`. After a restart: `Paused when the app closed`; buttons `Resume` · `Stop`. Prepare failed: `Paused: {claim} could not implement the shared preparation`; buttons `Resume` · `Stop`
   - Waiting tab: `{n} waiting ▾`; its menu item action `Take out of the batch`
   - A paused claim's tab tooltip: `Paused: will restart`
-  - Lock banner and refusal message: `A batch is running — pause or stop it to edit.`
+  - Lock banner and refusal message: `A batch is in progress — stop it to edit.`
   - Apply failure: `changed files outside its claim: {paths}`
 - Tab label: the claim ID only (`C3`) with its status dot, in both modes; tooltip = the claim's full text.
 - Tests: backend `cd backend && uv run pytest -q`; renderer `npm run typecheck && npm run build && npm run test:e2e` (several minutes, needs network; the package-creation step allows 300 s).
@@ -242,7 +242,7 @@
   - **Batch bar** above the tabs while a batch is active or ended in this session (copy above), with a progress bar (done / running segments), buttons wired to `:pause` / `:resume` / `:stop`.
   - **Tabs (option B):** a tab for each claim run the batch has started (running first, then ended, each group in batch order), opened automatically as the batch starts them; the label is the claim ID with its dot; tooltip the claim's text (`Paused: will restart` for an interrupted run whose claim is waiting again). One `{n} waiting ▾` tab while claims wait; its menu lists them in order, each with `Take out of the batch` (`DELETE …/claims/{claim}`).
   - Phase 1's `Stop this claim` stays for a single run when no batch is active; `Stop queue` is removed (the bar's `Stop` replaces it).
-  - **Lock:** while a batch is active the wizard shows the banner `A batch is running — pause or stop it to edit.` on every step, and the claims view's edit controls and `Run claims…` are disabled; a refused write (`batch_running`) shows the same text.
+  - **Lock:** while a batch is active the wizard shows the banner `A batch is in progress — stop it to edit.` on every step, and the claims view's edit controls and `Run claims…` are disabled; a refused write (`batch_running`) shows the same text.
 - [ ] **Step 1: Update the e2e:**
   - A parallel batch of 3 claims at 2 at a time with the `ok` fake agent: the bar reads `Running 3 claims · 2 at a time · …`; at most 2 tabs have a running dot at any check; a `1 waiting ▾` tab appears while one waits; the batch ends `done` and the claims view shows each claim's result.
   - Labels are IDs only: every `.rv-tab .rv-label` matches `/^C\d+(\.\d+)?$/`.
