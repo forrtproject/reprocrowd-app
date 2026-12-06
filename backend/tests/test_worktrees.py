@@ -130,3 +130,20 @@ def test_commit_paths_deleted_and_new(pkg):
     assert gitrepo.commit_paths(pkg, "m", ["analysis.R", "new.txt"])
     assert sorted(git(pkg.root, "show", "--name-only", "--format=", "HEAD").split()) == ["analysis.R", "new.txt"]
     assert git(pkg.root, "status", "--porcelain").split() == ["??", "other.txt"]
+
+
+def test_commit_paths_raises_on_git_failure(pkg):
+    """A failing git (here: another process holds the index lock) is an error, never "nothing changed"."""
+    (pkg.root / "a.txt").write_text("a\n")
+    (pkg.root / ".git" / "index.lock").write_text("")
+    with pytest.raises(RuntimeError, match="index.lock"):
+        gitrepo.commit_paths(pkg, "m", ["a.txt"])
+
+
+def test_commit_paths_skips_ignored_paths(pkg):
+    """An ignored path among them is skipped (git add exits 1 for it); the others are still committed."""
+    (pkg.root / "jobs").mkdir(exist_ok=True)
+    (pkg.root / "jobs" / "x.log").write_text("x\n")  # jobs/ is in .gitignore
+    (pkg.root / "a.txt").write_text("a\n")
+    assert gitrepo.commit_paths(pkg, "m", ["a.txt", "jobs/x.log"])
+    assert git(pkg.root, "show", "--name-only", "--format=", "HEAD").split() == ["a.txt"]

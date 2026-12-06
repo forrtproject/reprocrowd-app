@@ -2,6 +2,7 @@
 change made by an agent can be inspected and undone. Optional: without git, jobs still run (with a note)."""
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -54,18 +55,36 @@ def commit_paths(pkg: Package, message: str, paths: list[str]) -> str | None:
     returns the new short hash, or None if none of them changed. Paths are literal (no globs)."""
     ensure(pkg)
     lit = ("--literal-pathspecs",)
-    tracked = set(_git(pkg, *lit, "ls-files", "-z", "--", *paths).stdout.split("\0")) if paths else set()
+    tracked = set(_checked(pkg, *lit, "ls-files", "-z", "--", *paths).stdout.split("\0")) if paths else set()
     known = [p for p in paths if (pkg.root / p).exists() or p in tracked or any(t.startswith(p.rstrip("/") + "/") for t in tracked)]
     if not known:
         return None
-    _git(pkg, *lit, "add", "-A", "--", *known)  # an ignored path is skipped (and reported): its siblings are still added
-    staged = [p for p in _git(pkg, *lit, "diff", "--cached", "--name-only", "-z", "--", *known).stdout.split("\0") if p]
+    r = _git(pkg, *lit, "add", "-A", "--", *known, env=os.environ | {"LC_ALL": "C", "LANGUAGE": "C"})  # untranslated stderr
+    if r.returncode != 0 and not _only_ignored(r, known):  # an ignored path is skipped (exit 1): its siblings are still added
+        raise RuntimeError(f"git add failed: {r.stderr.strip()}")
+    staged = [p for p in _checked(pkg, *lit, "diff", "--cached", "--name-only", "-z", "--", *known).stdout.split("\0") if p]
     if not staged:
         return None
-    r = _git(pkg, *lit, "commit", "-q", "-m", message, "--", *staged)
-    if r.returncode != 0:
-        raise RuntimeError(f"git commit failed: {r.stderr.strip()}")
+    _checked(pkg, *lit, "commit", "-q", "-m", message, "--", *staged)
     return head(pkg)
+
+
+def _checked(pkg: Package, *args: str) -> subprocess.CompletedProcess:
+    r = _git(pkg, *args)
+    if r.returncode != 0:
+        raise RuntimeError(f"git {args[1] if args[0].startswith('--') else args[0]} failed: {r.stderr.strip()}")
+    return r
+
+
+_IGNORED = "The following paths are ignored by one of your .gitignore files:"
+
+
+def _only_ignored(r: subprocess.CompletedProcess, paths: list[str]) -> bool:
+    """git add exited 1 only because some of the given paths are ignored: its stderr is that notice, listing only
+    those paths or an ignored folder holding one of them (git names the folder: "jobs" for jobs/x.log), plus hints."""
+    lines = [line for line in r.stderr.splitlines() if line.strip() and not line.startswith("hint:")]
+    listed = lambda line: any(p == line or p.startswith(line.rstrip("/") + "/") for p in paths)
+    return r.returncode == 1 and bool(lines) and lines[0] == _IGNORED and all(listed(line) for line in lines[1:])
 
 
 def changed_files(pkg: Package, a: str | None, b: str | None) -> list[str]:
