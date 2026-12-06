@@ -108,7 +108,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "job_finished": (409, "The job is not running"),
     "claim_run_finished": (409, "The claim run has ended"),
     "claim_run_mismatch": (409, "The claim run is for another claim"),
-    "batch_running": (409, "A batch is running — pause or stop it to edit."),
+    "batch_running": (409, "A batch is in progress — stop it to edit."),
     "batch_finished": (409, "The batch has ended"),
     "claim_not_waiting": (409, "Only a claim that is still waiting can be removed from a batch"),
     "git_unavailable": (409, "Git is not installed, or the package folder has no repository, so earlier versions of its files are not available"),

@@ -6,7 +6,7 @@ markers are counted.
 """
 from __future__ import annotations
 
-from typing import NamedTuple
+from typing import Callable, NamedTuple
 
 from . import claimruns, files, gitrepo, jobs
 from .config import AgentProfile, expand_argv, settings
@@ -46,9 +46,10 @@ def plan(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: s
 
 
 def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: str, claim: str | None = None,
-          claim_run: str | None = None, work: Package | None = None) -> Job:
+          claim_run: str | None = None, work: Package | None = None, on_end: Callable[[Job], None] | None = None) -> Job:
     """claim_run: the claim run (claimruns) this job is a step of; it moves to stage codegen, and the job's end updates it.
-    work: a working copy (worktree) of pkg to generate in; files, git and the prompt are the copy's, the job and claim run stay on pkg."""
+    work: a working copy (worktree) of pkg to generate in; files, git and the prompt are the copy's, the job and claim run stay on pkg.
+    on_end: called once the job has ended completely, its claim run updated and the working copy free (the batch scheduler's wake-up)."""
     if claim_run is not None:
         claimruns.check(pkg, claim_run, claim)
     name, prof, tpl, tools, argv, prompt = plan(work or pkg, profile=profile, allow_exec=allow_exec, instructions=instructions, claim=claim)
@@ -56,11 +57,12 @@ def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: 
     jid = jobs.new_id()
     with claimruns.starting(pkg, claim_run, claim, "codegen", jid):
         return _start(pkg, jid, name, prof, tpl, tools, argv, prompt, allow_exec=allow_exec, instructions=instructions, claim=claim,
-                      claim_run=claim_run, work=work)
+                      claim_run=claim_run, work=work, on_end=on_end)
 
 
 def _start(pkg: Package, jid: str, name: str, prof: AgentProfile, tpl: Template, tools: list[str], argv: list[str], prompt: str, *,
-           allow_exec: bool, instructions: str, claim: str | None, claim_run: str | None, work: Package | None = None) -> Job:
+           allow_exec: bool, instructions: str, claim: str | None, claim_run: str | None, work: Package | None = None,
+           on_end: Callable[[Job], None] | None = None) -> Job:
     wp = work or pkg  # where files and git are; pkg keeps the job and claim run records
     revising = outdated_claims(wp, tpl, claim)  # claim files the prompt asks to revise
 
@@ -90,4 +92,4 @@ def _start(pkg: Package, jid: str, name: str, prof: AgentProfile, tpl: Template,
         claimruns.codegen_finished(pkg, claim_run, job, result.commit_before if result else before, result.commit_after if result else None)
 
     return jobs.start(pkg, jid=jid, type="codegen", argv=argv, stdin=prompt, timeout_s=prof.timeout_s, events_format=prof.events,
-                      profile=name, request=request, finish=claimruns.hooked(claim_run, finish, record), work=work)
+                      profile=name, request=request, finish=claimruns.hooked(claim_run, finish, record), work=work, on_exit=on_end)

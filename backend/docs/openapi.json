@@ -7131,7 +7131,7 @@
           "jobs"
         ],
         "summary": "Start a batch of claims",
-        "description": "Stores the batch, `running` with every claim `waiting`. A batch runs claims one after another (`serial`) or `concurrency` at a time (`parallel`, in git worktrees). While one is running, paused or stopping, every other write to the package is refused (`batch_running`); pause or stop it to edit.",
+        "description": "Stores the batch, `running` with every claim `waiting`, and starts it. A batch runs claims one after another (`serial`) or `concurrency` at a time (`parallel`, in git worktrees). While one is running, paused or stopping, every other write to the package is refused (`batch_running`); stop it to edit. The backend runs the claims (no window needs to be open): each as a claim run (script files, coding agent unless `skip_agent`, run); a claim that fails ends and the next starts. When the preparation file still has TODO markers, the first claim implements it alone (`prepare_claim`); if it fails the batch pauses (`prepare_failed`). When no claim is waiting or running the report is rebuilt (if any claim's run started) and the batch is `done`.",
         "operationId": "create_batch_v1_packages__pkg__batches_post",
         "security": [
           {
@@ -7203,7 +7203,7 @@
                 }
               }
             },
-            "description": "`batch_running`: A batch is running — pause or stop it to edit.; `git_unavailable`: Git is not installed, or the package folder has no repository, so earlier versions of its files are not available; `claim_not_runnable`: The claim is not run by the master script (not ticked, or its file is not implemented)"
+            "description": "`batch_running`: A batch is in progress — stop it to edit.; `git_unavailable`: Git is not installed, or the package folder has no repository, so earlier versions of its files are not available; `claim_not_runnable`: The claim is not run by the master script (not ticked, or its file is not implemented)"
           }
         }
       },
@@ -7212,7 +7212,7 @@
           "jobs"
         ],
         "summary": "List batches (newest first)",
-        "description": "A batch runs claims one after another (`serial`) or `concurrency` at a time (`parallel`, in git worktrees). While one is running, paused or stopping, every other write to the package is refused (`batch_running`); pause or stop it to edit.",
+        "description": "A batch runs claims one after another (`serial`) or `concurrency` at a time (`parallel`, in git worktrees). While one is running, paused or stopping, every other write to the package is refused (`batch_running`); stop it to edit. The backend runs the claims (no window needs to be open): each as a claim run (script files, coding agent unless `skip_agent`, run); a claim that fails ends and the next starts. When the preparation file still has TODO markers, the first claim implements it alone (`prepare_claim`); if it fails the batch pauses (`prepare_failed`). When no claim is waiting or running the report is rebuilt (if any claim's run started) and the batch is `done`.",
         "operationId": "list_batches_v1_packages__pkg__batches_get",
         "security": [
           {

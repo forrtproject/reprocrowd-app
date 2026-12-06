@@ -5,6 +5,8 @@ limit: behaves like ok unless the file named by env FAKE_LIMIT_FILE exists; then
 ok: implements every TODO(LLM): marker of analysis.R except the last one, adds R/helpers.R and install.R. In claims
 mode (the prompt lists claims/<id> files to implement), it implements the files the prompt names instead: each claim
 file records its evidence values (the expected values from results_schema.json, so the claim reproduces).
+FAKE_FAIL_CLAIMS (env, comma-separated claim ids): in claims mode, a prompt naming claims/<id> of one of them fails
+(exit 2, nothing changed), as the fail mode does.
 """
 import json
 import os
@@ -39,6 +41,10 @@ if mode == "slow":
     time.sleep(60)
 TODO = re.compile(r"^(\s*)# TODO\(LLM\):.*$", re.M)
 named = re.findall(r"^\s+- (\S+?)(?: \(claim \w+\))?: implement", prompt, re.M)
+fail_claims = {c.strip() for c in os.environ.get("FAKE_FAIL_CLAIMS", "").split(",") if c.strip()}
+if any(Path(f).stem in fail_claims for f in named if f.startswith("claims/")):
+    print("agent crashed on a listed claim", file=sys.stderr)
+    sys.exit(2)
 if any(f.startswith("claims/") for f in named):
     expected = {t["id"]: t.get("expected") for t in json.loads(Path("results_schema.json").read_text())["results"]}
     for f in named:

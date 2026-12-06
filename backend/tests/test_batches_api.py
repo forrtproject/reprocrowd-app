@@ -8,6 +8,13 @@ from test_claim_scoped_run import _two_claims
 from test_claims_script import _claims
 
 
+@pytest.fixture(autouse=True)
+def _no_scheduler(monkeypatch):
+    """These tests are about the record, its routes and the lock: nothing runs (the scheduler: test_batches_serial)."""
+    from reprocrowd import scheduler
+    monkeypatch.setattr(scheduler, "kick", lambda *a: None)
+
+
 def _batch(client, P, claims=("C1", "C2"), **kw):
     return client.post(P + "/batches", json={"claims": list(claims), **kw})
 
@@ -89,7 +96,7 @@ def test_lock_refuses_every_write(client, pkg, method, path, body):
     before = _snapshot(root)
     r = client.request(method, P + path, json=body) if body is not None else client.request(method, P + path)
     body409 = problem(r, 409, "batch_running")
-    assert body409["detail"] == "A batch is running — pause or stop it to edit."
+    assert body409["detail"] == "A batch is in progress — stop it to edit."
     assert _snapshot(root) == before
     assert client.get(P + "/claims").status_code == 200
 

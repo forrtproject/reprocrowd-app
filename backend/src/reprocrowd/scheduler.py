@@ -1,0 +1,317 @@
+"""The batch scheduler: runs a batch's claims (batches.py) in the backend, so a batch advances with no window open.
+
+A claim runs as Phase 1's window queue ran it: a claim-run record, the script files (an edited master script is refused,
+which fails the claim), the coding agent (a codegen job scoped to the claim, unless the batch skips the agent), then the
+claim's run (a run job scoped to it). A step that fails ends the claim (its record ended "failed") and the next claim
+starts. When no claim is waiting or running the batch ends (batches.end: the report, then done / stopped).
+
+Threads. One runner thread per active batch, and only that thread advances its batch (makes records, writes the script
+files, starts jobs), so a claim can never be started twice. ``kick(pkg, batch)`` wakes it, starting it if needed: the
+routes kick after create, resume, stop and removing a claim; every claim job kicks once it has ended completely (``on_end``:
+its claim run is up to date and the package is free for the next job), so the normal path never waits on a timer.
+Otherwise the runner wakes every TICK_S seconds (a job started before the batch, a resume_at to fire). It exits once its batch has ended. ``shutdown()`` (service stop, before the jobs are stopped)
+halts every runner, so the jobs ending "interrupted" never start the next claim; ``startup()`` (service start) reconciles
+the batches the last service left and brings them back paused (reason "restart"), so no agent starts unasked.
+
+Records. The batch record is read and written under the package lock (an RLock); the slow steps (git commits, the
+script files, starting a job) run outside it, and the record is read again afterwards: an API call (pause, stop, remove)
+may change it at any time. Phase 2's serial mode runs every claim in the package itself, one job at a time.
+"""
+from __future__ import annotations
+
+import logging
+import threading
+from typing import Literal
+
+from . import batches, claimruns, codegen, gitrepo, jobs, run, scripts, worktrees
+from .claims import claim_files
+from .errors import ApiError
+from .package import Package, Registry
+from .schemas.batches import BatchClaim, ClaimBatch
+from .schemas.claims import ClaimRun
+from .schemas.common import now
+
+log = logging.getLogger("reprocrowd.scheduler")
+TICK_S = 5.0
+SOON_S = 0.1  # a claim's job has ended but is still being deregistered: look again shortly
+
+_guard = threading.Lock()  # guards _runners and _open
+_runners: dict[str, "_Runner"] = {}  # "<package root>::<batch id>" → its runner
+_open = True  # False between shutdown() and startup(): kicks are ignored
+
+
+class _Runner:
+    def __init__(self, pkg: Package, bid: str):
+        self.pkg, self.bid = pkg, bid
+        self.wake = threading.Event()
+        self.halted = False  # set by shutdown(): the thread stops at its next step
+
+
+def _rkey(pkg: Package, bid: str) -> str:
+    return f"{pkg.root}::{bid}"
+
+
+def kick(pkg: Package, bid: str) -> None:
+    """Wake the batch's runner (start one if it has none). Cheap; safe from any thread."""
+    with _guard:
+        if not _open:
+            return
+        key = _rkey(pkg, bid)
+        r = _runners.get(key)
+        if r is None:
+            r = _runners[key] = _Runner(Package(pkg.id, pkg.root), bid)
+            threading.Thread(target=_loop, args=(r,), daemon=True, name=f"batch {bid}").start()
+        r.wake.set()
+
+
+def shutdown() -> None:
+    """Service stop: halt every runner (before the jobs are stopped) and start no more until startup()."""
+    global _open
+    with _guard:
+        _open = False
+        for r in _runners.values():
+            r.halted = True
+            r.wake.set()
+        _runners.clear()
+
+
+def startup(packages: list[Package] | None = None) -> None:
+    """Service start: for every package with an active batch (all registered packages by default), claim runs still
+    running end "interrupted" and their claims go back to waiting, leftover worktrees are removed, and the batch is
+    paused (reason "restart"); a batch that was stopping ends stopped."""
+    global _open
+    with _guard:
+        _open = True
+    for pkg in Registry().list() if packages is None else packages:
+        try:
+            _reconcile(pkg)
+        except Exception:  # one broken package must not keep the service from starting
+            log.exception("reconciling the batches of %s failed", pkg.root)
+
+
+def _reconcile(pkg: Package) -> None:
+    if not pkg.root.is_dir() or batches.active(pkg) is None:
+        return
+    with pkg.locked():
+        rec = batches.active(pkg)
+        if rec is None:
+            return
+        for item in rec.claims:
+            if item.state != "running":
+                continue
+            cr = _record(pkg, item.run)
+            if cr is not None and cr.status == "running":
+                cr = claimruns.interrupt(pkg, cr.id, "the service stopped while the claim ran")
+            _settle(item, cr.status if cr is not None else "interrupted")
+        if gitrepo.available() and gitrepo.has_repo(pkg):
+            worktrees.prune(pkg)
+        if rec.status == "stopping":
+            batches.end(pkg, rec, "stopped")
+        else:
+            rec.status, rec.pause_reason, rec.resume_at = "paused", "restart", None
+            batches.save(pkg, rec)
+
+
+# ---------- the runner ----------
+
+
+def _loop(r: _Runner) -> None:
+    delay = 0.0
+    while True:
+        r.wake.wait(delay)
+        r.wake.clear()
+        if r.halted:
+            return
+        try:
+            delay = _advance(r)
+        except ApiError as e:
+            if e.code == "not_found":  # the batch record (or the package) is gone
+                delay = None
+            else:
+                log.exception("batch %s: advancing failed", r.bid)
+                delay = TICK_S
+        except Exception:
+            log.exception("batch %s: advancing failed", r.bid)
+            delay = TICK_S
+        if delay is None:  # the batch has ended (a later kick of it starts a runner that exits at once)
+            with _guard:
+                if _runners.get(_rkey(r.pkg, r.bid)) is r:
+                    del _runners[_rkey(r.pkg, r.bid)]
+            return
+
+
+Step = Literal["changed", "idle", "soon"]
+
+
+def _advance(r: _Runner) -> float | None:
+    """Advance the batch as far as it goes now; the delay until the next look, or None once the batch has ended."""
+    pkg, bid = r.pkg, r.bid
+    while not r.halted:
+        rec = batches.load(pkg, bid)
+        if rec.status not in batches.UNFINISHED:
+            return None
+        if rec.status == "paused" and rec.resume_at is not None and now() >= rec.resume_at:
+            with pkg.locked():
+                rec = batches.load(pkg, bid)
+                if rec.status == "paused" and rec.resume_at is not None and now() >= rec.resume_at:
+                    rec.status, rec.pause_reason, rec.resume_at = "running", None, None
+                    batches.save(pkg, rec)
+            continue
+        steps = [_step(pkg, rec, item) for item in rec.claims if item.state == "running"]
+        if "changed" in steps:
+            continue
+        if any(c.state == "running" for c in rec.claims):
+            return SOON_S if "soon" in steps else TICK_S
+        # nothing running
+        if rec.status == "stopping" or (rec.status == "running" and not any(c.state == "waiting" for c in rec.claims)):
+            with pkg.locked():
+                rec = batches.load(pkg, bid)
+                idle = not any(c.state == "running" for c in rec.claims)
+                if idle and (rec.status == "stopping" or (rec.status == "running" and not any(c.state == "waiting" for c in rec.claims))):
+                    batches.end(pkg, rec, "stopped" if rec.status == "stopping" else "done")
+            continue
+        if rec.status != "running" or not _start_next(pkg, rec):
+            return TICK_S
+    return None
+
+
+def _record(pkg: Package, rid: str | None) -> ClaimRun | None:
+    if rid is None:
+        return None
+    try:
+        return claimruns.load(pkg, rid)
+    except ApiError:
+        return None
+
+
+def _live(pkg: Package, jid: str | None) -> jobs.Job | None:
+    """The job if it is still registered as running in this service (its finish hook may already have run)."""
+    return next((j for j in jobs.active_any(pkg) if j.id == jid), None) if jid else None
+
+
+def _settle(item: BatchClaim, outcome: str) -> None:
+    """A claim's run has ended: done with its outcome, or back in line when it was interrupted (it starts over)."""
+    item.outcome = outcome
+    item.state = "waiting" if outcome == "interrupted" else "done"
+
+
+def _step(pkg: Package, rec: ClaimBatch, item: BatchClaim) -> Step:
+    """One move for a running claim: settle it when its record has ended, stop it (batch stopping), or start its next step."""
+    cr = _record(pkg, item.run)
+    stage_job = None if cr is None else {"codegen": cr.codegen_job, "run": cr.run_job}.get(cr.stage)
+    live = _live(pkg, stage_job)
+    if live is not None:
+        if rec.status == "stopping":
+            try:
+                jobs.cancel(pkg, live.id)  # its finish hook ends the record "stopped" and kicks
+            except ApiError:
+                pass  # it ended meanwhile
+        # still running: its finish hook kicks; already finished but not yet deregistered: look again shortly
+        return "soon" if jobs.load(pkg, live.id).status != "running" else "idle"
+    if cr is None or cr.status != "running":
+        outcome = cr.status if cr is not None else "failed"
+        with pkg.locked():
+            fresh = batches.load(pkg, rec.id)
+            it = next(c for c in fresh.claims if c.claim == item.claim)
+            if it.state != "running" or it.run != item.run:
+                return "changed"
+            _settle(it, outcome)
+            if fresh.prepare_claim == it.claim and outcome not in ("succeeded", "interrupted") and fresh.status == "running":
+                fresh.status, fresh.pause_reason, fresh.resume_at = "paused", "prepare_failed", None  # the others would fail alike
+            batches.save(pkg, fresh)
+        return "changed"
+    if rec.status == "stopping":
+        _end_run(pkg, cr.id, "stopped", "Stopped by the user.")
+        return "changed"
+    if jobs.active(pkg) is not None:
+        return "idle"  # another job holds the package (started before the batch): wait for it
+    _next_job(pkg, rec, cr)
+    return "changed"
+
+
+def _next_job(pkg: Package, rec: ClaimBatch, cr: ClaimRun) -> None:
+    """Start the claim's next step: script files and the coding agent (or its run, when the agent is skipped) from stage
+    "script"; its run after a coding agent that succeeded. A step that can't start fails the claim."""
+    s = rec.settings
+    then = lambda _job: kick(pkg, rec.id)
+    try:
+        if cr.stage == "script":
+            template = s.get("template") or (scripts.current_template(pkg).id if scripts.current_template(pkg) else None)
+            if template is None:
+                raise ApiError(409, "script_missing", "the batch names no script template")
+            scripts.write(pkg, template, "refuse")
+            if batches.load(pkg, rec.id).status == "stopping":
+                _end_run(pkg, cr.id, "stopped", "Stopped by the user.")
+                return
+            if not s.get("skip_agent"):
+                codegen.start(pkg, profile=s.get("profile") or None, allow_exec=bool(s.get("allow_exec")),
+                              instructions=s.get("instructions") or "", claim=cr.claim, claim_run=cr.id, on_end=then)
+                return
+        elif cr.stage != "codegen":  # stage run with its job ended and the record still running: never left so by run.py
+            raise RuntimeError("the claim's run ended without updating its claim run")
+        run.start(pkg, claim=cr.claim, claim_run=cr.id, on_end=then)
+    except Exception as e:
+        if not isinstance(e, ApiError):
+            log.exception("batch %s: claim %s failed", rec.id, cr.claim)
+        _end_run(pkg, cr.id, "failed", _error_text(e))
+
+
+def _error_text(e: Exception) -> str:
+    """As the window showed it: the message, with the problem code (e.g. script_modified) when there is one."""
+    if isinstance(e, ApiError):
+        return e.message if e.code in e.message else f"{e.message} ({e.code})"
+    return str(e) or type(e).__name__
+
+
+def _end_run(pkg: Package, rid: str, status: Literal["failed", "stopped"], error: str) -> None:
+    """End a running record (a record the backend has ended already keeps its own outcome)."""
+    try:
+        claimruns.patch(pkg, rid, status=status, error=error)
+    except ApiError as e:
+        if e.code != "claim_run_finished":
+            raise
+
+
+def _start_next(pkg: Package, rec: ClaimBatch) -> bool:
+    """Start the next waiting claim, if the batch allows one now; False when nothing was started."""
+    running = [c for c in rec.claims if c.state == "running"]
+    waiting = [c for c in rec.claims if c.state == "waiting"]
+    if not waiting or len(running) >= rec.concurrency or jobs.active(pkg) is not None:
+        return False
+    item = waiting[0]
+    # prepare first: while the shared preparation file has TODO markers, one claim implements it, alone
+    prepare = scripts.prepare_pending(pkg)
+    if prepare and running:
+        return False
+    _restore(pkg, rec, item)
+    with pkg.locked():
+        fresh = batches.load(pkg, rec.id)
+        it = next(c for c in fresh.claims if c.claim == item.claim)
+        if fresh.status != "running" or it.state != "waiting" or (prepare and any(c.state == "running" for c in fresh.claims)):
+            return False
+        cr = claimruns.create(pkg, it.claim, dict(fresh.settings))
+        it.state, it.run, it.outcome = "running", cr.id, None
+        it.runs.append(cr.id)
+        if prepare:
+            fresh.prepare_claim = it.claim
+        batches.save(pkg, fresh)
+    return True
+
+
+def _restore(pkg: Package, rec: ClaimBatch, item: BatchClaim) -> None:
+    """A claim interrupted in the package itself starts over from its files as they were before its coding agent ran:
+    its claim file (and the preparation file when it was the prepare claim) from its codegen's commit_before. Without
+    git (or without a commit) the partial files are kept, and the restarted agent revises them."""
+    prev = _record(pkg, item.run)
+    if prev is None or prev.status != "interrupted" or not prev.codegen_job or not gitrepo.available() or not gitrepo.has_repo(pkg):
+        return
+    try:
+        before = getattr(jobs.load(pkg, prev.codegen_job).result, "commit_before", None)
+        if not before:
+            return
+        paths = claim_files(pkg, item.claim)
+        if rec.prepare_claim == item.claim and (f := scripts.prepare_file(pkg)):
+            paths.append(f)
+        gitrepo.restore(pkg, before, paths)
+    except Exception:  # the restart goes on with the files as they are
+        log.exception("batch %s: restoring claim %s's files failed", rec.id, item.claim)

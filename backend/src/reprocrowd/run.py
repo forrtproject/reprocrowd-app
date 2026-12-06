@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+from typing import Any, Callable
 
 from . import claimruns, claims, files, gitrepo, jobs
 from .compare import check_output, compare
@@ -37,10 +37,12 @@ def frozen_targets(pkg: Package) -> list[Target]:
     return ResultsSchema.model_validate(pkg.read_json("results_schema.json")).results
 
 
-def start(pkg: Package, claim: str | None = None, claim_run: str | None = None, work: Package | None = None) -> Job:
+def start(pkg: Package, claim: str | None = None, claim_run: str | None = None, work: Package | None = None,
+          on_end: Callable[[Job], None] | None = None) -> Job:
     """claim: run only this claim (claims mode; it must be among the claims the runner runs) and merge its rows.
     claim_run: the claim run (claimruns) this job is a step of; it moves to stage run, and the job's end updates it.
-    work: a working copy (worktree) of pkg to run in; files, git and results.json are the copy's, the job and claim run stay on pkg."""
+    work: a working copy (worktree) of pkg to run in; files, git and results.json are the copy's, the job and claim run stay on pkg.
+    on_end: called once the job has ended completely, its claim run updated and the working copy free (the batch scheduler's wake-up)."""
     if claim_run is not None:
         claimruns.check(pkg, claim_run, claim)
     wp = work or pkg
@@ -55,11 +57,12 @@ def start(pkg: Package, claim: str | None = None, claim_run: str | None = None, 
     claim_targets = _claim_targets(wp, claim) if claim is not None else []
     jid = jobs.new_id()
     with claimruns.starting(pkg, claim_run, claim, "run", jid):
-        return _start(pkg, jid, tpl, ran, targets, claim, claim_targets, claim_run, work)
+        return _start(pkg, jid, tpl, ran, targets, claim, claim_targets, claim_run, work, on_end)
 
 
 def _start(pkg: Package, jid: str, tpl: Template, ran: list[str] | None, targets: list[Target], claim: str | None,
-           claim_targets: list[str], claim_run: str | None, work: Package | None = None) -> Job:
+           claim_targets: list[str], claim_run: str | None, work: Package | None = None,
+           on_end: Callable[[Job], None] | None = None) -> Job:
     wp = work or pkg  # where files and git are; pkg keeps the job and claim run records
     if claim is None:
         wp.path(RESULTS).unlink(missing_ok=True)
@@ -101,7 +104,7 @@ def _start(pkg: Package, jid: str, tpl: Template, ran: list[str] | None, targets
     # REPROCROWD_CLAIM is always set, empty for a full run, so one set in the service's own environment never scopes it
     env = {"PYTHONUNBUFFERED": "1", "REPROCROWD_CLAIM": claim or ""}  # PYTHONUNBUFFERED: live, ordered log lines from Python pipelines
     return jobs.start(pkg, jid=jid, type="run", argv=["bash", "-c", tpl.command], stdin="", timeout_s=settings().run_timeout_s,
-                      events_format="text", profile=None, work=work, request={"template": tpl.id, "command": tpl.command} | ({"claims": ran} if ran is not None else {}), finish=claimruns.hooked(claim_run, finish, record), merge_stderr=True,
+                      events_format="text", profile=None, work=work, request={"template": tpl.id, "command": tpl.command} | ({"claims": ran} if ran is not None else {}), finish=claimruns.hooked(claim_run, finish, record), on_exit=on_end, merge_stderr=True,
                       env=env)
 
 

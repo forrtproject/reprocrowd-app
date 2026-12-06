@@ -24,7 +24,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from .. import __version__, gitrepo, acquire, openalex, zenodo, batches, claimruns, claims, codegen, coordinates, curation, database, figures, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, scripts
+from .. import __version__, gitrepo, acquire, openalex, zenodo, batches, claimruns, claims, codegen, coordinates, curation, database, figures, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, scheduler, scripts
 from ..config import settings
 from ..errors import ApiError, conflict, not_found
 from ..extractions import Scope
@@ -62,7 +62,9 @@ TAGS = [
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    await run_in_threadpool(scheduler.startup)  # batches the last service left come back paused
     yield
+    scheduler.shutdown()  # first, so the jobs stopped next never start a batch's next claim
     await run_in_threadpool(jobs.stop_all)  # no job outlives the service
 
 
@@ -809,8 +811,11 @@ def preview_codegen(pkg: Pkg, body: M.CodegenJobCreate):
 
 
 BATCH = ("A batch runs claims one after another (`serial`) or `concurrency` at a time (`parallel`, in git worktrees). While one "
-         "is running, paused or stopping, every other write to the package is refused (`batch_running`); pause or stop "
-         "it to edit.")
+         "is running, paused or stopping, every other write to the package is refused (`batch_running`); stop it to "
+         "edit. The backend runs the claims (no window needs to be open): each as a claim run (script files, coding agent "
+         "unless `skip_agent`, run); a claim that fails ends and the next starts. When the preparation file still has TODO "
+         "markers, the first claim implements it alone (`prepare_claim`); if it fails the batch pauses (`prepare_failed`). "
+         "When no claim is waiting or running the report is rebuilt (if any claim's run started) and the batch is `done`.")
 
 
 @api.get("/packages/{pkg}/batches:options", tags=["jobs"], response_model=M.BatchOptions, summary="What a batch can be started with",
@@ -820,10 +825,11 @@ def batch_options(pkg: Pkg):
 
 
 @api.post("/packages/{pkg}/batches", tags=["jobs"], status_code=201, response_model=ClaimBatch, summary="Start a batch of claims",
-          description="Stores the batch, `running` with every claim `waiting`. " + BATCH,
+          description="Stores the batch, `running` with every claim `waiting`, and starts it. " + BATCH,
           responses=errors("batch_running", "git_unavailable", "claim_not_runnable"))
 def create_batch(pkg: Pkg, body: M.BatchCreate, response: Response):
     rec = batches.create(pkg, body.claims, body.mode, body.concurrency, body.settings)
+    scheduler.kick(pkg, rec.id)
     created(response, f"/v1/packages/{pkg.id}/batches/{rec.id}")
     return rec
 
@@ -848,20 +854,26 @@ def pause_batch(pkg: Pkg, batch: str):
 @api.post("/packages/{pkg}/batches/{batch}:resume", tags=["jobs"], response_model=ClaimBatch, summary="Resume a paused batch",
           responses=errors("not_found", "batch_finished"))
 def resume_batch(pkg: Pkg, batch: str):
-    return batches.resume(pkg, batch)
+    rec = batches.resume(pkg, batch)
+    scheduler.kick(pkg, batch)
+    return rec
 
 
 @api.post("/packages/{pkg}/batches/{batch}:stop", tags=["jobs"], response_model=ClaimBatch, summary="Stop a batch",
           description="`stopped` at once when no claim is running; otherwise `stopping` until the running claims have ended.",
           responses=errors("not_found", "batch_finished"))
 def stop_batch(pkg: Pkg, batch: str):
-    return batches.stop(pkg, batch)
+    rec = batches.stop(pkg, batch)
+    scheduler.kick(pkg, batch)
+    return rec
 
 
 @api.delete("/packages/{pkg}/batches/{batch}/claims/{claim}", tags=["jobs"], response_model=ClaimBatch, summary="Remove a waiting claim from a batch",
             responses=errors("not_found", "batch_finished", "claim_not_waiting"))
 def remove_batch_claim(pkg: Pkg, batch: str, claim: str):
-    return batches.remove_claim(pkg, batch, claim)
+    rec = batches.remove_claim(pkg, batch, claim)
+    scheduler.kick(pkg, batch)  # the last waiting claim removed: the batch can end
+    return rec
 
 
 @api.get("/packages/{pkg}/jobs", tags=["jobs"], response_model=list[Job], summary="List jobs (oldest first)")

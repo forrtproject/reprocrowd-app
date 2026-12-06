@@ -69,6 +69,17 @@ def commit_paths(pkg: Package, message: str, paths: list[str]) -> str | None:
     return head(pkg)
 
 
+def restore(pkg: Package, commit: str, paths: list[str]) -> None:
+    """Put these package-relative paths back as they were at `commit` (git checkout <commit> -- <paths>); a path the
+    commit doesn't have is left as it is."""
+    if not _COMMIT.fullmatch(commit):
+        raise ValueError(f"not a commit: {commit!r}")
+    lit = ("--literal-pathspecs",)
+    known = [p for p in paths if _git(pkg, "cat-file", "-e", f"{commit}:{p}").returncode == 0]
+    if known:
+        _checked(pkg, *lit, "checkout", commit, "--", *known)
+
+
 def _checked(pkg: Package, *args: str) -> subprocess.CompletedProcess:
     r = _git(pkg, *args)
     if r.returncode != 0:

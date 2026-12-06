@@ -245,6 +245,14 @@ def hooked(rid: str | None, finish: Callable[[Job], Any], after: Callable[[Job, 
     return wrapped
 
 
+def interrupt(pkg: Package, rid: str, error: str) -> ClaimRun:
+    """Service start: a record still running belongs to a service that went away (no job of it is alive)."""
+    with _edit(pkg, rid) as rec:
+        if rec.status == "running":
+            rec.status, rec.error, rec.finished_at = "interrupted", error, now()
+    return rec
+
+
 def _safely(rid: str, fn: Callable[[], None]) -> None:
     try:
         fn()

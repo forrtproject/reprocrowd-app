@@ -195,6 +195,18 @@ def _has_todo(pkg: Package, rel: str) -> bool:
     return p.is_file() and bool(TODO_RE.search(p.read_text(encoding="utf-8", errors="replace")))
 
 
+def prepare_file(pkg: Package) -> str | None:
+    """Claims mode: the shared preparation file (prepare.py / prepare.R) of the package's master script."""
+    tpl = current_template(pkg)
+    return tpl.claims["prepare"]["dest"] if tpl is not None and tpl.claims is not None and _claims_script(pkg) else None
+
+
+def prepare_pending(pkg: Package) -> bool:
+    """Claims mode: the preparation file still has actionable TODO(LLM): markers (a claim's agent implements it)."""
+    f = prepare_file(pkg)
+    return f is not None and _has_todo(pkg, f)
+
+
 def runnable(pkg: Package, tpl: Template, scope: claims_mod.ClaimScope) -> list:
     """The scope's claims that a run covers: their file exists and has no TODO(LLM): marker left. A ticked claim whose
     file is not implemented yet is not run (and stays "Not run")."""

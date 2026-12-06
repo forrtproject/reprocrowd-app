@@ -6,27 +6,30 @@ against edits: ``ensure_no_batch`` (called for every write by a dependency of th
 A paused batch counts as active: a usage-limit pause resumes on its own and must find the setup unchanged. Stopping it
 (or its ending) lifts the lock.
 
-Writes hold the package lock (``pkg.locked()``): the scheduler's threads and API calls can arrive together.
+Writes hold the package lock (``pkg.locked()``): the scheduler's threads and API calls can arrive together. The scheduler
+(scheduler.py) runs the claims; the API calls here change the record, and the routes then wake the scheduler.
 """
 from __future__ import annotations
 
+import logging
 import re
 import secrets
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from . import claims, gitrepo
-from .errors import conflict, not_found
+from . import claimruns, claims, gitrepo, report
+from .errors import ApiError, conflict, not_found
 from .package import Package, atomic_write, dump_json
 from .schemas.batches import BatchMode, ClaimBatch
 from .schemas.common import now
 
+log = logging.getLogger("reprocrowd.batches")
 FOLDER = "jobs/claim-batches"
 _ID = re.compile(r"^bt-\d{8}-\d{6}-[0-9a-f]{4}$")
 UNFINISHED = ("running", "paused", "stopping")
-LOCK_MESSAGE = "A batch is running — pause or stop it to edit."
+LOCK_MESSAGE = "A batch is in progress — stop it to edit."
 
 
 def new_id() -> str:
@@ -127,15 +130,40 @@ def resume(pkg: Package, bid: str) -> ClaimBatch:
 
 
 def stop(pkg: Package, bid: str) -> ClaimBatch:
-    """Nothing running: stopped at once. Otherwise stopping, until the scheduler has stopped the running claims."""
+    """Nothing running: stopped at once (see end). Otherwise stopping, until the scheduler has stopped the running claims."""
     with pkg.locked():
         rec = _unfinished(pkg, bid)
         if any(c.state == "running" for c in rec.claims):
             rec.status = "stopping"
+            save(pkg, rec)
         else:
-            rec.status, rec.finished_at = "stopped", now()
-        save(pkg, rec)
+            end(pkg, rec, "stopped")
     return rec
+
+
+def end(pkg: Package, rec: ClaimBatch, status: Literal["done", "stopped"]) -> None:
+    """The batch ends (no claim is running; the caller holds ``pkg.locked()`` and has just read `rec`). As Phase 1's queue
+    did at its end: when any claim's run job started, the report is rebuilt (a failed run removed its claim's rows, and the
+    report must not keep them; a package with no results file has nothing to report) and the claim runs that succeeded are
+    marked reported."""
+    runs = [claimruns.load(pkg, r) for c in rec.claims for r in c.runs]
+    if any(r.run_job for r in runs):
+        built = False
+        try:
+            report.write_report(pkg, claims.settings(pkg))
+            built = True
+        except ApiError as e:
+            if e.code != "results_missing":
+                rec.report_error = f"{e.message} ({e.code})"
+        except Exception as e:  # the batch must end whatever the report does
+            log.exception("batch %s: building the report failed", rec.id)
+            rec.report_error = f"{type(e).__name__}: {e}"
+        if built:
+            for c in rec.claims:
+                if c.run and c.outcome == "succeeded":
+                    claimruns.patch(pkg, c.run, reported=True)
+    rec.status, rec.finished_at = status, now()
+    save(pkg, rec)
 
 
 def remove_claim(pkg: Package, bid: str, claim: str) -> ClaimBatch:

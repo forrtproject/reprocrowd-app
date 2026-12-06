@@ -134,10 +134,12 @@ def job_env(extra: dict[str, str] | None = None) -> dict[str, str]:
 
 def start(pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str, timeout_s: int, events_format: str,
           profile: str | None, request: dict[str, Any], finish: Callable[[Job], BaseModel | None], merge_stderr: bool = False, env: dict[str, str] | None = None,
-          work: Package | None = None) -> Job:
+          work: Package | None = None, on_exit: Callable[[Job], None] | None = None) -> Job:
     """merge_stderr: write stderr into stdout too (pipeline runs: errors belong in the log, in order).
     env: extra environment variables. work: the working copy to run in (a worktree of pkg; default the package
-    itself); the record and the logs stay in the package either way."""
+    itself); the record and the logs stay in the package either way.
+    on_exit: called once the job has ended completely (finish hook run, record saved, the working copy free for the
+    next job), in the watcher thread; a failure of it is logged (the batch scheduler's wake-up)."""
     folder = pkg.path(f"jobs/{jid}")
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "stdin.txt").write_text(stdin, encoding="utf-8")
@@ -158,11 +160,11 @@ def start(pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str,
             raise ApiError(502, "job_start_failed", f"could not start {argv[0]}: {e}", {"job": jid})
         _procs[key] = proc
         save(pkg, job)
-    threading.Thread(target=_watch, args=(pkg, key, job, proc, stdin, timeout_s, finish, out, err), daemon=True).start()
+    threading.Thread(target=_watch, args=(pkg, key, job, proc, stdin, timeout_s, finish, out, err, on_exit), daemon=True).start()
     return job
 
 
-def _watch(pkg: Package, key: str, job: Job, proc: subprocess.Popen, stdin: str, timeout_s: int, finish, out, err) -> None:
+def _watch(pkg: Package, key: str, job: Job, proc: subprocess.Popen, stdin: str, timeout_s: int, finish, out, err, on_exit=None) -> None:
     t0 = time.monotonic()
     try:
         try:
@@ -197,6 +199,11 @@ def _watch(pkg: Package, key: str, job: Job, proc: subprocess.Popen, stdin: str,
                 _procs.pop(key, None)
                 _cancelled.discard(key)
                 _interrupted.discard(key)
+            if on_exit is not None:
+                try:
+                    on_exit(job)
+                except Exception:
+                    log.exception("job %s: on_exit failed", job.id)
 
 
 def _kill(proc: subprocess.Popen) -> None:
