@@ -1,10 +1,13 @@
-"""Stand-in for a coding agent emitting Claude Code stream-json. Usage: fake_agent.py MODE (ok | slow | fail).
+"""Stand-in for a coding agent emitting Claude Code stream-json. Usage: fake_agent.py MODE (ok | slow | fail | limit).
 
+limit: behaves like ok unless the file named by env FAKE_LIMIT_FILE exists; then it reports the usage limit
+(result "Claude AI usage limit reached|<epoch of env FAKE_RESET, default now+120>") and exits 1.
 ok: implements every TODO(LLM): marker of analysis.R except the last one, adds R/helpers.R and install.R. In claims
 mode (the prompt lists claims/<id> files to implement), it implements the files the prompt names instead: each claim
 file records its evidence values (the expected values from results_schema.json, so the claim reproduces).
 """
 import json
+import os
 import re
 import sys
 import time
@@ -12,6 +15,10 @@ from pathlib import Path
 
 mode = sys.argv[1]
 prompt = sys.stdin.read()
+limit_file = os.environ.get("FAKE_LIMIT_FILE")
+limited = mode == "limit" and bool(limit_file) and Path(limit_file).exists()
+if mode == "limit":
+    mode = "ok"
 
 
 def emit(ev):
@@ -25,6 +32,9 @@ if mode == "fail":
 emit({"type": "assistant", "message": {"content": [{"type": "text", "text": "I will implement the steps."},
                                                    {"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "analysis.R"}}]}})
 emit({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "# Reproduction of: …"}]}})
+if limited:
+    emit({"type": "result", "subtype": "success", "is_error": True, "result": f"Claude AI usage limit reached|{os.environ.get('FAKE_RESET') or int(time.time()) + 120}"})
+    sys.exit(1)
 if mode == "slow":
     time.sleep(60)
 TODO = re.compile(r"^(\s*)# TODO\(LLM\):.*$", re.M)

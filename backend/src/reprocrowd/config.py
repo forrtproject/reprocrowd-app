@@ -35,6 +35,10 @@ class AgentProfile(BaseModel):
     effort: str = ""
     timeout_s: int = 7200
     events: Literal["claude-stream-json", "text"] = Field(default="claude-stream-json", description="how to read the agent's stdout as events")
+    usage_limit: list[str] = Field(
+        default_factory=list,
+        description="regexes matched against the job's result events and the last 4 KB of its stdout/stderr to recognise the plan's usage limit; "
+                    "a named group 'epoch' (Unix seconds) or 'time' (such as '3pm' or '3:40pm (Europe/Berlin)') gives the reset time")
 
 
 def expand_argv(argv: list[str], values: dict[str, str]) -> list[str]:
@@ -59,6 +63,12 @@ def _default_agents() -> dict[str, AgentProfile]:
                   "--model", "{model}", "--effort", "{effort}", "--allowedTools", "{tools}"],
             model="sonnet",
             effort="high",
+            usage_limit=[
+                r"usage limit reached\|(?P<epoch>\d{9,11})",  # older Claude Code: "Claude AI usage limit reached|<epoch>"
+                r"(?:hit your (?:\w+ )?limit|limit reached)[^\n]*?resets (?P<time>[^\"\\\n]+?)\s*(?:\\n|\"|$)",  # "5-hour limit reached ∙ resets 3:40pm", "You've hit your session limit · resets 3:40pm (Europe/Berlin)"
+                r"hit your (?:\w+ )?limit",
+                r"usage limit reached",  # "usage limit reached · continues automatically when it resets"
+            ],
         )
     }
 
