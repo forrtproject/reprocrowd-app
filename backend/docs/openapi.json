@@ -13847,6 +13847,18 @@
             ],
             "title": "Events Format"
           },
+          "workdir": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workdir",
+            "description": "the working copy the job runs in, relative to the package (jobs/worktrees/<name>); null: the package folder itself"
+          },
           "result": {
             "anyOf": [
               {

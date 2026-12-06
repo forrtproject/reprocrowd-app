@@ -85,5 +85,7 @@ class Job(Model):
     stdout: str = Field(description="package-relative path of the raw stdout")
     stderr: str
     events_format: Literal["claude-stream-json", "text"]
+    workdir: str | None = Field(default=None, description="the working copy the job runs in, relative to the package "
+                                                          "(jobs/worktrees/<name>); null: the package folder itself")
     result: JobResult | None = None
     error: str | None = None

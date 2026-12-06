@@ -140,6 +140,7 @@ export interface Job {
   exit_code?: number | null;
   stdout: string;
   stderr: string;
+  workdir?: string | null;
   result?:
     | { type: "codegen"; commit_before?: string | null; commit_after?: string | null; changed_files: string[]; todo: TodoStatus; git_note?: string | null }
     | { type: "run"; command: string; log: string; results_file: boolean; output_errors: string[]; output_warnings: string[]; commit_after?: string | null }

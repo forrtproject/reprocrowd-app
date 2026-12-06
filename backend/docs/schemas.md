@@ -871,6 +871,7 @@ jobs/<id>.json
 | `stdout` | string | yes | package-relative path of the raw stdout |
 | `stderr` | string | yes |  |
 | `events_format` | `"claude-stream-json"` \| `"text"` | yes |  |
+| `workdir` | string \| null |  | the working copy the job runs in, relative to the package (jobs/worktrees/<name>); null: the package folder itself |
 | `result` | [CodegenResult](#codegenresult) \| [RunResult](#runresult) \| null |  |  |
 | `error` | string \| null |  |  |
 

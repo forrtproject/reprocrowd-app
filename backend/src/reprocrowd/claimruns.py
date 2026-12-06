@@ -8,8 +8,9 @@ that stage; the job's finish hook (in the job's watcher thread, so with no windo
 succeeded with the claim's rows in results.json. The app ends a record itself (PATCH) when a step it runs fails.
 
 A record left "running" with nothing to advance it (the app or the service went away between steps) is reconciled to
-"interrupted" when read: no job is running in the package, its stage's job (if any) has ended, and it hasn't changed for
-INTERRUPTED_GRACE_S (the app starts the next step within seconds; the grace keeps a poll between steps from misfiring).
+"interrupted" when read: its own stage's job (if any) has ended (other jobs of the package, in other working copies,
+don't count), and it hasn't changed for INTERRUPTED_GRACE_S (the app starts the next step within seconds; the grace
+keeps a poll between steps from misfiring).
 A record whose job is being started (attached, but the git commit before it still running) is never reconciled.
 
 Writes hold the package lock (``pkg.locked()``): a job's finish hook and an API PATCH can arrive together.
@@ -94,8 +95,6 @@ def _stuck(pkg: Package, rec: ClaimRun) -> bool:
     with _starting_guard:
         if _key(pkg, rec.id) in _starting:
             return False  # its job is being started (git commit, sync…): not registered as active yet, but it will be
-    if jobs.active(pkg) is not None:
-        return False
     jid = {"codegen": rec.codegen_job, "run": rec.run_job}.get(rec.stage)
     if jid is None:
         return True

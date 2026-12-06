@@ -49,6 +49,25 @@ def commit(pkg: Package, message: str) -> str | None:
     return head(pkg)
 
 
+def commit_paths(pkg: Package, message: str, paths: list[str]) -> str | None:
+    """Commit only these package-relative paths (new, changed or deleted), whatever else is changed or staged;
+    returns the new short hash, or None if none of them changed. Paths are literal (no globs)."""
+    ensure(pkg)
+    lit = ("--literal-pathspecs",)
+    tracked = set(_git(pkg, *lit, "ls-files", "-z", "--", *paths).stdout.split("\0")) if paths else set()
+    known = [p for p in paths if (pkg.root / p).exists() or p in tracked or any(t.startswith(p.rstrip("/") + "/") for t in tracked)]
+    if not known:
+        return None
+    _git(pkg, *lit, "add", "-A", "--", *known)  # an ignored path is skipped (and reported): its siblings are still added
+    staged = [p for p in _git(pkg, *lit, "diff", "--cached", "--name-only", "-z", "--", *known).stdout.split("\0") if p]
+    if not staged:
+        return None
+    r = _git(pkg, *lit, "commit", "-q", "-m", message, "--", *staged)
+    if r.returncode != 0:
+        raise RuntimeError(f"git commit failed: {r.stderr.strip()}")
+    return head(pkg)
+
+
 def changed_files(pkg: Package, a: str | None, b: str | None) -> list[str]:
     if not a or not b:
         return []
