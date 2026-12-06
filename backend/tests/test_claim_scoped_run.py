@@ -209,3 +209,58 @@ def test_r_runner_scoped(client, pkg):
     assert all(after[t] != before[t] for t in _evidence(claims_["C2"]))
     st = _status(client, P)
     assert st["C1"]["state"] == "reproduced" and st["C2"]["state"] == "not_reproduced"
+
+
+# ---------- in a working copy (worktree) ----------
+
+def _git(root, *args):
+    return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=True).stdout.strip()
+
+
+def _codegen_in_worktree(client, pkg, name="w1"):
+    from reprocrowd import codegen, gitrepo, worktrees
+    from reprocrowd.package import Package
+
+    P, root, claims_ = _two_claims(client, pkg)
+    (root / "prepare.py").write_text("")
+    package = Package(pkg, root)
+    assert gitrepo.commit(package, "script")
+    cr = client.post(P + "/claim-runs", json={"claim": "C1", "settings": {}}).json()
+    wt = worktrees.create(package, name)
+    head = _git(root, "rev-parse", "--short", "HEAD")
+    c1_before = (root / "claims" / "C1.py").read_text()
+    job = codegen.start(package, profile="ok", allow_exec=False, instructions="", claim="C1", claim_run=cr["id"], work=wt)
+    job = wait(client, pkg, job.id)
+    assert job["status"] == "succeeded", job
+    return P, root, claims_, package, wt, cr, job, head, c1_before
+
+
+def test_codegen_in_worktree_leaves_package_untouched(client, pkg):
+    P, root, _, _, wt, cr, job, head, c1_before = _codegen_in_worktree(client, pkg)
+    assert (wt.root / "claims" / "C1.py").read_text() != c1_before
+    assert (root / "claims" / "C1.py").read_text() == c1_before
+    assert _git(root, "rev-parse", "--short", "HEAD") == head
+    assert _git(root, "status", "--porcelain") == ""
+    assert "claims/C1.py" in job["result"]["changed_files"]
+    assert job["workdir"].endswith("jobs/worktrees/w1") or "w1" in job["workdir"]
+    assert (root / "jobs" / job["id"] / "stdout.log").exists()  # the logs stay in the package
+    rec = client.get(f"{P}/claim-runs/{cr['id']}").json()
+    assert rec["stage"] == "codegen" and rec["codegen_job"] == job["id"]
+    assert rec["commit"] == job["result"]["commit_after"] == _git(wt.root, "rev-parse", "--short", "HEAD")
+
+
+def test_scoped_run_in_worktree(client, pkg):
+    from reprocrowd import run
+
+    P, root, claims_, package, wt, cr, cg, _, _ = _codegen_in_worktree(client, pkg)
+    before = (root / "outputs" / "results.json").read_text() if (root / "outputs" / "results.json").exists() else None
+    head = _git(root, "rev-parse", "--short", "HEAD")
+    job = wait(client, pkg, run.start(package, "C1", cr["id"], work=wt).id)
+    assert job["status"] == "succeeded", job
+    assert set(_evidence(claims_["C1"])) <= set(_rows(wt.root))
+    after = (root / "outputs" / "results.json").read_text() if (root / "outputs" / "results.json").exists() else None
+    assert after == before
+    assert _git(root, "rev-parse", "--short", "HEAD") == head
+    rec = client.get(f"{P}/claim-runs/{cr['id']}").json()
+    assert rec["status"] == "succeeded" and rec["run_job"] == job["id"]
+    assert rec["commit"] == cg["result"]["commit_after"]  # the claim run keeps the codegen commit, as in the package

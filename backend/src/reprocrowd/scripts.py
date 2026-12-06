@@ -103,16 +103,18 @@ def _ordered(actions: list) -> list:
 OnModified = Literal["refuse", "keep", "overwrite"]
 
 
-def write(pkg: Package, template_id: str, on_modified: OnModified = "refuse") -> dict[str, Any]:
+def write(pkg: Package, template_id: str, on_modified: OnModified = "refuse", work: Package | None = None) -> dict[str, Any]:
     """Render the template, results_schema.json and analysis_plan.json.
 
     Files edited since they were generated (e.g. implemented by the agent): ``refuse`` (409), ``keep`` them and
-    regenerate everything else (e.g. to update the exports after targets changed), or ``overwrite`` them."""
+    regenerate everything else (e.g. to update the exports after targets changed), or ``overwrite`` them.
+    work: write into this working copy (a worktree of pkg) instead of the package."""
     tpls = templates()
     tpl = tpls.get(template_id)
     if tpl is None:
         raise ApiError(400, "unknown_template", f"no template {template_id!r}; available: {', '.join(tpls)}")
-    jobs.ensure_idle(pkg)
+    jobs.ensure_idle(pkg, work)
+    pkg = work or pkg
     with pkg.locked():
         prev = current_template(pkg)
         if (scope := claims_mod.claim_scope(pkg)) is not None:
