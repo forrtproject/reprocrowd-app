@@ -10,6 +10,8 @@ FAKE_FAIL_CLAIMS (env, comma-separated claim ids): in claims mode, a prompt nami
 FAKE_BREAK_CLAIMS (env, likewise): the agent implements such a claim's file but leaves it raising, so its run fails.
 FAKE_TOUCH_PREPARE_CLAIMS (env, likewise): the agent implements such a claim's file and also edits the preparation file
 (prepare.py / prepare.R), which it must not do once the preparation is implemented.
+FAKE_OUTPUTS_CLAIMS (env, likewise): the agent implements such a claim's file and, as an agent that runs its code does,
+changes outputs/: rewrites outputs/results.json (when there is one) and writes outputs/agent-<id>.txt.
 """
 import json
 import os
@@ -46,6 +48,7 @@ TODO = re.compile(r"^(\s*)# TODO\(LLM\):.*$", re.M)
 named = re.findall(r"^\s+- (\S+?)(?: \(claim \w+\))?: implement", prompt, re.M)
 claim_set = lambda var: {c.strip() for c in os.environ.get(var, "").split(",") if c.strip()}
 fail_claims, break_claims, touch_claims = claim_set("FAKE_FAIL_CLAIMS"), claim_set("FAKE_BREAK_CLAIMS"), claim_set("FAKE_TOUCH_PREPARE_CLAIMS")
+outputs_claims = claim_set("FAKE_OUTPUTS_CLAIMS")
 if any(Path(f).stem in fail_claims for f in named if f.startswith("claims/")):
     print("agent crashed on a listed claim", file=sys.stderr)
     sys.exit(2)
@@ -66,6 +69,12 @@ if any(f.startswith("claims/") for f in named):
                 for prep in (Path("prepare.py"), Path("prepare.R")):
                     if prep.exists():
                         prep.write_text(prep.read_text() + "# edited by the claim's agent\n")
+            if path.stem in outputs_claims:
+                out = Path("outputs")
+                out.mkdir(exist_ok=True)
+                if (out / "results.json").exists():
+                    (out / "results.json").write_text(json.dumps(json.loads((out / "results.json").read_text()), indent=4) + "\n")
+                (out / f"agent-{path.stem}.txt").write_text("written while testing the claim\n")
         path.write_text(text)
     emit({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t2", "name": "Edit", "input": {"file_path": named[-1]}}]}})
     emit({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t2", "content": "ok", "is_error": False}]}})

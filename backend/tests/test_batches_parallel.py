@@ -7,6 +7,8 @@ import threading
 import time
 from datetime import datetime
 
+import pytest
+
 from reprocrowd import apply, batches, claimruns, gitrepo, jobs, scheduler
 from reprocrowd.package import Registry
 
@@ -252,4 +254,99 @@ def test_restart_prunes_worktrees(client, pkg):
     assert b["status"] == "done" and all(c["outcome"] == "succeeded" for c in b["claims"]), b
     assert [len(c["runs"]) for c in b["claims"]] == [2, 2, 1]
     assert sorted(_claim_commits(root)) == ["C1", "C2", "C4"]
+    assert len(_worktrees(root)) == 1
+
+
+def test_outputs_changes_are_allowed(client, pkg, monkeypatch):
+    """An agent that runs its code changes outputs/ (results.json, a new file): allowed; the rows still come from the
+    claim's run, and its new output file reaches the package."""
+    monkeypatch.setenv("FAKE_OUTPUTS_CLAIMS", "C2,C5")
+    P, root = _four(client, pkg, prepared=True)
+    b = _until(client, P, _parallel(client, P)["id"], timeout=120)
+    assert b["status"] == "done" and all(c["outcome"] == "succeeded" for c in b["claims"]), b
+    p = Registry().get(pkg)
+    changed = {c: jobs.load(p, _run(client, P, c_["run"])["codegen_job"]).result.changed_files for c_ in b["claims"] for c in [c_["claim"]]}
+    assert "outputs/agent-C2.txt" in changed["C2"] and "outputs/agent-C5.txt" in changed["C5"], changed
+    assert (root / "outputs" / "agent-C2.txt").exists() and (root / "outputs" / "agent-C5.txt").exists()
+    assert {"T001", "T002", "T005", "T006", "T007"} <= _rows(root)
+    commits = _claim_commits(root)
+    assert "outputs/agent-C2.txt" in commits["C2"][2] and "outputs/agent-C2.txt" not in commits["C5"][2]
+
+
+def test_restart_applies_a_finished_claim(client, pkg, monkeypatch):
+    """A worktree claim's run ends just as the service stops, before the runner applied it: startup applies it (its file,
+    rows and commit reach the package) rather than leaving a succeeded record whose code isn't in the package."""
+    P, root = _four(client, pkg, prepared=True)
+    p = Registry().get(pkg)
+    caught = []
+
+    class Halted(Exception):
+        pass
+
+    def halt(pkg_, rec, cr, wt):  # the runner is halted at the moment it would apply the claim
+        caught.append(cr.id)
+        scheduler.shutdown()
+        raise Halted
+
+    monkeypatch.setattr(scheduler, "_apply", halt)
+    bid = _parallel(client, P, claims=("C2", "C5"))["id"]
+    end = time.monotonic() + 60
+    while not caught and time.monotonic() < end:
+        time.sleep(0.05)
+    assert caught
+    jobs.stop_all(grace=2)
+    end = time.monotonic() + 20
+    while jobs.active_any(p) and time.monotonic() < end:
+        time.sleep(0.05)
+    monkeypatch.undo()
+    rid = caught[0]
+    assert _run(client, P, rid)["status"] == "succeeded" and (root / "jobs" / "worktrees" / rid).exists()
+    claim = _run(client, P, rid)["claim"]
+    assert claim not in _claim_commits(root)
+    scheduler.startup()
+    b = client.get(f"{P}/batches/{bid}").json()
+    assert (b["status"], b["pause_reason"]) == ("paused", "restart"), b
+    item = next(c for c in b["claims"] if c["claim"] == claim)
+    assert (item["state"], item["outcome"]) == ("done", "succeeded"), b
+    commits = _claim_commits(root)
+    assert commits[claim][1] == rid and _run(client, P, rid)["commit"] == commits[claim][0]
+    assert "# implemented" in (root / "claims" / f"{claim}.py").read_text()
+    assert set(_claim_targets(client, P, claim)) <= _rows(root)
+    for c in b["claims"]:  # the other claim: applied likewise if its run had ended, else back in line
+        r = _run(client, P, c["run"])
+        assert (c["state"], r["status"]) in (("done", "succeeded"), ("waiting", "interrupted")), (c, r)
+        if c["state"] == "done":
+            assert c["claim"] in commits
+    assert len(_worktrees(root)) == 1
+
+
+def _claim_targets(client, P, cid):
+    return _evidence(_claim(client, P, cid))
+
+
+def test_failed_apply_leaves_the_package_as_it_was(client, pkg, monkeypatch):
+    """Applying fails after the claim's files were copied and its rows merged (the commit fails): every path it touched is
+    back as HEAD has it, the files it added are gone, the worktree too, and the error is raised."""
+    P, root = _four(client, pkg, prepared=True)
+    p = Registry().get(pkg)
+    held = {}
+    monkeypatch.setattr(apply, "apply_claim", lambda pkg_, wt, rec, prepare: held.setdefault(rec.claim, (wt, rec)) and None)
+    monkeypatch.setenv("FAKE_OUTPUTS_CLAIMS", "C2")  # a new output file too, which the apply would add
+    b = _until(client, P, _parallel(client, P, claims=("C2",))["id"])
+    assert b["status"] == "done" and "C2" in held, b
+    monkeypatch.undo()
+    gitrepo.commit(p, "the package as it is")  # the batch's report: the package is committed before an apply, as in a batch
+    head = gitrepo.head(p)
+    snap = {f: (root / f).read_bytes() for f in _git(root, "ls-files").splitlines() if (root / f).is_file()}
+
+    def boom(*a, **k):
+        raise RuntimeError("commit failed")
+
+    monkeypatch.setattr(gitrepo, "commit_paths", boom)
+    wt, rec = held["C2"]
+    with pytest.raises(RuntimeError, match="commit failed"):
+        apply.apply_claim(p, wt, claimruns.load(p, rec.id), False)
+    assert gitrepo.head(p) == head and _git(root, "status", "--porcelain") == ""
+    assert {f: (root / f).read_bytes() for f in snap} == snap
+    assert not (root / "outputs" / "agent-C2.txt").exists() and "TODO(LLM):" in (root / "claims" / "C2.py").read_text()
     assert len(_worktrees(root)) == 1

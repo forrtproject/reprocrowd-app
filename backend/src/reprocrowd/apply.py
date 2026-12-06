@@ -3,7 +3,8 @@
 Under the package lock (``pkg.locked()``, one per package folder), so two finishing claims never interleave:
 
 1. The coding agent's changes (its codegen job's ``changed_files``, in the worktree) must be within the claim's allowed
-   set: its claim file, the preparation file on the prepare run, and the bookkeeping the jobs redo (``ALWAYS``). Anything
+   set: its claim file, the preparation file on the prepare run, anything under outputs/ (an agent that runs its code
+   changes them; they reach the package only through step 3) and the bookkeeping the jobs redo (``ALWAYS``). Anything
    else fails the claim ("changed files outside its claim: …") and nothing of it is applied: a claim is never graded on
    code that doesn't reach the package.
 2. The claim file (and the preparation file on the prepare run) is copied into the package.
@@ -15,6 +16,9 @@ Under the package lock (``pkg.locked()``, one per package folder), so two finish
    claims.json ``ran`` record of its run.
 5. Only those paths are committed ("Claim C3 (claim run <id>)"), never ``git add -A``; the record's commit becomes it.
 6. The worktree is removed.
+
+If a step from 2 on raises, every path the apply touched is put back as HEAD has it (new files it added are removed),
+so no half-applied claim is left for the next commit to sweep in; then the error is raised.
 
 A claim that was stopped or interrupted is not applied; its worktree is removed.
 """
@@ -32,6 +36,8 @@ from .schemas.claims import ClaimRun
 log = logging.getLogger("reprocrowd.apply")
 ALWAYS = ("datapackage.json", "claims.json", "results_schema.json")  # bookkeeping the jobs rewrite in the worktree
 OUTSIDE = "changed files outside its claim: {paths}"
+OUTPUTS = "outputs/"
+BOOKKEEPING = ["datapackage.json", "claims.json", OUTPUTS]  # committed with the claim's files
 
 
 @dataclass
@@ -54,7 +60,7 @@ def outside(pkg: Package, wt: Package, rec: ClaimRun, prepare: bool) -> list[str
         return []
     changed = getattr(jobs.load(pkg, rec.codegen_job).result, "changed_files", None) or []
     ok = set(_claim_paths(pkg, wt, rec.claim, prepare)) | set(ALWAYS)
-    return sorted(p for p in changed if p not in ok)
+    return sorted(p for p in changed if p not in ok and not p.startswith(OUTPUTS))
 
 
 def apply_claim(pkg: Package, wt: Package, rec: ClaimRun, prepare: bool) -> ApplyResult:
@@ -75,6 +81,33 @@ def _apply(pkg: Package, wt: Package, rec: ClaimRun, prepare: bool) -> ApplyResu
         claimruns.reject(pkg, rec.id, OUTSIDE.format(paths=", ".join(bad)))
         return ApplyResult(applied=False, outside=bad)
     paths = _claim_paths(pkg, wt, rec.claim, prepare)
+    before = _files(pkg, paths)
+    try:
+        return _write(pkg, wt, rec, paths)
+    except BaseException:
+        _rollback(pkg, paths, before)
+        raise
+
+
+def _files(pkg: Package, paths: list[str]) -> set[str]:
+    """The files among `paths` and under outputs/ and the bookkeeping that exist now."""
+    out = {rel for rel in paths + BOOKKEEPING[:2] if pkg.path(rel).is_file()}
+    d = pkg.path("outputs")
+    return out | ({p.relative_to(pkg.root).as_posix() for p in d.rglob("*") if p.is_file()} if d.is_dir() else set())
+
+
+def _rollback(pkg: Package, paths: list[str], before: set[str]) -> None:
+    """Put the paths an apply touches back as HEAD has them (index too) and remove the files it added."""
+    touched = paths + BOOKKEEPING
+    try:
+        gitrepo.reset_paths(pkg, touched)
+        for rel in _files(pkg, paths) - before:
+            pkg.path(rel).unlink(missing_ok=True)
+    except Exception:  # the original error matters more
+        log.exception("rolling back a failed apply in %s failed", pkg.root)
+
+
+def _write(pkg: Package, wt: Package, rec: ClaimRun, paths: list[str]) -> ApplyResult:
     for rel in paths:  # the worktree's version, as the agent left it
         src, dst = wt.path(rel), pkg.path(rel)
         if src.is_file():
@@ -97,7 +130,7 @@ def _apply(pkg: Package, wt: Package, rec: ClaimRun, prepare: bool) -> ApplyResu
         except Exception:  # bookkeeping must not keep the claim's files out of the package
             log.exception("recording claim %s of claim run %s failed", rec.claim, rec.id)
     commit = gitrepo.commit_paths(pkg, f"Claim {rec.claim} (claim run {rec.id})",
-                                  paths + ["datapackage.json", "claims.json", "outputs/"]) or gitrepo.head(pkg)
+                                  paths + BOOKKEEPING) or gitrepo.head(pkg)
     claimruns.applied(pkg, rec.id, commit)
     return ApplyResult(applied=True, commit=commit)
 

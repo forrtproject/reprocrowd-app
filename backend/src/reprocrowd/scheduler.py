@@ -91,8 +91,9 @@ def shutdown() -> None:
 
 def startup(packages: list[Package] | None = None) -> None:
     """Service start: for every package with an active batch (all registered packages by default), claim runs still
-    running end "interrupted" and their claims go back to waiting, leftover worktrees are removed, and the batch is
-    paused (reason "restart"); a batch that was stopping ends stopped."""
+    running end "interrupted" and their claims go back to waiting; a worktree claim that ended but wasn't applied yet is
+    applied; leftover worktrees are removed, and the batch is paused (reason "restart"); a batch that was stopping ends
+    stopped."""
     global _open
     with _guard:
         _open = True
@@ -116,6 +117,11 @@ def _reconcile(pkg: Package) -> None:
             cr = _record(pkg, item.run)
             if cr is not None and cr.status == "running":
                 cr = claimruns.interrupt(pkg, cr.id, "the service stopped while the claim ran")
+            if cr is not None and (wt := worktrees.get(pkg, cr.id)) is not None:
+                # a worktree claim that ended (its run finished as the service stopped) is applied now, as the runner
+                # would have, so its record is never graded on code that isn't in the package; interrupted: discarded
+                _apply(pkg, rec, cr, wt)
+                cr = _record(pkg, cr.id)
             _settle(item, cr.status if cr is not None else "interrupted")
         if gitrepo.available() and gitrepo.has_repo(pkg):
             worktrees.prune(pkg)

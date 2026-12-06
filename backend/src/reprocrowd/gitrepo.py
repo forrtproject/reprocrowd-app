@@ -80,6 +80,18 @@ def restore(pkg: Package, commit: str, paths: list[str]) -> None:
         _checked(pkg, *lit, "checkout", commit, "--", *known)
 
 
+def reset_paths(pkg: Package, paths: list[str]) -> None:
+    """Put these package-relative paths (files or folders) back as HEAD has them, in the index and the working tree;
+    files HEAD doesn't have are unstaged but left on disk. Paths are literal (no globs)."""
+    lit = ("--literal-pathspecs",)
+    staged = [p for p in _checked(pkg, *lit, "diff", "--cached", "--name-only", "-z", "HEAD", "--", *paths).stdout.split("\0") if p]
+    if staged:
+        _checked(pkg, *lit, "reset", "-q", "HEAD", "--", *staged)
+    tracked = [p for p in _checked(pkg, *lit, "ls-files", "-z", "--", *paths).stdout.split("\0") if p]
+    if tracked:
+        _checked(pkg, *lit, "checkout", "HEAD", "--", *tracked)
+
+
 def _checked(pkg: Package, *args: str) -> subprocess.CompletedProcess:
     r = _git(pkg, *args)
     if r.returncode != 0:
