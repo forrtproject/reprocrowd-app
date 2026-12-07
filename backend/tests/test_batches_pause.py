@@ -1,7 +1,7 @@
 """Pause, resume and stop, and the usage limit: the batch pauses, its running claims go back in line ("interrupted", never
 failed) and it resumes on its own at the reset time (or on Resume when the time is unknown)."""
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from reprocrowd import jobs, scheduler
 from reprocrowd.package import Registry
@@ -32,7 +32,8 @@ def test_usage_limit_pauses_and_resumes(client, pkg, monkeypatch, tmp_path):
     (C1's and C4's agents stopped), back in line in their order, their worktrees gone; at the reset the batch resumes and
     all three run again, now succeeding."""
     monkeypatch.setattr(scheduler, "TICK_S", 0.5)
-    reset = int(time.time()) + 15
+    monkeypatch.setattr(scheduler, "RESUME_FLOOR_S", 10, raising=False)  # the agent's reset (a minute away) is the later one
+    reset = int(time.time()) + 60  # far enough that a suspended host can't reach it before the pause is seen
     flag = _limited(monkeypatch, tmp_path, str(reset))
     monkeypatch.setenv("FAKE_WAIT", "3")  # every agent is started before C2's reports the limit
     monkeypatch.setenv("FAKE_SLOW_CLAIMS", "C1,C4")  # their agents are still running then
@@ -51,7 +52,7 @@ def test_usage_limit_pauses_and_resumes(client, pkg, monkeypatch, tmp_path):
     assert len(_worktrees(root)) == 1 and not list((root / "jobs" / "worktrees").iterdir())
     flag.unlink()  # the plan's limit has reset: the agents work again
     monkeypatch.setenv("FAKE_WAIT", "0")
-    b = _until(client, P, bid, done=lambda b: b["status"] != "paused", timeout=30)
+    b = _until(client, P, bid, done=lambda b: b["status"] != "paused", timeout=90)
     assert b["status"] in ("running", "done") and b["pause_reason"] is None and b["resume_at"] is None, b
     b = _until(client, P, bid, timeout=90)
     assert b["status"] == "done", b
@@ -115,3 +116,21 @@ def test_stop_while_paused(client, pkg, monkeypatch):
     assert [(c["claim"], c["state"]) for c in r["claims"]] == [("C1", "done"), ("C2", "waiting"), ("C4", "waiting")]
     time.sleep(1)
     assert {_job_claim(j) for j in _jobs(root)} == {"C1"} and jobs.active_any(Registry().get(pkg)) == []
+
+
+def test_usage_limit_with_a_past_reset_waits(client, pkg, monkeypatch, tmp_path):
+    """Review finding 3: the agent names a reset time already past. The batch doesn't resume at once into the same limit
+    (every claim failing again and adding a run): it stays paused RESUME_FLOOR_S at least."""
+    monkeypatch.setattr(scheduler, "TICK_S", 0.5)
+    monkeypatch.setattr(scheduler, "RESUME_FLOOR_S", 600)  # far beyond any suspension of the host during the test
+    _limited(monkeypatch, tmp_path, str(int(time.time()) - 100))
+    P, root = _three(client, pkg)
+    bid = _create(client, P, settings=LIMIT)["id"]
+    b = _until(client, P, bid, done=lambda b: b["status"] != "running" and b["claims"][0]["state"] == "waiting")
+    assert (b["status"], b["pause_reason"]) == ("paused", "usage_limit"), b
+    limited_at = datetime.fromisoformat(_run(client, P, b["claims"][0]["run"])["finished_at"])  # when the limit was seen
+    assert datetime.fromisoformat(b["resume_at"]) >= limited_at + timedelta(seconds=599), b
+    time.sleep(3)  # several ticks
+    b = client.get(f"{P}/batches/{bid}").json()
+    assert (b["status"], b["pause_reason"]) == ("paused", "usage_limit"), b
+    assert len(b["claims"][0]["runs"]) == 1 and [_job_claim(j) for j in _jobs(root)] == ["C1"], b

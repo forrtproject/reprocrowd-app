@@ -35,7 +35,7 @@ Pause, stop and the usage limit. A paused batch starts no claim; its running cla
 Stop: the runner cancels the running claims' jobs (their records end "stopped") and the batch ends stopped once none
 runs; waiting claims are never started. The usage limit: a batch claim's coding agent that fails is checked against its
 profile's usage-limit patterns (limits.detect, from the job's finish hook, before its record is updated). On a match the
-batch pauses ("usage_limit", resume_at the reset time when the agent gave one) and every running claim's record, the
+batch pauses ("usage_limit", resume_at the reset time when the agent gave one, but RESUME_FLOOR_S from now at the earliest) and every running claim's record, the
 limited one's included, ends "interrupted" ("Paused: will restart", never failed); the runner then cancels the jobs those
 records still have, and each claim goes back to waiting in its place in the line (claims start in their batch order, so
 they are at its front); a worktree claim's worktree is discarded, a package claim's files are restored when it starts
@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from datetime import timedelta
 from typing import Literal
 
 from . import apply, batches, claimruns, codegen, gitrepo, jobs, limits, run, scripts, worktrees
@@ -59,6 +60,7 @@ log = logging.getLogger("reprocrowd.scheduler")
 TICK_S = 5.0
 SOON_S = 0.1  # a claim's job has ended but is still being deregistered: look again shortly
 RESTART = "Paused: will restart"  # the error of a claim run interrupted by the usage limit (its claim starts over)
+RESUME_FLOOR_S = 60  # a usage-limit pause lasts at least this long, even when the agent's reset time is past or now
 
 _guard = threading.Lock()  # guards _runners and _open
 _runners: dict[str, "_Runner"] = {}  # "<package root>::<batch id>" → its runner
@@ -351,7 +353,9 @@ def _usage_limit(pkg: Package, bid: str, rid: str, job: jobs.Job) -> None:
         if rec.status == "stopping":  # the user stopped the batch: the claim ends stopped like the others, not failed
             _end_run(pkg, rid, "stopped", "Stopped by the user.")
             return
-        reset = hit.reset_at
+        # a reset time already past (a wrong clock, a stale message) would resume at once into the same limit, every
+        # running claim failing again and adding a run: the pause lasts RESUME_FLOOR_S at least
+        reset = max(hit.reset_at, now() + timedelta(seconds=RESUME_FLOOR_S)) if hit.reset_at is not None else None
         log.info("batch %s: the coding agent reached the usage limit (%s); resumes at %s", bid, hit.message, reset)
         if rec.status == "running":
             rec.status, rec.pause_reason, rec.resume_at = "paused", "usage_limit", reset
