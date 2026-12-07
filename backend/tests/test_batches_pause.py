@@ -42,9 +42,12 @@ def test_usage_limit_pauses_and_resumes(client, pkg, monkeypatch, tmp_path):
     bid = _parallel(client, P, claims=THREE, settings=LIMIT, concurrency=3)["id"]
     b = _until(client, P, bid, done=lambda b: b["status"] != "running" and all(c["state"] == "waiting" for c in b["claims"]), timeout=60)
     assert (b["status"], b["pause_reason"]) == ("paused", "usage_limit"), b
-    assert datetime.fromisoformat(b["resume_at"]) == datetime.fromtimestamp(reset, timezone.utc)
     assert [(c["claim"], c["state"], c["outcome"]) for c in b["claims"]] == [(c, "waiting", "interrupted") for c in THREE]
     runs = {c["claim"]: _run(client, P, c["run"]) for c in b["claims"]}
+    # the agent's reset time, unless a suspended host reached the limit past it: then RESUME_FLOOR_S after the limit
+    limited_at = min(datetime.fromisoformat(r["finished_at"]) for r in runs.values())
+    expected = max(datetime.fromtimestamp(reset, timezone.utc), limited_at + timedelta(seconds=10))
+    assert abs(datetime.fromisoformat(b["resume_at"]) - expected) <= timedelta(seconds=2), (b["resume_at"], expected)
     assert all((r["status"], r["error"]) == ("interrupted", RESTART) for r in runs.values()), runs  # none failed
     assert [j["status"] for j in _codegen(root, "C2")] == ["failed"]
     assert [j["status"] for c in ("C1", "C4") for j in _codegen(root, c)] == ["cancelled", "cancelled"]
