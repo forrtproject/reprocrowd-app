@@ -7,7 +7,8 @@ Under the package lock (``pkg.locked()``, one per package folder), so two finish
    changes them; they reach the package only through step 3) and the bookkeeping the jobs redo (``ALWAYS``). Anything
    else fails the claim ("changed files outside its claim: …") and nothing of it is applied: a claim is never graded on
    code that doesn't reach the package.
-2. The claim file (and the preparation file on the prepare run) is copied into the package.
+2. The claim file (and the preparation file on the prepare run) is copied into the package; one the worktree doesn't
+   have leaves the package only when the worktree's commits deleted it (never because a checkout was cut short).
 3. The claim's rows are merged into the package's outputs/results.json by Phase 1's rules: the claim's targets only, all
    of them or none (the worktree's run already dropped an incomplete claim's rows). Every file under outputs/ that the
    claim's run added or changed in the worktree (its run job's commit against the one before it) is copied over the
@@ -110,12 +111,13 @@ def _rollback(pkg: Package, paths: list[str], before: set[str]) -> None:
 
 
 def _write(pkg: Package, wt: Package, rec: ClaimRun, paths: list[str]) -> ApplyResult:
+    deleted = _deleted(pkg, wt, paths)
     for rel in paths:  # the worktree's version, as the agent left it
         src, dst = wt.path(rel), pkg.path(rel)
         if src.is_file():
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, dst)
-        elif dst.exists():
+        elif rel in deleted and dst.exists():  # a file merely missing from the worktree (a checkout cut short) stays
             dst.unlink()
     if rec.run_job:
         _merge_rows(pkg, wt, rec.claim, rec.status == "succeeded")
@@ -136,6 +138,16 @@ def _write(pkg: Package, wt: Package, rec: ClaimRun, paths: list[str]) -> ApplyR
                                   paths + BOOKKEEPING) or gitrepo.head(pkg)
     claimruns.applied(pkg, rec.id, commit)
     return ApplyResult(applied=True, commit=commit)
+
+
+def _deleted(pkg: Package, wt: Package, paths: list[str]) -> set[str]:
+    """Those of `paths` that the worktree's own commits deleted: present where the worktree started (its HEAD's merge
+    base with the package's) and gone from its HEAD."""
+    ours, theirs = gitrepo.full_head(pkg), gitrepo.full_head(wt)
+    base = gitrepo.merge_base(wt, theirs, ours) if ours and theirs else None
+    if base is None or not paths:
+        return set()
+    return {rel for status, rel in gitrepo.changes(wt, base, theirs, paths) if status == "D"}
 
 
 def _merge_rows(pkg: Package, wt: Package, claim: str, succeeded: bool) -> None:

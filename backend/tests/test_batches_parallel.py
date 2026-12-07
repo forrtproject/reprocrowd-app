@@ -424,3 +424,53 @@ def test_slow_script_step_is_not_abandoned(client, pkg, monkeypatch):
         return b["status"] in ("done", "stopped")
 
     _one_run_each(client, P, _until(client, P, bid, done=polled, timeout=120))
+
+
+def test_half_checked_out_worktree_deletes_nothing(client, pkg):
+    """Review finding 4: applying a worktree whose checkout was cut short (the claim file missing on disk, never deleted by
+    a commit there) leaves the package's claim file; one the worktree's commits deleted does leave the package."""
+    P, root = _four(client, pkg, prepared=True)
+    p = Registry().get(pkg)
+    gitrepo.commit(p, "the package as it is")
+    for claim, commit_it in (("C2", False), ("C5", True)):
+        rec = claimruns.create(p, claim, {})
+        wt = worktrees.create(p, rec.id)
+        (wt.root / "claims" / f"{claim}.py").unlink()
+        if commit_it:
+            gitrepo.commit(wt, "the agent deleted it")
+        claimruns.patch(p, rec.id, status="failed", error="test")
+        assert apply.apply_claim(p, wt, claimruns.load(p, rec.id), False).applied
+        assert (root / "claims" / f"{claim}.py").exists() == (not commit_it), claim
+    assert "claims/C2.py" in _git(root, "ls-files", "claims").splitlines()
+    assert "claims/C5.py" not in _git(root, "ls-files", "claims").splitlines()
+    assert len(_worktrees(root)) == 1
+
+
+def test_failed_checkout_fails_the_claim_cleanly(client, pkg, monkeypatch):
+    """Review finding 4, through the scheduler: C2's worktree checkout dies; C2 fails, its half-made worktree is gone and
+    the package keeps claims/C2.py; C5 still succeeds."""
+    real = worktrees._git
+    hit = []
+
+    def dying(cwd, *args):  # the checkout dies after datapackage.json, before the claim files
+        if args[0] == "checkout" and not hit:
+            hit.append(cwd)
+            real(cwd, *args)
+            for f in (cwd / "claims").glob("*.py"):
+                f.unlink()
+            raise RuntimeError("git checkout failed: killed")
+        return real(cwd, *args)
+
+    monkeypatch.setattr(worktrees, "_git", dying)
+    P, root = _four(client, pkg, prepared=True)
+    b = _until(client, P, _parallel(client, P, claims=("C2", "C5"), concurrency=2)["id"], timeout=120)
+    assert b["status"] == "done", b
+    out = {c["claim"]: c["outcome"] for c in b["claims"]}
+    failed = next(c for c, o in out.items() if o == "failed")
+    assert sorted(out.values()) == ["failed", "succeeded"], out
+    assert "checkout" in _run(client, P, next(c["run"] for c in b["claims"] if c["claim"] == failed))["error"]
+    assert {f"claims/{c}.py" for c in ("C2", "C5")} <= set(_git(root, "ls-files", "claims").splitlines())
+    assert _git(root, "log", "--diff-filter=D", "--name-only", "--format=", "--", "claims").strip() == ""  # no commit deleted one
+    assert (root / "claims" / f"{failed}.py").exists()
+    assert len(_worktrees(root)) == 1 and not list((root / "jobs" / "worktrees").iterdir())
+

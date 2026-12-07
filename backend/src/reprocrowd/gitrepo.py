@@ -38,6 +38,11 @@ def head(pkg: Package) -> str | None:
     return r.stdout.strip() if r.returncode == 0 else None
 
 
+def full_head(pkg: Package) -> str | None:
+    r = _git(pkg, "rev-parse", "--verify", "-q", "HEAD")
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+
+
 def commit(pkg: Package, message: str) -> str | None:
     """Commit everything; returns the new short hash, or None if nothing changed."""
     ensure(pkg)

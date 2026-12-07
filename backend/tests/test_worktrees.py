@@ -147,3 +147,19 @@ def test_commit_paths_skips_ignored_paths(pkg):
     (pkg.root / "a.txt").write_text("a\n")
     assert gitrepo.commit_paths(pkg, "m", ["a.txt", "jobs/x.log"])
     assert git(pkg.root, "show", "--name-only", "--format=", "HEAD").split() == ["a.txt"]
+
+
+def test_failed_create_leaves_no_worktree(pkg, monkeypatch):
+    """Review finding 4: a checkout that dies part-way leaves no half-made worktree behind."""
+    real = worktrees._git
+
+    def dying(cwd, *args):
+        if args[0] == "checkout":
+            raise RuntimeError("git checkout failed: killed")
+        return real(cwd, *args)
+
+    monkeypatch.setattr(worktrees, "_git", dying)
+    with pytest.raises(RuntimeError, match="checkout"):
+        worktrees.create(pkg, "w1")
+    assert worktrees.get(pkg, "w1") is None and not (pkg.root / "jobs" / "worktrees" / "w1").exists()
+    assert len([l for l in git(pkg.root, "worktree", "list", "--porcelain").splitlines() if l.startswith("worktree ")]) == 1

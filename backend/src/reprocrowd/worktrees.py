@@ -45,10 +45,23 @@ def _global_excludes(pkg: Package) -> str:
 
 
 def create(pkg: Package, name: str) -> Package:
-    """A worktree of the package at HEAD (detached), without a copy of inputs/; a Package rooted there."""
+    """A worktree of the package at HEAD (detached), without a copy of inputs/; a Package rooted there. If any step
+    fails the half-made worktree is removed before the error is raised: a partly checked-out tree must never be taken
+    for a claim's work (an apply would copy its missing files' absence into the package)."""
     wt = _path(pkg, name)
     gitrepo.ensure(pkg)
     wt.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        return _make(pkg, wt)
+    except BaseException:
+        try:
+            remove(pkg, name)
+        except Exception:  # the original error matters more
+            pass
+        raise
+
+
+def _make(pkg: Package, wt: Path) -> Package:
     _git(pkg.root, "worktree", "add", "--no-checkout", "--detach", str(wt), "HEAD")
     _git(wt, "sparse-checkout", "set", "--no-cone", "/*", "!/inputs/")  # per worktree (extensions.worktreeConfig)
     _git(wt, "config", "--worktree", "sparse.expectFilesOutsideOfPatterns", "true")
