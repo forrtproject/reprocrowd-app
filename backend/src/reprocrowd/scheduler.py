@@ -214,6 +214,25 @@ def _tick(rec: ClaimBatch) -> float:
     return TICK_S
 
 
+def _owns(pkg: Package, rid: str) -> bool:
+    """A live runner of this service owns the claim run `rid`: an unfinished batch of the package has it as a running
+    claim's run. Such a record is advanced (and, if the service goes away, reconciled) by the scheduler, so claimruns
+    never takes it for abandoned, however long a step waits (a package a job holds, a slow script step)."""
+    with _guard:
+        bids = [r.bid for k, r in _runners.items() if k.startswith(f"{pkg.root}::") and not r.halted]
+    for bid in bids:
+        try:
+            rec = batches.load(pkg, bid)
+        except ApiError:
+            continue
+        if rec.status in batches.UNFINISHED and any(c.state == "running" and c.run == rid for c in rec.claims):
+            return True
+    return False
+
+
+claimruns.owned = _owns
+
+
 def _record(pkg: Package, rid: str | None) -> ClaimRun | None:
     if rid is None:
         return None
@@ -332,11 +351,12 @@ def _usage_limit(pkg: Package, bid: str, rid: str, job: jobs.Job) -> None:
         if rec.status == "stopping":  # the user stopped the batch: the claim ends stopped like the others, not failed
             _end_run(pkg, rid, "stopped", "Stopped by the user.")
             return
-        log.info("batch %s: the coding agent reached the usage limit (%s); resumes at %s", bid, hit.message, hit.reset_at)
+        reset = hit.reset_at
+        log.info("batch %s: the coding agent reached the usage limit (%s); resumes at %s", bid, hit.message, reset)
         if rec.status == "running":
-            rec.status, rec.pause_reason, rec.resume_at = "paused", "usage_limit", hit.reset_at
-        elif rec.pause_reason == "usage_limit" and hit.reset_at is not None:  # another claim hit it too: the later reset
-            rec.resume_at = max(rec.resume_at or hit.reset_at, hit.reset_at)
+            rec.status, rec.pause_reason, rec.resume_at = "paused", "usage_limit", reset
+        elif rec.pause_reason == "usage_limit" and reset is not None:  # another claim hit it too: the later reset
+            rec.resume_at = max(rec.resume_at or reset, reset)
         # (paused by the user: stays so, and resumes on Resume)
         for item in rec.claims:
             if item.state == "running" and item.run:
@@ -397,8 +417,8 @@ def _start_next(pkg: Package, rec: ClaimBatch) -> bool:
     item, prepare = _prepare_gate(pkg, rec, waiting, running)
     if item is None:
         return False
-    if (prepare or not _in_worktree(rec, item.claim)) and jobs.active(pkg) is not None:
-        return False  # it runs in the package, which a job holds (one started before the batch); a worktree claim waits in its script step
+    if jobs.active(pkg) is not None:
+        return False  # a job holds the package (one started before the batch): a package claim runs there, a worktree claim's script step commits it
     _restore(pkg, rec, item)
     with pkg.locked():
         fresh = batches.load(pkg, rec.id)

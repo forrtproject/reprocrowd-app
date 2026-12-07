@@ -9,7 +9,7 @@ from datetime import datetime
 
 import pytest
 
-from reprocrowd import apply, batches, claimruns, gitrepo, jobs, scheduler
+from reprocrowd import apply, batches, claimruns, gitrepo, jobs, scheduler, worktrees
 from reprocrowd.package import Registry
 
 from test_batches_serial import SETTINGS, _batch_ends, _create, _ends, _job_claim, _jobs, _run, _three, _until  # noqa: F401 (_batch_ends: autouse)
@@ -371,3 +371,56 @@ def test_rerun_updates_its_figure(client, pkg, monkeypatch):
     assert "outputs/fig_C2.png" in _git(root, "show", "--name-only", "--format=", sha).splitlines()
     assert _git(root, "show", f"{sha}:outputs/fig_C2.png") == "v2"
     assert len(_worktrees(root)) == 1
+
+
+def _one_run_each(client, P, b):
+    """Every claim of the batch ran once, and no claim run of the package says interrupted."""
+    assert b["status"] == "done" and all(c["outcome"] == "succeeded" for c in b["claims"]), b
+    assert [len(c["runs"]) for c in b["claims"]] == [1] * len(b["claims"]), b
+    runs = client.get(P + "/claim-runs").json()
+    runs = runs.get("items", runs) if isinstance(runs, dict) else runs
+    assert not [r for r in runs if (r.get("item", r))["status"] == "interrupted"], runs
+
+
+def test_busy_package_holds_worktree_claims(client, pkg, monkeypatch):
+    """Review finding 2: a job already runs in the package when a parallel batch starts. No worktree claim's run begins
+    while it runs (its script step commits the package), and none is taken for abandoned: one run each, none interrupted."""
+    from reprocrowd import codegen
+    monkeypatch.setattr(scheduler, "TICK_S", 0.5)
+    monkeypatch.setattr(claimruns, "INTERRUPTED_GRACE_S", 1)
+    P, root = _four(client, pkg, prepared=True)
+    p = Registry().get(pkg)
+    busy = codegen.start(p, profile="slow", allow_exec=False, instructions="")
+    bid = _parallel(client, P, claims=("C2", "C5"))["id"]
+    end = time.monotonic() + 4  # several grace periods while the package is busy
+    while time.monotonic() < end:
+        for c in client.get(f"{P}/batches/{bid}").json()["claims"]:
+            for r in c["runs"]:
+                assert _run(client, P, r)["status"] != "interrupted"
+        time.sleep(0.2)
+    jobs.cancel(p, busy.id)
+    b = _until(client, P, bid, timeout=120)
+    _one_run_each(client, P, b)
+    busy_end = _ends(jobs.load(p, busy.id).model_dump(mode="json"))
+    assert all(datetime.fromisoformat(j["created_at"]) > busy_end for j in _jobs(root) if j["id"] != busy.id)
+    runs = [_run(client, P, c["run"]) for c in b["claims"]]  # nor did their claim runs begin while it ran
+    assert all(datetime.fromisoformat(r["created_at"]) > busy_end for r in runs), (busy_end, runs)
+
+
+def test_slow_script_step_is_not_abandoned(client, pkg, monkeypatch):
+    """Review finding 2: a worktree claim's script step (the package commit and the worktree checkout) that outlasts the
+    grace period is not taken for abandoned when its record is read meanwhile (as the app's poll reads it)."""
+    monkeypatch.setattr(scheduler, "TICK_S", 0.5)
+    monkeypatch.setattr(claimruns, "INTERRUPTED_GRACE_S", 1)
+    real = worktrees.create
+    monkeypatch.setattr(worktrees, "create", lambda pkg_, name: time.sleep(3) or real(pkg_, name))
+    P, root = _four(client, pkg, prepared=True)
+    bid = _parallel(client, P, claims=("C2", "C5"))["id"]
+
+    def polled(b):
+        for c in b["claims"]:
+            for r in c["runs"]:
+                _run(client, P, r)
+        return b["status"] in ("done", "stopped")
+
+    _one_run_each(client, P, _until(client, P, bid, done=polled, timeout=120))

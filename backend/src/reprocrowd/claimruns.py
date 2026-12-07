@@ -11,7 +11,8 @@ A record left "running" with nothing to advance it (the app or the service went 
 "interrupted" when read: its own stage's job (if any) has ended (other jobs of the package, in other working copies,
 don't count), and it hasn't changed for INTERRUPTED_GRACE_S (the app starts the next step within seconds; the grace
 keeps a poll between steps from misfiring).
-A record whose job is being started (attached, but the git commit before it still running) is never reconciled.
+A record whose job is being started (attached, but the git commit before it still running) is never reconciled, nor is
+one a batch owns (``owned``, set by scheduler.py: a live runner advances it, and reconciles it after a restart).
 
 Writes hold the package lock (``pkg.locked()``): a job's finish hook and an API PATCH can arrive together.
 """
@@ -40,6 +41,7 @@ FOLDER = "jobs/claim-runs"
 _ID = re.compile(r"^cr-\d{8}-\d{6}-[0-9a-f]{4}$")
 _starting: set[str] = set()  # "<package root>::<record id>" of records whose job is being started (in memory: a dead service clears it)
 _starting_guard = threading.Lock()
+owned: Callable[[Package, str], bool] = lambda pkg, rid: False  # a batch's runner owns the record (scheduler.py sets it)
 
 
 def _key(pkg: Package, rid: str) -> str:
@@ -95,6 +97,8 @@ def _stuck(pkg: Package, rec: ClaimRun) -> bool:
     with _starting_guard:
         if _key(pkg, rec.id) in _starting:
             return False  # its job is being started (git commit, sync…): not registered as active yet, but it will be
+    if owned(pkg, rec.id):
+        return False  # a batch's runner advances it
     jid = {"codegen": rec.codegen_job, "run": rec.run_job}.get(rec.stage)
     if jid is None:
         return True
