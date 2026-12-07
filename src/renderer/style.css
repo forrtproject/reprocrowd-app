@@ -584,7 +584,25 @@ body.view-library .lib-header { padding-right: 96px; }
 .rv-tabs { display: flex; align-items: flex-end; gap: 2px; padding: 8px 8px 0; background: var(--surface-3); border-bottom: 1px solid var(--border); overflow-x: auto; }
 .rv-tab { display: flex; align-items: center; gap: 7px; padding: 6px 10px; border: 0; border-radius: 8px 8px 0 0; background: var(--surface-2); color: var(--ink-soft); max-width: 260px; white-space: nowrap; cursor: pointer; font: inherit; }
 .rv-tab.on { background: var(--panel); color: var(--ink); font-weight: 600; }
-.rv-tab.queued { cursor: default; opacity: .75; }
+.rv-tab.rv-new:disabled { color: var(--muted); cursor: not-allowed; }
+.rv-tab.rv-wait { background: transparent; color: var(--muted); border: 1px dashed var(--border); border-bottom: 0; }
+.rv-tab.rv-wait summary { display: flex; align-items: center; gap: 7px; color: inherit; font-size: inherit; list-style: none; }
+.rv-tab.rv-wait summary::-webkit-details-marker { display: none; }
+.rv-wait-list li { display: flex; align-items: center; gap: 6px; padding: 4px 6px; font-size: 12.5px; color: var(--ink-soft); white-space: nowrap; }
+.rv-wait-list .rv-wait-text { flex: 1; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.rv-wait-list button.link { width: auto; flex: none; padding: 0 4px; color: var(--accent); }
+.rv-wait .rv-menu-body { min-width: 380px; cursor: default; }
+.rv-batch { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 8px 12px; background: var(--surface-2); border-bottom: 1px solid var(--border); font-size: 12.5px; }
+.rv-batch.paused { background: var(--caution-soft); border-bottom-color: var(--caution-line); }
+.rv-batch.paused .rv-batch-head { color: var(--caution); }
+.rv-batch-sub { color: var(--muted); }
+.rv-batch button { padding: 3px 10px; font-size: 12px; }
+.rv-batch .rv-x { padding: 0 4px; font-size: 15px; }
+.rv-bar { display: flex; width: 120px; height: 4px; border-radius: 4px; overflow: hidden; background: var(--line-soft); flex: none; }
+.rv-bar i { display: block; height: 100%; }
+.rv-bar .b-done { background: var(--ok); }
+.rv-bar .b-run { background: #d97706; }
+.lock-banner { margin: 0; flex: none; padding: 8px 12px; border-radius: 8px; background: var(--caution-soft); border: 1px solid var(--caution-line); color: var(--caution); font-weight: 600; }
 .rv-label { overflow: hidden; text-overflow: ellipsis; }
 .rv-x { border: 0; background: none; padding: 0 2px; color: var(--muted); cursor: pointer; font: inherit; }
 .rv-tab.rv-new { background: transparent; color: var(--accent); font-weight: 600; }
@@ -593,6 +611,8 @@ body.view-library .lib-header { padding-right: 96px; }
 .rv-dot.d-ok { background: var(--ok); }
 .rv-dot.d-bad { background: var(--warn); }
 .rv-dot.d-q { background: var(--line-no); }
+.rv-dot.d-pause { background: #d97706; }
+.rv-dot.d-stop { background: var(--muted); }
 .rv-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 8px 14px; border-bottom: 1px solid var(--border); }
 .rv-claim { color: var(--ink-soft); }
 .rv-stages { display: flex; gap: 4px; font-size: 11.5px; }
@@ -600,6 +620,7 @@ body.view-library .lib-header { padding-right: 96px; }
 .rv-stages .stg.done { background: var(--ok-soft); color: var(--ok); }
 .rv-stages .stg.now { background: var(--caution-strong); color: var(--caution); font-weight: 600; }
 .rv-stages .stg.fail { background: var(--warn-soft); color: var(--warn); font-weight: 600; }
+.rv-stages .stg.halt { background: var(--caution-soft); color: var(--caution); font-weight: 600; }
 .rv-stages .stg.skip { background: transparent; border: 1px dashed var(--border); }
 .rv-menu { position: relative; }
 .rv-menu summary { cursor: pointer; color: var(--accent); font-size: 12.5px; }
@@ -609,6 +630,7 @@ body.view-library .lib-header { padding-right: 96px; }
 .rv-list button:hover { background: var(--hover); }
 .rv-list button.on { background: var(--accent-soft); }
 .rv-error { padding: 6px 14px; background: var(--warn-soft); color: var(--warn-ink); border-bottom: 1px solid var(--border); white-space: pre-wrap; }
+.rv-error.halt { background: var(--caution-soft); color: var(--caution); }
 .rv-empty { padding: 12px 14px; }
 .rv-body { display: grid; grid-template-columns: 1fr 1.25fr; height: 62vh; min-height: 360px; }
 .rv-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }

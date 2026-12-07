@@ -97,13 +97,23 @@ model = "fake-agent-1"
 [agent.profiles.slow]
 argv = ["${py}", "${path.join(CLI_TESTS, "fake_agent.py")}", "slow", "--tools", "{tools}"]
 model = "fake-agent-1"
+
+[agent.profiles.limit]
+argv = ["${py}", "${path.join(CLI_TESTS, "fake_agent.py")}", "limit", "--tools", "{tools}"]
+model = "fake-agent-1"
+usage_limit = [${String.raw`'usage limit reached\|(?P<epoch>\d{9,11})', 'usage limit reached'`}]
 `);
+// The limit agent reports the usage limit while this file exists, with a reset far away (it never resumes on its own).
+const LIMIT_FILE = path.join(userData, "usage-limit-now");
 fs.writeFileSync(path.join(userData, "settings.json"), JSON.stringify({ packagesRoot, checkUpdates: false, zenodo: { sandbox: true, creator: { name: "Doe, Jane", orcid: "0000-0002-1825-0097", affiliation: "" } } }));
 
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "ELECTRON_RUN_AS_NODE"));
 // APP_EXECUTABLE: check a packaged build instead (e.g. dist/linux-unpacked/reprocrowd-app).
 const exe = process.env.APP_EXECUTABLE;
-const app = await electron.launch({ ...(exe ? { executablePath: path.resolve(exe), args: [] } : { args: [APP] }), env: { ...env, REPROCROWD_USER_DATA: userData, REPROCROWD_MULTI_INSTANCE: "1", REPROCROWD_UPDATE_SERVER: ZURL } });
+const app = await electron.launch({
+  ...(exe ? { executablePath: path.resolve(exe), args: [] } : { args: [APP] }),
+  env: { ...env, REPROCROWD_USER_DATA: userData, REPROCROWD_MULTI_INSTANCE: "1", REPROCROWD_UPDATE_SERVER: ZURL, FAKE_LIMIT_FILE: LIMIT_FILE, FAKE_RESET: String(Math.floor(Date.now() / 1000) + 6 * 3600) },
+});
 let win = await app.firstWindow();
 const errors = [];
 const watch = (w) => {
@@ -709,9 +719,9 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await win.click(".dlg-launch #rl-run");
   await win.waitForSelector(".dlg-confirm button[value=anyway]", { timeout: 30_000 });
   await win.click(".dlg-confirm button[value=anyway]");
-  // the batch's first claim gets a tab as it starts (the window's own queued tabs are gone; the backend's batch tabs come later)
+  // the batch's bar, and a tab for its first claim as it starts
+  await win.waitForSelector("#rv-batch", { timeout: 30_000 });
   await win.waitForFunction(() => !!document.querySelector("#rv-tabs .rv-tab[data-run] .rv-dot"), undefined, { timeout: 30_000 });
-  await win.waitForSelector("#rv-stop-queue", { timeout: 30_000 });
   assert.equal(await win.locator("#rv-stop").count(), 0, "no Stop this claim in a live tab during a batch");
   await shot("04g-queue");
   const queueRuns = async () => (await P("/claim-runs")).data.filter((r) => !beforeQ.has(r.id));
@@ -761,7 +771,7 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await P(`/jobs/${busy.id}`, "DELETE");
   await settled(busy.id);
 
-  step("a live tab during a batch: no Stop this claim; Stop queue stops the batch");
+  step("a live tab during a batch: no Stop this claim; the batch bar's Stop stops the batch");
   await win.click("#rv-tabs .rv-new");
   await win.waitForSelector(".dlg-launch");
   await win.check(".dlg-launch input[data-claim=C1]");
@@ -770,9 +780,10 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await win.click(".dlg-launch #rl-run");
   await win.waitForSelector(".dlg-confirm button[value=anyway]", { timeout: 30_000 });
   await win.click(".dlg-confirm button[value=anyway]");
-  await win.waitForFunction(() => !!document.querySelector("#rv-tabs .rv-tab.on[data-run] .rv-dot.d-run") && !!document.querySelector("#rv-stop-queue"), undefined, { timeout: 60_000 });
+  await win.waitForFunction(() => !!document.querySelector("#rv-tabs .rv-tab.on[data-run] .rv-dot.d-run") && !!document.querySelector("#rv-batch [data-batch-act=stop]"), undefined, { timeout: 60_000 });
   assert.equal(await win.locator("#rv-stop").count(), 0, "no Stop this claim in a live tab during a batch");
-  await win.click("#rv-stop-queue");
+  assert.equal(await win.locator("#rv-stop-queue").count(), 0, "Stop queue is gone");
+  await win.click("#rv-batch [data-batch-act=stop]");
   await until("the batch is stopped", async () => (await P("/batches")).data[0].status === "stopped", 180);
   await until("the claim's run ended", async () => (await P("/claim-runs")).data.some((r) => !before7.has(r.id) && r.status !== "running"), 180);
 
@@ -799,6 +810,143 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await win.waitForSelector('#rv-ftabs [data-path="claims/C1.py"]');
   await until("the claim's own code in the code panel", async () => (await codeText()).trimEnd() === ownC1.trimEnd());
 
+  const LOCK = "A batch is in progress — stop it to edit.";
+  const ID = /^C\d+(\.\d+)?$/;
+  const labels = () => win.locator(".rv-tab .rv-label").allInnerTexts();
+  /** Launch the ticked claims from the Runs view's + tab (the data check answered), with only `claims` ticked. */
+  const launchFromTab = async (claims, setup) => {
+    await win.waitForSelector("#rv-tabs .rv-new:not([disabled])", { timeout: 60_000 });
+    await win.click("#rv-tabs .rv-new");
+    await win.waitForSelector(".dlg-launch");
+    for (const box of await win.locator(".dlg-launch input[data-claim]:checked").all()) await box.uncheck();
+    for (const c of claims) await win.check(`.dlg-launch input[data-claim=${c}]`);
+    await setup();
+    await win.click(".dlg-launch #rl-run");
+    await win.waitForSelector(".dlg-confirm button[value=anyway]", { timeout: 30_000 });
+    await win.click(".dlg-confirm button[value=anyway]");
+  };
+
+  step("a parallel batch: 3 claims, 2 at a time, ID tabs, a waiting tab, the edit lock");
+  {
+    const c1 = (await P("/claims/C1")).data.item;
+    const made = (await P("/claims", "POST", { text: "A third claim to run.", refs: c1.refs, method: c1.method, evidence: c1.evidence })).data;
+    const third = (made.item ?? made).id;
+    await P(`/claims/${third}`, "PATCH", { checked: true });
+    await win.locator("#route button").nth(0).click(); // reload the claims step (the new claim is ticked)
+    await win.locator("#route button").nth(2).click();
+    await win.click("#cl-view [data-view=runs]");
+    await launchFromTab(["C1", "C2", third], async () => {
+      await win.click(".dlg-launch [data-mode=parallel]");
+      await win.fill(".dlg-launch input[name=concurrency]", "2");
+      await win.selectOption(".dlg-launch select[name=profile]", "fake"); // the launcher remembers the slow one from before
+    });
+    const bar = await (await win.waitForFunction(() => document.querySelector("#rv-batch[data-status=running] .rv-batch-text")?.textContent, undefined, { timeout: 30_000 })).jsonValue();
+    assert.match(bar, /^Running 3 claims · 2 at a time · \d+ done · \d+ running · \d+ waiting$/, bar);
+    assert.equal((await win.locator("#rv-batch [data-batch-act]").allInnerTexts()).join(" · "), "Pause · Stop");
+    // the lock: the banner, and an edit refused with the same words
+    assert.equal((await win.locator("#rp-lock").innerText()).trim(), LOCK);
+    await assert.rejects(P("/claims/C1", "PATCH", { notes: "edited during the batch" }), (e) => e.message.includes(LOCK) && e.message.includes("batch_running"));
+    assert.ok(await win.locator("#rv-tabs .rv-new").isDisabled(), "Run claims… is disabled while the batch runs");
+    // paused while two claims run, the third waits (deterministically): the waiting tab; Resume goes on
+    const id = (await P("/batches")).data[0].id;
+    await until("two claims running", async () => (await P(`/batches/${id}`)).data.claims.filter((c) => c.state === "running").length === 2, 1200);
+    await P(`/batches/${id}:pause`, "POST", {});
+    assert.equal((await P(`/batches/${id}`)).data.claims.filter((c) => c.state === "waiting").length, 1);
+    await win.waitForSelector("#rv-batch[data-status=paused]", { timeout: 30_000 });
+    assert.match(await win.locator("#rv-batch .rv-batch-text").innerText(), /^Paused · /);
+    assert.equal((await win.locator("#rv-batch [data-batch-act]").allInnerTexts()).join(" · "), "Resume · Stop");
+    await win.waitForFunction(() => document.querySelector("#rv-waiting summary")?.textContent?.trim() === "1 waiting ▾", undefined, { timeout: 30_000 });
+    assert.ok((await win.locator("#rv-tabs .rv-tab[data-run] .rv-dot.d-run").count()) <= 2);
+    await shot("04h-parallel-paused");
+    await win.click("#rv-batch [data-batch-act=resume]");
+    await until("the batch resumed", async () => (await P(`/batches/${id}`)).data.status !== "paused", 100);
+    let maxRunning = 0;
+    for (let i = 0; ; i++) {
+      const running = await win.locator("#rv-tabs .rv-tab[data-run] .rv-dot.d-run").count();
+      maxRunning = Math.max(maxRunning, running);
+      assert.ok(running <= 2, `at most 2 tabs run at once (${running})`);
+      for (const l of await labels()) assert.match(l.trim(), ID, `a tab is labelled by its claim's ID only: ${l}`);
+      const b = (await P("/batches")).data[0];
+      if (b.status === "done") break;
+      assert.ok(i < 1500, `the parallel batch ended (${JSON.stringify(b)})`);
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    assert.ok(maxRunning >= 1, "the running tabs were seen");
+    const b = (await P("/batches")).data[0];
+    assert.equal(b.mode, "parallel");
+    assert.equal(b.concurrency, 2);
+    // in the claims' order (the claim added by hand comes first)
+    assert.deepEqual(b.claims.map((c) => [c.claim, c.outcome]).sort(), [["C1", "succeeded"], ["C2", "succeeded"], [third, "succeeded"]].sort(), JSON.stringify(b));
+    await win.waitForSelector("#rv-batch[data-status=done]", { timeout: 30_000 });
+    await until("the lock banner gone", async () => (await win.locator("#rp-lock").count()) === 0, 100);
+    assert.equal(await win.locator("#rv-waiting").count(), 0, "no claim waits");
+    for (const c of b.claims) await win.waitForSelector(`#rv-tabs .rv-tab[data-run="${c.run}"] .rv-dot.d-ok`, { timeout: 30_000 });
+    const ls = await labels();
+    assert.ok(ls.length >= 3 && ls.every((l) => ID.test(l.trim())), `ID labels only: ${ls}`);
+    assert.equal(await win.locator(`#rv-tabs .rv-tab[data-run="${b.claims.find((c) => c.claim === "C1").run}"]`).getAttribute("title"), c1.text, "the tooltip is the claim's text");
+    await shot("04h-parallel-batch");
+    // the claims view shows each claim's result
+    await win.click("#cl-view [data-view=review]");
+    for (const c of ["C1", "C2", third])
+      await win.waitForFunction((id) => /^(Reproduced|Partly reproduced|Not reproduced)/.test(document.querySelector(`.cl-tree .cl-item[data-id="${id}"] .pill`)?.textContent ?? ""), c, { timeout: 30_000 });
+    await win.click("#cl-view [data-view=runs]");
+  }
+
+  step("usage limit: the batch pauses until the reset; the lock on every step; Stop ends it");
+  {
+    fs.writeFileSync(LIMIT_FILE, "");
+    await launchFromTab(["C1"], async () => {
+      await win.click(".dlg-launch [data-mode=serial]");
+      await win.selectOption(".dlg-launch select[name=profile]", "limit");
+    });
+    const bar = await (await win.waitForFunction(() => document.querySelector("#rv-batch[data-status=paused] .rv-batch-text")?.textContent, undefined, { timeout: 120_000 })).jsonValue();
+    assert.match(bar, /^Paused: usage limit — resumes at \d{1,2}:\d{2} (AM|PM) · /, bar);
+    assert.equal((await win.locator("#rv-batch [data-batch-act]").allInnerTexts()).join(" · "), "Resume now · Stop");
+    const b = (await P("/batches")).data[0];
+    assert.equal(b.pause_reason, "usage_limit", JSON.stringify(b));
+    // C1's run was interrupted (never failed): its tab says it restarts; C1 waits again
+    await win.waitForSelector(`#rv-tabs .rv-tab[data-run="${b.claims[0].run}"][title="Paused: will restart"] .rv-dot.d-pause`, { timeout: 30_000 });
+    await win.click(`#rv-tabs .rv-tab[data-run="${b.claims[0].run}"] .rv-label`);
+    await win.waitForSelector(`#rv-tabs .rv-tab.on[data-run="${b.claims[0].run}"]`);
+    await win.waitForSelector(".rv-stages .stg.halt");
+    assert.equal(await win.locator(".rv-stages .stg.fail").count(), 0, "the interrupted run is not shown failed");
+    assert.equal((await win.locator("#rv-waiting summary").innerText()).trim(), "1 waiting ▾");
+    await win.click("#rv-waiting summary");
+    assert.equal((await win.locator("#rv-waiting [data-take]").allInnerTexts()).map((t) => t.trim()).join(), "Take out of the batch");
+    await win.click("#rv-waiting summary");
+    assert.equal(await win.locator("#rv-stop").count(), 0, "no Stop this claim while a batch is active");
+    await shot("04i-usage-limit");
+    // the lock: the banner on every step, the claim's controls disabled, and an edit that gets through refused
+    await win.locator("#route button").nth(0).click();
+    assert.equal((await win.waitForSelector("#rp-lock")) && (await win.locator("#rp-lock").innerText()).trim(), LOCK);
+    await win.locator("#route button").nth(2).click();
+    await win.click("#cl-view [data-view=review]");
+    await win.locator(".cl-tree .cl-item[data-id=C1]").click();
+    await win.waitForSelector(".cl-detail textarea[data-claim=C1][data-f=notes][disabled]");
+    assert.equal((await win.locator("#rp-lock").innerText()).trim(), LOCK);
+    assert.ok(await win.locator(".cl-detail input[data-claim=C1][data-f=checked]").isDisabled());
+    assert.ok(await win.locator(".cl-detail button[data-act=run]").isDisabled());
+    assert.ok(await win.locator("#cl-extract").isDisabled());
+    // a window that had drawn the claim before the batch started: its edit is refused, saying why
+    await win.evaluate(() => {
+      const t = document.querySelector(".cl-detail textarea[data-claim=C1][data-f=notes]");
+      t.disabled = false;
+      t.value = "edited during the batch";
+      t.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await win.waitForSelector(".dlg-error");
+    assert.match(await win.locator(".dlg-error").innerText(), new RegExp(LOCK));
+    await win.click(".dlg-error button.primary");
+    assert.notEqual((await P("/claims/C1")).data.item.notes, "edited during the batch");
+    await win.click("#cl-view [data-view=runs]");
+    await win.click("#rv-batch [data-batch-act=stop]");
+    await until("the batch is stopped", async () => (await P("/batches")).data[0].status === "stopped", 300);
+    await win.waitForSelector("#rv-batch[data-status=stopped]", { timeout: 30_000 });
+    await until("the lock banner gone", async () => (await win.locator("#rp-lock").count()) === 0, 100);
+    assert.equal((await P(`/claim-runs/${b.claims[0].run}`)).data.status, "interrupted", "an interrupted run is never failed");
+    fs.rmSync(LIMIT_FILE);
+  }
+
   await win.click("#cl-view [data-view=review]");
   await win.waitForSelector(".cl-tree .cl-item[data-id=C1]");
 
@@ -807,6 +955,8 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   step("report, ZIP and deposit (step 4)");
   assert.match(await win.locator(".cols-report .hint").first().innerText(), /tolerance 10 %, as set in step 3 \(Claims\)/);
   await win.click("#rp-report");
+  // the batches built a report already, so its Show file is there: wait for this one to be written before the ZIP
+  await win.waitForSelector("#rp-report:not([disabled])", { timeout: 60_000 });
   await win.waitForSelector("#rp-report-show", { timeout: 60_000 });
   await win.click("#rp-zip");
   await win.waitForSelector("#rp-zip-show", { timeout: 60_000 });

@@ -1,11 +1,13 @@
 // The numbered workflow: four reproduction steps (paper, inputs, claims, report), each backed by the ReproCrowd
 // backend. A step loads what it shows from the backend (load), then draws it (draw); the wizard runs them in that
-// order, drops stale loads, and polls steps that watch long-running jobs. The route in the header shows where you are; Back and Next in
+// order, drops stale loads, and polls steps that watch long-running jobs. While a batch of claims runs (the backend
+// locks the package against edits meanwhile), every step shows the lock banner, and the batch is polled whatever the step. The route in the header shows where you are; Back and Next in
 // the footer move between the steps.
-import { isBackendDown, type Info } from "../api";
+import { ApiError, isBackendDown, pkg, type Info } from "../api";
 import type { UiState } from "../state";
-import type { Document, PackageSummary } from "../types";
+import type { ClaimBatch, Document, PackageSummary } from "../types";
 import { $, esc, showError } from "../util";
+import { counts, isActive, LOCKED } from "./batchbar";
 import { ClaimsStep } from "./claims";
 import { InputsStep } from "./inputs";
 import { ReportStep } from "./report";
@@ -43,6 +45,10 @@ export class Wizard {
   private seq = 0;
   private drawnStep = -1;
   private started = false;
+  /** The package's latest batch of claims (…/batches, newest first), read at each render and polled while active. */
+  batch?: ClaimBatch;
+  /** A poll tick is in progress (a slow one doesn't overlap the next). */
+  private ticking = false;
 
   /** Uses the page's #route (header), #rp-body, #rp-back and #rp-next (footer). */
   constructor(readonly app: AppContext) {
@@ -86,7 +92,7 @@ export class Wizard {
     this.drawNav();
     if (this.drawnStep !== i) this.body.innerHTML = `<p class="muted pad">Loading…</p>`;
     try {
-      await s.load();
+      await Promise.all([s.load(), this.refreshBatch().catch(() => false)]);
     } catch (e) {
       if (seq !== this.seq) return;
       this.body.innerHTML = isBackendDown(e)
@@ -106,6 +112,7 @@ export class Wizard {
     const top = this.body.scrollTop;
     this.drawNav();
     this.steps[i].draw(this.body);
+    this.drawLock();
     if (same) this.body.scrollTop = top;
     this.drawnStep = i;
     this.managePolling();
@@ -126,12 +133,66 @@ export class Wizard {
     clearInterval(this.pollTimer);
     this.pollTimer = undefined;
     const s = this.steps[this.step];
-    if (!this.started || !s.poll) return;
+    if (!this.started || (!s.poll && !this.batchActive)) return;
     const ms = s.pollMs?.() ?? 3000;
     const i = this.step;
-    this.pollTimer = window.setInterval(() => {
-      if (this.step === i) s.poll!().catch(() => {});
+    this.pollTimer = window.setInterval(async () => {
+      if (this.step !== i || this.ticking) return;
+      this.ticking = true;
+      try {
+        if (this.batchActive && !(await this.followBatch())) return;
+        await s.poll?.();
+      } catch {
+        // the next tick tries again
+      } finally {
+        this.ticking = false;
+      }
     }, ms);
+  }
+
+  /** A batch of claims is running, paused or stopping: the package is locked against edits. */
+  get batchActive() {
+    return isActive(this.batch);
+  }
+
+  /** Read the package's latest batch; true if it changed. */
+  async refreshBatch(): Promise<boolean> {
+    const b = (await pkg.get<ClaimBatch[]>("/batches", { limit: 1 }))[0];
+    const changed = b?.id !== this.batch?.id || b?.updated_at !== this.batch?.updated_at || b?.status !== this.batch?.status;
+    this.batch = b;
+    return changed;
+  }
+
+  /** One poll of an active batch. When it has ended: say how, and reload the step (its results, the lock gone); false
+   *  then, as the step has been drawn again. */
+  async followBatch(): Promise<boolean> {
+    const changed = await this.refreshBatch().catch(() => false);
+    const b = this.batch;
+    if (isActive(b)) {
+      if (changed) this.drawLock();
+      return true;
+    }
+    if (b) {
+      const k = counts(b);
+      const not = k.done - k.succeeded;
+      const what = k.total === 1 ? "1 claim" : `${k.total} claims`;
+      const msg = b.status === "stopped" ? `Stopped the batch: ${k.done} of ${what} done` : `Ran ${what}: ${k.succeeded} succeeded${not ? `, ${not} did not` : ""}`;
+      this.setStatus(`${msg}${b.report_error ? `. The report was not built: ${b.report_error}` : ""}`, not || b.report_error ? "error" : "info");
+    }
+    await this.render();
+    return false;
+  }
+
+  /** The lock banner at the top of the step while a batch is active. */
+  private drawLock() {
+    const el = this.body.querySelector(":scope > #rp-lock");
+    if (!this.batchActive) return el?.remove();
+    if (el) return;
+    const banner = document.createElement("div");
+    banner.id = "rp-lock";
+    banner.className = "lock-banner";
+    banner.textContent = LOCKED;
+    this.body.prepend(banner);
   }
 
   /** Re-arm polling after a step changed its pace (e.g. a job started). */
@@ -154,7 +215,8 @@ export class Wizard {
       return r;
     } catch (e) {
       this.setStatus(isBackendDown(e) ? `${label} failed: the ReproCrowd backend isn't available` : `${label} failed (details in the pop-up)`, "error");
-      showError(label, e);
+      // a write refused because a batch is active (one started elsewhere, or since this step was drawn) says so plainly
+      showError(label, e instanceof ApiError && e.code === "batch_running" ? new ApiError(LOCKED, e.problem) : e);
       return undefined;
     } finally {
       this.running.delete(key);

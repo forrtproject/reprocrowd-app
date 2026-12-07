@@ -3,10 +3,13 @@
 // half of a panel when something first runs there (the agent's Bash calls; the claim's pipeline run). A live run's files
 // are fetched from disk after each edit, with the lines that changed tinted; a finished run shows its files as they were
 // committed when it ran. Everything comes from stored records and job events, so a finished run reopens as it was.
+// A batch of claims (see batchbar.ts) gets a bar above the tabs, and a tab for each claim run it starts, opened as it
+// starts: running ones first, then ended ones, the claims still waiting folded into one "{n} waiting" tab.
 import { ApiError, host, pkg } from "../api";
 import type { UiState } from "../state";
-import type { Claim, ClaimRun, Comparison, FigureOriginal, Job, JobEvent } from "../types";
+import type { Claim, ClaimBatch, ClaimRun, Comparison, FigureOriginal, Job, JobEvent } from "../types";
 import { esc, nearEnd, showError, trunc, when } from "../util";
+import { batchAction, batchBarHtml, isActive, LOCKED, waitingTabHtml } from "./batchbar";
 import { bindComparison, comparisonHtml } from "./claimresults";
 import { changedLines } from "./linediff";
 import type { Wizard } from "./wizard";
@@ -17,12 +20,9 @@ export interface RunViewCtx {
   claims(): Claim[];
   state: UiState;
   launch(claimIds: string[]): void;
-  /** Claims waiting their turn in the queue: they have no record yet, so they show as grey tabs. */
-  queued(): string[];
-  /** A batch is running, paused or stopping: its Stop is the only stop (the package is locked against per-claim cancels). */
-  batchActive(): boolean;
-  stop(runId: string): Promise<void>;
-  stopQueue(): Promise<void>;
+  /** The package's active or latest batch, refreshed on each poll. While it is active, its bar's Stop is the only stop
+   *  (the package is locked against a single claim's cancel). */
+  batch(): ClaimBatch | undefined;
 }
 
 const NO_GIT = "This package has no git history, so these are the files as they are now.";
@@ -110,6 +110,13 @@ export class RunView {
   private drawnRun = "";
   /** Records to fetch at the next poll although they have ended (a tab just shown: it may have been reported since). */
   private refetch = new Set<string>();
+  /** Batches seen active in this window: their bar stays (until closed) once they have ended. */
+  private seen = new Set<string>();
+  /** Batch runs whose tab was opened as they started: a tab the user hides stays hidden. */
+  private opened = new Set<string>();
+  private waitOpen = false;
+  /** The batch as last drawn (its counts changed: draw again). */
+  private batchKey = "";
 
   /** onChange: the open tabs changed (the window saves its state). */
   constructor(private host: HTMLElement, private ctx: RunViewCtx, private onChange: () => void = () => {}) {}
@@ -133,6 +140,7 @@ export class RunView {
 
   /** Something to follow: an open run still running (or not loaded yet), or the shown run's jobs not fully read. */
   get live(): boolean {
+    if (isActive(this.ctx.batch())) return true;
     const a = this.active;
     if (a && ((a.codegen && !a.codegen.complete) || (a.run && !a.run.complete))) return true;
     return this.st.openRuns.some((id) => {
@@ -221,7 +229,10 @@ export class RunView {
   }
 
   private async pollOnce(): Promise<boolean> {
-    let changed = false;
+    let changed = this.openBatchRuns();
+    const b = this.shownBatch();
+    const key = b ? `${b.id}|${b.status}|${b.updated_at}` : "";
+    if (key !== this.batchKey) (this.batchKey = key), (changed = true);
     if (!this.st.openRuns.length) {
       // a failed listing shows none, rather than asking again at every draw
       const runs = await pkg.get<ClaimRun[]>("/claim-runs").catch(() => this.recent ?? []);
@@ -249,6 +260,76 @@ export class RunView {
     const t = this.active;
     if (t?.rec) changed = (await this.follow(t)) || changed;
     return changed;
+  }
+
+  /** The batch whose bar shows: the latest one, once this window has seen it active. */
+  private shownBatch(): ClaimBatch | undefined {
+    const b = this.ctx.batch();
+    if (!b) return undefined;
+    if (isActive(b)) this.seen.add(b.id);
+    return this.seen.has(b.id) ? b : undefined;
+  }
+
+  /** Open a tab for each run the batch has started (once: a hidden one stays hidden). A claim started again after an
+   *  interruption shows its new run in the old run's tab. A new run is shown unless a live run is. */
+  private openBatchRuns(): boolean {
+    const b = this.shownBatch();
+    if (!b) return false;
+    const ids = this.st.openRuns;
+    let changed = false;
+    for (const c of b.claims) {
+      const cur = c.run;
+      if (!cur || this.opened.has(cur)) continue;
+      this.opened.add(cur);
+      if (ids.includes(cur)) continue;
+      const i = ids.findIndex((id) => c.runs.includes(id));
+      if (i >= 0) {
+        this.tabs.delete(ids[i]);
+        if (this.st.activeRun === ids[i]) this.st.activeRun = cur;
+        ids[i] = cur;
+      } else ids.push(cur);
+      const shown = ids.includes(this.st.activeRun) ? this.tabs.get(this.st.activeRun)?.rec : undefined;
+      if (!ids.includes(this.st.activeRun) || (shown && shown.status !== "running")) this.st.activeRun = cur;
+      this.refetch.add(cur);
+      changed = true;
+    }
+    if (changed) this.onChange();
+    return changed;
+  }
+
+  /** The open tabs in the order shown: the batch's runs first (running ones, then ended ones, each in batch order),
+   *  then the others as they were opened. */
+  private ordered(b: ClaimBatch | undefined): string[] {
+    const ids = this.st.openRuns;
+    if (!b) return ids;
+    const pos = new Map<string, [number, number]>();
+    b.claims.forEach((c, i) => c.runs.forEach((r) => pos.set(r, [c.state === "running" && r === c.run ? 0 : 1, i])));
+    const key = (id: string) => pos.get(id)!;
+    const ours = ids.filter((id) => pos.has(id)).sort((x, y) => key(x)[0] - key(y)[0] || key(x)[1] - key(y)[1]);
+    return [...ours, ...ids.filter((id) => !pos.has(id))];
+  }
+
+  /** Stop a run that is not part of an active batch: cancel its live job (the backend then ends the record "stopped");
+   *  a running record without one is ended. */
+  private async stopRun(runId: string): Promise<void> {
+    const cancel = async (job: string) => {
+      try {
+        await pkg.del(`/jobs/${encodeURIComponent(job)}`);
+        return true;
+      } catch (e) {
+        if (e instanceof ApiError && e.code === "job_finished") return false;
+        throw e;
+      }
+    };
+    const rec = await pkg.get<ClaimRun>(`/claim-runs/${encodeURIComponent(runId)}`);
+    if (rec.status !== "running") return;
+    const job = rec.stage === "run" ? rec.run_job : rec.stage === "codegen" ? rec.codegen_job : null;
+    if (job && (await cancel(job))) return;
+    try {
+      await pkg.patch(`/claim-runs/${encodeURIComponent(runId)}`, { status: "stopped", error: "Stopped by the user." });
+    } catch (e) {
+      if (!(e instanceof ApiError && e.code === "claim_run_finished")) throw e;
+    }
   }
 
   private async follow(t: RunTab): Promise<boolean> {
@@ -472,9 +553,12 @@ export class RunView {
     this.keepScroll();
     const ids = this.st.openRuns;
     const t = this.active;
-    const tabs = ids.map((id) => this.tabHtml(this.tab(id), id === t?.id)).join("") + this.ctx.queued().map((c) => this.queuedHtml(c)).join("");
+    const b = this.shownBatch();
+    const locked = isActive(this.ctx.batch());
+    const tabs = this.ordered(b).map((id) => this.tabHtml(this.tab(id), id === t?.id, b)).join("") + (b ? waitingTabHtml(b, (c) => this.claimText(c), this.waitOpen) : "");
     this.host.innerHTML = `<div class="rv">
-      <div class="rv-tabs" id="rv-tabs">${tabs}<button class="rv-tab rv-new" type="button">+ Run claims…</button></div>
+      ${b ? batchBarHtml(b) : ""}
+      <div class="rv-tabs" id="rv-tabs">${tabs}<button class="rv-tab rv-new" type="button" ${locked ? `disabled title="${esc(LOCKED)}"` : ""}>+ Run claims…</button></div>
       ${t ? this.runHtml(t) : this.emptyHtml()}</div>`;
     this.bind();
     this.restoreScroll();
@@ -486,20 +570,22 @@ export class RunView {
   }
 
   private dot(rec?: ClaimRun) {
-    const cls = !rec ? "d-q" : rec.status === "running" ? "d-run" : rec.status === "succeeded" ? "d-ok" : "d-bad";
+    // a stopped or interrupted run is never shown failed
+    const cls = !rec ? "d-q" : { running: "d-run", succeeded: "d-ok", failed: "d-bad", stopped: "d-stop", interrupted: "d-pause" }[rec.status];
     return `<span class="rv-dot ${cls}" title="${esc(rec?.status ?? "queued")}"></span>`;
   }
 
-  private tabHtml(t: RunTab, on: boolean) {
+  /** A tab: the claim's ID and its dot; the tooltip is the claim's text (an interrupted run whose claim waits to start
+   *  again says so). */
+  private tabHtml(t: RunTab, on: boolean, b: ClaimBatch | undefined) {
     const rec = t.rec;
-    const label = rec ? `${rec.claim} · ${trunc(this.claimText(rec.claim), 40)}` : t.error ? "Run not found" : "…";
-    return `<div class="rv-tab ${on ? "on" : ""}" data-run="${esc(t.id)}" title="${esc(rec ? this.claimText(rec.claim) : t.id)}">
+    const item = b?.claims.find((c) => c.runs.includes(t.id));
+    const claim = rec?.claim ?? item?.claim;
+    const label = claim ?? (t.error ? "Run not found" : "…");
+    const paused = rec?.status === "interrupted" && item?.state === "waiting" && item.run === t.id;
+    const title = paused ? "Paused: will restart" : claim ? this.claimText(claim) || claim : t.id;
+    return `<div class="rv-tab ${on ? "on" : ""}" data-run="${esc(t.id)}" title="${esc(title)}">
       ${this.dot(rec)}<span class="rv-label">${esc(label)}</span><button class="rv-x" type="button" title="Hide this tab">×</button></div>`;
-  }
-
-  private queuedHtml(claim: string) {
-    return `<div class="rv-tab queued" data-queued="${esc(claim)}" title="Queued: ${esc(claim)} runs when the claims before it have run">
-      ${this.dot()}<span class="rv-label">${esc(`${claim} · ${trunc(this.claimText(claim), 40)}`)}</span></div>`;
   }
 
   private emptyHtml() {
@@ -523,7 +609,8 @@ export class RunView {
       else if (i < cur || (rec.status === "succeeded" && i <= 2)) (cls = "done"), (mark = "✓ ");
       else if (i === cur) {
         if (rec.status === "running") (cls = "now"), (mark = "● ");
-        else (cls = "fail"), (mark = "✗ ");
+        else if (rec.status === "failed") (cls = "fail"), (mark = "✗ ");
+        else cls = "halt"; // stopped or interrupted: never shown failed
       }
       return `<span class="stg ${cls}">${mark}${label}</span>`;
     }).join("");
@@ -540,10 +627,10 @@ export class RunView {
         <details id="rv-earlier" class="rv-menu" ${this.menuOpen ? "open" : ""}><summary>Earlier runs</summary>
           <div class="rv-menu-body">${earlier === undefined ? `<p class="muted small">Loading…</p>` : `<ul class="rv-list">${earlier.map((r) => `<li>${this.runButton(r, "data-earlier", r.id === rec.id)}</li>`).join("")}</ul>`}</div></details>
         <span class="spacer"></span>
-        ${live ? (this.ctx.batchActive() ? `<button type="button" id="rv-stop-queue">Stop queue</button>` : `<button type="button" id="rv-stop">Stop this claim</button>`) : ""}
+        ${live && !isActive(this.ctx.batch()) ? `<button type="button" id="rv-stop">Stop this claim</button>` : ""}
         <div class="rv-stages">${this.stagesHtml(rec)}</div>
       </div>
-      ${rec.error ? `<div class="rv-error">${esc(rec.status)}: ${esc(rec.error)}</div>` : ""}
+      ${rec.error ? `<div class="rv-error ${rec.status === "failed" ? "" : "halt"}">${esc(rec.status)}: ${esc(rec.error)}</div>` : ""}
       <div class="rv-body">${this.agentPaneHtml(t)}${this.codePaneHtml(t)}</div>
       ${this.resultsHtml(t)}`;
   }
@@ -685,8 +772,48 @@ export class RunView {
     const cmp = h.querySelector<HTMLElement>("#rv-compare");
     if (cmp) bindComparison(cmp, this.ctx.wizard);
     const id = this.st.activeRun;
-    h.querySelector("#rv-stop")?.addEventListener("click", () => this.ctx.stop(id).catch((e) => showError("Stopping the claim", e)));
-    h.querySelector("#rv-stop-queue")?.addEventListener("click", () => this.ctx.stopQueue().catch((e) => showError("Stopping the queue", e)));
+    h.querySelector("#rv-stop")?.addEventListener("click", () => this.stopRun(id).catch((e) => showError("Stopping the claim", e)));
+    this.bindBatch();
+  }
+
+  /** The batch bar's buttons, and the waiting tab's menu. */
+  private bindBatch() {
+    const b = this.shownBatch();
+    if (!b) return;
+    // after an action: the batch read again (an ended one reloads the whole step), then drawn
+    const after = async () => {
+      if (await this.ctx.wizard.followBatch()) this.draw();
+    };
+    this.host.querySelector("#rv-batch")?.addEventListener("click", (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-batch-act]");
+      if (!btn) return;
+      const act = btn.dataset.batchAct!;
+      if (act === "close") {
+        this.seen.delete(b.id);
+        return this.draw();
+      }
+      btn.disabled = true;
+      void batchAction(b, act, after);
+    });
+    const wait = this.host.querySelector<HTMLDetailsElement>("#rv-waiting");
+    // the tab row scrolls sideways, which would clip the menu: it is placed on the page, under its tab
+    const place = () => {
+      const menu = wait?.querySelector<HTMLElement>(".rv-menu-body");
+      if (!wait?.open || !menu) return;
+      const r = wait.getBoundingClientRect();
+      Object.assign(menu.style, { position: "fixed", top: `${r.bottom}px`, left: `${Math.max(8, Math.min(r.left, window.innerWidth - 400))}px` });
+    };
+    place();
+    wait?.addEventListener("toggle", () => {
+      this.waitOpen = wait.open;
+      place();
+    });
+    wait?.addEventListener("click", (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-take]");
+      if (!btn) return;
+      btn.disabled = true;
+      void batchAction(b, "take", after, btn.dataset.take);
+    });
   }
 
   /** Scroll positions survive a redraw; a log or the agent's messages follow their end unless scrolled up. */
