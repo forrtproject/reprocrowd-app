@@ -115,6 +115,25 @@ def startup(packages: list[Package] | None = None) -> None:
             _reconcile(pkg)
         except Exception:  # one broken package must not keep the service from starting
             log.exception("reconciling the batches of %s failed", pkg.root)
+            _force_paused(pkg)
+
+
+def _force_paused(pkg: Package) -> None:
+    """A reconcile that failed part-way: the batch must not stay "running" (or "stopping") with no runner. It is paused
+    ("restart"), its running claims back in line, so Resume (or Stop) takes it on."""
+    try:
+        with pkg.locked():
+            rec = batches.active(pkg)
+            if rec is None:
+                return
+            for item in rec.claims:
+                if item.state == "running":
+                    _settle(item, "interrupted")
+            if rec.status != "paused":
+                rec.status, rec.pause_reason, rec.resume_at = "paused", "restart", None
+            batches.save(pkg, rec)
+    except Exception:
+        log.exception("pausing the batch of %s after a failed reconcile failed", pkg.root)
 
 
 def _reconcile(pkg: Package) -> None:
@@ -127,21 +146,26 @@ def _reconcile(pkg: Package) -> None:
         for item in rec.claims:
             if item.state != "running":
                 continue
-            cr = _record(pkg, item.run)
-            if cr is not None and cr.status == "running":
-                cr = claimruns.interrupt(pkg, cr.id, "the service stopped while the claim ran")
-            if cr is not None and (wt := worktrees.get(pkg, cr.id)) is not None:
-                # a worktree claim that ended (its run finished as the service stopped) is applied now, as the runner
-                # would have, so its record is never graded on code that isn't in the package; interrupted: discarded
-                _apply(pkg, rec, cr, wt)
-                cr = _record(pkg, cr.id)
-            _settle(item, cr.status if cr is not None else "interrupted")
+            try:
+                cr = _record(pkg, item.run)
+                if cr is not None and cr.status == "running":
+                    cr = claimruns.interrupt(pkg, cr.id, "the service stopped while the claim ran")
+                if cr is not None and (wt := worktrees.get(pkg, cr.id)) is not None:
+                    # a worktree claim that ended (its run finished as the service stopped) is applied now, as the runner
+                    # would have, so its record is never graded on code that isn't in the package; interrupted: discarded
+                    _apply(pkg, rec, cr, wt)
+                    cr = _record(pkg, cr.id)
+                _settle(item, cr.status if cr is not None else "interrupted")
+            except Exception:  # this claim starts over; the others are still reconciled
+                log.exception("reconciling claim %s of batch %s failed", item.claim, rec.id)
+                _settle(item, "interrupted")
         if gitrepo.available() and gitrepo.has_repo(pkg):
             worktrees.prune(pkg)
         if rec.status == "stopping":
             batches.end(pkg, rec, "stopped")
         else:
-            rec.status, rec.pause_reason, rec.resume_at = "paused", "restart", None
+            if rec.status != "paused":  # one already paused keeps its reason (user, prepare_failed, usage_limit + resume_at)
+                rec.status, rec.pause_reason, rec.resume_at = "paused", "restart", None
             batches.save(pkg, rec)
 
 
