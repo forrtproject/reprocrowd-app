@@ -4,7 +4,8 @@ Under the package lock (``pkg.locked()``, one per package folder), so two finish
 
 1. The coding agent's changes (its codegen job's ``changed_files``, in the worktree) must be within the claim's allowed
    set: its claim file, the preparation file on the prepare run, anything under outputs/ (an agent that runs its code
-   changes them; they reach the package only through step 3) and the bookkeeping the jobs redo (``ALWAYS``). Anything
+   changes them; they reach the package only through step 3), the bookkeeping the jobs redo (``ALWAYS``) and what an R
+   session leaves at the root (``R_SESSION``: Rplots.pdf, .RData, .Rhistory; never copied). Anything
    else fails the claim ("changed files outside its claim: …") and nothing of it is applied: a claim is never graded on
    code that doesn't reach the package.
 2. The claim file (and the preparation file on the prepare run) is copied into the package; one the worktree doesn't
@@ -39,6 +40,10 @@ from .schemas.claims import ClaimRun
 log = logging.getLogger("reprocrowd.apply")
 ALWAYS = ("datapackage.json", "claims.json", "results_schema.json")  # bookkeeping the jobs rewrite in the worktree
 OUTSIDE = "changed files outside its claim: {paths}"
+# What R leaves at the root of the folder it runs in (an agent that runs its code and plots): not the claim's work, never
+# copied to the package. Serial mode commits them with the claim, so failing a worktree claim over them would make the
+# two modes disagree. Ignored here rather than added to gitrepo.GITIGNORE, which reaches only packages made from now on.
+R_SESSION = ("Rplots.pdf", ".RData", ".Rhistory")
 OUTPUTS = "outputs/"
 BOOKKEEPING = ["datapackage.json", "claims.json", OUTPUTS]  # committed with the claim's files
 
@@ -62,7 +67,7 @@ def outside(pkg: Package, wt: Package, rec: ClaimRun, prepare: bool) -> list[str
     if not rec.codegen_job:
         return []
     changed = getattr(jobs.load(pkg, rec.codegen_job).result, "changed_files", None) or []
-    ok = set(_claim_paths(pkg, wt, rec.claim, prepare)) | set(ALWAYS)
+    ok = set(_claim_paths(pkg, wt, rec.claim, prepare)) | set(ALWAYS) | set(R_SESSION)
     return sorted(p for p in changed if p not in ok and not p.startswith(OUTPUTS))
 
 

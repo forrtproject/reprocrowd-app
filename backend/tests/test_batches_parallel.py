@@ -474,3 +474,13 @@ def test_failed_checkout_fails_the_claim_cleanly(client, pkg, monkeypatch):
     assert (root / "claims" / f"{failed}.py").exists()
     assert len(_worktrees(root)) == 1 and not list((root / "jobs" / "worktrees").iterdir())
 
+
+def test_r_session_leftovers_are_not_outside(client, pkg, monkeypatch):
+    """Review finding 7: an R agent that runs its code and plots leaves Rplots.pdf, .RData and .Rhistory at the package
+    root. Not "outside its claim" (serial mode would succeed too); they are not copied to the package."""
+    monkeypatch.setenv("FAKE_RPLOTS_CLAIMS", "C2")
+    P, root = _four(client, pkg, prepared=True)
+    b = _until(client, P, _parallel(client, P, claims=("C2", "C5"))["id"], timeout=120)
+    assert b["status"] == "done" and all(c["outcome"] == "succeeded" for c in b["claims"]), b
+    assert not any((root / f).exists() for f in ("Rplots.pdf", ".RData", ".Rhistory"))
+    assert sorted(_claim_commits(root)) == ["C2", "C5"]
