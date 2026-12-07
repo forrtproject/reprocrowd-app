@@ -15,6 +15,10 @@ FAKE_TOUCH_PREPARE_CLAIMS (env, likewise): the agent implements such a claim's f
 (prepare.py / prepare.R), which it must not do once the preparation is implemented.
 FAKE_OUTPUTS_CLAIMS (env, likewise): the agent implements such a claim's file and, as an agent that runs its code does,
 changes outputs/: rewrites outputs/results.json (when there is one) and writes outputs/agent-<id>.txt.
+FAKE_FIGURE_CLAIMS (env, likewise): such a claim's code, when it runs, writes outputs/fig_<id>.png holding the run's env
+FAKE_FIGURE (default "v1"), as a claim that plots does.
+FAKE_RPLOTS_CLAIMS (env, likewise): the agent implements such a claim's file and, as an R agent that runs its code and
+plots does, leaves Rplots.pdf, .RData and .Rhistory at the package root.
 """
 import json
 import os
@@ -57,6 +61,7 @@ if mode == "slow":
     time.sleep(60)
 fail_claims, break_claims, touch_claims = claim_set("FAKE_FAIL_CLAIMS"), claim_set("FAKE_BREAK_CLAIMS"), claim_set("FAKE_TOUCH_PREPARE_CLAIMS")
 outputs_claims = claim_set("FAKE_OUTPUTS_CLAIMS")
+figure_claims, rplots_claims = claim_set("FAKE_FIGURE_CLAIMS"), claim_set("FAKE_RPLOTS_CLAIMS")
 if any(Path(f).stem in fail_claims for f in named if f.startswith("claims/")):
     print("agent crashed on a listed claim", file=sys.stderr)
     sys.exit(2)
@@ -83,6 +88,12 @@ if any(f.startswith("claims/") for f in named):
                 if (out / "results.json").exists():
                     (out / "results.json").write_text(json.dumps(json.loads((out / "results.json").read_text()), indent=4) + "\n")
                 (out / f"agent-{path.stem}.txt").write_text("written while testing the claim\n")
+            if path.stem in figure_claims and f.endswith(".py"):
+                text += ("import os as _os, pathlib as _pl\n_pl.Path('outputs').mkdir(exist_ok=True)\n"
+                         f"_pl.Path('outputs/fig_{path.stem}.png').write_text(_os.environ.get('FAKE_FIGURE', 'v1'))\n")
+            if path.stem in rplots_claims:
+                for junk in ("Rplots.pdf", ".RData", ".Rhistory"):
+                    Path(junk).write_text("R session leftovers\n")
         path.write_text(text)
     emit({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t2", "name": "Edit", "input": {"file_path": named[-1]}}]}})
     emit({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t2", "content": "ok", "is_error": False}]}})

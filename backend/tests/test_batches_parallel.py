@@ -350,3 +350,24 @@ def test_failed_apply_leaves_the_package_as_it_was(client, pkg, monkeypatch):
     assert {f: (root / f).read_bytes() for f in snap} == snap
     assert not (root / "outputs" / "agent-C2.txt").exists() and "TODO(LLM):" in (root / "claims" / "C2.py").read_text()
     assert len(_worktrees(root)) == 1
+
+
+def test_rerun_updates_its_figure(client, pkg, monkeypatch):
+    """Review finding 1: outputs/ is tracked, so a worktree starts with the claim's old figure. A re-run whose run rewrites
+    that figure brings the new one to the package (as serial mode, which rewrites it in place, does)."""
+    monkeypatch.setenv("FAKE_FIGURE_CLAIMS", "C2")
+    P, root = _four(client, pkg, prepared=True)
+    fig = root / "outputs" / "fig_C2.png"
+    b = _until(client, P, _parallel(client, P, claims=("C2", "C5"))["id"], timeout=120)
+    assert b["status"] == "done" and all(c["outcome"] == "succeeded" for c in b["claims"]), b
+    assert fig.read_text() == "v1"
+    monkeypatch.setenv("FAKE_FIGURE", "v2")  # the re-run's run draws a different figure
+    b = _until(client, P, _parallel(client, P, claims=("C2", "C5"), settings=SETTINGS | {"skip_agent": True})["id"], timeout=120)
+    assert b["status"] == "done" and all(c["outcome"] == "succeeded" for c in b["claims"]), b
+    assert fig.read_text() == "v2"
+    rid = b["claims"][0]["run"]
+    sha = _run(client, P, rid)["commit"]
+    assert _git(root, "log", "-1", "--format=%s", sha).strip() == f"Claim C2 (claim run {rid})"
+    assert "outputs/fig_C2.png" in _git(root, "show", "--name-only", "--format=", sha).splitlines()
+    assert _git(root, "show", f"{sha}:outputs/fig_C2.png") == "v2"
+    assert len(_worktrees(root)) == 1

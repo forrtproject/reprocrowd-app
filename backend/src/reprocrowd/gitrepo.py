@@ -120,6 +120,21 @@ def changed_files(pkg: Package, a: str | None, b: str | None) -> list[str]:
 _COMMIT = re.compile(r"[0-9a-fA-F]{4,64}")
 
 
+def changes(pkg: Package, a: str, b: str, paths: list[str]) -> list[tuple[str, str]]:
+    """(status letter, path) of the files under these package-relative paths that differ between commits a and b (git
+    diff --name-status, no rename detection: a rename is a D and an A); [] when either commit is unknown."""
+    r = _git(pkg, "--literal-pathspecs", "diff", "--no-renames", "--name-status", "-z", a, b, "--", *paths)
+    if r.returncode != 0:
+        return []
+    parts = [x for x in r.stdout.split("\0") if x]
+    return [(parts[i][:1], parts[i + 1]) for i in range(0, len(parts) - 1, 2)]
+
+
+def merge_base(pkg: Package, a: str, b: str) -> str | None:
+    r = _git(pkg, "merge-base", a, b)
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+
+
 def has_repo(pkg: Package) -> bool:
     return (pkg.root / ".git").exists()
 

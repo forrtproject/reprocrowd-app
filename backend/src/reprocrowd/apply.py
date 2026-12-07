@@ -9,8 +9,10 @@ Under the package lock (``pkg.locked()``, one per package folder), so two finish
    code that doesn't reach the package.
 2. The claim file (and the preparation file on the prepare run) is copied into the package.
 3. The claim's rows are merged into the package's outputs/results.json by Phase 1's rules: the claim's targets only, all
-   of them or none (the worktree's run already dropped an incomplete claim's rows). New files under the worktree's
-   outputs/ that the package doesn't have are copied too. A failed claim gets none of this, except that its old rows
+   of them or none (the worktree's run already dropped an incomplete claim's rows). Every file under outputs/ that the
+   claim's run added or changed in the worktree (its run job's commit against the one before it) is copied over the
+   package's copy: outputs/ is tracked, so the worktree starts with the claim's old figure, which a re-run must replace.
+   Other new files under the worktree's outputs/ that the package doesn't have (one the agent wrote) are copied too. A failed claim gets none of this, except that its old rows
    leave the package's results.json when its run ran (as a failed run in the package itself leaves none of them).
 4. The bookkeeping is redone in the package, not copied: files.sync, mark_revised when its codegen succeeded, the
    claims.json ``ran`` record of its run.
@@ -118,6 +120,7 @@ def _write(pkg: Package, wt: Package, rec: ClaimRun, paths: list[str]) -> ApplyR
     if rec.run_job:
         _merge_rows(pkg, wt, rec.claim, rec.status == "succeeded")
     if rec.status == "succeeded":
+        _copy_run_outputs(pkg, wt, rec)
         _copy_new_outputs(pkg, wt)
     files.sync(pkg)
     codegen_ok = rec.codegen_job and jobs.load(pkg, rec.codegen_job).status == "succeeded"
@@ -153,6 +156,23 @@ def _merge_rows(pkg: Package, wt: Package, claim: str, succeeded: bool) -> None:
         drop = set(targets)
         data["results"] = [r for r in kept if r["id"] not in drop] + new
     atomic_write(pkg.path(run.RESULTS), json.dumps(data, indent=1).encode())
+
+
+def _copy_run_outputs(pkg: Package, wt: Package, rec: ClaimRun) -> None:
+    """The files under outputs/ that the claim's run job added or changed in the worktree, over the package's copies
+    (results.json excepted: its rows are merged). The run's commit_after follows the commit made just before it ran
+    ("Before run"), so the two are that commit and its parent."""
+    result = jobs.load(pkg, rec.run_job).result if rec.run_job else None
+    after = getattr(result, "commit_after", None)
+    if not after:
+        return  # the run changed nothing (or ran without git)
+    for status, rel in gitrepo.changes(wt, f"{after}^", after, [OUTPUTS]):
+        src = wt.path(rel)
+        if status not in ("A", "M") or rel == run.RESULTS or not src.is_file() or src.is_symlink():
+            continue
+        dst = pkg.path(rel)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dst)
 
 
 def _copy_new_outputs(pkg: Package, wt: Package) -> None:
