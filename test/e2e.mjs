@@ -164,7 +164,7 @@ try {
   await win.fill(".dlg-new [name=doi]", "10.1038/nature14539");
   await win.click("#nd-lookup");
   await win.waitForSelector("#nd-jats .refusal", { timeout: 60_000 });
-  assert.match(await win.locator("#nd-jats").innerText(), /Only articles with JATS XML/);
+  assert.match(await win.locator("#nd-jats").innerText(), /Starting from a DOI requires JATS XML/);
   assert.ok(await win.locator("#nd-create").isDisabled());
   await shot("02a-refused");
 

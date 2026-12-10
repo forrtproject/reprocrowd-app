@@ -1,11 +1,12 @@
 # ReproCrowd CLI: design
 
-A local REST service and a thin CLI client for building computational-reproducibility packages for a
-paper, without Zotero. The workflow follows the MetaReader Zotero plugin. The service owns all file and
-LLM operations. The CLI only sends HTTP requests, so any other client can use the same API.
+A local REST service and thin CLI client for building computational-reproducibility packages for a
+paper, without Zotero. The workflow follows the ReproCrowd Zotero plugin. The service owns all file
+and LLM operations; the CLI only sends HTTP requests, so any client can use the same API.
 
-Status: phase 1 (everything up to master-script templates) is implemented and tested. Later phases are
-listed under [TODO](#todo-later-phases).
+See [contracts.md](https://github.com/forrtproject/reprocrowd-app/blob/main/docs/contracts.md) for
+newer contracts (Track A original-code verification, interpretive assessment, GitHub pilots,
+sandboxing, and provider protocols), and [TODO](#todo) below for remaining future items.
 
 > **Implemented in** notes (like this one) say which files implement each component. Paths are relative to
 > `src/reprocrowd/`.
@@ -97,7 +98,7 @@ flowchart TD
   H["POST …/actions · …/actions/runs<br/>[rc action …]<br/>needs: refs, inputs, the targets they produce"]
   I["PUT …/script {template, on_modified}<br/>[rc script create P --template r]<br/>needs: ≥1 enabled target and action<br/>makes: master script, results_schema.json, analysis_plan.json, README.md"]
   V["GET …/validation<br/>[rc validate P]"]
-  T["TODO: code-generation job, run, compare, report, submit"]
+  T["code-generation job, run, compare, report, interpret, archive, pilot/deposit"]
   A --> B --> C2
   A --> C1
   C1 --> D
@@ -230,10 +231,12 @@ is parsed without DTDs, entities or network access.
 
 | Format | Detected by | Check | Parse |
 |---|---|---|---|
-| pdf | `%PDF-` header | opens with pypdf, ≥ 1 page, not encrypted (notes: page count, missing text layer) | not parseable (reconcile input only) |
+| pdf | `%PDF-` header | opens with pypdf, ≥ 1 page, not encrypted (notes: page count, missing text layer) | text-layer fallback parser (`formats/pdf.py`); convert with Docling/GROBID for tables |
 | tei | XML root `TEI` / `teiCorpus` | well-formed, has body or abstract | `XmlMapping` (uses GROBID `<s>` and `coords` when present) |
 | jats | XML root `article` | well-formed, has body or abstract | `XmlMapping` (floats inside paragraphs are lifted out) |
 | docling | JSON `schema_name: DoclingDocument` | valid JSON with `body`, non-empty `texts` | label table |
+| docx | `.docx` ZIP / `word/document.xml` | opens with python-docx, non-empty paragraph text | sections, paragraphs (tables not extracted) |
+| md | `.md` / `.markdown` extension | non-empty UTF-8 text | heading/paragraph parser (tables not extracted) |
 
 **Converters** turn a PDF full text into TEI (GROBID service: sentence segmentation and coordinates
 requested) or Docling JSON (docling command). They are configured in the service (`[converters.grobid] url`,
@@ -291,7 +294,7 @@ Targets and actions share one generic structure (`schemas/targets.schema.json`, 
 
 `templates/<id>/template.toml` (label, language, command, master, files) plus Jinja files that share
 `templates/_macros.j2` (header, step headers) and `templates/_README.md.j2`. Templates are discovered
-automatically. Phase 1 ships `r`, `python`, `targets` (R targets) and `snakemake`.
+automatically. Built-in templates are `r`, `python`, `targets` (R targets), and `snakemake`.
 
 The script step resolves the plan: one load step per used data input, then the enabled actions in id order
 (moved after their dependencies), then the results step. It writes `results_schema.json` and
@@ -329,7 +332,7 @@ property on JSON resources (we tested this). So:
 | `targets`, `actions` | `targets.json`, `actions.json` |
 | `target-llm-output`, `action-llm-output` | what the extraction prompts must return |
 | `results-schema`, `analysis-plan` | `results_schema.json`, `analysis_plan.json` |
-| `results-output` | `outputs/results.json` (written by reproduction code; later phases) |
+| `results-output` | `outputs/results.json` (written by reproduction code) |
 
 > **Implemented in:** `schemas/__init__.py` (registry), `schemas/common.py`, `schemas/document.py`,
 > `schemas/manifest.py`, `schemas/curation.py`, `schemas/exports.py`, `schemas/export.py` (generator),
@@ -567,7 +570,8 @@ sequenceDiagram
 
 ## Deposits on Zenodo
 
-The successor of the package database for public submissions (the ReproCrowd app uses only this). Same
+The successor of the package database for citable public deposits (the desktop app supports both
+GitHub pilots and Zenodo deposits). Same
 preconditions and the same OpenAlex-only bibliographic metadata (`database.Prepared`).
 
 ```mermaid
@@ -603,7 +607,8 @@ sequenceDiagram
   server again is `duplicate_submission`.
 
 > **Implemented in:** `zenodo.py`, `schemas/manifest.py` (`ZenodoDeposit`), CLI `rc zenodo …`. Tested with a
-> mocked Zenodo (`tests/test_zenodo.py`); not yet against the real sandbox (needs a token).
+> mocked Zenodo (`tests/test_zenodo.py`) and against live `sandbox.zenodo.org` (token check, record search,
+> draft creation, ZIP upload, refresh, and discard).
 
 ## Uploads, directories, pagination
 

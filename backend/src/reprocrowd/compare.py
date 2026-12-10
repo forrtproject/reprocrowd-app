@@ -1,6 +1,6 @@
 """Checking outputs/results.json and comparing reproduced values with the targets.
 
-Rules (as in the MetaReader plugin):
+Rules (ported from the ReproCrowd Zotero plugin):
 - numbers are rounded to the decimals reported in the paper (or a fixed number) before comparing; the
   comparator applies (< and > compare unrounded); a deviation up to ``threshold`` % is "within tolerance",
   except for bounds and likelihood-based criteria (AIC, BIC, log-likelihood), whose scale is arbitrary;

@@ -105,12 +105,12 @@ def decide_claim(f: ClaimFacts) -> Decision:
         return blocked(3, "provenance_unknown", "The run records no usable provenance.")
     if f.row == "figure":
         if f.figure == "mismatch":
-            return Decision("failed_verification", 7, NOT_REPRODUCED)
+            return Decision("failed_verification", 7, "Did not reproduce in this environment.")
         if f.figure == "match":
-            return Decision("verified", 8, "A person attested that the reproduced figure matches.", basis="figure_attested")
-        return blocked(6, "figure_pending_visual", "No one has attested how this run's figure compares with the original.")
+            return Decision("verified", 8, "A reviewer attested that the reproduced figure matches.", basis="figure_attested")
+        return blocked(6, "figure_pending_visual", "Awaiting visual attestation against the original figure.")
     if f.row in ("deviation", "within"):  # tolerance never verifies
-        return Decision("failed_verification", 7, NOT_REPRODUCED)
+        return Decision("failed_verification", 7, "Did not reproduce in this environment.")
     if f.row == "match" and f.basis in ("rounded", "tie"):
         return Decision("verified_within_rounding", 8, "Equal at the printed precision.", basis=f.basis)
     if f.row == "match" and f.basis in ("exact", "bound_satisfied", "categorical_exact"):
@@ -150,28 +150,29 @@ def decide_package(f: PackageFacts) -> tuple[PackageStatus, str]:
         return "blocked", f.no_code
     if f.total > 0 and f.blocked == f.total:
         return "blocked", "Every target is blocked; none of the authors' results could be computed."
+    noun = "target" if f.total == 1 else "targets"
     if f.failed:
-        return "failed_reproduction", f"{f.failed} of {f.total} targets {NOT_REPRODUCED}."
+        return "failed_reproduction", f"{f.failed} of {f.total} {noun} {NOT_REPRODUCED}."
     ok = f.verified + f.rounded
     if f.total == 0:
         return "inconclusive", "There are no targets."
     if not f.has_run:
         return "inconclusive", "The authors' code has not been run."
     if f.confined is not True:
-        return "inconclusive", "unconfined execution"
+        return "inconclusive", "Unconfined execution: results are shown, but reproduction cannot be certified without an OS sandbox."
     if f.determinism != "identical":
         return "inconclusive", "Two independent runs with identical results are required" + (
-            f"; the repeat's status is {f.determinism}." if f.determinism else "; the code was run once.")
+            f"; the repeat check status is {f.determinism}." if f.determinism else "; the code was run only once.")
     if not ok:
         return "inconclusive", "No target could be verified."
     if f.other_provenance:
         return "inconclusive", "The provenance of a verified target is not established."
     if ok == f.total and f.documented:
-        return "reproduced_with_code_corrections", f"All {f.total} targets verified, with approved code corrections or translations of the authors' code."
+        return "reproduced_with_code_corrections", f"All {f.total} {noun} verified, with approved code corrections or translations."
     if ok == f.total:
-        return (("reproduced_with_technical_adaptations", f"All {f.total} targets verified, with technical adaptations only.") if f.compat
-                else ("reproduced_original", f"All {f.total} targets verified with the authors' unmodified code."))
-    return "partial_reproduction", f"{ok} of {f.total} targets verified; the others could not be verified."
+        return (("reproduced_with_technical_adaptations", f"All {f.total} {noun} verified, with technical adaptations only.") if f.compat
+                else ("reproduced_original", f"All {f.total} {noun} verified with the authors' unmodified code."))
+    return "partial_reproduction", f"{ok} of {f.total} {noun} verified; the rest could not be verified."
 
 
 # ---------- match basis ----------

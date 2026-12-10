@@ -256,7 +256,7 @@ def probe_sandbox() -> SandboxCapability:
     except (IsolationUnavailableError, OSError, subprocess.SubprocessError) as error:
         return SandboxCapability(platform, backend, False, True, str(error), residual_risks=[_UNCONFINED])
     return SandboxCapability(platform, backend, True, True,
-                             "Verified writable scratch and denied host writes, private reads, and host networking.",
+                             "Verified: the workspace is writable; host writes, reads of private files, and host networking are denied.",
                              probe_verified=True, residual_risks=list(risks))
 
 

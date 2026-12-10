@@ -166,8 +166,8 @@ export class CurationStep implements Step {
     const off = run.entries.filter((e) => e.disabled).length;
     const edited = run.entries.filter((e) => e.edit).length;
     const scope = run.request.scope;
-    const scopeText = !scope || (!scope.sections?.length && !scope.items?.length) ? "whole document" : [scope.sections?.length && `${scope.sections.length} sections`, scope.items?.length && `${scope.items.length} items`].filter(Boolean).join(" + ");
-    return `${esc(run.request.extraction ?? "")} (${scopeText}) · ${esc(run.call.profile)}${run.call.model ? ` / ${esc(run.call.model)}` : ""} · ${esc(when(run.call.started_at))} · ${seconds(run.call.duration_ms)} · ${run.entries.length} ${NOUN[this.kind]}s${off ? `, ${off} not used` : ""}${edited ? `, ${edited} edited` : ""}${run.rejected?.length ? `, <span class="warn-inline">${run.rejected.length} rejected</span>` : ""}`;
+    const scopeText = !scope || (!scope.sections?.length && !scope.items?.length) ? "whole document" : [scope.sections?.length && `${scope.sections.length} ${scope.sections.length === 1 ? "section" : "sections"}`, scope.items?.length && `${scope.items.length} ${scope.items.length === 1 ? "item" : "items"}`].filter(Boolean).join(" + ");
+    return `${esc(run.request.extraction ?? "")} (${scopeText}) · ${esc(run.call.profile)}${run.call.model ? ` / ${esc(run.call.model)}` : ""} · ${esc(when(run.call.started_at))} · ${seconds(run.call.duration_ms)} · ${run.entries.length} ${NOUN[this.kind]}${run.entries.length === 1 ? "" : "s"}${off ? `, ${off} not used` : ""}${edited ? `, ${edited} edited` : ""}${run.rejected?.length ? `, <span class="warn-inline">${run.rejected.length} rejected</span>` : ""}`;
   }
 
   draw(body: HTMLElement) {
@@ -199,7 +199,7 @@ export class CurationStep implements Step {
         <span class="spacer"></span>
         <button id="rp-add">+ Add ${NOUN[this.kind]}…</button>
         <button id="rp-llm" class="primary" ${generating || !sources.length ? "disabled" : ""}>${generating ? "Generating…" : "Generate with LLM…"}</button></div>
-      <p class="hint">${isT ? "The reported results the reproduction should recompute." : "The analysis steps described in the paper, linked to input files (step 1) and to the targets they produce (step 2). Load steps (one per data file) and the final results step are added when the master script is created."}
+      <p class="hint">${isT ? "The reported results to check against the paper." : this.w.originalCode ? "Not used by the original-code verdict: the authors' scripts are configured in step 4 and run in step 6." : "Analysis steps from the paper, linked to inputs (step 1) and targets (step 2). Load and results-writing steps are added automatically when you create the master script."}
         ${view === "reader" ? `Each ${NOUN[this.kind]} sits next to the passage it comes from. Click sentences, figures or tables to mark them, then add a ${NOUN[this.kind]} or let the LLM read just those.` : "Rows from an LLM run are grouped under it."} Your changes to LLM entries are stored on top of the LLM's version and can be restored. Unticked ${NOUN[this.kind]}s are not used.</p>
       <datalist id="rp-input-names">${this.inputs.map((i) => `<option value="${esc(i.name)}">${esc(i.path)}</option>`).join("")}</datalist>
       ${view === "reader" ? `<div class="al-host"></div>` : `<table class="tbl-list rp-items"><thead><tr><th>Use</th><th>ID</th>${this.head().map((h) => `<th>${h}</th>`).join("")}<th></th></tr></thead>
@@ -561,7 +561,7 @@ export class CurationStep implements Step {
       <section>
         <p class="hint">${isT ? "The LLM reads the marked part of the text source (nothing marked: the whole document) and returns one target per reported result, with references to the sentences, tables and figures it comes from." : "The LLM turns the marked methods text (nothing marked: the whole document) into ordered analysis steps, linked to the input files of step 1 and the targets of step 2."}</p>
         <label>LLM profile <select name="profile">${this.profiles.map((p) => `<option value="${esc(p.name)}" ${p.name === defaultProfile ? "selected" : ""}>${esc(p.name)}: ${esc(p.model || "default model")}${p.effort ? `, effort ${esc(p.effort)}` : ""}</option>`).join("")}</select></label>
-        <label class="model-row" hidden>Model <select name="model"><option value="">(the CLI's default)</option></select></label>
+        <label class="model-row" hidden>Model <select name="model"><option value="">(profile default)</option></select></label>
         <p class="hint model-notice"></p>
         <div class="claude-login" hidden><p class="hint"><span class="cli-name">Claude Code</span> is installed but not signed in.</p><button type="button" id="claude-login">Log in…</button><p class="hint login-msg"></p></div>
         <p class="hint">Command (configured in the backend): <code class="argv"></code></p><p class="hint availability"></p>
@@ -594,7 +594,7 @@ export class CurationStep implements Step {
         a.push(x);
         byProv.set(x.provider, a);
       }
-      modelSel.innerHTML = `<option value="">(the CLI's default)</option>${[...byProv.entries()]
+      modelSel.innerHTML = `<option value="">(profile default)</option>${[...byProv.entries()]
         .map(([p, arr]) => `<optgroup label="${esc(p)}">${arr.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}</optgroup>`)
         .join("")}`;
       modelRow.hidden = false;

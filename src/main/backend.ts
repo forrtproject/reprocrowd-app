@@ -2,7 +2,7 @@
 // port with a random bearer token, and stopped when the app quits. Nothing else can use it without the token.
 //
 // Which backend runs, in order:
-//   1. Settings → Advanced → start command, if set ({host}, {port} filled in)
+//   1. Settings → Backend → Advanced: start command, if set ({host}, {port} filled in)
 //   2. the bundled Python runtime with reprocrowd installed (resources/backend, made by scripts/bundle-backend.mjs)
 //   3. in a development checkout: `uv run --project backend python -m reprocrowd serve`
 //
@@ -243,7 +243,7 @@ function launch(host: string, port: number): { argv: string[]; kind: BackendStat
     const uv = which("uv");
     if (uv) return { argv: [uv, "run", "--project", devProject(), "python", ...serve], kind: "development", env: {} };
   }
-  throw new Error("No ReproCrowd backend found: this build has no bundled backend, and there is no backend/ source with uv to run it. Set a start command in Settings → Advanced.");
+  throw new Error("No ReproCrowd backend found: this build has no bundled backend, and there is no backend/ source with uv to run it. Set a start command in Settings → Backend → Advanced: start command.");
 }
 
 function freePort(): Promise<number> {

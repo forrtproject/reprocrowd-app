@@ -78,7 +78,7 @@ def test_report_names_added_files_and_survives_an_unknown_template(client, pkg):
     r = client.put(P + "/report", json={})
     assert r.status_code == 200, r.text
     html = (root / "report.html").read_text()
-    assert "<dd>template unavailable (the master script&#39;s template isn&#39;t one this version of ReproCrowd knows) · <code>command unknown</code>" in html
+    assert "<dd>template unavailable (unrecognised template) · <code>command unknown</code>" in html
     assert "Re-run with" not in html and "The command to re-run it is unavailable" in html
 
 

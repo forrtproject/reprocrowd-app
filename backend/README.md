@@ -1,7 +1,8 @@
 # ReproCrowd CLI
 
-A REST service and command-line client for building computational-reproducibility packages for scholarly
-papers. It follows the workflow of the MetaReader Zotero plugin without needing Zotero.
+A local FastAPI service and `rc` CLI for building computational-reproducibility packages for
+scholarly papers (recreation and original-code tracks). It follows the workflow of the ReproCrowd
+Zotero plugin without needing Zotero, and also runs behind the ReproCrowd desktop app.
 
 - Design and status: [docs/design.md](docs/design.md)
 - Schemas of every file in a package: [docs/schemas.md](docs/schemas.md) (generated), JSON Schemas in
@@ -36,16 +37,27 @@ rc action generate phacking ex-europepmc-jats --section sec5
 rc script create phacking --template r
 rc codegen phacking                              # coding agent implements the TODO(LLM): markers, live progress
 rc script status phacking                        # markers left
-rc run phacking                                  # run the master script (live log), check outputs/results.json
-rc evidence phacking --json                     # local execution evidence, changed files, source refs
+rc check phacking                                # run static code and portability checks
+rc run phacking --runs 2                         # run the master script (repeat for repeatability check)
+rc evidence phacking --json                      # local execution evidence, changed files, source refs
 rc compare phacking                              # reproduced vs. expected, per target
 rc coordinates phacking                          # what each full text locates on the PDF
-rc figures phacking                              # the original figures: as published, cropped, or their page
-rc report phacking --open                        # report.html with the provenance of every target
-rc archive phacking --download phacking.zip      # the package as a ZIP (must validate)
+rc figures phacking                              # original figures: as published, cropped, or full page
+rc report phacking --open                        # report.html with provenance of every target
+rc interpret run phacking                        # optional LLM-assisted interpretive assessment
+rc archive phacking --download phacking.zip      # package as a validated ZIP
+rc pilot submit phacking                         # submit a public GitHub pilot
 rc submit phacking                               # upload to the package database; confirm in the browser
 REPROCROWD_ZENODO_TOKEN=… rc zenodo deposit phacking --sandbox --creator "Doe, Jane"   # or: a draft on Zenodo
-rc validate phacking
+rc validate phacking                             # validate package integrity, schemas, and references
+
+# Track A (original-code verification)
+rc package create ~/papers/orig --id <doi> --track original_code --fetch
+rc original-code discover orig                   # inspect authors' scripts and dependencies
+rc original-code install-deps orig --from-discovery   # install missing R/Python packages
+rc repairs list orig                             # review proposed portability/code repairs
+rc figures attest orig T005 --verdict match --by "Doe, Jane"   # record visual figure attestation
+rc verdict orig                                  # deterministic Track A verdict
 ```
 
 `rc --help` lists all commands. `REPROCROWD_URL` and `REPROCROWD_TOKEN` point the client at another service; with a service on

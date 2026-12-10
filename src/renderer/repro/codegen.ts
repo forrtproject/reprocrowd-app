@@ -73,12 +73,12 @@ export class CodegenStep implements Step {
           <div><b>Headless coding agent</b><div class="hint">Runs in the package folder without interaction and implements the TODO(LLM): markers. The package is committed to git before and after.</div>
             <div class="form-row">
               <label>Profile <select id="rp-profile" ${running ? "disabled" : ""}>${this.profiles.map((p) => `<option value="${esc(p.name)}" ${p === profile ? "selected" : ""}>${esc(p.name)}: ${esc(p.model || "default")}${p.effort ? `, ${esc(p.effort)}` : ""}</option>`).join("")}</select></label>
-              <label>Model <select id="rp-model" ${running ? "disabled" : ""}><option value="">(the CLI's default)</option></select></label>
-              <label class="inline" title="${esc(profile?.exec_tools.join(", ") ?? "")}"><input type="checkbox" id="rp-exec" ${st.allowExec ? "checked" : ""} ${running || unsupported ? "disabled" : ""} /> let it run the analysis (R, Python, Snakemake)</label>
+              <label>Model <select id="rp-model" ${running ? "disabled" : ""}><option value="">(profile default)</option></select></label>
+              <label class="inline" title="${esc(profile?.exec_tools.join(", ") ?? "")}"><input type="checkbox" id="rp-exec" ${st.allowExec ? "checked" : ""} ${running || unsupported ? "disabled" : ""} /> Allow running the analysis (R, Python, Snakemake)</label>
             </div>
-            <p class="hint">${unsupported ? "This profile cannot run editing-only: with execution allowed, the agent can edit files and run commands in the package folder. A Codex or OpenCode profile saved before no-analysis settings existed regains it when its preset is re-applied in Settings." : profile ? `Without “let it run the analysis”: ${RESTRICTION_LABELS[profile.exec_restriction] ?? profile.exec_restriction}.` : ""}${profile?.available === false ? " The executable was not found; install it or update the command in Settings." : ""}</p>
+            <p class="hint">${unsupported ? "This profile does not support editing-only mode (re-apply its preset in Settings → Backend if it is an older profile). With execution enabled, the agent can edit files and run commands." : profile ? `When unticked: ${RESTRICTION_LABELS[profile.exec_restriction] ?? profile.exec_restriction}.` : ""}${profile?.available === false ? " Executable not found; install it or update the command in Settings → Backend." : ""}</p>
             ${this.models?.needsLogin?.includes(cliOf(profile?.argv) as LlmModel["cli"]) ? `<p class="hint warn-inline">${esc(CLI_LABELS[cliOf(profile?.argv)] ?? cliOf(profile?.argv))} is installed but not signed in. <button id="rp-login" type="button">Log in…</button> <button id="rp-login-check" type="button">Check again</button></p>` : ""}
-            ${unsupported && !st.allowExec ? `<button id="rp-allow-exec" type="button">Let the agent run the analysis</button>` : ""}
+            ${unsupported && !st.allowExec ? `<button id="rp-allow-exec" type="button">Allow running the analysis</button>` : ""}
             <div class="form-row"><button id="rp-prompt" ${ready ? "" : "disabled"}>Show prompt</button></div>
             <label>Extra instructions <textarea id="rp-instr" rows="2" ${running ? "disabled" : ""} placeholder="optional">${esc(st.agentInstructions)}</textarea></label>
           </div>
@@ -86,7 +86,7 @@ export class CodegenStep implements Step {
           <button id="rp-stop" ${running ? "" : "disabled"}>Stop</button>
         </div>
         <div class="log-head"><h4>Agent activity</h4><span class="muted small">${j ? `${statusBadge(j)} · started ${esc(when(j.created_at))}` : ""}</span></div>
-        ${res ? `<p class="small">${res.todo.remaining ? `<span class="warn-inline">${res.todo.remaining} TODO(LLM) markers left</span>` : `<span class="ok">✓ all TODO(LLM) markers implemented</span>`} · ${res.changed_files.length} files changed${res.commit_after ? ` · commit <code>${esc(res.commit_after.slice(0, 10))}</code>` : ""}${res.git_note ? ` · ${esc(res.git_note)}` : ""}</p>` : ""}
+        ${res ? `<p class="small">${res.todo.remaining ? `<span class="warn-inline">${res.todo.remaining} TODO(LLM) ${res.todo.remaining === 1 ? "marker" : "markers"} left</span>` : `<span class="ok">✓ all TODO(LLM) markers implemented</span>`} · ${res.changed_files.length} ${res.changed_files.length === 1 ? "file" : "files"} changed${res.commit_after ? ` · commit <code>${esc(res.commit_after.slice(0, 10))}</code>` : ""}${res.git_note ? ` · ${esc(res.git_note)}` : ""}</p>` : ""}
         ${j?.error ? `<p class="warn">${esc(j.error)}</p>` : ""}
         ${j ? "" : `<p class="muted">No agent run yet.</p>`}
         <ul id="rp-events" class="events" ${j ? "" : "hidden"}></ul>
@@ -178,7 +178,7 @@ export class CodegenStep implements Step {
       await navigator.clipboard.writeText(prompt);
       this.w.setStatus("Agent prompt copied; paste it into the coding agent in your editor.");
     } catch {
-      const dlg = modal("dlg-wide", `<h3>Agent prompt</h3><p class="hint">Copying to the clipboard failed; the prompt is selected below, press Ctrl+C.</p><textarea class="mono big" readonly>${esc(prompt)}</textarea><form method="dialog"><menu><button class="primary">Close</button></menu></form>`);
+      const dlg = modal("dlg-wide", `<h3>Agent prompt</h3><p class="hint">Could not copy automatically. The prompt is selected below: press Ctrl+C (⌘C on macOS).</p><textarea class="mono big" readonly>${esc(prompt)}</textarea><form method="dialog"><menu><button class="primary">Close</button></menu></form>`);
       dlg.querySelector("textarea")!.select();
     }
   }
@@ -234,8 +234,8 @@ export class LookupMappingsStep implements Step {
   draw(body: HTMLElement) {
     body.innerHTML = `<section class="card">
       <h3>Lookup mappings</h3>
-      <p>Original-code packages run the authors' scripts in step 6. The backend uses the mappings in <code>original_code.json</code> to look up each frozen target in the files or logs the scripts produce.</p>
-      <p class="hint">Add or review the mappings in Original code (step 4), where you can also ask a coding agent for troubleshooting help.</p>
+      <p>In step 6, ReproCrowd runs the authors' scripts and reads each frozen target from their outputs using the mappings in <code>original_code.json</code>.</p>
+      <p class="hint">Edit mappings or run the coding assistant in step 4 (Original code), then continue to step 6.</p>
     </section>`;
   }
 }

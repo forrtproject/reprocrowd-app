@@ -249,7 +249,7 @@ function run(argv: string[], env: Record<string, string> = {}): Promise<void> {
 export async function install(): Promise<void> {
   if (state.running) return;
   const how = installer();
-  if (!how) throw new Error("Docling can't be installed from here: this copy of ReproCrowd has no bundled Python.");
+  if (!how) throw new Error("One-click Docling installation isn't available on this build (unsupported platform or no bundled Python). Install Docling manually with `uv tool install docling`.");
   state = { running: true, stepNo: 1, line: null, since: Date.now(), stepSince: Date.now(), error: null, cancelled: false };
   const tmp = partial();
   try {

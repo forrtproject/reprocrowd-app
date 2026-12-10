@@ -4,7 +4,7 @@ This is the implemented contract for the desktop app, its FastAPI service and `r
 
 ## Workflow tracks
 
-**Track B: recreation** is the implemented workflow: article + published data → reviewed targets and methods → generated analysis → run → comparison → report/archive → reviewed deposit. New packages record `track: "recreation"`. Packages created before this field stay `null` (unspecified); the app does not retroactively certify their method.
+**Track B: recreation** is the default workflow: article + published data → reviewed targets and methods → generated analysis → run → comparison → report/archive → reviewed deposit. New packages record `track: "recreation"`. Packages created before this field stay `null` (unspecified); the app does not retroactively certify their method.
 
 **Track A: original code** runs the authors' own code unchanged (or with approved, disclosed repairs) and looks the reported results up in its outputs; see [below](#track-a-original-code). Create a package with `track: "original_code"` (`rc package create --track original_code`). A package's track never changes: adopting one with the other track returns 409 `track_mismatch`.
 
@@ -16,12 +16,13 @@ For a new numerical target, send `expected` as a string, e.g. `"0.1700"` or `"< 
 
 The printed token determines the rounding quantum (the place to which a result is rounded): `.1700` → 0.0001; `1.20e-5` → 0.0000001; `1.2e3` → 100. Trailing zeroes therefore matter. Older numeric targets with `decimals` use that field; targets without either field have inferred precision and a warning. Lost trailing zeroes cannot be recovered.
 
-Policy `reprocrowd-compare/3`, mode `either_direction_at_ties`:
+Policy `reprocrowd-compare/4`, mode `either_direction_at_ties`:
 
 - Both sides are decimals: the expected side is the printed token, and a reproduced JSON number is read as the shortest decimal that round-trips its double (`2.675`, not the binary approximation 2.67499…). Any number written with at most 15 significant digits is therefore read exactly as written: this covers R's `jsonlite` with `digits = NA` (15 significant digits; its default of 4 would round, so the templates require `digits = NA`) and Python's `json`, which writes the shortest round-trip form itself. Integers are exact. Only a non-integer written with more digits than a double holds is read at double precision. A reproduced value given as a JSON string keeps its exact digits.
 - At the chosen precision a reproduced value matches if rounding it half-down or half-up gives the printed number. Exact ties therefore match either neighbour, whichever convention the authors' software used: 2.675 matches 2.67 and 2.68; 0.125 matches .12 and .13. Non-ties have one rounding (2.6749 → 2.67). The report shows a tie as `2.67 or 2.68 (tie)`.
 - `=` and `~` match only at the chosen precision. `<=` and `>=` compare rounded sides, accepting either tie direction (`≤ .05` matches 0.055 but not 0.0551). Strict `<` and `>` compare unrounded sides and never return `within`.
-- Lukas chose this rule on 15 November 2026; it replaces `reprocrowd-compare/2` (exact binary value, half-even only). Comparisons recorded under `/2` keep that policy name until their report is regenerated.
+- Replaces `reprocrowd-compare/2` (exact binary value, half-even only). Comparisons recorded under `/2` keep that policy name until their report is regenerated.
+- `/4` adds: omitted numbers in a reproduced table are `missing`; for a scalar `%` target, a non-zero output with `|value| ≤ 1` and no declared `unit` is `unparsable`; bounds and likelihood-based criteria (AIC, BIC, log-likelihood) get no relative tolerance; duplicate result IDs are not scored. Comparisons recorded under `/3` keep that name until regenerated.
 - `within` is a separate exploratory relative tolerance, default 5%; it is not an exact match. For `~10.0`, a value of 10.4 is `within`, not `match`. Counts from old reports may change when regenerated.
 - Reports and deposit descriptions count exact matches and within-tolerance results separately. Their denominator excludes figures, which need visual comparison. `ReportResult.reproduced` counts matches only (`matched` of the non-figure targets); `within` is returned separately.
 - Generated analyses must write unrounded values. R instructions require `jsonlite::write_json(..., auto_unbox = TRUE, digits = NA)`; the default four digits would destroy precision before comparison. The prompt is guidance, not proof that a live agent complied.
@@ -49,7 +50,7 @@ Report generation registers `evidence/execution.json` and `evidence/run.log` so 
 
 ## Track A: original code
 
-Background and remaining work: [#45](https://github.com/forrtproject/reprocrowd-app/issues/45). Endpoints and schemas are in `backend/docs`.
+Endpoints and schemas are in `backend/docs`.
 
 - **Set-up** (`original_code.json`): source bundle and its licence, entrypoints, declarative extraction mappings, quarantined author outputs and declared blockers. Saving it freezes the targets. Mappings written by a model, or with the outputs visible, need a person's confirmation, which is bound to the frozen targets and the mapping's content.
 - **Repairs** change staged copies, never `inputs/`. `path_portability`, `encoding`, `non_interactive` and `output_dir_creation` may count as not changing outputs only if a structural check (`portability.py`) accepts them, when proposed, when approved and at every launch; anything else returns 422 `patch_requires_output_changing` until it is marked as output-changing. The checks read R, R Markdown/Quarto R chunks and Python (`path_portability` also Stata), and accept only: folders created by whole added statements with literal relative paths; literal encodings added to recognised reading or writing calls; standalone interactive calls removed, commented out or guarded. `repairs.json` stays on the machine. `REPRODUCTION-NOTES.txt`, which is archived, discloses the approved repairs with hashes and line numbers and without source lines.
@@ -78,7 +79,7 @@ Background and remaining work: [#45](https://github.com/forrtproject/reprocrowd-
 4. an approved `estimator_change` or `data_filter_change` patch upstream of the claim, or an intermediate file shipped by the authors → `different_specification`
 5. an attested specification difference → `different_specification` (the deviation is reported)
 6. a figure without a valid attestation → `unverifiable_blocked` (`figure_pending_visual`)
-7. a deviation, or a figure attested as a mismatch → `failed_verification` ("did not reproduce in this environment"); the exploratory `within` never verifies
+7. a deviation, or a figure attested as a mismatch → `failed_verification` ("Did not reproduce in this environment."); the exploratory `within` never verifies
 8. otherwise `verified` (equal to the printed value, a satisfied bound, equal text, an attested figure) or `verified_within_rounding` (equal after rounding, or at a tie)
 
 The package's status is the first that applies: `stale_or_invalid`; `blocked` (nothing can be run, or every claim stops at tier 2); `failed_reproduction` (any failed claim); `inconclusive` (no targets, no run, unconfined, not two identical runs, nothing verified); `reproduced_with_code_corrections`; `reproduced_with_technical_adaptations`; `reproduced_original`; `partial_reproduction`.
@@ -173,10 +174,13 @@ uv run --project backend rc evidence phacking --json
 
 These example IDs follow the backend quick-start package. Each preview exposes argv, prompt, executable availability, protocol, restriction, timeout and structured-output support. Starting an actual extraction/codegen can use model credits; it is separate from preview and the offline suites.
 
-## Issue scope and remaining decisions
+## Open scope and policy decisions
 
-[#15](https://github.com/forrtproject/reprocrowd-app/issues/15), [#82](https://github.com/forrtproject/reprocrowd-app/issues/82) and [#12](https://github.com/forrtproject/reprocrowd-app/issues/12) are assigned to LukasWallrich. This change addresses #15's profile UI/capabilities/testing and #82's report/API source links. The report already had provenance; the #82 additions make frozen source references explicit in comparison/evidence responses and give passages stable report anchors. The [maintainer's question](https://github.com/forrtproject/reprocrowd-app/issues/82#issuecomment-6873849253) about which output and which paper representation should have direct links still needs a scope decision; publisher-HTML/PDF deep links are not implemented. It handles #12's comparison/evidence consistency and stale-publication checks **only**. The output licence policy (`licenses.json`) is implemented with GitHub pilots above; record versioning, community/moderation and broader publication acceptance remain open. #45 remains deferred. No issue is closed by this branch.
+- **Source deep links ([#82](https://github.com/forrtproject/reprocrowd-app/issues/82)):** Publisher-HTML/PDF deep links are not implemented; the [maintainer's question](https://github.com/forrtproject/reprocrowd-app/issues/82#issuecomment-6873849253) on target representations remains open.
+- **Post-run modifications ([#12](https://github.com/forrtproject/reprocrowd-app/issues/12)):** Whether archiving/depositing should refuse (rather than disclose) scripts or inputs modified after the recorded run (proposal: refuse except Markdown files).
+- **Publication governance:** Record versioning, community moderation, and broader publication acceptance beyond GitHub pilots and Zenodo.
+- **Future work:** Stricter isolation for Track B recreation, scientific criteria beyond process/number agreement, and live-provider qualification.
 
-Research/product choices still open: whether archive/deposit should refuse, rather than disclose, scripts or inputs that changed after the recorded run (to be agreed in #12; Lukas's proposal is to refuse except Markdown files); stricter isolation for future recreation; scientific criteria beyond process/number agreement; and live-provider qualification after deciding providers and acceptable costs. No changes here adopt the benchmark's gold labels or adjudication policy. New versions read older packages, but older app versions with strict models can reject these new additive fields; no bidirectional compatibility is promised.
+No changes here adopt the benchmark's gold labels or adjudication policy. New versions read older packages, but older app versions with strict models can reject these new additive fields; no bidirectional compatibility is promised.
 
 Source guide: `backend/src/reprocrowd/numbers.py`, `compare.py`, `run.py`, `evidence.py`, `report.py`; `providers.py`, `llm.py`, `codegen.py`, `api/app.py`, `cli.py`; `src/main/profiles.ts`, `backend.ts`, `models.ts`; `src/renderer/profiles.ts`, `repro/curation.ts`, `repro/codegen.ts`; and `backend/tests/{scenario.py,conformance/}`. Generated contracts are in `backend/schemas/` and `backend/docs/openapi.json`.

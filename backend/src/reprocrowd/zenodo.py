@@ -37,7 +37,7 @@ from typing import Any, Iterable, Literal
 
 import httpx
 
-from . import __version__, identifiers, interpretation, licensing
+from . import __version__, identifiers, interpretation, licensing, verdict as verdict_rules
 from .config import settings
 from .database import Prepared, verify_archive_contents
 from .errors import ApiError, conflict, invalid, not_found
@@ -127,7 +127,8 @@ def find(doi: str, sandbox: bool | None = None) -> list[dict[str, Any]]:
     url, _ = server(sandbox)
     doi = identifiers.doi(doi)
     q = f'metadata.related_identifiers.identifier:"{doi}" AND keywords:"ReproCrowd"'
-    r = _request("GET", f"{url}/api/records", params={"q": q, "size": 50, "sort": "mostrecent"}, timeout=15)
+    # Zenodo caps unauthenticated /api/records requests at size=25.
+    r = _request("GET", f"{url}/api/records", params={"q": q, "size": 25, "sort": "mostrecent"}, timeout=15)
     out = []
     for h in _body(r).get("hits", {}).get("hits", []):
         md = h.get("metadata") or {}
@@ -333,17 +334,18 @@ def metadata(p: Prepared, creators: list[ZenodoCreator], note: str, excluded: li
     total = sum(row.type != "figure" for row in p.cmp.rows) if p.cmp else 0
     v = p.verdict
     if v:
-        based = "which ran the authors' own code."
-        counts = "; ".join(f"{n} {k}" for k, n in v.counts.items())
-        outcome = (f"<p><b>Verdict ({escape(v.policy)}):</b> {escape(v.package_status)}. {escape(v.reason)} Of {v.total_targets} target(s): {escape(counts)}. "
-                   "Not a certificate of the study's validity.</p>")
-        holds = ("the targets taken from the paper, the authors' entrypoints (<code>original_code.json</code>), changes made to copies of their code "
-                 "and translations of scripts, if any (<code>REPRODUCTION-NOTES.txt</code>), the outputs, the verdict and <code>report.html</code>.")
+        based = "running the authors' own code."
+        counts = "; ".join(f"{n} {k.replace('_', ' ')}" for k, n in v.counts.items() if n) or "none"
+        noun = "target" if v.total_targets == 1 else "targets"
+        label = verdict_rules.PACKAGE_LABEL.get(v.package_status, v.package_status)
+        outcome = (f"<p><b>Verdict ({escape(v.policy)}):</b> {escape(label)} (<code>{escape(v.package_status)}</code>). "
+                   f"{escape(v.reason)} Of {v.total_targets} {noun}: {escape(counts)}. Not a certificate of the study's validity.</p>")
+        holds = ("frozen targets, entrypoints (<code>original_code.json</code>), any disclosed repairs or translations "
+                 "(<code>REPRODUCTION-NOTES.txt</code>), outputs, verdict, and <code>report.html</code>.")
     else:
-        based = "based on its published data and the procedures described in the text."
+        based = "rebuilding the analysis from its published data and reported methods."
         outcome = ""
-        holds = ("the targets taken from the paper, the analysis plan, the master script and its outputs, the comparison, and <code>report.html</code> "
-                 "with the provenance of every target.")
+        holds = ("targets, analysis plan, master script, outputs, comparison, and <code>report.html</code> with target provenance.")
     authors = ", ".join(p.authors[:6]) + (" et al." if len(p.authors) > 6 else "")
     cite = f"{escape(authors)}{f' ({p.year})' if p.year else ''}. <i>{escape(work['title'])}</i>.{f' {escape(p.venue)}.' if p.venue else ''}"
     parts = [
@@ -352,7 +354,7 @@ def metadata(p: Prepared, creators: list[ZenodoCreator], note: str, excluded: li
         outcome,
         f"<p><b>{'Exploratory comparison (separate from the verdict)' if v else 'Result'}:</b> {summary.get('match', 0)} of {total} match "
         f"({'numbers at printed precision' if p.cmp.settings.rounding == 'reported' else f'numbers rounded to {p.cmp.settings.rounding} decimals'}; text exactly); "
-        f"{summary.get('within', 0)} more within {p.cmp.settings.threshold} % (exploratory). "
+        f"{summary.get('within', 0)} more within {p.cmp.settings.threshold}% (exploratory). "
         f"Policy {p.cmp.policy}, rounding {p.cmp.rounding_mode}. "
         f"({', '.join(f'{escape(k)}: {v}' for k, v in summary.items())}).</p>" if total else "",
         f"<p><b>Master script:</b> {escape(p.template.label)} (<code>{escape(p.template.command)}</code>).</p>" if p.template else "",

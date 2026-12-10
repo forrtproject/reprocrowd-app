@@ -5,7 +5,7 @@ Order: the deterministic headline, the opt-in interpretive assessment (if any), 
 {% set track_a = verdict is not none %}
 {% set has_interp = interpretation is not none or interpretation_stale %}
 {#- No template (a script whose template this version doesn't know): say so where the pipeline and its command are named. #}
-{% set template_known = tpl is not none %}{% if not track_a and not template_known %}{% set tpl = {"label": "template unavailable (the master script's template isn't one this version of ReproCrowd knows)", "command": "command unknown"} %}{% endif %}
+{% set template_known = tpl is not none %}{% if not track_a and not template_known %}{% set tpl = {"label": "template unavailable (unrecognised template)", "command": "command unknown"} %}{% endif %}
 {% if track_a %}
 {% set toc = [("summary", "Verdict", "")] + ([("interpretive-assessment", "Interpretive assessment", "ai")] if has_interp else []) + [("targets", "Verdict per target", ""), ("code", "Code and changes", ""), ("environment", "Environment", ""), ("exploratory", "Exploratory comparison", ""), ("evidence", "Execution evidence", "")] %}
 {% else %}
@@ -36,15 +36,15 @@ Order: the deterministic headline, the opt-in interpretive assessment (if any), 
 <p class="src-note">Deterministic comparison · <code>comparison.json</code> · policy {{ cmp.policy }} · rounding mode {{ cmp.rounding_mode }}</p>
 <div class="headline"><div>
 <p class="verdict-line">{% if numeric %}{{ n_match }} of {{ numeric }} results match the paper{% else %}No results to compare automatically{% endif %}</p>
-<p class="prose">Numbers, text and tables are compared automatically{% if n_fig %}; {{ n_fig }} figure{{ "s" if n_fig != 1 }} {{ "are" if n_fig != 1 else "is" }} compared visually (see <a href="#results">All results</a>){% endif %}. Numbers are compared {{ "at the precision printed in the paper" if settings.rounding == "reported" else "rounded to " ~ settings.rounding ~ " decimals" }}, and text exactly. {% if n_within %}Another {{ n_within }} {{ "is" if n_within == 1 else "are" }} within {{ settings.threshold }} % of the printed value; that tolerance is exploratory and does not count as a match.{% else %}Deviations above {{ settings.threshold }} % are flagged.{% endif %}</p>
+<p class="prose">Numbers, text, and tables are compared automatically{% if n_fig %}; {{ n_fig }} figure{{ "s" if n_fig != 1 }} {{ "are" if n_fig != 1 else "is" }} compared visually (see <a href="#results">All results</a>){% endif %}. Numbers are compared {{ "at the precision printed in the paper" if settings.rounding == "reported" else "rounded to " ~ settings.rounding ~ " decimals" }}, and text exactly. {% if n_within %}Another {{ n_within }} {{ "is" if n_within == 1 else "are" }} within {{ settings.threshold }}% of the printed value (exploratory tolerance; does not count as a match).{% else %}Deviations above {{ settings.threshold }}% are flagged.{% endif %}</p>
 <ul class="caveats">
 {% if evidence.determinism %}<li>Determinism check ({{ evidence.determinism.runs }} runs): {{ evidence.determinism.status }}. {{ evidence.determinism.summary }}</li>{% endif %}
 <li>{% if cmp.output_errors %}<span class="warn"><code>outputs/results.json</code> does not have the required format</span> (see below).{% else %}<code>outputs/results.json</code> has the required format.{% endif %}</li>
-<li>Package validation {% if validation.valid %}passed{% else %}<span class="warn">found {{ validation.errors|length }} error(s)</span>{% endif %}{% if validation.warnings %}, with {{ validation.warnings|length }} warning(s){% endif %}.</li>
+<li>Package validation {% if validation.valid %}passed{% else %}<span class="warn">found {{ validation.errors|length }} error{{ "s" if validation.errors|length != 1 }}</span>{% endif %}{% if validation.warnings %}, with {{ validation.warnings|length }} warning{{ "s" if validation.warnings|length != 1 }}{% endif %}.</li>
 </ul>
 </div><div>{% set items = [] %}{% for k, v in cmp.summary.items() %}{% set _ = items.append((k, labels[k], v)) %}{% endfor %}{{ rm.counts(items, cmp.summary.values()|sum) }}</div></div>
 {% if cmp.output_errors %}<div class="callout"><b>outputs/results.json does not have the required format:</b><ul>{% for e in cmp.output_errors %}<li>{{ e }}</li>{% endfor %}</ul></div>{% endif %}
-{% if cmp.output_warnings %}<details><summary>{{ cmp.output_warnings|length }} coverage warning(s)</summary><ul class="trace">{% for e in cmp.output_warnings %}<li>{{ e }}</li>{% endfor %}</ul></details>{% endif %}
+{% if cmp.output_warnings %}<details><summary>{{ cmp.output_warnings|length }} coverage warning{{ "s" if cmp.output_warnings|length != 1 }}</summary><ul class="trace">{% for e in cmp.output_warnings %}<li>{{ e }}</li>{% endfor %}</ul></details>{% endif %}
 {% if off %}<h3>Results that did not match ({{ off|length }})</h3>
 {{ rm.cmp_table(off, anchor=false, with_trace=false, link=true) }}
 <p class="src-note" style="margin-top:.5rem">Each ID links to its full entry under <a href="#results">All results</a>.</p>
@@ -54,7 +54,7 @@ Order: the deterministic headline, the opt-in interpretive assessment (if any), 
 {% include "_report_interpretation.html.j2" %}
 
 <section id="results"><h2>{{ rm.num(ns) }}All results</h2>
-<p class="src-note">Deterministic comparison · rounding {{ "as reported in the paper" if settings.rounding == "reported" else settings.rounding ~ " decimals" }} · deviations above {{ settings.threshold }} % flagged</p>
+<p class="src-note">Deterministic comparison · rounding {{ "as reported in the paper" if settings.rounding == "reported" else settings.rounding ~ " decimals" }} · deviations above {{ settings.threshold }}% flagged</p>
 {% if cmp.rows %}{{ rm.cmp_table(cmp.rows) }}{% else %}<p>There are no results to compare.</p>{% endif %}
 </section>
 
@@ -72,9 +72,9 @@ Order: the deterministic headline, the opt-in interpretive assessment (if any), 
 {% if evidence.isolation.runtime_caches %}<li>Runtime caches left behind: <code>{{ evidence.isolation.runtime_caches|join(", ") }}</code></li>{% endif %}
 </ul></dd>{% endif %}
 {% if evidence.determinism %}<dt>Determinism</dt><dd>{{ evidence.determinism.runs }} runs: <b>{{ evidence.determinism.status }}</b> — {{ evidence.determinism.summary }}{% if evidence.determinism.differences %}<ul>{% for d in evidence.determinism.differences %}<li><code>{{ d.target or d.path or d.kind }}</code>: {{ d.detail }}{% if d.looks_like_clock %} (looks like clock/timestamp){% endif %}</li>{% endfor %}</ul>{% endif %}</dd>{% endif %}
-<dt>Static code checks</dt><dd>{% if code_checks.findings %}{{ code_checks.findings|length }} advisory warning(s) at report generation<ul>{% for f in code_checks.findings %}<li><code>{{ f.rule }}</code>{% if f.file %} at <code>{{ f.file }}{% if f.line %}:{{ f.line }}{% endif %}</code>{% endif %}: {{ f.message }}{% if f.suggestion %} <em>{{ f.suggestion }}</em>{% endif %}</li>{% endfor %}</ul>{% elif code_checks.checked_files %}No warnings ({{ code_checks.checked_files|join(", ") }}){% else %}Nothing checked{% endif %}</dd>
-<dt>Package validation</dt><dd>{% if validation.valid %}Passed{% else %}<span class="warn">{{ validation.errors|length }} error(s)</span>{% endif %}{% if validation.warnings %}, {{ validation.warnings|length }} warning(s){% endif %}</dd>
-<dt>Re-run</dt><dd>{% if template_known %}Re-run with <code>{{ tpl.command }}</code>{% else %}The command to re-run it is unavailable: the master script's template isn't one this version of ReproCrowd knows.{% endif %}</dd>
+<dt>Static code checks</dt><dd>{% if code_checks.findings %}{{ code_checks.findings|length }} advisory warning{{ "s" if code_checks.findings|length != 1 }} at report generation<ul>{% for f in code_checks.findings %}<li><code>{{ f.rule }}</code>{% if f.file %} at <code>{{ f.file }}{% if f.line %}:{{ f.line }}{% endif %}</code>{% endif %}: {{ f.message }}{% if f.suggestion %} <em>{{ f.suggestion }}</em>{% endif %}</li>{% endfor %}</ul>{% elif code_checks.checked_files %}No warnings ({{ code_checks.checked_files|join(", ") }}){% else %}Nothing checked{% endif %}</dd>
+<dt>Package validation</dt><dd>{% if validation.valid %}Passed{% else %}<span class="warn">{{ validation.errors|length }} error{{ "s" if validation.errors|length != 1 }}</span>{% endif %}{% if validation.warnings %}, {{ validation.warnings|length }} warning{{ "s" if validation.warnings|length != 1 }}{% endif %}</dd>
+<dt>Re-run</dt><dd>{% if template_known %}Re-run with <code>{{ tpl.command }}</code>{% else %}The command to re-run it is unavailable: this version of ReproCrowd does not recognise the master script's template.{% endif %}</dd>
 <dt>Evidence</dt><dd><a href="evidence/execution.json">Machine-readable evidence</a> · {% if evidence.log_path %}<a href="evidence/run.log">Run log{% if evidence.log_truncated %} (tail only){% endif %}</a>{% else %}Run log unavailable{% endif %}<div class="sub">Process evidence does not independently verify the scientific method or each result.</div></dd>
 </dl></section>
 

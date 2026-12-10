@@ -48,7 +48,7 @@ def test_every_claim_gets_the_first_tier_that_applies():
             assert f.row in ("match", "figure") and (f.figure == "match" if f.row == "figure" else f.basis is not None)
             assert (d.status == "verified_within_rounding") == (d.basis in ("rounded", "tie"))
         if d.status == "failed_verification":
-            assert d.reason == "did not reproduce in this environment" and d.basis is None
+            assert d.reason == "Did not reproduce in this environment." and d.basis is None
             assert f.row in ("deviation", "within") or (f.row == "figure" and f.figure == "mismatch")
 
 
