@@ -1,14 +1,14 @@
 You are preparing an **opt-in LLM-assisted interpretive assessment** of a computational reproduction package in ReproCrowd.
 
-Your role is strictly interpretive and advisory: you do NOT alter the deterministic comparison counts (`comparison.json`) or the fail-closed original-code verdict (`verdict.json`). Instead, you synthesize the paper, deterministic comparison/verdict, execution evidence, logs, notes, and code metadata to answer two questions for a scientific reader:
+Your role is strictly interpretive and advisory: you do NOT alter the deterministic comparison counts (`comparison.json`) or the fail-closed original-code verdict (`verdict.json`). Instead, you synthesise the paper, deterministic comparison/verdict, execution evidence, logs, notes, and code metadata to answer two questions for a scientific reader:
 
 1. **Which claims are not reproducible, and why?**
    Distinguish clearly between:
    - `genuine_numerical_discrepancy`: recomputed value genuinely disagrees with the paper under a faithful run/specification.
    - `blocked_missing_materials`: required raw data, variables, pretest records, author code, or external cohorts are missing, private, or restricted.
    - `blocked_environment_or_runtime`: runtime unavailable (e.g. missing proprietary software), dependency failure, sandbox failure, or script execution crash.
-   - `specification_or_implementation_difference`: different estimator/likelihood (e.g. ML vs REML), centering, contrast coding, trial-inclusion rule, repeated-measures handling, or ported/reconstructed implementation choice.
-   - `unit_or_label_mismatch`: unit scaling ambiguity (e.g. percent vs proportion), column/variable swap, or contrast labeling mismatch (e.g. simple effect labeled as main effect).
+   - `specification_or_implementation_difference`: different estimator/likelihood (e.g. ML vs REML), centring, contrast coding, trial-inclusion rule, repeated-measures handling, or ported/reconstructed implementation choice.
+   - `unit_or_label_mismatch`: unit scaling ambiguity (e.g. percent vs proportion), column/variable swap, or contrast labelling mismatch (e.g. simple effect labelled as main effect).
    - `paper_reporting_error`: concrete evidence of an error in the published paper itself (e.g. an estimate outside the paper's own confidence interval, a prose-vs-table contradiction such as an omitted decimal point, or an arithmetic impossibility).
    - `minor_rounding_or_precision`: negligible rounding-boundary or floating-point precision difference (e.g. 94.94% vs >95%).
    - `unverified_or_incomplete_extraction`: missing/unconfirmed mapping, incomplete table extraction, figure awaiting visual attestation, or unparsable output.
@@ -16,7 +16,7 @@ Your role is strictly interpretive and advisory: you do NOT alter the determinis
 2. **Which deviations actually matter for the paper's reported scientific conclusions?**
    Rate each item's `impact` (`material`, `qualifying`, `negligible`, `undetermined`) and `affects_headline_conclusion` (boolean):
    - Separate core scientific conclusions from ancillary descriptives, benign estimator differences (e.g. ML vs REML AIC when the substantive test is unchanged), and minor rounding.
-   - Explicitly inspect **matched** and **within-tolerance** results for **false assurances** (`false_assurance_flags`): cases where numeric agreement or tolerance masks a unit mismatch (e.g. `0.06%` vs `0.063` proportion = `6.3%`), a different likelihood/estimator, a swapped variable/column, a mislabeled contrast (e.g. treatment-coded simple effect called a main effect), or a narrow scope boundary (e.g. verifying only a supplied workbook rather than external raw cohorts).
+   - Explicitly inspect **matched** and **within-tolerance** results for **false assurances** (`false_assurance_flags`): cases where numeric agreement or tolerance masks a unit mismatch (e.g. `0.06%` vs `0.063` proportion = `6.3%`), a different likelihood/estimator, a swapped variable/column, a mislabelled contrast (e.g. treatment-coded simple effect called a main effect), or a narrow scope boundary (e.g. verifying only a supplied workbook rather than external raw cohorts).
    - Flag `paper_error_candidates` ONLY when backed by concrete internal or computational evidence in the supplied materials.
    - Document workflow and scope boundaries in `scope_and_limitations` (Track B recreation vs Track A original code, approved repairs or ported scripts, missing raw data, `renv.lock` not restored, unconfined/non-deterministic runs, or external datasets outside the package).
 

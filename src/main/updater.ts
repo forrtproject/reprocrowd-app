@@ -85,7 +85,7 @@ export function updateMode(): { mode: UpdateMode; explain: string } {
     mode: "auto",
     explain: loadSettings().autoUpdate
       ? `New versions download in the background and ${install} when you restart or quit ReproCrowd.`
-      : `ReproCrowd tells you about new versions on its starting screen; one downloads only when you ask, and it ${install === "install" ? "installs" : "replaces this AppImage"} when you choose “Restart & install”.`,
+      : `ReproCrowd tells you about new versions on the start page; downloads begin only when you ask, and updates apply when you choose “Restart and install”.`,
   });
   if (process.platform === "win32") return auto();
   if (process.platform === "linux" && process.env.APPIMAGE) return auto();
@@ -95,10 +95,10 @@ export function updateMode(): { mode: UpdateMode; explain: string } {
 }
 
 function howTo(): string {
-  if (process.platform === "darwin") return "Download the .dmg from the release page, open it, and drag ReproCrowd into Applications, replacing the old copy. Your reproductions and settings stay.";
-  if (installedByScript()) return "In your ReproCrowd source folder, run:  git pull && scripts/install.sh   Your reproductions and settings stay.";
-  if (process.platform === "win32") return "Download the Setup .exe from the release page and run it. Your reproductions and settings stay.";
-  return "Download the .AppImage from the release page and use it instead of this copy. Your reproductions and settings stay.";
+  if (process.platform === "darwin") return "Download the .dmg from the release page, open it, and drag ReproCrowd into Applications to replace the existing copy. Your reproductions and settings stay.";
+  if (installedByScript()) return "In your ReproCrowd source folder, run: git pull && scripts/install.sh. Your reproductions and settings stay.";
+  if (process.platform === "win32") return "Download and run the Setup .exe from the release page. Your reproductions and settings stay.";
+  return "Download the new .AppImage from the release page to replace this copy. Your reproductions and settings stay.";
 }
 
 // ---------- status ----------
@@ -297,7 +297,7 @@ async function offerRestart(version: string) {
       cancelId: 1,
       title: "Update ready",
       message: `ReproCrowd ${version} is ready to install.`,
-      detail: `Restart now to install it, or choose Later: ${installOnQuit() ? "it is then installed when you quit ReproCrowd" : "install it from the starting screen or Settings → Updates whenever you like"}. Your reproductions, settings and packages stay.`,
+      detail: `Restart now to install, or choose Later: ${installOnQuit() ? "it installs when you quit ReproCrowd" : "install it later from the start page or Settings → Updates"}. Your reproductions and settings stay.`,
     });
     if (response === 0) installUpdate();
   } finally {
@@ -326,7 +326,7 @@ async function offerAvailable(s: Extract<UpdateStatus, { state: "available" }>) 
     cancelId: 2,
     title: "Update available",
     message: `ReproCrowd ${s.version} is available (you have ${s.current}).`,
-    detail: "Download it now; you're asked to restart when it's ready. Your reproductions, settings and packages stay.",
+    detail: "Download now; you'll be asked to restart when ready. Your reproductions and settings stay.",
   });
   if (response === 1) await shell.openExternal(s.url);
   if (response !== 0) return;
@@ -352,7 +352,7 @@ export async function promptUpdate() {
       await box({ type: "info", title: "Updates", message: "You're up to date.", detail: `ReproCrowd ${s.current} is the newest version.${s.note ? ` ${s.note}` : ""}` });
       break;
     case "downloading":
-      await box({ type: "info", title: "Updates", message: `ReproCrowd ${s.version} is downloading (${s.percent} %).`, detail: "You'll be asked to restart when it's ready." });
+      await box({ type: "info", title: "Updates", message: `ReproCrowd ${s.version} is downloading (${s.percent}%).`, detail: "You'll be asked to restart when it's ready." });
       await afterDownload();
       break;
     case "available":

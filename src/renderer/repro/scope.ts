@@ -122,7 +122,7 @@ export class ScopeTree {
       }
       this.leaves.set(sec.id, leaves);
       const floatCount = this.opts.floats ? countFloats(node) : 0;
-      const counts = [sec.paragraphs.length && `${sec.paragraphs.length} ¶`, floatCount && `${floatCount} fig/tab`, children.length && `${children.length} subsections`].filter(Boolean).join(" · ");
+      const counts = [sec.paragraphs.length && `${sec.paragraphs.length} ¶`, floatCount && `${floatCount} fig/tab`, children.length && `${children.length} ${children.length === 1 ? "subsection" : "subsections"}`].filter(Boolean).join(" · ");
       const title = `<b>§ ${esc(sec.title || "(untitled)")}</b>${counts ? ` <span class="muted">(${counts})</span>` : ""}`;
       if (!body) return `<li class="muted"><label>${cb(sec.id, true)} ${title}</label></li>`;
       return `<li><details${children.length ? " open" : ""}><summary>${cb(sec.id)} ${title}</summary><ul>${body}</ul></details></li>`;

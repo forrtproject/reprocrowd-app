@@ -22,7 +22,7 @@ RESOURCE = "original-code"
 def require_track(pkg: Package) -> None:
     track = pkg.load().reprocrowd.track
     if track != "original_code":
-        raise conflict("track_mismatch", f"this is a {track or 'package with an unspecified track'} package, not original_code", {"track": track})
+        raise conflict("track_mismatch", f"this package has {f'track {track}' if track else 'no track (an older package)'}, not original_code", {"track": track})
 
 
 # ---------- fingerprints ----------

@@ -4,7 +4,7 @@ This is the implemented contract for the desktop app, its FastAPI service and `r
 
 ## Workflow tracks
 
-**Track B: recreation** is the implemented workflow: article + published data → reviewed targets and methods → generated analysis → run → comparison → report/archive → reviewed deposit. New packages record `track: "recreation"`. Packages created before this field stay `null` (unspecified); the app does not retroactively certify their method.
+**Track B: recreation** is the default workflow: article + published data → reviewed targets and methods → generated analysis → run → comparison → report/archive → reviewed deposit. New packages record `track: "recreation"`. Packages created before this field stay `null` (unspecified); the app does not retroactively certify their method.
 
 **Track A: original code** runs the authors' own code unchanged (or with approved, disclosed repairs) and looks the reported results up in its outputs; see [below](#track-a-original-code). Create a package with `track: "original_code"` (`rc package create --track original_code`). A package's track never changes: adopting one with the other track returns 409 `track_mismatch`.
 
@@ -16,12 +16,13 @@ For a new numerical target, send `expected` as a string, e.g. `"0.1700"` or `"< 
 
 The printed token determines the rounding quantum (the place to which a result is rounded): `.1700` → 0.0001; `1.20e-5` → 0.0000001; `1.2e3` → 100. Trailing zeroes therefore matter. Older numeric targets with `decimals` use that field; targets without either field have inferred precision and a warning. Lost trailing zeroes cannot be recovered.
 
-Policy `reprocrowd-compare/3`, mode `either_direction_at_ties`:
+Policy `reprocrowd-compare/4`, mode `either_direction_at_ties`:
 
 - Both sides are decimals: the expected side is the printed token, and a reproduced JSON number is read as the shortest decimal that round-trips its double (`2.675`, not the binary approximation 2.67499…). Any number written with at most 15 significant digits is therefore read exactly as written: this covers R's `jsonlite` with `digits = NA` (15 significant digits; its default of 4 would round, so the templates require `digits = NA`) and Python's `json`, which writes the shortest round-trip form itself. Integers are exact. Only a non-integer written with more digits than a double holds is read at double precision. A reproduced value given as a JSON string keeps its exact digits.
 - At the chosen precision a reproduced value matches if rounding it half-down or half-up gives the printed number. Exact ties therefore match either neighbour, whichever convention the authors' software used: 2.675 matches 2.67 and 2.68; 0.125 matches .12 and .13. Non-ties have one rounding (2.6749 → 2.67). The report shows a tie as `2.67 or 2.68 (tie)`.
 - `=` and `~` match only at the chosen precision. `<=` and `>=` compare rounded sides, accepting either tie direction (`≤ .05` matches 0.055 but not 0.0551). Strict `<` and `>` compare unrounded sides and never return `within`.
 - Lukas chose this rule on 15 November 2026; it replaces `reprocrowd-compare/2` (exact binary value, half-even only). Comparisons recorded under `/2` keep that policy name until their report is regenerated.
+- `/4` adds: omitted numbers in a reproduced table are `missing`; for a `%` target, an output between −1 and 1 with no declared `unit` is `unparsable`; bounds and likelihood-based criteria (AIC, BIC, log-likelihood) get no relative tolerance; duplicate result IDs are not scored. Comparisons recorded under `/3` keep that name until regenerated.
 - `within` is a separate exploratory relative tolerance, default 5%; it is not an exact match. For `~10.0`, a value of 10.4 is `within`, not `match`. Counts from old reports may change when regenerated.
 - Reports and deposit descriptions count exact matches and within-tolerance results separately. Their denominator excludes figures, which need visual comparison. `ReportResult.reproduced` counts matches only (`matched` of the non-figure targets); `within` is returned separately.
 - Generated analyses must write unrounded values. R instructions require `jsonlite::write_json(..., auto_unbox = TRUE, digits = NA)`; the default four digits would destroy precision before comparison. The prompt is guidance, not proof that a live agent complied.

@@ -611,7 +611,7 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool) -> Job:
     with pkg.locked():
         jobs.ensure_idle(pkg)
         if (spec := original_code.load_spec(pkg)) is None:
-            raise conflict("original_code_blocked", "Configure the author's code first (PUT …/original-code).")
+            raise conflict("original_code_blocked", "Configure the authors' code first (PUT …/original-code).")
         if not any(ep.enabled for ep in spec.entrypoints):
             raise conflict("original_code_blocked", "No original-code entrypoints are enabled.",
                            {"blockers": [b.model_dump(mode="json") for b in spec.blockers]})

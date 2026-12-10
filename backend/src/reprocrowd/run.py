@@ -62,7 +62,7 @@ _HINT_PATTERNS: tuple[tuple[re.Pattern[str], Literal["path", "network", "encodin
      "path", "A file or directory path could not be opened.",
      "Check that paths are relative to the package root (e.g. `inputs/...`) and create output folders before writing."),
     (re.compile(r"Could not resolve host|Temporary failure in name resolution|Network is unreachable|Connection refused|ProxyError|cannot open URL|Failed to connect|nodename nor servname provided", re.I),
-     "network", "The script attempted to access the network, which runs deny.",
+     "network", "The script attempted to access the network, which is blocked during runs.",
      "Download any required file into `inputs/` beforehand and read it from a package-relative path."),
     (re.compile(r"UnicodeDecodeError|invalid multibyte string|multibyte string|invalid input found on input connection", re.I),
      "encoding", "A text or CSV file could not be decoded as UTF-8.",
@@ -258,7 +258,7 @@ def classify_failure(log_text: str, network_denied_by: str | None = None) -> lis
     for pat, kind, detail, suggestion in _HINT_PATTERNS:
         if pat.search(log_text):
             if kind == "network" and network_denied_by:
-                detail = f"The script attempted to access the network, which runs deny ({network_denied_by})."
+                detail = f"The script attempted to access the network, which is blocked during runs ({network_denied_by})."
             add(kind, detail, suggestion)
     return hints
 
@@ -407,7 +407,7 @@ def _compare_runs(run1_bytes: bytes | None, run1_outputs: dict[str, str],
                                         clock = clock or bool(_TIME_OF_DAY.search(str(ca)) or _TIME_OF_DAY.search(str(cb)))
                             diffs.append(DeterminismDiff(
                                 target=tid, path=RESULTS, kind="table_changed",
-                                detail=f"{changed_cells} cell(s) changed" + (f" (max rel diff {worst:.2e})" if only_numeric else ""),
+                                detail=f"{changed_cells} {'cell' if changed_cells == 1 else 'cells'} changed" + (f" (max rel diff {worst:.2e})" if only_numeric else ""),
                                 max_rel_diff=worst if only_numeric else None, looks_like_clock=clock,
                             ))
                         else:
@@ -424,7 +424,7 @@ def _compare_runs(run1_bytes: bytes | None, run1_outputs: dict[str, str],
                     clock = any(_TIME_OF_DAY.search(str(meta_a.get(k))) or _TIME_OF_DAY.search(str(meta_b.get(k))) for k in changed_keys)
                     diffs.append(DeterminismDiff(
                         target=tid, path=RESULTS, kind="value_changed",
-                        detail=f"metadata field(s) changed ({', '.join(changed_keys)})",
+                        detail=f"metadata {'field' if len(changed_keys) == 1 else 'fields'} changed ({', '.join(changed_keys)})",
                         looks_like_clock=clock,
                     ))
             # Top-level JSON fields outside "results"
@@ -436,7 +436,7 @@ def _compare_runs(run1_bytes: bytes | None, run1_outputs: dict[str, str],
                     clock = any(_TIME_OF_DAY.search(str(top1.get(k))) or _TIME_OF_DAY.search(str(top2.get(k))) for k in changed_top)
                     diffs.append(DeterminismDiff(
                         path=RESULTS, kind="value_changed",
-                        detail=f"top-level field(s) changed ({', '.join(changed_top)})",
+                        detail=f"top-level {'field' if len(changed_top) == 1 else 'fields'} changed ({', '.join(changed_top)})",
                         looks_like_clock=clock,
                     ))
             elif j1 != j2 and not diffs:
@@ -457,10 +457,10 @@ def _compare_runs(run1_bytes: bytes | None, run1_outputs: dict[str, str],
            for d in diffs):
         return DeterminismCheck(runs=2, status="numerically_close", run1_results_sha256=h1, run2_results_sha256=h2,
                                 differences=diffs,
-                                summary=f"Two runs differed only beyond 4 significant figures ({len(diffs)} item(s)).")
+                                summary=f"Two runs differed only beyond 4 significant figures ({len(diffs)} {'item' if len(diffs) == 1 else 'items'}).")
     return DeterminismCheck(runs=2, status="different", run1_results_sha256=h1, run2_results_sha256=h2,
                             differences=diffs,
-                            summary=f"Two runs produced different outputs ({len(diffs)} difference(s)). Check for unseeded randomness or timestamps.")
+                            summary=f"Two runs produced different outputs ({len(diffs)} {'difference' if len(diffs) == 1 else 'differences'}). Check for unseeded randomness or timestamps.")
 
 
 def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
@@ -518,7 +518,7 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
         new_caches = sorted(set(_runtime_caches(pkg.root)) - pre_caches)
         final_isolation = isolation.model_copy(update={"runtime_caches": new_caches})
         if new_caches:
-            warnings.append(f"run left runtime cache file(s) behind: {', '.join(new_caches)}")
+            warnings.append(f"run left runtime cache {'file' if len(new_caches) == 1 else 'files'} behind: {', '.join(new_caches)}")
         hints: list[FailureHint] = []
         if job.status in ("failed", "timeout"):
             log_path = pkg.path(job.stdout)

@@ -11,10 +11,10 @@ import type { DoclingStatus } from "./api";
 import sticker from "../../resources/hex-sticker.gif";
 
 const STEPS: [string, string][] = [
-  ["Choose an article", "A paper with open data. Start from its DOI (ReproCrowd fetches the metadata and its JATS XML, which Europe PMC or PLOS must serve) or from a local PDF, DOCX or Markdown file (kept local, not deposited)."],
-  ["Run the reproducibility check", "Extract the results to reproduce, plan the analysis, let a coding agent write the script, run it and compare."],
-  ["Check and sign it", "Look at every number and its provenance in the report. The deposit carries your name and ORCID."],
-  ["Deposit on Zenodo", "For a published paper, the package becomes a citable record with a DOI that links to the paper, for anyone to find, re-run or compare."],
+  ["Choose an article", "Start from a DOI (fetches metadata and JATS XML from Europe PMC or PLOS) or a local PDF, DOCX, or Markdown file (stays local). Pick either Recreation or Original code."],
+  ["Run the check", "Extract reported results, then either run the authors' scripts in an OS sandbox where available or rebuild the analysis with a coding agent, and compare outputs."],
+  ["Review the report", "Inspect every target, its provenance, and any caveats or repairs in report.html. The deposit carries your name and ORCID."],
+  ["Share the package", "For published DOI papers, submit a public pilot on GitHub for feedback or deposit a signed, citable record on Zenodo."],
 ];
 
 export const openPackage = (id: string) => {
@@ -34,7 +34,7 @@ export async function start() {
     <section class="hero"><div class="hero-grid container">
       <div class="hero-copy">
         <h1 class="hero-title">Crowdsourcing AI reproductions</h1>
-        <p class="hero-sub">Check whether a paper's numbers reproduce from its published data: an AI-assisted workflow you stay in control of rebuilds the analysis from the methods the paper describes. Sign the result with your name and deposit it on Zenodo, so the community can find it.</p>
+        <p class="hero-sub">Check whether a paper's reported results reproduce from its data, either by running the authors' original code or rebuilding the analysis from the methods with AI assistance under your review. Share finished packages as GitHub pilots or citable Zenodo records.</p>
         <div class="hero-actions"><button id="new-btn" class="btn-primary">New from DOI</button><button id="file-btn" class="btn-secondary">New from file</button><button id="examples-btn" class="btn-secondary">Try an example</button><button id="adopt-btn" class="btn-secondary">Open a package folder…</button></div>
         <p id="setup-note" class="notice" hidden></p>
       </div>
@@ -108,11 +108,11 @@ async function renderUpdate() {
     msg = `ReproCrowd <b>${esc(s.version)}</b> is available (you have ${esc(s.current)}).`;
     actions.push(btn("download", "Download", "primary"), notes);
   } else if (s.state === "downloading") {
-    msg = `Downloading ReproCrowd <b>${esc(s.version)}</b>… ${s.percent} %`;
+    msg = `Downloading ReproCrowd <b>${esc(s.version)}</b>… ${s.percent}%`;
     actions.push(notes);
   } else if (s.state === "ready") {
-    msg = `ReproCrowd <b>${esc(s.version)}</b> is downloaded. Restart to install it${info.installOnQuit ? " (or it installs when you quit)" : ""}.`;
-    actions.push(btn("install", "Restart &amp; install", "primary"), notes);
+    msg = `ReproCrowd <b>${esc(s.version)}</b> is downloaded. Restart to install${info.installOnQuit ? " (or it installs when you quit)" : ""}.`;
+    actions.push(btn("install", "Restart and install", "primary"), notes);
   } else if (s.state === "manual") {
     msg = `ReproCrowd <b>${esc(s.version)}</b> is available (you have ${esc(s.current)}). <span class="upd-how">${esc(s.howTo)}</span>`;
     actions.push(notes);
@@ -194,7 +194,7 @@ async function renderLlmModels(refresh = false) {
     </div>`)
     .join("");
   el.innerHTML = `<h2 class="section-title">LLM models <button class="ghost icon-btn" id="llm-recheck" title="Refresh the model list" aria-label="Refresh the model list"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg></button></h2>
-    <div class="card llm-models-card">${familyHtml || '<p class="muted">No models found. Add one to your agent\u2019s config, then refresh.</p>'}
+    <div class="card llm-models-card">${familyHtml || '<p class="muted">No models found. Install and sign in to a supported CLI (Claude Code, Codex, or OpenCode), then refresh.</p>'}
       ${(m.needsLogin ?? (m.claudeNeedsLogin ? ["claude"] : [])).map((cli) => `<div class="claude-login"><p class="hint">${esc(CLI_LABELS[cli] ?? cli)} is installed but not signed in.</p><button class="btn" data-login="${esc(cli)}">Log in to ${esc(CLI_LABELS[cli] ?? cli)}</button></div>`).join("")}</div>`;
   el.querySelector("#llm-recheck")?.addEventListener("click", () => renderLlmModels(true));
   el.querySelectorAll<HTMLButtonElement>("[data-login]").forEach((button) => button.addEventListener("click", async () => {
@@ -333,7 +333,7 @@ function card(p: LibraryEntry) {
     <h3 class="pkg-title">${esc(p.title ?? p.path.split(/[\\/]/).pop())}${p.example ? ` <span class="badge example-badge" title="A bundled example reproduction">example</span>` : ""}</h3>
     ${doi ? `<p class="small"><a href="#" data-doi="${esc(doi)}">doi:${esc(doi)}</a></p>` : `<p class="small muted">No DOI</p>`}
     <p class="small muted mono path" title="${esc(p.path)}">${esc(p.path)}</p>
-    <p class="small">${trackBadge(p.track)} ${p.missing ? `<span class="warn-inline">The folder is missing.</span>` : esc(counts || "Empty so far")}</p>
+    <p class="small">${trackBadge(p.track)} ${p.missing ? `<span class="warn-inline">Folder missing</span>` : esc(counts || "No files yet")}</p>
     <p class="small deposit-line" data-dep-for="${esc(p.id)}"></p>
     <div class="actions">${p.missing ? "" : `<button class="btn-primary small-btn" data-open="${esc(p.id)}">Open</button><button data-reveal="${esc(p.id)}">Show folder</button>`}<button data-remove="${esc(p.id)}" title="Remove from the list (the files stay on disk)">Remove</button></div>
   </article>`;
@@ -530,7 +530,7 @@ function newDialog() {
     }
     if (n !== seq) return;
     box.innerHTML = `<b class="serif">${esc(work.title ?? "(no title)")}</b><br><span class="small">${esc(work.authors.slice(0, 5).join(", "))}${work.authors.length > 5 ? " et al." : ""}${work.year ? ` (${work.year})` : ""}${work.venue ? ` · <i>${esc(work.venue)}</i>` : ""}</span>
-      <br><span class="small muted">${work.open_access ? "Open access" : "Not open access"}${work.license ? ` · license ${esc(work.license)}` : ""}</span>`;
+      <br><span class="small muted">${work.open_access ? "Open access" : "Not open access"}${work.license ? ` · licence ${esc(work.license)}` : ""}</span>`;
     err("");
     suggest();
     jbox.hidden = false;
@@ -549,7 +549,7 @@ function newDialog() {
     }
     if (n !== seq) return;
     if (!jats.available) {
-      jbox.innerHTML = `<div class="refusal"><b>This article isn't supported.</b> ${esc(JATS_ONLY)}<br><span class="small">${esc(jats.reason ?? "")}</span>
+      jbox.innerHTML = `<div class="refusal"><b>No JATS XML available for this DOI.</b> ${esc(JATS_ONLY)}<br><span class="small">${esc(jats.reason ?? "")}</span>
         <p style="margin-top:8px"><button type="button" id="nd-use-file">Use a local PDF / file with this DOI…</button></p></div>`;
       jbox.querySelector("#nd-use-file")!.addEventListener("click", () => {
         const track = q("[name=track]:checked").value as PackageTrack;
@@ -650,19 +650,19 @@ function doclingPanel(p: HTMLElement, dlg: HTMLDialogElement) {
           <button type="button" class="ghost" data-dl="cancel">Cancel</button></p>`;
     } else {
       p.className = "nf-pdf box";
-      p.innerHTML = `<h4>Read PDF tables properly</h4>
-        <p>Without Docling, a PDF is read as plain text and its tables lose their rows and columns. DOCX and Markdown files don’t need it.</p>`
+      p.innerHTML = `<h4>Preserve PDF tables with Docling</h4>
+        <p>Without Docling, PDFs are read as plain text and tables lose their structure (DOCX and Markdown don’t need it).</p>`
         + (st.oldCommand
-          ? `<p class="hint">Your <code>docling</code> command is version ${esc(st.oldCommand)}; ReproCrowd needs ${esc(st.minVersion)} or later, so it isn’t used. Update it with <code>uv tool upgrade docling</code> (or how you installed it) and restart ReproCrowd${st.canInstall ? ", or install Docling here" : ""}.</p>`
+          ? `<p class="hint">Found <code>docling</code> ${esc(st.oldCommand)}, which is older than ${esc(st.minVersion)}. Upgrade with <code>uv tool upgrade docling</code> and restart${st.canInstall ? ", or install Docling here" : ""}.</p>`
           : "")
         + (st.configured
-          ? `<p class="hint">The backend configuration (Settings → Backend) sets its own Docling command (<code>[converters.docling] argv</code>), and that command can’t run. Fix it there, or remove it to install Docling here.</p>`
+          ? `<p class="hint">Your custom <code>[converters.docling] argv</code> in Settings → Backend cannot run. Fix or remove it there to install Docling here.</p>`
           : st.canInstall
-          ? `<p class="row"><button type="button" class="primary" data-dl="install">Install Docling</button><span class="hint">about 1.7 GB to download · 5–10 minutes · no restart needed</span></p>`
-          : st.oldCommand ? "" : `<p class="hint">Install it with <code>uv tool install docling</code>, then restart ReproCrowd.</p>`)
+          ? `<p class="row"><button type="button" class="primary" data-dl="install">Install Docling</button><span class="hint">~1.7 GB download · 5–10 min · no restart</span></p>`
+          : st.oldCommand ? "" : `<p class="hint">Install with <code>uv tool install docling</code>, then restart ReproCrowd.</p>`)
         + (st.error ? `<details class="warn-inline"><summary>${/Connection refused|ProxyError|ConnectError|Name or service|nodename|timed out|getaddrinfo|Network is unreachable/i.test(st.error)
-            ? "The last install couldn’t download Docling: check the internet connection (or proxy) and try again."
-            : "The last install didn’t finish. Try again, or see why."}</summary><pre class="mono">${esc(st.error.slice(-1500))}</pre></details>` : "");
+            ? "Download failed: check your internet connection or proxy and try again."
+            : "Install didn’t finish. Try again or see the log."}</summary><pre class="mono">${esc(st.error.slice(-1500))}</pre></details>` : "");
     }
     clearTimeout(timer);
     if (st.running && dlg.open) timer = window.setTimeout(refresh, 1000);
@@ -685,10 +685,10 @@ function doclingPanel(p: HTMLElement, dlg: HTMLDialogElement) {
 function newFileDialog(initial?: { doi?: string; track?: PackageTrack }) {
   const dlg = modal("dlg-new", `<form method="dialog">
     <h3>New from file</h3>
-    <p class="hint">Point ReproCrowd at a paper you already have. The text is extracted (PDF, DOCX and Markdown) and you work from it; no JATS XML is needed.</p>
-    <p class="warn-soft small">A reproduction from a local file stays on your computer: it can't be deposited on Zenodo, since the file may be unpublished research (a draft or a manuscript under review). For a published paper, start from its DOI.</p>
-    <label>Paper file <span class="row"><input name="file" placeholder="paper.pdf, paper.docx or paper.md" spellcheck="false" /><button type="button" id="nf-file">Choose…</button></span></label>
-    <label>DOI of the paper <span class="muted">(optional — auto-detected when present)</span> <span class="row"><input name="doi" placeholder="10.1371/journal.pbio.1002106 or https://doi.org/…" spellcheck="false" /><button type="button" id="nf-lookup">Look up</button></span></label>
+    <p class="hint">Extract text from a local PDF, DOCX, or Markdown file (no JATS XML required).</p>
+    <p class="warn-soft small">Local-file packages stay on your computer: they can't be deposited on Zenodo or submitted as GitHub pilots. Adding a DOI still fetches bibliographic metadata from OpenAlex.</p>
+    <label>Paper file <span class="row"><input name="file" placeholder="paper.pdf, paper.docx, or paper.md" spellcheck="false" /><button type="button" id="nf-file">Choose…</button></span></label>
+    <label>Paper DOI <span class="muted">(optional; auto-detected when present)</span> <span class="row"><input name="doi" placeholder="10.1371/journal.pbio.1002106 or https://doi.org/…" spellcheck="false" /><button type="button" id="nf-lookup">Look up</button></span></label>
     <p id="nf-doi-note" class="hint" hidden></p>
     <div id="nf-work" class="work-box" hidden></div>
     <div id="nf-records" hidden></div>
@@ -761,7 +761,7 @@ function newFileDialog(initial?: { doi?: string; track?: PackageTrack }) {
       return;
     }
     workBox.innerHTML = `<b class="serif">${esc(work.title ?? "(no title)")}</b><br><span class="small">${esc(work.authors.slice(0, 5).join(", "))}${work.authors.length > 5 ? " et al." : ""}${work.year ? ` (${work.year})` : ""}${work.venue ? ` · <i>${esc(work.venue)}</i>` : ""}</span>
-      <br><span class="small muted">${work.open_access ? "Open access" : "Not open access"}${work.license ? ` · license ${esc(work.license)}` : ""}</span>`;
+      <br><span class="small muted">${work.open_access ? "Open access" : "Not open access"}${work.license ? ` · licence ${esc(work.license)}` : ""}</span>`;
     await suggestFrom(work.doi);
     const [records, pilots] = await Promise.all([
       host.zenodoRecords(work.doi).catch(() => [] as ZenodoRecord[]),
@@ -795,8 +795,8 @@ function newFileDialog(initial?: { doi?: string; track?: PackageTrack }) {
         autoDetectedDoi = res.doi;
         doiIn.value = res.doi;
         setDoiNote(res.source === "pdf_metadata"
-          ? "Detected from PDF metadata — clear or edit if this isn't the paper's DOI."
-          : "Detected from the file's opening text — clear or edit if this isn't the paper's DOI.");
+          ? "Detected from PDF metadata. Edit or clear if incorrect."
+          : "Detected from the opening text. Edit or clear if incorrect.");
         lookedUp = "";
         void lookupDoi();
       } else {

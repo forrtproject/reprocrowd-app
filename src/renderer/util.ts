@@ -8,6 +8,7 @@ export const trackBadge = (track: PackageTrack | null) => track === "original_co
   ? `<span class="badge track-badge original-track">original code</span>`
   : `<span class="badge track-badge">recreation</span>`;
 export const trunc = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
+export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 export const sizeText = (n: number) => (n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`);
 export const when = (iso: string | number | null | undefined) => (iso ? new Date(iso).toLocaleString() : "");
 export const seconds = (ms?: number | null) => (ms == null ? "" : ms < 10_000 ? `${(ms / 1000).toFixed(1)} s` : ms < 3_600_000 ? `${Math.round(ms / 1000)} s` : `${(ms / 3_600_000).toFixed(1)} h`);

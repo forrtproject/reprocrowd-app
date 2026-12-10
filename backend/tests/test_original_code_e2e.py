@@ -123,7 +123,12 @@ def test_unconfined_single_and_unstable_runs_are_inconclusive(client, pkg_a, tmp
     monkeypatch.setattr(settings(), "run_enforce_sandbox", False)
     url = one(client, pkg_a, tmp_path, 1.23, "1.23")
     v = verdict_of(client, url)
-    assert (v["package_status"], v["reason"], v["confined"], claim(v)["status"]) == ("inconclusive", "unconfined execution", False, "verified")
+    assert (v["package_status"], v["reason"], v["confined"], claim(v)["status"]) == (
+        "inconclusive",
+        "Unconfined execution: results are shown, but reproduction cannot be certified without an OS sandbox.",
+        False,
+        "verified",
+    )
     html = report(client, url) and pkg_a.path("report.html").read_text()
     assert "unconfined execution" in html
 
@@ -633,7 +638,7 @@ def test_pilot_is_submitted_and_copied(gh, confined, published):  # noqa: F811
     assert "is copied" in gh.run_action()[0]
     notes = gh.releases[REPO][0]["body"]
     assert "verdict **failed_reproduction**" in notes and "Exploratory comparison" in notes and "0 of 1 match" in notes
-    assert "running the article's authors' own code" in notes and "recreating the analysis" not in notes
+    assert "running the authors' own code" in notes and "recreating the analysis" not in notes
     assert "failed_reproduction" in gh.issues[0]["body"] and "Track: original_code" in gh.issues[0]["body"]
     from reprocrowd import pilots
     assert "failed_reproduction" in pilots.find(DOI)[0]["latest_summary"]

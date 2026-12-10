@@ -126,25 +126,25 @@ export class RunStep implements Step {
     body.innerHTML = `
     <div class="card">
       <div class="card-head"><h3>${original ? "Authors' scripts" : "Full run"}</h3><span class="spacer"></span>
-        <label class="inline small" title="${original ? "Run in two independent staged workspaces and compare the extracted claims" : "Run the master script twice sequentially and compare outputs/results.json and produced output files for determinism"}"><input id="rp-twice" type="checkbox" ${twice ? "checked" : ""} ${running || (original && busy) ? "disabled" : ""} /> Verify determinism (2 runs)</label>
-        <button id="rp-run" class="primary" ${running || (original ? busy || !this.isolation || !this.hasEntrypoints || (unconfined && !this.allowUnconfined) : !this.script?.template) ? "disabled" : ""}>${running ? "Running…" : original ? "Run original code" : twice ? "Run twice" : "Run master script"}</button>
+        <label class="inline small" title="${original ? "Run in two independent staged workspaces and compare extracted claims" : "Run the master script twice sequentially and compare outputs/results.json and generated files"}"><input id="rp-twice" type="checkbox" ${twice ? "checked" : ""} ${running || (original && busy) ? "disabled" : ""} /> Check determinism (2 runs)</label>
+        <button id="rp-run" class="primary" ${running || (original ? busy || !this.isolation || !this.hasEntrypoints || (unconfined && !this.allowUnconfined) : !this.script?.template) ? "disabled" : ""}>${running ? "Running…" : original ? (twice ? "Run original code (2×)" : "Run original code") : twice ? "Run twice" : "Run master script"}</button>
         <button id="rp-stop" ${running && (!original || !busy) ? "" : "disabled"}>Stop</button></div>
-      ${original ? this.originalRunHint(unconfined, !!running || busy) : `<p class="hint">Runs <code>${esc(this.script?.command ?? "(no master script yet)")}</code> in the package folder, as configured in the template. The previous <code>outputs/results.json</code> is removed first, so a failed run never leaves stale results.</p>`}
+      ${original ? this.originalRunHint(unconfined, !!running || busy) : `<p class="hint">Runs <code>${esc(this.script?.command ?? "(no master script yet)")}</code> in the package folder. Any previous <code>outputs/results.json</code> is cleared first.</p>`}
       ${j ? `<p>${statusBadge(j)} · ${esc(when(j.created_at))}${res ? ` · results file ${res.results_file ? "✓" : "✗ missing"}` : ""}</p>` : ""}
       ${!original && res?.isolation ? isolationHtml(res.isolation) : ""}
       ${res?.failure_hints?.length ? failureHintsHtml(res.failure_hints) : ""}
       ${det ? determinismHtml(det, original) : ""}
       ${res?.output_errors.length ? `<div class="warn"><b>outputs/results.json has problems:</b><ul>${res.output_errors.map((e) => `<li>${esc(e)}</li>`).join("")}</ul></div>` : ""}
-      ${res?.output_warnings.length ? `<details class="warn-soft"><summary>${res.output_warnings.length} warning(s)</summary><ul>${res.output_warnings.map((e) => `<li>${esc(e)}</li>`).join("")}</ul></details>` : ""}
+      ${res?.output_warnings.length ? `<details class="warn-soft"><summary>${res.output_warnings.length} ${res.output_warnings.length === 1 ? "warning" : "warnings"}</summary><ul>${res.output_warnings.map((e) => `<li>${esc(e)}</li>`).join("")}</ul></details>` : ""}
       ${this.codeChecks ? codeChecksHtml(this.codeChecks) : ""}
       ${j ? `<details ${running || (j.status !== "succeeded") ? "open" : ""}><summary>Run log</summary><div id="rp-log" class="log"></div></details>` : ""}
     </div>
     ${this.verdict ? verdictHtml(this.verdict) : ""}
     <div class="card" id="rp-compare" style="--fig-h:${st.figureHeight}px">
       <div class="card-head"><h3>${original ? "Exploratory comparison" : "Comparison"}</h3><span class="spacer"></span>
-        ${this.cmp?.rows.some((r) => r.type === "figure") ? `<label title="Height of the figures in the table; they never get wider than their column">Figure size <input id="rp-figsize" type="range" min="${FIGURE_HEIGHT.min}" max="${FIGURE_HEIGHT.max}" step="20" value="${st.figureHeight}" /></label>` : ""}
+        ${this.cmp?.rows.some((r) => r.type === "figure") ? `<label title="Height of figures in the table">Figure size <input id="rp-figsize" type="range" min="${FIGURE_HEIGHT.min}" max="${FIGURE_HEIGHT.max}" step="20" value="${st.figureHeight}" /></label>` : ""}
         <label>Rounding <select id="rp-round"><option value="reported" ${c.rounding === "reported" ? "selected" : ""}>as reported</option>${[0, 1, 2, 3, 4, 5, 6].map((d) => `<option value="${d}" ${c.rounding === d ? "selected" : ""}>${d} decimals</option>`).join("")}</select></label>
-        <label>Exploratory tolerance up to <input id="rp-thr" type="number" min="0" step="0.5" value="${c.threshold}" style="width:5em" /> %</label>
+        <label>Exploratory tolerance ±<input id="rp-thr" type="number" min="0" step="0.5" value="${c.threshold}" style="width:5em" />%</label>
         <button id="rp-crop" title="Get the original figures of figure targets: as published where possible, otherwise from the PDF" ${original && (running || busy) ? "disabled" : ""}>Get original figures</button></div>
       ${this.cmpError ? `<p class="hint">${esc(this.cmpError)}</p>` : this.cmp ? compareHtml(this.cmp, this.originals, attesting) : ""}
     </div>`;
@@ -308,8 +308,8 @@ async function reviewImage(path: string) {
 }
 
 function verdictHtml(v: PackageVerdict) {
-  const detLabel = v.claim_determinism_status === "identical" ? "Repeatable (2 runs)"
-    : v.claim_determinism_status ? `2-run check: ${v.claim_determinism_status.replaceAll("_", " ")}` : "Not yet repeated";
+  const detLabel = v.claim_determinism_status === "identical" ? "Identical in 2 runs"
+    : v.claim_determinism_status ? `Repeat check: ${v.claim_determinism_status.replaceAll("_", " ")}` : "Not yet repeated";
   return `<section class="card original-verdict">
     <div class="card-head"><h3>Verification verdict</h3>${verdictBadge(v.package_status)}<span class="spacer"></span><a href="#" id="rp-verdict-info" class="small">How verdicts work…</a></div>
     <p>${esc(v.reason)}</p>
@@ -387,7 +387,7 @@ function rowHtml(r: CompareRow, original?: FigureOriginal, review?: FigureReview
     const kind = original?.method === "published" ? "published image" : original?.method === "page" ? `full page ${original.page}, no exact crop` : "";
     const recorded = review?.recorded.get(r.target);
     const actions = review && r.status === "figure" ? `<div class="actions">
-      <button data-attest="${esc(r.target)}" ${review.disabled ? "disabled" : ""}>Attest figure (Match / Mismatch)</button>
+      <button data-attest="${esc(r.target)}" ${review.disabled ? "disabled" : ""}>Attest figure…</button>
       ${recorded ? `<span class="small">${recorded.verdict === "match" ? "Match" : "Mismatch"} · ${esc(recorded.attested_by)}</span>` : ""}
     </div>` : "";
     return main + `<tr><td></td><td colspan="5"><div class="figs"><figure><figcaption>Original${kind ? ` <span class="muted">(${kind})</span>` : ""}</figcaption><img data-src="/figures/${encodeURIComponent(r.target)}" alt="(not yet: Get original figures)" /></figure><figure><figcaption>Reproduced</figcaption>${rep}</figure></div>${actions}</td></tr>`;

@@ -3136,7 +3136,7 @@
                 }
               }
             },
-            "description": "`no_fulltext`: Add a full text (JATS XML) to scan first"
+            "description": "`no_fulltext`: Add a full text to scan first"
           },
           "502": {
             "content": {
@@ -3252,7 +3252,7 @@
                 }
               }
             },
-            "description": "`no_fulltext`: Add a full text (JATS XML) to scan first"
+            "description": "`no_fulltext`: Add a full text to scan first"
           },
           "502": {
             "content": {
@@ -5986,7 +5986,7 @@
                 }
               }
             },
-            "description": "`track_mismatch`: Not available in this package's track; `port_stale`: The ported script or the original changed since it was reviewed; `job_running`: Another job is running in this package"
+            "description": "`track_mismatch`: Not available in this package's track; `port_stale`: The translated script or original changed since approval; `job_running`: Another job is running in this package"
           },
           "404": {
             "content": {
@@ -6498,7 +6498,7 @@
                 }
               }
             },
-            "description": "`track_mismatch`: Not available in this package's track; `script_modified`: Generated files were changed since; pass force to overwrite"
+            "description": "`track_mismatch`: Not available in this package's track; `script_modified`: Generated files were modified; pass on_modified=keep or overwrite"
           },
           "400": {
             "content": {
@@ -6715,7 +6715,7 @@
                 }
               }
             },
-            "description": "`script_missing`: Create the master script first; `track_exec_disallowed`: Agents may not execute code in original-code packages; `job_running`: Another job is running in this package; `exec_restriction_unsupported`: This profile cannot restrict analysis execution; `program_not_found`: The program the template runs (Python, R, Snakemake) isn't installed or can't be found; `original_code_blocked`: The authors' code can't be run; see the blockers; `isolation_unavailable`: The required sandbox isn't available on this machine; `staging_collision`: Two inputs would be staged at the same path; `patch_stale`: The file, the inputs or other patches changed since the patch was proposed; `port_unapproved`: A ported script must be approved before it can run; `port_stale`: The ported script or the original changed since it was reviewed; `track_mismatch`: Not available in this package's track; `library_unusable`: The package's own library folder can't be used"
+            "description": "`script_missing`: Create the master script (or freeze original-code targets) first; `track_exec_disallowed`: Agents may not execute code in original-code packages; `job_running`: Another job is running in this package; `exec_restriction_unsupported`: This profile cannot restrict analysis execution; `program_not_found`: The program the template runs (Python, R, Snakemake) isn't installed or can't be found; `original_code_blocked`: The authors' code can't be run; see the blockers; `isolation_unavailable`: The required sandbox isn't available on this machine; `staging_collision`: Two inputs would be staged at the same path; `patch_stale`: The file, the inputs or other patches changed since the patch was proposed; `port_unapproved`: A translated script must be approved before it can run; `port_stale`: The translated script or original changed since approval; `track_mismatch`: Not available in this package's track; `library_unusable`: The package's own library folder can't be used"
           },
           "400": {
             "content": {
@@ -7019,7 +7019,7 @@
                 }
               }
             },
-            "description": "`script_missing`: Create the master script first; `track_exec_disallowed`: Agents may not execute code in original-code packages; `track_mismatch`: Not available in this package's track; `exec_restriction_unsupported`: This profile cannot restrict analysis execution"
+            "description": "`script_missing`: Create the master script (or freeze original-code targets) first; `track_exec_disallowed`: Agents may not execute code in original-code packages; `track_mismatch`: Not available in this package's track; `exec_restriction_unsupported`: This profile cannot restrict analysis execution"
           },
           "400": {
             "content": {
@@ -7476,7 +7476,7 @@
                 }
               }
             },
-            "description": "`script_missing`: Create the master script first; `results_missing`: outputs/results.json doesn't exist; run the master script first"
+            "description": "`script_missing`: Create the master script (or freeze original-code targets) first; `results_missing`: outputs/results.json does not exist; run the analysis first"
           }
         }
       }
@@ -7775,7 +7775,7 @@
                 }
               }
             },
-            "description": "`track_mismatch`: Not available in this package's track; `figure_not_reproduced`: The latest run has no reproduced figure for this target; `attestation_stale`: The figure changed since it was looked at; `job_running`: Another job is running in this package"
+            "description": "`track_mismatch`: Not available in this package's track; `figure_not_reproduced`: The latest run has no reproduced figure for this target; `attestation_stale`: The figure changed since it was attested; `job_running`: Another job is running in this package"
           },
           "404": {
             "content": {
@@ -8267,7 +8267,7 @@
                 }
               }
             },
-            "description": "`script_missing`: Create the master script first; `results_missing`: outputs/results.json doesn't exist; run the master script first; `package_invalid`: The package doesn't validate; `job_running`: Another job is running in this package"
+            "description": "`script_missing`: Create the master script (or freeze original-code targets) first; `results_missing`: outputs/results.json does not exist; run the analysis first; `package_invalid`: The package doesn't validate; `job_running`: Another job is running in this package"
           }
         }
       },

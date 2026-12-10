@@ -3,7 +3,7 @@ The rc:interpretation comments delimit it, so that report.withdraw_interpretatio
 Free text goes through the `prose` filter: paragraphs and "- " lists, everything escaped. -#}
 {% import "_report_macros.j2" as rm with context %}
 {%- macro evidence(items) -%}
-{% if items %}<details><summary>Cited evidence ({{ items|length }})</summary><ol class="ev">{% for ev in items %}<li><span class="where">{{ ev.source|replace("_", " ")|capitalize }} · <code>{{ ev.locator }}</code>{% if not ev.verbatim %} · <i title="This quote is not word for word in the material the model was sent">paraphrase, not verbatim</i>{% endif %}</span><q>{{ ev.quote }}</q></li>{% endfor %}</ol></details>{% endif %}
+{% if items %}<details><summary>Cited evidence ({{ items|length }})</summary><ol class="ev">{% for ev in items %}<li><span class="where">{{ ev.source|replace("_", " ")|capitalize }} · <code>{{ ev.locator }}</code>{% if not ev.verbatim %} · <i title="Not matched word for word in the source sent to the model">paraphrased</i>{% endif %}</span><q>{{ ev.quote }}</q></li>{% endfor %}</ol></details>{% endif %}
 {%- endmacro -%}
 {%- macro targets_line(item, show_status=true) -%}
 {% if item.target_ids %}<p class="tids">{{ item.target_ids|length }} target{{ "s" if item.target_ids|length != 1 }}: {{ rm.tid_links(item.target_ids) }}{% if show_status and item.deterministic_statuses %} &nbsp;·&nbsp; deterministic: {% for k, label, c in item.deterministic_statuses|status_groups %}<span class="st st-{{ k }}">{{ label }} ({{ c }})</span>{{ " · " if not loop.last }}{% endfor %}{% endif %}</p>{% endif %}
@@ -71,7 +71,7 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 <!--rc:interpretation--><section id="interpretive-assessment" class="ai stale">
 <p class="ai-kicker">Interpretive assessment · out of date</p>
 <h2>{{ rm.num(ns) }}Interpretive assessment</h2>
-<p class="ai-label">{{ interpretation_stale[:1]|upper }}{{ interpretation_stale[1:] }}. Because the underlying report or run changed, the earlier LLM-assisted assessment is not shown here.</p>
-<ul class="caveats"><li>Regenerate it: <code>PUT …/interpretation</code></li><li>Remove it: <code>DELETE …/interpretation</code></li></ul>
+<p class="ai-label">{{ interpretation_stale[:1]|upper }}{{ interpretation_stale[1:] }}. The earlier LLM-assisted assessment is hidden because the underlying run or report changed.</p>
+<p class="src-note">Regenerate or remove it in ReproCrowd (step 7), or via CLI with <code>rc interpret run</code> / <code>rc interpret rm</code>.</p>
 </section><!--/rc:interpretation-->
 {% endif %}

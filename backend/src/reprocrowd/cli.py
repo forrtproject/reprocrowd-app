@@ -1067,7 +1067,7 @@ def pilot_list(pkg: str):
     out(call("GET", f"/packages/{pkg}/pilots"))
 
 
-job_app = typer.Typer(help="Jobs (code generation): status, progress, cancel.", no_args_is_help=True)
+job_app = typer.Typer(help="Jobs (code generation, runs, dependency installs, assistant): status, progress, cancel.", no_args_is_help=True)
 app.add_typer(job_app, name="job")
 
 

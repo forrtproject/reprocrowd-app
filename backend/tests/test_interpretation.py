@@ -459,7 +459,7 @@ def test_citations_are_checked_against_what_was_sent(client, pkg, monkeypatch):
         {"topic": "t", "summary": "s", "impact": "negligible", "paper_refs": [{"extraction": "ex-paper-tei", "id": "sec3.p1.s1"}]}]})
     errs = interp_mod._validate_references(Package(pkg, root), out, {"T001"}, sent_paper="")
     assert any("wasn't among the paper excerpts" in e for e in errs)
-    assert "paraphrase, not verbatim" in (root / "report.html").read_text()
+    assert "paraphrased" in (root / "report.html").read_text()
 
 
 def test_unreadable_interpretation_is_reported_and_removable(client, pkg):

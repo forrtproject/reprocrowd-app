@@ -6,7 +6,7 @@ import type {
   AgentProfile, DiscoveryReport, EntrypointSpec, InstallDepsJobCreate, InstallDepsResult, Job, OriginalCodeAssistJobCreate,
   OriginalCodeAssistResult, OriginalCodeSpec, PromptPreview, RepairPatch, ResultsSchema, ScriptState, TemplateView, ValidationReport,
 } from "../types";
-import { $, choose, commandLine, confirmDialog, esc, showError, showPrompt, when } from "../util";
+import { $, choose, commandLine, confirmDialog, esc, plural, showError, showPrompt, when } from "../util";
 import { agentModelOptions } from "./codegen";
 import { appendEvents, JobFollower, statusBadge } from "./jobs";
 import { blockersHtml, hazardLabel, infoPopup, reviewDecision, runnerLabel } from "./original-code";
@@ -61,7 +61,7 @@ export class ScriptStep implements Step {
     <div class="cols cols-script">
       <section class="card">
         <h3>Template</h3>
-        <p class="hint">The language and layout of the generated pipeline. The list comes from the backend's templates.</p>
+        <p class="hint">Choose the language and structure of the generated analysis pipeline.</p>
         <div class="tpl-list">${this.templates
           .map(
             (t) => `<label class="tpl ${t.id === chosen ? "on" : ""}"><input type="radio" name="tpl" value="${esc(t.id)}" ${t.id === chosen ? "checked" : ""} />
@@ -71,19 +71,19 @@ export class ScriptStep implements Step {
           .join("")}</div>
         <h3>Package</h3>
         ${issues.length ? `<div class="warn">${issues.map((i) => `⚠ ${esc(i)}`).join("<br>")}</div>` : ""}
-        ${errs.length ? `<details class="warn-soft"><summary>${errs.length} validation problem(s) in the package</summary><ul>${errs.slice(0, 40).map((e) => `<li><code>${esc(e.stage)}</code> ${esc(e.resource ?? "")} ${esc(e.message)}</li>`).join("")}</ul></details>` : this.validation ? `<p class="ok">✓ The package validates.</p>` : ""}
+        ${errs.length ? `<details class="warn-soft"><summary>${plural(errs.length, "validation problem")} in the package</summary><ul>${errs.slice(0, 40).map((e) => `<li><code>${esc(e.stage)}</code> ${esc(e.resource ?? "")} ${esc(e.message)}</li>`).join("")}</ul></details>` : this.validation ? `<p class="ok">✓ Package valid.</p>` : ""}
         <p>Folder: <code class="path">${esc(this.w.app.summary().path)}</code></p>
         <div class="actions">
           <button id="rp-script" class="primary" ${busy || !this.counts.targets || !this.counts.actions || !chosen ? "disabled" : ""}>${current ? (current === chosen ? "Update master script" : "Switch template") : "Create master script"}</button>
           <button id="rp-editor">Open in editor</button><button id="rp-reveal">Show folder</button>
         </div>
-        <p class="hint">Creating the script also writes <code>analysis_plan.json</code>, <code>results_schema.json</code>, a README and <code>AGENT_PROMPT.md</code>. Files edited since they were generated (e.g. by the coding agent) are protected: you'll be asked whether to keep or overwrite them.</p>
-        ${s.files.length ? `<details><summary>${s.files.length} generated files</summary><ul class="small">${s.files.map((f) => `<li><code>${esc(f.path)}</code></li>`).join("")}</ul></details>` : ""}
+        <p class="hint">Also writes <code>analysis_plan.json</code>, <code>results_schema.json</code>, <code>README.md</code>, and <code>AGENT_PROMPT.md</code>. Files edited after generation are protected (you'll be asked whether to keep or overwrite them).</p>
+        ${s.files.length ? `<details><summary>${plural(s.files.length, "generated file")}</summary><ul class="small">${s.files.map((f) => `<li><code>${esc(f.path)}</code></li>`).join("")}</ul></details>` : ""}
       </section>
       <section class="card editor">
         <div class="card-head"><h3>${esc(s.master ?? "Master script")}</h3>
           ${s.todo ? `<span class="badge ${s.todo.remaining ? "warn-badge" : "ok-badge"}">${s.todo.remaining} × TODO(LLM)</span>` : ""}<span class="spacer"></span>
-          ${s.master ? `<span class="muted small">read-only here; edit it in your editor or let the agent implement it (step 5)</span>` : ""}</div>
+          ${s.master ? `<span class="muted small">read-only preview; edit in your editor or implement in step 5</span>` : ""}</div>
         ${this.master ? `<pre class="code-view"><code>${masterHtml}</code></pre>` : `<p class="muted">No master script yet. Choose a template and create it.</p>`}
       </section>
     </div>`;
@@ -241,14 +241,14 @@ export class OriginalCodeStep implements Step {
             ${installed ? installSummary(installed) : ""}` : ""}
         </section>
         <section class="card">
-          <div class="card-head"><h3><code>original_code.json</code></h3><span class="badge">${this.draft !== undefined ? "Unsaved edits" : this.spec ? "Saved" : "Draft"}</span></div>
-          <p class="hint">Configure which scripts run, which shipped outputs to quarantine, and how results map to targets.</p>
+          <div class="card-head"><h3>Configuration <code class="muted">original_code.json</code></h3><span class="badge">${this.draft !== undefined ? "Unsaved edits" : this.spec ? "Saved" : "Draft"}</span></div>
+          <p class="hint">Choose which scripts run, which shipped outputs to quarantine, and how outputs map to frozen targets.</p>
           <div class="actions"><button id="oc-freeze" ${busy}>Freeze targets</button>
             <span class="small muted">${this.frozen ? `${this.frozen.results.length} frozen` : "Freeze targets before running"} · <a href="#" id="oc-freeze-info">Why freeze?</a></span></div>
           ${this.frozen?.results.length ? `<details><summary>Frozen targets (${this.frozen.results.length})</summary><ul class="original-findings">${this.frozen.results.map((t) =>
             `<li><code>${esc(t.id)}</code> ${esc(t.description)}</li>`).join("")}</ul></details>` : ""}
           <details><summary>Mapping example</summary>
-            <p class="hint">Each mapping looks up a target value in a fresh output file. Set <code>confirmed_by</code> once a reviewer checks the lookup.</p>
+            <p class="hint">Each mapping reads a target value from a fresh output file. Set <code>confirmed_by</code> to the reviewer's name once verified.</p>
             <pre class="code-view"><code>${esc(json({ target_id: "T001", entrypoint: "E01", artifact_relpath: "results.csv", kind: "csv_cell", selector: { row: 1, col: "estimate" } }))}</code></pre>
           </details>
           <textarea id="oc-spec" aria-label="Original code specification JSON" class="mono original-spec" spellcheck="false" rows="18" ${busy ? "readonly" : ""}>${esc(this.draft ?? json(this.spec ?? EMPTY_SPEC))}</textarea>
@@ -386,9 +386,9 @@ export class OriginalCodeStep implements Step {
       <label class="inline"><input type="checkbox" id="oc-allow-install" ${this.allowInstall ? "checked" : ""} ${disabled} />
         Allow package installation
       </label>
-      <p class="hint">Editing-only by default — drafts repairs and translations without changing inputs. <a href="#" id="oc-assist-info">Permissions &amp; safety…</a></p>
-      ${!p ? `<p class="hint">Configure a coding agent under Backend in Settings.</p>`
-        : p.available === false ? `<p class="warn">This profile's executable was not found. Check the command in Settings.</p>`
+      <p class="hint">Editing-only by default: drafts repairs and translations without modifying <code>inputs/</code>. <a href="#" id="oc-assist-info">Permissions &amp; safety…</a></p>
+      ${!p ? `<p class="hint">Configure a coding agent in Settings → Backend.</p>`
+        : p.available === false ? `<p class="warn">Executable not found on PATH. Check the command in Settings → Backend.</p>`
         : editingUnsupported ? `<p class="warn">Choose a profile that supports editing-only mode.</p>` : ""}
       <label>Extra instructions <textarea id="oc-agent-instructions" rows="2" ${disabled} placeholder="optional">${esc(this.instructions)}</textarea></label>
       <div class="actions">
@@ -492,7 +492,7 @@ function installSummary(result: InstallDepsResult) {
     ${result.unavailable.length ? `<div class="warn"><h4>Unavailable packages</h4>
       <ul class="original-findings">${result.unavailable.map((x) =>
         `<li><b>${x.language === "r" ? "R" : "Python"}</b> <code>${esc(x.package)}</code> · ${esc(x.reason)}</li>`).join("")}</ul>
-      <p>These dependencies still need attention. Record any repair or translation used to work around them.</p></div>` : ""}
+      <p>These dependencies are still unavailable. Record an approved repair or translation to work around them.</p></div>` : ""}
   </div>`;
 }
 
