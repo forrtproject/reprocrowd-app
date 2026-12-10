@@ -107,7 +107,7 @@ def test_reproduced_original_in_a_real_sandbox(client, pkg_a, tmp_path):
 def test_number_claims(confined, pkg_a, tmp_path):
     v = verdict_of(confined, one(confined, pkg_a, tmp_path, 1.5, "1.23"))
     assert (claim(v)["status"], v["package_status"]) == ("failed_verification", "failed_reproduction")
-    assert claim(v)["reason"] == "did not reproduce in this environment" and claim(v)["deviation"] > 20 and claim(v)["observed_raw"] == "1.5"
+    assert claim(v)["reason"] == "Did not reproduce in this environment." and claim(v)["deviation"] > 20 and claim(v)["observed_raw"] == "1.5"
 
 
 def test_report_settings_never_reach_the_verdict(confined, pkg_a, tmp_path):
@@ -385,7 +385,7 @@ def test_figure_attestation_lifecycle(confined, pkg_a, tmp_path):
     problem(confined.put(url + "/archive"), 409, "report_stale")
     assert attest(confined, url, "mismatch").status_code == 200
     v = verdict_of(confined, url)
-    assert (claim(v)["status"], claim(v)["reason"], v["package_status"]) == ("failed_verification", "did not reproduce in this environment", "failed_reproduction")
+    assert (claim(v)["status"], claim(v)["reason"], v["package_status"]) == ("failed_verification", "Did not reproduce in this environment.", "failed_reproduction")
     assert attest(confined, url).status_code == 200 and verdict_of(confined, url)["package_status"] == "reproduced_original"
     assert len(confined.get(url + "/figures/attestations").json()["figures"]) == 1
 

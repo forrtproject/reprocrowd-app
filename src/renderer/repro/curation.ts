@@ -199,7 +199,7 @@ export class CurationStep implements Step {
         <span class="spacer"></span>
         <button id="rp-add">+ Add ${NOUN[this.kind]}…</button>
         <button id="rp-llm" class="primary" ${generating || !sources.length ? "disabled" : ""}>${generating ? "Generating…" : "Generate with LLM…"}</button></div>
-      <p class="hint">${isT ? "The reported results the reproduction should recompute." : "The analysis steps described in the paper, linked to input files (step 1) and to the targets they produce (step 2). Load steps (one per data file) and the final results step are added when the master script is created."}
+      <p class="hint">${isT ? "The reported results to check against the paper." : this.w.originalCode ? "Not used by the original-code verdict: the authors' scripts are configured in step 4 and run in step 6." : "Analysis steps from the paper, linked to inputs (step 1) and targets (step 2). Load and results-writing steps are added automatically when you create the master script."}
         ${view === "reader" ? `Each ${NOUN[this.kind]} sits next to the passage it comes from. Click sentences, figures or tables to mark them, then add a ${NOUN[this.kind]} or let the LLM read just those.` : "Rows from an LLM run are grouped under it."} Your changes to LLM entries are stored on top of the LLM's version and can be restored. Unticked ${NOUN[this.kind]}s are not used.</p>
       <datalist id="rp-input-names">${this.inputs.map((i) => `<option value="${esc(i.name)}">${esc(i.path)}</option>`).join("")}</datalist>
       ${view === "reader" ? `<div class="al-host"></div>` : `<table class="tbl-list rp-items"><thead><tr><th>Use</th><th>ID</th>${this.head().map((h) => `<th>${h}</th>`).join("")}<th></th></tr></thead>

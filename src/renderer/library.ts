@@ -14,7 +14,7 @@ const STEPS: [string, string][] = [
   ["Choose an article", "Start from a DOI (fetches metadata and JATS XML from Europe PMC or PLOS) or a local PDF, DOCX, or Markdown file (stays local). Pick either Recreation or Original code."],
   ["Run the check", "Extract reported results, then either run the authors' scripts in an OS sandbox where available or rebuild the analysis with a coding agent, and compare outputs."],
   ["Review the report", "Inspect every target, its provenance, and any caveats or repairs in report.html. The deposit carries your name and ORCID."],
-  ["Share the package", "For published DOI papers, submit a public pilot on GitHub for feedback or deposit a signed, citable record on Zenodo."],
+  ["Share the reproduction", "For published DOI papers, submit a public pilot on GitHub for feedback or deposit the signed reproduction package on Zenodo."],
 ];
 
 export const openPackage = (id: string) => {
@@ -34,7 +34,7 @@ export async function start() {
     <section class="hero"><div class="hero-grid container">
       <div class="hero-copy">
         <h1 class="hero-title">Crowdsourcing AI reproductions</h1>
-        <p class="hero-sub">Check whether a paper's reported results reproduce from its data, either by running the authors' original code or rebuilding the analysis from the methods with AI assistance under your review. Share finished packages as GitHub pilots or citable Zenodo records.</p>
+        <p class="hero-sub">Check whether a paper's reported results reproduce from its data, either by running the authors' original code or rebuilding the analysis from the methods with AI assistance under your review. Share finished reproduction packages as GitHub pilots or citable Zenodo records.</p>
         <div class="hero-actions"><button id="new-btn" class="btn-primary">New from DOI</button><button id="file-btn" class="btn-secondary">New from file</button><button id="examples-btn" class="btn-secondary">Try an example</button><button id="adopt-btn" class="btn-secondary">Open a package folder…</button></div>
         <p id="setup-note" class="notice" hidden></p>
       </div>
@@ -53,7 +53,7 @@ export async function start() {
   $("#file-btn").addEventListener("click", () => newFileDialog());
   $("#examples-btn").addEventListener("click", async () => {
     if (!examples.length) examples = await host.listExamples().catch(() => []);
-    if (!examples.length) return showError("Examples", "No bundled examples are available.");
+    if (!examples.length) return showError("Opening the example", "No bundled examples are available.");
     try {
       openPackage(await host.openExample(examples[0].id));
     } catch (e) {
@@ -412,7 +412,7 @@ function renderCards(wrap: HTMLElement, all: LibraryEntry[], deposits: Map<strin
   wrap.querySelectorAll<HTMLElement>("[data-remove]").forEach((b) =>
     b.addEventListener("click", async () => {
       if (!(await confirmDialog("Remove from the list", "<p>The package is removed from ReproCrowd's list. Its folder and files stay on disk; open it again with <b>Open a package folder…</b>.</p>", "Remove"))) return;
-      await host.removePackage(b.dataset.remove!).catch((e) => showError("Removing", e));
+      await host.removePackage(b.dataset.remove!).catch((e) => showError("Removing the package", e));
       render();
     }),
   );
@@ -686,7 +686,7 @@ function newFileDialog(initial?: { doi?: string; track?: PackageTrack }) {
   const dlg = modal("dlg-new", `<form method="dialog">
     <h3>New from file</h3>
     <p class="hint">Extract text from a local PDF, DOCX, or Markdown file (no JATS XML required).</p>
-    <p class="warn-soft small">Local-file packages stay on your computer: they can't be deposited on Zenodo or submitted as GitHub pilots. Adding a DOI still fetches bibliographic metadata from OpenAlex.</p>
+    <p class="warn-soft small">Local-file reproductions stay on your computer: they can't be deposited on Zenodo or submitted as GitHub pilots. Adding a DOI still fetches bibliographic metadata from OpenAlex.</p>
     <label>Paper file <span class="row"><input name="file" placeholder="paper.pdf, paper.docx, or paper.md" spellcheck="false" /><button type="button" id="nf-file">Choose…</button></span></label>
     <label>Paper DOI <span class="muted">(optional; auto-detected when present)</span> <span class="row"><input name="doi" placeholder="10.1371/journal.pbio.1002106 or https://doi.org/…" spellcheck="false" /><button type="button" id="nf-lookup">Look up</button></span></label>
     <p id="nf-doi-note" class="hint" hidden></p>

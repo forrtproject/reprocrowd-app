@@ -607,7 +607,8 @@ sequenceDiagram
   server again is `duplicate_submission`.
 
 > **Implemented in:** `zenodo.py`, `schemas/manifest.py` (`ZenodoDeposit`), CLI `rc zenodo …`. Tested with a
-> mocked Zenodo (`tests/test_zenodo.py`); not yet against the real sandbox (needs a token).
+> mocked Zenodo (`tests/test_zenodo.py`) and against live `sandbox.zenodo.org` (token check, record search,
+> draft creation, ZIP upload, refresh, and discard).
 
 ## Uploads, directories, pagination
 

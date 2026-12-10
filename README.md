@@ -1,14 +1,12 @@
 # ReproCrowd (desktop app)
 
-> **PLEASE NOTE:** This is a vibecoded prototype. Use under your own risk, etc.
+> **Alpha software:** ReproCrowd is under active development. Review generated code, extracted targets, and reports carefully before relying on them or publishing. Use at your own risk.
 
-A self-contained Electron app for AI-assisted computational reproductions of
-scholarly papers, in the visual identity of
-[forrt.org/reprocrowd](https://forrt.org/reprocrowd/). It brings together the
-ReproCrowd backend (`backend/`, a REST service and the `rc` command line, also
-usable on its own) and the workflow UI of the ReproCrowd Zotero plugin, without
-Zotero. Finished packages are
-**deposited on Zenodo** instead of the ReproCrowd Database.
+A self-contained desktop app for AI-assisted computational reproductions of scholarly papers
+([forrt.org/reprocrowd](https://forrt.org/reprocrowd/)). It bundles the ReproCrowd backend
+(`backend/`, a local FastAPI service and `rc` CLI also usable standalone) with a step-by-step
+desktop workflow supporting both **recreation from methods** and **original-code verification**.
+Finished reproduction packages can be shared as **GitHub pilots** or **deposited on Zenodo**.
 
 ## Install
 
@@ -45,7 +43,7 @@ requires (R, Python, Stata, etc.).
 2. Open **⚙ Settings → Backend → Coding and extraction profiles…** to add or edit a preset
    (**Claude Code**, **Codex CLI**, **OpenCode**, or a custom plain-text CLI). Saving restarts the
    backend and rolls back automatically if startup fails; no model is called while editing.
-3. Inside a package, pick a profile and model in steps 2–3 (extraction), step 4/5 (coding agent), and
+3. Inside a reproduction, pick a profile and model in steps 2–3 (extraction), step 4/5 (coding agent), and
    step 7 (optional interpretive assessment). **Show prompt** previews the exact command and prompt
    without running it. Unticking **Allow running the analysis** lets the agent read and edit files
    but not run code (Claude Code: `--disallowedTools Bash`; OpenCode: a permission setting; Codex:

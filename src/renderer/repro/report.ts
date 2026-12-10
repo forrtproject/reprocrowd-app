@@ -275,13 +275,13 @@ export class ReportStep implements Step {
     body.querySelectorAll<HTMLElement>("[data-open]").forEach((el) =>
       el.addEventListener("click", (e) => {
         e.preventDefault();
-        host.openUrl(el.dataset.open!).catch((err) => showError("Open", err));
+        host.openUrl(el.dataset.open!).catch((err) => showError("Opening the link", err));
       }),
     );
     body.querySelectorAll<HTMLElement>("[data-open-deposit]").forEach((el) =>
       el.addEventListener("click", (e) => {
         e.preventDefault();
-        host.openDeposit(el.dataset.openDeposit!).catch((err) => showError("Open", err));
+        host.openDeposit(el.dataset.openDeposit!).catch((err) => showError("Opening the deposit", err));
       }),
     );
     body.querySelectorAll<HTMLButtonElement>("[data-dep]").forEach((b) => b.addEventListener("click", () => this.action(b.dataset.dep!, b.dataset.action as "refresh" | "publish" | "discard")));

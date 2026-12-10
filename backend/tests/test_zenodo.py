@@ -203,6 +203,7 @@ def test_zenodo_service(client):
                      "published": "2026-11-01", "url": f"{Z}/records/5"}]
     q = search.calls.last.request.url.params["q"]
     assert '"10.1000/x"' in q and 'keywords:"ReproCrowd"' in q
+    assert int(search.calls.last.request.url.params["size"]) <= 25  # Zenodo unauthenticated cap
 
     st = client.get("/v1/zenodo").json()
     assert st == {"url": Z, "sandbox": False, "token_configured": False, "community": None, "reachable": True, "error": None}

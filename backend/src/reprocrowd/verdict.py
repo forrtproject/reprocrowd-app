@@ -105,12 +105,12 @@ def decide_claim(f: ClaimFacts) -> Decision:
         return blocked(3, "provenance_unknown", "The run records no usable provenance.")
     if f.row == "figure":
         if f.figure == "mismatch":
-            return Decision("failed_verification", 7, NOT_REPRODUCED)
+            return Decision("failed_verification", 7, "Did not reproduce in this environment.")
         if f.figure == "match":
             return Decision("verified", 8, "A reviewer attested that the reproduced figure matches.", basis="figure_attested")
         return blocked(6, "figure_pending_visual", "Awaiting visual attestation against the original figure.")
     if f.row in ("deviation", "within"):  # tolerance never verifies
-        return Decision("failed_verification", 7, NOT_REPRODUCED)
+        return Decision("failed_verification", 7, "Did not reproduce in this environment.")
     if f.row == "match" and f.basis in ("rounded", "tie"):
         return Decision("verified_within_rounding", 8, "Equal at the printed precision.", basis=f.basis)
     if f.row == "match" and f.basis in ("exact", "bound_satisfied", "categorical_exact"):
