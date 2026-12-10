@@ -3,8 +3,8 @@
 //
 // How an update arrives depends on how ReproCrowd was installed:
 //   auto    Windows (NSIS installer) and Linux AppImage: electron-updater can install a new version itself. By default
-//           the starting screen says a new version is out and downloads it only when the user asks; it installs on
-//           "Restart & install". With the "autoUpdate" setting it downloads in the background and also installs on quit.
+//           the start page says a new version is out and downloads it only when the user asks; it installs on
+//           "Restart and install". With the "autoUpdate" setting it downloads in the background and also installs on quit.
 //   notify  macOS (the builds aren't signed with an Apple Developer ID, and macOS only lets signed apps replace
 //           themselves) and Linux installs made by scripts/install.sh: we read the latest release from the GitHub API
 //           and tell the user where to get it.

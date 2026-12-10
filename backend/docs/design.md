@@ -235,8 +235,8 @@ is parsed without DTDs, entities or network access.
 | tei | XML root `TEI` / `teiCorpus` | well-formed, has body or abstract | `XmlMapping` (uses GROBID `<s>` and `coords` when present) |
 | jats | XML root `article` | well-formed, has body or abstract | `XmlMapping` (floats inside paragraphs are lifted out) |
 | docling | JSON `schema_name: DoclingDocument` | valid JSON with `body`, non-empty `texts` | label table |
-| docx | `.docx` ZIP / `word/document.xml` | opens with python-docx, non-empty body or tables | sections, paragraphs, tables |
-| md | `.md` / `.markdown` extension | UTF-8 text | heading/paragraph/table parser |
+| docx | `.docx` ZIP / `word/document.xml` | opens with python-docx, non-empty paragraph text | sections, paragraphs (tables not extracted) |
+| md | `.md` / `.markdown` extension | non-empty UTF-8 text | heading/paragraph parser (tables not extracted) |
 
 **Converters** turn a PDF full text into TEI (GROBID service: sentence segmentation and coordinates
 requested) or Docling JSON (docling command). They are configured in the service (`[converters.grobid] url`,

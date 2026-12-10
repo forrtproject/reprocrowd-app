@@ -309,7 +309,7 @@ async function reviewImage(path: string) {
 
 function verdictHtml(v: PackageVerdict) {
   const detLabel = v.claim_determinism_status === "identical" ? "Identical in 2 runs"
-    : v.claim_determinism_status ? `Repeat check: ${v.claim_determinism_status.replaceAll("_", " ")}` : "Not yet repeated";
+    : v.claim_determinism_status ? `Determinism check: ${v.claim_determinism_status.replaceAll("_", " ")}` : "Not yet repeated";
   return `<section class="card original-verdict">
     <div class="card-head"><h3>Verification verdict</h3>${verdictBadge(v.package_status)}<span class="spacer"></span><a href="#" id="rp-verdict-info" class="small">How verdicts work…</a></div>
     <p>${esc(v.reason)}</p>

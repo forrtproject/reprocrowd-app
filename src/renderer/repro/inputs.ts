@@ -251,7 +251,7 @@ export class InputsStep implements Step {
     const keptUnused = archives.filter((a) => !deadArchives.includes(a)).reduce((n, a) => n + members(a).filter((m) => !m.reprocrowd.used).length, 0);
     const files = this.inputs.filter((r) => !archives.includes(r));
     const authorCode = this.w.originalCode ? files.filter((r) => r.reprocrowd.role === "code") : [];
-    const keptNote = keptUnused ? ` ${plural(keptUnused, "unticked file")} in partly used archives stay: files can't be removed from an archive, only left out.` : "";
+    const keptNote = keptUnused ? ` ${plural(keptUnused, "unticked file")} in partly used archives ${keptUnused === 1 ? "stays" : "stay"}: files can't be removed from an archive, only left out.` : "";
     const bulkButtons = `<button id="rp-del-unused" ${locked || !unusedCount ? "disabled" : ""} title="Delete the files that aren't ticked as used; an archive goes when none of its files is used.${keptNote}">Delete unselected${unusedCount ? ` (${unusedCount})` : ""}</button>
          <button id="rp-del-all" ${locked ? "disabled" : ""} title="Delete every input file from the package">Delete all</button>`;
     const toolbar = this.inputs.length

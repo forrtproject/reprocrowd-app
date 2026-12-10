@@ -335,7 +335,7 @@ def metadata(p: Prepared, creators: list[ZenodoCreator], note: str, excluded: li
     v = p.verdict
     if v:
         based = "running the authors' own code."
-        counts = "; ".join(f"{n} {k.replace('_', ' ')}" for k, n in v.counts.items() if n)
+        counts = "; ".join(f"{n} {k.replace('_', ' ')}" for k, n in v.counts.items() if n) or "none"
         noun = "target" if v.total_targets == 1 else "targets"
         label = verdict_rules.PACKAGE_LABEL.get(v.package_status, v.package_status)
         outcome = (f"<p><b>Verdict ({escape(v.policy)}):</b> {escape(label)} (<code>{escape(v.package_status)}</code>). "

@@ -85,7 +85,7 @@ export async function profileEditor(saved: (text: string) => void) {
     const cli = cliOf(argv), label = CLI_LABELS[cli] ?? cli;
     const mode = execRestriction({ argv, model: "", effort: "", timeout_s: 1, tools: lines("tools"), exec_tools: lines("exec"), no_exec_argv: lines("noexec"), no_exec_env: env() });
     const restriction = kind() !== "agent" ? "" : mode === "tool_allowlist" ? "No-analysis mode: partial. The tool allowlist restricts commands, but the CLI may still run read-only shell commands (e.g. ls, cat). Add no-analysis arguments to disable command tools (Claude Code: --disallowedTools Bash)."
-      : mode === "cli_settings" ? "No-analysis mode: supported via CLI settings that disable command tools (not an OS sandbox)."
+      : mode === "cli_settings" ? "No-analysis mode: supported via CLI settings that disable command tools (not an OS sandbox). Only the shipped presets were checked live; the smoke test checks a changed profile."
       : "No-analysis mode: not supported. Runs with this profile require “Allow running the analysis”, letting the agent run commands in the package folder.";
     form.querySelector(".capability")!.textContent = restriction;
     const compatible = (models?.available ?? []).filter((m) => modelCompatible(m, argv));

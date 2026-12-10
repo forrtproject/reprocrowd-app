@@ -37,6 +37,7 @@ rc action generate phacking ex-europepmc-jats --section sec5
 rc script create phacking --template r
 rc codegen phacking                              # coding agent implements the TODO(LLM): markers, live progress
 rc script status phacking                        # markers left
+rc check phacking                                # run static code and portability checks
 rc run phacking --runs 2                         # run the master script (repeat for repeatability check)
 rc evidence phacking --json                      # local execution evidence, changed files, source refs
 rc compare phacking                              # reproduced vs. expected, per target
@@ -48,14 +49,14 @@ rc archive phacking --download phacking.zip      # package as a validated ZIP
 rc pilot submit phacking                         # submit a public GitHub pilot
 rc submit phacking                               # upload to the package database; confirm in the browser
 REPROCROWD_ZENODO_TOKEN=… rc zenodo deposit phacking --sandbox --creator "Doe, Jane"   # or: a draft on Zenodo
-rc check phacking                                # validate package + compare + check report/archive freshness
+rc validate phacking                             # validate package integrity, schemas, and references
 
 # Track A (original-code verification)
 rc package create ~/papers/orig --id <doi> --track original_code --fetch
 rc original-code discover orig                   # inspect authors' scripts and dependencies
-rc original-code install-deps orig               # install missing R/Python packages
+rc original-code install-deps orig --from-discovery   # install missing R/Python packages
 rc repairs list orig                             # review proposed portability/code repairs
-rc figures attest orig F001 --verdict reproduced # record visual figure attestation
+rc figures attest orig T005 --verdict match --by "Doe, Jane"   # record visual figure attestation
 rc verdict orig                                  # deterministic Track A verdict
 ```
 
