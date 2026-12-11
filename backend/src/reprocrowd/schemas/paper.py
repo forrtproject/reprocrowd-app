@@ -15,6 +15,11 @@ class PublishedPdf(Model):
     source_title: str | None = None
     source_authors: list[str] = Field(default_factory=list)
 
+    @property
+    def has_quote_attribution(self) -> bool:
+        return bool((self.source_title or "").strip() and self.source_authors
+                    and all(author.strip() for author in self.source_authors))
+
 
 class PaperPassage(Ref):
     kind: Literal["sentence", "figure", "table"]
@@ -40,6 +45,10 @@ class PaperEvidence(Model):
     pdf_status: Literal["annotated", "no_licensed_pdf", "pdf_unavailable"]
     passages: list[PaperPassage]
 
+    @property
+    def has_quotes(self) -> bool:
+        return any(passage.quote is not None for passage in self.passages)
+
     @model_validator(mode="after")
     def _pdf_matches_access(self):
         if self.access == "open":
@@ -47,4 +56,6 @@ class PaperEvidence(Model):
                 raise ValueError("open access requires an annotated PDF")
         elif self.pdf_status == "annotated" or self.pdf is not None or any(p.pdf_page for p in self.passages):
             raise ValueError("closed access cannot include an annotated PDF or page links")
+        if self.has_quotes and (self.pdf is None or not self.pdf.has_quote_attribution):
+            raise ValueError("quotes require the PDF source title and authors")
         return self

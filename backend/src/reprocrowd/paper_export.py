@@ -148,11 +148,11 @@ def publication_pdf(pkg: Package, rows: list[PaperPassage], texts: dict) -> tupl
                 with source.open("rb") as f:
                     if b"%PDF-" not in f.read(1024):
                         continue
-                title = work.get("title") or m.title
+                title = work.get("title") or work.get("display_name")
                 authors = [name for a in work.get("authorships") or []
-                           if (name := (a.get("author") or {}).get("display_name"))]
+                           if (name := (a.get("author") or {}).get("display_name")) and name.strip()]
                 doi = m.reprocrowd.identifiers.get("doi")
-                attribution = f"{title or 'Article'}\n{', '.join(authors)}\n"
+                attribution = f"{title or m.title or 'Article'}\n{', '.join(authors)}\n"
                 attribution += f"{'https://doi.org/' + doi if doi else url}\nSource: {url}\nLicence: {license_id}\n"
                 attribution += "ReproCrowd added highlights and reference labels. The source licence applies to this copy."
                 data, locations = _annotate(source, rows, texts, attribution)
@@ -161,11 +161,13 @@ def publication_pdf(pkg: Package, rows: list[PaperPassage], texts: dict) -> tupl
                     raise
                 log.info("Licensed PDF unavailable for %s: %s", pkg.id, type(exc).__name__)
                 continue
-            for row in rows:
-                if location := locations.get((row.extraction, row.id)):
-                    row.pdf_page, row.quote = location
             pdf = PublishedPdf(source_url=url, source_license=license_id, source_sha256=sha256_file(source),
                                source_title=title, source_authors=authors)
+            can_quote = pdf.has_quote_attribution
+            for row in rows:
+                if location := locations.get((row.extraction, row.id)):
+                    row.pdf_page, quote = location
+                    row.quote = quote if can_quote else None
             meta = FulltextMeta(added_at=now(), flavor="pdf", document_role="article",
                                 origin=UrlOrigin(url=url, candidate="licensed-pdf", label="OpenAlex PDF, annotated by ReproCrowd"),
                                 check=CheckResult(passed=True, checked_at=now()))

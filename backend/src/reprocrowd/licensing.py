@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import paper_export
 from .config import settings
 from .package import MANIFEST, Package
 from .pilot_copy import THIRD_PARTY_KINDS  # one definition, also used by the pilots repository's Action
@@ -125,7 +126,7 @@ def license_map(pkg: Package, *, manifest: Manifest | None = None, paper: PaperE
         if pdf and r.path == pdf.path:
             entry.source = pdf.source_url
             entry.note = "ReproCrowd added highlights and reference labels. The source licence applies to this copy."
-        if pdf and r.path == "evidence/paper.json" and any(p.quote is not None for p in paper.passages):
+        if pdf and paper.has_quotes and r.path == paper_export.FILE:
             entry.source = pdf.source_url
             entry.source_license = pdf.source_license
             entry.note = "CC0 applies to ReproCrowd's metadata. Quotes retain the PDF's source licence."

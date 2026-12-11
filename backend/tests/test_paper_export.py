@@ -47,9 +47,12 @@ def archive_download(client, path):
     return zipfile.ZipFile(io.BytesIO(result.content))
 
 
+@pytest.mark.parametrize("has_authors", [True, False])
 @respx.mock
-def test_exact_pdf_location_is_annotated_and_rechecked(client, pkg, tmp_path):
+def test_exact_pdf_location_is_annotated_and_rechecked(client, pkg, tmp_path, has_authors):
     work = WORK | {"best_oa_location": {"pdf_url": PDF_URL, "license": "cc-by"}}
+    if not has_authors:
+        work["authorships"] = []
     article = respx.get(url__regex=r"https://api\.openalex\.org/works/doi:.*").mock(return_value=httpx.Response(200, json=work))
     original = text_pdf(TEXT)
     source = respx.get(PDF_URL).mock(return_value=httpx.Response(200, content=original))
@@ -68,12 +71,19 @@ def test_exact_pdf_location_is_annotated_and_rechecked(client, pkg, tmp_path):
             ArchiveInfo.model_validate(result.json() | {"pdf_status": "no_licensed_pdf"})
         assert evidence["pdf"]["source_sha256"] == hashlib.sha256(original).hexdigest()
         assert evidence["pdf"]["source_title"] == WORK["title"]
-        assert evidence["pdf"]["source_authors"] == [a["author"]["display_name"] for a in WORK["authorships"]]
+        assert evidence["pdf"]["source_authors"] == [a["author"]["display_name"] for a in work["authorships"]]
         passage, = evidence["passages"]
-        assert passage["quote"] == TEXT and passage["pdf_page"] == 1
-        assert passage["sha256"] == paper_export.digest(passage["quote"])
-        with pytest.raises(ValidationError, match="a quote requires a location"):
-            PaperPassage.model_validate(passage | {"pdf_page": None})
+        assert passage["pdf_page"] == 1 and passage["sha256"] == paper_export.digest(TEXT)
+        if has_authors:
+            assert passage["quote"] == TEXT
+            with pytest.raises(ValidationError, match="a quote requires a location"):
+                PaperPassage.model_validate(passage | {"pdf_page": None})
+            with pytest.raises(ValidationError, match="quotes require the PDF source title and authors"):
+                PaperEvidence.model_validate(evidence | {"pdf": evidence["pdf"] | {"source_title": None}})
+        else:
+            assert "quote" not in passage
+            with pytest.raises(ValidationError, match="quotes require the PDF source title and authors"):
+                PaperEvidence.model_validate(evidence | {"passages": [passage | {"quote": TEXT}]})
         path = evidence["pdf"]["path"]
         pdf = PdfReader(io.BytesIO(z.read(path)))
         assert pdf.pages[0].extract_text() == TEXT
@@ -82,14 +92,17 @@ def test_exact_pdf_location_is_annotated_and_rechecked(client, pkg, tmp_path):
         assert "sec3.p1.s1" in highlight["/Contents"]
         assert "T001" in highlight["/Contents"]
         assert 29 <= float(highlight["/Rect"][0]) < 32
-        assert b"annotated.pdf#page=1" in z.read("report.html")
-        assert TEXT.encode() not in z.read("report.html")
+        report = z.read("report.html")
+        assert b"annotated.pdf#page=1" in report
+        assert TEXT.encode() not in report
+        assert (b"The file also includes uniquely matched sentences" in report) == has_authors
         assert all("fulltext/" not in name and "extractions/" not in name for name in z.namelist())
         licences = {f["path"]: f for f in json.loads(z.read("licenses.json"))["files"]}
         assert licences[path]["source_license"] == "cc-by"
         assert licences[path]["rights"] == "third-party" and licences[path]["license"] is None
         quote_rights = licences[paper_export.FILE]
-        assert (quote_rights["license"], quote_rights["source_license"], quote_rights["source"]) == ("CC0-1.0", "cc-by", PDF_URL)
+        assert quote_rights["license"] == "CC0-1.0"
+        assert (quote_rights["source_license"], quote_rights["source"]) == (("cc-by", PDF_URL) if has_authors else (None, None))
         (tmp_path / "annotated.pdf").write_bytes(z.read(path))
     assert "/Annots" not in PdfReader(io.BytesIO(original)).pages[0]
     article.mock(return_value=httpx.Response(200, json=WORK))
