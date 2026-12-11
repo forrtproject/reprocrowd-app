@@ -327,7 +327,7 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   const groups = await win.locator("[data-group]").evaluateAll((els) => els.map((e) => [e.dataset.group, e.checked]));
   assert.deepEqual(Object.fromEntries(groups), {}, "Paper sharing is decided when the archive is built; there are no inputs");
   const archiveCard = win.locator(".card", { hasText: "Package archive" });
-  assert.match(await archiveCard.innerText(), /(?:Open|Closed)-access package/);
+  assert.match(await archiveCard.innerText(), /Open-access package/);
   await archiveCard.screenshot({ path: path.join(OUT, "04a-archive-access.png") });
   await win.fill("#rp-note", "Checked by the end-to-end test.");
   await shot("04-deposit-ready");

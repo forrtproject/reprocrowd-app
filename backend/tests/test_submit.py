@@ -36,6 +36,9 @@ def test_submit(client, pkg):
     assert schema["paper"]["doi"] == "10.1371/journal.pbio.1002106" and len(schema["results"]) == 4
 
     upload = respx.post("http://db.test/api/uploads").mock(return_value=httpx.Response(201, json=UPLOAD))
+    overlap = "The effect was significant, t(38) = 2.31, p = .026. Mean RT was 512.4 ms."
+    detail = problem(client.post(P + "/submissions", json={"note": overlap}), 409, "verbatim_overlap")["detail"]
+    assert "Paraphrase the note and resubmit." in detail and not upload.called
     r = client.post(P + "/submissions", json={"note": "first try"})
     assert r.status_code == 201, r.text
     sub = r.json()

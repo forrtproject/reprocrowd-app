@@ -8,9 +8,12 @@ import pytest
 import respx
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+from pydantic import ValidationError
 
 from reprocrowd import paper_export
 from reprocrowd.package import Registry
+from reprocrowd.schemas.manifest import ArchiveInfo
+from reprocrowd.schemas.paper import PaperEvidence
 from test_api import FIXTURES, WORK, problem
 from test_jobs import wait
 from test_run import REF, SCRIPT, package_with_targets
@@ -59,6 +62,10 @@ def test_exact_pdf_location_is_annotated_and_rechecked(client, pkg, tmp_path):
     assert source.call_count == 1
     with archive_download(client, p) as z:
         evidence = json.loads(z.read(paper_export.FILE))
+        with pytest.raises(ValidationError, match="closed access"):
+            PaperEvidence.model_validate(evidence | {"access": "closed"})
+        with pytest.raises(ValidationError, match="requires an annotated PDF"):
+            ArchiveInfo.model_validate(result.json() | {"pdf_status": "no_licensed_pdf"})
         assert evidence["pdf"]["source_sha256"] == hashlib.sha256(original).hexdigest()
         path = evidence["pdf"]["path"]
         pdf = PdfReader(io.BytesIO(z.read(path)))
@@ -86,8 +93,9 @@ def test_exact_pdf_location_is_annotated_and_rechecked(client, pkg, tmp_path):
 @respx.mock
 def test_access_without_an_eligible_readable_pdf(client, pkg, location):
     p = f"/v1/packages/{pkg}"
+    abstract_marker = "rcAbstractCanary"
     respx.get(url__regex=r"https://api\.openalex\.org/works/doi:.*").mock(return_value=httpx.Response(
-        200, json=WORK | {"open_access": {"is_oa": True}, "best_oa_location": location, "abstract_inverted_index": {"secret": [0]}}))
+        200, json=WORK | {"open_access": {"is_oa": True}, "best_oa_location": location, "abstract_inverted_index": {abstract_marker: [0]}}))
     unreadable = respx.get(PDF_URL).mock(return_value=httpx.Response(200, content=b"access denied"))
     ready_published(client, pkg)
     assert client.post(p + "/metadata", json={}).is_success
@@ -99,6 +107,7 @@ def test_access_without_an_eligible_readable_pdf(client, pkg, location):
     with archive_download(client, p) as z:
         assert all(not name.endswith(".pdf") for name in z.namelist())
         assert "metadata/openalex.json" not in z.namelist()
+        assert all(abstract_marker.encode() not in z.read(name) for name in z.namelist())
         assert b"Closed-access package" in z.read("report.html")
 
 
@@ -164,7 +173,8 @@ def test_cited_text_hashes_and_gate_at_archive_build(client, pkg, tmp_path):
         assert "Under the violet lamp" in (root / "analysis.py").read_text()
     pk = Registry().get(pkg)
     with pk.edit() as m:
-        m.reprocrowd.archive.paper_access = None
+        m.reprocrowd.archive = ArchiveInfo.model_validate(m.reprocrowd.archive.model_dump(
+            exclude={"paper_access", "pdf_status", "source_manifest_sha256", "annotated_passages"}))
     problem(client.get(path + "/archive"), 409, "archive_stale")
     problem(client.get(path + "/archive/status"), 409, "archive_stale")
 
@@ -174,3 +184,19 @@ def test_fingerprint_normalizes_whitespace_and_unicode():
     expected = hashlib.sha256("Étude 東京 avec un test.".encode()).hexdigest()
     assert paper_export.digest(candidate) == expected
     assert paper_export.digest(candidate.replace(".", "!")) != expected
+
+
+@respx.mock
+def test_cli_archive_download_reports_api_refusal(tmp_path):
+    from typer.testing import CliRunner
+
+    from reprocrowd.cli import app
+
+    url = "http://backend.test/v1/packages/paper/archive"
+    out = tmp_path / "paper.zip"
+    respx.put(url).mock(return_value=httpx.Response(200, json={}))
+    respx.get(url).mock(return_value=httpx.Response(
+        409, json={"status": 409, "code": "archive_stale", "detail": "Recreate it before sharing."}))
+    result = CliRunner().invoke(app, ["--url", "http://backend.test/v1", "archive", "paper", "--download", str(out)])
+    assert result.exit_code == 1 and "error 409 archive_stale: Recreate it before sharing." in result.stderr
+    assert not out.exists()

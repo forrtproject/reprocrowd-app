@@ -395,7 +395,7 @@ def preview(pkg: Package, exclude: list[str] | None, note: str, creators: list[Z
     _check_published_paper(pkg)
     p = Prepared(pkg)
     if note:
-        paper_export.VerbatimCheck(pkg).check("deposit note", note)
+        paper_export.VerbatimCheck(pkg).check("deposit note", note, next_action="Paraphrase the note and retry.")
     c = contents(pkg, p)
     ex = exclusions(pkg, c, exclude)
     try:
@@ -421,7 +421,7 @@ def create(pkg: Package, *, token: str | None, sandbox: bool | None, exclude: li
             p = Prepared(pkg, looked_up)
             verify_archive_contents(pkg)
             if note:
-                paper_export.VerbatimCheck(pkg).check("deposit note", note)
+                paper_export.VerbatimCheck(pkg).check("deposit note", note, next_action="Paraphrase the note and retry.")
             c = contents(pkg, p)
             ex = exclusions(pkg, c, exclude)
             archive_sha = p.m.reprocrowd.archive.sha256

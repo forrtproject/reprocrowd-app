@@ -8805,7 +8805,7 @@
           "report"
         ],
         "summary": "Download the ZIP",
-        "description": "Downloads the current shareable archive. Earlier archives without a paper access policy must be recreated.",
+        "description": "Downloads the current shareable archive. The service refuses a stale report or assessment (`report_stale`) and a ZIP that differs from the current working package or predates the paper access policy (`archive_stale`).",
         "operationId": "get_archive_v1_packages__pkg__archive_get",
         "security": [
           {
@@ -10241,7 +10241,7 @@
                 }
               }
             },
-            "description": "`deposit_not_draft`: Only a draft deposit can be published or discarded; `deposit_server_unknown`: The deposit is recorded on a server other than the configured Zenodo server; `archive_stale`: The package changed since the archive was made; `report_stale`: Results or targets changed; regenerate the report and archive; `paper_access_changed`: The source no longer confirms the archived PDF's licence; `openalex_record_missing`: No OpenAlex record (with a title) for the DOI"
+            "description": "`deposit_not_draft`: Only a draft deposit can be published or discarded; `deposit_server_unknown`: The deposit is recorded on a server other than the configured Zenodo server; `archive_missing`: Create the archive first; `archive_stale`: The package changed since the archive was made; `report_stale`: Results or targets changed; regenerate the report and archive; `paper_access_changed`: The source no longer confirms the archived PDF's licence; `job_running`: Another job is running in this package; `no_doi`: Only packages for a paper with a DOI can be submitted; `run_not_succeeded`: The last run (of the master script, or the authors' code) must have succeeded; `doi_changed`: The package's DOI changed while it was being submitted; try again; `interpretation_invalid`: interpretation.json can't be read; regenerate or remove it; `openalex_record_missing`: No OpenAlex record (with a title) for the DOI"
           },
           "400": {
             "content": {
@@ -13733,7 +13733,7 @@
               }
             ],
             "title": "Exclude",
-            "description": "input files to leave out. The archive determines which paper evidence can be shared"
+            "description": "input files to leave out. When omitted, inputs are left out if their licence restricts redistribution. The archive determines which paper evidence can be shared"
           },
           "creators": {
             "anyOf": [
@@ -13808,7 +13808,7 @@
               }
             ],
             "title": "Exclude",
-            "description": "input files to leave out. The archive determines which paper evidence can be shared"
+            "description": "input files to leave out. When omitted, inputs are left out if their licence restricts redistribution. The archive determines which paper evidence can be shared"
           },
           "creators": {
             "anyOf": [
@@ -18557,7 +18557,7 @@
               }
             ],
             "title": "Exclude",
-            "description": "input files to leave out, as for Zenodo"
+            "description": "input files to leave out. When omitted, inputs are left out if their licence restricts redistribution"
           },
           "synthetic": {
             "type": "boolean",
@@ -18606,7 +18606,7 @@
               }
             ],
             "title": "Exclude",
-            "description": "input files to leave out, as for Zenodo"
+            "description": "input files to leave out. When omitted, inputs are left out if their licence restricts redistribution"
           },
           "synthetic": {
             "type": "boolean",
@@ -22143,7 +22143,8 @@
               }
             ],
             "title": "Interpretation Sha256",
-            "description": "hash of the interpretation.json in the uploaded archive (null: none); publishing is refused unless the package's is the same and current"
+            "description": "historical assessment hash in a legacy deposit. New deposits omit the assessment and are checked against archive_sha256",
+            "deprecated": true
           },
           "exclude": {
             "items": {

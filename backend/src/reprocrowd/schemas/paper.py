@@ -1,7 +1,7 @@
 """Source evidence distributed with a reproduction."""
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from .common import Model
 from .curation import Ref
@@ -29,3 +29,12 @@ class PaperEvidence(Model):
     pdf: PublishedPdf | None = None
     pdf_status: Literal["annotated", "no_licensed_pdf", "pdf_unavailable"]
     passages: list[PaperPassage]
+
+    @model_validator(mode="after")
+    def _pdf_matches_access(self):
+        if self.access == "open":
+            if self.pdf_status != "annotated" or self.pdf is None:
+                raise ValueError("open access requires an annotated PDF")
+        elif self.pdf_status == "annotated" or self.pdf is not None or any(p.pdf_page for p in self.passages):
+            raise ValueError("closed access cannot include an annotated PDF or page links")
+        return self

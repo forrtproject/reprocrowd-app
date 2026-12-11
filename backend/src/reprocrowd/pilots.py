@@ -21,10 +21,10 @@ markers on GitHub) and only creates what is missing. A failure leaves a ``partia
 
 Preconditions are those of a Zenodo deposit (``database.Prepared`` + the paper's text retrieved for its DOI): the
 recorded comparison (refused when stale), a run that succeeded and an up-to-date archive. The uploaded ZIP is the
-archive, or the copy without the left-out groups, built once per run key and kept under archive/ so a retry uploads
-the same bytes. report.html, comparison.json, execution.json and licenses.json (original code: also verdict.json) are copied out
-of that ZIP. A run's
-files must total under MAX_RUN, the limit the Action enforces.
+archive or its copy without the excluded inputs. Each upload snapshots it in a temporary directory. Copies reuse
+the archive's member order and timestamps, and the exclusion list has a fixed timestamp, so retries send the same
+bytes. The standalone report, comparison, execution evidence and licences (and verdict for original code) come
+from that ZIP. A run's files must total under MAX_RUN, the limit the Action enforces.
 
 The token is passed per request and never stored.
 """
@@ -253,13 +253,17 @@ def _plan(pkg: Package, repo: str | None, exclude: list[str] | None, note: str, 
           looked_up: tuple[str, dict] | None = None) -> Plan:
     _check_published_paper(pkg)
     p = Prepared(pkg, looked_up)  # recorded comparison (report_stale), run succeeded, archive up to date, OpenAlex record
-    if note:
-        paper_export.VerbatimCheck(pkg).check("pilot note", note)
     c = contents(pkg, p)
     ex = sorted(set(exclusions(pkg, c, exclude)))
     archive_sha = p.m.reprocrowd.archive.sha256
     key = hashlib.sha256(f"{archive_sha}|{','.join(ex)}".encode()).hexdigest()[:12]
-    return Plan(pkg, p, repo or settings().github_pilots_repo, ex, key, p.m.reprocrowd.reproduction_id, synthetic, note)
+    repo = repo or settings().github_pilots_repo
+    posted = next((run for run in p.m.reprocrowd.pilots if run.run_key == key and run.repo == repo and run.comment_url), None)
+    if posted:
+        note = posted.note
+    elif note:
+        paper_export.VerbatimCheck(pkg).check("pilot note", note, next_action="Paraphrase the note and retry.")
+    return Plan(pkg, p, repo, ex, key, p.m.reprocrowd.reproduction_id, synthetic, note)
 
 
 def _build_files(plan: Plan, tmp: Path) -> None:

@@ -397,7 +397,7 @@ A deposit of the package on Zenodo: a draft until it is published (then it has i
 | `file` | string | yes | name of the uploaded ZIP |
 | `sha256` | string | yes | hash of the uploaded ZIP |
 | `archive_sha256` | string | yes | hash of the package archive it was made from |
-| `interpretation_sha256` | string \| null |  | hash of the interpretation.json in the uploaded archive (null: none); publishing is refused unless the package's is the same and current |
+| `interpretation_sha256` | string \| null |  | historical assessment hash in a legacy deposit. New deposits omit the assessment and are checked against archive_sha256 |
 | `exclude` | list of `"paper"` \| `"inputs"` |  | groups of files left out of the upload |
 | `excluded` | list of string |  | the resources that were left out |
 | `community` | string \| null |  |  |

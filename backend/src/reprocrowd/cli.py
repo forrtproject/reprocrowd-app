@@ -46,21 +46,31 @@ def call(method: str, path: str, body: Any = None, params: dict | None = None, t
         else:
             r = httpx.request(method, _state["url"] + path, json=body, params=params, headers=headers, timeout=timeout)
     except httpx.HTTPError as e:
-        typer.echo(f"cannot reach {_state['url']}: {e} (is `rc serve` running?)", err=True)
-        raise typer.Exit(2)
-    if r.status_code >= 400:
-        try:
-            p = r.json()
-            typer.echo(f"error {p.get('status')} {p.get('code')}: {p.get('detail')}", err=True)
-            extra = {k: v for k, v in p.items() if k not in {"type", "title", "status", "detail", "instance", "code", "request_id"}}
-            if extra:
-                typer.echo(json.dumps(extra, indent=2, ensure_ascii=False), err=True)
-        except ValueError:
-            typer.echo(f"error {r.status_code}: {r.text}", err=True)
-        raise typer.Exit(1)
+        raise _unreachable(e) from None
+    _check_response(r)
     if r.status_code == 204:
         return None
     return r.text if raw else r.json()
+
+
+def _unreachable(error: httpx.HTTPError) -> typer.Exit:
+    typer.echo(f"cannot reach {_state['url']}: {error} (is `rc serve` running?)", err=True)
+    return typer.Exit(2)
+
+
+def _check_response(response: httpx.Response) -> None:
+    if response.status_code < 400:
+        return
+    response.read()
+    try:
+        p = response.json()
+        typer.echo(f"error {p.get('status')} {p.get('code')}: {p.get('detail')}", err=True)
+        extra = {k: v for k, v in p.items() if k not in {"type", "title", "status", "detail", "instance", "code", "request_id"}}
+        if extra:
+            typer.echo(json.dumps(extra, indent=2, ensure_ascii=False), err=True)
+    except ValueError:
+        typer.echo(f"error {response.status_code}: {response.text}", err=True)
+    raise typer.Exit(1)
 
 
 def out(data: Any) -> None:
@@ -829,11 +839,14 @@ def archive_cmd(pkg: str, download: Optional[Path] = typer.Option(None, help="al
     out(call("PUT", f"/packages/{pkg}/archive", timeout=None))
     if download:
         headers = {"Authorization": f"Bearer {_state['token']}"} if _state.get("token") else {}
-        with httpx.stream("GET", f"{_state['url']}/packages/{pkg}/archive", headers=headers, timeout=None) as r:
-            r.raise_for_status()
-            with download.open("wb") as f:
-                for chunk in r.iter_bytes():
-                    f.write(chunk)
+        try:
+            with httpx.stream("GET", f"{_state['url']}/packages/{pkg}/archive", headers=headers, timeout=None) as r:
+                _check_response(r)
+                with download.open("wb") as f:
+                    for chunk in r.iter_bytes():
+                        f.write(chunk)
+        except httpx.HTTPError as e:
+            raise _unreachable(e) from None
         typer.echo(f"saved {download}", err=True)
 
 

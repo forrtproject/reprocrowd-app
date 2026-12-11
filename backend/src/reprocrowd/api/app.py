@@ -1144,7 +1144,8 @@ def put_archive(pkg: Pkg, response: Response):
 
 
 @api.get("/packages/{pkg}/archive", tags=["report"], response_class=FileResponse, summary="Download the ZIP",
-         description="Downloads the current shareable archive. Earlier archives without a paper access policy must be recreated.",
+         description="Downloads the current shareable archive. The service refuses a stale report or assessment (`report_stale`) and "
+                     "a ZIP that differs from the current working package or predates the paper access policy (`archive_stale`).",
          responses=errors("archive_missing", "archive_stale", "report_stale", "interpretation_invalid"))
 def get_archive(pkg: Pkg):
     with pkg.locked():  # checked and opened together: a new archive (written aside, then renamed) doesn't change what this sends
@@ -1274,7 +1275,8 @@ def refresh_deposit(pkg: Pkg, dep: str, body: M.ZenodoAuth = Body(default_factor
 
 @api.post("/packages/{pkg}/deposits/{dep}:publish", tags=["zenodo"], response_model=ZenodoDeposit, summary="Publish a draft deposit",
           description="Registers the DOI for a draft of the current shareable ZIP. Rechecks the source licence of an included annotated PDF.",
-          responses=errors("not_found", "deposit_not_draft", "deposit_server_unknown", "archive_stale", "report_stale", "paper_access_changed",
+          responses=errors("not_found", "deposit_not_draft", "deposit_server_unknown", "archive_missing", "archive_stale", "report_stale",
+                           "paper_access_changed", "job_running", "no_doi", "run_not_succeeded", "doi_changed", "interpretation_invalid",
                            "openalex_record_missing", "zenodo_token_missing", "zenodo_token_invalid",
                            "zenodo_rejected", "zenodo_unreachable", "zenodo_error"))
 def publish_deposit(pkg: Pkg, dep: str, body: M.ZenodoAuth = Body(default_factory=M.ZenodoAuth)):

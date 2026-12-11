@@ -1371,7 +1371,8 @@
             }
           ],
           "default": null,
-          "description": "hash of the interpretation.json in the uploaded archive (null: none); publishing is refused unless the package's is the same and current",
+          "deprecated": true,
+          "description": "historical assessment hash in a legacy deposit. New deposits omit the assessment and are checked against archive_sha256",
           "title": "Interpretation Sha256"
         },
         "exclude": {

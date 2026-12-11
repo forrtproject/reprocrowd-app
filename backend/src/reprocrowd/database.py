@@ -143,7 +143,7 @@ def submit(pkg: Package, note: str = "", token: str | None = None) -> Submission
             p = Prepared(pkg, looked_up)
             verify_archive_contents(pkg)
             if note:
-                paper_export.VerbatimCheck(pkg).check("submission note", note)
+                paper_export.VerbatimCheck(pkg).check("submission note", note, next_action="Paraphrase the note and resubmit.")
             path = Path(shutil.copy2(archive_path(pkg), Path(snapshot.name) / archive_path(pkg).name))
     except BaseException:
         snapshot.cleanup()

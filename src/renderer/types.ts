@@ -617,6 +617,7 @@ export interface PackageVerdict {
 
 export interface ArchiveInfo {
   path: string; bytes: number; sha256: string; created_at: string; manifest_sha256: string; files: number;
+  source_manifest_sha256?: string | null;
   paper_access?: "open" | "closed" | null;
   pdf_status?: "annotated" | "no_licensed_pdf" | "pdf_unavailable" | null;
   annotated_passages?: number | null;
@@ -636,6 +637,7 @@ export interface ZenodoDeposit {
   file: string;
   sha256: string;
   archive_sha256: string;
+  /** @deprecated Historical assessment hash in a legacy deposit. */
   interpretation_sha256: string | null;
   exclude: ("paper" | "inputs")[];
   excluded: string[];

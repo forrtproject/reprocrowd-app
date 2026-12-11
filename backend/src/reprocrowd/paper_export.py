@@ -203,10 +203,10 @@ class VerbatimCheck:
             for row in getattr(item, "rows", []):
                 yield " ".join(row)
 
-    def check(self, path: str, text: str) -> None:
+    def check(self, path: str, text: str, *, next_action: str = "Paraphrase it before creating the ZIP.") -> None:
         if not self.windows:
             return
         for words, start, end in _windows(text):
             if words in self.windows:
-                raise conflict("verbatim_overlap", f"{path} repeats a passage of the paper. Paraphrase it before creating the ZIP.",
+                raise conflict("verbatim_overlap", f"{path} repeats a passage of the paper. {next_action}",
                                {"file": path, "normalized_span": [start, end], "words": MIN_QUOTE_WORDS})

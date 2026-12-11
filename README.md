@@ -223,7 +223,8 @@ git subtree push --prefix=backend ../reprocrowd-cli app-sync # push app changes 
 
 The app's source code is MIT ([LICENSE](LICENSE)). Reproduction outputs are licensed separately and
 recorded per file in `licenses.json`: metadata is CC0-1.0; reports, figures, and outputs are
-CC-BY-4.0. The shareable report identifies cited passages by hash. Open-access packages include an
+CC-BY-4.0 for ReproCrowd's own contributions. Article quotations and original figures retain their
+source terms. The shareable report identifies cited passages by hash. Open-access packages include an
 annotated PDF under the source licence. Outputs computed from third-party data remain subject to the
 data’s terms, and new analysis code uses `[licensing] code` (MIT by default). See the
 [archive contract](docs/contracts.md#shareable-archives).

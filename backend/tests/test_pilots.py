@@ -720,8 +720,10 @@ def test_assets_without_a_digest_are_not_accepted(client, pkg, gh):
 def test_retry_keeps_the_note_of_the_published_comment(client, pkg, gh):
     P = f"/v1/packages/{pkg}"
     ready_published(client, pkg)
+    overlap = "The effect was significant, t(38) = 2.31, p = .026. Mean RT was 512.4 ms."
+    problem(client.post(P + "/pilots", json=body(note=overlap)), 409, "verbatim_overlap")
     first = client.post(P + "/pilots", json=body(note="original note")).json()
-    again = client.post(P + "/pilots", json=body(note="a different note")).json()
+    again = client.post(P + "/pilots", json=body(note=overlap)).json()
     assert first["id"] == again["id"] and again["note"] == "original note" and "original note" in gh.comments[1][0]["body"]
 
 
@@ -771,11 +773,13 @@ def test_archive_without_licences_is_refused(client, pkg, gh):
 
 def test_archive_from_before_paper_access_is_refused_for_every_submission(client, pkg, gh):
     from reprocrowd.package import Registry
+    from reprocrowd.schemas.manifest import ArchiveInfo
 
     P = f"/v1/packages/{pkg}"
     ready_published(client, pkg)
     with Registry().get(pkg).edit() as m:
-        m.reprocrowd.archive.paper_access = None
+        m.reprocrowd.archive = ArchiveInfo.model_validate(m.reprocrowd.archive.model_dump(
+            exclude={"paper_access", "pdf_status", "source_manifest_sha256", "annotated_passages"}))
     problem(client.get(P + "/archive"), 409, "archive_stale")
     for url in ("/deposits:preview", "/pilots:preview", "/submissions"):
         err = problem(client.post(P + url, json={}), 409, "archive_stale")
