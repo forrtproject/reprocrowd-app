@@ -187,7 +187,8 @@ def submit(pkg: Package, req: AutomationRequest) -> AutomationState:
 
 def cancel(pkg: Package) -> AutomationState | None:
     """Ask a live pass to stop. A pass that has just finished keeps its record."""
-    with _lock:
+    # The extraction checks this event under the same lock before saving curation.
+    with pkg.locked(), _lock:
         p = _passes.get(str(pkg.root))
         if p is not None:
             p.cancelled.set()
@@ -210,7 +211,8 @@ def stop_all() -> None:
     """Stop extraction processes and prevent further job launches before the service stops its jobs."""
     with _lock:
         passes = list(_passes.values())
-        for p in passes:
+    for p in passes:
+        with p.pkg.locked():
             p.interrupted = True
             p.cancelled.set()
     for p in passes:
@@ -263,8 +265,9 @@ class _Pass:
             self.state.status, self.state.problem = p.status, p.problem
         except ApiError as e:
             self.state.status = "failed" if e.status >= 500 or e.code == "llm_output_invalid" else "paused"
+            place = "actions" if e.code == "llm_output_invalid" and self.state.stage == "actions" else PLACES.get(e.code)
             self.state.problem = AutomationProblem(code=e.code, detail=e.message, data=e.details if isinstance(e.details, dict) else
-                                                   ({"details": e.details} if e.details is not None else {}), place=PLACES.get(e.code))
+                                                   ({"details": e.details} if e.details is not None else {}), place=place)
         except Exception as e:  # never leave a record that says running
             log.exception("automation in %s failed", self.pkg.id)
             self.state.status = "failed"
@@ -512,6 +515,7 @@ class _Pass:
             raise _pause("original_code_setup_required", detail + " The targets are frozen and ready.", place="original_code" if code else "inputs",
                          hint=f"rc original-code discover {self.pkg.id}; rc original-code set {self.pkg.id} SPEC.json (or step 4 in the app); then resume.",
                          code_inputs=code)
+        self.stage("mappings")
         spec = original_code.load_spec(self.pkg)
         lost = sorted(x.target_id for x in spec.mappings if x.target_id in confirmed and not (x.confirmed_by or "").strip())
         if lost:

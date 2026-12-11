@@ -23,7 +23,7 @@ from string import Template
 from threading import Event
 from typing import Any
 
-from . import providers
+from . import providers, sandbox
 from . import childenv
 from .config import ISOLATION_ENV, LlmProfile, expand_argv, isolate_argv, settings
 from .errors import ApiError
@@ -149,23 +149,33 @@ def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, templ
     except OSError as e:
         record("", str(e), None)
         raise ApiError(502, "llm_call_failed", f"could not start the LLM command: {e}", {"call": call_id, "argv": argv})
+    managed_windows = os.name == "nt" and cancel is not None
+    if managed_windows:
+        sandbox.assign_to_job_object(proc)
     try:
         out, err = _communicate(proc, prompt, p.timeout_s, cancel)
     except (subprocess.TimeoutExpired, _CallCancelled) as e:
-        # Kill the whole process group (the CLI may have spawned children); on Windows there is no process group,
-        # so the process itself is killed.
+        # An automated Windows call may be a command shim with descendants holding the output pipes.
         try:
-            if hasattr(os, "killpg"):
+            if managed_windows:
+                sandbox.kill_process_tree(proc, grace_s=1)
+            elif hasattr(os, "killpg"):
                 os.killpg(proc.pid, signal.SIGKILL)
             else:
                 proc.kill()
         except ProcessLookupError:
             pass
-        out, err = proc.communicate()
+        try:
+            out, err = proc.communicate(timeout=2 if managed_windows else None)
+        except subprocess.TimeoutExpired as incomplete:
+            out, err = ((data or b"").decode("utf-8", errors="replace") for data in (incomplete.output, incomplete.stderr))
         record(out, err, None)
         if isinstance(e, _CallCancelled):
             raise ApiError(409, "llm_call_cancelled", "The LLM call was cancelled.", {"call": call_id}) from e
         raise ApiError(504, "llm_timeout", f"the LLM call exceeded {p.timeout_s} s", {"call": call_id})
+    finally:
+        if managed_windows and getattr(proc, "_reprocrowd_job", None):
+            sandbox.kill_process_tree(proc, grace_s=1)
     call = record(out, err, proc.returncode)
     if proc.returncode != 0:
         raise ApiError(502, "llm_call_failed", f"the LLM command exited with {proc.returncode}",

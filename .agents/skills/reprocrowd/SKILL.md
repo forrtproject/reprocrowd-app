@@ -37,4 +37,6 @@ description: Run ReproCrowd's automated reproduction workflow on an existing pac
 | `isolation_unavailable` | no enforced OS sandbox; original code then runs only through the manual workflow |
 | `automation_interrupted`, `automation_cancelled`, `run_stopped` | stopped; resume when the user wants |
 
-A failed or blocked original-code attempt still completes with a report and an honest verdict; state that outcome plainly.
+An original-code attempt can finish with a report and verdict even when the run failed or was blocked. Check whether
+`outcome.report` is present. A cancelled or interrupted run or a run that stopped before reaching the authors' scripts
+can end without writing a report.

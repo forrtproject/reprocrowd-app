@@ -1,10 +1,14 @@
 """The automated workflow (POST/GET/DELETE …/automation): both tracks, both modes, pauses, resume, retries and failures.
 Offline: the fake LLM and agent of the paper scenario, synthetic author code."""
 import json
+import subprocess
 import sys
 import time
 from pathlib import Path
 from queue import Queue
+from threading import Event
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -253,6 +257,57 @@ def test_stopping_the_workflow_terminates_an_active_extraction(client, tmp_path,
     assert proc.poll() is not None and runs(client, url, "targets") == [] and job_types(client, url) == []
 
 
+def test_cancel_after_llm_exit_does_not_save_extracted_targets(client, tmp_path, monkeypatch):
+    url = new_package(client, tmp_path)
+    responded, release = Event(), Event()
+    communicate = llm._communicate
+
+    def wait_after_response(*args):
+        response = communicate(*args)
+        responded.set()
+        assert release.wait(10)
+        return response
+
+    monkeypatch.setattr(llm, "_communicate", wait_after_response)
+    post(client, url, action="start")
+    try:
+        assert responded.wait(10)
+        assert client.post(url + "/automation:cancel").json()["cancel_requested"]
+    finally:
+        release.set()
+    assert settle(client, url, timeout=10)["status"] == "cancelled"
+    assert runs(client, url, "targets") == []
+
+
+def test_windows_cancellation_terminates_tree_and_bounds_pipe_drain(client, tmp_path, monkeypatch):
+    from reprocrowd.errors import ApiError
+    from reprocrowd.package import Registry
+
+    url = new_package(client, tmp_path)
+    pkg = Registry().get(url.rsplit("/", 1)[-1])
+    proc = Mock()
+    proc.communicate.side_effect = subprocess.TimeoutExpired("wrapper", 2, output=b"partial result")
+    processes = Mock(wraps=subprocess)
+    processes.Popen.return_value = proc
+    processes.TimeoutExpired = subprocess.TimeoutExpired
+    attach, kill = Mock(return_value=True), Mock()
+    monkeypatch.setattr(llm, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(llm, "subprocess", processes)
+    monkeypatch.setattr(llm.sandbox, "assign_to_job_object", attach)
+    monkeypatch.setattr(llm.sandbox, "kill_process_tree", kill)
+    proc._reprocrowd_job = None
+    cancel = Event()
+    cancel.set()
+
+    with pytest.raises(ApiError) as error:
+        llm.run(pkg, "targets", "fixture prompt", profile_name=None, template="default", instructions="", cancel=cancel)
+    assert error.value.code == "llm_call_cancelled"
+    attach.assert_called_once_with(proc)
+    kill.assert_called_once_with(proc, grace_s=1)
+    proc.communicate.assert_called_once_with(timeout=2)
+    assert next(pkg.path("llm-calls").glob("*/stdout.txt")).read_text() == "partial result"
+
+
 def test_duplicate_submit_is_refused_atomically(client, tmp_path):
     url = new_package(client, tmp_path)
     post(client, url, action="start", mode="full", agent_profile="slow")
@@ -440,7 +495,8 @@ def test_original_code_setup_review_and_mapping_approval(client, tmp_path, sandb
     assert client.patch(url + "/targets/T001", json={"description": "mean RT (ms)"}, headers={"Content-Type": "application/merge-patch+json"}).status_code == 200
     post(client, url, action="resume", allow_execution=True)
     s = settle(client, url)
-    assert (s["status"], s["problem"]["code"], s["problem"]["data"]["targets"]) == ("paused", "mapping_review_required", ["T001"])
+    assert (s["status"], s["stage"], s["problem"]["code"], s["problem"]["data"]["targets"]) == (
+        "paused", "mappings", "mapping_review_required", ["T001"])
     assert client.get(url + "/original-code").json()["mappings"][0]["confirmed_by"] is None
     assert job_types(client, url) == []
     # resuming without re-confirming runs, and the verdict reports the unconfirmed mapping honestly

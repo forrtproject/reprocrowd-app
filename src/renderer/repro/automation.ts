@@ -31,16 +31,23 @@ export class AutomationPanel {
     return this.state?.status === "running";
   }
 
+  get active() {
+    return this.busy || this.running;
+  }
+
   async load() {
     this.state = await pkg.get<AutomationState | null>("/automation");
   }
 
   /** While a pass runs: refresh, and when it stops, take the person to where they can act (or to the report). */
   async poll() {
-    if (!this.running) return;
+    if (this.busy) return;
     const before = this.state;
-    await this.load();
-    if (this.running) return JSON.stringify(before) === JSON.stringify(this.state) ? undefined : this.w.draw();
+    const state = await pkg.get<AutomationState | null>("/automation");
+    if (this.busy || this.state !== before) return;
+    this.state = state;
+    if (JSON.stringify(before) === JSON.stringify(this.state)) return;
+    if (this.running || before?.status !== "running") return this.w.draw();
     const s = this.state;
     if (!s || !before) return this.w.render();
     const place = s.status === "completed" ? "report" : s.problem?.place;
@@ -53,14 +60,16 @@ export class AutomationPanel {
 
   private request(action: AutomationRequest["action"], allow: boolean): AutomationRequest {
     const st = this.w.app.state;
-    const replaceProfiles = action === "start" || this.state?.problem?.place === "settings";
     const problem = this.state?.problem?.code;
+    const replaceProfiles = action === "start" || this.state?.problem?.place === "settings";
     const replaceSource = action === "start" || problem === "source_missing" || problem === "source_ambiguous";
     return {
-      action, ...(action === "start" ? { mode: this.mode } : {}), allow_execution: allow,
+      action, ...(action === "start" ? { mode: this.mode, template: st.template || undefined } : {}), allow_execution: allow,
       ...(replaceSource ? { extraction: this.w.app.jats() || null } : {}),
-      ...(replaceProfiles ? {
+      ...(replaceProfiles || problem === "llm_output_invalid" ? {
         llm_profile: st.llmProfile || null, llm_model: st.llmModel ? cliModel(st.llmModel) : null,
+      } : {}),
+      ...(replaceProfiles ? {
         agent_profile: st.agentProfile || null, agent_model: st.agentModel ? cliModel(st.agentModel) : null,
       } : {}),
     };
@@ -106,18 +115,18 @@ export class AutomationPanel {
     }
   }
 
-  html(): string {
+  html(inputsBusy = false): string {
     const s = this.state;
     const original = this.w.originalCode;
     const [label, cls] = s ? STATUS[s.status] : ["", ""];
     const head = `<div class="card-head"><h3>Automated workflow</h3>${s ? `<span class="badge ${cls}">${esc(label)}</span>` : ""}</div>`;
-    const off = this.busy ? "disabled" : "";
+    const off = this.busy || inputsBusy ? "disabled" : "";
     if (s?.status === "running") {
       const job = s.job ? ` <span class="muted small">job ${esc(s.job)}</span>` : "";
       const where = s.stage === "codegen" ? 4 : s.stage === "run" ? 5 : undefined;
       return `<div class="card auto-card" id="auto-card">${head}
         <p role="status">⏳ ${esc(STAGES[s.stage])}…${job}${s.cancel_requested ? " <b>Cancelling</b>" : ""}</p>
-        <div class="auto-actions">${where !== undefined ? `<button id="auto-show">Show progress</button>` : ""}<button id="auto-cancel" ${off || (s.cancel_requested ? "disabled" : "")}>Cancel</button></div>
+        <div class="auto-actions">${where !== undefined ? `<button id="auto-show">Show progress</button>` : ""}<button id="auto-cancel" ${this.busy || s.cancel_requested ? "disabled" : ""}>Cancel</button></div>
       </div>`;
     }
     if (s && s.status !== "completed") {

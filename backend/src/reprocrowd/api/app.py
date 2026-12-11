@@ -975,7 +975,8 @@ AUTOMATION_PAUSES = ("source_missing", "source_ambiguous", "inputs_missing", "ta
 @api.get("/packages/{pkg}/automation", tags=["automation"], response_model=automation.AutomationState | None, summary="The automated workflow's state",
          description="null if it never ran here. `status` running, paused (a person must act: see `problem`, with `place` and `hint`), completed "
                      "(`outcome`: the report and, for original code, the verdict), failed, cancelled, or interrupted (the service stopped while it ran). "
-                     "Pause and failure codes: " + ", ".join(f"`{c}`" for c in AUTOMATION_PAUSES) + ".")
+                     "Example pause and failure codes: " + ", ".join(f"`{c}`" for c in AUTOMATION_PAUSES) +
+                     ". A called step can report additional problem codes.")
 def get_automation(pkg: Pkg):
     return automation.status(pkg)
 

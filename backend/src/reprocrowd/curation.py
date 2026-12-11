@@ -387,6 +387,8 @@ class Curation:
         request = {"extraction": extraction, "scope": {"sections": scope.sections, "items": scope.items}}
 
         with self.pkg.locked():
+            if cancel is not None and cancel.is_set():
+                raise ApiError(409, "llm_call_cancelled", "The LLM call was cancelled.", {"call": call.id})
             f = self.load()
             ids = iter(self._next_ids(f, len(items)))  # consumed by accepted items only: no gaps
             new_id = next(ids, None)
