@@ -68,7 +68,7 @@ local report, and pauses where a person is needed:
 rc automation start phacking --mode review-targets   # extract targets, then stop for review (exit 3 = paused)
 rc target list phacking                              # review and edit them
 rc automation resume phacking --allow-execution      # actions, script, editing-only codegen, two runs, report.html
-rc automation status phacking                        # JSON state; exit 0 completed, 3 paused, 1 failed/cancelled/interrupted
+rc automation status phacking                        # JSON state (null if none); exit 0 completed, 3 paused, 4 running, 1 otherwise
 rc automation cancel phacking                        # cancel a running pass, or discard a stopped one
 ```
 

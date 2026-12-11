@@ -17,7 +17,7 @@ description: Run ReproCrowd's automated reproduction workflow on an existing pac
 
 ## Steps
 
-1. `rc automation status PKG`: see whether a pass exists (exit 0 completed, 3 paused, 1 otherwise).
+1. `rc automation status PKG`: see whether a pass exists (prints `null` if none; exit 0 completed, 3 paused, 4 running, 1 otherwise or none).
 2. Start: `rc automation start PKG --mode full` (or `--mode review-targets` when the user wants to check targets first). Add `--extraction NAME` when the package has several, `--llm-profile`/`--agent-profile` when the user named them.
 3. Read the final JSON on stdout. On a pause, act on `problem.code` with `problem.hint`, then `rc automation resume PKG` (with `--allow-execution` once consented). Repeat until `completed` or a blocker the user must resolve.
 4. Done when `status` is `completed`: report `outcome.report` (in the package folder), the reproduced count or, for original code, `outcome.package_status`, `outcome.run_status`, any `figures_pending` (they need a person's visual attestation in step 6) and `warnings`.

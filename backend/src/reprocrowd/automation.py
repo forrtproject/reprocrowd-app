@@ -302,7 +302,7 @@ class _Pass:
         items = [i for i, _ in cur.effective()]
         if not items:
             rejected = sum(len(r.rejected) for r in f.llm_runs)
-            if fresh:
+            if not f.manual and not any(r.entries for r in f.llm_runs):
                 detail = f"The extraction found no usable {kind}" + (f" ({rejected} rejected as invalid)" if rejected else "") + "."
             else:
                 detail = f"All {kind} are disabled or deleted; the automated workflow doesn't extract them again over your choices."
@@ -469,7 +469,14 @@ class _Pass:
         if job.status in ("cancelled", "interrupted"):
             raise _pause("run_stopped", f"The run {job.id} was {job.status}; no report was written.", status="cancelled" if job.status == "cancelled" else "failed",
                          place="run", job=job.id)
-        self.report(job)  # a finished attempt, even a failed or blocked one, gets its report and verdict
+        if job.status != "succeeded" and not (job.result and getattr(job.result, "entrypoints", None)):
+            raise _pause("run_failed", f"The run {job.id} ended ({job.status}) before any of the authors' scripts ran" + (f": {job.error}" if job.error else "")
+                         + "; no report was written.", status="failed", place="run", job=job.id, error=job.error)
+        try:
+            self.report(job)  # a finished attempt, even a failed or blocked one, gets its report and verdict
+        except ApiError as e:
+            raise _pause(e.code, f"The run {job.id} ended ({job.status}), but its report could not be written: {e.message}", status="failed",
+                         place=PLACES.get(e.code, "run"), run_job=job.id, run_status=job.status)
 
 
 PLACES: dict[str, Place] = {

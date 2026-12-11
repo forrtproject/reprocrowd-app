@@ -747,10 +747,10 @@ def repairs_reject(pkg: str, patch: str):
 
 auto = typer.Typer(help="The automated workflow: the existing steps in order, up to the local report. It pauses where a person is needed "
                         "(target review, original-code set-up, mappings, consent to run). Sharing and deposits stay manual. Exit codes: 0 completed, "
-                        "3 paused (see problem.code and problem.hint), 1 failed, cancelled or interrupted, 2 service unreachable. The final state "
+                        "3 paused (see problem.code and problem.hint), 4 running (status only), 1 failed, cancelled, interrupted or none, 2 service unreachable. The final state "
                         "is printed as JSON on stdout.", no_args_is_help=True)
 app.add_typer(auto, name="automation")
-AUTO_EXIT = {"completed": 0, "paused": 3}
+AUTO_EXIT = {"completed": 0, "paused": 3, "running": 4}
 
 
 def _auto_wait(pkg: str, state: dict) -> dict:
@@ -772,8 +772,12 @@ def _auto_wait(pkg: str, state: dict) -> dict:
 
 def _auto_report(state: dict | None) -> None:
     """The state on stdout, a summary on stderr, and the exit code of its status."""
-    out(state)
-    if state and (p := state.get("problem")):
+    typer.echo(json.dumps(state, indent=2, ensure_ascii=False))
+    if state is None:
+        typer.echo("no automated workflow has run in this package", err=True)
+    elif state["status"] == "running":
+        typer.echo(f"running: {state['stage']}" + (f" (job {state['job']})" if state.get("job") else ""), err=True)
+    elif (p := state.get("problem")):
         typer.echo(f"{state['status']} at {state['stage']}: [{p['code']}] {p['detail']}" + (f"\nnext: {p['hint']}" if p.get("hint") else ""), err=True)
     elif state and state["status"] == "completed":
         o = state.get("outcome") or {}
@@ -835,7 +839,7 @@ def automation_resume(pkg: str, allow_execution: bool = typer.Option(False, "--a
 
 @auto.command("status")
 def automation_status(pkg: str):
-    """The workflow's state (JSON), with the exit code of its status (0 completed, 3 paused, 1 otherwise or never started)."""
+    """The workflow's state (JSON; null if it never ran), with the exit code of its status (0 completed, 3 paused, 4 running, 1 otherwise or none)."""
     _auto_report(call("GET", f"/packages/{pkg}/automation"))
 
 

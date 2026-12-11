@@ -321,8 +321,18 @@ def test_original_code_failed_attempt_still_gets_a_report(client, tmp_path, sand
     post(client, url, action="start", allow_execution=True)
     s = settle(client, url)
     assert s["status"] == "completed", s
-    assert s["outcome"]["run_status"] == "failed" and s["outcome"]["package_status"] in ("blocked", "inconclusive", "failed_reproduction")
+    assert (s["outcome"]["run_status"], s["outcome"]["package_status"]) == ("failed", "blocked")
     assert pkg.path("report.html").exists() and json.loads(pkg.path("verdict.json").read_text())["package_status"] == s["outcome"]["package_status"]
+
+
+def test_original_code_run_that_never_started_scripts_gets_no_report(client, tmp_path, sandboxed):
+    url, pkg = original(client, tmp_path)
+    pkg.path("inputs/orig/a.py").write_text("print('changed after it was registered')\n")  # the runner refuses before any script runs
+    post(client, url, action="start", allow_execution=True)
+    s = settle(client, url)
+    assert (s["status"], s["stage"], s["problem"]["code"]) == ("failed", "run", "run_failed"), s
+    assert "differs from its manifest hash" in s["problem"]["detail"] and s["problem"]["data"]["job"] == client.get(url + "/jobs").json()[-1]["id"]
+    assert not pkg.path("report.html").exists() and s["outcome"] is None
 
 
 def test_original_code_setup_review_and_mapping_approval(client, tmp_path, sandboxed):
@@ -402,6 +412,8 @@ def test_cli_follows_pauses_and_completes_with_exit_codes(client, tmp_path, monk
     url = new_package(client, tmp_path)
     pid = url.rsplit("/", 1)[1]
     runner = CliRunner()
+    r = runner.invoke(cli.app, ["automation", "status", pid])
+    assert r.exit_code == 1 and r.stdout.strip() == "null" and "no automated workflow" in r.stderr
     r = runner.invoke(cli.app, ["automation", "start", pid, "--mode", "review-targets"])
     assert r.exit_code == 3, r.output
     state = json.loads(r.stdout)
