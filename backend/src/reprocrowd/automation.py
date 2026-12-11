@@ -114,6 +114,13 @@ def _pause(code: str, detail: str, *, place: Place | None = None, hint: str | No
 
 _lock = threading.Lock()
 _passes: dict[str, "_Pass"] = {}  # package folder → the pass running there
+_stopping = False
+
+
+def start_accepting() -> None:
+    global _stopping
+    with _lock:
+        _stopping = False
 
 
 def _load(pkg: Package) -> AutomationState | None:
@@ -147,6 +154,8 @@ def status(pkg: Package) -> AutomationState | None:
 def submit(pkg: Package, req: AutomationRequest) -> AutomationState:
     """Claim the package for one pass and start it in a thread. Atomic: a second submit while one runs is refused."""
     with _lock:
+        if _stopping:
+            raise ApiError(503, "automation_stopping", "The service is stopping. Start or resume the workflow after it restarts.")
         key = str(pkg.root)
         if key in _passes:
             raise conflict("automation_running", "the automated workflow is already running in this package", {"automation": _dump(_load(pkg))})
@@ -209,7 +218,9 @@ def discard(pkg: Package) -> None:
 
 def stop_all() -> None:
     """Stop extraction processes and prevent further job launches before the service stops its jobs."""
+    global _stopping
     with _lock:
+        _stopping = True
         passes = list(_passes.values())
     for p in passes:
         with p.pkg.locked():

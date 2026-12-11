@@ -145,6 +145,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "automation_running": (409, "The automated workflow is already running in this package"),
     "automation_paused": (409, "The automated workflow is paused or interrupted; resume it or discard it before starting again"),
     "automation_not_resumable": (409, "There is no paused, interrupted, failed or cancelled automated workflow to resume"),
+    "automation_stopping": (503, "The service is stopping"),
     "automation_interrupted": (409, "The service stopped while the automated workflow ran; resume it explicitly"),
     "automation_cancelled": (409, "The automated workflow was cancelled"),
     "source_missing": (409, "No parsed full text to extract targets and actions from"),

@@ -43,18 +43,18 @@ export class AutomationPanel {
   async poll() {
     if (this.busy) return;
     const before = this.state;
+    const currentStep = this.w.step;
     const state = await pkg.get<AutomationState | null>("/automation");
-    if (this.busy || this.state !== before) return;
+    if (this.busy || this.state !== before || this.w.step !== currentStep) return;
+    if (JSON.stringify(before) === JSON.stringify(state)) return;
     this.state = state;
-    if (JSON.stringify(before) === JSON.stringify(this.state)) return;
-    if (this.running || before?.status !== "running") return this.w.draw();
-    const s = this.state;
-    if (!s || !before) return this.w.render();
-    const place = s.status === "completed" ? "report" : s.problem?.place;
-    const step = s.status === "paused" && s.problem?.code !== "execution_consent_required" || s.status === "completed" ? STEP[place ?? "inputs"] : undefined;
-    this.w.setStatus(s.status === "completed" ? "Automated workflow: the report is ready" : `Automated workflow ${STATUS[s.status][0]}: ${s.problem?.detail ?? ""}${step ? " Resume it in step 1 (Inputs) when you're done." : ""}`,
-      s.status === "failed" || s.status === "interrupted" ? "error" : "info");
-    if (step !== undefined && step !== this.w.step) return this.w.go(step);
+    if (!state || state.status === "running") return this.w.draw();
+    const place = state.status === "completed" ? "report" : state.problem?.place;
+    const step = state.status === "completed" || (state.status === "paused" && state.problem?.code !== "execution_consent_required")
+      ? STEP[place ?? "inputs"] : undefined;
+    this.w.setStatus(state.status === "completed" ? "Automated workflow: the report is ready" : `Automated workflow ${STATUS[state.status][0]}: ${state.problem?.detail ?? ""}${step ? " Resume it in step 1 (Inputs) when you're done." : ""}`,
+      state.status === "failed" || state.status === "interrupted" ? "error" : "info");
+    if (step !== undefined && step !== currentStep) return this.w.go(step);
     return this.w.render();
   }
 

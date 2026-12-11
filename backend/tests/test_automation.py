@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 from queue import Queue
-from threading import Event
+from threading import Event, Thread
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -238,18 +238,35 @@ def test_resume_keeps_options_and_uses_an_explicit_override(client, tmp_path):
 @pytest.mark.parametrize("shutdown", [False, True])
 def test_stopping_the_workflow_terminates_an_active_extraction(client, tmp_path, monkeypatch, shutdown):
     url = new_package(client, tmp_path)
+    other = new_package(client, tmp_path, name="other", paper=False, data=False) if shutdown else None
     started = Queue()
+    release = Event()
     communicate = llm._communicate
 
-    def observe(proc, *args):
-        started.put(proc)
-        return communicate(proc, *args)
+    def observe(proc, prompt, timeout, cancel):
+        started.put((proc, cancel))
+        try:
+            return communicate(proc, prompt, timeout, cancel)
+        finally:
+            if shutdown:
+                assert release.wait(10)
 
     monkeypatch.setattr(llm, "_communicate", observe)
     post(client, url, action="start", llm_profile="sleep")
-    proc = started.get(timeout=10)
+    proc, cancel = started.get(timeout=10)
     if shutdown:
-        automation.stop_all()
+        stop = Thread(target=automation.stop_all)
+        stop.start()
+        try:
+            assert cancel.wait(10)
+            for target, action in [(other, "start"), (url, "resume")]:
+                result = post(client, target, expect=503, action=action)
+                assert result["code"] == "automation_stopping"
+            assert client.get(other + "/automation").json() is None
+        finally:
+            release.set()
+            stop.join(timeout=10)
+        assert not stop.is_alive()
     else:
         assert client.post(url + "/automation:cancel").json()["cancel_requested"]
     state = settle(client, url, timeout=10)

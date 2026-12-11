@@ -69,10 +69,13 @@ TAGS = [
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    yield
-    await run_in_threadpool(automation.stop_all)
-    converters.stop_all()  # no PDF conversion outlives the service (it runs in its own process group)
-    await run_in_threadpool(jobs.stop_all)  # nor a job
+    automation.start_accepting()
+    try:
+        yield
+    finally:
+        await run_in_threadpool(automation.stop_all)
+        converters.stop_all()  # no PDF conversion outlives the service (it runs in its own process group)
+        await run_in_threadpool(jobs.stop_all)  # nor a job
 
 
 app = FastAPI(
@@ -987,7 +990,7 @@ def get_automation(pkg: Pkg):
                       "run in the OS sandbox; then the report. Targets and actions are extracted only in a package that never had any. `mode: "
                       "review_targets` stops after the targets for review. Nothing is run without `allow_execution: true` in this request (never "
                       "stored). Returns 202 at once; follow `GET …/automation`, and the job it waits for at `…/jobs/{job}/events`.",
-          responses=errors("automation_running", "automation_paused", "automation_not_resumable", "job_running"))
+          responses=errors("automation_running", "automation_paused", "automation_not_resumable", "automation_stopping", "job_running"))
 def post_automation(pkg: Pkg, body: automation.AutomationRequest):
     return automation.submit(pkg, body)
 
