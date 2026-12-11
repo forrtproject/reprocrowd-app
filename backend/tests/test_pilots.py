@@ -307,14 +307,12 @@ def test_preview_sends_nothing(client, pkg, gh):
     problem(client.post(P + "/pilots:preview", json={}), 409, "run_not_succeeded")
     ready_published(client, pkg)
     pv = client.post(P + "/pilots:preview", json={"synthetic": True}).json()
-    assert pv["repo"] == REPO and pv["exclude"] == ["paper"] and set(pv["excluded"]) == {"ft-paper-tei", "ex-paper-tei"}
+    assert pv["repo"] == REPO and pv["exclude"] == pv["excluded"] == []
     assert pv["issue_title"].startswith("[SYNTHETIC] Pilot reproduction: ")
     names = [a["name"] for a in pv["assets"]]
     assert names[0].endswith("-reproduction.zip") and names[1:] == ["report.html", "comparison.json", "execution.json", "licenses.json", "pilot.json"]
     assert pv["licenses"]["metadata"] == "CC0-1.0" and pv["licenses"]["outputs"] == "CC-BY-4.0"
     assert gh.writes == [] and gh.calls == {}
-    root = Path(client.get(P).json()["path"])
-    assert len(list((root / "archive").glob(f"pilot-{pv['run_key']}/*.zip"))) == 1  # the ZIP the submission will upload, built once
 
 
 def test_check_needs_no_write_access(client, gh):
@@ -346,7 +344,8 @@ def test_anyone_submits_through_a_fork_and_the_action_copies_each_run(client, pk
     pilot = json.loads(gh.blob(FORK, v1["tag"], "pilot.json"))
     assert pilot["status"] == "pilot-unreviewed" and pilot["synthetic"] and pilot["comparison"]["summary"] == {"match": 3, "missing": 1}
     zipped = zipfile.ZipFile(io.BytesIO(gh.blob(FORK, v1["tag"], v1["assets"][0]["name"])))
-    assert "excluded-files.json" in zipped.namelist() and zipped.read("report.html") == gh.blob(FORK, v1["tag"], "report.html")
+    assert "evidence/paper.json" in zipped.namelist() and zipped.read("report.html") == gh.blob(FORK, v1["tag"], "report.html")
+    assert b"The effect was significant" not in zipped.read("report.html")
     issue = gh.issues[0]
     assert issue["title"].startswith("[SYNTHETIC]") and issue["labels"] == [] and issue["user"]["login"] == USER
     assert f"<!-- reprocrowd-pilot:{v1['reproduction_id']} -->" in issue["body"] and "Pilot record — unreviewed" in issue["body"]
@@ -566,13 +565,13 @@ def test_leaving_out_the_inputs_brings_a_run_under_the_size_limit(client, pkg, g
     assert client.put(P + "/archive").status_code == 200
     size = lambda pv: sum(a["bytes"] or 0 for a in pv["assets"])
     full = client.post(P + "/pilots:preview", json={}).json()
-    assert full["exclude"] == ["paper"]  # the inputs are in by default
-    lean = client.post(P + "/pilots:preview", json={"exclude": ["paper", "inputs"]}).json()
+    assert full["exclude"] == []  # the inputs are in by default
+    lean = client.post(P + "/pilots:preview", json={"exclude": ["inputs"]}).json()
     assert size(full) - size(lean) > 200 * 1024
     monkeypatch.setattr(pilots, "MAX_RUN", size(lean) + 100 * 1024)
     problem(client.post(P + "/pilots:preview", json={}), 422, "pilot_asset_too_large")  # the default choice
-    assert client.post(P + "/pilots:preview", json={"exclude": ["paper", "inputs"]}).status_code == 200
-    problem(client.post(P + "/pilots:preview", json={"exclude": ["paper"]}), 422, "pilot_asset_too_large")  # inputs back in
+    assert client.post(P + "/pilots:preview", json={"exclude": ["inputs"]}).status_code == 200
+    problem(client.post(P + "/pilots:preview", json={"exclude": []}), 422, "pilot_asset_too_large")  # inputs back in
     assert gh.writes == []
 
 
@@ -727,11 +726,17 @@ def test_retry_keeps_the_note_of_the_published_comment(client, pkg, gh):
 
 
 def test_repeated_left_out_groups_give_the_same_run(client, pkg, gh):
+    from conftest import FIXTURES
+
     P = f"/v1/packages/{pkg}"
     ready_published(client, pkg)
-    once = client.post(P + "/pilots:preview", json={"exclude": ["paper"]}).json()
-    twice = client.post(P + "/pilots:preview", json={"exclude": ["paper", "paper"]}).json()
-    assert once["exclude"] == ["paper"] and twice["run_key"] == once["run_key"] and twice["exclude"] == ["paper"]
+    assert client.post(P + "/inputs", json={"path": str(FIXTURES / "data.csv")}).is_success
+    assert client.put(P + "/report", json={}).is_success
+    assert client.put(P + "/archive").is_success
+    once = client.post(P + "/pilots:preview", json={"exclude": ["inputs"]}).json()
+    twice = client.post(P + "/pilots:preview", json={"exclude": ["inputs", "inputs"]}).json()
+    assert once["exclude"] == twice["exclude"] == ["inputs"]
+    assert twice["run_key"] == once["run_key"] and twice["assets"] == once["assets"]
 
 
 def test_licenses_json_covers_every_archived_file(client, pkg, gh):
@@ -743,11 +748,9 @@ def test_licenses_json_covers_every_archived_file(client, pkg, gh):
         names = set(z.namelist())
     by_path = {f["path"]: f for f in lic["files"]}
     assert names == set(by_path)
-    assert by_path["datapackage.json"]["license"] == "CC0-1.0" and by_path["targets.json"]["license"] == "CC0-1.0"
+    assert by_path["datapackage.json"]["license"] == "CC0-1.0" and by_path["evidence/paper.json"]["license"] == "CC0-1.0"
     assert by_path["analysis.py"]["license"] == "MIT" and by_path["report.html"]["license"] == "CC-BY-4.0"
-    assert "quote" in by_path["report.html"]["note"]
-    third = [f for f in lic["files"] if f["rights"] == "third-party"]
-    assert third and all(f["license"] is None for f in third) and {f["kind"] for f in third} >= {"fulltext", "extraction"}
+    assert not any(f["kind"] in {"fulltext", "extraction", "figure"} for f in lic["files"])
 
 
 def test_archive_without_licences_is_refused(client, pkg, gh):
@@ -766,28 +769,17 @@ def test_archive_without_licences_is_refused(client, pkg, gh):
     assert gh.writes == []
 
 
-def test_archive_from_before_licences_is_refused_for_every_submission(client, pkg, gh):
-    """An archive (and package) made before licenses.json existed: the shared archive check refuses it."""
-    import zipfile as zf
+def test_archive_from_before_paper_access_is_refused_for_every_submission(client, pkg, gh):
     from reprocrowd.package import Registry
+
     P = f"/v1/packages/{pkg}"
     ready_published(client, pkg)
-    p = Registry().get(pkg)
-    with p.edit() as m:
-        m.resources = [r for r in m.resources if r.path != "licenses.json"]
-    path = p.path(p.load().reprocrowd.archive.path)
-    with zf.ZipFile(path) as src:
-        items = [(i, src.read(i)) for i in src.infolist() if i.filename != "licenses.json"]
-    with zf.ZipFile(path, "w") as out:
-        for i, data in items:
-            if i.filename == "datapackage.json":
-                dp = json.loads(data)
-                dp["resources"] = [r for r in dp["resources"] if r["path"] != "licenses.json"]
-                data = json.dumps(dp).encode()
-            out.writestr(i, data)
-    for url in ("/pilots:preview", "/submissions"):
+    with Registry().get(pkg).edit() as m:
+        m.reprocrowd.archive.paper_access = None
+    problem(client.get(P + "/archive"), 409, "archive_stale")
+    for url in ("/deposits:preview", "/pilots:preview", "/submissions"):
         err = problem(client.post(P + url, json={}), 409, "archive_stale")
-        assert "licenses.json" in err["detail"], url
+        assert "paper access policy" in err["detail"], url
     assert gh.writes == []
 
 

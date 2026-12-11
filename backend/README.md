@@ -45,7 +45,7 @@ rc coordinates phacking                          # what each full text locates o
 rc figures phacking                              # original figures: as published, cropped, or full page
 rc report phacking --open                        # report.html with provenance of every target
 rc interpret run phacking                        # optional LLM-assisted interpretive assessment
-rc archive phacking --download phacking.zip      # package as a validated ZIP
+rc archive phacking --download phacking.zip      # shareable ZIP with passage hashes and an eligible annotated PDF
 rc pilot submit phacking                         # submit a public GitHub pilot
 rc submit phacking                               # upload to the package database; confirm in the browser
 REPROCROWD_ZENODO_TOKEN=… rc zenodo deposit phacking --sandbox --creator "Doe, Jane"   # or: a draft on Zenodo

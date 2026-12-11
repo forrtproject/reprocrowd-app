@@ -168,6 +168,10 @@ class ArchiveInfo(Model):
     created_at: datetime
     manifest_sha256: str = Field(description="hash of the datapackage.json inside the archive")
     files: int
+    source_manifest_sha256: str | None = Field(default=None, description="hash of the working package's resource list and paper identity")
+    paper_access: Literal["open", "closed"] | None = Field(default=None, description="null for older archives that must be recreated")
+    pdf_status: Literal["annotated", "no_licensed_pdf", "pdf_unavailable"] | None = None
+    annotated_passages: int | None = Field(default=None, ge=0)
 
 
 class Submission(Model):

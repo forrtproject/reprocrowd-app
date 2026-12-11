@@ -615,7 +615,12 @@ export interface PackageVerdict {
   claims: ClaimVerdict[];
 }
 
-export interface ArchiveInfo { path: string; bytes: number; sha256: string; created_at: string; manifest_sha256: string; files: number }
+export interface ArchiveInfo {
+  path: string; bytes: number; sha256: string; created_at: string; manifest_sha256: string; files: number;
+  paper_access?: "open" | "closed" | null;
+  pdf_status?: "annotated" | "no_licensed_pdf" | "pdf_unavailable" | null;
+  annotated_passages?: number | null;
+}
 export interface CropOutcome { target: string; ok: boolean; path?: string | null; page?: number | null; method?: "published" | "crop" | "page" | null; note?: string | null; error?: string | null; code?: string | null }
 export interface FigureOriginal { target: string; path: string; method: "published" | "crop" | "page"; page?: number | null; source?: string | null }
 export interface CoordinateReport { fulltext: string; format: string; has_coordinates: boolean; figures: number; tables: number; pdf: string | null; pdf_match: "verified" | "provenance" | "mismatch" | "unknown" | null }

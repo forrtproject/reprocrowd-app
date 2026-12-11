@@ -48,7 +48,7 @@ const LOCAL_PAPER = {
   zenodo: "The paper's text comes from a file on your computer. Only reproductions of published papers, started from their DOI, can be deposited on Zenodo; the report and the ZIP are yours to keep.",
   github: "The paper's text comes from a file on your computer. Only reproductions of published papers, started from their DOI, can be submitted as GitHub pilots; the report and the ZIP are yours to keep.",
 };
-const GROUP_LABEL: Record<string, string> = { paper: "The paper's full texts, extractions and original figures", inputs: "The input files (the original data and code)" };
+const GROUP_LABEL: Record<string, string> = { inputs: "The input files (the original data and code)" };
 const OVERALL_LABEL: Record<OverallAssessment, string> = {
   conclusions_supported: "Conclusions supported",
   conclusions_supported_with_caveats: "Conclusions supported with caveats",
@@ -195,7 +195,7 @@ export class ReportStep implements Step {
     <div class="cols cols-report">
       <div class="col-flex">
         <section class="card">
-          <h3>Report</h3>
+          <h3>Working report</h3>
           <p class="hint">${original ? "Builds report.html with the verification verdict, provenance, blockers, and exploratory comparison." : `Builds report.html with the comparison (rounding ${c.rounding === "reported" ? "as reported" : `${c.rounding} decimals`}, tolerance ±${c.threshold}%), target provenance, plan, and file hashes.`}</p>
           <div class="actions"><button id="rp-report" class="primary" ${this.w.running.has("report") ? "disabled" : ""}>${this.report ? "Regenerate report" : "Create report"}</button>${this.report ? `<button id="rp-report-show">Show file</button>` : ""}</div>
           ${interpStale ? `<p class="warn-inline">The interpretive assessment is out of date (${esc(reportStale!.message.split(";")[0])}). Regenerate or remove it, then recreate the ZIP, before depositing or submitting a pilot.</p>` : reportStale ? `<p class="warn-inline">The package or its results changed since this report was generated (${esc(reportStale.message.split(";")[0])}). Regenerate the report, then recreate the ZIP, before depositing or submitting a pilot.</p>` : ""}
@@ -210,9 +210,13 @@ export class ReportStep implements Step {
         ${this.interpretationCard()}
         <section class="card">
           <h3>Package archive</h3>
+          <p class="hint">The shareable ZIP includes a report with hashes for cited passages. An annotated PDF is included when the source licence permits it.</p>
           ${errs.length ? `<details class="warn" open><summary>The package doesn't validate (${errs.length} problem${errs.length > 1 ? "s" : ""}); the ZIP needs a valid package</summary><ul>${errs.slice(0, 40).map((e) => `<li><code>${esc(e.stage)}</code> ${esc(e.resource ?? "")} ${esc(e.message)}</li>`).join("")}</ul></details>` : this.validation ? `<p class="ok">✓ The package validates (manifest, file hashes, schemas, references).</p>` : ""}
           ${warns.length ? `<details class="warn-soft"><summary>${warns.length} advisory warning${warns.length === 1 ? "" : "s"} (do not block archiving)</summary><ul>${warns.slice(0, 40).map((w) => `<li><code>${esc(w.stage)}</code> ${esc(w.resource ?? "")} ${esc(w.message)}</li>`).join("")}</ul></details>` : ""}
-          <div class="actions"><button id="rp-zip" ${this.report && !this.w.running.has("zip") ? "" : "disabled"}>${archive ? "Recreate ZIP" : "Create ZIP"}</button>${archive ? `<button id="rp-zip-show">Show file</button>` : ""}</div>
+          <div class="actions"><button id="rp-zip" ${this.report && !this.w.running.has("zip") ? "" : "disabled"}>${archive ? "Recreate ZIP" : "Create ZIP"}</button>${archive?.paper_access && !stale && !reportStale ? `<button id="rp-zip-show">Show file</button>` : ""}</div>
+          ${archive?.paper_access === "open" ? `<p class="small"><strong>Open-access package</strong> · Annotated PDF · ${archive.annotated_passages ?? 0} located passages</p>`
+            : archive?.paper_access === "closed" ? `<p class="small"><strong>Closed-access package</strong> · ${archive.pdf_status === "pdf_unavailable" ? "Licensed PDF unavailable" : "Passage hashes only"}</p>`
+            : archive ? `<p class="warn-inline small">Recreate this ZIP to apply the paper access policy before sharing.</p>` : ""}
           ${archive ? `<p class="small"><code>${esc(archive.path)}</code> · ${sizeText(archive.bytes)} · ${archive.files} files · SHA-256 <code title="${esc(archive.sha256)}">${esc(archive.sha256.slice(0, 12))}…</code></p>` : `<p class="hint">A Frictionless zipped data package: <code>datapackage.json</code> and every file it lists.</p>`}
           ${original ? this.licenseHint() : ""}
           ${interpStale ? `<p class="warn-inline small">The interpretive assessment is out of date: regenerate or remove it, then recreate the ZIP.</p>` : reportStale ? `<p class="warn-inline small">The report is out of date: regenerate it first, then recreate the ZIP.</p>` : stale ? `<p class="warn-inline small">The package changed since the ZIP was made; recreate it before depositing.</p>` : ""}
@@ -224,7 +228,7 @@ export class ReportStep implements Step {
           <h4>What is uploaded</h4>
           <p class="hint">A Zenodo record is public and permanent. ${original ? "The ZIP includes the targets, verdict and report, with outputs and comparison when available." : "The ZIP always holds the targets, plan, script, outputs, comparison and report."}</p>
           <div class="groups">${groups.map(([g, info]) => `<label class="inline"><input type="checkbox" data-group="${esc(g)}" ${exclusions.has(g) ? "" : "checked"} ${g === "inputs" && this.inputsRestricted ? "disabled" : ""} /> ${esc(GROUP_LABEL[g] ?? info.description)} <span class="muted small">(${info.resources.length} file${info.resources.length === 1 ? "" : "s"}, ${sizeText(info.bytes)})</span></label>`).join("") || `<span class="muted small">Nothing optional in this package.</span>`}</div>
-          ${pv.contents.groups.paper?.resources.length ? `<p class="small ${lic && !pv.contents.default_exclude.includes("paper") ? "ok" : "warn-soft"}">${lic ? `OpenAlex reports licence <b>${esc(lic)}</b> for the paper.` : "OpenAlex reports no licence for the paper."} ${pv.contents.default_exclude.includes("paper") ? "Include paper files only if redistribution is permitted." : "May be redistributed with attribution."}</p>` : ""}
+          ${lic ? `<p class="small">Annotated PDF source licence · <b>${esc(lic)}</b></p>` : ""}
           ${pv.contents.groups.inputs?.resources.length && !this.inputsRestricted ? `<p class="hint">Include inputs only if their licence permits redistribution (e.g. CC-BY or CC0).</p>` : ""}
           ${this.fileList(pv)}
           <label>Note for the record (optional) <textarea id="rp-note" rows="2" placeholder="e.g. what didn't reproduce and why">${esc(this.note)}</textarea></label>
@@ -252,7 +256,10 @@ export class ReportStep implements Step {
     body.querySelector("#rp-interp-show")?.addEventListener("click", () => host.reveal("interpretation.json"));
     body.querySelector("#rp-interp-rm")?.addEventListener("click", () => this.removeInterpretation());
     body.querySelector("#rp-zip")!.addEventListener("click", () => this.w.busy("zip", "Creating the ZIP", () => pkg.put("/archive", {})));
-    body.querySelector("#rp-zip-show")?.addEventListener("click", () => archive && host.reveal(archive.path));
+    body.querySelector("#rp-zip-show")?.addEventListener("click", () => this.w.busy("zip", "Checking the ZIP", async () => {
+      const checked = await pkg.get<ArchiveInfo>("/archive/status");
+      await host.reveal(checked.path);
+    }));
     body.querySelectorAll<HTMLInputElement>("[data-group]").forEach((cb) =>
       cb.addEventListener("change", () => {
         this.exclude ??= new Set();
@@ -323,7 +330,7 @@ export class ReportStep implements Step {
     const defProfile = this.llmProfiles.find((p) => p.name === st.llmProfile)?.name ?? this.llmProfiles.find((p) => p.default)?.name ?? this.llmProfiles[0]?.name ?? "";
     const dlg = modal("dlg-wide", `<form method="dialog">
       <h3>Opt-in interpretive assessment</h3>
-      <p class="hint">Sends the archive's publishable evidence (paper excerpts, targets, comparison/verdict, execution metadata, and for recreations the generated script and run log; never authors' outputs or run logs) to the selected LLM. Click <b>Show prompt</b> to inspect what is sent. Writes <code>interpretation.json</code> and updates <code>report.html</code> without modifying deterministic files.</p>
+      <p class="hint">Sends working evidence to the selected LLM, including paper excerpts and, for recreations, the generated script and run log. Click <b>Show prompt</b> to inspect what is sent. The assessment stays in the working report.</p>
       <div class="form-row">
         <label>LLM profile <select name="profile">${this.llmProfiles.map((p) => `<option value="${esc(p.name)}" ${p.name === defProfile ? "selected" : ""}>${esc(p.name)}${p.available ? "" : " (CLI not found)"}</option>`).join("") || `<option value="">(default)</option>`}</select></label>
         <label class="model-row" hidden>Model <select name="model"><option value="">(profile default)</option></select></label>

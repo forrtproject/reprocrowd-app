@@ -1,0 +1,176 @@
+import hashlib
+import io
+import json
+import zipfile
+
+import httpx
+import pytest
+import respx
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+from reprocrowd import paper_export
+from reprocrowd.package import Registry
+from test_api import FIXTURES, WORK, problem
+from test_jobs import wait
+from test_run import REF, SCRIPT, package_with_targets
+from test_zenodo import ready_published
+
+QUOTE = "Under the violet lamp a patient observer recorded each group before assigning the final condition."
+PDF_URL = "https://example.org/licensed.pdf"
+TEXT = "The effect was significant, t(38) = 2.31, p = .026."
+
+
+def text_pdf(text):
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=450, height=200)
+    font = DictionaryObject({NameObject(f"/{k}"): NameObject(f"/{v}") for k, v in
+                             {"Type": "Font", "Subtype": "Type1", "BaseFont": "Helvetica"}.items()})
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): DictionaryObject({NameObject("/F1"): font}),
+    })
+    content = DecodedStreamObject()
+    escaped = text.replace("(", "\\(").replace(")", "\\)")
+    content.set_data(f"BT /F1 12 Tf 30 140 Td ({escaped}) Tj ET".encode())
+    page.replace_contents(content)
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+def archive_download(client, path):
+    result = client.get(path + "/archive")
+    assert result.status_code == 200, result.text
+    return zipfile.ZipFile(io.BytesIO(result.content))
+
+
+@respx.mock
+def test_exact_pdf_location_is_annotated_and_rechecked(client, pkg, tmp_path):
+    work = WORK | {"best_oa_location": {"pdf_url": PDF_URL, "license": "cc-by"}}
+    article = respx.get(url__regex=r"https://api\.openalex\.org/works/doi:.*").mock(return_value=httpx.Response(200, json=work))
+    original = text_pdf(TEXT)
+    source = respx.get(PDF_URL).mock(return_value=httpx.Response(200, content=original))
+    ready_published(client, pkg)
+    p = f"/v1/packages/{pkg}"
+    assert client.post(p + "/metadata", json={}).is_success
+    result = client.put(p + "/archive")
+    assert result.is_success, result.text
+    assert result.json()["paper_access"] == "open" and result.json()["annotated_passages"] == 1
+    assert source.call_count == 1
+    with archive_download(client, p) as z:
+        evidence = json.loads(z.read(paper_export.FILE))
+        assert evidence["pdf"]["source_sha256"] == hashlib.sha256(original).hexdigest()
+        path = evidence["pdf"]["path"]
+        pdf = PdfReader(io.BytesIO(z.read(path)))
+        assert pdf.pages[0].extract_text() == TEXT
+        annots = [a.get_object() for a in pdf.pages[0]["/Annots"]]
+        highlight, = [a for a in annots if a["/Subtype"] == "/Highlight"]
+        assert "sec3.p1.s1" in highlight["/Contents"]
+        assert "T001" in highlight["/Contents"]
+        assert 29 <= float(highlight["/Rect"][0]) < 32
+        assert b"annotated.pdf#page=1" in z.read("report.html")
+        assert TEXT.encode() not in z.read("report.html")
+        assert all("fulltext/" not in name and "extractions/" not in name for name in z.namelist())
+        licences = {f["path"]: f for f in json.loads(z.read("licenses.json"))["files"]}
+        assert licences[path]["source_license"] == "cc-by"
+        assert licences[path]["rights"] == "third-party" and licences[path]["license"] is None
+        (tmp_path / "annotated.pdf").write_bytes(z.read(path))
+    assert "/Annots" not in PdfReader(io.BytesIO(original)).pages[0]
+    article.mock(return_value=httpx.Response(200, json=WORK))
+    problem(client.post(p + "/deposits:preview", json={}), 409, "paper_access_changed")
+    problem(client.post(p + "/pilots:preview", json={}), 409, "paper_access_changed")
+
+
+@pytest.mark.parametrize("location", [{"license": "cc-by"}, {"pdf_url": PDF_URL, "license": "cc-by-nd"},
+                                       {"pdf_url": PDF_URL, "license": "cc-by"}])
+@respx.mock
+def test_access_without_an_eligible_readable_pdf(client, pkg, location):
+    p = f"/v1/packages/{pkg}"
+    respx.get(url__regex=r"https://api\.openalex\.org/works/doi:.*").mock(return_value=httpx.Response(
+        200, json=WORK | {"open_access": {"is_oa": True}, "best_oa_location": location, "abstract_inverted_index": {"secret": [0]}}))
+    unreadable = respx.get(PDF_URL).mock(return_value=httpx.Response(200, content=b"access denied"))
+    ready_published(client, pkg)
+    assert client.post(p + "/metadata", json={}).is_success
+    result = client.put(p + "/archive")
+    assert result.is_success, result.text
+    status = "pdf_unavailable" if location["license"] == "cc-by" and "pdf_url" in location else "no_licensed_pdf"
+    assert result.json()["paper_access"] == "closed" and result.json()["pdf_status"] == status
+    assert unreadable.called == (status == "pdf_unavailable")
+    with archive_download(client, p) as z:
+        assert all(not name.endswith(".pdf") for name in z.namelist())
+        assert "metadata/openalex.json" not in z.namelist()
+        assert b"Closed-access package" in z.read("report.html")
+
+
+def test_cited_text_hashes_and_gate_at_archive_build(client, pkg, tmp_path):
+    path = f"/v1/packages/{pkg}"
+    root = package_with_targets(client, pkg)
+    tei = tmp_path / "canary.tei.xml"
+    tei.write_text((FIXTURES / "paper.tei.xml").read_text().replace(TEXT, QUOTE))
+    assert client.post(path + "/fulltexts", json={"path": str(tei)}).is_success
+    assert client.post(path + "/extractions", json={"method": "parse", "fulltext": "ft-canary-tei"}).is_success
+    ref = [{"extraction": "ex-canary-tei", "id": "sec3.p1.s1"}]
+    assert client.patch(path + "/targets/T001", json={"refs": ref}).is_success
+    assert client.patch(path + "/targets/T003", json={"refs": [{"extraction": REF[0]["extraction"], "id": "tab1"}]}).is_success
+    assert client.patch(path + "/actions/A01", json={"refs": ref}).is_success
+    assert client.put(path + "/script", json={"template": "python"}).is_success
+    generated = (root / "analysis.py").read_text()
+    header = generated[generated.index("# Source text:"):].split("# Depends on:")[0]
+    (root / "analysis.py").write_text(header + SCRIPT + f"\nprint({QUOTE!r})\n")
+    run = client.post(path + "/jobs", json={"type": "run"})
+    assert wait(client, pkg, run.json()["id"])["status"] == "succeeded"
+    assert client.put(path + "/report", json={}).is_success
+    error = problem(client.put(path + "/archive"), 409, "verbatim_overlap")
+    assert error["file"] == "analysis.py"
+    (root / "analysis.py").write_text(header + SCRIPT)
+    run = client.post(path + "/jobs", json={"type": "run"})
+    assert wait(client, pkg, run.json()["id"])["status"] == "succeeded"
+    assert client.put(path + "/report", json={}).is_success
+    notebook = root / "outputs" / "diagnostics.ipynb"
+    split = QUOTE.index("each")
+    fragments = [QUOTE[:split].strip(), QUOTE[split:]]
+    for cell, field in [
+        ({"cell_type": "markdown", "source": fragments}, "source"),
+        ({"cell_type": "code", "outputs": [{"data": {"text/latex": fragments}}]}, "outputs[0].data.text/latex"),
+        ({"cell_type": "code", "outputs": [{"traceback": fragments}]}, "outputs[0].traceback"),
+    ]:
+        notebook.write_text(json.dumps({"cells": [cell]}))
+        assert client.post(path + ":sync").is_success
+        assert client.put(path + "/report", json={}).is_success
+        error = problem(client.put(path + "/archive"), 409, "verbatim_overlap")
+        assert error["file"] == f"outputs/diagnostics.ipynb.cells[0].{field}"
+    notebook.unlink()
+    log_copy = root / "outputs" / "notes.txt"
+    log_copy.write_bytes((QUOTE + " Café.").encode("cp1252"))
+    assert client.post(path + ":sync").is_success
+    assert client.put(path + "/report", json={}).is_success
+    assert problem(client.put(path + "/archive"), 409, "verbatim_overlap")["file"] == "outputs/notes.txt"
+    log_copy.unlink()
+    assert client.post(path + ":sync").is_success
+    assert client.put(path + "/report", json={}).is_success
+    assert client.put(path + "/archive").is_success
+    assert client.get(path + "/archive/status").is_success
+    with archive_download(client, path) as z:
+        paper = json.loads(z.read(paper_export.FILE))
+        assert paper["access"] == "closed"
+        expected = hashlib.sha256(QUOTE.encode()).hexdigest()
+        assert any(a["sha256"] == expected and "T001" in a["targets"] for a in paper["passages"])
+        table, = [item for item in paper["passages"] if item["kind"] == "table"]
+        local_table = json.loads((root / "extractions/ex-paper-tei.json").read_text())["tables"][0]
+        canonical = [local_table["label"], [s["text"] for s in local_table["caption"]], local_table["rows"]]
+        assert table["sha256"] == hashlib.sha256(json.dumps(canonical, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+        assert all(QUOTE.encode() not in z.read(member) for member in z.namelist())
+        assert QUOTE.encode() in (root / "report.html").read_bytes()
+        assert "Under the violet lamp" in (root / "analysis.py").read_text()
+    pk = Registry().get(pkg)
+    with pk.edit() as m:
+        m.reprocrowd.archive.paper_access = None
+    problem(client.get(path + "/archive"), 409, "archive_stale")
+    problem(client.get(path + "/archive/status"), 409, "archive_stale")
+
+
+def test_fingerprint_normalizes_whitespace_and_unicode():
+    candidate = "E\u0301tude\u00a0 東京\u2009avec\nun test."
+    expected = hashlib.sha256("Étude 東京 avec un test.".encode()).hexdigest()
+    assert paper_export.digest(candidate) == expected
+    assert paper_export.digest(candidate.replace(".", "!")) != expected

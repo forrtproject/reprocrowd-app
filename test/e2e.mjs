@@ -325,7 +325,10 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   assert.match(await pilotCard.innerText(), /#7 by someone-else \(v2, 2026-11-03\) · 3 of 3 match/);
   await pilotCard.screenshot({ path: path.join(OUT, "04b-pilot-card.png") });
   const groups = await win.locator("[data-group]").evaluateAll((els) => els.map((e) => [e.dataset.group, e.checked]));
-  assert.deepEqual(Object.fromEntries(groups), { paper: true }, "PLOS Biology is CC-BY, so the paper's material is included by default; no inputs");
+  assert.deepEqual(Object.fromEntries(groups), {}, "Paper sharing is decided when the archive is built; there are no inputs");
+  const archiveCard = win.locator(".card", { hasText: "Package archive" });
+  assert.match(await archiveCard.innerText(), /(?:Open|Closed)-access package/);
+  await archiveCard.screenshot({ path: path.join(OUT, "04a-archive-access.png") });
   await win.fill("#rp-note", "Checked by the end-to-end test.");
   await shot("04-deposit-ready");
   await win.click("#rp-metadata");

@@ -1,0 +1,238 @@
+"""Build and validate the shareable projection of a working package."""
+from __future__ import annotations
+
+import codecs
+import hashlib
+import json
+import re
+import zipfile
+from pathlib import Path
+
+from lxml import html as html_doc
+from pydantic_core import to_json
+
+from . import licensing, paper_export
+from .errors import conflict
+from .files import TEXT_SUFFIXES
+from .package import MANIFEST, Package, dump_json, sha256_file, slug
+from .schemas import schema_path, json_schema_text
+from .schemas.common import now
+from .schemas.evidence import ExecutionEvidence
+from .schemas.manifest import ArchiveInfo, Manifest, OtherMeta, Resource
+
+ARCHIVE_DIR = "archive"
+_LOCAL = {"targets.json", "actions.json", "metadata/openalex.json", "interpretation.json", "evidence/run.log", "AGENT_PROMPT.md"}
+_PAPER_KINDS = {"fulltext", "extraction", "figure"}
+_SOURCE_COMMENT = re.compile(
+    r"^([ \t]*)# Source text:\r?\n\1#   \[(?:sec\d+\.p\d+|fig\d+|tab\d+)(?:\.s\d+)?\][^\r\n]*\r?\n"
+    r"(?:\1#   [^\r\n]*\r?\n)*", re.MULTILINE,
+)
+_FACT_FIELDS = {
+    "results_schema.json": {"expected", "printed", "paper"},
+    "comparison.json": {"expected", "expected_text"},
+    "verdict.json": {"expected", "expected_text", "reported"},
+}
+
+
+def _basis(m: Manifest) -> str:
+    meta = m.reprocrowd
+    value = [m.name, m.title, meta.track, meta.identifier, meta.identifiers, sorted(m.resources, key=lambda r: r.name)]
+    return hashlib.sha256(to_json(value)).hexdigest()
+
+
+def _json_text(data, where: str, exempt: set[str], *, join_lines: bool):
+    if isinstance(data, str):
+        yield where, data
+    elif isinstance(data, dict):
+        for key, value in data.items():
+            if key in exempt:
+                continue
+            yield from _json_text(value, f"{where}.{key}", exempt, join_lines=join_lines)
+    elif isinstance(data, list):
+        if join_lines and len(data) > 1 and all(isinstance(line, str) for line in data):
+            yield where, "".join(data)
+            # Some output arrays, such as tracebacks, omit the line endings.
+            yield where, "\n".join(data)
+            return
+        for i, value in enumerate(data):
+            yield from _json_text(value, f"{where}[{i}]", exempt, join_lines=join_lines)
+
+
+def _decode_text(rel: str, raw: bytes) -> tuple[str, str]:
+    if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        encodings = ("utf-16-le",) if raw.startswith(codecs.BOM_UTF16_LE) else ("utf-16-be",)
+    else:
+        encodings = ("utf-8", "cp1252")
+    for encoding in encodings:
+        try:
+            text = raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+        if "\x00" not in text:
+            return text, encoding
+    raise conflict("paper_scan_failed", f"{rel} could not be decoded for the paper check. Save it as UTF-8 and recreate the ZIP.",
+                   {"file": rel})
+
+
+def _check_file(check: paper_export.VerbatimCheck, rel: str, text: str) -> None:
+    suffix = Path(rel).suffix.lower()
+    if suffix in {".json", ".ipynb"}:
+        try:
+            data = json.loads(text.lstrip("\ufeff"))
+        except ValueError:
+            pass
+        else:
+            for field, value in _json_text(data, rel, _FACT_FIELDS.get(rel, set()), join_lines=suffix == ".ipynb"):
+                check.check(field, value)
+            return
+    check.check(rel, text)
+
+
+def _write_verified(z: zipfile.ZipFile, path: Path, r: Resource) -> None:
+    """Verify what goes into the ZIP even if an external editor changed a file after validation."""
+    h = hashlib.sha256()
+    with path.open("rb") as src, z.open(r.path, "w", force_zip64=r.bytes >= zipfile.ZIP64_LIMIT) as dst:
+        for chunk in iter(lambda: src.read(1 << 20), b""):
+            h.update(chunk)
+            dst.write(chunk)
+    if r.hash != f"sha256:{h.hexdigest()}":
+        raise conflict("package_invalid", f"{r.path} changed while the ZIP was being built")
+
+
+def build(pkg: Package, m: Manifest, targets, plan, render) -> ArchiveInfo:
+    """Project export bytes without rewriting the working report, code or scientific records."""
+    from .extractions import Passages
+
+    rows, snippets = paper_export.passage_evidence(Passages(pkg), targets, plan)
+    paper, pdf, pdf_meta = paper_export.publication_pdf(pkg, rows, snippets)
+    check = paper_export.VerbatimCheck(pkg)
+    exported = m.model_copy(deep=True)
+    exported.reprocrowd.archive = None
+    exported.reprocrowd.submissions = []
+    exported.reprocrowd.deposits = []
+    exported.reprocrowd.pilots = []
+    exported.reprocrowd.interpretation_revision = 0
+    exported.resources = []
+    blobs: dict[str, bytes] = {}
+    exported_at = now()
+    export_meta = OtherMeta(kind="export", added_at=exported_at)
+    private_hashes = {r.hash for r in m.resources if r.bytes and (r.reprocrowd.kind in _PAPER_KINDS or r.path in _LOCAL)}
+
+    def store(name, rel, data, *, meta=export_meta, format="json", media="application/json", schema=None):
+        blobs[rel] = data
+        return pkg.put(exported, Resource(name=name, path=rel, type="json" if format == "json" else "file",
+                                          mediatype=media, format=format, bytes=len(data), hash="sha256:" + hashlib.sha256(data).hexdigest(),
+                                          jsonSchema=schema, reprocrowd=meta))
+
+    for r in m.resources:
+        rel, kind = r.path, r.reprocrowd.kind
+        if kind in _PAPER_KINDS or rel in _LOCAL | {"report.html", licensing.FILE}:
+            continue
+        if r.hash in private_hashes:
+            raise conflict("verbatim_overlap", f"{rel} is an exact copy of a local-only file. Remove the copy before creating the ZIP.",
+                           {"file": rel})
+        exported.resources.append(r)
+        if kind == "schema":
+            continue
+        if kind == "input":
+            check.check(f"{rel} (input note)", r.reprocrowd.note)
+        is_text = (r.type == "json" or r.mediatype.startswith("text/") or rel == "Snakefile"
+                   or Path(rel).suffix.lower() in TEXT_SUFFIXES | {".xml", ".html", ".svg", ".jsonl", ".ipynb"})
+        if not is_text:
+            continue
+        raw = pkg.path(rel).read_bytes()
+        if r.hash != f"sha256:{hashlib.sha256(raw).hexdigest()}":
+            raise conflict("package_invalid", f"{rel} changed while the ZIP was being built")
+        updated = raw
+        if rel == "evidence/execution.json":
+            evidence = ExecutionEvidence.model_validate_json(raw).model_copy(update={"log_path": None})
+            updated = dump_json(evidence)
+        source, encoding = _decode_text(rel, updated)
+        if kind in {"script", "code"} and Path(rel).suffix.lower() in {".r", ".py", ".smk", ""}:
+            source = _SOURCE_COMMENT.sub(lambda match: "\n" * match[0].count("\n"), source)
+            updated = source.encode(encoding)
+        _check_file(check, rel, source)
+        if updated != raw:
+            store(r.name, rel, updated, meta=r.reprocrowd, format=r.format, media=r.mediatype, schema=r.jsonSchema)
+
+    def add_schema(name: str) -> str:
+        rel = schema_path(name)
+        store(f"schema-{name}", rel, json_schema_text(name).encode(),
+              meta=OtherMeta(kind="schema", added_at=exported_at), media="application/schema+json")
+        return rel
+
+    store("paper-evidence", paper_export.FILE, dump_json(paper), schema=add_schema("paper-evidence"))
+    if pdf is not None:
+        store("annotated-paper", paper_export.PDF, pdf, meta=pdf_meta, format="pdf", media="application/pdf")
+    html = render(paper, exported)
+    body = html_doc.fromstring(html).find("body")
+    for content in body.xpath(".//text()[not(ancestor::header or ancestor::script or ancestor::style or ancestor::td[@class='n'] or ancestor::table[@class='cells'])]"):
+        check.check("report.html", str(content))
+    report = m.get("report")
+    store(report.name, report.path, html.encode(), format=report.format, media=report.mediatype, meta=report.reprocrowd)
+    license_schema = add_schema("licenses")
+    licenses = licensing.license_map(pkg, manifest=exported, paper=paper.pdf)
+    store("licenses", licensing.FILE, dump_json(licenses.model_dump(mode="json")), schema=license_schema)
+
+    stem = slug(m.reprocrowd.identifiers.get("doi") or m.name).replace(".", "-")
+    rel = f"{ARCHIVE_DIR}/{stem}-reproduction.zip"
+    out = pkg.path(rel)
+    out.parent.mkdir(exist_ok=True)
+    tmp = out.with_suffix(".zip.part")
+    manifest = dump_json(exported)
+    try:
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr(MANIFEST, manifest)
+            for r in sorted(exported.resources, key=lambda r: r.path):
+                if r.path in blobs:
+                    z.writestr(r.path, blobs[r.path])
+                else:
+                    _write_verified(z, pkg.path(r.path), r)
+        tmp.replace(out)
+    finally:
+        tmp.unlink(missing_ok=True)
+    info = ArchiveInfo(path=rel, bytes=out.stat().st_size, sha256=sha256_file(out), created_at=exported_at,
+                       manifest_sha256=hashlib.sha256(manifest).hexdigest(), files=len(exported.resources) + 1,
+                       source_manifest_sha256=_basis(m), paper_access=paper.access, pdf_status=paper.pdf_status,
+                       annotated_passages=sum(row.pdf_page is not None for row in rows))
+    with pkg.edit() as current:
+        current.reprocrowd.archive = info
+    return info
+
+
+def manifest(pkg: Package, path: Path) -> Manifest:
+    """Validate the projected manifest and the working package it came from."""
+    current = pkg.load()
+    info = current.reprocrowd.archive
+    if not info or not info.source_manifest_sha256 or not info.paper_access:
+        raise conflict("archive_stale", "the ZIP predates the paper access policy; recreate it before sharing")
+    if info.source_manifest_sha256 != _basis(current):
+        raise conflict("archive_stale", "the package changed since the ZIP was made; recreate it before sharing")
+    try:
+        with zipfile.ZipFile(path) as z:
+            sizes = {i.filename: i.file_size for i in z.infolist() if not i.is_dir()}
+            if len(sizes) != len(z.infolist()) or sizes.get(MANIFEST, 0) > 20 * 2**20:
+                raise ValueError("unexpected ZIP members or manifest size")
+            raw = z.read(MANIFEST)
+            if hashlib.sha256(raw).hexdigest() != info.manifest_sha256:
+                raise ValueError("the ZIP's file list changed")
+            exported = Manifest.model_validate_json(raw)
+            if set(sizes) != {MANIFEST, *(r.path for r in exported.resources)}:
+                raise ValueError("the ZIP holds files outside its file list or is missing entries")
+            if any(sizes[r.path] != r.bytes for r in exported.resources):
+                raise ValueError("a member has a different size than the ZIP's file list records")
+            if not {licensing.FILE, paper_export.FILE} <= set(sizes):
+                raise ValueError(f"the ZIP lacks {licensing.FILE} or {paper_export.FILE}")
+            paper_files = [r.path for r in exported.resources if r.reprocrowd.kind in _PAPER_KINDS]
+            if paper_files != ([paper_export.PDF] if info.paper_access == "open" else []):
+                raise ValueError("article files differ from the recorded paper access")
+    except (KeyError, OSError, ValueError, zipfile.BadZipFile) as exc:
+        raise conflict("archive_stale", f"{exc}; recreate the ZIP before sharing") from exc
+    return exported
+
+
+def verify_bytes(pkg: Package, path: Path) -> None:
+    """Check the actual bytes before handing out a ZIP or taking an upload snapshot."""
+    info = pkg.load().reprocrowd.archive
+    if path.stat().st_size != info.bytes or sha256_file(path) != info.sha256:
+        raise conflict("archive_stale", "the ZIP bytes have changed; recreate it before sharing")

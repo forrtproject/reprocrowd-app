@@ -46,16 +46,16 @@ from typing import Any, Iterator
 
 import httpx
 
-from . import __version__, identifiers, licensing, pilot_copy, verdict
+from . import __version__, identifiers, licensing, paper_export, pilot_copy, verdict
 from .config import settings
 from .database import Prepared, verify_archive_contents
 from .errors import ApiError, conflict, invalid
 from .package import Package, sha256_file
 from .pilot_copy import ACTION_LOGIN, MAX_RUN, disclaimer, doi_tag, doi_url, RUNS_END, RUNS_START, files_mark, issue_mark, refused_mark, release_mark, run_mark, summary_line
-from .report import ARCHIVE_DIR, archive_path
+from .report import archive_path
 from .schemas.common import now
 from .schemas.manifest import GithubPilot, PilotAsset
-from .zenodo import GROUPS, _check_published_paper, _group, _publication_zip, contents, exclusions
+from .zenodo import GROUPS, _check_published_paper, _publication_zip, contents, exclusions
 
 BODY_LIMIT = 65_000  # GitHub's issue/comment body limit is 65,536 characters
 ROW_LIMIT = 60
@@ -253,7 +253,9 @@ def _plan(pkg: Package, repo: str | None, exclude: list[str] | None, note: str, 
           looked_up: tuple[str, dict] | None = None) -> Plan:
     _check_published_paper(pkg)
     p = Prepared(pkg, looked_up)  # recorded comparison (report_stale), run succeeded, archive up to date, OpenAlex record
-    c = contents(pkg, p.work)
+    if note:
+        paper_export.VerbatimCheck(pkg).check("pilot note", note)
+    c = contents(pkg, p)
     ex = sorted(set(exclusions(pkg, c, exclude)))
     archive_sha = p.m.reprocrowd.archive.sha256
     key = hashlib.sha256(f"{archive_sha}|{','.join(ex)}".encode()).hexdigest()[:12]
@@ -261,17 +263,14 @@ def _plan(pkg: Package, repo: str | None, exclude: list[str] | None, note: str, 
 
 
 def _build_files(plan: Plan, tmp: Path) -> None:
-    """The ZIP (kept under archive/ so that a retry uploads the same bytes) and the files copied out of it."""
-    pkg, archive = plan.pkg, archive_path(plan.pkg)
-    kept = pkg.path(f"{ARCHIVE_DIR}/pilot-{plan.run_key}/{archive.name}")
-    if not kept.exists():
-        kept.parent.mkdir(parents=True, exist_ok=True)
-        built, _ = _publication_zip(pkg, archive, set(plan.exclude), tmp)
-        shutil.copyfile(built, kept.with_suffix(".part"))
-        kept.with_suffix(".part").replace(kept)
-    plan.excluded = [r.name for r in pkg.load().resources if _group(r) in plan.exclude]
-    files = [kept]
-    with zipfile.ZipFile(kept) as z:
+    """Snapshot the checked ZIP and the standalone files drawn from it."""
+    archive = archive_path(plan.pkg)
+    built, left_out = _publication_zip(plan.p, archive, set(plan.exclude), tmp)
+    if built == archive:
+        built = Path(shutil.copyfile(archive, tmp / archive.name))
+    plan.excluded = [r.name for r in left_out]
+    files = [built]
+    with zipfile.ZipFile(built) as z:
         names = set(z.namelist())
         for inner, name in (EXTRACT | {verdict.FILE: verdict.FILE} if plan.p.verdict else EXTRACT).items():
             if inner in names:
@@ -454,15 +453,20 @@ def _issue_body(plan: Plan) -> str:
 
 def preview(pkg: Package, repo: str | None, exclude: list[str] | None, note: str, synthetic: bool) -> dict[str, Any]:
     """What a submission would send; contacts no GitHub endpoint."""
-    plan = _plan(pkg, repo, exclude, note, synthetic)
-    plan.reproduction_id = plan.reproduction_id or "repro-(assigned on first submission)"
-    with tempfile.TemporaryDirectory() as tmp:
-        _build_files(plan, Path(tmp))  # builds the ZIP once per run key; a later preview or the submission reuses it
+    _check_published_paper(pkg)
+    Prepared(pkg, local_only=True)
+    looked_up = Prepared.lookup(pkg)
+    with pkg.locked(), tempfile.TemporaryDirectory() as tmp:
+        plan = _plan(pkg, repo, exclude, note, synthetic, looked_up)
+        plan.reproduction_id = plan.reproduction_id or "repro-(assigned on first submission)"
+        verify_archive_contents(pkg)
+        _build_files(plan, Path(tmp))
+        listing = contents(pkg, plan.p)
     existing = next((x for x in pkg.load().reprocrowd.pilots if x.run_key == plan.run_key and x.repo == plan.repo), None)
     return {"repo": plan.repo, "reproduction_id": plan.reproduction_id, "run_key": plan.run_key, "tag": plan.tag,
             "issue_title": _issue_title(plan), "summary": summary_line(_summary(plan)),
             "assets": [{"name": a.name, "bytes": a.bytes, "sha256": a.sha256} for a in plan.files] + [{"name": "pilot.json", "bytes": None, "sha256": None}],
-            "exclude": plan.exclude, "excluded": plan.excluded, "contents": contents(pkg, plan.p.work),
+            "exclude": plan.exclude, "excluded": plan.excluded, "contents": listing,
             "licenses": plan.licences, "existing": existing.model_dump(mode="json") if existing else None}
 
 

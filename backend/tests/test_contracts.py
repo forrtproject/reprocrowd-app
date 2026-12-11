@@ -1,4 +1,5 @@
 """Contract regressions shared by reports, command-line clients and benchmarks."""
+import hashlib
 import json
 from pathlib import Path
 import zipfile
@@ -101,8 +102,10 @@ def test_recorded_comparison_and_archived_evidence(client, pkg):
     archive = Registry().get(pkg).load().reprocrowd.archive
     with zipfile.ZipFile(root / archive.path) as z:
         archived = json.loads(z.read("evidence/execution.json"))
-        assert archived["log_path"] == "evidence/run.log" and archived["log_path"] in z.namelist()
-        assert z.read(archived["log_path"]) == (root / job["stdout"]).read_bytes()
+        assert not archived.get("log_path") and "evidence/run.log" not in z.namelist()
+        log = (root / job["stdout"]).read_bytes()
+        assert (root / "evidence/run.log").read_bytes() == log
+        assert archived["log_sha256"] == "sha256:" + hashlib.sha256(log).hexdigest()
     (root / "analysis.py").write_text(SCRIPT.replace("2.3149", "2.5"))
     assert "analysis.py" in client.get(p + "/evidence").json()["stale"]
     run(client, pkg)

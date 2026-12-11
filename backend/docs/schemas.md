@@ -155,6 +155,10 @@ The last ZIP of the package (PUT …/archive).
 | `created_at` | string (date-time) | yes |  |
 | `manifest_sha256` | string | yes | hash of the datapackage.json inside the archive |
 | `files` | integer | yes |  |
+| `source_manifest_sha256` | string \| null |  | hash of the working package's resource list and paper identity |
+| `paper_access` | `"open"` \| `"closed"` \| null |  | null for older archives that must be recreated |
+| `pdf_status` | `"annotated"` \| `"no_licensed_pdf"` \| `"pdf_unavailable"` \| null |  |  |
+| `annotated_passages` | integer \| null |  |  |
 
 ### CheckResult
 
@@ -402,6 +406,42 @@ A deposit of the package on Zenodo: a draft until it is published (then it has i
 | `created_at` | string (date-time) | yes |  |
 | `published_at` | string (date-time) \| null |  |  |
 | `checked_at` | string (date-time) \| null |  |  |
+
+## `paper-evidence`: evidence/paper.json (cited paper passages in the shareable archive)
+
+File: `schemas/paper-evidence.schema.json`
+
+### Root
+
+Cited passages and the status of the article PDF in a shareable archive.
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `policy` | `"reprocrowd-paper-evidence/1"` |  | default `reprocrowd-paper-evidence/1` |
+| `access` | `"open"` \| `"closed"` | yes |  |
+| `pdf` | [PublishedPdf](#publishedpdf) \| null |  |  |
+| `pdf_status` | `"annotated"` \| `"no_licensed_pdf"` \| `"pdf_unavailable"` | yes |  |
+| `passages` | list of [PaperPassage](#paperpassage) | yes |  |
+
+### PaperPassage
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `extraction` | string | yes | resource name of the extraction, e.g. ex-grobid |
+| `id` | string | yes | sentence (sec3.p2.s1, fig1.s1), figure (fig1) or table (tab1) id in that extraction |
+| `kind` | `"sentence"` \| `"figure"` \| `"table"` | yes |  |
+| `sha256` | string | yes | pattern `^[0-9a-f]{64}$` |
+| `targets` | list of string | yes |  |
+| `pdf_page` | integer \| null |  | page of the unique text match in the annotated PDF |
+
+### PublishedPdf
+
+| Field | Type | Req. | Description |
+|---|---|---|---|
+| `path` | `"paper/annotated.pdf"` |  | default `paper/annotated.pdf` |
+| `source_url` | string | yes |  |
+| `source_license` | string | yes |  |
+| `source_sha256` | string | yes | pattern `^[0-9a-f]{64}$` |
 
 ## `document`: extractions/<id>.json
 

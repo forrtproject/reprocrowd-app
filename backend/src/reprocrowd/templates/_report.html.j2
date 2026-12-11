@@ -22,6 +22,7 @@ Order: the deterministic headline, the opt-in interpretive assessment (if any), 
 <h1>{{ title }}</h1>
 <p class="byline">{% if authors %}<span>{{ authors }}</span>{% endif %}{% for k, v in identifiers.items() %}<span>{{ k }} {% if k == "doi" %}<a href="https://doi.org/{{ v }}">{{ v }}</a>{% else %}{{ v }}{% endif %}</span>{% endfor %}</p>
 <p class="byline"><span>{% if track_a %}Track A · authors' original code{% elif evidence.track == "recreation" %}Track B · recreation from the paper{% else %}Track unspecified (older package){% endif %}</span><span>Generated {{ generated_at|shortdate }} by ReproCrowd</span>{% if interpretation is not none %}<!--rc:interpretation--><span>Includes an LLM-assisted interpretive assessment</span><!--/rc:interpretation-->{% endif %}</p>
+{% if paper_export %}<p class="prose src-note">{% if paper_export.pdf %}Open-access package · <a href="{{ paper_export.pdf.path }}">Annotated paper PDF</a> ({{ paper_export.pdf.source_license }}){% else %}Closed-access package · {% if paper_export.pdf_status == "pdf_unavailable" %}The licensed PDF could not be retrieved or read.{% else %}No PDF with a confirmed redistribution licence was found.{% endif %}{% endif %}</p>{% endif %}
 <nav class="toc" aria-label="Contents"><ol>{% for a, l, c in toc %}<li{% if c %} class="{{ c }}"{% endif %}><a href="#{{ a }}">{{ l }}</a></li>{% endfor %}</ol></nav>
 </header>
 
@@ -93,8 +94,10 @@ Order: the deterministic headline, the opt-in interpretive assessment (if any), 
 
 {% if passage_list %}
 <section id="passages" class="appendix"><h2>{{ rm.num(ns) }}Source passages</h2>
-<p class="prose">Each passage of the paper that a result or a step refers to, shown once; results link here instead of repeating the text.</p>
-<ul class="passages">{% for p in passage_list %}<li id="passage-{{ p.extraction }}-{{ p.id }}"><span class="pid">{{ p.extraction }} {{ p.id }}</span><q>{{ rm.trunc(p.text, 600) }}</q>{% if p.used_by %}<span class="used">Used by {{ (p.used_by|id_ranges)|join(", ") }}</span>{% endif %}</li>{% endfor %}</ul>
+{% if paper_export %}
+<p class="prose">Each cited passage has a SHA-256 fingerprint in <a href="evidence/paper.json">the paper evidence file</a>. To verify a candidate, normalize it to Unicode NFC, collapse whitespace to single spaces, then hash the UTF-8 bytes. Keep punctuation and case. Section, paragraph and sentence numbers are from the extraction.</p>
+{% else %}<p class="prose">Each passage of the paper that a result or a step refers to, shown once; results link here instead of repeating the text.</p>{% endif %}
+<ul class="passages">{% for p in passage_list %}<li id="passage-{{ p.extraction }}-{{ p.id }}"><span class="pid">{{ p.extraction }} {{ p.id }}</span>{% if paper_export %}<code title="{{ p.sha256 }}">SHA-256 {{ p.sha256|shorthash }}…</code>{% if p.pdf_page %} · <a href="{{ paper_export.pdf.path }}#page={{ p.pdf_page }}">PDF page {{ p.pdf_page }}</a>{% elif paper_export.pdf %} · No unique PDF match{% endif %}{% else %}<q>{{ rm.trunc(p.text, 600) }}</q>{% endif %}{% if p.used_by %}<span class="used">Used by {{ (p.used_by|id_ranges)|join(", ") }}</span>{% endif %}</li>{% endfor %}</ul>
 </section>
 {% endif %}
 
@@ -122,7 +125,7 @@ if (dag) dag.querySelectorAll(".node").forEach((g) => g.addEventListener("click"
 </section>
 
 <section id="files" class="appendix"><h2>{{ rm.num(ns) }}Sources and files</h2>
-<h3>Paper full text and extractions</h3>
+<h3>{% if paper_export %}Working paper sources{% else %}Paper full text and extractions{% endif %}</h3>
 <div class="tw"><table class="inv"><thead><tr><th>Full text</th><th>Format</th><th>Origin</th><th>SHA-256</th></tr></thead><tbody>
 {% for r in fulltexts %}<tr><td>{{ r.path }}</td><td>{{ r.reprocrowd.flavor }}</td><td>{% set o = r.reprocrowd.origin %}{% if o.type == "url" %}{{ o.label }}{% elif o.type == "conversion" %}{{ o.converter }} from {{ o.source }}{% else %}local file{% endif %}</td><td class="hash" title="{{ r.hash }}">{{ r.hash|shorthash }}…</td></tr>{% else %}<tr><td colspan="4">none</td></tr>{% endfor %}
 </tbody></table></div>

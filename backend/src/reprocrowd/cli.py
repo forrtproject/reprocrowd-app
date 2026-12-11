@@ -825,13 +825,15 @@ def interpret_rm(pkg: str):
 
 @app.command("archive")
 def archive_cmd(pkg: str, download: Optional[Path] = typer.Option(None, help="also save the ZIP here")):
-    """Create the ZIP of the package (needs a valid package with a report)."""
-    out(call("PUT", f"/packages/{pkg}/archive"))
+    """Create the shareable ZIP with passage hashes and an eligible annotated PDF."""
+    out(call("PUT", f"/packages/{pkg}/archive", timeout=None))
     if download:
         headers = {"Authorization": f"Bearer {_state['token']}"} if _state.get("token") else {}
-        with httpx.stream("GET", f"{_state['url']}/packages/{pkg}/archive", headers=headers, timeout=None) as r, download.open("wb") as f:
-            for chunk in r.iter_bytes():
-                f.write(chunk)
+        with httpx.stream("GET", f"{_state['url']}/packages/{pkg}/archive", headers=headers, timeout=None) as r:
+            r.raise_for_status()
+            with download.open("wb") as f:
+                for chunk in r.iter_bytes():
+                    f.write(chunk)
         typer.echo(f"saved {download}", err=True)
 
 
@@ -928,8 +930,8 @@ def _deposit_options(note: str, exclude: Optional[list[str]], include_all: bool,
     return body
 
 
-_EXCLUDE = typer.Option(None, "--exclude", help="leave out a group of files: paper, inputs (repeatable); default: paper unless openly licensed, and inputs if their licence forbids redistribution")
-_ALL = typer.Option(False, "--include-all", help="upload everything")
+_EXCLUDE = typer.Option(None, "--exclude", help="leave out inputs; by default omitted if their licence restricts redistribution")
+_ALL = typer.Option(False, "--include-all", help="upload every file in the shareable ZIP")
 _CREATOR = typer.Option(None, "--creator", help='"Family, Given" (repeatable; default: [zenodo] creators)')
 _ORCID = typer.Option(None, "--orcid", help="ORCID of the creator at the same position")
 _AFFIL = typer.Option(None, "--affiliation", help="affiliation of the creator at the same position")

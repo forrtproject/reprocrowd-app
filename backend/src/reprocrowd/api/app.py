@@ -1131,9 +1131,10 @@ def delete_interpretation(pkg: Pkg):
 
 
 @api.put("/packages/{pkg}/archive", tags=["report"], response_model=ArchiveInfo, summary="Create or replace the ZIP of the package",
-         description="Zips `datapackage.json` and every resource it lists (a Frictionless zipped data package) into "
-                     "`archive/`. Only for a package that validates and has a report; the archive's hash is recorded in the manifest.",
-         responses={201: {"model": ArchiveInfo, "description": "created"}, **errors("package_invalid", "report_missing", "report_stale", "job_running")})
+         description="Builds the shareable Frictionless ZIP from a validated working package and current report. Includes paper "
+                     "passage hashes and, when the exact PDF source licence permits it, an annotated PDF.",
+         responses={201: {"model": ArchiveInfo, "description": "created"}, **errors("package_invalid", "report_missing", "report_stale",
+                     "job_running", "verbatim_overlap", "paper_scan_failed")})
 def put_archive(pkg: Pkg, response: Response):
     first = pkg.load().reprocrowd.archive is None
     info = report.write_archive(pkg)
@@ -1143,8 +1144,7 @@ def put_archive(pkg: Pkg, response: Response):
 
 
 @api.get("/packages/{pkg}/archive", tags=["report"], response_class=FileResponse, summary="Download the ZIP",
-         description="Refused while the archive holds another interpretive assessment than the package (`archive_stale`), or while that "
-                     "assessment, or the report it sits in, is out of date (`report_stale`).",
+         description="Downloads the current shareable archive. Earlier archives without a paper access policy must be recreated.",
          responses=errors("archive_missing", "archive_stale", "report_stale", "interpretation_invalid"))
 def get_archive(pkg: Pkg):
     with pkg.locked():  # checked and opened together: a new archive (written aside, then renamed) doesn't change what this sends
@@ -1157,6 +1157,14 @@ def get_archive(pkg: Pkg):
                 yield data
 
     return StreamingResponse(chunks(), media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{path.name}"'})
+
+
+@api.get("/packages/{pkg}/archive/status", tags=["report"], response_model=ArchiveInfo, summary="Check the ZIP before revealing it on disk",
+         responses=errors("archive_missing", "archive_stale", "report_stale", "interpretation_invalid"))
+def check_archive(pkg: Pkg):
+    with pkg.locked():
+        report.require_archive_matches(pkg)
+        return pkg.load().reprocrowd.archive
 
 
 # ---------- package database ----------
@@ -1179,7 +1187,7 @@ def database_packages(doi: Annotated[str, Query(min_length=3)]):
                       "the package is published at once (`status: submitted`). Without it, the submission waits for the user "
                       "to sign in and confirm at `finish_url`; `GET …/submissions/{id}` reports whether that happened.",
           responses=errors("database_not_configured", "no_doi", "run_not_succeeded", "archive_missing", "archive_stale", "report_stale", "openalex_record_missing",
-                           "redistribution_restricted", "doi_changed", "duplicate_submission", "submission_rejected", "database_token_invalid", "database_forbidden",
+                           "redistribution_restricted", "paper_access_changed", "paper_scan_failed", "verbatim_overlap", "doi_changed", "duplicate_submission", "submission_rejected", "database_token_invalid", "database_forbidden",
                            "database_unreachable", "database_error", "job_running"))
 def submit(pkg: Pkg, response: Response, body: M.SubmissionCreate = Body(default_factory=M.SubmissionCreate)):
     sub = database.submit(pkg, body.note, body.database_token.get_secret_value() if body.database_token else None)
@@ -1201,7 +1209,7 @@ def get_submission(pkg: Pkg, sub: str):
 # ---------- Zenodo ----------
 
 DEPOSIT_PRECONDITIONS = ("local_paper_text", "no_doi", "run_not_succeeded", "archive_missing", "archive_stale", "report_stale", "openalex_record_missing", "job_running",
-                         "redistribution_restricted")
+                         "redistribution_restricted", "paper_access_changed", "paper_scan_failed", "verbatim_overlap")
 
 
 def _tok(body: M.ZenodoAuth) -> str | None:
@@ -1265,8 +1273,9 @@ def refresh_deposit(pkg: Pkg, dep: str, body: M.ZenodoAuth = Body(default_factor
 
 
 @api.post("/packages/{pkg}/deposits/{dep}:publish", tags=["zenodo"], response_model=ZenodoDeposit, summary="Publish a draft deposit",
-          description="Registers the DOI. A published record can't be deleted, only versioned.",
-          responses=errors("not_found", "deposit_not_draft", "deposit_server_unknown", "zenodo_token_missing", "zenodo_token_invalid",
+          description="Registers the DOI for a draft of the current shareable ZIP. Rechecks the source licence of an included annotated PDF.",
+          responses=errors("not_found", "deposit_not_draft", "deposit_server_unknown", "archive_stale", "report_stale", "paper_access_changed",
+                           "openalex_record_missing", "zenodo_token_missing", "zenodo_token_invalid",
                            "zenodo_rejected", "zenodo_unreachable", "zenodo_error"))
 def publish_deposit(pkg: Pkg, dep: str, body: M.ZenodoAuth = Body(default_factory=M.ZenodoAuth)):
     return zenodo.publish_deposit(pkg, dep, _tok(body))

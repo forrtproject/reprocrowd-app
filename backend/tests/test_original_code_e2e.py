@@ -671,10 +671,9 @@ def test_restricted_inputs_go_nowhere(confined, published, redistribution):
     assert {p: files[p]["license"] for p in ("verdict.json", "original_code.json", "report.html")} == {
         "verdict.json": "CC-BY-4.0", "original_code.json": "CC0-1.0", "report.html": "CC-BY-4.0"}
     problem(confined.post(url + "/submissions", json={}), 409, "redistribution_restricted")
-    for exclude in ([], ["paper"]):
-        problem(confined.post(url + "/deposits:preview", json={"exclude": exclude}), 409, "redistribution_restricted")
-        problem(confined.post(url + "/deposits", json={"exclude": exclude, "creators": ME, "zenodo_token": "t"}), 409, "redistribution_restricted")
-        problem(confined.post(url + "/pilots:preview", json={"exclude": exclude}), 409, "redistribution_restricted")
+    problem(confined.post(url + "/deposits:preview", json={"exclude": []}), 409, "redistribution_restricted")
+    problem(confined.post(url + "/deposits", json={"exclude": [], "creators": ME, "zenodo_token": "t"}), 409, "redistribution_restricted")
+    problem(confined.post(url + "/pilots:preview", json={"exclude": []}), 409, "redistribution_restricted")
     z = mock_zenodo()
     pv = confined.post(url + "/deposits:preview", json={}).json()
     assert pv["exclude"] == ["inputs"] and pv["contents"]["default_exclude"] == ["inputs"]

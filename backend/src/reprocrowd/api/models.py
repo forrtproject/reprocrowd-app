@@ -624,9 +624,8 @@ class ZenodoRecord(BaseModel):
 
 class DepositOptions(Req):
     note: str = Field(default="", max_length=4000, description="shown in the record's description")
-    exclude: list[Literal["paper", "inputs"]] | None = Field(
-        default=None, description="groups of files to leave out of the upload. paper: full texts, extractions, original figures; inputs: "
-                                  "input files. Default: paper, unless OpenAlex reports an open license for it")
+    exclude: list[Literal["inputs"]] | None = Field(
+        default=None, description="input files to leave out. The archive determines which paper evidence can be shared")
     creators: list[ZenodoCreator] | None = Field(default=None, description="the record's creators (the person submitting). Default: [zenodo] creators")
     community: str | None = Field(default=None, description="Zenodo community to submit to; default from the config, \"\" for none")
 
@@ -658,8 +657,7 @@ class GithubAuth(Req):
 class PilotOptions(Req):
     repo: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", description="owner/name; default: [github] pilots_repo")
     note: str = Field(default="", max_length=2000, description="shown in the run's comment")
-    exclude: list[Literal["paper", "inputs"]] | None = Field(default=None, description="groups of files to leave out of the ZIP, as for Zenodo. "
-                                                                                       "Default: paper, unless OpenAlex reports an open license for it")
+    exclude: list[Literal["inputs"]] | None = Field(default=None, description="input files to leave out, as for Zenodo")
     synthetic: bool = Field(default=False, description="label the issue and files as a synthetic test fixture")
 
 
