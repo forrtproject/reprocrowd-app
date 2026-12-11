@@ -4,11 +4,13 @@ import json
 import sys
 import time
 from pathlib import Path
+from queue import Queue
 
 import pytest
 from fastapi.testclient import TestClient
 
-from reprocrowd import automation, jobs
+from reprocrowd import automation, jobs, llm
+from reprocrowd.errors import conflict
 from test_original_code_e2e import cell, py, writes
 from test_original_code_stage1 import add_inputs, spec, target
 
@@ -30,6 +32,7 @@ def client(tmp_path, monkeypatch):
         f'[server]\nregistry = "{_p(tmp_path / "registry.json")}"\n[openalex]\napi_key = ""\n'
         f'[llm]\ndefault_profile = "scenario"\n[llm.profiles.scenario]\nargv = ["{EXE}", "{_p(HERE / "fake_llm.py")}", "scenario"]\ntimeout_s = 30\n'
         f'[llm.profiles.fail]\nargv = ["{EXE}", "{_p(HERE / "fake_llm.py")}", "fail"]\ntimeout_s = 30\n'
+        f'[llm.profiles.sleep]\nargv = ["{EXE}", "{_p(HERE / "fake_llm.py")}", "sleep"]\ntimeout_s = 30\n'
         '[agent]\ndefault_profile = "python"\n'
         + agent("python", "python-ok", ', "--tools", "{tools}"') + agent("fail", "fail", ', "--tools", "{tools}"')
         + agent("slow", "slow", ', "--tools", "{tools}"') + agent("noexec", "python-ok"))
@@ -136,13 +139,42 @@ def test_review_mode_stops_before_actions_and_resumes_with_edited_targets(client
     assert len(runs(client, url, "targets")) == 1  # the disabled target was not extracted again
 
 
+@pytest.mark.parametrize("outputs_changed", [False, True])
+def test_report_retry_reuses_only_the_recorded_results(client, tmp_path, monkeypatch, outputs_changed):
+    url = new_package(client, tmp_path)
+    write_report = automation.report.write_report
+
+    def fail_report(*args):
+        raise conflict("package_invalid", "simulated report failure")
+
+    monkeypatch.setattr(automation.report, "write_report", fail_report)
+    post(client, url, action="start", allow_execution=True)
+    stopped = settle(client, url)
+    assert stopped["stage"] == "report" and stopped["problem"]["code"] == "package_invalid"
+    jid = stopped["jobs"]["run"]
+
+    if outputs_changed:
+        root = Path(client.get(url).json()["path"])
+        (root / "outputs" / "results.json").write_text('{"results": []}')
+    monkeypatch.setattr(automation.report, "write_report", write_report)
+    post(client, url, action="resume")
+    resumed = settle(client, url)
+
+    if outputs_changed:
+        assert resumed["problem"]["code"] == "execution_consent_required"
+    else:
+        assert resumed["status"] == "completed"
+        assert resumed["outcome"]["run_job"] == jid
+    assert job_types(client, url) == [("codegen", "succeeded"), ("run", "succeeded")]
+
+
 def test_no_extraction_and_ambiguous_source_and_missing_data(client, tmp_path):
     url = new_package(client, tmp_path, paper=False)
     post(client, url, action="start")
     s = settle(client, url)
     assert (s["status"], s["problem"]["code"], s["problem"]["place"]) == ("paused", "source_missing", "inputs")
     assert "rc fulltext add" in s["problem"]["hint"]
-    assert client.delete(url + "/automation").json() is None  # discard the record
+    assert client.delete(url + "/automation").status_code == 204  # discard the record
     client.post(url + "/fulltexts", json={"path": str(FIXTURES / "scenario.jats.xml")})
     client.post(url + "/extractions", json={"method": "parse", "fulltext": "ft-scenario-jats"})
     client.post(url + "/extractions", json={"method": "parse", "fulltext": "ft-scenario-jats", "name": "ex-second"})
@@ -177,10 +209,48 @@ def test_failed_extraction_appends_nothing_and_retry_extracts_once(client, tmp_p
     s = settle(client, url)
     assert (s["status"], s["problem"]["code"], s["stage"]) == ("failed", "llm_call_failed", "targets")
     assert runs(client, url, "targets") == []
-    post(client, url, action="resume", mode="review_targets")  # resume keeps the pass's mode (full), with the working profile
+    post(client, url, action="resume", mode="review_targets", llm_profile="scenario")
     s = settle(client, url)
     assert s["mode"] == "full" and s["problem"]["code"] == "execution_consent_required"
     assert len(runs(client, url, "targets")) == 1
+
+
+def test_resume_keeps_options_and_uses_an_explicit_override(client, tmp_path):
+    url = new_package(client, tmp_path)
+    assert client.post(url + "/extractions", json={"method": "parse", "fulltext": "ft-scenario-jats", "name": "ex-second"}).status_code == 201
+    post(client, url, action="start", mode="review_targets", extraction="ex-second", template="r", agent_profile="fail",
+         llm_profile="scenario")
+    assert settle(client, url)["problem"]["code"] == "targets_review"
+    post(client, url, action="resume")
+    s = settle(client, url)
+    assert s["problem"]["code"] == "codegen_failed"
+    assert s["options"]["agent_profile"] == "fail" and s["options"]["llm_profile"] == "scenario"
+    assert runs(client, url, "actions")[0]["request"]["extraction"] == "ex-second"
+    assert client.get(url + "/script").json()["template"] == "r"
+    post(client, url, action="resume", agent_profile="noexec")
+    assert settle(client, url)["problem"]["code"] == "exec_restriction_unsupported"
+
+
+@pytest.mark.parametrize("shutdown", [False, True])
+def test_stopping_the_workflow_terminates_an_active_extraction(client, tmp_path, monkeypatch, shutdown):
+    url = new_package(client, tmp_path)
+    started = Queue()
+    communicate = llm._communicate
+
+    def observe(proc, *args):
+        started.put(proc)
+        return communicate(proc, *args)
+
+    monkeypatch.setattr(llm, "_communicate", observe)
+    post(client, url, action="start", llm_profile="sleep")
+    proc = started.get(timeout=10)
+    if shutdown:
+        automation.stop_all()
+    else:
+        assert client.post(url + "/automation:cancel").json()["cancel_requested"]
+    state = settle(client, url, timeout=10)
+    assert state["status"] == ("interrupted" if shutdown else "cancelled")
+    assert proc.poll() is not None and runs(client, url, "targets") == [] and job_types(client, url) == []
 
 
 def test_duplicate_submit_is_refused_atomically(client, tmp_path):
@@ -194,10 +264,12 @@ def test_duplicate_submit_is_refused_atomically(client, tmp_path):
     again = client.post(url + "/automation", json={"action": "resume"})
     assert again.json()["code"] == "automation_running"
     # cancel: the job is cancelled and the pass stops
-    cancelled = client.delete(url + "/automation").json()
+    assert client.delete(url + "/automation").status_code == 409  # a running pass cannot be discarded
+    cancelled = client.post(url + "/automation:cancel").json()
     assert cancelled["cancel_requested"]
     s = settle(client, url)
     assert s["status"] == "cancelled" and job_types(client, url) == [("codegen", "cancelled")]
+    assert client.post(url + "/automation:cancel").json()["status"] == "cancelled"
     assert len(runs(client, url, "targets")) == 1 and len(runs(client, url, "actions")) == 1
 
 
@@ -244,6 +316,22 @@ def test_missing_and_edited_stale_script(client, tmp_path):
     s = settle(client, other)
     assert s["problem"]["code"] == "execution_consent_required" and "TODO(LLM):" not in (oroot / "analysis.py").read_text()
     assert job_types(client, other) == [("codegen", "succeeded"), ("codegen", "succeeded")]
+
+
+def test_reviewed_targets_changed_during_codegen_prevent_launch(client, tmp_path, monkeypatch):
+    url = new_package(client, tmp_path)
+    start_codegen = automation.codegen.start
+
+    def edit_target(pkg, **kwargs):
+        job = start_codegen(pkg, **kwargs)
+        automation.Curation(pkg, "targets").patch("T001", {"expected": "520.00"})
+        return job
+
+    monkeypatch.setattr(automation.codegen, "start", edit_target)
+    post(client, url, action="start", allow_execution=True)
+    state = settle(client, url)
+    assert state["problem"]["code"] == "script_stale"
+    assert job_types(client, url) == [("codegen", "succeeded")]
 
 
 def test_restart_reads_as_interrupted_and_resumes_explicitly(client, tmp_path):
@@ -406,7 +494,7 @@ def test_cli_follows_pauses_and_completes_with_exit_codes(client, tmp_path, monk
         if r.status_code >= 400:
             typer.echo(f"error {r.status_code} {r.json()['code']}", err=True)
             raise typer.Exit(1)
-        return r.json()
+        return r.json() if r.status_code != 204 else None
 
     monkeypatch.setattr(cli, "call", call)
     url = new_package(client, tmp_path)
@@ -429,4 +517,6 @@ def test_cli_follows_pauses_and_completes_with_exit_codes(client, tmp_path, monk
     r = runner.invoke(cli.app, ["automation", "status", pid])
     assert r.exit_code == 0 and json.loads(r.stdout)["status"] == "completed"
     r = runner.invoke(cli.app, ["automation", "cancel", pid])
+    assert r.exit_code == 0 and json.loads(r.stdout)["status"] == "completed"
+    r = runner.invoke(cli.app, ["automation", "discard", pid])
     assert r.exit_code == 0 and client.get(url + "/automation").json() is None

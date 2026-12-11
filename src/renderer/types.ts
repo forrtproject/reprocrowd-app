@@ -684,12 +684,21 @@ export interface AutomationOutcome {
   report: string | null; run_job: string | null; run_status: string | null; matched: number | null; reproduced: string | null;
   package_status: string | null; claim_counts: Record<string, number> | null; figures_pending: string[];
 }
+export interface AutomationOptions {
+  extraction?: string | null;
+  template?: string | null;
+  llm_profile?: string | null;
+  llm_model?: string | null;
+  agent_profile?: string | null;
+  agent_model?: string | null;
+}
 export interface AutomationState {
   schema_version: "1";
   mode: AutomationMode;
   status: AutomationStatus;
   stage: "prerequisites" | "targets" | "review" | "actions" | "script" | "codegen" | "setup" | "mappings" | "consent" | "run" | "report" | "done";
   track: PackageTrack | null;
+  options: AutomationOptions;
   job: string | null;
   jobs: Record<string, string>;
   review_resumed_at: string | null;
@@ -700,14 +709,8 @@ export interface AutomationState {
   started_at: string;
   updated_at: string;
 }
-export interface AutomationRequest {
+export interface AutomationRequest extends AutomationOptions {
   action: "start" | "resume";
   mode?: AutomationMode;
   allow_execution?: boolean;
-  extraction?: string;
-  template?: string;
-  llm_profile?: string;
-  llm_model?: string;
-  agent_profile?: string;
-  agent_model?: string;
 }

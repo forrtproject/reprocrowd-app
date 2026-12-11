@@ -8,7 +8,7 @@ run the analysis. Sharing, interpretation and deposits are never automated.
 
 A pass runs in a thread of the service, so a client may disconnect, poll or come back after a reload. At most one pass
 runs per package (claimed atomically before any model is called). ``jobs/automation.json`` (local, not archived) keeps
-only the mode, the stage, the job being waited for and the last pause or failure; consent to run is never stored. A
+the mode, options, stage, jobs and last outcome or problem. Consent to run is never stored. A
 record that says ``running`` without a live pass (the service stopped) reads as ``interrupted``. Nothing continues
 without an explicit ``resume``.
 """
@@ -18,7 +18,7 @@ import logging
 import threading
 import time
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 from pydantic import BaseModel, Field
 
@@ -30,6 +30,7 @@ from .extractions import Scope
 from .package import Package, atomic_write, dump_json
 from .schemas.comparison import CompareSettings
 from .schemas.common import now
+from .schemas.jobs import Job
 
 log = logging.getLogger("reprocrowd.automation")
 
@@ -62,12 +63,22 @@ class AutomationOutcome(BaseModel):
     figures_pending: list[str] = Field(default_factory=list, description="original code: figure targets awaiting a person's visual attestation")
 
 
+class AutomationOptions(BaseModel):
+    extraction: str | None = Field(default=None, description="the extraction to use for targets and actions when there are several")
+    template: str | None = Field(default=None, description=f"master-script template for a new script (default {DEFAULT_TEMPLATE})")
+    llm_profile: str | None = None
+    llm_model: str | None = None
+    agent_profile: str | None = None
+    agent_model: str | None = None
+
+
 class AutomationState(BaseModel):
     schema_version: Literal["1"] = "1"
     mode: Mode
     status: Status
     stage: Stage
     track: str | None = None
+    options: AutomationOptions = Field(default_factory=AutomationOptions)
     job: str | None = Field(default=None, description="the job this pass started and waits for (or last waited for)")
     jobs: dict[str, str] = Field(default_factory=dict, description="stage → the last job this automation started for it")
     review_resumed_at: datetime | None = Field(default=None, description="when someone explicitly resumed after the target review")
@@ -79,7 +90,7 @@ class AutomationState(BaseModel):
     updated_at: datetime
 
 
-class AutomationRequest(BaseModel):
+class AutomationRequest(AutomationOptions):
     model_config = {"extra": "forbid"}
 
     action: Literal["start", "resume"] = Field(description="start: a new pass (refused while one is running or paused); resume: continue a paused, "
@@ -87,12 +98,6 @@ class AutomationRequest(BaseModel):
     mode: Mode = Field(default="full", description="start only. full: up to the local report; review_targets: prepare the targets and stop for review")
     allow_execution: bool = Field(default=False, description="consent to run the analysis in this pass (never stored); without it the pass "
                                                              "pauses before the run")
-    extraction: str | None = Field(default=None, description="the extraction to extract targets and actions from; needed when there are several")
-    template: str | None = Field(default=None, description=f"master-script template for a new script (default {DEFAULT_TEMPLATE})")
-    llm_profile: str | None = None
-    llm_model: str | None = None
-    agent_profile: str | None = None
-    agent_model: str | None = None
 
 
 class _Pause(Exception):
@@ -149,8 +154,8 @@ def submit(pkg: Package, req: AutomationRequest) -> AutomationState:
         if previous and previous.status == "running":  # no pass is live: the service stopped while it ran
             previous.status = "interrupted"
         if req.action == "start" and previous and previous.status in ("paused", "interrupted"):
-            raise conflict("automation_paused", f"the automated workflow is {'paused' if previous.status == 'paused' else 'interrupted'} "
-                           f"at {previous.stage}; resume it, or discard it (DELETE …/automation) to start again",
+            raise conflict("automation_paused", f"the automated workflow is {previous.status} "
+                           f"at {previous.stage}; resume it, or explicitly discard its record to start again",
                            {"automation": _dump(previous)})
         if req.action == "resume" and (previous is None or previous.status == "completed"):
             raise conflict("automation_not_resumable", "there is no paused, interrupted, failed or cancelled automated workflow to resume",
@@ -159,36 +164,58 @@ def submit(pkg: Package, req: AutomationRequest) -> AutomationState:
             raise conflict("job_running", f"{job.id} ({job.type}) is running in this package; wait for it or cancel it", {"job": job.id})
         track = pkg.load().reprocrowd.track
         t = now()
+        overrides = req.model_dump(include=set(AutomationOptions.model_fields), exclude_unset=True)
         if req.action == "start":
-            state = AutomationState(mode=req.mode, status="running", stage="prerequisites", track=track, started_at=t, updated_at=t)
+            state = AutomationState(mode=req.mode, status="running", stage="prerequisites", track=track, started_at=t, updated_at=t,
+                                    options=AutomationOptions(**overrides))
         else:
-            state = previous.model_copy(update={"status": "running", "problem": None, "outcome": None, "cancel_requested": False, "warnings": []})
+            state = previous.model_copy(update={"status": "running", "problem": None, "outcome": None, "cancel_requested": False, "warnings": [],
+                                                "options": previous.options.model_copy(update=overrides)})
             if previous.stage == "review" and previous.problem and previous.problem.code == "targets_review":
                 state.review_resumed_at = t  # the explicit resume after the review pause, nothing more
         _save(pkg, state)
-        p = _Pass(pkg, state, req)
+        p = _Pass(pkg, state, req.allow_execution)
         _passes[key] = p
-    threading.Thread(target=p.drive, daemon=True, name=f"automation-{pkg.id}").start()
-    return state.model_copy()
+        initial = state.model_copy(deep=True)
+        try:
+            threading.Thread(target=p.drive, daemon=True, name=f"automation-{pkg.id}").start()
+        except Exception:
+            _passes.pop(key)
+            raise
+        return initial
 
 
 def cancel(pkg: Package) -> AutomationState | None:
-    """Cancel a running pass (its job is cancelled; an extraction call ends first), or discard a stopped one's record."""
+    """Ask a live pass to stop. A pass that has just finished keeps its record."""
     with _lock:
         p = _passes.get(str(pkg.root))
-        if p is None:
-            pkg.path(FILE).unlink(missing_ok=True)
-            return None
-        p.cancelled.set()
-        p.state.cancel_requested = True
-        _save(pkg, p.state)
-        jid = p.waiting
-    if jid:
-        try:
-            jobs.cancel(pkg, jid)
-        except ApiError:
-            pass  # it just ended
-    return p.state.model_copy()
+        if p is not None:
+            p.cancelled.set()
+            state = p.state
+            state.cancel_requested = True
+            _save(pkg, state)
+            return state.model_copy(deep=True)
+    return status(pkg)
+
+
+def discard(pkg: Package) -> None:
+    """Forget a stopped pass without touching workflow artifacts."""
+    with _lock:
+        if str(pkg.root) in _passes:
+            raise conflict("automation_running", "cancel the automated workflow and let it stop before discarding its record")
+        pkg.path(FILE).unlink(missing_ok=True)
+
+
+def stop_all() -> None:
+    """Stop extraction processes and prevent further job launches before the service stops its jobs."""
+    with _lock:
+        passes = list(_passes.values())
+        for p in passes:
+            p.interrupted = True
+            p.cancelled.set()
+    for p in passes:
+        with p.phase_lock:
+            pass
 
 
 def _dump(state: AutomationState | None) -> dict | None:
@@ -208,16 +235,18 @@ def isolation_ready() -> tuple[bool, str]:
 
 
 class _Pass:
-    def __init__(self, pkg: Package, state: AutomationState, req: AutomationRequest):
-        self.pkg, self.state, self.req = pkg, state, req
+    def __init__(self, pkg: Package, state: AutomationState, allow_execution: bool):
+        self.pkg, self.state, self.allow_execution = pkg, state, allow_execution
         self.cancelled = threading.Event()
-        self.waiting: str | None = None
+        self.interrupted = False
+        self.phase_lock = threading.Lock()
 
     def stage(self, stage: Stage, job: str | None = None) -> None:
-        self.state.stage, self.state.job = stage, job
-        if job:
-            self.state.jobs[stage] = job
-        _save(self.pkg, self.state)
+        with _lock:
+            self.state.stage, self.state.job = stage, job
+            if job:
+                self.state.jobs[stage] = job
+            _save(self.pkg, self.state)
 
     def check_cancel(self) -> None:
         if self.cancelled.is_set():
@@ -241,41 +270,53 @@ class _Pass:
             self.state.status = "failed"
             self.state.problem = AutomationProblem(code="internal_error", detail=f"{type(e).__name__}: {e}")
         finally:
-            if self.cancelled.is_set() and self.state.status in ("paused", "failed"):
-                self.state.status = "cancelled"
             with _lock:
-                _save(self.pkg, self.state)
-                _passes.pop(str(self.pkg.root), None)
+                if self.state.status != "completed" and self.interrupted:
+                    self.state.status = "interrupted"
+                    self.state.problem = AutomationProblem(code="automation_interrupted", detail="The service stopped the automated workflow.",
+                                                           hint="Resume it (rc automation resume) once you have checked the package.")
+                elif self.cancelled.is_set() and self.state.status in ("paused", "failed"):
+                    self.state.status = "cancelled"
+                    self.state.problem = AutomationProblem(code="automation_cancelled", detail="The automated workflow was cancelled.",
+                                                           hint="Resume it when you are ready (rc automation resume).")
+                try:
+                    _save(self.pkg, self.state)
+                finally:
+                    _passes.pop(str(self.pkg.root), None)
 
     # ----- shared steps -----
 
-    def wait(self, stage: Stage, job) -> Any:
+    def start_job(self, stage: Stage, launch: Callable[[], Job]) -> Job:
+        with self.phase_lock:
+            self.check_cancel()
+            job = launch()
+        return self.wait(stage, job)
+
+    def wait(self, stage: Stage, job: Job) -> Job:
         """Follow exactly the job this pass started until it ended and released the package. No timeout of its own: the job
         has its profile's or the run's."""
-        self.waiting = job.id
         self.stage(stage, job.id)
         asked = False
-        try:
-            while True:
-                rec = jobs.load(self.pkg, job.id)
-                if rec.status != "running" and rec.finished_at and jobs.active(self.pkg) is None:
+        while True:
+            rec = jobs.load(self.pkg, job.id)
+            if rec.status != "running" and rec.finished_at:
+                active = jobs.active(self.pkg)
+                if active is None or active.id != job.id:
                     return rec
-                if self.cancelled.is_set() and not asked:  # also a cancel that came while the job was starting
-                    asked = True
-                    try:
-                        jobs.cancel(self.pkg, job.id)
-                    except ApiError:
-                        pass
-                time.sleep(0.2)
-        finally:
-            self.waiting = None
+            if self.cancelled.is_set() and not self.interrupted and not asked:
+                asked = True
+                try:
+                    jobs.cancel(self.pkg, job.id)
+                except ApiError:
+                    pass  # it just ended
+            time.sleep(0.2)
 
     def extraction(self, kind: str) -> str:
         names = [r.name for r in self.pkg.load().by_kind("extraction")]
-        if self.req.extraction:
-            if self.req.extraction not in names:
-                raise _pause("source_missing", f"There is no extraction {self.req.extraction!r}.", place="inputs", extractions=names)
-            return self.req.extraction
+        if source := self.state.options.extraction:
+            if source not in names:
+                raise _pause("source_missing", f"There is no extraction {source!r}.", place="inputs", extractions=names)
+            return source
         if len(names) == 1:
             return names[0]
         if not names:
@@ -294,9 +335,11 @@ class _Pass:
         fresh = not f.manual and not f.llm_runs and not f.last_item and not f.last_run
         if fresh:
             source = self.extraction(kind)
-            self.check_cancel()
             self.stage(kind)
-            cur.generate(source, Scope(), instructions="", prompt=None, profile=self.req.llm_profile, model=self.req.llm_model)
+            with self.phase_lock:
+                self.check_cancel()
+                cur.generate(source, Scope(), instructions="", prompt=None, profile=self.state.options.llm_profile,
+                             model=self.state.options.llm_model, cancel=self.cancelled)
             self.check_cancel()
             f = cur.load()
         items = [i for i, _ in cur.effective()]
@@ -317,22 +360,28 @@ class _Pass:
                          hint=f"Review: rc target list {self.pkg.id}; then rc automation resume {self.pkg.id}")
 
     def consent(self) -> None:
-        if not self.req.allow_execution:
+        if not self.allow_execution:
             what = "the authors' code (twice, in the OS sandbox)" if self.state.track == "original_code" else "the generated analysis (twice)"
             raise _pause("execution_consent_required", f"Ready to run {what} on this computer. Starting it needs your explicit consent.", place="run",
                          hint=f"Resume with consent: rc automation resume {self.pkg.id} --allow-execution")
 
-    def finished_run(self) -> Any | None:
-        """The run this pass's automation started, if it succeeded and the package hasn't changed since (a resume after the report
-        failed). Anything else is run again, with consent."""
+    def finished_run(self) -> Job | None:
+        """Reuse a completed attempt on report retry only while its inputs and outputs still match."""
         jid = self.state.jobs.get("run")
         latest = evidence.latest_run(self.pkg)
-        if not jid or latest is None or latest.id != jid or latest.status != "succeeded":
+        if not jid or latest is None or latest.id != jid or not latest.result or latest.result.type != "run":
+            return None
+        attempted_original_code = (
+            self.state.track == "original_code"
+            and latest.status in ("failed", "timeout")
+            and bool(latest.result.entrypoints)
+        )
+        if latest.status != "succeeded" and not attempted_original_code:
             return None
         ev = evidence.get(self.pkg)
-        return latest if not ev.stale and not ev.added_since_run else None
+        return latest if ev.results_match_run and ev.stale_reason is None and not ev.stale and not ev.added_since_run else None
 
-    def report(self, run_job) -> AutomationOutcome:
+    def report(self, run_job: Job) -> None:
         self.check_cancel()
         self.stage("report")
         out = report.write_report(self.pkg, CompareSettings())
@@ -344,7 +393,6 @@ class _Pass:
             v = verdict.recorded(self.pkg)
             outcome.figures_pending = [c.target_id for c in v.claims if c.blocker_code == "figure_pending_visual"] if v else []
         self.state.outcome = outcome
-        return outcome
 
     # ----- track B: recreation -----
 
@@ -363,31 +411,37 @@ class _Pass:
         if job is None:
             self.stage("consent")
             self.consent()
-            self.check_cancel()
-            job = self.wait("run", run.start(self.pkg, runs=2))
+
+            def launch() -> Job:
+                with self.pkg.locked():
+                    missing, targets_changed, plan_changed = self.template_drift(tpl)
+                    if missing or targets_changed or plan_changed or scripts.current_template(self.pkg) != tpl:
+                        raise _pause("script_stale", "The targets or analysis plan changed during code generation, or template files are missing. "
+                                     "Review the script before running.", place="script", missing=missing,
+                                     targets_changed=targets_changed, plan_changed=plan_changed)
+                    return run.start(self.pkg, runs=2)
+
+            job = self.start_job("run", launch)
         if job.status != "succeeded":
             hints = [h.model_dump() for h in (job.result.failure_hints if job.result and job.result.type == "run" else [])]
             raise _pause("run_failed", f"The analysis run {job.id} ended with status {job.status}.", status="failed", place="run",
                          hint="Look at the run log and the hints, fix the script (step 5 or by hand), then resume.", job=job.id, failure_hints=hints)
         res = job.result
-        if not res.results_file or res.output_errors:
-            raise _pause("outputs_invalid", "The run did not write a valid outputs/results.json." if not res.results_file else
-                         "outputs/results.json doesn't match the targets.", status="failed", place="run", job=job.id, errors=res.output_errors)
+        if not res or res.type != "run" or not res.results_file:
+            raise _pause("outputs_invalid", "The run did not record a valid outputs/results.json.", status="failed", place="run", job=job.id)
+        if res.output_errors:
+            raise _pause("outputs_invalid", "outputs/results.json doesn't match the targets.", status="failed", place="run", job=job.id, errors=res.output_errors)
         self.report(job)
 
     def script(self) -> scripts.Template:
         self.stage("script")
         tpl = scripts.current_template(self.pkg)
         if tpl is None:
-            scripts.write(self.pkg, self.req.template or DEFAULT_TEMPLATE, "refuse")
+            scripts.write(self.pkg, self.state.options.template or DEFAULT_TEMPLATE, "refuse")
             return scripts.current_template(self.pkg)
-        if self.req.template and self.req.template != tpl.id:
-            self.state.warnings.append(f"kept the existing {tpl.id} script; template {self.req.template} applies only to a new script")
-        missing = [f["dest"] for f in tpl.files if not self.pkg.path(f["dest"]).exists()]
-        frozen, plan = load_frozen(self.pkg), run.load_plan(self.pkg)
-        targets = [t for t, _ in Curation(self.pkg, "targets").effective()]
-        stale_targets = frozen is None or target_set_sha256(frozen.results) != target_set_sha256(targets)
-        stale_plan = plan is None or plan != scripts.resolve_plan(self.pkg)
+        if (requested := self.state.options.template) and requested != tpl.id:
+            self.state.warnings.append(f"kept the existing {tpl.id} script; template {requested} applies only to a new script")
+        missing, stale_targets, stale_plan = self.template_drift(tpl)
         if not (missing or stale_targets or stale_plan):
             return tpl
         try:  # files nobody edited are simply rendered again; edited ones are never kept or overwritten silently
@@ -404,23 +458,35 @@ class _Pass:
                          missing=missing, targets_changed=stale_targets, plan_changed=stale_plan, files=(e.details or {}).get("files", []))
         return scripts.current_template(self.pkg)
 
+    def missing_template_files(self, tpl: scripts.Template) -> list[str]:
+        return [f["dest"] for f in tpl.files if not self.pkg.path(f["dest"]).is_file()]
+
+    def template_drift(self, tpl: scripts.Template) -> tuple[list[str], bool, bool]:
+        frozen, plan = load_frozen(self.pkg), run.load_plan(self.pkg)
+        targets = [t for t, _ in Curation(self.pkg, "targets").effective()]
+        stale_targets = frozen is None or target_set_sha256(frozen.results) != target_set_sha256(targets)
+        return self.missing_template_files(tpl), stale_targets, plan is None or plan != scripts.resolve_plan(self.pkg)
+
     def code(self, tpl: scripts.Template) -> None:
         if scripts.todo_status(self.pkg, tpl).remaining == 0:
             return
-        self.check_cancel()
         self.stage("codegen")
         try:
-            job = codegen.start(self.pkg, profile=self.req.agent_profile, allow_exec=False, instructions="", model=self.req.agent_model)
+            opts = self.state.options
+            job = self.start_job("codegen", lambda: codegen.start(self.pkg, profile=opts.agent_profile, allow_exec=False,
+                                                                instructions="", model=opts.agent_model))
         except ApiError as e:
             if e.code == "exec_restriction_unsupported":
                 raise _pause(e.code, e.message, place="settings", hint="Choose an agent profile that can run editing-only (Claude Code, Codex or "
                              "OpenCode presets), or implement the script yourself (step 5) and resume.")
             raise
-        job = self.wait("codegen", job)
         left = scripts.todo_status(self.pkg, tpl).remaining
         if job.status != "succeeded":
             raise _pause("codegen_failed", f"Code generation {job.id} ended with status {job.status}" + (f": {job.error}" if job.error else "") + ".",
                          status="failed", place="codegen", hint="Look at its log (step 5); resume to try again.", job=job.id)
+        if missing := self.missing_template_files(tpl):
+            raise _pause("script_missing", "Code generation removed files required by the master-script template.", status="failed",
+                         place="script", job=job.id, missing=missing)
         if left:
             raise _pause("todo_remaining", f"The coding agent left {left} TODO(LLM): marker(s); the analysis is not run with unimplemented steps.",
                          status="failed", place="codegen", hint="Implement them (step 5 or by hand), or resume to let the agent try again.",
@@ -464,8 +530,7 @@ class _Pass:
                                                "inconclusive.")
             self.stage("consent")
             self.consent()
-            self.check_cancel()
-            job = self.wait("run", run.start(self.pkg, runs=2, allow_unconfined=False))
+            job = self.start_job("run", lambda: run.start(self.pkg, runs=2, allow_unconfined=False))
         if job.status in ("cancelled", "interrupted"):
             raise _pause("run_stopped", f"The run {job.id} was {job.status}; no report was written.", status="cancelled" if job.status == "cancelled" else "failed",
                          place="run", job=job.id)

@@ -70,6 +70,7 @@ TAGS = [
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     yield
+    await run_in_threadpool(automation.stop_all)
     converters.stop_all()  # no PDF conversion outlives the service (it runs in its own process group)
     await run_in_threadpool(jobs.stop_all)  # nor a job
 
@@ -990,11 +991,20 @@ def post_automation(pkg: Pkg, body: automation.AutomationRequest):
     return automation.submit(pkg, body)
 
 
-@api.delete("/packages/{pkg}/automation", tags=["automation"], response_model=automation.AutomationState | None, summary="Cancel or discard the automated workflow",
-            description="A running pass is cancelled: its job is cancelled; an extraction call in progress ends first. A stopped pass's record is "
-                        "discarded (null), so a new one can start. The package's files are not changed either way.")
-def delete_automation(pkg: Pkg):
+@api.post("/packages/{pkg}/automation:cancel", tags=["automation"], response_model=automation.AutomationState | None,
+          summary="Cancel the automated workflow",
+          description="Request cancellation of a running pass, including its current extraction call or job. If the pass has already stopped, "
+                      "returns its recorded state.")
+def cancel_automation(pkg: Pkg):
     return automation.cancel(pkg)
+
+
+@api.delete("/packages/{pkg}/automation", tags=["automation"], status_code=204, summary="Discard the stopped workflow's record",
+            description="A stopped pass's record is discarded, so a new one can start. The package's files are kept.",
+            responses=errors("automation_running"))
+def delete_automation(pkg: Pkg):
+    automation.discard(pkg)
+    return Response(status_code=204)
 
 
 # ---------- comparison ----------

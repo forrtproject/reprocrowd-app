@@ -53,21 +53,27 @@ export class AutomationPanel {
 
   private request(action: AutomationRequest["action"], allow: boolean): AutomationRequest {
     const st = this.w.app.state;
+    const replaceProfiles = action === "start" || this.state?.problem?.place === "settings";
+    const problem = this.state?.problem?.code;
+    const replaceSource = action === "start" || problem === "source_missing" || problem === "source_ambiguous";
     return {
-      action, ...(action === "start" ? { mode: this.mode } : {}), allow_execution: allow, extraction: this.w.app.jats() || undefined,
-      llm_profile: st.llmProfile || undefined, llm_model: st.llmModel ? cliModel(st.llmModel) : undefined,
-      agent_profile: st.agentProfile || undefined, agent_model: st.agentModel ? cliModel(st.agentModel) : undefined,
+      action, ...(action === "start" ? { mode: this.mode } : {}), allow_execution: allow,
+      ...(replaceSource ? { extraction: this.w.app.jats() || null } : {}),
+      ...(replaceProfiles ? {
+        llm_profile: st.llmProfile || null, llm_model: st.llmModel ? cliModel(st.llmModel) : null,
+        agent_profile: st.agentProfile || null, agent_model: st.agentModel ? cliModel(st.agentModel) : null,
+      } : {}),
     };
   }
 
   /** Consent for this pass: run when the workflow reaches the analysis, or stop there and ask again. null: not started. */
   private async consent(atRun: boolean): Promise<boolean | null> {
     const what = this.w.originalCode
-      ? "runs the authors' code unchanged, twice, in the OS sandbox on this computer"
-      : "runs the generated analysis script twice on this computer (the network is blocked; the script is not otherwise confined)";
+      ? "runs the configured author scripts, including any approved repairs or ports, twice in the OS sandbox"
+      : "runs the generated analysis script twice on this computer. The script can access files outside the package";
     const text = atRun
       ? `<p>The workflow is ready to run the analysis. It ${what}.</p><p>Only continue if you trust the inputs.</p>`
-      : `<p>The workflow uses the extraction and coding-agent settings of steps 2 and 5, writes nothing outside the package, and ends with the local report. Sharing and deposits stay with you.</p>
+      : `<p>The workflow uses the configured profiles and ends with the local report. Sharing and deposits stay with you.</p>
          <p>When it reaches the analysis, it ${what}. Allow that now, or have it stop there and ask you.</p>`;
     const choice = await choose("Automated workflow", text, atRun
       ? [["cancel", "Cancel"], ["run", "Allow and run", "primary"]]
@@ -110,7 +116,7 @@ export class AutomationPanel {
       const job = s.job ? ` <span class="muted small">job ${esc(s.job)}</span>` : "";
       const where = s.stage === "codegen" ? 4 : s.stage === "run" ? 5 : undefined;
       return `<div class="card auto-card" id="auto-card">${head}
-        <p role="status">⏳ ${esc(STAGES[s.stage])}…${job}${s.cancel_requested ? " <b>Cancelling</b> (an extraction in progress finishes first)" : ""}</p>
+        <p role="status">⏳ ${esc(STAGES[s.stage])}…${job}${s.cancel_requested ? " <b>Cancelling</b>" : ""}</p>
         <div class="auto-actions">${where !== undefined ? `<button id="auto-show">Show progress</button>` : ""}<button id="auto-cancel" ${off || (s.cancel_requested ? "disabled" : "")}>Cancel</button></div>
       </div>`;
     }
@@ -153,7 +159,7 @@ export class AutomationPanel {
     body.querySelector("#auto-start")?.addEventListener("click", () => this.submit("start").catch((e) => showError("Automated workflow", e)));
     body.querySelector("#auto-resume")?.addEventListener("click", () => this.submit("resume").catch((e) => showError("Automated workflow", e)));
     body.querySelector("#auto-cancel")?.addEventListener("click", () =>
-      this.act("Cancelling the automated workflow", async () => { await pkg.del("/automation"); await this.load(); }));
+      this.act("Cancelling the automated workflow", async () => { await pkg.post("/automation:cancel", {}); await this.load(); }));
     body.querySelector("#auto-discard")?.addEventListener("click", () =>
       this.act("Discarding the automated workflow", async () => { await pkg.del("/automation"); await this.load(); }));
     body.querySelector<HTMLButtonElement>("#auto-go")?.addEventListener("click", (e) => this.w.go(Number((e.currentTarget as HTMLButtonElement).dataset.step)));

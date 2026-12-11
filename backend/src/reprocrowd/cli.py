@@ -845,8 +845,14 @@ def automation_status(pkg: str):
 
 @auto.command("cancel")
 def automation_cancel(pkg: str):
-    """Cancel a running workflow (and its job), or discard a stopped one's record so a new one can start. Files are not changed."""
-    out(call("DELETE", f"/packages/{pkg}/automation"))
+    """Request cancellation of a running workflow and its active job."""
+    typer.echo(json.dumps(call("POST", f"/packages/{pkg}/automation:cancel"), indent=2, ensure_ascii=False))
+
+
+@auto.command("discard")
+def automation_discard(pkg: str):
+    """Forget a stopped workflow so a new one can start. Keep the package files."""
+    call("DELETE", f"/packages/{pkg}/automation")
 
 
 @app.command("verdict")

@@ -10,6 +10,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
+from threading import Event
 from typing import Any, Literal, Sequence
 
 from pydantic import BaseModel, ValidationError
@@ -371,10 +372,10 @@ class Curation:
         return llm.render(prompt if prompt is not None else llm.load_prompt(self.spec.kind), values, required=required)
 
     def generate(self, extraction: str, scope: Scope, *, instructions: str, prompt: str | None, profile: str | None,
-                 model: str | None = None) -> LlmRun:
+                 model: str | None = None, cancel: Event | None = None) -> LlmRun:
         text = self.render_prompt(extraction, scope, instructions=instructions, prompt=prompt)
         call = llm.run(self.pkg, self.spec.kind, text, profile_name=profile, template="custom" if prompt is not None else "default",
-                       instructions=instructions, schema=self.output_schema, model=model)
+                       instructions=instructions, schema=self.output_schema, model=model, cancel=cancel)
         # The call succeeded; problems from here on are the output's fault.
         try:
             raw = llm.output_json(call)

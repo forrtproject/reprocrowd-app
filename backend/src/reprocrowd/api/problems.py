@@ -59,6 +59,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "unknown_profile": (400, "No LLM profile with this name is configured"),
     "llm_call_failed": (502, "The LLM command could not start or exited with an error"),
     "llm_timeout": (504, "The LLM call exceeded the profile's timeout"),
+    "llm_call_cancelled": (409, "The LLM call was cancelled"),
     "llm_output_invalid": (422, "The LLM call succeeded but its output is not valid (see stage and errors)"),
     # inputs
     "invalid_archive": (422, "The zip archive is corrupt or unsafe"),

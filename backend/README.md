@@ -69,16 +69,18 @@ rc automation start phacking --mode review-targets   # extract targets, then sto
 rc target list phacking                              # review and edit them
 rc automation resume phacking --allow-execution      # actions, script, editing-only codegen, two runs, report.html
 rc automation status phacking                        # JSON state (null if none); exit 0 completed, 3 paused, 4 running, 1 otherwise
-rc automation cancel phacking                        # cancel a running pass, or discard a stopped one
+rc automation cancel phacking                        # request that a running pass stop
+rc automation discard phacking                       # forget a stopped pass and keep its package files
 ```
 
-`--mode full` goes straight through. Nothing runs without `--allow-execution` (in a terminal, `rc` asks instead); consent
-is never stored. Original-code packages need their set-up (`rc original-code …`) and an enforced, verified OS sandbox; the
-workflow freezes the targets, runs the authors' code twice and writes the report and verdict. Interpretation, archives
-and deposits stay manual. Coding agents and scripts that drive `rc` can use the skill in
-[`.agents/skills/reprocrowd/SKILL.md`](../.agents/skills/reprocrowd/SKILL.md) (copy or link it into your agent's skills
-folder); it calls these commands and respects the same boundaries. Contract:
-[docs/contracts.md](../docs/contracts.md#automated-workflow).
+`--mode full` proceeds through the workflow without a target-review pause. Analysis execution requires
+`--allow-execution` or a yes to the `rc` prompt in a terminal. Each resume needs its own consent. The workflow
+remembers the source, template and profiles, and accepts new choices on resume. Original-code packages require a
+configuration (`rc original-code …`) and an enforced, verified OS sandbox. The workflow freezes the targets, runs the
+configured author scripts twice and writes the report and verdict. Interpretation, archives and deposits stay manual.
+To use the same commands from an agent, copy or link the
+[reprocrowd skill folder](../.agents/skills/reprocrowd/) into your agent's skills folder.
+See the [workflow contract](../docs/contracts.md#automated-workflow).
 
 `rc --help` lists all commands. `REPROCROWD_URL` and `REPROCROWD_TOKEN` point the client at another service; with a service on
 another machine, `rc fulltext add … --upload` and `rc input add … --upload` send the file's content.
