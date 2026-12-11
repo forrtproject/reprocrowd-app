@@ -29,7 +29,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from ..schemas.evidence import ExecutionEvidence
 from ..schemas.exports import ResultsSchema
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile
-from .. import attestations, evidence, lint, providers, sandbox, verdict
+from .. import attestations, automation, evidence, lint, providers, sandbox, verdict
 from .. import __version__, acquire, converters, openalex, pilots, zenodo, codegen, coordinates, curation, database, deps, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
 from ..config import settings
 from ..errors import ApiError, not_found
@@ -59,6 +59,7 @@ TAGS = [
     {"name": "actions", "description": "Analysis steps described in the paper (the former analysis plan)."},
     {"name": "script", "description": "Master-script templates rendered from targets and actions."},
     {"name": "jobs", "description": "Long-running work (coding agent, pipeline run) followed asynchronously, with live progress events."},
+    {"name": "automation", "description": "The automated workflow: the existing steps in order, up to the local report, pausing where a person is needed."},
     {"name": "comparison", "description": "Reproduced results compared with the targets."},
     {"name": "report", "description": "The reproduction report and the ZIP of the package."},
     {"name": "database", "description": "Submission to the package database (optional)."},
@@ -961,6 +962,39 @@ def job_stdout(pkg: Pkg, job: str):
     j = jobs.load(pkg, job)
     p = pkg.path(j.stdout)
     return PlainTextResponse(p.read_text(encoding="utf-8", errors="replace") if p.exists() else "")
+
+
+# ---------- automated workflow ----------
+
+AUTOMATION_PAUSES = ("source_missing", "source_ambiguous", "inputs_missing", "targets_empty", "actions_empty", "targets_review", "script_stale", "codegen_failed",
+                     "todo_remaining", "execution_consent_required", "run_failed", "outputs_invalid", "run_stopped", "original_code_setup_required",
+                     "mapping_review_required", "isolation_unavailable", "exec_restriction_unsupported", "automation_interrupted", "automation_cancelled")
+
+
+@api.get("/packages/{pkg}/automation", tags=["automation"], response_model=automation.AutomationState | None, summary="The automated workflow's state",
+         description="null if it never ran here. `status` running, paused (a person must act: see `problem`, with `place` and `hint`), completed "
+                     "(`outcome`: the report and, for original code, the verdict), failed, cancelled, or interrupted (the service stopped while it ran). "
+                     "Pause and failure codes: " + ", ".join(f"`{c}`" for c in AUTOMATION_PAUSES) + ".")
+def get_automation(pkg: Pkg):
+    return automation.status(pkg)
+
+
+@api.post("/packages/{pkg}/automation", tags=["automation"], status_code=202, response_model=automation.AutomationState, summary="Start or resume the automated workflow",
+          description="Runs the existing steps in order in the service, up to the local report: target (and action) extraction with the LLM profile, "
+                      "for recreation the master script, editing-only code generation and the run, for original code the frozen targets and the authors' "
+                      "run in the OS sandbox; then the report. Targets and actions are extracted only in a package that never had any. `mode: "
+                      "review_targets` stops after the targets for review. Nothing is run without `allow_execution: true` in this request (never "
+                      "stored). Returns 202 at once; follow `GET …/automation`, and the job it waits for at `…/jobs/{job}/events`.",
+          responses=errors("automation_running", "automation_paused", "automation_not_resumable", "job_running"))
+def post_automation(pkg: Pkg, body: automation.AutomationRequest):
+    return automation.submit(pkg, body)
+
+
+@api.delete("/packages/{pkg}/automation", tags=["automation"], response_model=automation.AutomationState | None, summary="Cancel or discard the automated workflow",
+            description="A running pass is cancelled: its job is cancelled; an extraction call in progress ends first. A stopped pass's record is "
+                        "discarded (null), so a new one can start. The package's files are not changed either way.")
+def delete_automation(pkg: Pkg):
+    return automation.cancel(pkg)
 
 
 # ---------- comparison ----------

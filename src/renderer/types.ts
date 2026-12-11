@@ -674,3 +674,40 @@ export interface GithubPilot {
   created_at: string;
   published_at: string | null;
 }
+
+// The automated workflow (GET/POST/DELETE …/automation; backend/src/reprocrowd/automation.py).
+export type AutomationMode = "full" | "review_targets";
+export type AutomationStatus = "running" | "paused" | "completed" | "failed" | "cancelled" | "interrupted";
+export type AutomationPlace = "inputs" | "targets" | "actions" | "script" | "codegen" | "original_code" | "run" | "report" | "settings";
+export interface AutomationProblem { code: string; detail: string; data: Record<string, unknown>; place: AutomationPlace | null; hint: string | null }
+export interface AutomationOutcome {
+  report: string | null; run_job: string | null; run_status: string | null; matched: number | null; reproduced: string | null;
+  package_status: string | null; claim_counts: Record<string, number> | null; figures_pending: string[];
+}
+export interface AutomationState {
+  schema_version: "1";
+  mode: AutomationMode;
+  status: AutomationStatus;
+  stage: "prerequisites" | "targets" | "review" | "actions" | "script" | "codegen" | "setup" | "mappings" | "consent" | "run" | "report" | "done";
+  track: PackageTrack | null;
+  job: string | null;
+  jobs: Record<string, string>;
+  review_resumed_at: string | null;
+  problem: AutomationProblem | null;
+  outcome: AutomationOutcome | null;
+  warnings: string[];
+  cancel_requested: boolean;
+  started_at: string;
+  updated_at: string;
+}
+export interface AutomationRequest {
+  action: "start" | "resume";
+  mode?: AutomationMode;
+  allow_execution?: boolean;
+  extraction?: string;
+  template?: string;
+  llm_profile?: string;
+  llm_model?: string;
+  agent_profile?: string;
+  agent_model?: string;
+}

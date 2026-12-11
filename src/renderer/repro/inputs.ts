@@ -5,6 +5,7 @@ import { ApiError, host, pkg, type Work } from "../api";
 import { countSentences } from "../doc";
 import { ROLES, type AcquireFailure, type Action, type AcquirePreview, type AcquireResult, type Document, type Resource, type Role } from "../types";
 import { choose, confirmDialog, esc, modal, plural, sizeText } from "../util";
+import { AutomationPanel } from "./automation";
 import type { Step, Wizard } from "./wizard";
 
 const REPOSITORIES = "Zenodo, OSF, GitHub, GitLab, Figshare";
@@ -141,10 +142,22 @@ export class InputsStep implements Step {
   /** Links ("repo:id") the user chose no files from in the last fetch, so the list doesn't call them empty. */
   private unchosen = new Set<string>();
 
-  constructor(private w: Wizard) {}
+  private auto: AutomationPanel;
+
+  constructor(private w: Wizard) {
+    this.auto = new AutomationPanel(w);
+  }
+
+  pollMs = () => 1500;
+
+  /** Only while the automated workflow runs. */
+  poll() {
+    return this.auto.poll();
+  }
 
   async load() {
     this.inputs = (await pkg.get<Resource[]>("/inputs")) as InputRes[];
+    await this.auto.load();
     const name = this.w.app.jats();
     if (!(this.docs.get(name) && !(this.docs.get(name) instanceof Error))) this.docs.set(name, await this.w.app.loadDoc(name).catch((e) => e as Error));
   }
@@ -281,7 +294,8 @@ export class InputsStep implements Step {
       ${toolbar}
       <table class="tbl-list rp-inputs"><thead><tr><th title="Used">Use</th><th>File</th><th>Role</th><th>Note</th><th>Size</th><th></th></tr></thead>
         <tbody>${rows || `<tr><td colspan="6" class="muted">No input files yet.</td></tr>`}</tbody></table>
-    </div>${this.fetchList()}`;
+    </div>${this.auto.html()}${this.fetchList()}`;
+    this.auto.bind(body);
 
     body.querySelector("#rp-link-doi")?.addEventListener("click", (e) => {
       e.preventDefault();

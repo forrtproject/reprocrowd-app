@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -740,6 +741,108 @@ def repairs_approve(pkg: str, patch: str, by: str = typer.Option(..., "--by", he
 def repairs_reject(pkg: str, patch: str):
     """Reject a repair, or withdraw its approval."""
     out(call("POST", f"/packages/{pkg}/repairs/{patch}:reject"))
+
+
+# ---------- automated workflow ----------
+
+auto = typer.Typer(help="The automated workflow: the existing steps in order, up to the local report. It pauses where a person is needed "
+                        "(target review, original-code set-up, mappings, consent to run). Sharing and deposits stay manual. Exit codes: 0 completed, "
+                        "3 paused (see problem.code and problem.hint), 1 failed, cancelled or interrupted, 2 service unreachable. The final state "
+                        "is printed as JSON on stdout.", no_args_is_help=True)
+app.add_typer(auto, name="automation")
+AUTO_EXIT = {"completed": 0, "paused": 3}
+
+
+def _auto_wait(pkg: str, state: dict) -> dict:
+    """Print stage changes to stderr until the pass stops running."""
+    seen = None
+    try:
+        while state and state["status"] == "running":
+            mark = (state["stage"], state.get("job"))
+            if mark != seen:
+                seen = mark
+                typer.echo(f"… {state['stage']}" + (f" (job {state['job']}: rc job events {pkg} {state['job']} --follow)" if state.get("job") else ""), err=True)
+            time.sleep(1)
+            state = call("GET", f"/packages/{pkg}/automation")
+    except KeyboardInterrupt:
+        typer.echo(f"\ndetached; the workflow keeps running in the service (rc automation status {pkg}; rc automation cancel {pkg})", err=True)
+        raise typer.Exit(130)
+    return state
+
+
+def _auto_report(state: dict | None) -> None:
+    """The state on stdout, a summary on stderr, and the exit code of its status."""
+    out(state)
+    if state and (p := state.get("problem")):
+        typer.echo(f"{state['status']} at {state['stage']}: [{p['code']}] {p['detail']}" + (f"\nnext: {p['hint']}" if p.get("hint") else ""), err=True)
+    elif state and state["status"] == "completed":
+        o = state.get("outcome") or {}
+        typer.echo(f"completed: {o.get('report')}" + (f"; verdict {o['package_status']}" if o.get("package_status") else f"; {o.get('reproduced')} reproduced")
+                   + (f"; figures awaiting visual attestation: {', '.join(o['figures_pending'])}" if o.get("figures_pending") else ""), err=True)
+    raise typer.Exit(AUTO_EXIT.get(state["status"], 1) if state else 1)
+
+
+def _consent_asked(state: dict) -> bool:
+    """In a terminal, a pause for consent asks; a yes is consent for this pass only (never stored)."""
+    p = state.get("problem") or {}
+    if state["status"] != "paused" or p.get("code") != "execution_consent_required" or not (sys.stdin.isatty() and sys.stderr.isatty()):
+        return False
+    typer.echo(p["detail"], err=True)
+    return typer.confirm("Run it now?", default=False, err=True)
+
+
+def _auto_submit(pkg: str, body: dict, follow_: bool) -> None:
+    body = {k: v for k, v in body.items() if v is not None}
+    state = call("POST", f"/packages/{pkg}/automation", body)
+    if not follow_:
+        out(state)
+        return
+    while _consent_asked(state := _auto_wait(pkg, state)):
+        state = call("POST", f"/packages/{pkg}/automation", body | {"action": "resume", "allow_execution": True})
+    _auto_report(state)
+
+
+def _auto_body(action: str, mode: Optional[str], allow_execution: bool, extraction, template, llm_profile, llm_model, agent_profile, agent_model) -> dict:
+    return {"action": action, "mode": mode, "allow_execution": allow_execution, "extraction": extraction, "template": template,
+            "llm_profile": llm_profile, "llm_model": llm_model, "agent_profile": agent_profile, "agent_model": agent_model}
+
+
+_EXEC_HELP = "consent to run the analysis (twice; original code in the OS sandbox) in this pass; without it the workflow pauses before the run " \
+             "(and asks, in a terminal)"
+
+
+@auto.command("start")
+def automation_start(pkg: str, mode: str = typer.Option("full", help="full (to the local report) or review-targets (stop after the targets)"),
+                     allow_execution: bool = typer.Option(False, "--allow-execution", help=_EXEC_HELP),
+                     extraction: Optional[str] = typer.Option(None, help="extraction to extract targets and actions from, if there are several"),
+                     template: Optional[str] = typer.Option(None, help="master-script template for a new script (default python)"),
+                     llm_profile: Optional[str] = None, llm_model: Optional[str] = None, agent_profile: Optional[str] = None, agent_model: Optional[str] = None,
+                     follow_: bool = typer.Option(True, "--follow/--detach", help="wait for it to stop (pause, completion, failure)")):
+    """Start the automated workflow on a package that has its paper (parsed) and inputs."""
+    if mode not in ("full", "review-targets"):
+        raise typer.BadParameter("mode is full or review-targets")
+    _auto_submit(pkg, _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, llm_profile, llm_model, agent_profile, agent_model), follow_)
+
+
+@auto.command("resume")
+def automation_resume(pkg: str, allow_execution: bool = typer.Option(False, "--allow-execution", help=_EXEC_HELP),
+                      extraction: Optional[str] = None, template: Optional[str] = None, llm_profile: Optional[str] = None, llm_model: Optional[str] = None,
+                      agent_profile: Optional[str] = None, agent_model: Optional[str] = None,
+                      follow_: bool = typer.Option(True, "--follow/--detach", help="wait for it to stop (pause, completion, failure)")):
+    """Continue a paused, interrupted, failed or cancelled workflow, with the package as it is now (e.g. the reviewed targets)."""
+    _auto_submit(pkg, _auto_body("resume", None, allow_execution, extraction, template, llm_profile, llm_model, agent_profile, agent_model), follow_)
+
+
+@auto.command("status")
+def automation_status(pkg: str):
+    """The workflow's state (JSON), with the exit code of its status (0 completed, 3 paused, 1 otherwise or never started)."""
+    _auto_report(call("GET", f"/packages/{pkg}/automation"))
+
+
+@auto.command("cancel")
+def automation_cancel(pkg: str):
+    """Cancel a running workflow (and its job), or discard a stopped one's record so a new one can start. Files are not changed."""
+    out(call("DELETE", f"/packages/{pkg}/automation"))
 
 
 @app.command("verdict")

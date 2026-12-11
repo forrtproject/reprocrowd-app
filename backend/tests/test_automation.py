@@ -1,0 +1,420 @@
+"""The automated workflow (POST/GET/DELETE …/automation): both tracks, both modes, pauses, resume, retries and failures.
+Offline: the fake LLM and agent of the paper scenario, synthetic author code."""
+import json
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from reprocrowd import automation, jobs
+from test_original_code_e2e import cell, py, writes
+from test_original_code_stage1 import add_inputs, spec, target
+
+HERE = Path(__file__).parent
+FIXTURES = HERE / "fixtures"
+EXE = sys.executable.replace("\\", "/")
+
+
+def _p(path: Path) -> str:
+    return path.resolve().as_posix()
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    agent = lambda name, mode, extra="": (f'[agent.profiles.{name}]\nargv = ["{EXE}", "{_p(HERE / "fake_agent.py")}", "{mode}"{extra}]\n'
+                                          f'events = "claude-stream-json"\ntimeout_s = 30\n')
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(
+        f'[server]\nregistry = "{_p(tmp_path / "registry.json")}"\n[openalex]\napi_key = ""\n'
+        f'[llm]\ndefault_profile = "scenario"\n[llm.profiles.scenario]\nargv = ["{EXE}", "{_p(HERE / "fake_llm.py")}", "scenario"]\ntimeout_s = 30\n'
+        f'[llm.profiles.fail]\nargv = ["{EXE}", "{_p(HERE / "fake_llm.py")}", "fail"]\ntimeout_s = 30\n'
+        '[agent]\ndefault_profile = "python"\n'
+        + agent("python", "python-ok", ', "--tools", "{tools}"') + agent("fail", "fail", ', "--tools", "{tools}"')
+        + agent("slow", "slow", ', "--tools", "{tools}"') + agent("noexec", "python-ok"))
+    monkeypatch.setenv("REPROCROWD_CONFIG", str(cfg))
+    from reprocrowd.config import settings
+
+    settings.cache_clear()
+    from reprocrowd.api.app import app
+
+    with TestClient(app) as c:
+        yield c
+    settings.cache_clear()
+
+
+def new_package(client, tmp_path, name="pkg", track="recreation", paper=True, data=True) -> str:
+    r = client.post("/v1/packages", json={"path": str(tmp_path / name), "track": track})
+    assert r.status_code == 201, r.text
+    url = f"/v1/packages/{r.json()['id']}"
+    if paper:
+        assert client.post(url + "/fulltexts", json={"path": str(FIXTURES / "scenario.jats.xml")}).status_code == 201
+        assert client.post(url + "/extractions", json={"method": "parse", "fulltext": "ft-scenario-jats"}).status_code == 201
+    if data:
+        assert client.post(url + "/inputs", json={"path": str(FIXTURES / "data.csv")}).status_code == 201
+    return url
+
+
+def post(client, url, expect=202, **body):
+    r = client.post(url + "/automation", json=body)
+    assert r.status_code == expect, r.text
+    return r.json()
+
+
+def settle(client, url, timeout=90) -> dict:
+    """The state once the pass stopped running (paused, completed, failed …)."""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        s = client.get(url + "/automation").json()
+        if s and s["status"] != "running":
+            return s
+        time.sleep(0.05)
+    raise TimeoutError(url)
+
+
+def runs(client, url, kind):
+    return client.get(f"{url}/{kind}/runs").json()
+
+
+def job_types(client, url):
+    return [(j["type"], j["status"]) for j in client.get(url + "/jobs").json()]
+
+
+# ---------- recreation ----------
+
+
+def test_recreation_full_run_needs_consent_and_reaches_the_report(client, tmp_path):
+    url = new_package(client, tmp_path)
+    assert client.get(url + "/automation").json() is None
+    first = post(client, url, action="start", mode="full")
+    assert first["status"] == "running" and first["mode"] == "full"
+    s = settle(client, url)
+    assert (s["status"], s["stage"], s["problem"]["code"], s["problem"]["place"]) == ("paused", "consent", "execution_consent_required", "run")
+    # targets, actions, script and editing-only code generation happened; nothing was run
+    assert len(runs(client, url, "targets")) == 1 and len(runs(client, url, "actions")) == 1
+    assert job_types(client, url) == [("codegen", "succeeded")]
+    codegen = client.get(url + "/jobs").json()[0]
+    assert codegen["request"]["allow_exec"] is False and codegen["request"]["exec_restriction"] == "tool_allowlist"
+    root = Path(client.get(url).json()["path"])
+    assert "allow_execution" not in (root / "jobs" / "automation.json").read_text()  # consent is never stored
+    # a second start while paused is refused; resume needs consent again
+    assert client.post(url + "/automation", json={"action": "start"}).json()["code"] == "automation_paused"
+    post(client, url, action="resume", allow_execution=True)
+    s = settle(client, url)
+    assert s["status"] == "completed", s
+    assert (s["outcome"]["report"], s["outcome"]["run_status"], s["outcome"]["matched"]) == ("report.html", "succeeded", 3)
+    run = client.get(url + "/jobs/" + s["outcome"]["run_job"]).json()
+    assert run["request"]["runs"] == 2 and run["result"]["determinism"]["status"] == "identical"
+    # nothing was extracted twice, nothing deposited or archived
+    assert len(runs(client, url, "targets")) == 1 and len(runs(client, url, "actions")) == 1
+    assert job_types(client, url) == [("codegen", "succeeded"), ("run", "succeeded")]
+    m = client.get(url + "/manifest").json()
+    assert {r["name"] for r in m["resources"]} >= {"report", "comparison"} and not m["reprocrowd"].get("archive")
+    assert "automation" not in {r["name"] for r in m["resources"]}  # bookkeeping, not a resource
+
+
+def test_review_mode_stops_before_actions_and_resumes_with_edited_targets(client, tmp_path):
+    url = new_package(client, tmp_path)
+    post(client, url, action="start", mode="review_targets")
+    s = settle(client, url)
+    assert (s["status"], s["stage"], s["problem"]["code"], s["problem"]["place"]) == ("paused", "review", "targets_review", "targets")
+    assert runs(client, url, "actions") == [] and job_types(client, url) == []
+    assert not (Path(client.get(url).json()["path"]) / "analysis.py").exists()
+    # the person edits: disables one target
+    targets = client.get(url + "/targets").json()
+    assert len(targets) == 3
+    assert client.patch(url + "/targets/T003", json={"disabled": True}, headers={"Content-Type": "application/merge-patch+json"}).status_code == 200
+    # a repeated start (a retry, a second click) gets the pause, never passes it
+    assert client.post(url + "/automation", json={"action": "start", "mode": "review_targets"}).json()["code"] == "automation_paused"
+    resumed = post(client, url, action="resume", allow_execution=True)
+    assert resumed["review_resumed_at"]
+    s = settle(client, url)
+    assert s["status"] == "completed", s
+    frozen = json.loads((Path(client.get(url).json()["path"]) / "results_schema.json").read_text())
+    assert [t["id"] for t in frozen["results"]] == ["T001", "T002"]
+    assert len(runs(client, url, "targets")) == 1  # the disabled target was not extracted again
+
+
+def test_no_extraction_and_ambiguous_source_and_missing_data(client, tmp_path):
+    url = new_package(client, tmp_path, paper=False)
+    post(client, url, action="start")
+    s = settle(client, url)
+    assert (s["status"], s["problem"]["code"], s["problem"]["place"]) == ("paused", "source_missing", "inputs")
+    assert "rc fulltext add" in s["problem"]["hint"]
+    assert client.delete(url + "/automation").json() is None  # discard the record
+    client.post(url + "/fulltexts", json={"path": str(FIXTURES / "scenario.jats.xml")})
+    client.post(url + "/extractions", json={"method": "parse", "fulltext": "ft-scenario-jats"})
+    client.post(url + "/extractions", json={"method": "parse", "fulltext": "ft-scenario-jats", "name": "ex-second"})
+    post(client, url, action="start")
+    s = settle(client, url)
+    assert (s["problem"]["code"], sorted(s["problem"]["data"]["extractions"])) == ("source_ambiguous", ["ex-scenario-jats", "ex-second"])
+    post(client, url, action="resume", extraction="ex-scenario-jats", mode="review_targets")
+    s = settle(client, url)
+    assert (s["mode"], s["problem"]["code"]) == ("full", "execution_consent_required")
+    assert runs(client, url, "targets")[0]["request"]["extraction"] == "ex-scenario-jats"
+
+    nodata = new_package(client, tmp_path, name="nodata", data=False)
+    post(client, nodata, action="start")
+    assert settle(client, nodata)["problem"]["code"] == "inputs_missing"
+
+
+def test_emptied_targets_are_not_extracted_again(client, tmp_path):
+    url = new_package(client, tmp_path)
+    post(client, url, action="start", mode="review_targets")
+    settle(client, url)
+    run = runs(client, url, "targets")[0]["id"]
+    assert client.patch(f"{url}/targets/runs/{run}", json={"disabled": True}, headers={"Content-Type": "application/merge-patch+json"}).status_code == 200
+    post(client, url, action="resume")
+    s = settle(client, url)
+    assert (s["status"], s["problem"]["code"], s["problem"]["data"]["fresh"]) == ("paused", "targets_empty", False)
+    assert len(runs(client, url, "targets")) == 1
+
+
+def test_failed_extraction_appends_nothing_and_retry_extracts_once(client, tmp_path):
+    url = new_package(client, tmp_path)
+    post(client, url, action="start", llm_profile="fail")
+    s = settle(client, url)
+    assert (s["status"], s["problem"]["code"], s["stage"]) == ("failed", "llm_call_failed", "targets")
+    assert runs(client, url, "targets") == []
+    post(client, url, action="resume", mode="review_targets")  # resume keeps the pass's mode (full), with the working profile
+    s = settle(client, url)
+    assert s["mode"] == "full" and s["problem"]["code"] == "execution_consent_required"
+    assert len(runs(client, url, "targets")) == 1
+
+
+def test_duplicate_submit_is_refused_atomically(client, tmp_path):
+    url = new_package(client, tmp_path)
+    post(client, url, action="start", mode="full", agent_profile="slow")
+    deadline = time.monotonic() + 30
+    while client.get(url + "/automation").json()["stage"] != "codegen" and time.monotonic() < deadline:
+        time.sleep(0.05)
+    again = client.post(url + "/automation", json={"action": "start"})
+    assert (again.status_code, again.json()["code"]) == (409, "automation_running")
+    again = client.post(url + "/automation", json={"action": "resume"})
+    assert again.json()["code"] == "automation_running"
+    # cancel: the job is cancelled and the pass stops
+    cancelled = client.delete(url + "/automation").json()
+    assert cancelled["cancel_requested"]
+    s = settle(client, url)
+    assert s["status"] == "cancelled" and job_types(client, url) == [("codegen", "cancelled")]
+    assert len(runs(client, url, "targets")) == 1 and len(runs(client, url, "actions")) == 1
+
+
+def test_codegen_failure_and_unenforceable_profile_stop(client, tmp_path):
+    url = new_package(client, tmp_path)
+    post(client, url, action="start", agent_profile="noexec")
+    s = settle(client, url)
+    assert (s["status"], s["problem"]["code"], s["problem"]["place"]) == ("paused", "exec_restriction_unsupported", "settings")
+    assert job_types(client, url) == []  # never silently given command execution
+    post(client, url, action="resume", agent_profile="fail")
+    s = settle(client, url)
+    assert (s["status"], s["problem"]["code"], s["problem"]["place"]) == ("failed", "codegen_failed", "codegen")
+    assert job_types(client, url) == [("codegen", "failed")]
+    # resume with consent but the failed stage is retried, not skipped to the run
+    post(client, url, action="resume", agent_profile="python", allow_execution=True)
+    assert settle(client, url)["status"] == "completed"
+    assert job_types(client, url) == [("codegen", "failed"), ("codegen", "succeeded"), ("run", "succeeded")]
+
+
+def test_missing_and_edited_stale_script(client, tmp_path):
+    url = new_package(client, tmp_path)
+    root = Path(client.get(url).json()["path"])
+    post(client, url, action="start", allow_execution=True)
+    assert settle(client, url)["status"] == "completed"
+    # an implemented script whose targets changed is neither kept nor overwritten
+    assert client.patch(url + "/targets/T003", json={"disabled": True}, headers={"Content-Type": "application/merge-patch+json"}).status_code == 200
+    implemented = (root / "analysis.py").read_text()
+    post(client, url, action="start", allow_execution=True)
+    s = settle(client, url)
+    assert (s["status"], s["problem"]["code"], s["problem"]["data"]["targets_changed"]) == ("paused", "script_stale", True)
+    assert "analysis.py" in s["problem"]["data"]["files"] and (root / "analysis.py").read_text() == implemented
+    # undoing the change makes the script current again: it is reused, no new code generation
+    client.delete(url + "/targets/T003/edit")
+    post(client, url, action="resume", allow_execution=True)
+    assert settle(client, url)["status"] == "completed"
+    assert [t for t, _ in job_types(client, url)].count("codegen") == 1
+    # a missing master script is generated and implemented again
+    other = new_package(client, tmp_path, name="other")
+    oroot = Path(client.get(other).json()["path"])
+    post(client, other, action="start")
+    assert settle(client, other)["problem"]["code"] == "execution_consent_required"
+    (oroot / "analysis.py").unlink()
+    post(client, other, action="resume")
+    s = settle(client, other)
+    assert s["problem"]["code"] == "execution_consent_required" and "TODO(LLM):" not in (oroot / "analysis.py").read_text()
+    assert job_types(client, other) == [("codegen", "succeeded"), ("codegen", "succeeded")]
+
+
+def test_restart_reads_as_interrupted_and_resumes_explicitly(client, tmp_path):
+    url = new_package(client, tmp_path)
+    post(client, url, action="start", mode="review_targets")
+    settle(client, url)
+    from reprocrowd.package import Registry
+
+    pkg = Registry().get(url.rsplit("/", 1)[1])
+    state = automation._load(pkg)
+    automation._save(pkg, state.model_copy(update={"status": "running", "stage": "codegen", "problem": None}))  # the service died mid-pass
+    s = client.get(url + "/automation").json()
+    assert (s["status"], s["problem"]["code"]) == ("interrupted", "automation_interrupted")
+    assert json.loads(pkg.path(automation.FILE).read_text())["status"] == "running"  # GET writes nothing
+    assert client.post(url + "/automation", json={"action": "start"}).json()["code"] == "automation_paused"
+    post(client, url, action="resume")
+    assert settle(client, url)["problem"]["code"] == "targets_review"  # resuming an interrupted pass doesn't pass the review
+
+
+def test_run_failure_stops_without_a_report(client, tmp_path):
+    url = new_package(client, tmp_path)
+    root = Path(client.get(url).json()["path"])
+    post(client, url, action="start")
+    settle(client, url)
+    (root / "analysis.py").write_text("raise SystemExit('broken on purpose')\n")
+    client.post(url + ":sync")
+    post(client, url, action="resume", allow_execution=True)
+    s = settle(client, url)
+    assert (s["status"], s["problem"]["code"]) == ("failed", "run_failed") and not (root / "report.html").exists()
+
+
+# ---------- original code ----------
+
+
+@pytest.fixture
+def sandboxed(monkeypatch):
+    """The automated precheck passes; runs record themselves as confined (confinement itself is tested in test_sandbox)."""
+    from reprocrowd import original_code_run
+    from reprocrowd.config import settings
+
+    monkeypatch.setattr(automation, "isolation_ready", lambda: (True, "test"))
+    monkeypatch.setattr(settings(), "run_enforce_sandbox", False)
+    real = original_code_run._isolation
+    monkeypatch.setattr(original_code_run, "_isolation", lambda meta, clean: real(meta, clean).model_copy(update={"confined": True}))
+
+
+def original(client, tmp_path, code="1.23", expected="1.23", configure=True, name="orig", script=None):
+    url = new_package(client, tmp_path, name=name, track="original_code", data=False)
+    from reprocrowd.package import Registry
+
+    pkg = Registry().get(url.rsplit("/", 1)[1])
+    add_inputs(client, pkg, tmp_path, {"a.py": script or writes(res__csv=f"n\n{code}\n")}, name=name)
+    assert client.post(url + "/targets", json=target(expected)).status_code == 201
+    if configure:
+        put = client.put(url + "/original-code", json=spec(author_root=f"inputs/{name}", entrypoints=[py()],
+                                                           mappings=[cell(author="llm", confirmed_by="Tester")]))
+        assert put.status_code == 201, put.text
+    return url, pkg
+
+
+def test_original_code_full_run_writes_report_and_verdict(client, tmp_path, sandboxed):
+    url, pkg = original(client, tmp_path)
+    post(client, url, action="start", allow_execution=True)
+    s = settle(client, url)
+    assert s["status"] == "completed", s
+    assert (s["outcome"]["package_status"], s["outcome"]["run_status"]) == ("reproduced_original", "succeeded")
+    run = client.get(url + "/jobs/" + s["outcome"]["run_job"]).json()
+    assert run["request"]["runs"] == 2 and not run["request"].get("allow_unconfined")
+    assert json.loads(pkg.path("verdict.json").read_text())["package_status"] == "reproduced_original"
+    assert runs(client, url, "targets") == []  # manual targets were kept, nothing extracted
+
+
+def test_original_code_failed_attempt_still_gets_a_report(client, tmp_path, sandboxed):
+    url, pkg = original(client, tmp_path, script="raise SystemExit(3)\n")
+    post(client, url, action="start", allow_execution=True)
+    s = settle(client, url)
+    assert s["status"] == "completed", s
+    assert s["outcome"]["run_status"] == "failed" and s["outcome"]["package_status"] in ("blocked", "inconclusive", "failed_reproduction")
+    assert pkg.path("report.html").exists() and json.loads(pkg.path("verdict.json").read_text())["package_status"] == s["outcome"]["package_status"]
+
+
+def test_original_code_setup_review_and_mapping_approval(client, tmp_path, sandboxed):
+    url, pkg = original(client, tmp_path, configure=False)
+    post(client, url, action="start", mode="review_targets")
+    s = settle(client, url)
+    assert s["problem"]["code"] == "targets_review"
+    post(client, url, action="resume")
+    s = settle(client, url)
+    assert (s["status"], s["problem"]["code"], s["problem"]["place"]) == ("paused", "original_code_setup_required", "original_code")
+    assert pkg.path("results_schema.json").exists()  # targets frozen and ready
+    put = client.put(url + "/original-code", json=spec(author_root="inputs/orig", entrypoints=[py()], mappings=[cell(author="llm", confirmed_by="Tester")]))
+    assert put.status_code == 201 and put.json()["mappings"][0]["confirmed_by"] == "Tester"
+    post(client, url, action="resume")
+    assert settle(client, url)["problem"]["code"] == "execution_consent_required"
+    # an edited target invalidates the confirmation: an actionable mapping review, never a fabricated approval
+    assert client.patch(url + "/targets/T001", json={"description": "mean RT (ms)"}, headers={"Content-Type": "application/merge-patch+json"}).status_code == 200
+    post(client, url, action="resume", allow_execution=True)
+    s = settle(client, url)
+    assert (s["status"], s["problem"]["code"], s["problem"]["data"]["targets"]) == ("paused", "mapping_review_required", ["T001"])
+    assert client.get(url + "/original-code").json()["mappings"][0]["confirmed_by"] is None
+    assert job_types(client, url) == []
+    # resuming without re-confirming runs, and the verdict reports the unconfirmed mapping honestly
+    post(client, url, action="resume", allow_execution=True)
+    s = settle(client, url)
+    assert s["status"] == "completed" and any("unconfirmed" in w for w in s["warnings"])
+    v = json.loads(pkg.path("verdict.json").read_text())
+    assert v["claims"][0]["status"] == "unverifiable_blocked" and v["claims"][0]["blocker_code"] == "unconfirmed_mapping"
+
+
+def test_original_code_refuses_without_enforced_sandbox(client, tmp_path, monkeypatch):
+    from reprocrowd import sandbox
+    from reprocrowd.config import settings
+
+    url, pkg = original(client, tmp_path)
+    monkeypatch.setattr(settings(), "run_enforce_sandbox", False)
+    post(client, url, action="start", allow_execution=True)
+    s = settle(client, url)
+    assert (s["status"], s["problem"]["code"], s["problem"]["place"]) == ("paused", "isolation_unavailable", "run")
+    assert "enforce_sandbox" in s["problem"]["detail"] and job_types(client, url) == []
+    monkeypatch.setattr(settings(), "run_enforce_sandbox", True)
+    unavailable = sandbox.SandboxCapability("windows", "none", False, False, "Windows has no OS sandbox yet.")
+    monkeypatch.setattr(sandbox, "probe_sandbox", lambda: unavailable)
+    post(client, url, action="resume", allow_execution=True)
+    s = settle(client, url)
+    assert s["problem"]["code"] == "isolation_unavailable" and "Windows" in s["problem"]["detail"] and job_types(client, url) == []
+
+
+def test_original_code_in_a_real_sandbox(client, tmp_path):
+    from reprocrowd import sandbox
+
+    if not sandbox.probe_sandbox().available:
+        pytest.skip("no OS sandbox on this machine")
+    url, _ = original(client, tmp_path)
+    post(client, url, action="start", allow_execution=True)
+    s = settle(client, url, timeout=120)
+    assert (s["status"], s["outcome"]["package_status"]) == ("completed", "reproduced_original"), s
+
+
+# ---------- rc automation ----------
+
+
+def test_cli_follows_pauses_and_completes_with_exit_codes(client, tmp_path, monkeypatch):
+    import typer
+    from typer.testing import CliRunner
+
+    from reprocrowd import cli
+
+    def call(method, path, body=None, **kw):
+        r = client.request(method, "/v1" + path, json=body)
+        if r.status_code >= 400:
+            typer.echo(f"error {r.status_code} {r.json()['code']}", err=True)
+            raise typer.Exit(1)
+        return r.json()
+
+    monkeypatch.setattr(cli, "call", call)
+    url = new_package(client, tmp_path)
+    pid = url.rsplit("/", 1)[1]
+    runner = CliRunner()
+    r = runner.invoke(cli.app, ["automation", "start", pid, "--mode", "review-targets"])
+    assert r.exit_code == 3, r.output
+    state = json.loads(r.stdout)
+    assert (state["status"], state["problem"]["code"]) == ("paused", "targets_review")
+    assert "next: Review: rc target list" in r.stderr
+    r = runner.invoke(cli.app, ["automation", "start", pid])
+    assert r.exit_code == 1 and "automation_paused" in r.stderr
+    r = runner.invoke(cli.app, ["automation", "resume", pid])  # not a terminal: no question, pauses for consent
+    assert r.exit_code == 3 and json.loads(r.stdout)["problem"]["code"] == "execution_consent_required"
+    r = runner.invoke(cli.app, ["automation", "resume", pid, "--allow-execution"])
+    assert r.exit_code == 0, r.output
+    assert json.loads(r.stdout)["outcome"]["report"] == "report.html" and "completed: report.html; 3/3 reproduced" in r.stderr
+    r = runner.invoke(cli.app, ["automation", "status", pid])
+    assert r.exit_code == 0 and json.loads(r.stdout)["status"] == "completed"
+    r = runner.invoke(cli.app, ["automation", "cancel", pid])
+    assert r.exit_code == 0 and client.get(url + "/automation").json() is None

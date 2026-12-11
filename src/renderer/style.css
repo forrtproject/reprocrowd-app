@@ -520,6 +520,8 @@ body.view-library .lib-header { padding-right: 96px; }
 .track-choices { border: 1px solid var(--border); border-radius: 8px; margin: 4px 0; padding: 8px 10px 10px; }
 .track-choices .hint { margin: 2px 0 6px 20px; }
 .track-choices .hint:last-child { margin-bottom: 0; }
+.auto-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 6px; }
+.auto-modes legend { padding: 0 4px; }
 .sandbox-setting { border-top: 1px solid var(--line-soft); padding-top: 8px; }
 .sandbox-setting .hint { margin: 4px 0; }
 .original-note { background: var(--accent-soft); border-left: 3px solid var(--accent-line); margin: 8px 0; padding: 8px 10px; }

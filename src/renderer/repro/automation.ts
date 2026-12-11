@@ -1,0 +1,163 @@
+// The automated workflow, shown on the Inputs step: the same backend coordinator as `rc automation` (POST/GET/DELETE
+// …/automation). It runs the existing steps in the backend up to the local report and pauses where a person is needed;
+// this card starts it, shows its progress, takes the person to the step where they can act, and resumes it. Consent to
+// run the analysis is asked for each start or resume and never stored. (The problem's `hint` names rc commands, for the
+// CLI; here the step button stands in for it.)
+import { cliModel, pkg } from "../api";
+import type { AutomationMode, AutomationPlace, AutomationRequest, AutomationState } from "../types";
+import { choose, esc, showError } from "../util";
+import type { Wizard } from "./wizard";
+
+/** The wizard step where the person acts on a pause (the steps are the same for both tracks; step 3 is Original code there). */
+const STEP: Partial<Record<AutomationPlace, number>> = { inputs: 0, targets: 1, actions: 2, script: 3, original_code: 3, codegen: 4, run: 5, report: 6 };
+const STAGES: Record<AutomationState["stage"], string> = {
+  prerequisites: "checking the package", targets: "extracting targets", review: "targets ready", actions: "extracting the analysis plan",
+  script: "writing the master script", codegen: "implementing the script (coding agent, editing only)", setup: "checking the authors' code set-up",
+  mappings: "checking the mappings", consent: "ready to run", run: "running the analysis", report: "writing the report", done: "done",
+};
+const STATUS: Record<AutomationState["status"], [string, string]> = {
+  running: ["running", "job-running"], paused: ["needs you", "warn-badge"], completed: ["completed", "ok-badge"],
+  failed: ["failed", "warn-badge"], cancelled: ["cancelled", ""], interrupted: ["interrupted", "warn-badge"],
+};
+
+export class AutomationPanel {
+  state: AutomationState | null = null;
+  private mode: AutomationMode = "full";
+  private busy = false;
+
+  constructor(private w: Wizard) {}
+
+  get running() {
+    return this.state?.status === "running";
+  }
+
+  async load() {
+    this.state = await pkg.get<AutomationState | null>("/automation");
+  }
+
+  /** While a pass runs: refresh, and when it stops, take the person to where they can act (or to the report). */
+  async poll() {
+    if (!this.running) return;
+    const before = this.state;
+    await this.load();
+    if (this.running) return JSON.stringify(before) === JSON.stringify(this.state) ? undefined : this.w.draw();
+    const s = this.state;
+    if (!s || !before) return this.w.render();
+    const place = s.status === "completed" ? "report" : s.problem?.place;
+    const step = s.status === "paused" && s.problem?.code !== "execution_consent_required" || s.status === "completed" ? STEP[place ?? "inputs"] : undefined;
+    this.w.setStatus(s.status === "completed" ? "Automated workflow: the report is ready" : `Automated workflow ${STATUS[s.status][0]}: ${s.problem?.detail ?? ""}${step ? " Resume it in step 1 (Inputs) when you're done." : ""}`,
+      s.status === "failed" || s.status === "interrupted" ? "error" : "info");
+    if (step !== undefined && step !== this.w.step) return this.w.go(step);
+    return this.w.render();
+  }
+
+  private request(action: AutomationRequest["action"], allow: boolean): AutomationRequest {
+    const st = this.w.app.state;
+    return {
+      action, ...(action === "start" ? { mode: this.mode } : {}), allow_execution: allow, extraction: this.w.app.jats() || undefined,
+      llm_profile: st.llmProfile || undefined, llm_model: st.llmModel ? cliModel(st.llmModel) : undefined,
+      agent_profile: st.agentProfile || undefined, agent_model: st.agentModel ? cliModel(st.agentModel) : undefined,
+    };
+  }
+
+  /** Consent for this pass: run when the workflow reaches the analysis, or stop there and ask again. null: not started. */
+  private async consent(atRun: boolean): Promise<boolean | null> {
+    const what = this.w.originalCode
+      ? "runs the authors' code unchanged, twice, in the OS sandbox on this computer"
+      : "runs the generated analysis script twice on this computer (the network is blocked; the script is not otherwise confined)";
+    const text = atRun
+      ? `<p>The workflow is ready to run the analysis. It ${what}.</p><p>Only continue if you trust the inputs.</p>`
+      : `<p>The workflow uses the extraction and coding-agent settings of steps 2 and 5, writes nothing outside the package, and ends with the local report. Sharing and deposits stay with you.</p>
+         <p>When it reaches the analysis, it ${what}. Allow that now, or have it stop there and ask you.</p>`;
+    const choice = await choose("Automated workflow", text, atRun
+      ? [["cancel", "Cancel"], ["run", "Allow and run", "primary"]]
+      : [["cancel", "Cancel"], ["ask", "Ask before running"], ["run", "Allow running", "primary"]]);
+    return choice === "run" ? true : choice === "ask" ? false : null;
+  }
+
+  private async submit(action: AutomationRequest["action"]) {
+    const atRun = action === "resume" && this.state?.problem?.code === "execution_consent_required";
+    const needsAsk = !(action === "start" && this.mode === "review_targets");
+    const allow = needsAsk ? await this.consent(atRun) : false;
+    if (allow === null) return;
+    await this.act(action === "start" ? "Starting the automated workflow" : "Resuming the automated workflow", async () => {
+      this.state = await pkg.post<AutomationState>("/automation", this.request(action, allow));
+    });
+  }
+
+  private async act(label: string, fn: () => Promise<void>) {
+    this.busy = true;
+    this.w.draw();
+    try {
+      await fn();
+    } catch (e) {
+      showError(label, e);
+      await this.load().catch(() => {});
+    } finally {
+      this.busy = false;
+      this.w.draw();
+      this.w.repoll();
+    }
+  }
+
+  html(): string {
+    const s = this.state;
+    const original = this.w.originalCode;
+    const [label, cls] = s ? STATUS[s.status] : ["", ""];
+    const head = `<div class="card-head"><h3>Automated workflow</h3>${s ? `<span class="badge ${cls}">${esc(label)}</span>` : ""}</div>`;
+    const off = this.busy ? "disabled" : "";
+    if (s?.status === "running") {
+      const job = s.job ? ` <span class="muted small">job ${esc(s.job)}</span>` : "";
+      const where = s.stage === "codegen" ? 4 : s.stage === "run" ? 5 : undefined;
+      return `<div class="card auto-card" id="auto-card">${head}
+        <p role="status">⏳ ${esc(STAGES[s.stage])}…${job}${s.cancel_requested ? " <b>Cancelling</b> (an extraction in progress finishes first)" : ""}</p>
+        <div class="auto-actions">${where !== undefined ? `<button id="auto-show">Show progress</button>` : ""}<button id="auto-cancel" ${off || (s.cancel_requested ? "disabled" : "")}>Cancel</button></div>
+      </div>`;
+    }
+    if (s && s.status !== "completed") {
+      const p = s.problem;
+      const step = p?.place ? STEP[p.place] : undefined;
+      const consent = p?.code === "execution_consent_required";
+      return `<div class="card auto-card" id="auto-card">${head}
+        <div class="${s.status === "paused" ? "warn-soft" : "warn"}" role="alert"><p>${esc(p?.detail ?? "Stopped.")}</p>${p?.place === "settings" ? `<p class="hint">Change the profile in step 2 or 5, or in ⚙ Settings, then resume.</p>` : ""}</div>
+        ${s.warnings.map((x) => `<p class="hint">${esc(x)}</p>`).join("")}
+        <div class="auto-actions">
+          ${step !== undefined && step !== 0 ? `<button id="auto-go" data-step="${step}">Go to ${esc(this.w.steps[step].title)}</button>` : ""}
+          <button id="auto-resume" class="primary" ${off}>${consent ? "Allow and run…" : "Resume"}</button>
+          <button id="auto-discard" ${off} title="Forget this paused workflow (the package's files stay as they are)">Discard</button>
+        </div>
+        <p class="hint">Resuming uses the package as it is now, including your edits.</p>
+      </div>`;
+    }
+    const o = s?.outcome;
+    const done = s && o ? `<p class="ok" role="status">✓ Local report written${o.package_status ? ` · verdict: ${esc(o.package_status.replaceAll("_", " "))}` : o.reproduced ? ` · ${esc(o.reproduced)} reproduced` : ""}${o.run_status && o.run_status !== "succeeded" ? ` · the run ${esc(o.run_status)}` : ""}.</p>
+      ${o.figures_pending.length ? `<p class="hint">Figures awaiting your visual check (step 6): ${o.figures_pending.map(esc).join(", ")}</p>` : ""}
+      ${s.warnings.map((x) => `<p class="hint">${esc(x)}</p>`).join("")}
+      <div class="auto-actions"><button id="auto-report" class="primary">Open the report</button></div>` : "";
+    const radio = (m: AutomationMode, title: string, hint: string) =>
+      `<label><input type="radio" name="auto-mode" value="${m}" ${this.mode === m ? "checked" : ""} ${off} /> <b>${title}</b></label><p class="hint">${hint}</p>`;
+    return `<div class="card auto-card" id="auto-card">${head}${done}
+      <fieldset class="track-choices auto-modes"><legend class="small">${s ? "Run it again" : "Let ReproCrowd do the steps for you, up to the local report"}</legend>
+        ${radio("full", "Full run", original
+          ? "Extracts the targets if there are none, freezes them, then runs the authors' code twice in the OS sandbox and writes the report and verdict. Set up the authors' code in step 4 first; the workflow stops there if it isn't."
+          : "Extracts the targets and the analysis plan, writes the master script, lets the coding agent implement it (editing only), runs it twice and writes the report.")}
+        ${radio("review_targets", "Review targets first", "Stops after the targets so you can check and edit them in step 2; then resume here.")}
+      </fieldset>
+      <div class="auto-actions"><button id="auto-start" class="primary" ${off}>Start</button></div>
+      <p class="hint">It pauses whenever it needs you (missing inputs, set-up, review, consent to run). Interpretation, sharing and deposits stay manual.</p>
+    </div>`;
+  }
+
+  bind(body: HTMLElement) {
+    body.querySelectorAll<HTMLInputElement>('input[name="auto-mode"]').forEach((r) => r.addEventListener("change", () => (this.mode = r.value as AutomationMode)));
+    body.querySelector("#auto-start")?.addEventListener("click", () => this.submit("start").catch((e) => showError("Automated workflow", e)));
+    body.querySelector("#auto-resume")?.addEventListener("click", () => this.submit("resume").catch((e) => showError("Automated workflow", e)));
+    body.querySelector("#auto-cancel")?.addEventListener("click", () =>
+      this.act("Cancelling the automated workflow", async () => { await pkg.del("/automation"); await this.load(); }));
+    body.querySelector("#auto-discard")?.addEventListener("click", () =>
+      this.act("Discarding the automated workflow", async () => { await pkg.del("/automation"); await this.load(); }));
+    body.querySelector<HTMLButtonElement>("#auto-go")?.addEventListener("click", (e) => this.w.go(Number((e.currentTarget as HTMLButtonElement).dataset.step)));
+    body.querySelector("#auto-show")?.addEventListener("click", () => this.w.go(this.state?.stage === "run" ? 5 : 4));
+    body.querySelector("#auto-report")?.addEventListener("click", () => this.w.go(6));
+  }
+}
