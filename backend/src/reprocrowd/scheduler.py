@@ -130,7 +130,8 @@ def _force_paused(pkg: Package) -> None:
                 if item.state == "running":
                     _settle(item, "interrupted")
             if rec.status != "paused":
-                rec.status, rec.pause_reason, rec.resume_at = "paused", "restart", None
+                rec.status, rec.pause_reason = "paused", "restart"
+            rec.resume_at = None  # as in _reconcile: nothing resumes on its own after a restart
             batches.save(pkg, rec)
     except Exception:
         log.exception("pausing the batch of %s after a failed reconcile failed", pkg.root)
@@ -164,8 +165,9 @@ def _reconcile(pkg: Package) -> None:
         if rec.status == "stopping":
             batches.end(pkg, rec, "stopped")
         else:
-            if rec.status != "paused":  # one already paused keeps its reason (user, prepare_failed, usage_limit + resume_at)
-                rec.status, rec.pause_reason, rec.resume_at = "paused", "restart", None
+            if rec.status != "paused":  # one already paused keeps its reason (user, prepare_failed, usage_limit)
+                rec.status, rec.pause_reason = "paused", "restart"
+            rec.resume_at = None  # but not a resume time: after a restart nothing resumes until the user says so
             batches.save(pkg, rec)
 
 

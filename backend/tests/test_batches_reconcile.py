@@ -1,5 +1,7 @@
 """Service start (scheduler.startup): an already-paused batch keeps its reason, and a reconcile that fails part-way
 never leaves a batch "running" with no runner."""
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
 from reprocrowd import batches, jobs, scheduler, worktrees
@@ -18,6 +20,22 @@ def test_restart_keeps_a_user_pause(client, pkg, monkeypatch):
     scheduler.startup()
     b = client.get(f"{P}/batches/{bid}").json()
     assert (b["status"], b["pause_reason"]) == ("paused", "user"), b
+
+
+def test_restart_drops_a_usage_limit_resume_time(client, pkg, monkeypatch):
+    """A batch paused at the usage limit keeps that reason across a restart but not its resume time: nothing resumes on
+    its own after a restart (the spec's "comes back paused"), so the bar must not promise "resumes at …"."""
+    P, root, bid, b = _paused_during_c1(client, pkg, monkeypatch)
+    p = Registry().get(pkg)
+    with p.locked():
+        rec = batches.load(p, bid)
+        rec.pause_reason, rec.resume_at = "usage_limit", datetime.now(timezone.utc) + timedelta(hours=1)
+        batches.save(p, rec)
+    scheduler.shutdown()
+    jobs.stop_all(grace=2)
+    scheduler.startup()
+    b = client.get(f"{P}/batches/{bid}").json()
+    assert (b["status"], b["pause_reason"], b["resume_at"]) == ("paused", "usage_limit", None), b
 
 
 def _two_running(client, pkg):
