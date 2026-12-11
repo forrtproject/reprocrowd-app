@@ -186,17 +186,38 @@ def test_fingerprint_normalizes_whitespace_and_unicode():
     assert paper_export.digest(candidate.replace(".", "!")) != expected
 
 
+@pytest.mark.parametrize("outcome", ["stale", "redirect", "interrupted", "success"])
 @respx.mock
-def test_cli_archive_download_reports_api_refusal(tmp_path):
+def test_cli_archive_download_keeps_previous_file_on_failure(tmp_path, outcome):
     from typer.testing import CliRunner
 
     from reprocrowd.cli import app
 
     url = "http://backend.test/v1/packages/paper/archive"
     out = tmp_path / "paper.zip"
+    out.write_bytes(b"previous archive")
     respx.put(url).mock(return_value=httpx.Response(200, json={}))
-    respx.get(url).mock(return_value=httpx.Response(
-        409, json={"status": 409, "code": "archive_stale", "detail": "Recreate it before sharing."}))
+
+    class Interrupted(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b"partial archive"
+            raise httpx.ReadError("peer disconnected")
+
+    if outcome == "stale":
+        response = httpx.Response(409, json={"status": 409, "code": "archive_stale", "detail": "Recreate it before sharing."})
+        message = "error 409 archive_stale: Recreate it before sharing."
+    elif outcome == "redirect":
+        response = httpx.Response(302, headers={"Location": "http://backend.test/other"}, text="redirect")
+        message = "error 302: redirect"
+    elif outcome == "interrupted":
+        response = httpx.Response(200, stream=Interrupted())
+        message = "download interrupted: peer disconnected"
+    else:
+        response = httpx.Response(200, content=b"complete archive")
+        message = f"saved {out}"
+    respx.get(url).mock(return_value=response)
+
     result = CliRunner().invoke(app, ["--url", "http://backend.test/v1", "archive", "paper", "--download", str(out)])
-    assert result.exit_code == 1 and "error 409 archive_stale: Recreate it before sharing." in result.stderr
-    assert not out.exists()
+    assert result.exit_code == (0 if outcome == "success" else 1) and message in result.stderr
+    assert out.read_bytes() == (b"complete archive" if outcome == "success" else b"previous archive")
+    assert list(tmp_path.iterdir()) == [out]

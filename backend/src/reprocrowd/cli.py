@@ -9,7 +9,9 @@ from __future__ import annotations
 import json
 import os
 import sys
+from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Optional
 
 import httpx
@@ -59,7 +61,7 @@ def _unreachable(error: httpx.HTTPError) -> typer.Exit:
 
 
 def _check_response(response: httpx.Response) -> None:
-    if response.status_code < 400:
+    if response.is_success:
         return
     response.read()
     try:
@@ -839,14 +841,22 @@ def archive_cmd(pkg: str, download: Optional[Path] = typer.Option(None, help="al
     out(call("PUT", f"/packages/{pkg}/archive", timeout=None))
     if download:
         headers = {"Authorization": f"Bearer {_state['token']}"} if _state.get("token") else {}
-        try:
-            with httpx.stream("GET", f"{_state['url']}/packages/{pkg}/archive", headers=headers, timeout=None) as r:
+        with ExitStack() as stack:
+            try:
+                r = stack.enter_context(httpx.stream("GET", f"{_state['url']}/packages/{pkg}/archive", headers=headers, timeout=None))
+            except httpx.HTTPError as e:
+                raise _unreachable(e) from None
+            try:
                 _check_response(r)
-                with download.open("wb") as f:
-                    for chunk in r.iter_bytes():
-                        f.write(chunk)
-        except httpx.HTTPError as e:
-            raise _unreachable(e) from None
+                with TemporaryDirectory(dir=download.parent, prefix=".reprocrowd-") as tmp:
+                    partial = Path(tmp) / download.name
+                    with partial.open("wb") as f:
+                        for chunk in r.iter_bytes():
+                            f.write(chunk)
+                    partial.replace(download)
+            except httpx.HTTPError as e:
+                typer.echo(f"download interrupted: {e}", err=True)
+                raise typer.Exit(1) from None
         typer.echo(f"saved {download}", err=True)
 
 
