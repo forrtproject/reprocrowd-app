@@ -1113,14 +1113,14 @@ saving the configuration keeps them only while the translation, the original and
 
 ### ExtractionMapping
 
-Where one target's value is in the outputs of an entrypoint. A lookup, never code.
+How to extract a target from an entrypoint's output using selectors or a fixed predicate.
 
 | Field | Type | Req. | Description |
 |---|---|---|---|
 | `target_id` | string | yes |  |
 | `entrypoint` | string | yes |  |
 | `artifact_relpath` | string | yes | file the entrypoint writes, relative to the staged workspace |
-| `kind` | `"csv_cell"` \| `"tsv_cell"` \| `"csv_table"` \| `"tsv_table"` \| `"json_pointer"` \| `"xlsx_cell"` \| `"xlsx_table"` \| `"html_table"` \| `"log_regex"` \| `"rds_path"` \| `"figure_file"` | yes |  |
+| `kind` | `"csv_cell"` \| `"tsv_cell"` \| `"csv_table"` \| `"tsv_table"` \| `"json_pointer"` \| `"xlsx_cell"` \| `"xlsx_table"` \| `"html_table"` \| `"log_regex"` \| `"rds_path"` \| `"figure_file"` \| `"table_cells"` \| `"categorical_predicate"` | yes |  |
 | `selector` | object | yes |  |
 | `unit` | `"%"` \| `"proportion"` \| null |  |  |
 | `specification_status` | `"same"` \| `"different"` |  | default `same` |
@@ -1276,7 +1276,7 @@ exploratory comparison is kept apart from it, in comparison.json.
 | `type` | `"number"` \| `"categorical"` \| `"table"` \| `"figure"` | yes |  |
 | `status` | `"verified"` \| `"verified_within_rounding"` \| `"different_specification"` \| `"unverifiable_blocked"` \| `"failed_verification"` | yes |  |
 | `reason` | string | yes |  |
-| `match_basis` | `"exact"` \| `"rounded"` \| `"tie"` \| `"bound_satisfied"` \| `"categorical_exact"` \| `"figure_attested"` \| null |  | verified claims: how the value matches the printed one |
+| `match_basis` | `"exact"` \| `"rounded"` \| `"tie"` \| `"bound_satisfied"` \| `"categorical_exact"` \| `"categorical_predicate"` \| `"figure_attested"` \| null |  | verified claims: how the value matches the printed one |
 | `bound_satisfied` | boolean |  | the claim states a bound (p < .001), or a table contains one, and the value satisfies it; default `False` |
 | `provenance` | `"unmodified_author_code"` \| `"technical_adaptation"` \| `"code_correction"` \| `"translated"` \| `"reconstructed"` \| null |  | from the run and patch records of the entrypoint and everything upstream of it |
 | `entrypoint` | string \| null |  |  |
@@ -1284,7 +1284,7 @@ exploratory comparison is kept apart from it, in comparison.json.
 | `artifact_sha256` | string \| null |  |  |
 | `copied_from_workspace` | boolean |  | default `False` |
 | `blocker_code` | string \| null |  | unverifiable claims: why, as a code |
-| `observed_raw` | string \| null |  | the value as the authors' code wrote it |
+| `observed_raw` | string \| null |  | value from the authors' output or a label computed by a reviewed predicate |
 | `deviation` | number \| null |  | % deviation from the printed value, whatever the status |
 | `figure_attestation` | [FigureAttestation](#figureattestation) \| null |  |  |
 

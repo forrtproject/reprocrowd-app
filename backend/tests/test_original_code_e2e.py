@@ -167,6 +167,82 @@ def test_tables_and_text(confined, pkg_a, tmp_path):
     assert v["package_status"] == "failed_reproduction"
 
 
+def test_wide_table_maps_to_stacked_estimates_and_standard_errors(confined, pkg_a, tmp_path):
+    t = target([["", "Model 1"], ["Treatment", "1.20***"], ["", "(0.10)"], ["N", "30"]], type="table")
+    empty = target([["", "Model 1"], ["Treatment", ""], ["", ""], ["N", ""]], type="table")
+    selector = {"omit_header": True, "omit_row_labels": True, "cells": [
+        [{"row": "treatment", "col": "estimate"}],
+        [{"row": "treatment", "col": "se", "parenthesized": True}],
+        [{"row": "treatment", "col": "n"}],
+    ]}
+    code = writes(res__csv="term,estimate,se,n\ntreatment,1.2,0.101,30\n")
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": code}, targets=[t, t, t, empty], mappings=[
+        mapping(artifact_relpath="res.csv", kind="table_cells", selector=selector, confirmed_by="LW"),
+        mapping("T002", artifact_relpath="res.csv", kind="table_cells", selector=selector | {"cells": selector["cells"][:-1] + [[None]]},
+                confirmed_by="LW"),
+        mapping("T003", artifact_relpath="res.csv", kind="table_cells",
+                selector=selector | {"cells": selector["cells"][:-1] + [[{"row": "treatment", "col": "se"}]]}, confirmed_by="LW"),
+        mapping("T004", artifact_relpath="res.csv", kind="table_cells", selector=selector, confirmed_by="LW"),
+    ])
+    run_job(confined, pkg_a, url, runs=2)
+    v = verdict_of(confined, url)
+    assert [(c["status"], c["blocker_code"]) for c in v["claims"]] == [
+        ("verified_within_rounding", None), ("unverifiable_blocked", "incomplete_table_extraction"),
+        ("failed_verification", None), ("unverifiable_blocked", "invalid_extracted_value"),
+    ]
+    comparison = confined.get(url + "/comparison").json()
+    assert comparison["rows"][0]["matched"] == comparison["rows"][0]["total"] == 3
+    assert comparison["rows"][0]["cells"][2][1]["expected"] == "(0.10)"
+
+
+def test_reviewed_predicates_distinguish_contradictions_from_unusable_evidence(confined, pkg_a, tmp_path):
+    t = target("human rated significantly higher", type="categorical")
+    selector = {"conditions": [
+        {"left": {"row": "human-model", "col": "estimate"}, "op": ">", "right": "0"},
+        {"left": {"row": "human-model", "col": "p"}, "op": "<", "right": "0.05"},
+    ], "when_true": t["expected"], "when_false": "direction or significance criterion not met"}
+    code = writes(res__csv="contrast,estimate,p\nhuman-model,.2,.049\n", boundary__csv="contrast,estimate,p\nhuman-model,.2,.05\n",
+                  missing__csv="contrast,estimate,p\nhuman-model,-.2,<.05\n",
+                  duplicate__csv="contrast,estimate,p\nhuman-model,.2,.049\nhuman-model,.1,.03\n")
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": code}, targets=[t] * 5, mappings=[
+        mapping(f"T{i:03}", artifact_relpath=file, kind="categorical_predicate", selector=selector,
+                confirmed_by="LW" if i < 5 else None)
+        for i, file in enumerate(("res.csv", "boundary.csv", "missing.csv", "duplicate.csv", "res.csv"), 1)
+    ])
+    job = run_job(confined, pkg_a, url, runs=2)
+    assert job["status"] == "succeeded"
+    v = verdict_of(confined, url)
+    assert [(c["status"], c["blocker_code"]) for c in v["claims"]] == [
+        ("verified", None), ("failed_verification", None), ("unverifiable_blocked", "invalid_predicate_operand"),
+        ("unverifiable_blocked", "ambiguous_match"), ("unverifiable_blocked", "unconfirmed_mapping"),
+    ]
+    assert claim(v)["match_basis"] == "categorical_predicate"
+    report(confined, url)
+    assert "categorical predicate" in pkg_a.path("report.html").read_text()
+
+    s = confined.get(url + "/original-code").json()
+    s["mappings"][0]["selector"]["conditions"][1]["right"] = "0.01"
+    updated = confined.put(url + "/original-code", json=s)
+    assert updated.status_code == 200 and updated.json()["mappings"][0]["confirmed_by"] is None
+    assert verdict_of(confined, url)["package_status"] == "stale_or_invalid"
+
+
+def test_predicate_repeatability_checks_operands_even_when_labels_agree(confined, pkg_a, tmp_path):
+    code = """from pathlib import Path
+p = '.04999999999999999999' if 'reprocrowd-run1-' in str(Path.cwd()) else '.049'
+Path('res.tsv').write_text(f'contrast\tp\\nhuman-model\t{p}\\n')
+"""
+    m = mapping(artifact_relpath="res.tsv", kind="categorical_predicate", confirmed_by="LW", selector={
+        "format": "tsv", "conditions": [{"left": {"row": "human-model", "col": "p"}, "op": "<", "right": ".05"}],
+        "when_true": "significant", "when_false": "not significant",
+    })
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": code}, targets=[target("significant", type="categorical")], mappings=[m])
+    job = run_job(confined, pkg_a, url, runs=2)
+    det = job["result"]["claim_determinism"]
+    assert det["status"] == "different" and [x["detail"] for x in det["differences"]] == ["Extracted operand_values changed."]
+    assert verdict_of(confined, url)["package_status"] == "inconclusive"
+
+
 def test_a_bound_in_the_output_verifies_nothing(confined, pkg_a, tmp_path):
     v = verdict_of(confined, one(confined, pkg_a, tmp_path, "<.05", ".05"))
     assert (claim(v)["status"], claim(v)["blocker_code"]) in {("unverifiable_blocked", "bound_in_output"), ("unverifiable_blocked", "invalid_extracted_value")}

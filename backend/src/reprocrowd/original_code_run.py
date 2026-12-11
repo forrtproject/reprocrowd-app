@@ -27,7 +27,7 @@ from .run import RESULTS, _prepare_clean_env, _preserve_user_libs, _RUNTIME_CACH
 from .schemas.curation import Target
 from .schemas.exports import OutputResult, ReproducedOutput
 from .schemas.jobs import DeterminismCheck, DeterminismDiff, EntrypointRunRecord, Job, JobStatus, RunIsolation, RunResult
-from .schemas.original_code import EntrypointSpec, OriginalCodeSpec, RepairPatch, safe_relative
+from .schemas.original_code import EntrypointSpec, ExtractionMapping, OriginalCodeSpec, RepairPatch, safe_relative
 
 _COMMAND = "Original code"
 _MAX_ARTIFACTS = 1000
@@ -398,17 +398,28 @@ def _extract(folder: Path, repeat: Repeat, spec: OriginalCodeSpec, targets: dict
             continue
         row.update(ok=outcome.ok, value=outcome.value, table=outcome.table, raw_token=outcome.raw_token,
                    error_code=outcome.error_code, error_detail=outcome.error_detail)
+        if outcome.operand_values is not None:
+            row["operand_values"] = outcome.operand_values
         if not outcome.ok:
             continue
         target = targets.get(mapping.target_id)
-        if target is None or not _matches_type(target, outcome):
+        if target is None or not _matches_type(target, outcome, mapping):
             row.update(ok=False, error_code="invalid_extracted_value", error_detail="The extraction does not match the frozen target type.")
         elif outcome.figure_path is not None and outcome.figure_suffix is not None:
             row.update(figure_sha256=digest, figure_source_relpath=relative)
             repeat.figures[mapping.target_id] = (outcome.figure_path, outcome.figure_suffix)
 
 
-def _matches_type(target: Target, outcome: extractor.ExtractionOutcome) -> bool:
+def _matches_type(target: Target, outcome: extractor.ExtractionOutcome, mapping: ExtractionMapping) -> bool:
+    if mapping.kind == "categorical_predicate":
+        return target.type == "categorical"
+    if mapping.kind == "table_cells":
+        if target.type != "table" or outcome.table is None:
+            return False
+        row_off = int(mapping.selector.get("omit_header", False))
+        col_off = int(mapping.selector.get("omit_row_labels", False))
+        expected = [row[col_off:] for row in target.expected[row_off:]]
+        return any(cell.strip() for row in expected for cell in row) and [len(row) for row in outcome.table] == list(map(len, expected))
     if target.type == "figure":
         return outcome.figure_path is not None
     if target.type == "table":
@@ -423,7 +434,7 @@ def _determinism(repeats: list[Repeat], runs: int) -> DeterminismCheck | None:
         return None
     claims = []
     for repeat in repeats:
-        claims.append({e["target_id"]: {key: e[key] for key in ("value", "table", "raw_token", "unit", "figure_sha256")}
+        claims.append({e["target_id"]: {key: e.get(key) for key in ("value", "table", "raw_token", "unit", "figure_sha256", "operand_values")}
                        for e in repeat.extractions if e["ok"]})
     if len(claims) < 2 or not (claims[0] or claims[1]):
         return DeterminismCheck(runs=runs, status="failed", summary="No extracted claims could be compared across two runs.")

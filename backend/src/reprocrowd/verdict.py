@@ -14,7 +14,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, get_args
 
 from . import attestations, evidence, original_code, repairs
-from .compare import _PERCENT, _compare_cells, compare, parse_num
+from .compare import _PERCENT, align_table, compare
 from .curation import load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from .inputs import guess_role
@@ -27,7 +27,7 @@ from .schemas.curation import Target
 from .schemas.exports import OutputResult, ReproducedOutput, ResultsSchema
 from .schemas.jobs import EntrypointRunRecord, Job, RunResult
 from .schemas.original_code import (RUNNER_SUFFIXES, Blocker, BlockerCode, ClaimStatus, ClaimVerdict, FigureAttestation, MatchBasis,
-                                    OriginalCodeSpec, PackageStatus, PackageVerdict, VerdictBasis)
+                                    OriginalCodeSpec, PackageStatus, PackageVerdict, TableCellsSelector, VerdictBasis)
 from .validation import Issue, validate_package
 
 FILE = "verdict.json"
@@ -113,6 +113,8 @@ def decide_claim(f: ClaimFacts) -> Decision:
         return Decision("failed_verification", 7, "Did not reproduce in this environment.")
     if f.row == "match" and f.basis in ("rounded", "tie"):
         return Decision("verified_within_rounding", 8, "Equal at the printed precision.", basis=f.basis)
+    if f.row == "match" and f.basis == "categorical_predicate":
+        return Decision("verified", 8, "The reviewed predicate matches the reported category.", basis=f.basis)
     if f.row == "match" and f.basis in ("exact", "bound_satisfied", "categorical_exact"):
         return Decision("verified", 8, "The stated bound is satisfied." if f.basis == "bound_satisfied" else "Equal to the printed value.", basis=f.basis)
     return blocked(3, "unverified_extraction", "The comparison has no usable basis.")
@@ -206,12 +208,10 @@ def number_basis(t: Target, out: OutputResult) -> MatchBasis:
     return numeric_basis(printed.value, value, t.comparator or "=", exponent)
 
 
-def table_facts(t: Target, out: OutputResult) -> tuple[str | None, str, MatchBasis | None, bool]:
+def table_facts(t: Target, out: OutputResult, layout: TableCellsSelector | None = None) -> tuple[str | None, str, MatchBasis | None, bool]:
     """(why cells are missing, row status, basis, whether a bound is satisfied), from the raw cells in the comparison's alignment."""
     exp, rep = t.expected, out.table or []
-    rows = (1, 0) if len(rep) == len(exp) - 1 else (0,)
-    cols = (1, 0) if rep and exp and len(rep[0]) == len(exp[0]) - 1 else (0,)
-    (cells, _, _), row_off, col_off = max(((_compare_cells(exp, rep, r, c, _STRICT), r, c) for r in rows for c in cols), key=lambda x: x[0][1])
+    (cells, _, _), row_off, col_off = align_table(exp, rep, _STRICT, layout)
     numeric: list[MatchBasis] = []
     texts = 0
     missing = wrong = False
@@ -219,7 +219,7 @@ def table_facts(t: Target, out: OutputResult) -> tuple[str | None, str, MatchBas
         for j, cell in enumerate(row):
             missing |= cell.status in ("missing", "unparsable")
             wrong |= cell.status in ("deviation", "within")
-            if parse_num(exp[i][j]) is None:
+            if cell.printed is None:
                 texts += bool(str(exp[i][j]).strip())
                 continue
             if cell.status in ("missing", "unparsable"):
@@ -228,7 +228,7 @@ def table_facts(t: Target, out: OutputResult) -> tuple[str | None, str, MatchBas
             if _is_bound(raw):
                 missing = True
             elif cell.status == "match":
-                p = parse_printed(exp[i][j])
+                p = parse_printed(cell.printed, cell.comparator)
                 numeric.append(numeric_basis(p.value, reproduced_decimal(raw), p.comparator or "=", p.quantum))
     bound = "bound_satisfied" in numeric
     if missing or not (numeric or texts or wrong):
@@ -392,6 +392,7 @@ class _Context:
     outputs: dict[str, OutputResult]
     attested: list[FigureAttestation]
     spec_changing_patch_ids: set[str]
+    table_layouts: dict[str, TableCellsSelector]
 
 
 def _blocker_for(c: _Context, t: Target, entrypoints: set[str]) -> tuple[str, str] | None:
@@ -435,6 +436,8 @@ def _unverified(c: _Context, t: Target) -> tuple[str, str] | None:
     fingerprint = original_code.mapping_fingerprint(m)
     if not (m.mapping_fingerprint == x["mapping_fingerprint"] == fingerprint) or m.target_freeze_sha256 != c.frozen_sha:
         return "unverified_extraction", "The mapping is not the one the run used for these targets."
+    if m.kind in {"table_cells", "categorical_predicate"} and not (m.confirmed_by or "").strip():
+        return "unconfirmed_mapping", "A reviewer must confirm how the extracted cells support this target."
     if (m.author == "llm" or m.outputs_seen) and not (m.confirmed_by or "").strip():
         return "unconfirmed_mapping", "The mapping was written by a model or with the outputs visible, and no one has confirmed it."
     row, out = c.rows.get(t.id), c.outputs.get(t.id)
@@ -471,10 +474,13 @@ def _claim(c: _Context, t: Target, invalid: str | None) -> tuple[ClaimVerdict, D
                                 (t.id, c.run.id, x["figure_sha256"], original)), None)
             facts = replace(facts, figure=attestation.verdict if attestation else "pending")
         elif t.type == "table":
-            missing, status, found, bound = table_facts(t, out)
+            missing, status, found, bound = table_facts(t, out, c.table_layouts.get(t.id))
             facts = replace(facts, row=status, basis=found, unverified=("incomplete_table_extraction", missing) if missing else None)
         elif row.status == "match":
-            found = number_basis(t, out) if t.type == "number" else "categorical_exact"
+            if t.type == "number":
+                found = number_basis(t, out)
+            else:
+                found = "categorical_predicate" if m and m.kind == "categorical_predicate" else "categorical_exact"
             facts, bound = replace(facts, basis=found), found == "bound_satisfied"
     d = decide_claim(facts)
     observed = None
@@ -513,6 +519,7 @@ def _evaluate(pkg: Package) -> PackageVerdict:
     records, extractions, rows, outputs, spec_changing_patch_ids = {}, {}, {}, {}, set()
     confined: bool | None = None
     targets = frozen.results if frozen else []
+    layouts = original_code.table_layouts(spec)
     ev = None if bad or problem else _read(lambda: evidence.get(pkg), bad)
     if bad and problem is None:
         problem = f"A file of the package can't be read: {public_text(pkg, bad[0])}."
@@ -533,7 +540,7 @@ def _evaluate(pkg: Package) -> PackageVerdict:
             extractions = {x["target_id"]: x for x in runs[-1]["extractions"]} if runs else {}
             outputs = {o.id: o for o in found_outputs}
             if pkg.path(RESULTS).is_file():  # never comparison.json, whose settings are the caller's
-                rows = {r.target: r for r in compare(targets, pkg.read_json(RESULTS), _STRICT, root=pkg.root).rows}
+                rows = {r.target: r for r in compare(targets, pkg.read_json(RESULTS), _STRICT, root=pkg.root, table_layouts=layouts).rows}
             confined = bool(runs) and all((r["isolation"] or {}).get("confined") is True for r in runs) and bool(result.isolation and result.isolation.confined)
         except (ApiError, OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as e:
             problem = f"The record of the latest run is missing or was changed: {public_text(pkg, (getattr(e, 'message', None) or str(e) or type(e).__name__).splitlines()[0])}."
@@ -550,7 +557,7 @@ def _evaluate(pkg: Package) -> PackageVerdict:
     if problem is None and run is not None and spec is not None:
         blockers += _run_blockers(pkg, spec, records)
     c = _Context(pkg, spec, target_set_sha256(targets) if frozen else None, run, no_code, records, extractions, rows, outputs,
-                 attested.figures if attested else [], spec_changing_patch_ids)
+                 attested.figures if attested else [], spec_changing_patch_ids, layouts)
     decided = [_claim(c, t, problem) for t in targets]
     claims = [v for v, _ in decided]
     count = Counter(v.status for v in claims)

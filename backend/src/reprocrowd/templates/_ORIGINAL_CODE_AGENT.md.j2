@@ -72,6 +72,8 @@ What the authors' code should produce, without the reported values:
    Then add an entrypoint to original_code.json: {"id": "E02", "path": "ports/<name>.R", "runner": "r_script" or "python_script", "working_dir": ".", "ported_from": "inputs/…", "port_rationale": "why, and what may differ"}, and set "enabled": false for the entrypoint of the original script. Set none of the approval fields, and leave every other entry and setting as it is. The format is schemas/original-code.schema.json; a new file needs at least {"source_bundle": {}, "author_root": "inputs/…", "entrypoints": [...]}.
 
 4. If a target isn't mapped, you may add an extraction mapping to original_code.json that says where an entrypoint writes it. A person confirms it.
+   For a reshaped manuscript table, use "table_cells" with a selector "cells" grid containing {"row": ..., "col": ...} or null per slot. Set "omit_header" or "omit_row_labels" to align the grid when those manuscript axes contain only layout labels. Set "parenthesized": true on a source cell when its bare number is printed in parentheses in the manuscript.
+   For a categorical finding, use "categorical_predicate" with a selector containing "conditions", "when_true", and "when_false". Each condition is {"left": {"row": ..., "col": ...}, "op": "<", "right": "0.05"}; the right side can also be a cell. These mappings use one fresh CSV per target, or TSV with "format": "tsv".
 
 5. Finish with a short summary for the user: what stops each script, which packages to install, which repairs and translations await their review, and what you could not solve.
 {% if instructions %}

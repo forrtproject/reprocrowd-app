@@ -221,7 +221,7 @@
     },
     "ExtractionMapping": {
       "additionalProperties": false,
-      "description": "Where one target's value is in the outputs of an entrypoint. A lookup, never code.",
+      "description": "How to extract a target from an entrypoint's output using selectors or a fixed predicate.",
       "properties": {
         "target_id": {
           "title": "Target Id",
@@ -248,7 +248,9 @@
             "html_table",
             "log_regex",
             "rds_path",
-            "figure_file"
+            "figure_file",
+            "table_cells",
+            "categorical_predicate"
           ],
           "title": "Kind",
           "type": "string"
