@@ -17,8 +17,8 @@ sandboxing, and provider protocols), and [TODO](#todo) below for remaining futur
   [Frictionless Data Package](https://datapackage.org) manifest (`datapackage.json`). The service keeps only
   a registry (package id → folder).
 - **One source of truth for schemas.** Every custom JSON structure is a Pydantic model. JSON Schemas
-  (`schemas/*.schema.json`) and the schema reference (`docs/schemas.md`) are generated from those models, and
-  a test fails if they drift. See [Schemas and validation](#schemas-and-validation).
+  (`schemas/*.schema.json`) are generated from those models, and a test fails if they drift.
+  See [Schemas and validation](#schemas-and-validation).
 - **Nothing executable comes from the caller.** LLM commands are *profiles* in the service config. Callers
   choose a profile by name and can pass prompt text, but never argv. Local paths can be restricted to
   configured roots.
@@ -121,7 +121,7 @@ clients) works without special cases.
 | Topic | Convention |
 |---|---|
 | Versioning | Everything under `/v1`. |
-| Documentation | OpenAPI 3.1 generated from the code: Swagger UI at `/docs`, ReDoc at `/redoc`, spec at `/openapi.json`; committed copy `docs/openapi.json` (test checks it is current). Every endpoint has a summary, tags, typed request/response models and its documented error responses. |
+| Documentation | OpenAPI 3.1 generated from the code. Swagger UI is at `/docs`, ReDoc at `/redoc`, and the spec at `/openapi.json`. Every endpoint has a summary, tags, typed request/response models and its documented error responses. |
 | Resources | Plural nouns, ids in the path: `/packages/{pkg}/targets/{id}`. Sub-resources instead of verbs: LLM runs are `…/targets/runs`, the user's overlay on an LLM entry is `…/targets/{id}/edit` (`DELETE` = restore). |
 | Methods | `POST` creates (201 + `Location`) and returns 409 if the thing exists. `PUT` replaces explicitly (metadata, extractions, script). `PATCH` is a JSON merge patch (RFC 7396; `application/merge-patch+json` or JSON). `DELETE` returns 204. |
 | Errors | RFC 9457 `application/problem+json`: `type` (`/v1/problems/<code>`, resolvable), `title`, `status`, `detail`, `instance`, plus `code`, `request_id` and problem-specific members (`errors`, `stage`, `problems`, …). Catalog at `GET /v1/problems`; a test checks every code raised in the code is catalogued. |
@@ -136,7 +136,7 @@ clients) works without special cases.
 
 > **Implemented in:** `api/app.py` (routes, middleware for request id and ETag, `get_pkg` for If-Match, `auth`,
 > exception handlers), `api/problems.py` (catalog, `Problem` model), `api/models.py` (bodies incl. generated
-> merge-patch models), `schemas/export.py` (writes `docs/openapi.json`).
+> merge-patch models), `schemas/export.py` (optional local OpenAPI export).
 
 ### Endpoints
 
@@ -314,7 +314,8 @@ targets and LLM runs are nested. frictionless-py 5.21 also ignores the Data Pack
 property on JSON resources (we tested this). So:
 
 1. **Pydantic models are the single source of truth** (`schemas/`). `reprocrowd-schemas export` generates
-   `schemas/*.schema.json`, `docs/schemas.md` and `docs/openapi.json`, and a test checks all three are current.
+   `schemas/*.schema.json`, and a test checks the tracked schemas are current. `reprocrowd-schemas docs`
+   generates `docs/schemas.md` and `docs/openapi.json` locally on demand. ZIPs include the JSON Schemas for their contents.
 2. **`datapackage.json` is a Frictionless Data Package.** It is modelled by the same Pydantic `Manifest`;
    ReproCrowd properties live under `reprocrowd` on the package and on each resource, discriminated by
    `kind`. Each JSON resource names its schema in `jsonSchema`.
@@ -336,8 +337,7 @@ property on JSON resources (we tested this). So:
 
 > **Implemented in:** `schemas/__init__.py` (registry), `schemas/common.py`, `schemas/document.py`,
 > `schemas/manifest.py`, `schemas/curation.py`, `schemas/exports.py`, `schemas/export.py` (generator),
-> `validation.py`; generated `../../schemas/`, `../../docs/schemas.md`, `../../docs/openapi.json`;
-> `tests/test_schemas.py`.
+> `validation.py`, generated `backend/schemas/`, and `tests/test_schemas.py`.
 
 ## Configuration
 

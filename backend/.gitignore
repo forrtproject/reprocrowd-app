@@ -2,3 +2,5 @@ __pycache__/
 .pytest_cache/
 .venv/
 *.egg-info/
+/docs/openapi.json
+/docs/schemas.md

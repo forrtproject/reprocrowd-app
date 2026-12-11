@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from reprocrowd import paper_export
 from reprocrowd.package import Registry
+from reprocrowd.schemas import json_schema_text, schema_path
 from reprocrowd.schemas.manifest import ArchiveInfo
 from reprocrowd.schemas.paper import PaperEvidence, PaperPassage
 from test_api import FIXTURES, WORK, problem
@@ -64,6 +65,7 @@ def test_exact_pdf_location_is_annotated_and_rechecked(client, pkg, tmp_path, ha
     assert result.json()["paper_access"] == "open" and result.json()["annotated_passages"] == 1
     assert source.call_count == 1
     with archive_download(client, p) as z:
+        assert z.read(schema_path("paper-evidence")).decode("utf-8") == json_schema_text("paper-evidence")
         evidence = json.loads(z.read(paper_export.FILE))
         with pytest.raises(ValidationError, match="closed access"):
             PaperEvidence.model_validate(evidence | {"access": "closed"})
