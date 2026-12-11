@@ -61,6 +61,15 @@ def test_requests_are_checked(client, pkg, pkg_a):
     problem(client.post(f"/v1/packages/{pkg}/jobs", json={"type": "install_deps", "r": ["car"]}), 409, "track_mismatch")
 
 
+@pytest.mark.parametrize("body", [
+    {"r": ["car@latest"]}, {"r": ["car@../3.1-2"]}, {"r": ["car@3.1-2", "car@3.1-3"]},
+    {"r": ["car", "car@3.1-2"]}, {"r": ["car@3.1-2"], "r_forge": ["car"]}, {"r_forge": ["https://example.com/carEx"]},
+])
+def test_r_sources_are_checked_before_creating_a_job(client, pkg_a, body):
+    problem(client.post(f"/v1/packages/{pkg_a.id}/jobs", json={"type": "install_deps"} | body), 422, "request_invalid")
+    assert not pkg_a.path("jobs").exists() and not pkg_a.path(".reprocrowd").exists()
+
+
 def test_missing_interpreter(client, pkg_a, monkeypatch):
     monkeypatch.setattr("reprocrowd.run.find_program", lambda name: None)
     problem(client.post(f"/v1/packages/{pkg_a.id}/jobs", json={"type": "install_deps", "r": ["car"]}), 409, "program_not_found")
@@ -86,24 +95,28 @@ class Installer:
             assert argv[1:3] == ["--vanilla", "-e"] and env["R_PROFILE_USER"] != os.environ.get("R_PROFILE_USER")
             if argv[3] == deps._R_STATE:
                 return 0, "".join(f"\nRC-VERSION\t{n}\t{self.have['r'][n]}" for n in argv[4:] if n in self.have["r"]) + "\n"
-            if argv[3] == deps._R_INSTALL_GITHUB:
+            if argv[3] == deps._R_INSTALL_SOURCES:
                 assert argv[4] == "https://cloud.r-project.org"
-                lib, specs = argv[5] or "/user/R", argv[7:]
+                assert argv[6] == "https://R-Forge.R-project.org"
+                lib, specs = argv[5] or "/user/R", argv[8:]
                 lines = [f"\nRC-LIB\t{lib}"]
                 for spec in specs:
-                    repo = spec.split("@", 1)[0]
-                    pkg_name = repo.split("/", 1)[1]
+                    source, request = spec.split(":", 1)
+                    repo, _, pin = request.partition("@")
+                    pkg_name = repo.split("/")[-1]
+                    version = pin if source == "archive" else "0.1.0"
+                    lines.append(f"\nRC-SOURCE-PACKAGE\t{pkg_name}")
                     if repo in self.broken:  # the update failed and R kept the old version: still visible, but a failure
-                        lines.append(f"\nRC-GH-OK\t{spec}\t{pkg_name}\t{self.have['r'].get(pkg_name, '0.0.1')}")
-                        lines.append(f"\nRC-GH-FAIL\t{spec}\tR CMD INSTALL ended with status 1")
+                        lines.append(f"\nRC-SOURCE-OK\t{spec}\t{pkg_name}\t{self.have['r'].get(pkg_name, '0.0.1')}")
+                        lines.append(f"\nRC-SOURCE-FAIL\t{spec}\tR CMD INSTALL ended with status 1")
                     elif repo in self.cran:
-                        self.have["r"][pkg_name] = "0.1.0"
-                        lines.append(f"\nRC-GH-OK\t{spec}\t{pkg_name}\t0.1.0")
+                        self.have["r"][pkg_name] = version
+                        lines.append(f"\nRC-SOURCE-OK\t{spec}\t{pkg_name}\t{version}")
                     elif repo != "owner/cutoff":  # cutoff: R stopped before reaching it
-                        lines.append(f"\nRC-GH-FAIL\t{spec}\tthe download from GitHub failed")
+                        lines.append(f"\nRC-SOURCE-FAIL\t{spec}\tthe source download failed")
                 return 0, "".join(lines) + "\n"
             assert argv[3] == deps._R_INSTALL and argv[4] == "https://cloud.r-project.org"
-            lib, wanted = argv[5] or "/user/R", argv[6:]
+            lib, wanted = argv[5] or "/user/R", argv[7:]
             self.have["r"] |= {n: "2.0" for n in wanted if n in self.cran - self.broken}
             return 0, f"\nRC-LIB\t{lib}" + "".join(f"\nRC-MISSING\t{n}" for n in wanted if n not in self.cran) + "\n"
         if "-c" in argv:
@@ -205,6 +218,19 @@ def test_from_discovery(client, install, pkg_a, tmp_path, monkeypatch):
     assert job["request"]["r"] == ["extra", "car", "carEx"] and job["request"]["python"] == ["scikit-learn"]  # import name → distribution
     assert job["result"]["installed"] == {"r": {"extra": "2.0", "car": "2.0"}, "python": {"scikit-learn": "3.0"}}
     assert [u["package"] for u in job["result"]["unavailable"]] == ["carEx"]
+
+
+def test_explicit_r_sources_take_precedence_over_discovery(client, install, pkg_a, tmp_path, monkeypatch):
+    add_inputs(client, pkg_a, tmp_path, {"a.R": "library(carEx)\nlibrary(car)\nlibrary(ghpkg)\nlibrary(other)\n"})
+    monkeypatch.setattr(discovery, "LocalProbe", lambda libs=None: FakeProbe())
+    installer = Installer(cran=["car", "carEx", "owner/ghpkg", "other"])
+    job = install(installer, r=["car@3.1-2"], r_forge=["carEx"], r_github=[f"owner/ghpkg@{SHA}"], allow_github=True, from_discovery=True)
+    assert job["status"] == "succeeded"
+    assert job["request"]["r_forge"] == ["carEx"]
+    assert job["result"]["installed"]["r"] == {"car": "3.1-2", "carEx": "0.1.0", "ghpkg": "0.1.0", "other": "2.0"}
+    assert not job["result"]["unavailable"]
+    cran_args = next(args for args, _ in installer.calls if args[3] == deps._R_INSTALL)
+    assert cran_args[6:] == ["car,carEx,ghpkg", "other"]
 
 
 def test_names_from_author_code_are_checked_too(client, install, pkg_a, monkeypatch):
@@ -430,9 +456,9 @@ def test_cli(client, pkg_a, monkeypatch):
     sent = []
     monkeypatch.setattr(cli, "call", lambda method, path, body=None, **kw: sent.append((method, path, body)) or {"id": "job-x"})
     runner = CliRunner()
-    r = runner.invoke(cli.app, ["original-code", "install-deps", "p", "--r", "car, carEx", "--python", "pandas", "--from-discovery", "--scope", "global", "--detach"])
+    r = runner.invoke(cli.app, ["original-code", "install-deps", "p", "--r", "car@3.1-2, dplyr", "--r-forge", "carEx", "--python", "pandas", "--from-discovery", "--scope", "global", "--detach"])
     assert r.exit_code == 0, r.output
-    assert sent == [("POST", "/packages/p/jobs", {"type": "install_deps", "r": ["car", "carEx"], "python": ["pandas"], "from_discovery": True, "scope": "global"})]
+    assert sent == [("POST", "/packages/p/jobs", {"type": "install_deps", "r": ["car@3.1-2", "dplyr"], "r_forge": ["carEx"], "python": ["pandas"], "from_discovery": True, "scope": "global"})]
     sent.clear()
     r = runner.invoke(cli.app, ["original-code", "assist", "p", "--allow-install", "--instructions", "hurry", "--model", "m", "--detach"])
     assert r.exit_code == 0 and sent[0][2] == {"type": "original_code_assist", "profile": None, "model": "m", "allow_install": True, "instructions": "hurry"}
@@ -492,6 +518,54 @@ def _r_package(root, repo, description, namespace='exportPattern(".")\n'):
         t.add(top, arcname=top.name)
 
 
+def test_archive_and_r_forge_install_with_r(tmp_path, monkeypatch):
+    rscript = find_program("Rscript")
+    if rscript is None:
+        pytest.skip("R is not installed")
+    archives, cran, forge, lib = (tmp_path / folder for folder in ("archives", "cran", "forge", "lib"))
+    lib.mkdir()
+    parent = "Package: rcparent\nVersion: 3.1-2\n"
+    child = "Package: rcchild\nVersion: 1.0\nImports: rcparent (>= 3.1-2)\n"
+    newer = "Package: rcparent\nVersion: 4.0\n"
+    incompatible = "Package: rcincompatible\nVersion: 1.0\nImports: rcparent (>= 4.0)\n"
+    for file, description, dest in [
+        ("parent", parent, cran / "src/contrib/Archive/rcparent/rcparent_3.1-2.tar.gz"),
+        ("wrong", newer, cran / "src/contrib/Archive/rcwrong/rcwrong_2.0.tar.gz"),
+        ("child", child, forge / "src/contrib/rcchild_1.0.tar.gz"),
+        ("newer", newer, cran / "src/contrib/rcparent_4.0.tar.gz"),
+        ("incompatible", incompatible, cran / "src/contrib/rcincompatible_1.0.tar.gz"),
+    ]:
+        namespace = 'importFrom(rcparent, f)\n' if file in ("child", "incompatible") else 'exportPattern(".")\n'
+        _r_package(archives, file, description, namespace)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        (archives / f"{file}.tar.gz").replace(dest)
+    (forge / "src/contrib/PACKAGES").write_text(child)
+    (cran / "src/contrib/PACKAGES").write_text(newer + "\n" + incompatible)
+    monkeypatch.setattr(deps, "R_REPOSITORY", cran.as_uri())
+    monkeypatch.setattr(deps, "R_FORGE", forge.as_uri())
+    env = os.environ | {"R_LIBS": str(lib)}
+    logs = []
+
+    def run(argv, env):
+        argv = [*argv[:3], 'options(pkgType = "source")\n' + argv[3], *argv[4:]]
+        result = subprocess.run(argv, env=env, cwd=tmp_path, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+        logs.append(result.stdout)
+        return result.returncode, result.stdout
+
+    report = deps.Report("isolated")
+    reserved = deps.install_r_sources(rscript, ["forge:rcchild", "archive:rcparent@3.1-2", "archive:rcwrong@2.0", "forge:rcmissing"],
+                                     lib, env, run, report, [])
+    deps.install_r(rscript, ["rcincompatible"], lib, env, run, report, reserved)
+    assert report.installed["r"] == {"rcparent": "3.1-2", "rcchild": "1.0"}, "\n".join(logs)
+    reasons = {item.package: item.reason for item in report.unavailable}
+    assert "does not contain rcwrong version 2.0" in reasons["rcwrong@2.0"]
+    assert "no package of this name on R-Forge" in reasons["rcmissing"]
+    assert "installation failed" in reasons["rcincompatible"]
+    assert deps.library_versions("r", lib) == report.installed["r"]  # the CRAN dependency could not replace the pin
+    subprocess.run([*rscript, "--vanilla", "-e", 'library(rcchild); stopifnot(packageVersion("rcparent") == "3.1-2")'],
+                   env=env, check=True, timeout=60)
+
+
 def test_github_installer_with_r(tmp_path):
     """The real R installer, offline: GitHub downloads come from local archives. Each spec gets an outcome; a package counts
     as installed only after R CMD INSTALL succeeded with the declared version; requested packages install in dependency order."""
@@ -513,17 +587,17 @@ assign("download.file", function(url, destfile, ...) {{
   repo <- sub("/tarball/.*", "", sub(".*/repos/o/", "", url))
   file.copy(file.path("{archives.as_posix()}", paste0(repo, ".tar.gz")), destfile, overwrite = TRUE); 0L }}, envir = ns)
 '''
-    specs = [f"o/{r}@{SHA}" for r in ("dupa", "dupb", "toonew", "badmin", "broken", "child", "parent", "alsocran")]
-    out = subprocess.run([*rscript, "--vanilla", "-e", mock + deps._R_INSTALL_GITHUB, deps.R_REPOSITORY, str(lib), "lonely", *specs],
+    specs = [f"github:o/{r}@{SHA}" for r in ("dupa", "dupb", "toonew", "badmin", "broken", "child", "parent", "alsocran")]
+    out = subprocess.run([*rscript, "--vanilla", "-e", mock + deps._R_INSTALL_SOURCES, deps.R_REPOSITORY, str(lib), deps.R_FORGE, "lonely", *specs],
                          capture_output=True, text=True, timeout=600).stdout
-    ok = {x[0]: x[1:] for x in deps._lines(out, "RC-GH-OK")}
-    failed = {x[0]: x[1] for x in deps._lines(out, "RC-GH-FAIL")}
+    ok = {x[0]: x[1:] for x in deps._lines(out, "RC-SOURCE-OK")}
+    failed = {x[0]: x[1] for x in deps._lines(out, "RC-SOURCE-FAIL")}
     assert ok == {specs[5]: ["child", "1.0"], specs[6]: ["parent", "0.5"]}, out
     assert set(failed) == {*specs[:5], specs[7]}, out
     assert "also requested from CRAN" in failed[specs[7]]
     assert "also the R package dup" in failed[specs[0]] and "also the R package dup" in failed[specs[1]]
     assert "needs parent (>= 9.0)" in failed[specs[2]] and "invalid version" in failed[specs[3]] and "R CMD INSTALL ended" in failed[specs[4]]
-    assert out.index(f"RC-GH-OK\t{specs[6]}") < out.index(f"RC-GH-OK\t{specs[5]}")
+    assert out.index(f"RC-SOURCE-OK\t{specs[6]}") < out.index(f"RC-SOURCE-OK\t{specs[5]}")
     assert sorted(p.name for p in lib.iterdir() if not p.name.startswith("00")) == ["child", "parent"]
     # the commit is stamped where remotes puts it, so runs can record it
     assert deps.library_github_sources(lib) == {"child": f"o/child@{SHA}", "parent": f"o/parent@{SHA}"}

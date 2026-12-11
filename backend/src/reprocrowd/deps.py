@@ -30,7 +30,9 @@ Scope = Literal["isolated", "global"]
 FOLDER = ".reprocrowd"
 LIBS: dict[str, str] = {"r": f"{FOLDER}/libs/r", "python": f"{FOLDER}/libs/python"}
 R_REPOSITORY = "https://cloud.r-project.org"
+R_FORGE = "https://R-Forge.R-project.org"
 R_NAME = re.compile(r"[A-Za-z][A-Za-z0-9.]*[A-Za-z0-9]|[A-Za-z]")
+R_VERSION = re.compile(r"[0-9]+(?:[.-][0-9]+)+")
 #: owner/repo@commit: a full commit SHA, so what is installed is exactly what was reviewed.
 GITHUB_SPEC = re.compile(r"([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9._-]{1,100})@([0-9a-f]{40})")
 PYTHON_SPEC = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?([<>=!~]=?[A-Za-z0-9.*,+_-]+)?")
@@ -146,6 +148,22 @@ def check_names(language: str, names: list[str]) -> list[str]:
     return list(first.values())
 
 
+def check_r_specs(cran: list[str], forge: list[str]) -> tuple[list[str], list[str]]:
+    """Validate CRAN names and Archive pins together with R-Forge names, one source per package."""
+    forge = check_names("r", forge)
+    seen = set(forge)
+    cran = list(dict.fromkeys(cran))
+    for spec in cran:
+        name, at, version = spec.partition("@")
+        check_names("r", [name])
+        if at and not R_VERSION.fullmatch(version):
+            raise ValueError(f"not an R package version pin (name@version): {spec!r}")
+        if name in seen:
+            raise ValueError(f"conflicting sources or versions for R package {name!r}")
+        seen.add(name)
+    return cran, forge
+
+
 def check_github_specs(specs: list[str]) -> list[str]:
     """GitHub R package specs (owner/repo@<full commit SHA>) without repetitions; ValueError for anything else, or for two commits of one repository."""
     first: dict[str, str] = {}
@@ -171,11 +189,7 @@ for (p in commandArgs(TRUE)) {
 }
 cat("\\n")
 """
-_R_INSTALL = """
-args <- commandArgs(TRUE)
-repos <- args[[1]]
-lib <- args[[2]]
-wanted <- args[-(1:2)]
+_R_SETUP = r"""
 options(repos = c(CRAN = repos), install.packages.compile.from.source = "never", timeout = 600)
 if (!nzchar(lib)) {
   lib <- .libPaths()[[1]]
@@ -184,32 +198,36 @@ if (!nzchar(lib)) {
     dir.create(lib, recursive = TRUE, showWarnings = FALSE)
   }
 }
-cat("\\nRC-LIB", lib, sep = "\\t")
+cat("\nRC-LIB\t", lib, "\n", sep = "")
+.libPaths(c(lib, .libPaths()))
+protect_packages <- function(names) {
+  if (length(names)) options(available_packages_filters = list(add = TRUE, function(db) db[!rownames(db) %in% names, , drop = FALSE]))
+}
+"""
+_R_INSTALL = r"""
+args <- commandArgs(TRUE)
+repos <- args[[1]]
+lib <- args[[2]]
+reserved <- strsplit(args[[3]], ",", fixed = TRUE)[[1]]
+wanted <- args[-(1:3)]
+""" + _R_SETUP + r"""
 index <- rownames(available.packages(repos = repos))
-if (!length(index)) { cat("\\nRC-NOINDEX\\n"); quit(status = 3) }
-for (p in setdiff(wanted, index)) cat("\\nRC-MISSING", p, sep = "\\t")
-cat("\\n")
+if (!length(index)) { cat("\nRC-NOINDEX\n"); quit(status = 3) }
+for (p in setdiff(wanted, index)) cat("RC-MISSING\t", p, "\n", sep = "")
 found <- intersect(wanted, index)
+protect_packages(reserved)
 if (length(found)) install.packages(found, lib = lib, repos = repos)
 """
-_R_INSTALL_GITHUB = """
+_R_INSTALL_SOURCES = r"""
 args <- commandArgs(TRUE)
 repos <- args[[1]]
 lib <- args[[2]]
-cran <- strsplit(args[[3]], ",", fixed = TRUE)[[1]]
-specs <- args[-(1:3)]
-options(repos = c(CRAN = repos), install.packages.compile.from.source = "never", timeout = 600)
-if (!nzchar(lib)) {
-  lib <- .libPaths()[[1]]
-  if (file.access(lib, 2) != 0) {
-    lib <- path.expand(strsplit(Sys.getenv("R_LIBS_USER"), .Platform$path.sep, fixed = TRUE)[[1]][[1]])
-    dir.create(lib, recursive = TRUE, showWarnings = FALSE)
-  }
-}
-cat("\nRC-LIB", lib, sep = "\t")
-cat("\n")
-.libPaths(c(lib, .libPaths()))
-fail <- function(spec, why) { cat("\\nRC-GH-FAIL", spec, gsub("[\\t\\r\\n]+", " ", why), sep = "\\t"); cat("\\n") }
+forge <- args[[3]]
+cran <- strsplit(args[[4]], ",", fixed = TRUE)[[1]]
+specs <- args[-(1:4)]
+""" + _R_SETUP + r"""
+record <- function(tag, ...) cat("\n", paste(tag, ..., sep = "\t"), "\n", sep = "")
+fail <- function(spec, why) record("RC-SOURCE-FAIL", spec, gsub("[\t\r\n]+", " ", why))
 base_pkgs <- rownames(installed.packages(priority = "base"))
 # package -> minimum version ("" if none) of Depends, Imports and LinkingTo; an unreadable minimum is an error
 deps_of <- function(dcf) {
@@ -228,73 +246,97 @@ deps_of <- function(dcf) {
 }
 version_in <- function(name, where = .libPaths()) tryCatch(utils::packageVersion(name, lib.loc = where), error = function(e) NULL)
 has <- function(name, min) { v <- version_in(name); !is.null(v) && (!nzchar(min) || v >= package_version(min)) }
-# 1. download and read every requested package first
+# Download and inspect all explicit sources so dependency order and source conflicts are known before installing.
+forge_contrib <- utils::contrib.url(forge, type = "source")
+forge_index <- NULL
+declared <- sub("@.*$", "", sub("^[^:]+:", "", specs[!startsWith(specs, "github:")]))
+reserved <- declared
 src <- list()
 for (spec in specs) tryCatch({
-  parts <- strsplit(spec, "@", fixed = TRUE)[[1]]
+  source <- sub(":.*$", "", spec)
+  parts <- strsplit(sub("^[^:]+:", "", spec), "@", fixed = TRUE)[[1]]
+  name <- parts[[1]]
+  if (source == "github") {
+    url <- paste0("https://api.github.com/repos/", name, "/tarball/", parts[[2]])
+  } else if (source == "archive") {
+    version <- parts[[2]]
+    url <- paste0(repos, "/src/contrib/Archive/", name, "/", name, "_", version, ".tar.gz")
+  } else {
+    if (is.null(forge_index)) forge_index <- available.packages(contriburl = forge_contrib, type = "source")
+    if (!nrow(forge_index)) stop("the R-Forge source index can't be read")
+    if (!name %in% rownames(forge_index)) stop("no package of this name on R-Forge for this version of R")
+    version <- forge_index[name, "Version"]
+    package_version(version)
+    url <- paste0(forge_contrib, "/", name, "_", version, ".tar.gz")
+  }
   tf <- tempfile(fileext = ".tar.gz")
-  td <- tempfile("ghpkg-")
+  td <- tempfile("rpkg-")
   dir.create(td)
-  url <- paste0("https://api.github.com/repos/", parts[[1]], "/tarball/", parts[[2]])
-  if (utils::download.file(url, tf, mode = "wb", quiet = TRUE) != 0) stop("the download from GitHub failed")
-  if (utils::untar(tf, exdir = td) != 0) stop("the archive from GitHub can't be unpacked")
+  if (utils::download.file(url, tf, mode = "wb", quiet = TRUE) != 0) stop("the download failed: ", url)
+  if (utils::untar(tf, exdir = td) != 0) stop("the archive can't be unpacked: ", url)
   dirs <- list.dirs(td, full.names = TRUE, recursive = FALSE)
   if (length(dirs) != 1 || !file.exists(file.path(dirs[[1]], "DESCRIPTION")))
-    stop("the repository has no R package at its root (no DESCRIPTION file)")
+    stop("the archive has no R package at its root (no DESCRIPTION file)")
   dcf <- read.dcf(file.path(dirs[[1]], "DESCRIPTION"))
   if (!all(c("Package", "Version") %in% colnames(dcf))) stop("the DESCRIPTION file names no Package or Version")
+  pkg <- dcf[1, "Package"]
+  if (!grepl("^[A-Za-z]([A-Za-z0-9.]*[A-Za-z0-9])?$", pkg)) stop("invalid Package in DESCRIPTION")
   package_version(dcf[1, "Version"])
-  # where it came from, in the fields remotes::install_github writes, so that runs can record the commit
-  repo <- strsplit(parts[[1]], "/", fixed = TRUE)[[1]]
-  dcf <- dcf[, !(colnames(dcf) %in% c("RemoteType", "RemoteHost", "RemoteUsername", "RemoteRepo", "RemoteRef", "RemoteSha", "RemoteSubdir")), drop = FALSE]
-  dcf <- cbind(dcf, RemoteType = "github", RemoteHost = "api.github.com", RemoteUsername = repo[[1]], RemoteRepo = repo[[2]],
-               RemoteRef = parts[[2]], RemoteSha = parts[[2]])
-  write.dcf(dcf, file.path(dirs[[1]], "DESCRIPTION"))
-  src[[spec]] <- list(dir = dirs[[1]], pkg = dcf[1, "Package"], version = dcf[1, "Version"], deps = deps_of(dcf))
+  if (source == "github") {
+    reserved <- union(reserved, pkg)
+    # Keep the commit in the fields remotes::install_github writes, so runs can record it.
+    repo <- strsplit(name, "/", fixed = TRUE)[[1]]
+    dcf <- dcf[, !(colnames(dcf) %in% c("RemoteType", "RemoteHost", "RemoteUsername", "RemoteRepo", "RemoteRef", "RemoteSha", "RemoteSubdir")), drop = FALSE]
+    dcf <- cbind(dcf, RemoteType = "github", RemoteHost = "api.github.com", RemoteUsername = repo[[1]], RemoteRepo = repo[[2]],
+                 RemoteRef = parts[[2]], RemoteSha = parts[[2]])
+    write.dcf(dcf, file.path(dirs[[1]], "DESCRIPTION"))
+  } else if (pkg != name || dcf[1, "Version"] != version) {
+    stop("the archive does not contain ", name, " version ", version)
+  }
+  src[[spec]] <- list(dir = dirs[[1]], pkg = pkg, version = unname(dcf[1, "Version"]), deps = deps_of(dcf))
 }, error = function(e) fail(spec, paste("can't be read:", conditionMessage(e))))
-# two repositories with the same package: neither, since one would replace the other
-names_ <- vapply(src, function(s) s$pkg, "")
-for (sp in names(src)[names_ %in% names_[duplicated(names_)]]) fail(sp, paste("another requested repository is also the R package", src[[sp]]$pkg))
-src <- src[!(names_ %in% names_[duplicated(names_)])]
-# a package this job also installs from CRAN: one would silently replace the other
-for (sp in names(src)) if (src[[sp]]$pkg %in% cran) fail(sp, paste("the R package", src[[sp]]$pkg, "is also requested from CRAN in this job"))
-src <- src[!(vapply(src, function(s) s$pkg, "") %in% cran)]
-ours <- vapply(src, function(s) s$pkg, "")
-# 2. their CRAN dependencies (recommended ones too) that are missing or older than required
-needed <- character(0)
-for (s in src) for (n in names(s$deps)) if (!(n %in% c(base_pkgs, ours)) && !has(n, s$deps[[n]])) needed <- union(needed, n)
-if (length(needed)) tryCatch({
-  avail <- rownames(available.packages(repos = repos))
-  if (length(intersect(needed, avail))) install.packages(intersect(needed, avail), lib = lib, repos = repos)
-}, error = function(e) cat("\\nCRAN dependencies:", conditionMessage(e), "\\n"))
-# 3. the requested packages, each after the requested packages it depends on; R CMD INSTALL's output is indented
+pkg_names <- vapply(src, function(s) s$pkg, "")
+for (sp in names(src)) {
+  pkg <- src[[sp]]$pkg
+  if (pkg %in% cran) {
+    fail(sp, paste("the R package", pkg, "is also requested from CRAN in this job"))
+  } else if (sum(pkg_names == pkg) > 1L || (startsWith(sp, "github:") && pkg %in% declared)) {
+    fail(sp, paste("another requested source is also the R package", pkg))
+  } else next
+  src[[sp]] <- NULL
+}
+reserved <- setdiff(reserved, cran)
+for (name in reserved) record("RC-SOURCE-PACKAGE", name)
+protect_packages(reserved)
 Sys.setenv(R_LIBS = paste(.libPaths(), collapse = .Platform$path.sep))
 r_bin <- file.path(R.home("bin"), "R")
 done <- character(0)
 todo <- names(src)
 repeat {
-  ready <- Filter(function(sp) all(setdiff(intersect(names(src[[sp]]$deps), ours), src[[sp]]$pkg) %in% done), todo)
+  ready <- Filter(function(sp) all(intersect(names(src[[sp]]$deps), reserved) %in% done), todo)
   if (!length(ready)) break
   for (sp in ready) {
     todo <- setdiff(todo, sp)
     s <- src[[sp]]
     tryCatch({
-    lacking <- Filter(function(n) !(n %in% base_pkgs) && !has(n, s$deps[[n]]), names(s$deps))
-    if (length(lacking)) stop(paste0("needs ", paste(sprintf("%s%s", lacking, ifelse(nzchar(s$deps[lacking]), paste0(" (>= ", s$deps[lacking], ")"), "")), collapse = ", "),
-                                     ", which can't be installed"))
-    out <- suppressWarnings(system2(r_bin, c("CMD", "INSTALL", "-l", shQuote(lib), shQuote(s$dir)), stdout = TRUE, stderr = TRUE))
-    cat(paste0("  | ", out), sep = "\\n")
-    status <- if (is.null(attr(out, "status"))) 0L else attr(out, "status")
-    if (status != 0) stop(paste("R CMD INSTALL ended with status", status))
-    v <- version_in(s$pkg, lib)
-    if (is.null(v) || v != package_version(s$version)) stop(paste("after the installation,", lib, "doesn't have", s$pkg, s$version))
-    cat("\\nRC-GH-OK", sp, s$pkg, as.character(v), sep = "\\t")
-    cat("\\n")
-    done <- c(done, s$pkg)
+      lacks <- function(n) !(n %in% base_pkgs) && !has(n, s$deps[[n]])
+      needed <- setdiff(Filter(lacks, names(s$deps)), reserved)
+      if (length(needed)) utils::install.packages(needed, lib = lib, repos = repos)
+      lacking <- Filter(lacks, names(s$deps))
+      if (length(lacking)) stop(paste0("needs ", paste(sprintf("%s%s", lacking, ifelse(nzchar(s$deps[lacking]), paste0(" (>= ", s$deps[lacking], ")"), "")), collapse = ", "),
+                                       ", which can't be installed"))
+      out <- suppressWarnings(system2(r_bin, c("CMD", "INSTALL", "-l", shQuote(lib), shQuote(s$dir)), stdout = TRUE, stderr = TRUE))
+      cat(paste0("  | ", out), sep = "\n")
+      status <- if (is.null(attr(out, "status"))) 0L else attr(out, "status")
+      if (status != 0) stop(paste("R CMD INSTALL ended with status", status))
+      v <- suppressWarnings(utils::packageDescription(s$pkg, lib.loc = lib, fields = "Version"))
+      if (!identical(v, s$version)) stop(paste("after the installation,", lib, "doesn't have", s$pkg, s$version))
+      record("RC-SOURCE-OK", sp, s$pkg, v)
+      done <- c(done, s$pkg)
     }, error = function(e) fail(sp, conditionMessage(e)))
   }
 }
-for (sp in todo) fail(sp, "depends on a requested GitHub package that wasn't installed")
+for (sp in todo) fail(sp, paste("requested dependencies weren't installed:", paste(setdiff(intersect(names(src[[sp]]$deps), reserved), done), collapse = ", ")))
 """
 _PY_STATE = """
 import json, sys, site, importlib.metadata as m
@@ -336,23 +378,25 @@ class Report:
                                  already_installed=self.already, unavailable=self.unavailable, r_github=self.github)
 
 
-def install_r(program: list[str], names: list[str], lib: Path | None, env: dict[str, str], run: Runner, report: Report) -> None:
+def install_r(program: list[str], names: list[str], lib: Path | None, env: dict[str, str], run: Runner, report: Report,
+              reserved: set[str]) -> None:
     def state() -> dict[str, str]:
         code, out = run([*program, "--vanilla", "-e", _R_STATE, *names], env)
         if code:
             raise InstallerFailed("R can't be started")
         return {p: v for p, v in (x for x in _lines(out, "RC-VERSION") if len(x) == 2)}
 
-    report.libs["r"] = str(lib) if lib else None
+    if lib:
+        report.libs["r"] = str(lib)
     before = state()
     report.already["r"] = [n for n in names if n in before]
     wanted = [n for n in names if n not in before]
     if not wanted:
         return
-    code, out = run([*program, "--vanilla", "-e", _R_INSTALL, R_REPOSITORY, str(lib or ""), *wanted], env)
+    code, out = run([*program, "--vanilla", "-e", _R_INSTALL, R_REPOSITORY, str(lib or ""), ",".join(sorted(reserved)), *wanted], env)
     report.libs["r"] = next((x[0] for x in _lines(out, "RC-LIB") if x), report.libs["r"])
     after = state()
-    report.installed["r"] = {n: after[n] for n in wanted if n in after}
+    report.installed["r"].update({n: after[n] for n in wanted if n in after})
     if _lines(out, "RC-NOINDEX"):
         raise InstallerFailed(f"the package index of {R_REPOSITORY} can't be read")
     if not _lines(out, "RC-LIB"):
@@ -364,25 +408,28 @@ def install_r(program: list[str], names: list[str], lib: Path | None, env: dict[
                            else "the installation failed; see the job's log")
 
 
-def install_r_github(program: list[str], specs: list[str], lib: Path | None, env: dict[str, str], run: Runner, report: Report,
-                     cran: list[str] = ()) -> None:
-    """Each spec ends installed (RC-GH-OK: R CMD INSTALL succeeded and the library has that version) or unavailable with the reason."""
-    if not specs:
-        return
-    report.libs["r"] = str(lib) if lib else report.libs["r"]
-    code, out = run([*program, "--vanilla", "-e", _R_INSTALL_GITHUB, R_REPOSITORY, str(lib or ""), ",".join(cran), *specs], env)
+def install_r_sources(program: list[str], specs: list[str], lib: Path | None, env: dict[str, str], run: Runner, report: Report,
+                      cran: list[str]) -> set[str]:
+    """Install explicit sources and return the package names reserved for those sources."""
+    code, out = run([*program, "--vanilla", "-e", _R_INSTALL_SOURCES, R_REPOSITORY, str(lib or ""), R_FORGE, ",".join(cran), *specs], env)
     report.libs["r"] = next((x[0] for x in _lines(out, "RC-LIB") if x), report.libs["r"])
     if not _lines(out, "RC-LIB"):
-        raise InstallerFailed(f"R ended with status {code} before installing GitHub packages")
-    ok = {x[0]: (x[1], x[2]) for x in _lines(out, "RC-GH-OK") if len(x) == 3}
-    failed = {x[0]: x[1] for x in _lines(out, "RC-GH-FAIL") if len(x) >= 2}
+        raise InstallerFailed(f"R ended with status {code} before installing R packages from source")
+    ok = {x[0]: (x[1], x[2]) for x in _lines(out, "RC-SOURCE-OK") if len(x) == 3}
+    failed = {x[0]: x[1] for x in _lines(out, "RC-SOURCE-FAIL") if len(x) >= 2}
+    reserved = {x[0] for x in _lines(out, "RC-SOURCE-PACKAGE") if x}
     for spec in specs:
+        source, request = spec.split(":", 1)
+        if source != "github":
+            reserved.add(request.partition("@")[0])  # also when R exited before reporting the reserved names
         if spec in failed or spec not in ok:
-            report.missing("r", spec, failed.get(spec) or f"the installer ended (status {code}) before this package; see the job's log")
+            report.missing("r", request, failed.get(spec) or f"the installer ended (status {code}) before this package; see the job's log")
         else:
             name, version = ok[spec]
             report.installed["r"][name] = version
-            report.github[name] = spec
+            if source == "github":
+                report.github[name] = request
+    return reserved
 
 
 def drop_replaced(lib: Path) -> None:
@@ -461,7 +508,8 @@ def _discovered(pkg: Package, report: Report) -> dict[str, list[str]]:
     return out
 
 
-def start(pkg: Package, *, r: list[str], python: list[str], r_github: list[str] | None = None, allow_github: bool = False,
+def start(pkg: Package, *, r: list[str], python: list[str], r_forge: list[str] | None = None,
+          r_github: list[str] | None = None, allow_github: bool = False,
           scope: Scope | None = None, from_discovery: bool = False) -> Job:
     from . import original_code
     from .run import INSTALL_HINTS, find_program
@@ -474,13 +522,20 @@ def start(pkg: Package, *, r: list[str], python: list[str], r_github: list[str] 
     if gh_specs and not allow_github:
         raise invalid("schema_invalid", "r_github requires allow_github=true (review each GitHub repository for untrusted code before opting in)")
     try:
-        wanted = {"r": check_names("r", [*r, *found["r"]]), "python": check_names("python", [*python, *found["python"]])}
+        checked_r, checked_forge = check_r_specs(r, r_forge or [])
+        wanted_python = check_names("python", [*python, *found["python"]])
         checked_gh = check_github_specs(gh_specs)
     except ValueError as e:
         raise invalid("schema_invalid", str(e))
+    cran = [spec for spec in checked_r if "@" not in spec]
+    pins = [spec for spec in checked_r if "@" in spec]
+    requested_r = {spec.partition("@")[0] for spec in checked_r} | set(checked_forge)
+    discovered_r = [name for name in dict.fromkeys(found["r"]) if name not in requested_r]
+    sources = [*(f"archive:{spec}" for spec in pins), *(f"forge:{name}" for name in checked_forge), *(f"github:{spec}" for spec in checked_gh)]
+    wanted = {"r": [*checked_r, *discovered_r], "python": wanted_python}
     programs: dict[str, list[str]] = {}
     for lang, name in (("r", "Rscript"), ("python", "python3")):
-        if wanted[lang] or (lang == "r" and checked_gh):
+        if wanted[lang] or (lang == "r" and sources):
             program = find_program(name)
             if program is None:
                 raise conflict("program_not_found", INSTALL_HINTS.get(name, f"{name} isn't installed, or ReproCrowd can't find it. Install it, then try again."),
@@ -502,10 +557,11 @@ def start(pkg: Package, *, r: list[str], python: list[str], r_github: list[str] 
                     raise jobs.JobStopped(status)
                 return _run(ctx, argv, cwd, env)
 
-            if "r" in programs and wanted["r"]:
-                install_r(programs["r"], wanted["r"], libs.get("r"), env, run, report)
-            if "r" in programs and checked_gh:
-                install_r_github(programs["r"], checked_gh, libs.get("r"), env, run, report, wanted["r"])
+            if "r" in programs:
+                reserved = install_r_sources(programs["r"], sources, libs.get("r"), env, run, report, cran) if sources else set()
+                names = [*cran, *(name for name in discovered_r if name not in reserved)]
+                if names:
+                    install_r(programs["r"], names, libs.get("r"), env, run, report, reserved)
             if "python" in programs:
                 install_python(programs["python"], wanted["python"], libs.get("python"), env, run, report)
         return "succeeded", 0
@@ -525,6 +581,8 @@ def start(pkg: Package, *, r: list[str], python: list[str], r_github: list[str] 
         return report.result()
 
     req_meta: dict[str, object] = {**wanted, "scope": report.scope, "from_discovery": from_discovery}
+    if checked_forge:
+        req_meta["r_forge"] = checked_forge
     if checked_gh:
         req_meta |= {"r_github": checked_gh, "allow_github": True}
     return jobs.start_custom(pkg, jid=jid, type="install_deps", argv=[], stdin="", timeout_s=TIMEOUT_S, events_format="text", profile=None,

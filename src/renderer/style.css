@@ -526,6 +526,8 @@ body.view-library .lib-header { padding-right: 96px; }
 .original-code-cols { flex: 0 0 auto; align-items: start; }
 .original-spec { width: 100%; margin-top: 8px; resize: vertical; }
 .original-discovery, .original-repair { border-top: 1px solid var(--line-soft); margin-top: 10px; padding-top: 6px; }
+#oc-install-specific label { display: flex; flex-direction: column; gap: 2px; margin: 6px 0; }
+#oc-install-specific label.inline { flex-direction: row; align-items: baseline; gap: 6px; }
 .original-findings { margin: 4px 0; padding-left: 20px; overflow-wrap: anywhere; }
 .original-code-cols .code-view, .original-repair .code-view { padding-inline: 8px; max-height: 260px; }
 .original-events { max-height: 280px; }

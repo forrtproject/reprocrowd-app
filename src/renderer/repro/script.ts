@@ -144,6 +144,7 @@ export class OriginalCodeStep implements Step {
   private notes?: string;
   private portDigests = new Map<string, string | undefined>();
   private install = new JobFollower("install_deps");
+  private rPackageSpecs = { r: "", r_forge: "", r_github: "" };
   private assist = new JobFollower("original_code_assist");
   private discoveryJobs = "";
   private discoveryError?: string;
@@ -235,6 +236,19 @@ export class OriginalCodeStep implements Step {
             <button id="oc-prefill" ${busy || !this.discovery ? "disabled" : ""}>Prefill config</button></div>
           ${this.discoveryError ? `<p class="warn">Couldn’t refresh scan: ${esc(this.discoveryError)}</p>` : ""}
           ${this.discovery ? discoveryHtml(this.discovery, busy) : ""}
+          <details class="original-repair" ${Object.values(this.rPackageSpecs).some(Boolean) ? "open" : ""}>
+            <summary>Install specific R packages</summary>
+            <form id="oc-install-specific">
+              <p class="hint">Use commas to separate packages. Source packages may require a compiler.</p>
+              <label>CRAN or CRAN Archive <input name="r" placeholder="e.g. car@3.1-2" value="${esc(this.rPackageSpecs.r)}" ${busy}></label>
+              <label>R-Forge <input name="r_forge" placeholder="e.g. carEx" value="${esc(this.rPackageSpecs.r_forge)}" ${busy}></label>
+              <label>GitHub <input name="r_github" placeholder="owner/repo@full commit SHA" value="${esc(this.rPackageSpecs.r_github)}" ${busy}></label>
+              <label class="inline"><input name="allow_github" type="checkbox" ${this.rPackageSpecs.r_github.trim() ? "required" : ""} ${busy}>
+                I reviewed the GitHub code at the specified commits and allow installation.
+              </label>
+              <div class="actions"><button type="submit" ${busy}>Install R packages</button></div>
+            </form>
+          </details>
           ${install ? `<div class="log-head"><h4>Package installation</h4>${statusBadge(install)}</div>
             ${install.error ? `<p class="warn">${esc(install.error)}</p>` : ""}
             <ul id="oc-install-events" class="events original-events"></ul>
@@ -272,6 +286,27 @@ export class OriginalCodeStep implements Step {
     $("#oc-discover", body).addEventListener("click", () => this.w.busy("original-code", "Scanning inputs", () => this.discover()));
     body.querySelector("#oc-install")?.addEventListener("click", () => {
       const request: InstallDepsJobCreate = { type: "install_deps", from_discovery: true };
+      return this.w.busy("original-code", "Starting package installation", () => this.install.start(request));
+    });
+    const form = $<HTMLFormElement>("#oc-install-specific", body);
+    const github = $<HTMLInputElement>("[name=r_github]", form);
+    const optIn = $<HTMLInputElement>("[name=allow_github]", form);
+    github.addEventListener("input", () => {
+      optIn.checked = false;
+      optIn.required = Boolean(github.value.trim());
+    });
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const request: InstallDepsJobCreate = { type: "install_deps", allow_github: optIn.checked };
+      for (const field of ["r", "r_forge", "r_github"] as const) {
+        const value = $<HTMLInputElement>(`[name=${field}]`, form).value;
+        this.rPackageSpecs[field] = value;
+        request[field] = value.split(",").map((name) => name.trim()).filter(Boolean);
+      }
+      if (!request.r?.length && !request.r_forge?.length && !request.r_github?.length) {
+        showError("Starting package installation", new Error("Enter at least one R package."));
+        return;
+      }
       return this.w.busy("original-code", "Starting package installation", () => this.install.start(request));
     });
     $("#oc-prefill", body).addEventListener("click", () => {
@@ -491,8 +526,7 @@ function installSummary(result: InstallDepsResult) {
     }).join("")}
     ${result.unavailable.length ? `<div class="warn"><h4>Unavailable packages</h4>
       <ul class="original-findings">${result.unavailable.map((x) =>
-        `<li><b>${x.language === "r" ? "R" : "Python"}</b> <code>${esc(x.package)}</code> · ${esc(x.reason)}</li>`).join("")}</ul>
-      <p>These dependencies are still unavailable. Record an approved repair or translation to work around them.</p></div>` : ""}
+        `<li><b>${x.language === "r" ? "R" : "Python"}</b> <code>${esc(x.package)}</code> · ${esc(x.reason)}</li>`).join("")}</ul></div>` : ""}
   </div>`;
 }
 
