@@ -1,4 +1,6 @@
-"""Stand-in for a coding agent emitting Claude Code stream-json. Usage: fake_agent.py MODE (ok | slow | fail | limit).
+"""Stand-in for a coding agent emitting Claude Code stream-json. Usage: fake_agent.py MODE (ok | steady | slow | fail | limit).
+
+steady: behaves like ok after working for 2 s (long enough for a window polling every 1.5 s to see it run).
 
 limit: behaves like ok unless the file named by env FAKE_LIMIT_FILE exists; then it reports the usage limit
 (result "Claude AI usage limit reached|<epoch of env FAKE_RESET, default now+120>"; FAKE_RESET=none: no reset time) and
@@ -47,6 +49,9 @@ emit({"type": "assistant", "message": {"content": [{"type": "text", "text": "I w
                                                    {"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "analysis.R"}}]}})
 emit({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "# Reproduction of: …"}]}})
 time.sleep(float(os.environ.get("FAKE_WAIT") or 0))
+if mode == "steady":
+    time.sleep(2)
+    mode = "ok"
 TODO = re.compile(r"^(\s*)# TODO\(LLM\):.*$", re.M)
 named = re.findall(r"^\s+- (\S+?)(?: \(claim \w+\))?: implement", prompt, re.M)
 claim_set = lambda var: {c.strip() for c in os.environ.get(var, "").split(",") if c.strip()}

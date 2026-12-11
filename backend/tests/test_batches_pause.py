@@ -137,3 +137,33 @@ def test_usage_limit_with_a_past_reset_waits(client, pkg, monkeypatch, tmp_path)
     b = client.get(f"{P}/batches/{bid}").json()
     assert (b["status"], b["pause_reason"]) == ("paused", "usage_limit"), b
     assert len(b["claims"][0]["runs"]) == 1 and [_job_claim(j) for j in _jobs(root)] == ["C1"], b
+
+
+def test_parallel_pause_and_resume(client, pkg, monkeypatch):
+    """The e2e's parallel scenario, backend-side: paused while two worktree claims run, those two finish and the third
+    waits (no claim run of its own) until Resume; after it the third's single record is seen running, then succeeds.
+    No record ends interrupted and every claim runs once."""
+    monkeypatch.setattr(scheduler, "TICK_S", 0.5)
+    monkeypatch.setenv("FAKE_WAIT", "1")
+    P, root = _four(client, pkg, prepared=True)
+    bid = _parallel(client, P, claims=THREE)["id"]
+    _until(client, P, bid, done=lambda b: sum(c["state"] == "running" for c in b["claims"]) == 2)
+    assert client.post(f"{P}/batches/{bid}:pause").json()["status"] == "paused"
+    b = _until(client, P, bid, done=lambda b: not any(c["state"] == "running" for c in b["claims"]))
+    assert b["status"] == "paused" and [c["state"] for c in b["claims"]] == ["done", "done", "waiting"], b
+    assert b["claims"][2]["runs"] == [] and len(client.get(P + "/claim-runs").json()) == 2
+    time.sleep(1)  # several ticks: nothing starts while paused
+    assert client.get(f"{P}/batches/{bid}").json()["claims"][2]["runs"] == []
+    assert client.post(f"{P}/batches/{bid}:resume").json()["status"] == "running"
+    seen = set()
+    end = time.monotonic() + 60
+    while time.monotonic() < end:
+        b = client.get(f"{P}/batches/{bid}").json()
+        if b["claims"][2]["run"]:
+            seen.add(_run(client, P, b["claims"][2]["run"])["status"])
+        if b["status"] == "done":
+            break
+        time.sleep(0.05)
+    assert b["status"] == "done" and [c["outcome"] for c in b["claims"]] == ["succeeded"] * 3, b
+    assert "running" in seen and [len(c["runs"]) for c in b["claims"]] == [1, 1, 1], (seen, b)
+    assert all(r["status"] == "succeeded" for r in client.get(P + "/claim-runs").json())

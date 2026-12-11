@@ -94,6 +94,10 @@ default_profile = "fake"
 argv = ["${py}", "${path.join(CLI_TESTS, "fake_agent.py")}", "ok", "--tools", "{tools}"]
 model = "fake-agent-1"
 
+[agent.profiles.steady]
+argv = ["${py}", "${path.join(CLI_TESTS, "fake_agent.py")}", "steady", "--tools", "{tools}"]
+model = "fake-agent-1"
+
 [agent.profiles.slow]
 argv = ["${py}", "${path.join(CLI_TESTS, "fake_agent.py")}", "slow", "--tools", "{tools}"]
 model = "fake-agent-1"
@@ -838,7 +842,9 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
     await launchFromTab(["C1", "C2", third], async () => {
       await win.click(".dlg-launch [data-mode=parallel]");
       await win.fill(".dlg-launch input[name=concurrency]", "2");
-      await win.selectOption(".dlg-launch select[name=profile]", "fake"); // the launcher remembers the slow one from before
+      // each agent works 2 s: the window polls a batch every 1.5 s, and with the instant fake agent the third claim's
+      // whole run (about 0.5 s after Resume) could fall between two polls, its tab never drawn running
+      await win.selectOption(".dlg-launch select[name=profile]", "steady");
     });
     const bar = await (await win.waitForFunction(() => document.querySelector("#rv-batch[data-status=running] .rv-batch-text")?.textContent, undefined, { timeout: 30_000 })).jsonValue();
     assert.match(bar, /^Running 3 claims · 2 at a time · \d+ done · \d+ running · \d+ waiting$/, bar);
