@@ -25,6 +25,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from lxml import etree, html
+from pydantic import ValidationError
 
 from . import sandbox
 from .drivers import driver_path
@@ -631,10 +632,13 @@ def extract(
 
         if kind in {"csv_cell", "csv_table", "tsv_cell", "tsv_table"}:
             result = _table_result(_delimited(data, kind), selector, cell=kind.endswith("_cell"))
-        elif kind == "table_cells":
-            result = _compound_table(data, TableCellsSelector.model_validate(selector))
-        elif kind == "categorical_predicate":
-            result = _compound_table(data, CategoricalPredicateSelector.model_validate(selector))
+        elif kind in {"table_cells", "categorical_predicate"}:
+            selector_model = TableCellsSelector if kind == "table_cells" else CategoricalPredicateSelector
+            try:
+                validated = selector_model.model_validate(selector)
+            except ValidationError as error:
+                raise _ExtractionError("invalid_selector", str(error)) from error
+            result = _compound_table(data, validated)
         elif kind == "json_pointer":
             result = _pointer(data, selector.get("pointer"))
         elif kind in {"xlsx_cell", "xlsx_table"}:
