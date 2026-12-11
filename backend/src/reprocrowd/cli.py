@@ -662,7 +662,8 @@ def original_code_set(pkg: str, json_file: Path = typer.Argument(..., help="orig
 
 
 @oc.command("install-deps")
-def original_code_install_deps(pkg: str, r: str = typer.Option("", "--r", help="R packages (CRAN), separated by commas"),
+def original_code_install_deps(pkg: str, r: str = typer.Option("", "--r", help="R packages from CRAN, or CRAN Archive pins (e.g. car@3.1-2), comma-separated"),
+                               r_forge: str = typer.Option("", "--r-forge", help="R-Forge package names, comma-separated"),
                                r_github: str = typer.Option("", "--r-github", help="GitHub R packages pinned to a commit (owner/repo@<commit SHA>), comma-separated; needs --allow-github"),
                                allow_github: bool = typer.Option(False, "--allow-github", help="explicitly opt in to installing GitHub R packages after reviewing the repo"),
                                python: str = typer.Option("", "--python", help="Python packages, separated by commas (e.g. pandas,numpy==1.26.4)"),
@@ -670,11 +671,10 @@ def original_code_install_deps(pkg: str, r: str = typer.Option("", "--r", help="
                                scope: Optional[str] = typer.Option(None, help="isolated (the package's own library) or global (your libraries); default: the service's setting"),
                                follow_: bool = typer.Option(True, "--follow/--detach", help="print the log until it ends")):
     """Install R and Python packages the authors' code needs (a job). Runs no author code; reports packages that don't exist."""
-    names = {lang: [n.strip() for n in text.split(",") if n.strip()] for lang, text in (("r", r), ("python", python))}
-    gh_list = [n.strip() for n in r_github.split(",") if n.strip()]
-    body: dict[str, Any] = {**names, "from_discovery": from_discovery}
-    if gh_list:
-        body["r_github"] = gh_list
+    body: dict[str, Any] = {"from_discovery": from_discovery}
+    for field, value in (("r", r), ("r_forge", r_forge), ("r_github", r_github), ("python", python)):
+        if names := [n.strip() for n in value.split(",") if n.strip()]:
+            body[field] = names
     if allow_github:
         body["allow_github"] = True
     if scope:

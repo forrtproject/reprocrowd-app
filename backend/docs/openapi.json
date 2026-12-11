@@ -16197,7 +16197,15 @@
             },
             "type": "array",
             "title": "R",
-            "description": "R package names (CRAN)"
+            "description": "R package names (CRAN) or exact historical versions (CRAN Archive), e.g. car@3.1-2"
+          },
+          "r_forge": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "R Forge",
+            "description": "R package names from the official R-Forge source repository"
           },
           "r_github": {
             "items": {

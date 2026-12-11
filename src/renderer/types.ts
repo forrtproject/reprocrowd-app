@@ -190,6 +190,7 @@ export type JobStatus = "running" | "succeeded" | "failed" | "cancelled" | "time
 export interface InstallDepsJobCreate {
   type: "install_deps";
   r?: string[];
+  r_forge?: string[];
   r_github?: string[];
   allow_github?: boolean;
   python?: string[];
