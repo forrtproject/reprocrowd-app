@@ -183,12 +183,15 @@ class DelimitedSelector(Model):
 class TableCellsSelector(DelimitedSelector):
     omit_header: StrictBool = False
     omit_row_labels: StrictBool = False
+    model_header_columns: list[Annotated[int, Field(strict=True, ge=0)]] = Field(default_factory=list)
     cells: list[list[TableCellAddress | None]] = Field(min_length=1)
 
     @model_validator(mode="after")
-    def _source_cells(self):
+    def _layout(self):
         if not any(cell is not None for row in self.cells for cell in row):
             raise ValueError("map at least one source cell")
+        if self.model_header_columns and not self.omit_header:
+            raise ValueError("model_header_columns requires omit_header")
         return self
 
 

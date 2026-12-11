@@ -18,7 +18,7 @@ from .numbers import parse_printed, reproduced_decimal, rounded_both, compare_nu
 import math
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from pydantic import ValidationError
 
@@ -76,7 +76,8 @@ def align_table(exp: list[list[str]], rep: list[list[Any]], st: CompareSettings,
         r, c = int(layout.omit_header), int(layout.omit_row_labels)
         parenthesized = {(i + r, j + c) for i, row in enumerate(layout.cells) for j, cell in enumerate(row)
                          if cell is not None and cell.parenthesized}
-        return _compare_cells(exp, rep, r, c, st, parenthesized=parenthesized), r, c
+        result = _compare_cells(exp, rep, r, c, st, parenthesized=parenthesized, model_header_columns=layout.model_header_columns)
+        return result, r, c
     rows = (1, 0) if len(rep) == len(exp) - 1 else (0,)
     cols = (1, 0) if rep and exp and len(rep[0]) == len(exp[0]) - 1 else (0,)
     return max(((_compare_cells(exp, rep, r, c, st), r, c) for r in rows for c in cols), key=lambda x: x[0][1])
@@ -89,7 +90,8 @@ def _compare_table(exp: list[list[str]], rep: list[list[Any]], st: CompareSettin
 
 
 def _compare_cells(exp: list[list[str]], rep: list[list[Any]], row_off: int, col_off: int,
-                   st: CompareSettings, *, parenthesized: set[tuple[int, int]] | None = None) -> tuple[list[list[Cell]], int, int]:
+                   st: CompareSettings, *, parenthesized: set[tuple[int, int]] | None = None,
+                   model_header_columns: Sequence[int] = ()) -> tuple[list[list[Cell]], int, int]:
     matched = total = 0
     cells: list[list[Cell]] = []
     for i, row in enumerate(exp):
@@ -99,8 +101,7 @@ def _compare_cells(exp: list[list[str]], rep: list[list[Any]], row_off: int, col
             token = e.strip()
             if parenthesized is not None and (given or (i, j) in parenthesized) and token.startswith("(") and token.endswith(")"):
                 inner = token[1:-1]
-                # An omitted header can label regression models as (1), (2), etc.
-                if i >= row_off or not re.fullmatch(r"[0-9]+", inner):
+                if not (i < row_off and j in model_header_columns and re.fullmatch(r"[0-9]+", inner)):
                     token = inner
             try:
                 printed = parse_printed(token)
