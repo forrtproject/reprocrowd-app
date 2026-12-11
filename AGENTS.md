@@ -1,11 +1,91 @@
 # ReproCrowd
 
+Contributor and coding-agent guide for `forrtproject/reprocrowd-app`.
+
 ## Alpha posture
 
 This project is in **alpha**. Fix awkward names, schemas, stored IDs, API shapes, and designs at the root rather than preserving compatibility shims or layering display-only labels over poor identifiers. Update backend models, exported schemas, CLI, and desktop UI together so every layer speaks the same names.
 
-## Unwritten conventions
+## Before you start
 
-- **Generated contracts:** After editing Pydantic schemas or FastAPI routes, run `uv run --project backend reprocrowd-schemas export backend` and verify with `uv run --project backend reprocrowd-schemas check backend`.
-- **Architecture & policy contracts:** Read `docs/contracts.md` when changing Track A/B semantics, verdict tiers, sandboxing, archiving, pilot submission, or provider profiles.
+- **Check open PRs first** so you do not duplicate in-flight work.
+- **Assign the issue to your human host/operator** before starting so everyone can see who is actively working on it and agents do not collide.
+- **Work on a dedicated branch** per issue/change (e.g. `issue/NNN-short-title`) and open a PR — never commit directly to `main`.
+- **Use `git worktree`** when multiple agents work on the same local checkout at the same time.
+- **Make atomic, bisectable commits**: each commit should build cleanly and represent one logical step.
+
+## Architecture map
+
+### Source files (edit these)
+
+| Path | Responsibility |
+| --- | --- |
+| `src/main/` | Electron main process (window lifecycle, backend spawning/shutdown, settings, profiles, updater, Docling helper) |
+| `src/preload/` | Electron preload bridge (`window.reprocrowd`) |
+| `src/renderer/` | Desktop UI (TypeScript + Vite, workflow steps under `src/renderer/repro/`) |
+| `backend/src/reprocrowd/` | Python FastAPI service, `rc` CLI, schemas, runners/drivers, provenance, comparison, reporting, Zenodo/pilot submission |
+| `backend/tests/` | Backend pytest suite, offline scenario (`scenario.py`), provider conformance fakes (`conformance/`) |
+| `test/` | JS contract tests (`contracts.mjs`, `ensure-text.mjs`, `docling-version.mjs`), packaged `smoke.mjs`, live `e2e.mjs` |
+| `scripts/` | Build (`build.mjs`), backend bundler (`bundle-backend.mjs`), Linux/macOS installer (`install.sh`), macOS signing (`sign-mac.sh`) |
+| `docs/contracts.md` | Authoritative policy & architecture contracts (tracks, comparison, evidence, interpretive pass, providers, licences) |
+| `resources/` | App icons and bundled example reproductions |
+
+### Generated files
+
+| Path | Committed? | How to update |
+| --- | --- | --- |
+| `backend/schemas/*.schema.json`, `backend/docs/schemas.md`, `backend/docs/openapi.json` | **Yes** — never hand-edit | Run `uv run --project backend reprocrowd-schemas export backend` (or `npm run schemas`) and verify with `uv run --project backend reprocrowd-schemas check backend` |
+| `build/`, `dist/`, `test-output/` | **No** (gitignored) — never commit | Rebuilt locally via `npm run build`, `npm run bundle-backend`, `npm run dist`, or test runs |
+
+## Change workflow
+
+1. **Read `docs/contracts.md`** before changing Track A/B semantics, verdict tiers, comparison/evidence rules, interpretive assessment, sandboxing, archiving, pilot submission, or provider profiles.
+2. **Edit across all affected layers together** (Pydantic models/FastAPI routes, `rc` CLI, Electron main/renderer TypeScript, docs). Keep option explanations in UI help/tooltips rather than cluttering inline labels.
+3. **Regenerate schemas** whenever Pydantic models or FastAPI routes change (`uv run --project backend reprocrowd-schemas export backend`).
+4. **Add or update tests** covering the new behavior or bug fix.
+5. **Run the offline checks** listed below before committing.
+6. **Do not bump `package.json`'s `version`** in feature/fix PRs — versions are bumped only when cutting a release tag `v<version>`.
+
+## What not to break
+
+- **Schema & OpenAPI parity:** `uv run --project backend reprocrowd-schemas check backend` must stay clean, and backend/CLI/UI field names must agree.
+- **Deterministic vs. advisory outputs:** The opt-in interpretive assessment (`interpretation.json`) is advisory only and must never alter deterministic `comparison.json` or `verdict.json`. Stale or mismatched assessments must stay excluded from reports, archives, and submissions.
+- **Cross-platform & packaged-app assumptions:** Windows users do not necessarily have `bash` or `python3` on `PATH` (see `.github/workflows/release.yml`). Packaged apps enforce Electron fuses (`runAsNode: false`, `onlyLoadAppFromAsar: true`), so do not rely on loading unpackaged files outside `app.asar` / `extraResources`.
+- **Process lifecycle & locking:** Quitting the app or cancelling/timing out a job must stop child processes cleanly without leaving orphaned backends or analysis runs. Package mutations must respect package locking.
+- **Saved user data & settings:** Never break or silently wipe existing reproductions or `settings.json`.
 - **Cross-repo pilot copier:** `backend/src/reprocrowd/pilot_copy.py` is mirrored in `forrtproject/reprocrowd-pilots/.github/scripts/pilot_copy.py`; keep changes to verdict statuses or archived pilot artifacts in sync there.
+- **Offline, zero-cost defaults:** Default test suites must run without network access, live LLM calls, or external deposits.
+
+## Testing guidance
+
+Install checkout dependencies once with `npm ci` and `uv sync --project backend --locked`.
+
+### Standard offline checks (run before opening a PR; mirrors `.github/workflows/test.yml`)
+
+```sh
+npm run typecheck
+npm run build
+npm run test:contracts
+uv run --project backend reprocrowd-schemas check backend
+npm run test:backend
+npm run test:providers
+```
+
+### Additional targeted checks
+
+- **Deterministic end-to-end offline scenario** (keeps inspectable artifacts in `test-output/paper-scenario/`): `npm run test:scenario` (run twice to confirm identical projections; `test_scenario.py` also runs this inside `npm run test:backend`).
+- **Packaged app smoke test** (offline, isolated via temp `REPROCROWD_USER_DATA` and `REPROCROWD_UPDATES=off`): `node test/smoke.mjs [path/to/ReproCrowd]`.
+- **Live network / live LLM checks** (`npm run test:e2e`, `backend/tests/provider_smoke.py --live`, `backend/tests/scenario.py --live`): never run in CI; only run explicitly when needed, following the billing/spend-cap safeguards in `docs/contracts.md`.
+
+### Environment caveats to note
+
+- `test/docling-version.mjs` skips on Windows (its fake `docling` binaries are POSIX shell scripts).
+- Descendant-process cancellation in `npm run test:providers` is checked on POSIX and skipped elsewhere.
+- Some changes (native packaging, installers, OS-specific subprocess/sandbox behavior, live CLI providers) can only be verified on the target OS or real environment — state this explicitly rather than assuming it passed.
+
+## Pull request expectations
+
+- Keep PRs small, focused on a single issue/change, and reference the issue (e.g. `Closes #NNN`).
+- Commit only source, docs, tests, and regenerated schema contracts (`backend/schemas/`, `backend/docs/`); never commit build outputs (`build/`, `dist/`, `test-output/`).
+- Describe **what was tested** and **what could not be tested locally** (such as other OSes, installers, or live LLM providers).
+- Add the **`build-all`** label on PRs that touch packaging, `package.json`/lock files, `src/main/`, `scripts/`, or backend dependencies so CI builds and smoke-tests Windows, macOS, and Linux installers before merge.
