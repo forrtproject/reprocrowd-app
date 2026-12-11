@@ -387,7 +387,7 @@ export type BlockerCode = "no_author_code" | "unsupported_language" | "missing_r
   "rds_requires_sandbox" | "unverified_extraction";
 export type RunnerKind = "r_script" | "r_markdown" | "python_script" | "stata_do" | "quarto" | "jupyter";
 export type ExtractionKind = "csv_cell" | "tsv_cell" | "csv_table" | "tsv_table" | "json_pointer" | "xlsx_cell" |
-  "xlsx_table" | "html_table" | "log_regex" | "rds_path" | "figure_file";
+  "xlsx_table" | "html_table" | "log_regex" | "rds_path" | "figure_file" | "table_cells" | "categorical_predicate";
 
 export interface SourceLicenseInfo {
   declared_license: string | null;
@@ -575,7 +575,7 @@ export interface ClaimVerdict {
   type: ResultType;
   status: ClaimStatus;
   reason: string;
-  match_basis: "exact" | "rounded" | "tie" | "bound_satisfied" | "categorical_exact" | "figure_attested" | null;
+  match_basis: "exact" | "rounded" | "tie" | "bound_satisfied" | "categorical_exact" | "categorical_predicate" | "figure_attested" | null;
   bound_satisfied: boolean;
   provenance: ProvenanceClass | null;
   entrypoint: string | null;

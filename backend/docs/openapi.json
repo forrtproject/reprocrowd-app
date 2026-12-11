@@ -12537,6 +12537,7 @@
                   "tie",
                   "bound_satisfied",
                   "categorical_exact",
+                  "categorical_predicate",
                   "figure_attested"
                 ]
               },
@@ -12632,7 +12633,7 @@
               }
             ],
             "title": "Observed Raw",
-            "description": "the value as the authors' code wrote it"
+            "description": "value from the authors' output or a label computed by a reviewed predicate"
           },
           "deviation": {
             "anyOf": [
@@ -14825,7 +14826,9 @@
               "html_table",
               "log_regex",
               "rds_path",
-              "figure_file"
+              "figure_file",
+              "table_cells",
+              "categorical_predicate"
             ],
             "title": "Kind"
           },
@@ -14948,7 +14951,7 @@
           "selector"
         ],
         "title": "ExtractionMapping",
-        "description": "Where one target's value is in the outputs of an entrypoint. A lookup, never code."
+        "description": "How to extract a target from an entrypoint's output using selectors or a fixed predicate."
       },
       "ExtractionMeta": {
         "properties": {

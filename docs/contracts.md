@@ -61,6 +61,52 @@ Endpoints and schemas are in `backend/docs`.
 - **The assistant** (`type: original_code_assist`, `rc original-code assist`) is a coding agent that looks for what stops the code and prepares repairs, translations and mappings for a person's review. By default it can only read and edit; `allow_install: true` gives it the profile's command-running tools to install packages, outside the sandbox. Its prompt (`POST …/jobs:preview`) holds the scan, the latest run's records, the settings and the targets without reported values. When it has ended, however it ended, the server checks every byte of `inputs/` and `outputs/`, every other registered file, the manifest, the run records and git's references, restores what the agent may not change (the agent's version is kept in `jobs/<id>/rejected/`) and fails the job. Without `allow_install`, a change to `.reprocrowd/` counts too; those libraries can't be restored, so they are moved away. What remains is admitted through the same checks as a person's request: repairs as proposals, entrypoints and mappings (as a model's, unconfirmed). A repair, port or mapping the agent marks as approved or confirmed is stripped of that, and fails the job. Git is required.
 - **Runs** are staged copies in fresh folders. `[run] enforce_sandbox` (default true) requires the OS sandbox on macOS and Linux (409 `isolation_unavailable` without it, unless the run allows it: `rc run --allow-unconfined`); on Windows there is no OS sandbox yet. Unconfined runs show every result, but the package's verdict is at most `inconclusive`, except that a failed claim still makes it `failed_reproduction`.
 
+### Map reshaped tables and categorical claims
+
+Both mapping kinds read one fresh CSV or TSV from the mapped entrypoint. Use `"format": "tsv"` in the selector for TSV. Source rows and columns use exact labels or zero-based physical indices. Labels use the first column and header row by default. Set the selector's `row_labels` or `header` to false for a source without them.
+
+**Stack coefficients, standard errors and sample sizes.** The `cells` grid follows the manuscript table. Use `null` for an empty slot. The example omits the manuscript header row and leading label column, leaving three data cells. To treat `(1)`-style model identifiers as labels, list their zero-based manuscript columns in `model_header_columns`. The example identifies the second column. Unmarked numbers in omitted cells still require evidence. Mark a cell `parenthesized` when the manuscript prints a value like `(0.10)` and the source gives the bare standard error.
+
+```json
+{
+  "target_id": "T001",
+  "entrypoint": "E01",
+  "artifact_relpath": "regression.csv",
+  "kind": "table_cells",
+  "selector": {
+    "omit_header": true,
+    "omit_row_labels": true,
+    "model_header_columns": [1],
+    "cells": [
+      [{"row": "treatment", "col": "estimate"}],
+      [{"row": "treatment", "col": "se", "parenthesized": true}],
+      [{"row": "treatment", "col": "n"}]
+    ]
+  }
+}
+```
+
+**Check a categorical finding.** All conditions must hold for `when_true`. An evaluable false condition yields `when_false`. A missing, ambiguous or nonnumeric operand blocks the claim even if another condition is false. An operand must be a plain point value at the precision needed for the decision. A comparison's right side can be another cell or a decimal string. Use `<`, `<=`, `=`, `>=` or `>` explicitly. The local extraction record retains all operands for the repeatability check.
+
+```json
+{
+  "target_id": "T002",
+  "entrypoint": "E01",
+  "artifact_relpath": "regression.csv",
+  "kind": "categorical_predicate",
+  "selector": {
+    "conditions": [
+      {"left": {"row": "treatment", "col": "estimate"}, "op": ">", "right": "0"},
+      {"left": {"row": "treatment", "col": "p"}, "op": "<", "right": "0.05"}
+    ],
+    "when_true": "treatment significantly higher",
+    "when_false": "direction or significance criterion not met"
+  }
+}
+```
+
+Confirm either mapping in the Original code configuration or with `rc original-code set` by supplying `confirmed_by` with the reviewer's name. Review the cells, manuscript layout or conditions, and outcome labels against the frozen target before confirming. Changing any of those details clears the previous confirmation.
+
 ### Three lifetimes of evidence
 
 | Evidence | Contents | What a change does |

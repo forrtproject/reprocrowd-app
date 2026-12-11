@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import math
+import operator
 import os
 import posixpath
 import re
@@ -24,9 +25,11 @@ from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from lxml import etree, html
+from pydantic import ValidationError
 
 from . import sandbox
 from .drivers import driver_path
+from .schemas.original_code import CategoricalPredicateSelector, CellAddress, TableCellsSelector, predicate_number
 
 MAX_ARTIFACT_BYTES = 32 * 1024 * 1024
 _MAX_CELLS = 1_000_000
@@ -45,6 +48,7 @@ class ExtractionOutcome:
     figure_path: Path | None = None
     figure_suffix: str | None = None
     raw_token: str | None = None
+    operand_values: list[tuple[str, str]] | None = None
     artifact_sha256: str | None = None
     error_code: str | None = None
     error_detail: str | None = None
@@ -153,29 +157,39 @@ def _number(token: str) -> Cell:
     return parsed if math.isfinite(parsed) and (parsed != 0 or Decimal(value).is_zero()) else token
 
 
-def _table_result(grid: list[list[str | None]], selector: Mapping, *, cell: bool) -> dict[str, Any]:
+def _table_keys(grid: list[list[str | None]], header: bool, row_labels: bool) -> tuple[list, list]:
     if not grid or not grid[0]:
         raise _ExtractionError("missing_match", "The artifact contains no table cells.")
-    header = selector.get("header", True)
-    row_labels = selector.get("row_labels", True)
-    if type(header) is not bool or type(row_labels) is not bool:
-        raise _ExtractionError("invalid_selector", "header and row_labels must be booleans.")
     row_keys = [row[0] if row and row_labels else None for row in grid]
     width = max(map(len, grid))
     if len(grid) * width > _MAX_CELLS:
         raise _ExtractionError("artifact_too_large", "The table exceeds the cell limit.")
     col_keys = [(grid[0][i] if header and i < len(grid[0]) else None) for i in range(width)]
+    return row_keys, col_keys
+
+
+def _cell_token(grid: list[list[str | None]], row: Any, col: Any, keys: tuple[list, list], header: bool) -> str:
+    r = _index(row, keys[0], axis="row", skip_label=header)
+    c = _index(col, keys[1], axis="column")
+    token = grid[r][c] if c < len(grid[r]) else None
+    if token is None:
+        raise _ExtractionError("missing_match", "The selected table cell has no cached value.")
+    return token
+
+
+def _table_result(grid: list[list[str | None]], selector: Mapping, *, cell: bool) -> dict[str, Any]:
+    header = selector.get("header", True)
+    row_labels = selector.get("row_labels", True)
+    if type(header) is not bool or type(row_labels) is not bool:
+        raise _ExtractionError("invalid_selector", "header and row_labels must be booleans.")
+    row_keys, col_keys = _table_keys(grid, header, row_labels)
     row, col = _selector_axis(selector, "row"), _selector_axis(selector, "col")
 
     def get(row_index: int, col_index: int) -> str | None:
         return grid[row_index][col_index] if col_index < len(grid[row_index]) else None
 
     if cell:
-        row_index = _index(row, row_keys, axis="row", skip_label=header)
-        col_index = _index(col, col_keys, axis="column", skip_label=False)
-        token = get(row_index, col_index)
-        if token is None:
-            raise _ExtractionError("missing_match", "The selected table cell has no cached value.")
+        token = _cell_token(grid, row, col, (row_keys, col_keys), header)
         return {"value": _number(token), "raw_token": token}
 
     def indices(single: Any, plural: Any, keys: list, axis: str, leading: bool) -> list[int]:
@@ -216,6 +230,32 @@ def _delimited(data: bytes, kind: str) -> list[list[str | None]]:
             raise _ExtractionError("artifact_too_large", "The table exceeds the cell limit.")
         rows.append(row)
     return rows
+
+
+_PREDICATE_OPS = {"<": operator.lt, "<=": operator.le, "=": operator.eq, ">=": operator.ge, ">": operator.gt}
+
+
+def _compound_table(data: bytes, selector: TableCellsSelector | CategoricalPredicateSelector) -> dict[str, Any]:
+    grid = _delimited(data, selector.format)
+    keys = _table_keys(grid, selector.header, selector.row_labels)
+
+    def read(cell: CellAddress) -> str:
+        return _cell_token(grid, cell.row, cell.col, keys, selector.header)
+
+    if isinstance(selector, TableCellsSelector):
+        return {"table": [[_number(read(cell)) if cell is not None else None for cell in row] for row in selector.cells]}
+
+    operands: list[tuple[str, str]] = []
+    matches: list[bool] = []
+    for condition in selector.conditions:
+        left = read(condition.left)
+        right = read(condition.right) if isinstance(condition.right, CellAddress) else condition.right
+        try:
+            matches.append(_PREDICATE_OPS[condition.op](predicate_number(left), predicate_number(right)))
+        except ValueError as error:
+            raise _ExtractionError("invalid_predicate_operand", str(error)) from error
+        operands.append((left, right))
+    return {"value": selector.when_true if all(matches) else selector.when_false, "operand_values": operands}
 
 
 def _json_object(pairs: list[tuple]) -> dict:
@@ -592,6 +632,13 @@ def extract(
 
         if kind in {"csv_cell", "csv_table", "tsv_cell", "tsv_table"}:
             result = _table_result(_delimited(data, kind), selector, cell=kind.endswith("_cell"))
+        elif kind in {"table_cells", "categorical_predicate"}:
+            selector_model = TableCellsSelector if kind == "table_cells" else CategoricalPredicateSelector
+            try:
+                validated = selector_model.model_validate(selector)
+            except ValidationError as error:
+                raise _ExtractionError("invalid_selector", str(error)) from error
+            result = _compound_table(data, validated)
         elif kind == "json_pointer":
             result = _pointer(data, selector.get("pointer"))
         elif kind in {"xlsx_cell", "xlsx_table"}:

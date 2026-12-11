@@ -39,6 +39,16 @@ def test_duplicate_headers_and_rows_are_ambiguous(tmp_path):
     assert lookup(tmp_path, "duplicate.csv", "csv_cell", row=1, col=2).value == 2
 
 
+@pytest.mark.parametrize(("kind", "selector"), [
+    ("table_cells", {"cells": [[{"row": -1, "col": "score"}]]}),
+    ("categorical_predicate", {"conditions": [], "when_true": "yes", "when_false": "no"}),
+])
+def test_malformed_reviewed_selector_is_not_an_artifact_error(tmp_path, kind, selector):
+    (tmp_path / "result.csv").write_text("term,score\nx,1\n")
+    result = lookup(tmp_path, "result.csv", kind, **selector)
+    assert not result.ok and result.error_code == "invalid_selector"
+
+
 def test_json_pointer(tmp_path):
     (tmp_path / "result.json").write_text('{"a/b":{"~name":[1,2]},"value":null}')
     assert lookup(tmp_path, "result.json", "json_pointer", pointer="/a~1b/~0name/1").value == 2

@@ -117,6 +117,7 @@
                 "tie",
                 "bound_satisfied",
                 "categorical_exact",
+                "categorical_predicate",
                 "figure_attested"
               ],
               "type": "string"
@@ -219,7 +220,7 @@
             }
           ],
           "default": null,
-          "description": "the value as the authors' code wrote it",
+          "description": "value from the authors' output or a label computed by a reviewed predicate",
           "title": "Observed Raw"
         },
         "deviation": {

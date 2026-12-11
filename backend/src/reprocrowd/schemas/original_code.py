@@ -13,10 +13,12 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime
-from typing import Any, Literal
+from decimal import Decimal
+from typing import Annotated, Any, Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, StrictBool, field_validator, model_validator
 
+from ..numbers import parse_printed
 from .common import Model
 from .manifest import CONTROL_CHARS, unsafe_parts
 
@@ -160,11 +162,74 @@ class EntrypointSpec(Model):
 # ---------- extraction ----------
 
 ExtractionKind = Literal["csv_cell", "tsv_cell", "csv_table", "tsv_table", "json_pointer", "xlsx_cell", "xlsx_table", "html_table",
-                         "log_regex", "rds_path", "figure_file"]
+                         "log_regex", "rds_path", "figure_file", "table_cells", "categorical_predicate"]
+
+
+class CellAddress(Model):
+    row: Annotated[int, Field(strict=True, ge=0)] | str
+    col: Annotated[int, Field(strict=True, ge=0)] | str
+
+
+class TableCellAddress(CellAddress):
+    parenthesized: StrictBool = False
+
+
+class DelimitedSelector(Model):
+    format: Literal["csv", "tsv"] = "csv"
+    header: StrictBool = True
+    row_labels: StrictBool = True
+
+
+class TableCellsSelector(DelimitedSelector):
+    omit_header: StrictBool = False
+    omit_row_labels: StrictBool = False
+    model_header_columns: list[Annotated[int, Field(strict=True, ge=0)]] = Field(default_factory=list)
+    cells: list[list[TableCellAddress | None]] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _layout(self):
+        if not any(cell is not None for row in self.cells for cell in row):
+            raise ValueError("map at least one source cell")
+        if self.model_header_columns and not self.omit_header:
+            raise ValueError("model_header_columns requires omit_header")
+        return self
+
+
+def predicate_number(token: str) -> Decimal:
+    text = token.strip()
+    if not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", text):
+        raise ValueError("a predicate operand must be a plain finite number")
+    return parse_printed(text).value
+
+
+class PredicateCondition(Model):
+    left: CellAddress
+    op: Literal["<", "<=", "=", ">=", ">"]
+    right: CellAddress | str = Field(description="another cell or an exact decimal string")
+
+    @field_validator("right")
+    @classmethod
+    def _valid_constant(cls, value: CellAddress | str) -> CellAddress | str:
+        if isinstance(value, str):
+            predicate_number(value)
+        return value
+
+
+class CategoricalPredicateSelector(DelimitedSelector):
+    conditions: list[PredicateCondition] = Field(min_length=1, max_length=8)
+    when_true: str
+    when_false: str
+
+    @model_validator(mode="after")
+    def _labels(self):
+        yes, no = (" ".join(label.lower().split()) for label in (self.when_true, self.when_false))
+        if not yes or not no or yes == no:
+            raise ValueError("outcome labels must be nonempty and distinct")
+        return self
 
 
 class ExtractionMapping(Model):
-    """Where one target's value is in the outputs of an entrypoint. A lookup, never code."""
+    """How to extract a target from an entrypoint's output using selectors or a fixed predicate."""
 
     target_id: str
     entrypoint: str
@@ -194,7 +259,11 @@ class ExtractionMapping(Model):
         return v
 
     @model_validator(mode="after")
-    def _difference_has_a_reason(self):
+    def _selector_and_specification(self):
+        if self.kind == "table_cells":
+            TableCellsSelector.model_validate(self.selector)
+        elif self.kind == "categorical_predicate":
+            CategoricalPredicateSelector.model_validate(self.selector)
         if self.specification_status == "different" and not (self.specification_note or "").strip():
             raise ValueError(f"{self.target_id}: a different specification needs a specification_note")
         return self
@@ -394,7 +463,7 @@ class AttestationsFile(Model):
 
 VerdictPolicy = Literal["reprocrowd-verdict/1"]
 ClaimStatus = Literal["verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification"]
-MatchBasis = Literal["exact", "rounded", "tie", "bound_satisfied", "categorical_exact", "figure_attested"]
+MatchBasis = Literal["exact", "rounded", "tie", "bound_satisfied", "categorical_exact", "categorical_predicate", "figure_attested"]
 PackageStatus = Literal["reproduced_original", "reproduced_with_technical_adaptations", "reproduced_with_code_corrections", "partial_reproduction",
                         "blocked", "failed_reproduction", "inconclusive", "stale_or_invalid"]
 
@@ -413,7 +482,7 @@ class ClaimVerdict(Model):
     artifact_sha256: str | None = None
     copied_from_workspace: bool = False
     blocker_code: str | None = Field(default=None, description="unverifiable claims: why, as a code")
-    observed_raw: str | None = Field(default=None, description="the value as the authors' code wrote it")
+    observed_raw: str | None = Field(default=None, description="value from the authors' output or a label computed by a reviewed predicate")
     deviation: float | None = Field(default=None, description="% deviation from the printed value, whatever the status")
     figure_attestation: FigureAttestation | None = None
 
