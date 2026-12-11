@@ -12,6 +12,8 @@ class PublishedPdf(Model):
     source_url: str
     source_license: str
     source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    source_title: str | None = None
+    source_authors: list[str] = Field(default_factory=list)
 
 
 class PaperPassage(Ref):
@@ -19,6 +21,14 @@ class PaperPassage(Ref):
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     targets: list[str]
     pdf_page: int | None = Field(default=None, ge=1, description="page of the unique text match in the annotated PDF")
+    quote: str | None = Field(default=None, min_length=1, description="sentence or caption verified against the licensed PDF, "
+                              "with Unicode and whitespace normalized. The PDF's source licence applies.")
+
+    @model_validator(mode="after")
+    def _quote_needs_pdf_page(self):
+        if self.quote is not None and self.pdf_page is None:
+            raise ValueError("a quote requires a location in the licensed PDF")
+        return self
 
 
 class PaperEvidence(Model):

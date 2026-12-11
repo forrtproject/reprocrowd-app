@@ -90,7 +90,8 @@ def licensed_pdf_locations(work: dict) -> dict[str, str]:
     return {url: next(iter(ids)) for url, ids in by_url.items() if len(ids) == 1 and ids <= OPEN_LICENSES}
 
 
-def _annotate(path: Path, rows: list[PaperPassage], texts: dict, attribution: str) -> tuple[bytes, dict]:
+def _annotate(path: Path, rows: list[PaperPassage], texts: dict[tuple[str, str], str],
+              attribution: str) -> tuple[bytes, dict[tuple[str, str], tuple[int, str | None]]]:
     """Annotate only a unique PDFium text-layer match. Keep an attribution note even without text coordinates."""
     matches = defaultdict(list)
     with pdfium.PdfDocument(str(path)) as pdf:
@@ -102,7 +103,8 @@ def _annotate(path: Path, rows: list[PaperPassage], texts: dict, attribution: st
                     with closing(text.search(query, match_case=True)) as search:
                         while len(matches[query]) < 2 and (match := search.get_next()) is not None:
                             boxes = [text.get_rect(i) for i in range(text.count_rects(*match))]
-                            matches[query].append((index, boxes))
+                            found = normalize(text.get_text_range(*match))
+                            matches[query].append((index, boxes, found if found == query else None))
     writer = PdfWriter(clone_from=path)
     writer.add_annotation(0, Text(rect=(8, 8, 28, 28), text=attribution))
     locations = {}
@@ -111,14 +113,14 @@ def _annotate(path: Path, rows: list[PaperPassage], texts: dict, attribution: st
         hits = matches[texts[key]]
         if len(hits) != 1 or not hits[0][1]:
             continue
-        page, boxes = hits[0]
+        page, boxes, quote = hits[0]
         contents = f"{row.extraction} {row.id}" + (f" · {', '.join(row.targets)}" if row.targets else "")
         for left, bottom, right, top in boxes:
             quad = ArrayObject([FloatObject(v) for v in (left, top, right, top, left, bottom, right, bottom)])
             annotation = Highlight(rect=(left, bottom, right, top), quad_points=quad, highlight_color="ffe066", printing=True)
             annotation[NameObject("/Contents")] = TextStringObject(contents)
             writer.add_annotation(page, annotation)
-        locations[key] = page + 1
+        locations[key] = page + 1, quote
     out = io.BytesIO()
     writer.write(out)
     return out.getvalue(), locations
@@ -146,9 +148,11 @@ def publication_pdf(pkg: Package, rows: list[PaperPassage], texts: dict) -> tupl
                 with source.open("rb") as f:
                     if b"%PDF-" not in f.read(1024):
                         continue
-                authors = ", ".join(a.get("author", {}).get("display_name", "") for a in work.get("authorships") or [])
+                title = work.get("title") or m.title
+                authors = [name for a in work.get("authorships") or []
+                           if (name := (a.get("author") or {}).get("display_name"))]
                 doi = m.reprocrowd.identifiers.get("doi")
-                attribution = f"{m.title or work.get('title') or 'Article'}\n{authors}\n"
+                attribution = f"{title or 'Article'}\n{', '.join(authors)}\n"
                 attribution += f"{'https://doi.org/' + doi if doi else url}\nSource: {url}\nLicence: {license_id}\n"
                 attribution += "ReproCrowd added highlights and reference labels. The source licence applies to this copy."
                 data, locations = _annotate(source, rows, texts, attribution)
@@ -158,8 +162,10 @@ def publication_pdf(pkg: Package, rows: list[PaperPassage], texts: dict) -> tupl
                 log.info("Licensed PDF unavailable for %s: %s", pkg.id, type(exc).__name__)
                 continue
             for row in rows:
-                row.pdf_page = locations.get((row.extraction, row.id))
-            pdf = PublishedPdf(source_url=url, source_license=license_id, source_sha256=sha256_file(source))
+                if location := locations.get((row.extraction, row.id)):
+                    row.pdf_page, row.quote = location
+            pdf = PublishedPdf(source_url=url, source_license=license_id, source_sha256=sha256_file(source),
+                               source_title=title, source_authors=authors)
             meta = FulltextMeta(added_at=now(), flavor="pdf", document_role="article",
                                 origin=UrlOrigin(url=url, candidate="licensed-pdf", label="OpenAlex PDF, annotated by ReproCrowd"),
                                 check=CheckResult(passed=True, checked_at=now()))

@@ -50,6 +50,20 @@
           "default": null,
           "description": "page of the unique text match in the annotated PDF",
           "title": "Pdf Page"
+        },
+        "quote": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "sentence or caption verified against the licensed PDF, with Unicode and whitespace normalized. The PDF's source licence applies.",
+          "title": "Quote"
         }
       },
       "required": [
@@ -83,6 +97,25 @@
           "pattern": "^[0-9a-f]{64}$",
           "title": "Source Sha256",
           "type": "string"
+        },
+        "source_title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Title"
+        },
+        "source_authors": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Source Authors",
+          "type": "array"
         }
       },
       "required": [

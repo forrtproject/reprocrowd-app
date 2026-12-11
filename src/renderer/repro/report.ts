@@ -210,7 +210,7 @@ export class ReportStep implements Step {
         ${this.interpretationCard()}
         <section class="card">
           <h3>Package archive</h3>
-          <p class="hint">The shareable ZIP includes a report with hashes for cited passages. It includes an annotated PDF when the file is available and OpenAlex lists an eligible licence for that PDF source.</p>
+          <p class="hint">The shareable ZIP includes hashes for cited passages. When OpenAlex confirms an eligible licence for an available PDF, the ZIP adds the annotated PDF and machine-readable quotes verified against it.</p>
           ${errs.length ? `<details class="warn" open><summary>The package doesn't validate (${errs.length} problem${errs.length > 1 ? "s" : ""}); the ZIP needs a valid package</summary><ul>${errs.slice(0, 40).map((e) => `<li><code>${esc(e.stage)}</code> ${esc(e.resource ?? "")} ${esc(e.message)}</li>`).join("")}</ul></details>` : this.validation ? `<p class="ok">✓ The package validates (manifest, file hashes, schemas, references).</p>` : ""}
           ${warns.length ? `<details class="warn-soft"><summary>${warns.length} advisory warning${warns.length === 1 ? "" : "s"} (do not block archiving)</summary><ul>${warns.slice(0, 40).map((w) => `<li><code>${esc(w.stage)}</code> ${esc(w.resource ?? "")} ${esc(w.message)}</li>`).join("")}</ul></details>` : ""}
           <div class="actions"><button id="rp-zip" ${this.report && !this.w.running.has("zip") ? "" : "disabled"}>${archive ? "Recreate ZIP" : "Create ZIP"}</button>${archive?.paper_access && !stale && !reportStale ? `<button id="rp-zip-show">Show file</button>` : ""}</div>

@@ -13,7 +13,7 @@ from pydantic import ValidationError
 from reprocrowd import paper_export
 from reprocrowd.package import Registry
 from reprocrowd.schemas.manifest import ArchiveInfo
-from reprocrowd.schemas.paper import PaperEvidence
+from reprocrowd.schemas.paper import PaperEvidence, PaperPassage
 from test_api import FIXTURES, WORK, problem
 from test_jobs import wait
 from test_run import REF, SCRIPT, package_with_targets
@@ -67,6 +67,13 @@ def test_exact_pdf_location_is_annotated_and_rechecked(client, pkg, tmp_path):
         with pytest.raises(ValidationError, match="requires an annotated PDF"):
             ArchiveInfo.model_validate(result.json() | {"pdf_status": "no_licensed_pdf"})
         assert evidence["pdf"]["source_sha256"] == hashlib.sha256(original).hexdigest()
+        assert evidence["pdf"]["source_title"] == WORK["title"]
+        assert evidence["pdf"]["source_authors"] == [a["author"]["display_name"] for a in WORK["authorships"]]
+        passage, = evidence["passages"]
+        assert passage["quote"] == TEXT and passage["pdf_page"] == 1
+        assert passage["sha256"] == paper_export.digest(passage["quote"])
+        with pytest.raises(ValidationError, match="a quote requires a location"):
+            PaperPassage.model_validate(passage | {"pdf_page": None})
         path = evidence["pdf"]["path"]
         pdf = PdfReader(io.BytesIO(z.read(path)))
         assert pdf.pages[0].extract_text() == TEXT
@@ -81,6 +88,8 @@ def test_exact_pdf_location_is_annotated_and_rechecked(client, pkg, tmp_path):
         licences = {f["path"]: f for f in json.loads(z.read("licenses.json"))["files"]}
         assert licences[path]["source_license"] == "cc-by"
         assert licences[path]["rights"] == "third-party" and licences[path]["license"] is None
+        quote_rights = licences[paper_export.FILE]
+        assert (quote_rights["license"], quote_rights["source_license"], quote_rights["source"]) == ("CC0-1.0", "cc-by", PDF_URL)
         (tmp_path / "annotated.pdf").write_bytes(z.read(path))
     assert "/Annots" not in PdfReader(io.BytesIO(original)).pages[0]
     article.mock(return_value=httpx.Response(200, json=WORK))
@@ -106,9 +115,21 @@ def test_access_without_an_eligible_readable_pdf(client, pkg, location):
     assert unreadable.called == (status == "pdf_unavailable")
     with archive_download(client, p) as z:
         assert all(not name.endswith(".pdf") for name in z.namelist())
+        evidence = json.loads(z.read(paper_export.FILE))
+        assert evidence["passages"] and all("quote" not in item for item in evidence["passages"])
         assert "metadata/openalex.json" not in z.namelist()
         assert all(abstract_marker.encode() not in z.read(name) for name in z.namelist())
         assert b"Closed-access package" in z.read("report.html")
+
+
+def test_quotes_only_include_unique_pdf_sentences_and_captions(tmp_path):
+    source = tmp_path / "licensed.pdf"
+    source.write_bytes(text_pdf("Caption. Repeated. Repeated."))
+    texts = {"tab1": "Caption.", "sec1.p1.s1": "Repeated.", "sec1.p1.s2": "Local-only wording."}
+    rows = [PaperPassage(extraction="ex-paper", id=ref, kind="table" if ref == "tab1" else "sentence",
+                         sha256=paper_export.digest(text), targets=["T001"]) for ref, text in texts.items()]
+    _, locations = paper_export._annotate(source, rows, {("ex-paper", ref): text for ref, text in texts.items()}, "Test PDF")
+    assert locations == {("ex-paper", "tab1"): (1, "Caption.")}
 
 
 def test_cited_text_hashes_and_gate_at_archive_build(client, pkg, tmp_path):

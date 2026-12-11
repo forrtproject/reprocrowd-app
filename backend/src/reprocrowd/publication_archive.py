@@ -171,7 +171,7 @@ def build(pkg: Package, m: Manifest, targets, plan, render) -> ArchiveInfo:
     report = m.get("report")
     store(report.name, report.path, html.encode(), format=report.format, media=report.mediatype, meta=report.reprocrowd)
     license_schema = add_schema("licenses")
-    licenses = licensing.license_map(pkg, manifest=exported, paper=paper.pdf)
+    licenses = licensing.license_map(pkg, manifest=exported, paper=paper)
     store("licenses", licensing.FILE, dump_json(licenses.model_dump(mode="json")), schema=license_schema)
 
     stem = slug(m.reprocrowd.identifiers.get("doi") or m.name).replace(".", "-")

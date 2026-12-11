@@ -433,6 +433,7 @@ Cited passages and the status of the article PDF in a shareable archive.
 | `sha256` | string | yes | pattern `^[0-9a-f]{64}$` |
 | `targets` | list of string | yes |  |
 | `pdf_page` | integer \| null |  | page of the unique text match in the annotated PDF |
+| `quote` | string \| null |  | sentence or caption verified against the licensed PDF, with Unicode and whitespace normalized. The PDF's source licence applies. |
 
 ### PublishedPdf
 
@@ -442,6 +443,8 @@ Cited passages and the status of the article PDF in a shareable archive.
 | `source_url` | string | yes |  |
 | `source_license` | string | yes |  |
 | `source_sha256` | string | yes | pattern `^[0-9a-f]{64}$` |
+| `source_title` | string \| null |  |  |
+| `source_authors` | list of string |  |  |
 
 ## `document`: extractions/<id>.json
 
@@ -863,8 +866,8 @@ contribution; third-party articles, data and code keep their original terms.
 | `kind` | string | yes | resource kind (fulltext, input, script, output, report, …) |
 | `rights` | `"ours"` \| `"third-party"` | yes | ours: authored for this reproduction; third-party: the article's or the source's |
 | `license` | string \| null |  | SPDX id of the licence we grant; null for third-party material (see source_license) |
-| `source_license` | string \| null |  | third-party: the licence reported by the source (e.g. OpenAlex for the article); null = unknown |
-| `source` | string \| null |  | third-party: where it came from (DOI, URL or repository id) |
+| `source_license` | string \| null |  | licence of third-party material in this file, as reported by the source |
+| `source` | string \| null |  | origin of third-party material in this file (DOI, URL or repository id) |
 | `note` | string |  | default `` |
 
 ## `results-output`: outputs/results.json
