@@ -168,27 +168,30 @@ def test_tables_and_text(confined, pkg_a, tmp_path):
 
 
 def test_wide_table_maps_to_stacked_estimates_and_standard_errors(confined, pkg_a, tmp_path):
-    t = target([["", "Model 1"], ["Treatment", "1.20***"], ["", "(0.10)"], ["N", "30"]], type="table")
+    t = target([["", "(1)"], ["Treatment", "1.20***"], ["", "(0.10)"], ["N", "30"]], type="table")
     empty = target([["", "Model 1"], ["Treatment", ""], ["", ""], ["N", ""]], type="table")
+    numeric_header = target([["", "(0.10)"], *t["expected"][1:]], type="table")
     selector = {"omit_header": True, "omit_row_labels": True, "cells": [
         [{"row": "treatment", "col": "estimate"}],
         [{"row": "treatment", "col": "se", "parenthesized": True}],
         [{"row": "treatment", "col": "n"}],
     ]}
     code = writes(res__csv="term,estimate,se,n\ntreatment,1.2,0.101,30\n")
-    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": code}, targets=[t, t, t, empty], mappings=[
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": code}, targets=[t, t, t, empty, numeric_header], mappings=[
         mapping(artifact_relpath="res.csv", kind="table_cells", selector=selector, confirmed_by="LW"),
         mapping("T002", artifact_relpath="res.csv", kind="table_cells", selector=selector | {"cells": selector["cells"][:-1] + [[None]]},
                 confirmed_by="LW"),
         mapping("T003", artifact_relpath="res.csv", kind="table_cells",
                 selector=selector | {"cells": selector["cells"][:-1] + [[{"row": "treatment", "col": "se"}]]}, confirmed_by="LW"),
         mapping("T004", artifact_relpath="res.csv", kind="table_cells", selector=selector, confirmed_by="LW"),
+        mapping("T005", artifact_relpath="res.csv", kind="table_cells", selector=selector, confirmed_by="LW"),
     ])
     run_job(confined, pkg_a, url, runs=2)
     v = verdict_of(confined, url)
     assert [(c["status"], c["blocker_code"]) for c in v["claims"]] == [
         ("verified_within_rounding", None), ("unverifiable_blocked", "incomplete_table_extraction"),
         ("failed_verification", None), ("unverifiable_blocked", "invalid_extracted_value"),
+        ("unverifiable_blocked", "incomplete_table_extraction"),
     ]
     comparison = confined.get(url + "/comparison").json()
     assert comparison["rows"][0]["matched"] == comparison["rows"][0]["total"] == 3

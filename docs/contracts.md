@@ -65,7 +65,7 @@ Endpoints and schemas are in `backend/docs`.
 
 Both mapping kinds read one fresh CSV or TSV from the mapped entrypoint. Use `"format": "tsv"` in the selector for TSV. Source rows and columns use exact labels or zero-based physical indices. Labels use the first column and header row by default. Set the selector's `row_labels` or `header` to false for a source without them.
 
-**Stack coefficients, standard errors and sample sizes.** The `cells` grid follows the manuscript table. Use `null` for an empty slot. The example omits the manuscript header row and leading label column, leaving three data cells. The comparator uses those offsets directly and still requires evidence for any number in an omitted cell. Mark a cell `parenthesized` when the manuscript prints a value like `(0.10)` and the source gives the bare standard error.
+**Stack coefficients, standard errors and sample sizes.** The `cells` grid follows the manuscript table. Use `null` for an empty slot. The example omits the manuscript header row and leading label column, leaving three data cells. Parenthesized model numbers such as `(1)` count as labels in an omitted header. Other numbers in omitted cells still require evidence. Mark a cell `parenthesized` when the manuscript prints a value like `(0.10)` and the source gives the bare standard error.
 
 ```json
 {

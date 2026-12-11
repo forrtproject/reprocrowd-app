@@ -98,7 +98,10 @@ def _compare_cells(exp: list[list[str]], rep: list[list[Any]], row_off: int, col
             given = i < row_off or j < col_off  # omitted header / label cells are taken as given, numbers are missing
             token = e.strip()
             if parenthesized is not None and (given or (i, j) in parenthesized) and token.startswith("(") and token.endswith(")"):
-                token = token[1:-1]
+                inner = token[1:-1]
+                # An omitted header can label regression models as (1), (2), etc.
+                if i >= row_off or not re.fullmatch(r"[0-9]+", inner):
+                    token = inner
             try:
                 printed = parse_printed(token)
             except (ValueError, InvalidOperation):
