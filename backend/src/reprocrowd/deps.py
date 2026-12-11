@@ -281,9 +281,9 @@ for (spec in specs) tryCatch({
   if (!all(c("Package", "Version") %in% colnames(dcf))) stop("the DESCRIPTION file names no Package or Version")
   pkg <- dcf[1, "Package"]
   if (!grepl("^[A-Za-z]([A-Za-z0-9.]*[A-Za-z0-9])?$", pkg)) stop("invalid Package in DESCRIPTION")
-  package_version(dcf[1, "Version"])
   if (source == "github") {
     reserved <- union(reserved, pkg)
+    record("RC-GITHUB-PACKAGE", spec, pkg)
     # Keep the commit in the fields remotes::install_github writes, so runs can record it.
     repo <- strsplit(name, "/", fixed = TRUE)[[1]]
     dcf <- dcf[, !(colnames(dcf) %in% c("RemoteType", "RemoteHost", "RemoteUsername", "RemoteRepo", "RemoteRef", "RemoteSha", "RemoteSubdir")), drop = FALSE]
@@ -293,6 +293,7 @@ for (spec in specs) tryCatch({
   } else if (pkg != name || dcf[1, "Version"] != version) {
     stop("the archive does not contain ", name, " version ", version)
   }
+  package_version(dcf[1, "Version"])
   src[[spec]] <- list(dir = dirs[[1]], pkg = pkg, version = unname(dcf[1, "Version"]), deps = deps_of(dcf))
 }, error = function(e) fail(spec, paste("can't be read:", conditionMessage(e))))
 pkg_names <- vapply(src, function(s) s$pkg, "")
@@ -306,7 +307,6 @@ for (sp in names(src)) {
   src[[sp]] <- NULL
 }
 reserved <- setdiff(reserved, cran)
-for (name in reserved) record("RC-SOURCE-PACKAGE", name)
 protect_packages(reserved)
 Sys.setenv(R_LIBS = paste(.libPaths(), collapse = .Platform$path.sep))
 r_bin <- file.path(R.home("bin"), "R")
@@ -409,15 +409,17 @@ def install_r(program: list[str], names: list[str], lib: Path | None, env: dict[
 
 
 def install_r_sources(program: list[str], specs: list[str], lib: Path | None, env: dict[str, str], run: Runner, report: Report,
-                      cran: list[str]) -> set[str]:
-    """Install explicit sources and return the package names reserved for those sources."""
+                      cran: list[str]) -> tuple[set[str], bool]:
+    """Return the reserved package names and whether any GitHub package name is unknown."""
     code, out = run([*program, "--vanilla", "-e", _R_INSTALL_SOURCES, R_REPOSITORY, str(lib or ""), R_FORGE, ",".join(cran), *specs], env)
     report.libs["r"] = next((x[0] for x in _lines(out, "RC-LIB") if x), report.libs["r"])
     if not _lines(out, "RC-LIB"):
         raise InstallerFailed(f"R ended with status {code} before installing R packages from source")
     ok = {x[0]: (x[1], x[2]) for x in _lines(out, "RC-SOURCE-OK") if len(x) == 3}
     failed = {x[0]: x[1] for x in _lines(out, "RC-SOURCE-FAIL") if len(x) >= 2}
-    reserved = {x[0] for x in _lines(out, "RC-SOURCE-PACKAGE") if x}
+    github_names = {x[0]: x[1] for x in _lines(out, "RC-GITHUB-PACKAGE") if len(x) == 2}
+    reserved = set(github_names.values()) - set(cran)
+    unidentified_github = any(spec.startswith("github:") and spec not in github_names for spec in specs)
     for spec in specs:
         source, request = spec.split(":", 1)
         if source != "github":
@@ -429,7 +431,7 @@ def install_r_sources(program: list[str], specs: list[str], lib: Path | None, en
             report.installed["r"][name] = version
             if source == "github":
                 report.github[name] = request
-    return reserved
+    return reserved, unidentified_github
 
 
 def drop_replaced(lib: Path) -> None:
@@ -558,8 +560,15 @@ def start(pkg: Package, *, r: list[str], python: list[str], r_forge: list[str] |
                 return _run(ctx, argv, cwd, env)
 
             if "r" in programs:
-                reserved = install_r_sources(programs["r"], sources, libs.get("r"), env, run, report, cran) if sources else set()
-                names = [*cran, *(name for name in discovered_r if name not in reserved)]
+                reserved, unidentified_github = set(), False
+                if sources:
+                    reserved, unidentified_github = install_r_sources(programs["r"], sources, libs.get("r"), env, run, report, cran)
+                discovered = [name for name in discovered_r if name not in reserved]
+                if unidentified_github:
+                    for name in discovered:
+                        report.missing("r", name, "discovery install deferred because a requested GitHub package name could not be read")
+                    discovered = []
+                names = [*cran, *discovered]
                 if names:
                     install_r(programs["r"], names, libs.get("r"), env, run, report, reserved)
             if "python" in programs:

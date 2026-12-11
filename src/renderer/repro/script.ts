@@ -289,6 +289,11 @@ export class OriginalCodeStep implements Step {
       return this.w.busy("original-code", "Starting package installation", () => this.install.start(request));
     });
     const form = $<HTMLFormElement>("#oc-install-specific", body);
+    const fields = ["r", "r_forge", "r_github"] as const;
+    for (const field of fields) {
+      const input = $<HTMLInputElement>(`[name=${field}]`, form);
+      input.addEventListener("input", () => { this.rPackageSpecs[field] = input.value; });
+    }
     const github = $<HTMLInputElement>("[name=r_github]", form);
     const optIn = $<HTMLInputElement>("[name=allow_github]", form);
     github.addEventListener("input", () => {
@@ -298,10 +303,8 @@ export class OriginalCodeStep implements Step {
     form.addEventListener("submit", (e) => {
       e.preventDefault();
       const request: InstallDepsJobCreate = { type: "install_deps", allow_github: optIn.checked };
-      for (const field of ["r", "r_forge", "r_github"] as const) {
-        const value = $<HTMLInputElement>(`[name=${field}]`, form).value;
-        this.rPackageSpecs[field] = value;
-        request[field] = value.split(",").map((name) => name.trim()).filter(Boolean);
+      for (const field of fields) {
+        request[field] = this.rPackageSpecs[field].split(",").map((name) => name.trim()).filter(Boolean);
       }
       if (!request.r?.length && !request.r_forge?.length && !request.r_github?.length) {
         showError("Starting package installation", new Error("Enter at least one R package."));

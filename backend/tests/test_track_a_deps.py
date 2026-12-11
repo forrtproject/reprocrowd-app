@@ -105,7 +105,8 @@ class Installer:
                     repo, _, pin = request.partition("@")
                     pkg_name = repo.split("/")[-1]
                     version = pin if source == "archive" else "0.1.0"
-                    lines.append(f"\nRC-SOURCE-PACKAGE\t{pkg_name}")
+                    if source == "github" and repo in self.cran | self.broken:
+                        lines.append(f"\nRC-GITHUB-PACKAGE\t{spec}\t{pkg_name}")
                     if repo in self.broken:  # the update failed and R kept the old version: still visible, but a failure
                         lines.append(f"\nRC-SOURCE-OK\t{spec}\t{pkg_name}\t{self.have['r'].get(pkg_name, '0.0.1')}")
                         lines.append(f"\nRC-SOURCE-FAIL\t{spec}\tR CMD INSTALL ended with status 1")
@@ -231,6 +232,19 @@ def test_explicit_r_sources_take_precedence_over_discovery(client, install, pkg_
     assert not job["result"]["unavailable"]
     cran_args = next(args for args, _ in installer.calls if args[3] == deps._R_INSTALL)
     assert cran_args[6:] == ["car,carEx,ghpkg", "other"]
+
+
+def test_failed_github_download_defers_discovered_r_packages(client, install, pkg_a, tmp_path, monkeypatch):
+    add_inputs(client, pkg_a, tmp_path, {"a.R": "library(ghpkg)\n", "b.py": "import pandas\n"})
+    monkeypatch.setattr(discovery, "LocalProbe", lambda libs=None: FakeProbe())
+    installer = Installer(cran=["ghpkg", "other"], pypi=["pandas"])
+    spec = f"owner/renamed-repository@{SHA}"
+    job = install(installer, r=["other"], r_github=[spec], allow_github=True, from_discovery=True)
+    assert job["status"] == "succeeded"
+    assert job["result"]["installed"] == {"r": {"other": "2.0"}, "python": {"pandas": "3.0"}}
+    reasons = {item["package"]: item["reason"] for item in job["result"]["unavailable"]}
+    assert "download failed" in reasons[spec]
+    assert "GitHub package name" in reasons["ghpkg"]
 
 
 def test_names_from_author_code_are_checked_too(client, install, pkg_a, monkeypatch):
@@ -553,8 +567,10 @@ def test_archive_and_r_forge_install_with_r(tmp_path, monkeypatch):
         return result.returncode, result.stdout
 
     report = deps.Report("isolated")
-    reserved = deps.install_r_sources(rscript, ["forge:rcchild", "archive:rcparent@3.1-2", "archive:rcwrong@2.0", "forge:rcmissing"],
-                                     lib, env, run, report, [])
+    reserved, unidentified_github = deps.install_r_sources(
+        rscript, ["forge:rcchild", "archive:rcparent@3.1-2", "archive:rcwrong@2.0", "forge:rcmissing"], lib, env, run, report, [],
+    )
+    assert not unidentified_github
     deps.install_r(rscript, ["rcincompatible"], lib, env, run, report, reserved)
     assert report.installed["r"] == {"rcparent": "3.1-2", "rcchild": "1.0"}, "\n".join(logs)
     reasons = {item.package: item.reason for item in report.unavailable}
