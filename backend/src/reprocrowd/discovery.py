@@ -420,6 +420,7 @@ def _runner_dir(path: str, root: str, runner: str) -> str:
 def discover(pkg: Package, probe: Probe | None = None) -> DiscoveryReport:
     from .deps import isolated_libs  # avoid import cycle
 
+    fingerprint = bundle_fingerprint(pkg)  # bind the report to inputs before scanning or probing runtimes
     probe = probe or LocalProbe(isolated_libs(pkg))
     used = used_inputs(pkg.load())
     containers = {r.reprocrowd.archive for r in used if r.reprocrowd.archive}
@@ -500,7 +501,7 @@ def discover(pkg: Package, probe: Probe | None = None) -> DiscoveryReport:
         installed_libraries=installed, missing_libraries=missing, runtimes=runtimes,
         renv_lock_detected=any(posixpath.basename(p) == "renv.lock" for p in paths), hazards=hazards,
         suggested_blockers=_blockers(entrypoints, unsupported, available, missing, missing_inputs),
-        bundle_fingerprint=bundle_fingerprint(pkg))
+        bundle_fingerprint=fingerprint)
 
 
 def _scan(pkg: Package, scripts: list[Script], hazards: list[DiscoveryHazard], roots: list[str]) -> dict[str, list[str]]:

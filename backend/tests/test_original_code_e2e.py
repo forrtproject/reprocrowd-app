@@ -1065,3 +1065,49 @@ def test_mapping_review_distinguishes_html_cells_from_tables(confined, pkg_a, tm
     run_job(confined, pkg_a, url, runs=2)
     v = verdict_of(confined, url)
     assert [c["target_id"] for c in v["claims"] if c["status"] == "verified"] == ["T002", "T004", "T006", "T007"]
+
+
+def test_refreeze_does_not_strand_mapping_edits(confined, pkg_a, tmp_path, monkeypatch):
+    from reprocrowd.curation import Curation
+
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n"), "off.py": "raise SystemExit(1)"},
+                       entrypoints=[py(produces_targets=["T001", "T002", "T003"]), py("off.py", id="E02", enabled=False, required=True)],
+                       targets=[target(42)] * 3, mappings=[cell(t, confirmed_by="Reviewer") for t in ("T001", "T002", "T003")],
+                       blockers=[{"code": "private_data", "detail": "Deleted only", "target_ids": ["T002"]},
+                                 {"code": "missing_input", "detail": "Both", "target_ids": ["T002", "T003"]}])
+    path = url + "/original-code/mappings"
+    previous = read(pkg_a, "original_code.json")
+    assert confined.delete(url + "/targets/T002").status_code == 204
+    # Manual targets are deleted, so simulate the disabled state of an extracted target.
+    effective = Curation.effective
+
+    def disable_last(self, include_disabled=False):
+        rows = effective(self, include_disabled)
+        return [(t, o | {"disabled": t.id == "T003"}) for t, o in rows if include_disabled or t.id != "T003"]
+
+    monkeypatch.setattr(Curation, "effective", disable_last)
+    assert confined.post(url + "/targets:freeze").json()["disabled_targets"] == ["T003"]
+    frozen_spec = read(pkg_a, "original_code.json")
+    assert [m["target_id"] for m in frozen_spec["mappings"]] == ["T001", "T003"]
+    assert not any(m.get("confirmed_by") for m in frozen_spec["mappings"])
+
+    def review_first():
+        review = confined.get(path).json()
+        return confined.put(path + "/T001", json={"mapping": {"reviewer": "Reviewer"},
+                            "expected_spec_sha256": review["spec_sha256"], "expected_target_set_sha256": review["target_set_sha256"]})
+
+    response = review_first()
+    assert response.status_code == 200, response.text
+    assert response.json()["mappings"][0]["confirmed_by"] == "Reviewer"
+    assert response.json()["entrypoints"][0]["produces_targets"] == ["T001", "T003"]
+    assert [b["target_ids"] for b in response.json()["blockers"]] == [["T003"]]
+    # Older packages may still contain deleted references even after a freeze.
+    pkg_a.path("original_code.json").write_text(json.dumps(previous))
+    assert review_first().status_code == 200
+    job = run_job(confined, pkg_a, url, runs=2)
+    assert [x["target_id"] for x in read(pkg_a, job["result"]["extraction_file"])["entries"]] == ["T001"]
+    assert verdict_of(confined, url)["package_status"] == "reproduced_original"
+    monkeypatch.setattr(Curation, "effective", effective)
+    confined.post(url + "/targets:freeze")
+    restored = confined.get(path).json()["spec"]["mappings"][1]
+    assert restored["target_id"] == "T003" and not restored.get("confirmed_by")

@@ -309,6 +309,21 @@ def _complete(x: ExtractionMapping, old: ExtractionMapping | None, frozen_sha: s
     return new.model_copy(update={"mapping_fingerprint": fingerprint, "confirmed_by": x.confirmed_by if keep else None, "confirmed_at": at})
 
 
+def _without_deleted_targets(spec: OriginalCodeSpec, frozen: ResultsSchema) -> OriginalCodeSpec:
+    """Retain disabled targets for re-enabling. Never widen a targeted blocker to the whole package."""
+    known = {t.id for t in frozen.results} | set(frozen.disabled_targets)
+    blockers = []
+    for b in spec.blockers:
+        remaining = [t for t in b.target_ids if t in known]
+        if remaining or not b.target_ids:
+            blockers.append(b.model_copy(update={"target_ids": remaining}))
+    return spec.model_copy(update={
+        "blockers": blockers,
+        "entrypoints": [e.model_copy(update={"produces_targets": [t for t in e.produces_targets if t in known]}) for e in spec.entrypoints],
+        "mappings": [x for x in spec.mappings if x.target_id in known],
+    })
+
+
 def save_mapping(pkg: Package, target: str, mapping: ExtractionMapping | str | None, spec_sha: str, targets_sha: str) -> OriginalCodeSpec:
     """Update just the reviewed mapping. Check both snapshots under the same lock as the write."""
     require_track(pkg)
@@ -316,7 +331,7 @@ def save_mapping(pkg: Package, target: str, mapping: ExtractionMapping | str | N
         frozen = load_frozen(pkg)
         if file_digest(pkg, FILE) != spec_sha or not frozen or target_set_sha256(frozen.results) != targets_sha:
             raise conflict("mapping_stale", "The configuration or frozen targets changed. Reload the mappings and review again.")
-        spec = get_spec(pkg)
+        spec = _without_deleted_targets(get_spec(pkg), frozen)  # also handle packages frozen before cleanup was added
         if isinstance(mapping, str):
             current = next((x for x in spec.mappings if x.target_id == target), None)
             if not current or not mapping.strip():
@@ -346,9 +361,10 @@ def save_spec(pkg: Package, spec: OriginalCodeSpec, *, within_job: bool = False)
     with pkg.locked():
         staged = staging_map(pkg, spec)
         frozen = load_frozen(pkg)
-        known = frozen.results if frozen else [t for t, _ in Curation(pkg, "targets").effective()]
+        known = ({t.id for t in frozen.results} | set(frozen.disabled_targets) if frozen else
+                 {t.id for t, _ in Curation(pkg, "targets").effective()})
         # before anything is written: a refused save doesn't freeze the targets either
-        errors = _reference_errors(pkg, spec, staged, {t.id for t in known})
+        errors = _reference_errors(pkg, spec, staged, known)
         if errors:
             raise invalid("invalid_reference", f"{FILE}: references don't resolve", {"errors": errors})
         if frozen is None and known and not within_job:
@@ -376,8 +392,7 @@ def on_freeze(pkg: Package, frozen: ResultsSchema) -> None:
     if spec is None:
         return
     sha = target_set_sha256(frozen.results)
-    if all(x.target_freeze_sha256 == sha for x in spec.mappings):
-        return
+    spec = _without_deleted_targets(spec, frozen)
     _write(pkg, spec.model_copy(update={"mappings": [
         x if x.target_freeze_sha256 == sha else _complete(x.model_copy(update={"confirmed_by": None, "confirmed_at": None}), None, sha)
         for x in spec.mappings]}))

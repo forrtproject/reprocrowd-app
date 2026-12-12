@@ -58,6 +58,28 @@ try {
   console.log("Discovering Python and R scripts");
   await step(4);
   await win.click("#oc-discover");
+  await win.waitForSelector("#oc-prefill:enabled");
+  const script = path.join(folder, "inputs", "analysis", "mean.py");
+  const source = fs.readFileSync(script, "utf8");
+  fs.writeFileSync(script, source.replace("statistics", "otherstats")); // external edit of the same length
+  await win.click("#oc-prefill");
+  await win.getByText(/Inputs changed/).waitFor({ timeout: 5000 });
+  assert(await win.isDisabled("#oc-prefill"));
+  await shot("changed-inputs");
+  assert.equal(await win.locator("#oc-scripts [name=enabled]").count(), 0);
+  fs.writeFileSync(script, source);
+  await win.click("#oc-discover");
+  await win.waitForSelector("#oc-prefill:enabled");
+  const scores = path.join(folder, "inputs", "analysis", "scores.csv");
+  const data = fs.readFileSync(scores);
+  await step(5);
+  await win.getByText("Go to original code").waitFor();
+  fs.appendFileSync(scores, "1,7\n");
+  await step(4);
+  await win.getByText(/Inputs changed/).waitFor();
+  assert(await win.isDisabled("#oc-prefill"));
+  fs.writeFileSync(scores, data);
+  await win.click("#oc-discover");
   await win.click("#oc-prefill:enabled");
   const firstScript = win.locator('#oc-scripts [name="enabled"]').first();
   await firstScript.uncheck();

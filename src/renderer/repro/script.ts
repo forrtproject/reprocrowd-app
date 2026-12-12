@@ -148,7 +148,6 @@ export class OriginalCodeStep implements Step {
   private rPackageSpecs = { r: "", r_forge: "", r_github: "" };
   private assist = new JobFollower("original_code_assist");
   private discoveryJobs = "";
-  private scannedInputs?: string;
   private discoveryError?: string;
   private profiles: AgentProfile[] = [];
   private models?: LlmModels;
@@ -171,17 +170,11 @@ export class OriginalCodeStep implements Step {
     this.models = models;
     // The assistant may be writing proposals and the specification. Keep the last snapshot until its checks finish.
     if (this.assist.running) return;
-    const [spec, repairs, frozen, notes, inputs] = await Promise.all([
+    const [spec, repairs, frozen, notes] = await Promise.all([
       pkg.originalCode(), pkg.repairs(),
       optionalFile(pkg.get<ResultsSchema>("/files/results_schema.json")),
-      optionalFile(pkg.text("/files/REPRODUCTION-NOTES.txt")), pkg.get("/inputs"),
+      optionalFile(pkg.text("/files/REPRODUCTION-NOTES.txt")), this.currentDiscovery(),
     ]);
-    const signature = JSON.stringify(inputs);
-    if (this.scannedInputs !== signature) {
-      this.discovery = undefined;
-      this.discoveryError = undefined;
-      this.scannedInputs = signature;
-    }
     this.spec = spec;
     this.patches = repairs.patches.filter((p) => p.status === "proposed" || p.status === "approved");
     this.frozen = frozen;
@@ -225,6 +218,16 @@ export class OriginalCodeStep implements Step {
     }
   }
 
+  private async currentDiscovery() {
+    const scan = this.discovery;
+    if (!scan) return;
+    const fingerprint = await pkg.get<string>("/original-code/bundle-fingerprint");
+    if (this.discovery !== scan) return;
+    if (fingerprint === scan.bundle_fingerprint) return scan;
+    this.discovery = undefined;
+    this.discoveryError = "Inputs changed since the last scan. Scan the inputs again before prefilling.";
+  }
+
   private async discover() {
     this.discovery = await pkg.discoverOriginalCode();
     this.discoveryError = undefined;
@@ -242,7 +245,7 @@ export class OriginalCodeStep implements Step {
           <p class="hint">Find scripts, missing packages, and pre-existing outputs without running any code.</p>
           <div class="actions"><button id="oc-discover" ${busy}>Scan inputs</button>
             <button id="oc-prefill" ${busy || !this.discovery ? "disabled" : ""}>Prefill configuration</button></div>
-          ${this.discoveryError ? `<p class="warn">Couldn’t refresh scan: ${esc(this.discoveryError)}</p>` : ""}
+          ${this.discoveryError ? `<p class="warn">${esc(this.discoveryError)}</p>` : ""}
           ${this.discovery ? discoveryHtml(this.discovery, busy) : ""}
           <details class="original-repair" ${Object.values(this.rPackageSpecs).some(Boolean) ? "open" : ""}>
             <summary>Install specific R packages</summary>
@@ -347,27 +350,23 @@ export class OriginalCodeStep implements Step {
       }
       return this.w.busy("original-code", "Starting package installation", () => this.install.start(request));
     });
-    $("#oc-prefill", body).addEventListener("click", () => {
-      const d = this.discovery!;
-      try {
-        const draft = this.readDraft(editor.value);
-        this.draft = json({
-          ...draft,
-          author_root: this.spec || this.draft !== undefined ? draft.author_root : d.author_root_candidates[0] ?? "inputs",
-          entrypoints: draft.entrypoints?.length ? draft.entrypoints : d.executable_entrypoints,
-          quarantine_preexisting: [...new Set([...(draft.quarantine_preexisting ?? []), ...d.preexisting_outputs])],
-        });
-        this.w.draw();
-      } catch (e) {
-        showError("Prefilling original code", e);
-      }
-    });
+    $("#oc-prefill", body).addEventListener("click", () => this.w.busy("original-code", "Checking scanned inputs", async () => {
+      const d = await this.currentDiscovery();
+      if (!d) return;
+      const draft = this.readDraft(editor.value);
+      this.draft = json({
+        ...draft,
+        author_root: this.spec || this.draft !== undefined ? draft.author_root : d.author_root_candidates[0] ?? "inputs",
+        entrypoints: draft.entrypoints?.length ? draft.entrypoints : d.executable_entrypoints,
+        quarantine_preexisting: [...new Set([...(draft.quarantine_preexisting ?? []), ...d.preexisting_outputs])],
+      });
+    }));
     $("#oc-freeze", body).addEventListener("click", () => this.w.busy("original-code", "Freezing targets", () => pkg.freezeTargets()));
     body.querySelector("#oc-freeze-info")?.addEventListener("click", (e) => {
       e.preventDefault();
       infoPopup("Freezing targets", `
         <p>Freezing locks the list of reported results from step 2 before you run the authors' code, so verification is scored against a fixed target set.</p>
-        <p>If you later edit a target and freeze again, confirmations on affected output mappings are cleared so a reviewer checks them against the updated targets.</p>`);
+        <p>Freezing a changed target set clears mapping confirmations. Deleted targets lose their mappings. Disabled targets keep theirs for later review.</p>`);
     });
     $("#oc-discard", body).onclick = async () => {
       if (await confirmDialog("Discard edits?", "Restore the last saved configuration and lose your unsaved changes?", "Discard", true)) {
@@ -593,7 +592,7 @@ function scriptChoices(spec: OriginalCodeSpec, disabled: string) {
   const enabled = new Set(spec.entrypoints.filter(e => e.enabled !== false).map(e => e.id));
   const quarantine = spec.quarantine_preexisting ?? [];
   return `<h4>Scripts to run · ${enabled.size} of ${spec.entrypoints.length}</h4>
-    <p class="hint">All required scripts must succeed in both runs for a positive verdict.</p>
+    <p class="hint">Every enabled script marked Required must succeed in both runs for a positive verdict.</p>
     ${spec.entrypoints.map((e, i) => {
       const missing = e.depends_on?.filter(id => !enabled.has(id)) ?? [];
       return `<div class="oc-choice">

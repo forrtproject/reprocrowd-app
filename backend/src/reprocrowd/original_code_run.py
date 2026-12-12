@@ -350,6 +350,8 @@ def _provenance(record: EntrypointRunRecord, ep: EntrypointSpec, prior: dict[str
 def _extract(folder: Path, repeat: Repeat, spec: OriginalCodeSpec, targets: dict[str, Target],
              isolation_by_step: dict[str, RunIsolation], ctx: jobs.JobContext, read_deny: list[Path]) -> None:
     for mapping in spec.mappings:
+        if mapping.target_id not in targets:  # disabled targets keep their mappings but do not participate
+            continue
         entry = repeat.entrypoints.get(mapping.entrypoint)
         relative = mapping.artifact_relpath
         row = dict(target_id=mapping.target_id, entrypoint=mapping.entrypoint, artifact_relpath=relative,
@@ -385,8 +387,8 @@ def _extract(folder: Path, repeat: Repeat, spec: OriginalCodeSpec, targets: dict
             row["operand_values"] = outcome.operand_values
         if not outcome.ok:
             continue
-        target = targets.get(mapping.target_id)
-        if target is None or not _matches_type(target, outcome, mapping):
+        target = targets[mapping.target_id]
+        if not _matches_type(target, outcome, mapping):
             row.update(ok=False, error_code="invalid_extracted_value", error_detail="The extraction does not match the frozen target type.")
         elif target.type == "categorical" and outcome.raw_token is not None:
             row["value"] = outcome.raw_token  # e.g. a category code "01" is distinct from "1"

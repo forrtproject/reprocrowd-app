@@ -742,6 +742,14 @@ def freeze_targets(pkg: Pkg):
 # ---------- original code (Track A) ----------
 
 
+@api.get("/packages/{pkg}/original-code/bundle-fingerprint", tags=["original-code"], response_model=str,
+         summary="Hash the paths and live contents of the used inputs for comparison with a discovery scan",
+         responses=errors("track_mismatch"))
+def original_code_fingerprint(pkg: Pkg):
+    original_code.require_track(pkg)
+    return original_code.bundle_fingerprint(pkg)
+
+
 @api.post("/packages/{pkg}/original-code:discover", tags=["original-code"], response_model=DiscoveryReport, summary="Scan the inputs for the authors' code",
           description="Static and read-only: scripts, what they call, read and write, shipped outputs, packages, runtimes on this machine, hazards "
                       "and suggested blockers. Runs no author code and stores nothing.")
