@@ -95,3 +95,18 @@ def test_registry_link_keeps_target_and_lock(tmp_path):
     first.create(tmp_path / "study", None)
     assert link.is_symlink() and len(Registry(target).list()) == 1
     assert first._lock is Registry(link)._lock is Registry(target)._lock
+
+
+def test_corrupt_records_do_not_hide_other_usage(client, pkg):
+    root = Registry().get(pkg).root
+    for name, protocol in (("valid", "codex-json"), ("invalid", [])):
+        folder = root / "llm-calls" / name
+        folder.mkdir(parents=True)
+        (folder / "call.json").write_text(json.dumps({"output_format": protocol, "exit_code": 0}))
+        (folder / "stdout.txt").write_text('{"type":"turn.completed","usage":{"input_tokens":2,"output_tokens":3}}')
+    (root / "jobs").mkdir(exist_ok=True)
+    (root / "jobs/job-broken.json").write_text("{")
+    report = client.get(f"/v1/packages/{pkg}/usage").json()
+    assert report["totals"]["total_tokens"] == 5
+    assert report["unmeasured"] == 2
+    assert {row["id"] for row in report["calls"] if row["usage"] is None} == {"invalid", "job-broken"}

@@ -164,6 +164,23 @@ class Resource(Model):
 class ArchiveInfo(Model):
     """The last ZIP of the package (PUT …/archive)."""
 
+    model_config = ConfigDict(json_schema_extra={"oneOf": [
+        {"properties": {key: {"type": "null"} for key in
+                        ("paper_access", "source_manifest_sha256", "pdf_status", "annotated_passages")}},
+        *[{
+            "required": ["paper_access", "source_manifest_sha256", "pdf_status", "annotated_passages"],
+            "properties": {
+                "paper_access": {"const": access},
+                "source_manifest_sha256": {"type": "string"},
+                "pdf_status": {"enum": statuses},
+                "annotated_passages": count,
+            },
+        } for access, statuses, count in (
+            ("open", ["annotated"], {"type": "integer"}),
+            ("closed", ["no_licensed_pdf", "pdf_unavailable"], {"const": 0}),
+        )],
+    ]})
+
     path: str = Field(description="package-relative, under archive/ (not itself a resource)")
     bytes: int
     sha256: str

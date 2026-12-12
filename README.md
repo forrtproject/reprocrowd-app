@@ -89,7 +89,7 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
   4 Script / Original code → 5 Code generation / Mappings → 6 Run & compare → 7 Report & deposit):
   - **Recreation** (default): rebuilds the analysis from the paper's reported methods and data;
     the app restricts model calls, coding agents and analysis runs to selected study inputs.
-    Mixed deposits require macOS sandbox-exec or a working Linux bubblewrap installation.
+    Mixed packages require macOS sandbox-exec or a working Linux bubblewrap installation.
     On other systems, start a clean package with just the data and paper. External editors
     operate outside these restrictions.
   - **Original code**: discovers the authors' scripts, installs missing R/Python packages outside

@@ -200,6 +200,7 @@
         "inputs/gl2003-replication-raw-2023-03-28.csv"
       ],
       "depends_on": [
+        "A03",
         "L01"
       ],
       "produces": [
@@ -218,7 +219,6 @@
       "depends_on": [
         "A01",
         "A02",
-        "A03",
         "A04",
         "A05",
         "A06",

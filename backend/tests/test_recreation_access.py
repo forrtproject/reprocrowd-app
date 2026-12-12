@@ -1,4 +1,5 @@
 """Run real child processes against synthetic, mixed study deposits."""
+import json
 import os
 import sys
 import zipfile
@@ -92,11 +93,19 @@ def test_model_call_has_the_same_boundary(client, pkg, tmp_path, monkeypatch):
         pytest.skip("mixed-project enforcement requires an OS sandbox")
     script = PROBE + """\nimport sys
 assert 'original method' not in sys.stdin.read()
-print('{"actions":[]}')
 """
+    action = {"kind": "analysis", "summary": "Estimate", "refs": ["sec2.p1.s1"]}
+    answer = {"actions": [
+        action | {"key": "hidden", "inputs": ["private.txt"]},
+        action | {"key": "accepted", "inputs": ["supplement/data.csv"]},
+        action | {"key": "dependent", "depends_on": ["hidden"]},
+    ]}
+    script += f"print({json.dumps(answer)!r})"
     monkeypatch.setitem(settings().llm_profiles, "probe", LlmProfile(argv=[sys.executable, "-c", script]))
     r = client.post(url + "/actions/runs", json={"profile": "probe", "extraction": "ex-paper-tei"})
     assert r.is_success, r.text
+    assert len(r.json()["entries"]) == 1
+    assert [entry["item"]["key"] for entry in r.json()["rejected"]] == ["hidden", "dependent"]
 
 
 def test_mixed_project_fails_closed_before_launch(client, pkg, tmp_path, monkeypatch):
@@ -240,3 +249,14 @@ def test_unreadable_git_history_is_not_treated_as_clean(client, pkg, monkeypatch
     monkeypatch.setattr(gitrepo, "available", lambda: True)
     monkeypatch.setattr(gitrepo, "_git", undecodable)
     assert not gitrepo.only_current_inputs(Registry().get(pkg), set())
+
+
+def test_actions_only_accept_selected_study_inputs(client, pkg, tmp_path):
+    root, url = deposit(client, pkg, tmp_path)
+    resources = json.loads((root / "datapackage.json").read_text())["resources"]
+    names = {r["path"]: r["name"] for r in resources}
+    action = {"kind": "analysis", "summary": "Estimate", "refs": [{"extraction": "ex-paper-tei", "id": "sec2.p1.s1"}]}
+    for path in ("inputs/private.txt", "inputs/model.PY", "inputs/renamed.csv"):
+        response = client.post(url + "/actions", json=action | {"inputs": [names[path]]})
+        problem(response, 422, "invalid_reference")
+    assert client.post(url + "/actions", json=action | {"inputs": [names["inputs/supplement/data.csv"]]}).is_success

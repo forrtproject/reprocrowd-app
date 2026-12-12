@@ -7,8 +7,8 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from . import jobs
 from .package import Package
+from .schemas.jobs import Job
 
 
 class Tokens(BaseModel):
@@ -97,7 +97,9 @@ def opencode_steps(lines: Iterable[str]) -> list[Tokens]:
     return measured
 
 
-def _measure(row: Invocation, protocol: str, path: Path) -> Invocation:
+def _measure(row: Invocation, protocol: object, path: Path) -> Invocation:
+    if not isinstance(protocol, str):
+        return row
     parser = {"codex-json": codex_turns, "opencode-json": opencode_steps}.get(protocol)
     if parser and path.is_file() and path.resolve() == path:
         try:
@@ -114,7 +116,7 @@ def report(pkg: Package) -> UsageReport:
     calls = []
     for path in sorted(pkg.path("llm-calls").glob("*/call.json")):
         try:
-            call = json.loads(path.read_bytes()) if path.resolve() == path else None
+            call = json.loads(path.read_bytes()) if path.is_file() and path.resolve() == path else None
         except (ValueError, OSError):
             call = None
         if not isinstance(call, dict) or not all(isinstance(call.get(k, ""), str) for k in ("task", "profile", "model")):
@@ -123,10 +125,22 @@ def report(pkg: Package) -> UsageReport:
         row = Invocation(id=path.parent.name, stage=call.get("task", "unknown"), model=call.get("model") or "",
                          profile=call.get("profile", ""), status="exited_zero" if call.get("exit_code") == 0 else "failed")
         calls.append(_measure(row, call.get("output_format", ""), path.with_name("stdout.txt")))
-    for job in jobs.list_jobs(pkg):
+    # Read records independently. Usage reporting must not modify interrupted jobs
+    # or lose the rest of the ledger when a record disappears or is malformed.
+    for path in sorted(pkg.path("jobs").glob("job-*.json")):
+        try:
+            if path.resolve() != path or not path.is_file():
+                raise ValueError("not a job file")
+            job = Job.model_validate_json(path.read_bytes())
+            model = job.request.get("model")
+            if job.id != path.stem or (model is not None and not isinstance(model, str)):
+                raise ValueError("invalid job metadata")
+        except (ValueError, OSError):
+            calls.append(Invocation(id=path.stem, stage="unknown", profile="", model="", status="unreadable"))
+            continue
         if job.type not in ("codegen", "original_code_assist"):
             continue
-        row = Invocation(id=job.id, stage=job.type, model=job.request.get("model") or "",
+        row = Invocation(id=job.id, stage=job.type, model=model or "",
                          profile=job.profile or "", status=job.status)
         calls.append(_measure(row, job.events_format, pkg.path(f"jobs/{job.id}/stdout.log")))
     measured = [row.usage for row in calls if row.usage is not None]

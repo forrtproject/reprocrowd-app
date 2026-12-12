@@ -183,7 +183,9 @@
       "inputs": [
         "in-gl2003-replication-raw-2023-03-28.csv"
       ],
-      "depends_on": [],
+      "depends_on": [
+        "A03"
+      ],
       "produces": [
         "T119",
         "T130",
