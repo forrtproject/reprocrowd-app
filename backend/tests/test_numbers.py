@@ -296,6 +296,7 @@ def test_report_and_live_comparison_accept_the_same_rounding_range(client, pkg):
 
 
 def test_cli_rejects_invalid_comparison_settings(monkeypatch):
+    from rich.text import Text
     from typer.testing import CliRunner
     from reprocrowd import cli
 
@@ -303,4 +304,5 @@ def test_cli_rejects_invalid_comparison_settings(monkeypatch):
     for command in ("compare", "report"):
         for option, value in (("--rounding", "-1"), ("--rounding", "two"), ("--threshold", "inf")):
             result = CliRunner().invoke(cli.app, [command, "pkg", option, value])
-            assert result.exit_code == 2 and option in result.output
+            assert result.exit_code == 2
+            assert option in Text.from_ansi(result.output).plain
