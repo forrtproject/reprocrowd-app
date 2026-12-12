@@ -62,7 +62,13 @@ Order: the deterministic headline, the opt-in interpretive assessment (if any), 
 
 <section id="method" class="appendix"><h2>{{ rm.num(ns) }}How it was run</h2>
 <dl class="facts">
-<dt>Track</dt><dd>{% if evidence.track == "recreation" %}Recreation (Track B): code written from the paper and the released data.<div class="sub">Recreation excludes author code from supplied context; it is not isolated from the package folder.</div>{% else %}{{ evidence.track or "unspecified (older package)" }}{% endif %}</dd>
+<dt>Track</dt><dd>{% if evidence.track == "recreation" %}Recreation (Track B) — analysis rebuilt from the paper and released data.
+<div class="sub">
+{% if codegen and codegen.request.get("code_context") in ("macos_sandbox_exec", "linux_bwrap") %}The OS restricted the coding agent to selected study inputs.
+{% elif codegen and codegen.request.get("code_context") == "data_only" %}No excluded inputs were present during code generation.
+{% elif codegen %}The agent ran without recorded input isolation.
+{% endif %}
+{% if run and run.request.get("code_context") in ("macos_sandbox_exec", "linux_bwrap") %}The OS restricted the analysis to selected study inputs.{% elif run and run.request.get("code_context") == "data_only" %}No excluded inputs were present. OS input isolation was unavailable.{% else %}No input isolation was recorded for this run.{% endif %}</div>{% else %}{{ evidence.track or "unspecified (older package)" }}{% endif %}</dd>
 <dt>Pipeline</dt><dd>{{ tpl.label }} · <code>{{ tpl.command }}</code></dd>
 {% if codegen %}<dt>Code generation</dt><dd>Agent profile <code>{{ codegen.profile }}</code>, model {{ codegen.request.model or "default" }}<div class="sub">Job {{ codegen.id }} · {{ codegen.status }}{% if codegen.result %} · {{ codegen.result.todo.remaining }} TODO markers left{% endif %}</div></dd>{% endif %}
 <dt>Last run</dt><dd>{% if run %}{{ run.status|capitalize }} (exit {{ run.exit_code }}) in {{ "%.1f"|format((run.duration_ms or 0) / 1000) }} s on {{ run.created_at|shortdate }}{% else %}Not run through ReproCrowd{% endif %}{% if not evidence.run %}<div class="sub">No recorded run in the evidence.</div>{% endif %}</dd>

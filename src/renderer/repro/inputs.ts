@@ -4,7 +4,7 @@
 import { ApiError, host, pkg, type Work } from "../api";
 import { countSentences } from "../doc";
 import { ROLES, type AcquireFailure, type Action, type AcquirePreview, type AcquireResult, type Document, type Resource, type Role } from "../types";
-import { choose, confirmDialog, esc, modal, plural, sizeText } from "../util";
+import { confirmDialog, esc, modal, plural, sizeText } from "../util";
 import { AutomationPanel } from "./automation";
 import type { Step, Wizard } from "./wizard";
 
@@ -117,25 +117,6 @@ function fetchDialog(p: AcquirePreview): Promise<{ action: "all" } | { action: "
 export class InputsStep implements Step {
   title = "Inputs";
 
-  /** Imported code can be run by the coding agent while running the analysis is allowed (#91): say so, and offer to
-   * turn running off. Nothing is shown when running is already off or no code came in. */
-  private async warnAboutCode(added: unknown, source: string) {
-    if (this.w.originalCode) return;
-    const st = this.w.app.state;
-    const code = (Array.isArray(added) ? added.flat(2) : []).filter((r): r is InputRes => (r as InputRes)?.reprocrowd?.role === "code");
-    if (!st.allowExec || !code.length) return;
-    const names = code.slice(0, 6).map((r) => `<li><code>${esc(r.path.replace(/^inputs\//, ""))}</code></li>`).join("")
-      + (code.length > 6 ? `<li class="muted">and ${code.length - 6} more</li>` : "");
-    const choice = await choose("Code added to the package", `<p>${code.length === 1 ? "One file" : `${code.length} files`} ${esc(source)} ${code.length === 1 ? "is" : "are"} code:</p>
-      <ul class="rp-del-list">${names}</ul>
-      <p>With <b>Allow running the analysis</b> enabled (step 5), the coding agent can run R, Python, and pip commands without asking. Untrusted code can execute arbitrary commands or inject prompts aimed at the agent.</p>
-      <p>Disable code execution unless you trust the source.</p>`,
-      [["off", "Turn execution off"], ["keep", "Keep enabled", "primary"]]);
-    if (choice !== "off") return;
-    st.allowExec = false;
-    this.w.app.save();
-    this.w.setStatus("Code execution is off from the next agent run (an agent already running keeps its setting); turn it back on in step 5.");
-  }
   private inputs: InputRes[] = [];
   private docs = new Map<string, Document | Error>();
   private fetch?: AcquireResult;
@@ -288,7 +269,7 @@ export class InputsStep implements Step {
       <div class="card-head"><h3>Input files</h3><span class="muted">${counts}</span><span class="spacer"></span>
         <button id="rp-fetch" ${busy ? "disabled" : ""} title="Find data/code repository links in the manuscript and download them here">Fetch supplemental materials…</button>
         <label class="btn primary ${busy ? "disabled" : ""}">Add files…<input type="file" multiple hidden id="rp-add-files" ${busy ? "disabled" : ""} /></label><button id="rp-add-dir" ${busy ? "disabled" : ""}>Add a folder…</button></div>
-      <p class="hint">${this.w.originalCode ? "Add the study's data and the authors' analysis scripts, leaving files needed for execution ticked so Original code (step 4) can scan them." : "Add the study's published data (the analysis is rebuilt from the paper's methods, so author code is not needed)."} Roles are guessed from file types; your notes are passed on to the LLM and the report. ZIP archives unpack automatically (untick files to exclude them without altering the archive). Drag files here or use <b>Fetch supplemental materials…</b> to pull from Zenodo, OSF, GitHub, GitLab, or Figshare.</p>
+      <p class="hint">${this.w.originalCode ? "Add the study's data and the authors' analysis scripts, leaving files needed for execution ticked so Original code (step 4) can scan them." : "Add published data and supporting documents. Track B excludes author scripts and ZIP files, even if ticked. Select unpacked data files instead. Mixed deposits require macOS or Linux with a working sandbox."} Roles are guessed from file types; your notes are passed on to the LLM and the report. ZIP archives unpack automatically (untick files to exclude them without altering the archive). Drag files here or use <b>Fetch supplemental materials…</b> to pull from Zenodo, OSF, GitHub, GitLab, or Figshare.</p>
       ${this.w.originalCode ? `<div class="original-note">${authorCode.length ? `<details><summary>${authorCode.length} file${authorCode.length === 1 ? "" : "s"} marked as code · ${authorCode.filter((r) => r.reprocrowd.used).length} in use</summary>
         <ul class="original-findings">${authorCode.map((r) => `<li><code>${esc(r.path)}</code>${r.reprocrowd.used ? "" : " (unticked)"}</li>`).join("")}</ul></details>` : "No files marked as code yet."}</div>` : ""}
       ${toolbar}
@@ -303,18 +284,16 @@ export class InputsStep implements Step {
     });
     const add = async (files: File[]) => {
       if (locked || this.auto.active) return;
-      const added: unknown[] = [];
       await this.w.busy("upload", `Adding ${plural(files.length, "file")}`, async () => {
-        for (const f of files) added.push(await pkg.upload("inputs", f));
+        for (const f of files) await pkg.upload("inputs", f);
       });
-      await this.warnAboutCode(added, "you added");
     };
     body.querySelector<HTMLInputElement>("#rp-add-files")!.addEventListener("change", (e) => {
       const files = Array.from((e.target as HTMLInputElement).files ?? []);
       if (files.length) add(files);
     });
     body.querySelector("#rp-add-dir")?.addEventListener("click", async () =>
-      this.warnAboutCode(await this.w.busy("upload", "Adding a folder", () => host.addFiles("inputs", true)), "in the folder"));
+      this.w.busy("upload", "Adding a folder", () => host.addFiles("inputs", true)));
     body.querySelector("#rp-fetch")?.addEventListener("click", async () => {
       // busy() reports errors itself and returns undefined.
       const preview = await this.w.busy("fetch", "Checking supplemental materials", () => pkg.acquirePreview({}));
@@ -334,7 +313,6 @@ export class InputsStep implements Step {
       const r = await this.w.busy("fetch", "Fetching supplemental materials", async () =>
         (this.fetch = await pkg.acquire(choice.action === "selected" ? { selected: choice.keys } : {})));
       if (r) this.w.setStatus(...fetchStatus(r));
-      if (r) await this.warnAboutCode(r.resources, "fetched");
     });
 
     const shortList = (rs: InputRes[], max = 8) =>

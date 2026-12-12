@@ -25,7 +25,7 @@ import zlib
 from pathlib import Path
 from typing import Any, Literal
 
-from . import childenv, files, gitrepo, jobs, evidence, original_code
+from . import childenv, files, gitrepo, jobs, evidence, original_code, recreation
 from .compare import check_output, compare
 from .config import settings
 from .errors import conflict
@@ -471,6 +471,7 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
         raise conflict("script_missing", "create the master script first (PUT …/script)")
     jobs.ensure_idle(pkg)
     targets = frozen_targets(pkg)
+    boundary = recreation.access(pkg)
     argv = run_argv(tpl.command)  # before anything is cleaned up or committed: a missing program changes nothing
     jid = jobs.new_id(pkg)
     pkg.path(RESULTS).unlink(missing_ok=True)
@@ -488,7 +489,13 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
 
     scratch = Path(tempfile.mkdtemp(prefix="reprocrowd-run-"))
     clean_env, isolation = _prepare_clean_env(argv, scratch)
-    exec_argv = _wrap_network(argv, isolation.network_denied_by)
+    if boundary.backend in ("macos_sandbox_exec", "linux_bwrap"):
+        libraries = tuple(Path(p) for key in ("R_LIBS", "PYTHONUSERBASE")
+                          for p in clean_env.get(key, "").split(os.pathsep) if p)
+        exec_argv = boundary.wrap(argv, scratch=scratch, libraries=libraries)
+        isolation.network_denied_by = "namespace" if boundary.backend == "linux_bwrap" else "sandbox"
+    else:
+        exec_argv = _wrap_network(argv, isolation.network_denied_by)
 
     run1_state: dict[str, Any] = {"captured": False, "results_bytes": None, "outputs": {}, "t_end": 0.0}
 
@@ -546,7 +553,7 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
                          isolation=final_isolation, failure_hints=hints)
 
     return jobs.start(pkg, jid=jid, type="run", argv=argv, exec_argv=exec_argv, stdin="", timeout_s=settings().run_timeout_s,
-                      events_format="text", profile=None, request={"template": tpl.id, "command": tpl.command, "runs": runs},
+                      events_format="text", profile=None, request={"template": tpl.id, "command": tpl.command, "runs": runs, "code_context": boundary.backend},
                       finish=finish, merge_stderr=True, env=clean_env,
                       runs=runs, between_runs=between_runs if runs >= 2 else None,
                       cleanup=lambda: shutil.rmtree(scratch, ignore_errors=True))

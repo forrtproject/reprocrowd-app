@@ -25,7 +25,7 @@
           "type": "integer"
         },
         "line_end": {
-          "description": "1-based end line in the file (or within the code cell for notebooks)",
+          "description": "Inclusive end line in the file or notebook cell. Consumers must validate line_start <= line_end < line_start + 200 separately.",
           "minimum": 1,
           "title": "Line End",
           "type": "integer"
@@ -297,8 +297,60 @@
     },
     "DimensionCheck": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "differs",
+                  "unclear"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "paper_evidence": {
+                "minItems": 1
+              }
+            },
+            "required": [
+              "paper_evidence"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "differs"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "code_evidence": {
+                "minItems": 1
+              }
+            },
+            "required": [
+              "code_evidence"
+            ]
+          }
+        }
+      ],
       "description": "Stored dimension-level comparison with verified evidence.",
       "properties": {
+        "status": {
+          "enum": [
+            "consistent",
+            "differs",
+            "unclear"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
         "dimension": {
           "enum": [
             "variable",
@@ -310,15 +362,6 @@
             "sample"
           ],
           "title": "Dimension",
-          "type": "string"
-        },
-        "status": {
-          "enum": [
-            "consistent",
-            "differs",
-            "unclear"
-          ],
-          "title": "Status",
           "type": "string"
         },
         "paper_says": {
@@ -357,8 +400,8 @@
         }
       },
       "required": [
-        "dimension",
         "status",
+        "dimension",
         "paper_says",
         "code_does"
       ],

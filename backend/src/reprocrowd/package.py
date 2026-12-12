@@ -214,8 +214,11 @@ class Registry:
     """id → package folder, stored as JSON in the service's data directory."""
 
     def __init__(self, path: Path | None = None):
-        self.file = (path or settings().registry).expanduser()
-        self._lock = threading.Lock()
+        self.file = (path or settings().registry).expanduser().resolve()
+        # API requests construct separate Registry instances for the same file.
+        # Serialize the whole read-modify-write, not just the atomic rename.
+        with _locks_guard:
+            self._lock = _locks.setdefault(str(self.file), threading.RLock())
 
     def _read(self) -> dict[str, str]:
         try:

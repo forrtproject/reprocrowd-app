@@ -22,7 +22,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from . import attestations, evidence, jobs, lint, llm, original_code, repairs, verdict
+from . import attestations, evidence, jobs, lint, llm, original_code, recreation, repairs, verdict
 from .curation import canonical_sha256
 from .errors import ApiError, conflict, not_found, pydantic_errors
 from .extractions import Passages
@@ -469,13 +469,14 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
 
     work = pkg.read_json("metadata/openalex.json") if m.get("metadata-openalex") else {}
     idents = ", ".join(f"{k}:{val}" for k, val in m.reprocrowd.identifiers.items()) or "none"
+    inputs = [r for r in m.by_kind("input") if track == "original_code" or recreation.selected(pkg, r)]
     inp_lines = [
         f"- `{r.path}` (role={r.reprocrowd.role}, used={'yes' if r.reprocrowd.used else 'no'}"
         + (f", note={r.reprocrowd.note!r}" if r.reprocrowd.note else "") + ")"
-        for r in m.by_kind("input")[:_MAX_INPUT_LINES]
+        for r in inputs[:_MAX_INPUT_LINES]
     ]
-    if len(m.by_kind("input")) > _MAX_INPUT_LINES:
-        inp_lines.append(f"- ... ({len(m.by_kind('input')) - _MAX_INPUT_LINES} more input files)")
+    if len(inputs) > _MAX_INPUT_LINES:
+        inp_lines.append(f"- ... ({len(inputs) - _MAX_INPUT_LINES} more input files)")
     meta_lines = by("evidence", [f"- Title: {_report_title(m, work if isinstance(work, dict) else {}, {}, pkg)}", f"- Identifiers: {idents}",
                                  f"- Track: {track or 'unspecified (older package)'}"])
     sections.append("### Package metadata\n" + "\n".join(meta_lines) + "\n### Input files\n" + ("\n".join(by("evidence", inp_lines)) if inp_lines else "(none)"))

@@ -474,9 +474,11 @@
     },
     "counts": {
       "additionalProperties": {
+        "minimum": 0,
         "type": "integer"
       },
       "description": "number of targets per status, all five listed",
+      "minProperties": 5,
       "propertyNames": {
         "enum": [
           "verified",
@@ -486,6 +488,13 @@
           "failed_verification"
         ]
       },
+      "required": [
+        "verified",
+        "verified_within_rounding",
+        "different_specification",
+        "unverifiable_blocked",
+        "failed_verification"
+      ],
       "title": "Counts",
       "type": "object"
     },

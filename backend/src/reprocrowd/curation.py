@@ -10,12 +10,13 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
+from functools import cached_property
 from threading import Event
 from typing import Any, Literal, Sequence
 
 from pydantic import BaseModel, ValidationError
 
-from . import llm, providers
+from . import llm, providers, recreation
 from .numbers import parse_printed
 from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
 from .extractions import Passages, Scope, check_scope, listing
@@ -23,6 +24,7 @@ from .extractions import get as get_extraction
 from .package import Package, dump_json
 from .schemas import json_schema
 from .schemas.common import now
+from .schemas.manifest import Resource
 from .schemas.curation import (
     Action,
     ActionFields,
@@ -81,14 +83,18 @@ class Context:
                 errors.append(f"refs: {ref.id!r} is not in {ref.extraction}")
         return errors
 
-    def input_names(self) -> set[str]:
-        return {r.name for r in self.manifest.by_kind("input")}
+    @cached_property
+    def action_inputs(self) -> dict[str, Resource]:
+        inputs = self.manifest.by_kind("input")
+        if self.manifest.reprocrowd.track == "original_code":
+            return {r.name: r for r in inputs}
+        return {r.name: r for r in inputs if recreation.selected(self.pkg, r)}
 
     def item_errors(self, spec: Spec, item: BaseModel, actions: list[Action] | None = None) -> list[str]:
         errors = self.ref_errors(item.refs)
         if spec.kind == "actions":
-            inputs = self.input_names()
-            errors += [f"inputs: no input {i!r}" for i in item.inputs if i not in inputs]
+            inputs = self.action_inputs
+            errors += [f"inputs: no available input {i!r}" for i in item.inputs if i not in inputs]
             target_ids = {t.id for t, _ in Curation(self.pkg, "targets").effective(include_disabled=True)}
             errors += [f"produces: no target {t!r}" for t in item.produces if t not in target_ids]
             if actions is not None:
@@ -399,7 +405,7 @@ class Curation:
             entries, rejected = [], []
             for raw_item in items:
                 try:
-                    item = self._from_llm(raw_item, new_id, extraction, key_to_id)
+                    item = self._from_llm(raw_item, new_id, extraction, key_to_id, ctx)
                     accepted = existing_actions + [e.base for e in entries]
                     errors = ctx.item_errors(self.spec, item, accepted if self.spec.kind == "actions" else None)
                     if self.spec.kind == "targets" and item.external_id in external:
@@ -412,7 +418,10 @@ class Curation:
                     rejected.append(Rejected(item=raw_item, errors=errors))
                 else:
                     entries.append(LlmEntry[self.spec.item](base=item))
-                    if self.spec.kind == "targets" and item.external_id:
+                    if self.spec.kind == "actions":
+                        # Rejected actions never get an ID, even if a later entry reuses the candidate ID.
+                        key_to_id[raw_item["key"]] = new_id
+                    elif item.external_id:
                         external.add(item.external_id)
                     new_id = next(ids, None)
             run_no = self._mark_issued(f).last_run + 1  # numbers of deleted runs are not reused either
@@ -423,7 +432,7 @@ class Curation:
             self._save(f)
             return run
 
-    def _from_llm(self, raw: Any, new_id: str, extraction: str, key_to_id: dict[str, str]) -> BaseModel:
+    def _from_llm(self, raw: Any, new_id: str, extraction: str, key_to_id: dict[str, str], ctx: Context) -> BaseModel:
         it = self.spec.llm_item.model_validate(raw)
         data = it.model_dump(exclude={"refs", "key"}) | {"id": new_id, "refs": [{"extraction": extraction, "id": r} for r in it.refs]}
         if self.spec.kind == "targets":
@@ -433,16 +442,13 @@ class Curation:
             if unknown:
                 raise ValueError(f"depends_on: {', '.join(unknown)} are not keys of earlier actions")
             data["depends_on"] = [key_to_id[d] for d in it.depends_on]
-            by_path = {r.path.removeprefix("inputs/"): r.name for r in Context(self.pkg).manifest.by_kind("input")}
+            by_path = {r.path.removeprefix("inputs/"): r.name for r in ctx.action_inputs.values()}
             data["inputs"] = [by_path.get(i.removeprefix("inputs/"), i) for i in it.inputs]
-        item = self.spec.item.model_validate(data)
-        if self.spec.kind == "actions":
-            key_to_id[it.key] = new_id
-        return item
+        return self.spec.item.model_validate(data)
 
     def _inputs_listing(self) -> str:
         rows = [f"- {r.name}: {r.path} [{r.reprocrowd.role}]{' — ' + r.reprocrowd.note if r.reprocrowd.note else ''}"
-                for r in Context(self.pkg).manifest.by_kind("input") if r.reprocrowd.used and r.reprocrowd.role != "code"]
+                for r in Context(self.pkg).action_inputs.values() if r.reprocrowd.used and r.reprocrowd.role != "code"]
         return "\n".join(rows) or "(no input files)"
 
     def _targets_listing(self) -> str:

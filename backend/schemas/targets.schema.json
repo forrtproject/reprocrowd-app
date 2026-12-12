@@ -261,6 +261,26 @@
     },
     "Target": {
       "additionalProperties": false,
+      "else": {
+        "properties": {
+          "printed": {
+            "type": "null"
+          },
+          "comparator": {
+            "type": "null"
+          },
+          "decimals": {
+            "type": "null"
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "type": {
+            "const": "number"
+          }
+        }
+      },
       "properties": {
         "refs": {
           "items": {

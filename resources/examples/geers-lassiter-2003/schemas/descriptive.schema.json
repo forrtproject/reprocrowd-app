@@ -1,0 +1,668 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/descriptive.schema.json",
+  "title": "Descriptive (descriptive.json (opt-in Track A descriptive reproducibility check))",
+  "$defs": {
+    "CodeCitation": {
+      "additionalProperties": false,
+      "description": "Stored script citation bound to the file's SHA-256 and exact lines; quote text is stored only when redistribution is allowed.",
+      "properties": {
+        "path": {
+          "maxLength": 300,
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "description": "SHA-256 of the cited script file as inspected",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "line_start": {
+          "description": "1-based start line in the file (or within the code cell for notebooks)",
+          "minimum": 1,
+          "title": "Line Start",
+          "type": "integer"
+        },
+        "line_end": {
+          "description": "Inclusive end line in the file or notebook cell. Consumers must validate line_start <= line_end < line_start + 200 separately.",
+          "minimum": 1,
+          "title": "Line End",
+          "type": "integer"
+        },
+        "cell": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "1-based notebook cell index for Jupyter notebooks (.ipynb); null for plain-text scripts",
+          "title": "Cell"
+        },
+        "verbatim": {
+          "description": "true if the model's quote matched the cited lines of this file word for word before any withholding",
+          "title": "Verbatim",
+          "type": "boolean"
+        },
+        "quote": {
+          "anyOf": [
+            {
+              "maxLength": 300,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "verbatim code snippet when source licence allows redistribution (redistribution_allowed == 'yes'); null when withheld",
+          "title": "Quote"
+        }
+      },
+      "required": [
+        "path",
+        "sha256",
+        "line_start",
+        "line_end",
+        "verbatim"
+      ],
+      "title": "CodeCitation",
+      "type": "object"
+    },
+    "CodeOnlyItem": {
+      "additionalProperties": false,
+      "description": "Stored item implemented in author code but not described in the paper.",
+      "properties": {
+        "id": {
+          "pattern": "^C\\d{2,}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "analysis",
+            "variant",
+            "step"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "dimension": {
+          "anyOf": [
+            {
+              "enum": [
+                "variable",
+                "coding",
+                "test",
+                "parameter_model",
+                "inference",
+                "transformation",
+                "sample"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dimension"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "code_evidence": {
+          "items": {
+            "$ref": "#/$defs/CodeCitation"
+          },
+          "minItems": 1,
+          "title": "Code Evidence",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "kind",
+        "description",
+        "code_evidence"
+      ],
+      "title": "CodeOnlyItem",
+      "type": "object"
+    },
+    "DescriptiveBasis": {
+      "additionalProperties": false,
+      "description": "Inputs and quote-redistribution policy this check was generated from; any drift makes descriptive.json stale.",
+      "properties": {
+        "policy": {
+          "const": "reprocrowd-descriptive/1",
+          "default": "reprocrowd-descriptive/1",
+          "title": "Policy",
+          "type": "string"
+        },
+        "track": {
+          "const": "original_code",
+          "default": "original_code",
+          "title": "Track",
+          "type": "string"
+        },
+        "paper_sha256": {
+          "description": "canonical digest of the paper sources (extractions or text fulltexts) inspected",
+          "title": "Paper Sha256",
+          "type": "string"
+        },
+        "code_sha256": {
+          "description": "canonical digest of the sorted (path, sha256) set of inspected scripts plus omitted (path, reason) pairs",
+          "title": "Code Sha256",
+          "type": "string"
+        },
+        "code_quotes": {
+          "description": "'included' iff license_info.redistribution_allowed == 'yes', else 'withheld'",
+          "enum": [
+            "included",
+            "withheld"
+          ],
+          "title": "Code Quotes",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "paper_sha256",
+        "code_sha256",
+        "code_quotes",
+        "created_at"
+      ],
+      "title": "DescriptiveBasis",
+      "type": "object"
+    },
+    "DescriptiveCoverage": {
+      "additionalProperties": false,
+      "description": "Which paper sources and author scripts were actually inspected vs omitted due to size or budget limits.",
+      "properties": {
+        "paper_sources": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Paper Sources",
+          "type": "array"
+        },
+        "paper_complete": {
+          "title": "Paper Complete",
+          "type": "boolean"
+        },
+        "scripts": {
+          "items": {
+            "$ref": "#/$defs/InspectedScript"
+          },
+          "title": "Scripts",
+          "type": "array"
+        },
+        "omitted": {
+          "items": {
+            "$ref": "#/$defs/OmittedScript"
+          },
+          "title": "Omitted",
+          "type": "array"
+        },
+        "complete": {
+          "description": "true only when paper_complete is true and no author scripts were omitted",
+          "title": "Complete",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "paper_complete",
+        "complete"
+      ],
+      "title": "DescriptiveCoverage",
+      "type": "object"
+    },
+    "DescriptiveProvenance": {
+      "additionalProperties": false,
+      "description": "Which LLM profile, model, prompt template, and context digest produced this check.",
+      "properties": {
+        "llm_call_id": {
+          "description": "id under llm-calls/ for full prompt/output audit trail (local only, never archived)",
+          "title": "Llm Call Id",
+          "type": "string"
+        },
+        "profile": {
+          "title": "Profile",
+          "type": "string"
+        },
+        "model": {
+          "title": "Model",
+          "type": "string"
+        },
+        "effort": {
+          "title": "Effort",
+          "type": "string"
+        },
+        "template": {
+          "enum": [
+            "default",
+            "custom"
+          ],
+          "title": "Template",
+          "type": "string"
+        },
+        "instructions": {
+          "default": "",
+          "title": "Instructions",
+          "type": "string"
+        },
+        "generated_at": {
+          "format": "date-time",
+          "title": "Generated At",
+          "type": "string"
+        },
+        "duration_ms": {
+          "minimum": 0,
+          "title": "Duration Ms",
+          "type": "integer"
+        },
+        "context_sha256": {
+          "description": "SHA-256 of the prompt context sent to the model (for audit)",
+          "title": "Context Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "llm_call_id",
+        "profile",
+        "model",
+        "effort",
+        "template",
+        "generated_at",
+        "duration_ms",
+        "context_sha256"
+      ],
+      "title": "DescriptiveProvenance",
+      "type": "object"
+    },
+    "DimensionCheck": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "differs",
+                  "unclear"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "paper_evidence": {
+                "minItems": 1
+              }
+            },
+            "required": [
+              "paper_evidence"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "differs"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "code_evidence": {
+                "minItems": 1
+              }
+            },
+            "required": [
+              "code_evidence"
+            ]
+          }
+        }
+      ],
+      "description": "Stored dimension-level comparison with verified evidence.",
+      "properties": {
+        "status": {
+          "enum": [
+            "consistent",
+            "differs",
+            "unclear"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "dimension": {
+          "enum": [
+            "variable",
+            "coding",
+            "test",
+            "parameter_model",
+            "inference",
+            "transformation",
+            "sample"
+          ],
+          "title": "Dimension",
+          "type": "string"
+        },
+        "paper_says": {
+          "title": "Paper Says",
+          "type": "string"
+        },
+        "code_does": {
+          "title": "Code Does",
+          "type": "string"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        },
+        "paper_evidence": {
+          "items": {
+            "$ref": "#/$defs/PaperQuote"
+          },
+          "title": "Paper Evidence",
+          "type": "array"
+        },
+        "code_evidence": {
+          "items": {
+            "$ref": "#/$defs/CodeCitation"
+          },
+          "title": "Code Evidence",
+          "type": "array"
+        }
+      },
+      "required": [
+        "status",
+        "dimension",
+        "paper_says",
+        "code_does"
+      ],
+      "title": "DimensionCheck",
+      "type": "object"
+    },
+    "InspectedScript": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "title": "Sha256",
+          "type": "string"
+        },
+        "language": {
+          "title": "Language",
+          "type": "string"
+        },
+        "lines": {
+          "minimum": 0,
+          "title": "Lines",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "sha256",
+        "language",
+        "lines"
+      ],
+      "title": "InspectedScript",
+      "type": "object"
+    },
+    "OmittedScript": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "reason"
+      ],
+      "title": "OmittedScript",
+      "type": "object"
+    },
+    "PaperQuote": {
+      "additionalProperties": false,
+      "description": "Stored paper citation verified against the excerpts sent to the model.",
+      "properties": {
+        "extraction": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Extraction"
+        },
+        "passage": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Passage"
+        },
+        "quote": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Quote",
+          "type": "string"
+        },
+        "verbatim": {
+          "description": "true if every part of quote matched the cited passage word for word (ignoring case, spacing, quote/dash style)",
+          "title": "Verbatim",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "quote",
+        "verbatim"
+      ],
+      "title": "PaperQuote",
+      "type": "object"
+    },
+    "ReportedAnalysis": {
+      "additionalProperties": false,
+      "description": "Stored row for one paper-reported analysis; id, status, and differing_dimensions are derived by the backend.",
+      "properties": {
+        "id": {
+          "pattern": "^D\\d{2,}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "paper_description": {
+          "title": "Paper Description",
+          "type": "string"
+        },
+        "status": {
+          "description": "backend-derived from found_in_code and dimension statuses",
+          "enum": [
+            "consistent",
+            "differs",
+            "not_found_in_code",
+            "unclear"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "differing_dimensions": {
+          "description": "backend-derived list of dimensions judged 'differs'",
+          "items": {
+            "enum": [
+              "variable",
+              "coding",
+              "test",
+              "parameter_model",
+              "inference",
+              "transformation",
+              "sample"
+            ],
+            "type": "string"
+          },
+          "title": "Differing Dimensions",
+          "type": "array"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        },
+        "dimensions": {
+          "items": {
+            "$ref": "#/$defs/DimensionCheck"
+          },
+          "title": "Dimensions",
+          "type": "array"
+        },
+        "paper_evidence": {
+          "items": {
+            "$ref": "#/$defs/PaperQuote"
+          },
+          "minItems": 1,
+          "title": "Paper Evidence",
+          "type": "array"
+        },
+        "code_evidence": {
+          "items": {
+            "$ref": "#/$defs/CodeCitation"
+          },
+          "title": "Code Evidence",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "paper_description",
+        "status",
+        "summary",
+        "paper_evidence"
+      ],
+      "title": "ReportedAnalysis",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "descriptive.json: opt-in Track A descriptive reproducibility check (paper narrative vs authors' scripts).",
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "policy": {
+      "const": "reprocrowd-descriptive/1",
+      "default": "reprocrowd-descriptive/1",
+      "title": "Policy",
+      "type": "string"
+    },
+    "taxonomy": {
+      "const": "cummins-elson-devito-2026",
+      "default": "cummins-elson-devito-2026",
+      "title": "Taxonomy",
+      "type": "string"
+    },
+    "advisory_notice": {
+      "default": "Opt-in LLM-assisted descriptive reproducibility check comparing the paper's methods narrative against the authors' scripts in inputs/ along the seven dimensions of Cummins, Elson & DeVito (2026). Decision support for a human reviewer; does not alter comparison.json, verdict.json, or interpretation.json, and is not peer review or a certificate of scientific validity.",
+      "title": "Advisory Notice",
+      "type": "string"
+    },
+    "basis": {
+      "$ref": "#/$defs/DescriptiveBasis"
+    },
+    "provenance": {
+      "$ref": "#/$defs/DescriptiveProvenance"
+    },
+    "coverage": {
+      "$ref": "#/$defs/DescriptiveCoverage"
+    },
+    "summary": {
+      "title": "Summary",
+      "type": "string"
+    },
+    "counts": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "propertyNames": {
+        "enum": [
+          "consistent",
+          "differs",
+          "not_found_in_code",
+          "unclear"
+        ]
+      },
+      "title": "Counts",
+      "type": "object"
+    },
+    "reported_analyses": {
+      "items": {
+        "$ref": "#/$defs/ReportedAnalysis"
+      },
+      "title": "Reported Analyses",
+      "type": "array"
+    },
+    "code_only": {
+      "items": {
+        "$ref": "#/$defs/CodeOnlyItem"
+      },
+      "title": "Code Only",
+      "type": "array"
+    }
+  },
+  "required": [
+    "basis",
+    "provenance",
+    "coverage",
+    "summary",
+    "counts"
+  ],
+  "type": "object"
+}

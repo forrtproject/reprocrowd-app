@@ -378,14 +378,17 @@ export function makeApi(wc: WebContents) {
       const src = path.join(examplesDir(), id);
       if (!fs.existsSync(path.join(src, "datapackage.json"))) throw new Error(`No bundled example ${id}`);
       const all = await get<any[]>("/v1/packages");
-      const known = all.find((p) => exampleOf(p.path) === id);
+      // An updated example opens alongside the user's earlier copy, preserving any edits.
+      const meta = JSON.parse(fs.readFileSync(path.join(src, "example.json"), "utf8"));
+      const marker = meta.revision ? `${id}@${meta.revision}` : id;
+      const known = all.find((p) => exampleOf(p.path) === marker);
       if (known) return known.id as string; // already opened before
       const root = loadSettings().packagesRoot;
       let dest = path.join(root, slug(id));
       for (let i = 2; fs.existsSync(dest); i++) dest = path.join(root, `${slug(id)}-${i}`);
       // example.json only describes the example for the library; it isn't part of the package
       fs.cpSync(src, dest, { recursive: true, filter: (f) => f !== path.join(src, "example.json") });
-      fs.writeFileSync(exampleMarker(dest), id);
+      fs.writeFileSync(exampleMarker(dest), marker);
       return ((await request("POST", "/v1/packages", { json: { path: dest, adopt: true } })).data as any).id as string;
     },
     packageDeposits: async (id: string) => get<any[]>(`/v1/packages/${enc(id)}/deposits`),
