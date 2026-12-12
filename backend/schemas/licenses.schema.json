@@ -86,7 +86,7 @@
             }
           ],
           "default": null,
-          "description": "third-party: the licence reported by the source (e.g. OpenAlex for the article); null = unknown",
+          "description": "licence of third-party material in this file, as reported by the source",
           "title": "Source License"
         },
         "source": {
@@ -99,7 +99,7 @@
             }
           ],
           "default": null,
-          "description": "third-party: where it came from (DOI, URL or repository id)",
+          "description": "origin of third-party material in this file (DOI, URL or repository id)",
           "title": "Source"
         },
         "note": {

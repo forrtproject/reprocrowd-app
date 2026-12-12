@@ -33,6 +33,66 @@
         "files": {
           "title": "Files",
           "type": "integer"
+        },
+        "source_manifest_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "hash of the working package's resource list and paper identity",
+          "title": "Source Manifest Sha256"
+        },
+        "paper_access": {
+          "anyOf": [
+            {
+              "enum": [
+                "open",
+                "closed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "null for older archives that must be recreated",
+          "title": "Paper Access"
+        },
+        "pdf_status": {
+          "anyOf": [
+            {
+              "enum": [
+                "annotated",
+                "no_licensed_pdf",
+                "pdf_unavailable"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pdf Status"
+        },
+        "annotated_passages": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Annotated Passages"
         }
       },
       "required": [
@@ -1311,7 +1371,8 @@
             }
           ],
           "default": null,
-          "description": "hash of the interpretation.json in the uploaded archive (null: none); publishing is refused unless the package's is the same and current",
+          "deprecated": true,
+          "description": "historical assessment hash in a legacy deposit. New deposits omit the assessment and are checked against archive_sha256",
           "title": "Interpretation Sha256"
         },
         "exclude": {

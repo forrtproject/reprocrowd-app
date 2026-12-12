@@ -108,7 +108,7 @@ def original_code_plan(spec: OriginalCodeSpec, staged: dict[str, str]) -> Analys
 
 
 def build(m: Manifest, lookup: Passages, plan: AnalysisPlan, cmp: Comparison | list[TargetNode], outputs: dict[str, str | None],
-          target_refs: dict[str, list[tuple[str, str]]]) -> Graph:
+          target_refs: dict[str, list[tuple[str, str]]], *, include_text: bool = True) -> Graph:
     nodes: dict[str, Node] = {}
 
     def add(layer: list[Node], n: Node) -> Node:
@@ -144,8 +144,8 @@ def build(m: Manifest, lookup: Passages, plan: AnalysisPlan, cmp: Comparison | l
     passages: list[Node] = []
 
     def passage(extraction: str, item: str) -> str:
-        text = item_text(lookup.item(extraction, item))
-        n = add(passages, Node(f"p:{extraction}:{item}", "passage", f"{item} {text}", f"{extraction} {item}: {text}", COLORS["passage"],
+        text = item_text(lookup.item(extraction, item)) if include_text else ""
+        n = add(passages, Node(f"p:{extraction}:{item}", "passage", f"{item} {text}".strip(), f"{extraction} {item}: {text}".rstrip(": "), COLORS["passage"],
                                ["ex:" + extraction], data={"extraction": extraction, "id": item, "text": text}))
         return n.id
 

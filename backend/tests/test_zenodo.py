@@ -63,20 +63,20 @@ def test_deposit_draft_then_publish(client, pkg):
     problem(client.post(P + "/deposits", json={"creators": ME}), 400, "zenodo_token_missing")
     problem(client.post(P + "/deposits", json={"zenodo_token": "t"}), 422, "zenodo_creators_missing")
 
-    # preview: nothing is sent; the paper's material is left out (OpenAlex has no license for it)
+    # The preview reads the shareable archive. Paper files were already left out during export.
     pv = client.post(P + "/deposits:preview", json={"creators": ME, "note": "all fine"}).json()
-    assert pv["exclude"] == ["paper"] and pv["contents"]["paper_license"] is None
-    assert set(pv["contents"]["groups"]["paper"]["resources"]) == {"ft-paper-tei", "ex-paper-tei"}
+    assert pv["exclude"] == [] and pv["contents"]["paper_license"] is None
+    assert set(pv["contents"]["groups"]) == {"inputs"}
     files = pv["contents"]["files"]  # every file, for the dialog's full list (#91), datapackage.json included
-    assert {f["path"] for f in files} == {r["path"] for r in client.get(P + "/manifest").json()["resources"]} | {"datapackage.json"}
-    assert {f["group"] for f in files} >= {None, "paper"} and all(f["flags"] == [] for f in files)
+    assert "evidence/paper.json" in {f["path"] for f in files}
+    assert {f["group"] for f in files} == {None} and all(f["flags"] == [] for f in files)
     assert not z["create"].called
 
     r = client.post(P + "/deposits", json={"zenodo_token": "secret", "creators": ME, "note": "all fine"})
     assert r.status_code == 201, r.text
     d = r.json()
     assert d["status"] == "draft" and d["doi"] == "10.5281/zenodo.101" and d["url"] == f"{Z}/deposit/101" and not d["sandbox"]
-    assert d["exclude"] == ["paper"] and set(d["excluded"]) == {"ft-paper-tei", "ex-paper-tei"} and r.headers["location"].endswith(d["id"])
+    assert d["exclude"] == d["excluded"] == [] and r.headers["location"].endswith(d["id"])
 
     req = z["create"].calls.last.request
     assert req.headers["authorization"] == "Bearer secret"
@@ -89,12 +89,12 @@ def test_deposit_draft_then_publish(client, pkg):
 
     zf = uploaded_zip(z["upload"])
     names = set(zf.namelist())
-    assert "excluded-files.json" in names and "report.html" in names
+    assert {"evidence/paper.json", "report.html"} <= names and "excluded-files.json" not in names
     paper = {x["path"] for x in client.get(P + "/manifest").json()["resources"] if x["name"] in ("ft-paper-tei", "ex-paper-tei")}
     assert len(paper) == 2 and not paper & names, names
     manifest = json.loads(zf.read("datapackage.json"))
     assert not {"ft-paper-tei", "ex-paper-tei"} & {x["name"] for x in manifest["resources"]}
-    assert {x["name"] for x in json.loads(zf.read("excluded-files.json"))["files"]} == {"ft-paper-tei", "ex-paper-tei"}
+    assert b"The effect was significant" not in zf.read("report.html")
 
     # the same archive again is refused
     assert problem(client.post(P + "/deposits", json={"zenodo_token": "t", "creators": ME}), 409, "duplicate_submission")["existing"]["id"] == d["id"]
@@ -115,7 +115,8 @@ def test_deposit_options(client, pkg):
     ready_published(client, pkg)
     z = mock_zenodo(SB, 7)
 
-    # everything included, sandbox, published at once, with a community
+    problem(client.post(P + "/deposits:preview", json={"exclude": ["paper"]}), 422, "request_invalid")
+    # Explicitly including every shareable file still leaves the restricted paper out.
     r = client.post(P + "/deposits", json={"zenodo_token": "t", "creators": [{"name": "Roe, R"}], "exclude": [], "sandbox": True,
                                             "publish": True, "community": "reprocrowd"})
     assert r.status_code == 201, r.text
@@ -124,7 +125,7 @@ def test_deposit_options(client, pkg):
     assert json.loads(z["create"].calls.last.request.content)["metadata"]["communities"] == [{"identifier": "reprocrowd"}]
     names = uploaded_zip(z["upload"]).namelist()
     paper = {x["path"] for x in client.get(P + "/manifest").json()["resources"] if x["name"] in ("ft-paper-tei", "ex-paper-tei")}
-    assert "excluded-files.json" not in names and paper <= set(names)
+    assert "excluded-files.json" not in names and not paper & set(names)
     assert z["publish"].called
 
 
@@ -180,17 +181,6 @@ def test_deposit_on_foreign_server_gets_no_token(client, pkg):
         m.reprocrowd.deposits[0].server = Z
         m.reprocrowd.deposits[0].sandbox = True
     problem(client.post(f"{P}/deposits/{d['id']}:refresh", json={"zenodo_token": "t"}), 409, "deposit_server_unknown")
-
-
-@respx.mock
-def test_open_license_includes_paper(client, pkg):
-    mock_openalex()
-    respx.get(url__regex=r"https://api\.openalex\.org/works/doi:10\.1371/journal\.pbio\.1002106.*").mock(
-        return_value=httpx.Response(200, json=WORK | {"best_oa_location": {"pdf_url": "https://example.org/paper.pdf", "license": "cc-by"}}))
-    ready_published(client, pkg)
-    pv = client.post(f"/v1/packages/{pkg}/deposits:preview", json={}).json()
-    assert pv["contents"]["paper_license"] == "cc-by" and pv["exclude"] == []
-    assert pv["metadata"]["creators"] == [{"name": "(you)"}]
 
 
 @respx.mock

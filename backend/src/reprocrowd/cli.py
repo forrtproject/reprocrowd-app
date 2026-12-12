@@ -9,7 +9,9 @@ from __future__ import annotations
 import json
 import os
 import sys
+from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Optional
 
 import httpx
@@ -46,21 +48,31 @@ def call(method: str, path: str, body: Any = None, params: dict | None = None, t
         else:
             r = httpx.request(method, _state["url"] + path, json=body, params=params, headers=headers, timeout=timeout)
     except httpx.HTTPError as e:
-        typer.echo(f"cannot reach {_state['url']}: {e} (is `rc serve` running?)", err=True)
-        raise typer.Exit(2)
-    if r.status_code >= 400:
-        try:
-            p = r.json()
-            typer.echo(f"error {p.get('status')} {p.get('code')}: {p.get('detail')}", err=True)
-            extra = {k: v for k, v in p.items() if k not in {"type", "title", "status", "detail", "instance", "code", "request_id"}}
-            if extra:
-                typer.echo(json.dumps(extra, indent=2, ensure_ascii=False), err=True)
-        except ValueError:
-            typer.echo(f"error {r.status_code}: {r.text}", err=True)
-        raise typer.Exit(1)
+        raise _unreachable(e) from None
+    _check_response(r)
     if r.status_code == 204:
         return None
     return r.text if raw else r.json()
+
+
+def _unreachable(error: httpx.HTTPError) -> typer.Exit:
+    typer.echo(f"cannot reach {_state['url']}: {error} (is `rc serve` running?)", err=True)
+    return typer.Exit(2)
+
+
+def _check_response(response: httpx.Response) -> None:
+    if response.is_success:
+        return
+    response.read()
+    try:
+        p = response.json()
+        typer.echo(f"error {p.get('status')} {p.get('code')}: {p.get('detail')}", err=True)
+        extra = {k: v for k, v in p.items() if k not in {"type", "title", "status", "detail", "instance", "code", "request_id"}}
+        if extra:
+            typer.echo(json.dumps(extra, indent=2, ensure_ascii=False), err=True)
+    except ValueError:
+        typer.echo(f"error {response.status_code}: {response.text}", err=True)
+    raise typer.Exit(1)
 
 
 def out(data: Any) -> None:
@@ -825,13 +837,26 @@ def interpret_rm(pkg: str):
 
 @app.command("archive")
 def archive_cmd(pkg: str, download: Optional[Path] = typer.Option(None, help="also save the ZIP here")):
-    """Create the ZIP of the package (needs a valid package with a report)."""
-    out(call("PUT", f"/packages/{pkg}/archive"))
+    """Create the shareable ZIP with passage hashes and an eligible annotated PDF."""
+    out(call("PUT", f"/packages/{pkg}/archive", timeout=None))
     if download:
         headers = {"Authorization": f"Bearer {_state['token']}"} if _state.get("token") else {}
-        with httpx.stream("GET", f"{_state['url']}/packages/{pkg}/archive", headers=headers, timeout=None) as r, download.open("wb") as f:
-            for chunk in r.iter_bytes():
-                f.write(chunk)
+        with ExitStack() as stack:
+            try:
+                r = stack.enter_context(httpx.stream("GET", f"{_state['url']}/packages/{pkg}/archive", headers=headers, timeout=None))
+            except httpx.HTTPError as e:
+                raise _unreachable(e) from None
+            try:
+                _check_response(r)
+                with TemporaryDirectory(dir=download.parent, prefix=".reprocrowd-") as tmp:
+                    partial = Path(tmp) / download.name
+                    with partial.open("wb") as f:
+                        for chunk in r.iter_bytes():
+                            f.write(chunk)
+                    partial.replace(download)
+            except httpx.HTTPError as e:
+                typer.echo(f"download interrupted: {e}", err=True)
+                raise typer.Exit(1) from None
         typer.echo(f"saved {download}", err=True)
 
 
@@ -928,8 +953,8 @@ def _deposit_options(note: str, exclude: Optional[list[str]], include_all: bool,
     return body
 
 
-_EXCLUDE = typer.Option(None, "--exclude", help="leave out a group of files: paper, inputs (repeatable); default: paper unless openly licensed, and inputs if their licence forbids redistribution")
-_ALL = typer.Option(False, "--include-all", help="upload everything")
+_EXCLUDE = typer.Option(None, "--exclude", help="leave out inputs; by default omitted if their licence restricts redistribution")
+_ALL = typer.Option(False, "--include-all", help="upload every file in the shareable ZIP")
 _CREATOR = typer.Option(None, "--creator", help='"Family, Given" (repeatable; default: [zenodo] creators)')
 _ORCID = typer.Option(None, "--orcid", help="ORCID of the creator at the same position")
 _AFFIL = typer.Option(None, "--affiliation", help="affiliation of the creator at the same position")

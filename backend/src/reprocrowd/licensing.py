@@ -13,12 +13,14 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import paper_export
 from .config import settings
 from .package import MANIFEST, Package
 from .pilot_copy import THIRD_PARTY_KINDS  # one definition, also used by the pilots repository's Action
 from .schemas.exports import LicenseEntry, LicenseMap
-from .schemas.manifest import Resource
+from .schemas.manifest import Manifest, Resource
 from .schemas.original_code import SourceLicenseInfo
+from .schemas.paper import PaperEvidence
 
 POLICY = "reprocrowd-licensing/1"
 METADATA, OUTPUTS = "CC0-1.0", "CC-BY-4.0"
@@ -109,17 +111,31 @@ def _entry(r: Resource, paper: str | None, doi: str | None, declared: str | None
     return LicenseEntry(path=r.path, kind=kind, rights="ours", license=METADATA, note=note)
 
 
-def license_map(pkg: Package) -> LicenseMap:
+def license_map(pkg: Package, *, manifest: Manifest | None = None, paper: PaperEvidence | None = None) -> LicenseMap:
     """The mapping for datapackage.json and every resource of the package."""
-    m = pkg.load()
+    m = manifest if manifest is not None else pkg.load()
     doi = m.reprocrowd.identifiers.get("doi")
-    paper = paper_license(pkg)
+    pdf = paper.pdf if paper else None
+    article_license = (pdf.source_license if pdf else None) if manifest is not None else paper_license(pkg)
     files = [LicenseEntry(path=MANIFEST, kind="manifest", rights="ours", license=METADATA)]
     info, ports = source_license(pkg), _ports(pkg)
-    files += [_entry(r, paper, doi, (info.declared_license or None) if info else None, ports) for r in m.resources if r.path != FILE]
+    for r in m.resources:
+        if r.path == FILE:
+            continue
+        entry = _entry(r, article_license, doi, (info.declared_license or None) if info else None, ports)
+        if pdf and r.path == pdf.path:
+            entry.source = pdf.source_url
+            entry.note = "ReproCrowd added highlights and reference labels. The source licence applies to this copy."
+        if pdf and paper.has_quotes and r.path == paper_export.FILE:
+            entry.source = pdf.source_url
+            entry.source_license = pdf.source_license
+            entry.note = "CC0 applies to ReproCrowd's metadata. Quotes retain the PDF's source licence."
+        if manifest is not None and r.path == "report.html":
+            entry.note = "Cited source passages are identified by SHA-256 fingerprints."
+        files.append(entry)
     files.append(LicenseEntry(path=FILE, kind="export", rights="ours", license=METADATA))
     files.sort(key=lambda f: f.path)
-    return LicenseMap(policy=POLICY, rules=rules(), paper_license=paper, files=files)
+    return LicenseMap(policy=POLICY, rules=rules(), paper_license=article_license, files=files)
 
 
 def summary() -> dict[str, Any]:

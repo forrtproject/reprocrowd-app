@@ -168,6 +168,23 @@ class ArchiveInfo(Model):
     created_at: datetime
     manifest_sha256: str = Field(description="hash of the datapackage.json inside the archive")
     files: int
+    source_manifest_sha256: str | None = Field(default=None, description="hash of the working package's resource list and paper identity")
+    paper_access: Literal["open", "closed"] | None = Field(default=None, description="null for older archives that must be recreated")
+    pdf_status: Literal["annotated", "no_licensed_pdf", "pdf_unavailable"] | None = None
+    annotated_passages: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def _paper_access_status(self):
+        if self.paper_access is None:
+            if any(v is not None for v in (self.source_manifest_sha256, self.pdf_status, self.annotated_passages)):
+                raise ValueError("legacy ZIPs cannot record partial paper access information")
+        elif self.source_manifest_sha256 is None or self.annotated_passages is None:
+            raise ValueError("a shareable ZIP needs a source manifest hash and annotation count")
+        elif self.paper_access == "open" and self.pdf_status != "annotated":
+            raise ValueError("open access requires an annotated PDF")
+        elif self.paper_access == "closed" and (self.pdf_status not in ("no_licensed_pdf", "pdf_unavailable") or self.annotated_passages):
+            raise ValueError("closed access cannot include PDF annotations")
+        return self
 
 
 class Submission(Model):
@@ -207,8 +224,8 @@ class ZenodoDeposit(Model):
     file: str = Field(description="name of the uploaded ZIP")
     sha256: str = Field(description="hash of the uploaded ZIP")
     archive_sha256: str = Field(description="hash of the package archive it was made from")
-    interpretation_sha256: str | None = Field(default=None, description="hash of the interpretation.json in the uploaded archive (null: "
-                                              "none); publishing is refused unless the package's is the same and current")
+    interpretation_sha256: str | None = Field(default=None, deprecated=True, description="historical assessment hash in a legacy deposit. "
+                                               "New deposits omit the assessment and are checked against archive_sha256")
     exclude: list[Literal["paper", "inputs"]] = Field(default_factory=list, description="groups of files left out of the upload")
     excluded: list[str] = Field(default_factory=list, description="the resources that were left out")
     community: str | None = None

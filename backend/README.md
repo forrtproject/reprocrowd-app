@@ -5,10 +5,8 @@ scholarly papers (recreation and original-code tracks). It follows the workflow 
 Zotero plugin without needing Zotero, and also runs behind the ReproCrowd desktop app.
 
 - Design and status: [docs/design.md](docs/design.md)
-- Schemas of every file in a package: [docs/schemas.md](docs/schemas.md) (generated), JSON Schemas in
-  [schemas/](schemas/)
-- HTTP API: interactive docs at `/docs` (Swagger UI) and `/redoc` while the service runs;
-  [docs/openapi.json](docs/openapi.json) (generated)
+- Package file schemas in [schemas/](schemas/)
+- HTTP API docs at `/docs` (Swagger UI), `/redoc`, and `/openapi.json` while the service runs
 
 ## Quick start
 
@@ -45,7 +43,7 @@ rc coordinates phacking                          # what each full text locates o
 rc figures phacking                              # original figures: as published, cropped, or full page
 rc report phacking --open                        # report.html with provenance of every target
 rc interpret run phacking                        # optional LLM-assisted interpretive assessment
-rc archive phacking --download phacking.zip      # package as a validated ZIP
+rc archive phacking --download phacking.zip      # shareable ZIP with passage hashes and an annotated PDF when available and licensed
 rc pilot submit phacking                         # submit a public GitHub pilot
 rc submit phacking                               # upload to the package database; confirm in the browser
 REPROCROWD_ZENODO_TOKEN=… rc zenodo deposit phacking --sandbox --creator "Doe, Jane"   # or: a draft on Zenodo
@@ -68,7 +66,8 @@ another machine, `rc fulltext add … --upload` and `rc input add … --upload` 
 
 ```sh
 uv run pytest                 # tests (a fake LLM CLI stands in for real profiles; OpenAlex is mocked)
-uv run reprocrowd-schemas export      # regenerate schemas/, docs/schemas.md, docs/openapi.json after model/API changes
+uv run reprocrowd-schemas export      # regenerate the tracked package JSON Schemas
+uv run reprocrowd-schemas docs        # generate local docs/schemas.md and docs/openapi.json
 ```
 
 The desktop, `rc` and benchmark/test clients share [these contracts](../docs/contracts.md).

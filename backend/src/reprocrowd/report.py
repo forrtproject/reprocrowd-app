@@ -1,14 +1,8 @@
-"""The reproduction report (report.html + comparison.json) and the package archive (ZIP).
-
-The report is rendered from templates/_report.html.j2. The archive holds exactly what the manifest lists
-(datapackage.json + every resource), so it is a valid Frictionless zipped data package. It is only built
-from a package that passes validation, and its hash is recorded in the manifest for submission.
-"""
+"""The local reproduction report and its shareable archive edition."""
 from __future__ import annotations
 
 import logging
 import re
-import zipfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -16,10 +10,10 @@ from typing import Any
 from jinja2 import Environment, PackageLoader, StrictUndefined
 from markupsafe import Markup, escape
 
-from . import evidence, interpretation, jobs, licensing, lint, original_code, repairs, verdict
+from . import evidence, interpretation, jobs, licensing, lint, original_code, publication_archive, repairs, verdict
 from .errors import conflict
 from .figures import listing as figure_listing
-from .package import MANIFEST, Package, atomic_write, sha256_file, slug
+from .package import Package, atomic_write
 from .run import RESULTS, comparison, frozen_targets
 from .schemas.common import now
 from . import provenance
@@ -35,7 +29,8 @@ from .schemas.interpretation import (
     REPRODUCIBILITY_LABEL,
     Interpretation,
 )
-from .schemas.manifest import ArchiveInfo, OtherMeta
+from .schemas.manifest import ArchiveInfo, Manifest, OtherMeta
+from .schemas.paper import PaperEvidence
 from .schemas.original_code import PackageVerdict
 from .scripts import current_template
 from .validation import validate_package
@@ -43,7 +38,7 @@ from .validation import validate_package
 REPORT = "report.html"
 log = logging.getLogger(__name__)
 COMPARISON = "comparison.json"
-ARCHIVE_DIR = "archive"
+ARCHIVE_DIR = publication_archive.ARCHIVE_DIR
 
 _INTERP_LABELS = {
     "overall": OVERALL_LABEL,
@@ -325,7 +320,8 @@ def refresh_html(pkg: Package) -> None:
             _put_report(pkg, m, html)
 
 
-def render_html(pkg: Package, *, assessment: Interpretation | None = None) -> str:
+def render_html(pkg: Package, *, assessment: Interpretation | None = None, paper: PaperEvidence | None = None,
+                exported: Manifest | None = None) -> str:
     """report.html as refresh_html would write it; writes nothing. ``assessment``: render this one (being saved) instead of
     interpretation.json."""
     from .schemas.evidence import ExecutionEvidence
@@ -335,7 +331,9 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None) -> st
         targets = frozen_targets(pkg)
         execution = ExecutionEvidence.model_validate(pkg.read_json("evidence/execution.json"))
         st = cmp.settings if cmp else CompareSettings()
-        interp, interp_stale = (assessment, None) if assessment is not None else _interpretation_context(pkg, cmp, v)
+        interp, interp_stale = (None, None) if paper else ((assessment, None) if assessment is not None else _interpretation_context(pkg, cmp, v))
+        if paper:
+            execution = execution.model_copy(update={"log_path": None})
         if v is not None:
             try:
                 spec = original_code.load_spec(pkg)
@@ -348,7 +346,7 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None) -> st
                         "ports": [e for e in spec.entrypoints if e.ported_from and e.port_approved_by] if spec else []}
             numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
             html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, reproduced=0, numeric=len(numeric),
-                           verdict=v, original=original, interpretation=interp, interpretation_stale=interp_stale)
+                           verdict=v, original=original, interpretation=interp, interpretation_stale=interp_stale, paper=paper, exported=exported)
         else:
             tpl = current_template(pkg)
             plan = AnalysisPlan.model_validate(pkg.read_json("analysis_plan.json"))
@@ -359,7 +357,7 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None) -> st
             numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
             html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=cmp, outputs=outputs, tpl=tpl, codegen=codegen[-1] if codegen else None,
                            reproduced=sum(r.status in ("match", "within") for r in numeric), numeric=len(numeric), verdict=None, original=None,
-                           interpretation=interp, interpretation_stale=interp_stale)
+                           interpretation=interp, interpretation_stale=interp_stale, paper=paper, exported=exported)
         return html
 
 
@@ -405,10 +403,11 @@ def _report_title(m, work: dict[str, Any], docs: dict[str, Any], pkg: Package | 
 
 
 def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSettings, execution, *, plan: AnalysisPlan, rows, outputs: dict,
-            **context: Any) -> str:
+            paper: PaperEvidence | None = None, exported: Manifest | None = None, **context: Any) -> str:
     m = pkg.load()
     work: dict[str, Any] = pkg.read_json("metadata/openalex.json") if m.get("metadata-openalex") else {}
-    files = {r.path for r in m.resources}
+    inventory = exported if exported is not None else m
+    files = {r.path for r in inventory.resources}
     # original crops (targets/figures/, see figures.py) and the reproduction's files, linked by relative path
     originals = {f["target"]: f for f in figure_listing(pkg)}
     figures = {t.id: {"original": f"targets/figures/{t.id}.png" if f"targets/figures/{t.id}.png" in files else None, "reproduced": None,
@@ -432,7 +431,7 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
             docs[r.name] = None
     passages = Passages(pkg, docs)
     target_refs = {t.id: [(ref.extraction, ref.id) for ref in t.refs] for t in targets}
-    graph = provenance.build(m, passages, plan, rows, outputs, target_refs)
+    graph = provenance.build(m, passages, plan, rows, outputs, target_refs, include_text=paper is None)
     traces = {t.id: provenance.trace(graph, t.id) for t in targets}
     used_by: dict[str, list[str]] = {}
     for tid, tr in traces.items():
@@ -448,7 +447,9 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
                   for r in item.paper_refs]
     have = {(d["extraction"], d["id"]) for d in passage_list}
     extra = {(r.extraction, r.id): r for r in cited if (r.extraction, r.id) not in have}
-    if extra:
+    if paper:
+        passage_list = [{**row.model_dump(), "used_by": used_by.get(f"{row.extraction}:{row.id}", [])} for row in paper.passages]
+    elif extra:
         passage_list = sorted(passage_list + [{"extraction": e, "id": i, "text": passages.text(r), "used_by": []} for (e, i), r in extra.items()],
                               key=lambda d: (d["extraction"], d["id"]))
     v = context.get("verdict")
@@ -470,11 +471,11 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         title=_report_title(m, work, docs, pkg), identifiers=m.reprocrowd.identifiers,
         authors=", ".join(a.get("author", {}).get("display_name", "") for a in work.get("authorships", [])),
         generated_at=now().isoformat(), evidence=execution, cmp=cmp, settings=st, labels=STATUS_LABEL, targets={t.id: t for t in targets},
-        plan=plan, source_text=lambda refs: " ".join(t for t in map(passages.text, refs) if t), svg=provenance.svg(graph), lineage=graph.lineage(),
+        plan=plan, svg=provenance.svg(graph), lineage=graph.lineage(),
         traces=traces, colors=provenance.COLORS, run=_last_run(pkg),
         inputs=m.by_kind("input"), extractions=m.by_kind("extraction"), fulltexts=m.by_kind("fulltext"), llm_runs=llm_runs,
-        figures=figures, validation=validation, code_checks=code_checks, resources=sorted(m.resources, key=lambda r: r.path),
-        interp_labels=_INTERP_LABELS, css=Markup((Path(__file__).parent / "templates" / "_report.css").read_text(encoding="utf-8")), passage_list=passage_list, inventory=_inventory(m), checked_claims=checked, figure_claims=figure_claims,
+        figures=figures, validation=validation, code_checks=code_checks, resources=sorted(inventory.resources, key=lambda r: r.path),
+        interp_labels=_INTERP_LABELS, css=Markup((Path(__file__).parent / "templates" / "_report.css").read_text(encoding="utf-8")), passage_list=passage_list, paper_export=paper, inventory=_inventory(inventory), checked_claims=checked, figure_claims=figure_claims,
         blocked_groups=sorted(blocked_groups.items(), key=lambda kv: -len(kv[1])), disclosure=disclosure, **context)
 
 
@@ -530,33 +531,23 @@ def write_archive(pkg: Package) -> ArchiveInfo:
         licenses = licensing.license_map(pkg)  # which licence applies to which file, including the schema copy just added
         with pkg.edit() as m:
             pkg.write_json(m, "licenses", licensing.FILE, licenses.model_dump(mode="json"), schema="licenses", meta=OtherMeta(kind="export", added_at=now()))
-        stem = slug(m.reprocrowd.identifiers.get("doi") or m.name).replace(".", "-")
-        rel = f"{ARCHIVE_DIR}/{stem}-reproduction.zip"
-        out = pkg.path(rel)
-        out.parent.mkdir(exist_ok=True)
-        tmp = out.with_suffix(".zip.part")
-        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
-            z.write(pkg.path(MANIFEST), MANIFEST)
-            for r in sorted(m.resources, key=lambda r: r.path):
-                z.write(pkg.path(r.path), r.path)
-        tmp.replace(out)
-        info = ArchiveInfo(path=rel, bytes=out.stat().st_size, sha256=sha256_file(out), created_at=now(),
-                           manifest_sha256=sha256_file(pkg.path(MANIFEST)), files=len(m.resources) + 1)
-        with pkg.edit() as m:
-            m.reprocrowd.archive = info
-    return info
+        targets = frozen_targets(pkg)
+        if v is not None:
+            spec = original_code.load_spec(pkg)
+            plan = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec)) if spec else AnalysisPlan(steps=[])
+        else:
+            plan = AnalysisPlan.model_validate(pkg.read_json("analysis_plan.json"))
+        return publication_archive.build(pkg, m, targets, plan,
+                                         lambda paper, exported: render_html(pkg, paper=paper, exported=exported))
 
 
 def require_archive_matches(pkg: Package) -> Path:
-    """The archive, refused if it holds another interpretive assessment than the package now has (archive_stale; e.g. made before
-    the assessment was replaced or removed), or if that assessment is out of date (report_stale)."""
+    """The current shareable archive, checked before opening for download."""
     path = archive_path(pkg)
-    current = pkg.path(interpretation.FILE).read_bytes() if pkg.path(interpretation.FILE).is_file() else None
-    with zipfile.ZipFile(path) as z:
-        archived = z.read(interpretation.FILE) if interpretation.FILE in z.namelist() else None
-    if archived != current:
-        raise conflict("archive_stale", "the archive holds another interpretive assessment than the package; create it again (PUT …/archive)")
+    recorded(pkg)
     interpretation.require_publishable(pkg)
+    publication_archive.manifest(pkg, path)
+    publication_archive.verify_bytes(pkg, path)
     return path
 
 

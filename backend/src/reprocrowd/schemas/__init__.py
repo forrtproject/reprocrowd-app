@@ -1,5 +1,5 @@
-"""All custom schemas. The Pydantic models are the single source of truth: the JSON Schemas in
-``schemas/`` and the reference in ``docs/schemas.md`` are generated from them (``reprocrowd-schemas export``).
+"""All custom schemas. The Pydantic models generate JSON Schemas for packages and archives.
+``reprocrowd-schemas export`` writes the tracked copies, and ``reprocrowd-schemas docs`` generates local docs.
 To add a schema, define the model in one of the modules here and list it in SCHEMAS."""
 from __future__ import annotations
 
@@ -16,12 +16,14 @@ from .evidence import ExecutionEvidence
 from .interpretation import Interpretation, InterpretationLlmOutput
 from .jobs import Job
 from .manifest import Manifest
+from .paper import PaperEvidence
 from .original_code import AttestationsFile, OriginalCodeSpec, PackageVerdict, RepairsFile
 
 # name → (model, file it describes)
 SCHEMAS: dict[str, tuple[type[BaseModel], str]] = {
     "execution-evidence": (ExecutionEvidence, "evidence/execution.json"),
     "datapackage": (Manifest, "datapackage.json"),
+    "paper-evidence": (PaperEvidence, "evidence/paper.json (cited paper passages in the shareable archive)"),
     "document": (Document, "extractions/<id>.json"),
     "document-draft": (DocumentDraft, "parser / reconcile-LLM output, before ids are assigned"),
     "targets": (TargetsFile, "targets.json"),

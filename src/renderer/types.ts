@@ -1,4 +1,4 @@
-// Shapes of the ReproCrowd backend's JSON (see backend/docs/schemas.md and backend/docs/openapi.json).
+// Shapes of the ReproCrowd backend's JSON (see backend/schemas and the live /openapi.json).
 
 export interface Box { page: number; x0: number; y0: number; x1: number; y1: number; origin: "top" | "bottom" }
 export interface Sentence { id: string; text: string; boxes?: Box[] | null }
@@ -615,7 +615,13 @@ export interface PackageVerdict {
   claims: ClaimVerdict[];
 }
 
-export interface ArchiveInfo { path: string; bytes: number; sha256: string; created_at: string; manifest_sha256: string; files: number }
+export interface ArchiveInfo {
+  path: string; bytes: number; sha256: string; created_at: string; manifest_sha256: string; files: number;
+  source_manifest_sha256?: string | null;
+  paper_access?: "open" | "closed" | null;
+  pdf_status?: "annotated" | "no_licensed_pdf" | "pdf_unavailable" | null;
+  annotated_passages?: number | null;
+}
 export interface CropOutcome { target: string; ok: boolean; path?: string | null; page?: number | null; method?: "published" | "crop" | "page" | null; note?: string | null; error?: string | null; code?: string | null }
 export interface FigureOriginal { target: string; path: string; method: "published" | "crop" | "page"; page?: number | null; source?: string | null }
 export interface CoordinateReport { fulltext: string; format: string; has_coordinates: boolean; figures: number; tables: number; pdf: string | null; pdf_match: "verified" | "provenance" | "mismatch" | "unknown" | null }
@@ -631,6 +637,7 @@ export interface ZenodoDeposit {
   file: string;
   sha256: string;
   archive_sha256: string;
+  /** @deprecated Historical assessment hash in a legacy deposit. */
   interpretation_sha256: string | null;
   exclude: ("paper" | "inputs")[];
   excluded: string[];

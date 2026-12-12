@@ -7,7 +7,7 @@ where the user signs in and confirms. ``status`` polls whether that happened.
 
 Preconditions: a DOI, a run of the master script that succeeded, a current report (its recorded comparison and
 evidence still match the results, targets, scripts and inputs: ``report.recorded``), and an archive that
-is up to date (its datapackage.json lists the same resources as the package now).
+is up to date with the working package it was built from.
 
 A caller may pass the user's own database token (obtained by the client from the database's sign-in); it is
 forwarded with the upload, which the database then publishes at once, and never stored.
@@ -15,7 +15,6 @@ forwarded with the upload, which the database then publishes at once, and never 
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import secrets
 import shutil
@@ -26,13 +25,14 @@ from typing import Any
 
 import httpx
 
-from . import __version__, jobs, licensing, openalex, verdict
+from . import __version__, jobs, licensing, openalex, paper_export, publication_archive, verdict
 from .config import settings
 from .errors import ApiError, conflict, not_found
-from .package import MANIFEST, Package
+from .package import Package
 from .report import archive_path, recorded
 from .schemas.common import Identifier, now
 from .schemas.manifest import Submission
+from .schemas.paper import PaperEvidence
 
 
 def base() -> str:
@@ -67,42 +67,8 @@ def find(doi: str) -> list[dict[str, Any]]:
     return r.json().get("packages", [])
 
 
-def _check_archive(pkg: Package) -> None:
-    """The archive must contain the package as it is now (same resources, same hashes), and nothing else: a package
-    folder from someone else can bring its own archive (#91)."""
-    path = archive_path(pkg)
-    with zipfile.ZipFile(path) as z:
-        archived = json.loads(z.read(MANIFEST))
-        sizes = {i.filename: i.file_size for i in z.infolist() if not i.is_dir()}
-    if set(sizes) != {MANIFEST, *(r.get("path") for r in archived.get("resources", []))}:
-        raise conflict("archive_stale", "the archive holds files that aren't in its file list, or lacks some; create it again (PUT …/archive)")
-    # The sizes the archive declares bind (zipfile stops reading a member there), so with them equal to the package's,
-    # hashing the archive before an upload reads no more than the package itself: no zip bomb under a listed name.
-    if any(sizes.get(r.path) != r.bytes for r in pkg.load().resources):
-        raise conflict("archive_stale", "a file in the archive has another size than the package's; create the archive again (PUT …/archive)")
-    current = pkg.load()
-    now_res = sorted((r.path, r.hash) for r in current.resources)
-    then_res = sorted((r["path"], r["hash"]) for r in archived.get("resources", []))
-    if now_res != then_res:
-        raise conflict("archive_stale", "the package changed since the archive was made; create it again (PUT …/archive)")
-    if licensing.FILE not in {p for p, _ in then_res}:
-        raise conflict("archive_stale", "the archive was made before licences were recorded (no licenses.json); create it again (PUT …/archive)")
-
-
 def verify_archive_contents(pkg: Package) -> None:
-    """Before an upload: every file in the archive has the hash the package records for it. A whole read of the
-    archive, which the upload does anyway, bounded by the sizes _check_archive compared on the way (Prepared)."""
-    hashes = {r.path: r.hash for r in pkg.load().resources}
-    with zipfile.ZipFile(archive_path(pkg)) as z:
-        for info in z.infolist():
-            if info.is_dir() or info.filename == MANIFEST:
-                continue
-            h = hashlib.sha256()
-            with z.open(info) as f:
-                for chunk in iter(lambda: f.read(1 << 20), b""):
-                    h.update(chunk)
-            if hashes.get(info.filename) != f"sha256:{h.hexdigest()}":
-                raise conflict("archive_stale", f"{info.filename} in the archive differs from the package's file; create the archive again (PUT …/archive)")
+    publication_archive.verify_bytes(pkg, archive_path(pkg))
 
 
 def _doi(m) -> str:
@@ -143,10 +109,18 @@ class Prepared:
         from .interpretation import require_publishable
 
         require_publishable(pkg)  # an archived assessment must still be the current one
-        _check_archive(pkg)
+        path = archive_path(pkg)
+        self.archive = publication_archive.manifest(pkg, path)
         if local_only:
             return
         work = (looked_up or Prepared.lookup(pkg))[1]
+        self.paper_license = None
+        if m.reprocrowd.archive.paper_access == "open":
+            with zipfile.ZipFile(path) as z:
+                paper = PaperEvidence.model_validate_json(z.read(paper_export.FILE))
+            if not paper.pdf or paper_export.licensed_pdf_locations(work).get(paper.pdf.source_url) != paper.pdf.source_license:
+                raise conflict("paper_access_changed", "OpenAlex no longer confirms the archived PDF's licence; refresh package metadata and recreate the ZIP")
+            self.paper_license = paper.pdf.source_license
         from .scripts import current_template
 
         self.m, self.doi, self.work = m, doi, work
@@ -168,6 +142,8 @@ def submit(pkg: Package, note: str = "", token: str | None = None) -> Submission
         with pkg.locked():  # the metadata and the file sent are those of the archive checked here
             p = Prepared(pkg, looked_up)
             verify_archive_contents(pkg)
+            if note:
+                paper_export.VerbatimCheck(pkg).check("submission note", note, next_action="Paraphrase the note and resubmit.")
             path = Path(shutil.copy2(archive_path(pkg), Path(snapshot.name) / archive_path(pkg).name))
     except BaseException:
         snapshot.cleanup()
