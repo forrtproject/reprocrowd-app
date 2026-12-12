@@ -45,6 +45,18 @@ class PaperEvidence(Model):
     """Cited passages and the status of the article PDF in a shareable archive."""
 
     model_config = ConfigDict(json_schema_extra={
+        "allOf": [{
+            "if": {"properties": {"passages": {"contains": {
+                "required": ["quote"], "properties": {"quote": {"type": "string"}},
+            }}}},
+            "then": {"required": ["pdf"], "properties": {"pdf": {
+                "type": "object", "required": ["source_title", "source_authors"],
+                "properties": {
+                    "source_title": {"type": "string", "pattern": r"\S"},
+                    "source_authors": {"minItems": 1, "items": {"pattern": r"\S"}},
+                },
+            }}},
+        }],
         "if": {"properties": {"access": {"const": "open"}}},
         "then": {"required": ["pdf"], "properties": {"pdf": {"type": "object"}, "pdf_status": {"const": "annotated"}}},
         "else": {"properties": {

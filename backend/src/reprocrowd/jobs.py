@@ -129,6 +129,9 @@ def start(pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str,
     ``job.argv`` as the logical command; ``cleanup`` always runs when the job ends or fails to start."""
     # Analysis scripts get the scripts' allowlist; agents their CLI's, plus the profile's env_pass (#91).
     base = childenv.for_script() if type == "run" else childenv.for_cli(argv, env_pass)
+    if type == "run" and request.get("code_context") in ("macos_sandbox_exec", "linux_bwrap"):
+        # A host search path is neither a declared dependency nor a safe filesystem grant.
+        base.pop("PYTHONPATH", None)
     proc_env = job_env({**(env or {}), "PWD": str(pkg.root)}, base)  # PWD: some CLIs (OpenCode) resolve relative paths from it
     resolved_argv = resolve_argv(exec_argv or argv)
     folder = pkg.path(f"jobs/{jid}")

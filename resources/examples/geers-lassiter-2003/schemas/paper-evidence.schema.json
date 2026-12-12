@@ -148,6 +148,52 @@
     }
   },
   "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "passages": {
+            "contains": {
+              "properties": {
+                "quote": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "quote"
+              ]
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "pdf": {
+            "properties": {
+              "source_title": {
+                "pattern": "\\S",
+                "type": "string"
+              },
+              "source_authors": {
+                "items": {
+                  "pattern": "\\S"
+                },
+                "minItems": 1
+              }
+            },
+            "required": [
+              "source_title",
+              "source_authors"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "pdf"
+        ]
+      }
+    }
+  ],
   "description": "Cited passages and the status of the article PDF in a shareable archive.",
   "else": {
     "properties": {

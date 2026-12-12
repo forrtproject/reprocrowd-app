@@ -68,6 +68,8 @@ def plan(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: s
         argv[argv.index(CODEX_FILES_ARGS)] = CODEX_FILES_ARGS[:-1] + f', "--edit-master", "{tpl.master}"]'
         prompt += (f"\nUse rc_files.write_script to save {tpl.master} and its dependency file. "
                    "Pass the complete file contents. Use this tool instead of apply_patch.\n")
+        if sys.platform == "win32":
+            prompt += "Direct PDF reading is disabled on Windows. Use the article text in extractions/ instead.\n"
     return Plan(name, prof, tpl, tools, argv, prompt, env)
 
 

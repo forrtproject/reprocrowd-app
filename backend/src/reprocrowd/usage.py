@@ -119,11 +119,11 @@ def report(pkg: Package) -> UsageReport:
             call = json.loads(path.read_bytes()) if path.is_file() and path.resolve() == path else None
         except (ValueError, OSError):
             call = None
-        if not isinstance(call, dict) or not all(isinstance(call.get(k, ""), str) for k in ("task", "profile", "model")):
+        if not isinstance(call, dict) or not all(isinstance(call.get(k), str) for k in ("task", "profile", "model")):
             calls.append(Invocation(id=path.parent.name, stage="unknown", profile="", model="", status="unreadable"))
             continue
-        row = Invocation(id=path.parent.name, stage=call.get("task", "unknown"), model=call.get("model") or "",
-                         profile=call.get("profile", ""), status="exited_zero" if call.get("exit_code") == 0 else "failed")
+        row = Invocation(id=path.parent.name, stage=call["task"], model=call["model"],
+                         profile=call["profile"], status="exited_zero" if call.get("exit_code") == 0 else "failed")
         calls.append(_measure(row, call.get("output_format", ""), path.with_name("stdout.txt")))
     # Read records independently. Usage reporting must not modify interrupted jobs
     # or lose the rest of the ledger when a record disappears or is malformed.

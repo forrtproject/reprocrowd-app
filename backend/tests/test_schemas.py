@@ -44,3 +44,30 @@ def test_archive_schema_distinguishes_legacy_open_and_closed():
                    public | dict(pdf_status="pdf_unavailable"), closed | dict(annotated_passages=1),
                    closed | dict(pdf_status="annotated")):
         assert not validator.is_valid(record)
+
+
+def test_conditional_evidence_requirements_in_exports():
+    from jsonschema import Draft202012Validator
+    from reprocrowd.schemas.original_code import EntrypointSpec, ExtractionMapping
+    from reprocrowd.schemas.paper import PaperEvidence
+
+    entry = dict(id="E01", path="ports/run.R", runner="r_script", ported_from="inputs/run.do")
+    mapping = dict(target_id="T001", entrypoint="E01", artifact_relpath="out.csv", kind="csv_cell",
+                   selector={"row": 1, "column": "x"}, specification_status="different")
+    for model, data, key in ((EntrypointSpec, entry, "port_rationale"), (ExtractionMapping, mapping, "specification_note")):
+        schema = Draft202012Validator(model.model_json_schema())
+        assert not schema.is_valid(data)
+        assert not schema.is_valid(data | {key: " "})
+        schema.validate(data | {key: "Reason for change"})
+
+    schema = Draft202012Validator(PaperEvidence.model_json_schema())
+    pdf = dict(source_url="https://example.org", source_license="CC BY", source_sha256="a" * 64)
+    passage = dict(extraction="ex-paper", id="sec1.p1.s1", kind="sentence", sha256="b" * 64, targets=[], pdf_page=1)
+    data = dict(access="open", pdf_status="annotated", pdf=pdf, passages=[passage])
+    schema.validate(data)
+    passage["quote"] = "An excerpt"
+    assert not schema.is_valid(data)
+    pdf.update(source_title="Article", source_authors=[" "])
+    assert not schema.is_valid(data)
+    pdf.update(source_authors=["Author"])
+    schema.validate(data)

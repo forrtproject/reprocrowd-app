@@ -316,6 +316,8 @@ class DimensionCheck(_DimensionEvidence):
 def derive_row_status(found_in_code: bool, dims: list[DimensionCheck]) -> tuple[RowStatus, list[DescriptiveDimension]]:
     if not found_in_code:
         return "not_found_in_code", []
+    if len({d.dimension for d in dims}) != len(dims):
+        raise ValueError("each dimension may appear at most once per reported analysis")
     differing = [d.dimension for d in dims if d.status == "differs"]
     if differing:
         return "differs", differing

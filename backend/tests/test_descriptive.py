@@ -728,6 +728,13 @@ def test_row_status_derivation_consistent_and_unclear(client, tmp_path, monkeypa
     assert [a["status"] for a in d["reported_analyses"]] == ["consistent", "unclear", "unclear"]
     assert "dimension_counts" not in d
 
+    from reprocrowd.schemas.descriptive import ReportedAnalysis
+
+    row = d["reported_analyses"][0]
+    row["dimensions"].append(row["dimensions"][0])
+    with pytest.raises(ValueError, match="at most once"):
+        ReportedAnalysis.model_validate(row)
+
 
 def test_redaction_all_fields_nonverbatim_paper_quote_path_order_and_rmd_prose(client, tmp_path, monkeypatch):
     """When quotes are withheld: all prose fields + non-verbatim paper quotes are redacted, redaction runs BEFORE local

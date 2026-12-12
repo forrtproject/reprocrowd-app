@@ -596,7 +596,7 @@ def usage_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="per-ca
                 f"{'unknown' if cached is None else format(cached, ',')} cached, {u['output_tokens']:,} output)")
 
     for row in data["calls"]:
-        typer.echo(f"{row['stage']}  {row['model'] or row['profile']}  {row['status']}  {counts(row['usage'])}")
+        typer.echo(f"{row['id']}  {row['stage']}  {row['model'] or row['profile']}  {row['status']}  {counts(row['usage'])}")
     typer.echo(f"Measured tokens  {counts(data['totals'])}  |  {data['unmeasured']} unmeasured calls")
 
 

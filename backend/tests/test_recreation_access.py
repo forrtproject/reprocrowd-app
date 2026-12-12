@@ -77,7 +77,10 @@ Path("probe.txt").write_text("done")
     assert set(job["request"]["code_files_on_disk"]) >= {"inputs/model.PY", "inputs/private.txt"}
     assert (root / "inputs/private.txt").read_text() == "original analysis"
     assert client.put(url + "/script", json={"template": "python", "on_modified": "overwrite"}).is_success
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
     (root / "analysis.py").write_text(PROBE + '''
+import os
+assert "PYTHONPATH" not in os.environ
 Path("outputs").mkdir(exist_ok=True)
 Path("outputs/results.json").write_text('{"results":[{"id":"T001","value":2.31}]}')
 ''')
@@ -260,3 +263,16 @@ def test_actions_only_accept_selected_study_inputs(client, pkg, tmp_path):
         response = client.post(url + "/actions", json=action | {"inputs": [names[path]]})
         problem(response, 422, "invalid_reference")
     assert client.post(url + "/actions", json=action | {"inputs": [names["inputs/supplement/data.csv"]]}).is_success
+
+
+def test_original_code_curation_keeps_other_input_formats(client, tmp_path):
+    from reprocrowd.curation import Curation
+    from reprocrowd.package import Registry
+
+    pkg = client.post("/v1/packages", json={"path": str(tmp_path / "author"), "track": "original_code"}).json()["id"]
+    for filename, role in (("measures.custom", "data"), ("analysis.R", "code")):
+        source = tmp_path / filename
+        source.write_text("x")
+        assert client.post(f"/v1/packages/{pkg}/inputs", json={"path": str(source), "role": role}).is_success
+    listing = Curation(Registry().get(pkg), "actions")._inputs_listing()
+    assert "measures.custom" in listing and "analysis.R" not in listing

@@ -85,7 +85,10 @@ class Context:
 
     @cached_property
     def selected_inputs(self) -> dict[str, Resource]:
-        return {r.name: r for r in self.manifest.by_kind("input") if recreation.selected(self.pkg, r)}
+        inputs = self.manifest.by_kind("input")
+        if self.manifest.reprocrowd.track == "original_code":
+            return {r.name: r for r in inputs if r.reprocrowd.used and r.reprocrowd.role != "code"}
+        return {r.name: r for r in inputs if recreation.selected(self.pkg, r)}
 
     def item_errors(self, spec: Spec, item: BaseModel, actions: list[Action] | None = None) -> list[str]:
         errors = self.ref_errors(item.refs)

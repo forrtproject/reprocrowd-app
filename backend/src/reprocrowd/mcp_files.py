@@ -86,8 +86,10 @@ def read(path: Path, offset: int | None, limit: int | None) -> str:
     if path.suffix.lower() == ".pdf":
         # A small PDF can expand to a very large content stream. Isolate the
         # parser from the file server and bound memory, time and output.
-        if os.name != "posix" or path.stat().st_size > 32 * 1024**2:
-            raise Refused("PDF text extraction requires POSIX and a file no larger than 32 MiB")
+        if path.stat().st_size > 32 * 1024**2:
+            raise Refused("PDF text extraction requires a file no larger than 32 MiB")
+        if os.name != "posix":
+            raise Refused("Direct PDF reading is disabled on this platform. Use the article text in extractions/ instead.")
         import subprocess
         try:
             proc = subprocess.run([sys.executable, "-I", "-m", "reprocrowd.mcp_files", "--pdf",
