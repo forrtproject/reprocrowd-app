@@ -15,7 +15,7 @@ from typing import Any, Literal, Sequence
 
 from pydantic import BaseModel, ValidationError
 
-from . import llm, providers
+from . import llm, providers, recreation
 from .numbers import parse_printed
 from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
 from .extractions import Passages, Scope, check_scope, listing
@@ -442,7 +442,7 @@ class Curation:
 
     def _inputs_listing(self) -> str:
         rows = [f"- {r.name}: {r.path} [{r.reprocrowd.role}]{' — ' + r.reprocrowd.note if r.reprocrowd.note else ''}"
-                for r in Context(self.pkg).manifest.by_kind("input") if r.reprocrowd.used and r.reprocrowd.role != "code"]
+                for r in Context(self.pkg).manifest.by_kind("input") if recreation.selected(self.pkg, r)]
         return "\n".join(rows) or "(no input files)"
 
     def _targets_listing(self) -> str:

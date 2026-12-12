@@ -9,7 +9,7 @@ from __future__ import annotations
 import sys
 from typing import NamedTuple
 
-from . import files, gitrepo, jobs
+from . import files, gitrepo, jobs, recreation
 from .providers import exec_restriction, terminal_error
 from .config import AgentProfile, expand_argv, isolate_argv, settings
 from .errors import ApiError, conflict
@@ -65,6 +65,7 @@ def plan(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: s
 def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: str, model: str | None = None) -> Job:
     name, prof, tpl, tools, argv, prompt, env = plan(pkg, profile=profile, allow_exec=allow_exec, instructions=instructions, model=model)
     jobs.ensure_idle(pkg)
+    boundary = recreation.access(pkg)
     jid = jobs.new_id(pkg)
 
     git_note, before = None, None
@@ -91,6 +92,7 @@ def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: 
                "template": tpl.id, "tools": tools, "env": env,
                # What restricted this run: "none" when execution was allowed, whatever the profile could have enforced.
                "exec_restriction": "none" if allow_exec else exec_restriction(prof, tools),
-               "code_context": "excluded_from_prompt", "code_files_on_disk": [r.path for r in pkg.load().by_kind("input") if r.reprocrowd.role == "code" and pkg.path(r.path).exists()]}
+               "code_context": boundary.backend,
+               "code_files_on_disk": [r.path for r in pkg.load().by_kind("input") if recreation.author_code(r) and pkg.path(r.path).exists()]}
     return jobs.start(pkg, jid=jid, type="codegen", argv=argv, stdin=prompt, timeout_s=prof.timeout_s, events_format=prof.events,
-                      profile=name, request=request, finish=finish, env=env, env_pass=prof.env_pass)
+                      profile=name, request=request, exec_argv=boundary.wrap(argv), finish=finish, env=env, env_pass=prof.env_pass)

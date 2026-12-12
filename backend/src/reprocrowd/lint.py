@@ -18,6 +18,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from . import recreation
 from .package import Package
 from .scripts import TODO_RE
 
@@ -332,7 +333,7 @@ def _non_utf8_text_inputs(pkg: Package) -> list[str]:
     m = pkg.load()
     bad: list[str] = []
     for r in m.by_kind("input"):
-        if not r.reprocrowd.used or r.reprocrowd.role == "code":
+        if not recreation.selected(pkg, r):
             continue
         p = pkg.path(r.path)
         if p.suffix.lower() not in _TEXT_DATA_SUFFIXES or not p.is_file():

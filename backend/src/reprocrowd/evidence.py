@@ -1,5 +1,5 @@
 """Live and archived evidence of what the local process actually ran."""
-from . import jobs
+from . import jobs, recreation
 from .curation import load_frozen
 from .errors import ApiError
 from .package import Package, sha256_file, atomic_write
@@ -28,8 +28,8 @@ def snapshot(pkg: Package) -> dict[str, str]:
             pass  # an unreadable original_code.json has another hash than the run's, and the verdict reports it
         return {p: h for p in sorted(paths) if (h := digest(pkg, p)) is not None}
     paths = {"results_schema.json", "analysis_plan.json"}
-    paths |= {r.path for r in m.resources if (r.reprocrowd.kind in ("script", "code") or
-              r.reprocrowd.kind == "input" and r.reprocrowd.used) and
+    paths |= {r.path for r in m.resources if (r.reprocrowd.kind in ("script", "code") and not r.path.startswith("inputs/") or
+              r.reprocrowd.kind == "input" and recreation.selected(pkg, r)) and
               not r.path.startswith(("outputs/", "evidence/"))}
     return {p: h for p in sorted(paths) if (h := digest(pkg, p)) is not None}
 
@@ -47,6 +47,8 @@ def get(pkg: Package) -> ExecutionEvidence:
         ev.run = {"id": run.id, "status": run.status, "exit_code": run.exit_code,
                   "created_at": run.created_at.isoformat(), "finished_at": run.finished_at.isoformat() if run.finished_at else None,
                   "command": run.request.get("command"), "template": run.request.get("template")}
+        if "code_context" in run.request:
+            ev.run["code_context"] = run.request["code_context"]
         result = run.result
         if result and result.type == "run" and result.snapshot is not None:
             current = snapshot(pkg)

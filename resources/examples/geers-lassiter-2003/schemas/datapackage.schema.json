@@ -33,6 +33,66 @@
         "files": {
           "title": "Files",
           "type": "integer"
+        },
+        "source_manifest_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "hash of the working package's resource list and paper identity",
+          "title": "Source Manifest Sha256"
+        },
+        "paper_access": {
+          "anyOf": [
+            {
+              "enum": [
+                "open",
+                "closed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "null for older archives that must be recreated",
+          "title": "Paper Access"
+        },
+        "pdf_status": {
+          "anyOf": [
+            {
+              "enum": [
+                "annotated",
+                "no_licensed_pdf",
+                "pdf_unavailable"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pdf Status"
+        },
+        "annotated_passages": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Annotated Passages"
         }
       },
       "required": [
@@ -186,6 +246,32 @@
           "description": "where the link was found, e.g. 'data availability statement'",
           "title": "Label",
           "type": "string"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "repository-relative path of the file",
+          "title": "Path"
+        },
+        "commit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "commit the file was fetched at (git repositories): the files of one fetch all come from the same commit, whatever is pushed meanwhile",
+          "title": "Commit"
         }
       },
       "required": [
@@ -222,6 +308,26 @@
           ],
           "title": "Flavor",
           "type": "string"
+        },
+        "document_role": {
+          "anyOf": [
+            {
+              "enum": [
+                "article",
+                "supplement",
+                "codebook",
+                "preregistration",
+                "other"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "what the document is; null: not stated",
+          "title": "Document Role"
         },
         "origin": {
           "discriminator": {
@@ -260,6 +366,225 @@
         "check"
       ],
       "title": "FulltextMeta",
+      "type": "object"
+    },
+    "GithubPilot": {
+      "additionalProperties": false,
+      "description": "One run of this reproduction submitted as a GitHub pilot: a release with the files in the submitter's fork, a\ncomment on the reproduction's issue, and the copy the pilots repository's Action makes. Keyed by run_key (archive\nhash + left-out groups); a retry resumes the same record.",
+      "properties": {
+        "id": {
+          "pattern": "^pil-[0-9a-f]+$",
+          "title": "Id",
+          "type": "string"
+        },
+        "repo": {
+          "description": "owner/name",
+          "title": "Repo",
+          "type": "string"
+        },
+        "reproduction_id": {
+          "pattern": "^repro-[0-9a-f]{10}$",
+          "title": "Reproduction Id",
+          "type": "string"
+        },
+        "run_key": {
+          "pattern": "^[0-9a-f]{12}$",
+          "title": "Run Key",
+          "type": "string"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "run number within the reproduction, assigned by the pilots repository when it copies the run",
+          "title": "Version"
+        },
+        "status": {
+          "description": "partial: a step failed, submitting again resumes; submitted: files and comment are up, the pilots repository hasn't copied them yet; published: the copy exists",
+          "enum": [
+            "partial",
+            "submitted",
+            "published"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "tag": {
+          "title": "Tag",
+          "type": "string"
+        },
+        "issue_number": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Issue Number"
+        },
+        "issue_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Issue Url"
+        },
+        "files_repo": {
+          "default": "",
+          "description": "owner/name of the repository holding the submitted files (the submitter's fork)",
+          "title": "Files Repo",
+          "type": "string"
+        },
+        "files_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the submitted release",
+          "title": "Files Url"
+        },
+        "release_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the pilots repository's copy, once made",
+          "title": "Release Url"
+        },
+        "comment_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Comment Url"
+        },
+        "archive_sha256": {
+          "description": "hash of the package archive it was made from",
+          "title": "Archive Sha256",
+          "type": "string"
+        },
+        "exclude": {
+          "items": {
+            "enum": [
+              "paper",
+              "inputs"
+            ],
+            "type": "string"
+          },
+          "title": "Exclude",
+          "type": "array"
+        },
+        "excluded": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Excluded",
+          "type": "array"
+        },
+        "assets": {
+          "items": {
+            "$ref": "#/$defs/PilotAsset"
+          },
+          "title": "Assets",
+          "type": "array"
+        },
+        "synthetic": {
+          "default": false,
+          "title": "Synthetic",
+          "type": "boolean"
+        },
+        "note": {
+          "default": "",
+          "title": "Note",
+          "type": "string"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "why the last attempt stopped, or why the pilots repository refused the run",
+          "title": "Error"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "published_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Published At"
+        },
+        "checked_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "when the pilots repository was last asked about this run",
+          "title": "Checked At"
+        }
+      },
+      "required": [
+        "id",
+        "repo",
+        "reproduction_id",
+        "run_key",
+        "status",
+        "tag",
+        "archive_sha256",
+        "created_at"
+      ],
+      "title": "GithubPilot",
       "type": "object"
     },
     "Identifier": {
@@ -378,7 +703,7 @@
           "type": "string"
         },
         "path": {
-          "description": "absolute path the file was copied from",
+          "description": "name of the local file or folder it was copied from. Only the name: a full path would publish the user's folder layout (often their real name) with the package",
           "title": "Path",
           "type": "string"
         }
@@ -468,6 +793,23 @@
     "PackageMeta": {
       "additionalProperties": false,
       "properties": {
+        "track": {
+          "anyOf": [
+            {
+              "enum": [
+                "recreation",
+                "original_code"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "None: older package with unspecified workflow; recreation is not certified blinding",
+          "title": "Track"
+        },
         "version": {
           "const": "1.0",
           "default": "1.0",
@@ -523,6 +865,20 @@
           ],
           "default": null
         },
+        "interpretation_revision": {
+          "default": 0,
+          "description": "advances with every save and removal of interpretation.json: a generation that started at another revision is refused",
+          "minimum": 0,
+          "title": "Interpretation Revision",
+          "type": "integer"
+        },
+        "descriptive_revision": {
+          "default": 0,
+          "description": "advances with every save and removal of descriptive.json: a generation that started at another revision is refused",
+          "minimum": 0,
+          "title": "Descriptive Revision",
+          "type": "integer"
+        },
         "submissions": {
           "items": {
             "$ref": "#/$defs/Submission"
@@ -537,12 +893,73 @@
           },
           "title": "Deposits",
           "type": "array"
+        },
+        "reproduction_id": {
+          "anyOf": [
+            {
+              "pattern": "^repro-[0-9a-f]{10}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "identity of this reproduction on pilot destinations (one GitHub issue); set on the first pilot submission",
+          "title": "Reproduction Id"
+        },
+        "pilots": {
+          "description": "GitHub pilot submissions, one per run key",
+          "items": {
+            "$ref": "#/$defs/GithubPilot"
+          },
+          "title": "Pilots",
+          "type": "array"
         }
       },
       "required": [
         "created_at"
       ],
       "title": "PackageMeta",
+      "type": "object"
+    },
+    "PilotAsset": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "bytes": {
+          "minimum": 0,
+          "title": "Bytes",
+          "type": "integer"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "download URL once the release is published",
+          "title": "Url"
+        }
+      },
+      "required": [
+        "name",
+        "bytes",
+        "sha256"
+      ],
+      "title": "PilotAsset",
       "type": "object"
     },
     "Resource": {
@@ -557,6 +974,7 @@
         },
         "path": {
           "description": "package-relative, /-separated",
+          "pattern": "^[^\\x00-\\x1f\\x7f\\x85\\u2028\\u2029]+$",
           "title": "Path",
           "type": "string"
         },
@@ -949,6 +1367,20 @@
           "description": "hash of the package archive it was made from",
           "title": "Archive Sha256",
           "type": "string"
+        },
+        "interpretation_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "deprecated": true,
+          "description": "historical assessment hash in a legacy deposit. New deposits omit the assessment and are checked against archive_sha256",
+          "title": "Interpretation Sha256"
         },
         "exclude": {
           "description": "groups of files left out of the upload",

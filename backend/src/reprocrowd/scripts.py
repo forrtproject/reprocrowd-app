@@ -14,7 +14,7 @@ from typing import Any, Literal
 
 from jinja2 import Environment, PackageLoader, StrictUndefined
 
-from . import jobs
+from . import jobs, recreation
 from .curation import Curation, paper_of
 from .errors import ApiError, conflict, invalid
 from .extractions import Passages
@@ -74,10 +74,11 @@ def _env() -> Environment:
 def resolve_plan(pkg: Package) -> AnalysisPlan:
     """Load steps (one per used data input) → enabled actions in order → the results step."""
     m = pkg.load()
-    data = [r for r in m.by_kind("input") if r.reprocrowd.used and r.reprocrowd.role == "data"]
+    used_inputs = [r for r in m.by_kind("input") if recreation.selected(pkg, r)]
+    data = [r for r in used_inputs if r.reprocrowd.role == "data"]
     loads = [PlanStep(id=f"L{i:02d}", kind="load", summary=f"Load {r.path}", inputs=[r.path]) for i, r in enumerate(data, 1)]
     load_of = {r.name: s.id for r, s in zip(data, loads)}
-    path_of = {r.name: r.path for r in m.by_kind("input") if r.reprocrowd.role != "code"}
+    path_of = {r.name: r.path for r in used_inputs}
     actions = _ordered([a for a, _ in Curation(pkg, "actions").effective()])
     targets = {t.id for t, _ in Curation(pkg, "targets").effective()}
     enabled = {a.id for a in actions}
@@ -219,7 +220,7 @@ def todo_status(pkg: Package, tpl: Template) -> TodoStatus:
 
 def agent_prompt(pkg: Package, tpl: Template, instructions: str = "", *, allow_exec: bool = True) -> str:
     m = pkg.load()
-    used = [r for r in m.by_kind("input") if r.reprocrowd.used and r.reprocrowd.role != "code"]
+    used = [r for r in m.by_kind("input") if recreation.selected(pkg, r)]
     by_role = {role: [r for r in used if r.reprocrowd.role == role] for role in ("data", "code", "other")}
     text = _env().get_template("_AGENT_PROMPT.md.j2").render(tpl=tpl, inputs=by_role, marker=TODO_MARK, allow_exec=allow_exec)
     if instructions.strip():

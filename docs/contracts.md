@@ -8,7 +8,9 @@ This is the implemented contract for the desktop app, its FastAPI service and `r
 
 **Track A: original code** runs the authors' own code unchanged (or with approved, disclosed repairs) and looks the reported results up in its outputs; see [below](#track-a-original-code). Create a package with `track: "original_code"` (`rc package create --track original_code`). A package's track never changes: adopting one with the other track returns 409 `track_mismatch`.
 
-Author-code inputs are omitted from action-extraction listings, generated plan inputs, script headers and coding-agent prompts. They can remain readable in the working folder. Each codegen job records `code_context` and `code_files_on_disk`. This is an exclusion from supplied context, not verified blinding or an OS sandbox. Review generated code and research assumptions before interpreting results.
+Track B omits author scripts and archive containers from supplied context, plan inputs and execution snapshots. Code roles and recognised script filenames are excluded even after a role override. Use extracted data members of mixed deposits. The app applies the same OS input boundary to model calls, code generation (including command-enabled jobs) and both analysis runs. On macOS and Linux the child receives read access only to selected regular study inputs. Git history, archived copies and job and model logs are hidden. Linked inputs block launch. Without a working OS backend, mixed packages stop with `isolation_unavailable`, even with `allow_unconfined`. Use a fresh, data-only package in that case.
+
+Codegen and run job requests record `code_context` (`macos_sandbox_exec`, `linux_bwrap` or `data_only`). Codegen also records `code_files_on_disk`. These controls apply to package inputs and app-managed processes. They cannot certify prior work, identify source pasted into ordinary data or research text, or control personal editors and independently obtained copies. Review generated code and research assumptions before interpreting results.
 
 ## Printed values and comparison
 

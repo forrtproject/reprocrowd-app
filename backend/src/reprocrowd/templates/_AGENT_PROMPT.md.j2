@@ -7,7 +7,7 @@ Read first:
 - analysis_plan.json: the same steps as structured data (ids, inputs, dependencies, target ids each step produces).
 - results_schema.json: the reproduction targets, in "results" (ids, descriptions, expected values). Their "refs" point at the passages of the paper that report them: an extraction (extractions/<name>.json, the paper's text) and a sentence, figure or table id in it.
 - schemas/results-output.schema.json: the required format of outputs/results.json.
-- datapackage.json: every file of the package. Input files are the resources with "reprocrowd": {"kind": "input"}; their "role" (data / code / other) and "note" describe them. Never modify files in inputs/, and ignore inputs with "used": false.
+- Use only the study inputs listed below. Never modify files in inputs/.
 - Data files:
 {% for r in inputs.data %}  - {{ r.path }}{% if r.reprocrowd.note %}: {{ r.reprocrowd.note }}{% endif %}
 
@@ -18,8 +18,8 @@ Read first:
 
 {% endfor %}{% endif %}
 
-Do not open inputs whose role is code (the original authors' code). Rebuild the analysis from the article and data.
-Author code was excluded from this prompt, not isolated from the package folder.
+Rebuild the analysis from the article and selected data alone. Do not seek or use author scripts, including external copies.
+The app restricts access to study inputs for Track B jobs. Use only the files listed above.
 The saved AGENT_PROMPT.md is the default with execution allowed; jobs/<id>/stdin.txt records the prompt actually sent.
 
 Rules:

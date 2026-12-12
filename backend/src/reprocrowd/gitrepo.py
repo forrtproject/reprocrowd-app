@@ -32,6 +32,14 @@ def _git(pkg: Package, *args: str, env: dict | None = None) -> subprocess.Comple
     return subprocess.run(["git", *where, *SAFE_CONFIG, *args], cwd=pkg.root, capture_output=True, text=True, env=env, timeout=120)
 
 
+def input_history(pkg: Package) -> set[str] | None:
+    """Paths recoverable from earlier input snapshots, or None if unverifiable."""
+    if not available():
+        return None
+    r = _git(pkg, "log", "--all", "--reflog", "--no-renames", "--format=", "--name-only", "-z", "--", "inputs/")
+    return set(filter(None, r.stdout.split("\0"))) if r.returncode == 0 else None
+
+
 def ensure(pkg: Package) -> None:
     dot = pkg.root / ".git"
     if not dot.exists() and not dot.is_symlink():

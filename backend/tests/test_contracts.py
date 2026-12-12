@@ -11,6 +11,7 @@ from test_api import mock_openalex, problem
 from test_jobs import wait, ready_package
 from test_run import SCRIPT, package_with_targets
 from test_zenodo import ME
+from reprocrowd import sandbox
 from reprocrowd.config import settings, AgentProfile, LlmProfile
 from reprocrowd.config import expand_argv, load_settings, _default_agents, _default_profiles
 from reprocrowd.providers import answer, exec_restriction, terminal_error
@@ -60,8 +61,13 @@ def test_code_context_and_noexec(client, pkg, tmp_path):
     assert "run the pipeline once" not in preview["prompt"]
     assert "Do not run the analysis" in preview["prompt"]
     assert preview["exec_restriction"] == "tool_allowlist" and preview["available"]
-    job = wait(client, pkg, client.post(p + "/jobs", json=body).json()["id"])
-    assert job["request"]["code_files_on_disk"] == ["inputs/authors.py"]
+    response = client.post(p + "/jobs", json=body)
+    if sandbox.probe_sandbox().available:
+        job = wait(client, pkg, response.json()["id"])
+        assert job["request"]["code_files_on_disk"] == ["inputs/authors.py"]
+        assert job["request"]["code_context"] == sandbox.probe_sandbox().backend
+    else:
+        problem(response, 409, "isolation_unavailable")
     settings().agent_profiles["unrestricted"] = AgentProfile(argv=["missing-agent", "--auto"], events="opencode-json")
     body["profile"] = "unrestricted"
     count = len(client.get(p + "/jobs").json())

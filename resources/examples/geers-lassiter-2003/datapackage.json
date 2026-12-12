@@ -1,17 +1,44 @@
 {
-  "name": "260707-aemreplication-rev1",
+  "name": "geers-lassiter-2003",
+  "title": "Affective expectations and need for cognition — independent recreation",
   "resources": [
+    {
+      "name": "schema-execution-evidence",
+      "path": "schemas/execution-evidence.schema.json",
+      "type": "json",
+      "format": "json",
+      "mediatype": "application/schema+json",
+      "bytes": 18996,
+      "hash": "sha256:1b6f774859c9e7190c4104682709a9a1dbd980462e28fed8b7fb4ec7727013a8",
+      "reprocrowd": {
+        "kind": "schema",
+        "added_at": "2026-12-12T14:18:53Z"
+      }
+    },
     {
       "name": "schema-datapackage",
       "path": "schemas/datapackage.schema.json",
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 26899,
-      "hash": "sha256:909cc9460c1b5a971e531b098e409d820341c987834a61b01451c9d97691dbf0",
+      "bytes": 38427,
+      "hash": "sha256:63463da82c99cedcbd590410e243ca32efe78148f653e07692dd2a39dcc13e23",
       "reprocrowd": {
         "kind": "schema",
-        "added_at": "2026-11-13T10:36:51Z"
+        "added_at": "2026-12-12T14:18:54Z"
+      }
+    },
+    {
+      "name": "schema-paper-evidence",
+      "path": "schemas/paper-evidence.schema.json",
+      "type": "json",
+      "format": "json",
+      "mediatype": "application/schema+json",
+      "bytes": 4306,
+      "hash": "sha256:04f52a85c51402b629678b6512c2094dec17a373259ef60c709d5e0a8bb7616a",
+      "reprocrowd": {
+        "kind": "schema",
+        "added_at": "2026-12-12T14:18:54Z"
       }
     },
     {
@@ -24,7 +51,7 @@
       "hash": "sha256:6f9b3a2f898de93a7f8cc7a97b82e1700317b8f9a4c66346646ddfd4b9eb40b8",
       "reprocrowd": {
         "kind": "schema",
-        "added_at": "2026-11-13T10:36:51Z"
+        "added_at": "2026-12-12T14:18:54Z"
       }
     },
     {
@@ -37,7 +64,7 @@
       "hash": "sha256:ef16b4730865eda6576ac72d64efb48be56e972ce286c07496197f0453457d0c",
       "reprocrowd": {
         "kind": "schema",
-        "added_at": "2026-11-13T10:36:51Z"
+        "added_at": "2026-12-12T14:18:54Z"
       }
     },
     {
@@ -46,11 +73,11 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 10901,
-      "hash": "sha256:f3acf310d9910468ca973159ebb9892d36edfe2ca3b1ca053fa6f0e7f2e795f0",
+      "bytes": 11948,
+      "hash": "sha256:064cb6b32d97ee1d019109a964627c292c2d7e1932ce8f93ccb4a75794201407",
       "reprocrowd": {
         "kind": "schema",
-        "added_at": "2026-11-13T10:36:51Z"
+        "added_at": "2026-12-12T14:18:54Z"
       }
     },
     {
@@ -59,11 +86,11 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 9739,
-      "hash": "sha256:8a78708da780da237dfe66c1cccb0f923251511055dfdfdb7cc46b344fcfdbaf",
+      "bytes": 9991,
+      "hash": "sha256:5dfd49af1dfdc574d3fa485d4cceb61d8c969d45ea22d2c43b95bff4a9a3bf6b",
       "reprocrowd": {
         "kind": "schema",
-        "added_at": "2026-11-13T10:36:51Z"
+        "added_at": "2026-12-12T14:18:54Z"
       }
     },
     {
@@ -72,11 +99,11 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 2713,
-      "hash": "sha256:3f93632aff55e5f1bf1b986bad8d0ccda15bb61e497f885d17a0497e988c6892",
+      "bytes": 3084,
+      "hash": "sha256:b6742de230e5d468fbd68fdf6f71078081a36037446370e904ff2dfbc75f35a5",
       "reprocrowd": {
         "kind": "schema",
-        "added_at": "2026-11-13T10:36:51Z"
+        "added_at": "2026-12-12T14:18:54Z"
       }
     },
     {
@@ -89,7 +116,7 @@
       "hash": "sha256:5cfe0456915eea59beb38c2b962e5e8c89488b714250062f617f9ee6513b639d",
       "reprocrowd": {
         "kind": "schema",
-        "added_at": "2026-11-13T10:36:51Z"
+        "added_at": "2026-12-12T14:18:54Z"
       }
     },
     {
@@ -98,11 +125,11 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 6408,
-      "hash": "sha256:7b7ee3594f626a8cb5212affb786edacfc3ffe6083bdfc5779877a342d5f8b20",
+      "bytes": 7733,
+      "hash": "sha256:824389a7c39369510bc86c92e1d9795f37aba7594f3a8f759b4d99241b837384",
       "reprocrowd": {
         "kind": "schema",
-        "added_at": "2026-11-13T10:36:51Z"
+        "added_at": "2026-12-12T14:18:54Z"
       }
     },
     {
@@ -115,7 +142,7 @@
       "hash": "sha256:14718afa2fb77d9c02a12964a07781ba3913b4631f1f102671e220731ef13fff",
       "reprocrowd": {
         "kind": "schema",
-        "added_at": "2026-11-13T10:36:51Z"
+        "added_at": "2026-12-12T14:18:54Z"
       }
     },
     {
@@ -128,7 +155,20 @@
       "hash": "sha256:2ee0b1953aff2d7ea9282082be42664720194c22afad828780f8e9a3cc61c552",
       "reprocrowd": {
         "kind": "schema",
-        "added_at": "2026-11-13T10:36:51Z"
+        "added_at": "2026-12-12T14:18:54Z"
+      }
+    },
+    {
+      "name": "schema-licenses",
+      "path": "schemas/licenses.schema.json",
+      "type": "json",
+      "format": "json",
+      "mediatype": "application/schema+json",
+      "bytes": 4059,
+      "hash": "sha256:3f2674194e124130063a85016c0153855dbbab0aacc40c5750b42985fb734ae7",
+      "reprocrowd": {
+        "kind": "schema",
+        "added_at": "2026-12-12T14:18:54Z"
       }
     },
     {
@@ -137,11 +177,11 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 2893,
-      "hash": "sha256:f4c966d3814e08f14c97079edc873fb4e904ad902e88083c387efcf9d40f67b3",
+      "bytes": 3294,
+      "hash": "sha256:4ba0d07f3d4bc45252ea7520d1b26259a57b04ba64144ef612edbf21c9801ed1",
       "reprocrowd": {
         "kind": "schema",
-        "added_at": "2026-11-13T10:36:51Z"
+        "added_at": "2026-12-12T14:18:54Z"
       }
     },
     {
@@ -150,11 +190,11 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 7949,
-      "hash": "sha256:27b86c72e8c9110de9f2e643b83cb25614c1d1c5e86db17dee76f6cd4765bd79",
+      "bytes": 29837,
+      "hash": "sha256:ca59fdc3f0d17fe20a8a90ede00359823b114a849c66e2276796a0db56752713",
       "reprocrowd": {
         "kind": "schema",
-        "added_at": "2026-11-13T10:36:51Z"
+        "added_at": "2026-12-12T14:18:54Z"
       }
     },
     {
@@ -163,11 +203,115 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 5764,
-      "hash": "sha256:505d5d631edf49947c8393149d1fb00ef2c6f70b28092105a829f4d30dcfeab8",
+      "bytes": 9934,
+      "hash": "sha256:f67f5d73828113ad80723760c57df44b34132096cee9b49aec51c9f127fb69cb",
       "reprocrowd": {
         "kind": "schema",
-        "added_at": "2026-11-13T10:36:51Z"
+        "added_at": "2026-12-12T14:18:54Z"
+      }
+    },
+    {
+      "name": "schema-original-code",
+      "path": "schemas/original-code.schema.json",
+      "type": "json",
+      "format": "json",
+      "mediatype": "application/schema+json",
+      "bytes": 16102,
+      "hash": "sha256:591c9b66ffffc87a4d93720ce4ed8ac6a0d1d2d966b472a4374c136e0de12b8e",
+      "reprocrowd": {
+        "kind": "schema",
+        "added_at": "2026-12-12T14:18:54Z"
+      }
+    },
+    {
+      "name": "schema-repairs",
+      "path": "schemas/repairs.schema.json",
+      "type": "json",
+      "format": "json",
+      "mediatype": "application/schema+json",
+      "bytes": 6257,
+      "hash": "sha256:b626428d83ab1186940d27ba372eab3222fb901b7084532163ee91f3d6456fc5",
+      "reprocrowd": {
+        "kind": "schema",
+        "added_at": "2026-12-12T14:18:54Z"
+      }
+    },
+    {
+      "name": "schema-attestations",
+      "path": "schemas/attestations.schema.json",
+      "type": "json",
+      "format": "json",
+      "mediatype": "application/schema+json",
+      "bytes": 2017,
+      "hash": "sha256:94481aba22433f56ba645281b2c0ed1f6a1a822f2e4c25b86893eac573334e6e",
+      "reprocrowd": {
+        "kind": "schema",
+        "added_at": "2026-12-12T14:18:54Z"
+      }
+    },
+    {
+      "name": "schema-verdict",
+      "path": "schemas/verdict.schema.json",
+      "type": "json",
+      "format": "json",
+      "mediatype": "application/schema+json",
+      "bytes": 13257,
+      "hash": "sha256:c42d4e1f2c28bf76e7483c1b7f0f21a3d38211d9472a306ac8ea990fb6a42080",
+      "reprocrowd": {
+        "kind": "schema",
+        "added_at": "2026-12-12T14:18:54Z"
+      }
+    },
+    {
+      "name": "schema-interpretation",
+      "path": "schemas/interpretation.schema.json",
+      "type": "json",
+      "format": "json",
+      "mediatype": "application/schema+json",
+      "bytes": 19672,
+      "hash": "sha256:c2e4a54bae57fbeb843abc4dca652f8ade82624334e1f2b4a9a7ee86cd2affc7",
+      "reprocrowd": {
+        "kind": "schema",
+        "added_at": "2026-12-12T14:18:54Z"
+      }
+    },
+    {
+      "name": "schema-interpretation-llm-output",
+      "path": "schemas/interpretation-llm-output.schema.json",
+      "type": "json",
+      "format": "json",
+      "mediatype": "application/schema+json",
+      "bytes": 12780,
+      "hash": "sha256:df735e72692cf7d0fe8093420b17dbd8fde258d3c00428f7957fabec88dfb509",
+      "reprocrowd": {
+        "kind": "schema",
+        "added_at": "2026-12-12T14:18:54Z"
+      }
+    },
+    {
+      "name": "schema-descriptive",
+      "path": "schemas/descriptive.schema.json",
+      "type": "json",
+      "format": "json",
+      "mediatype": "application/schema+json",
+      "bytes": 16458,
+      "hash": "sha256:925563dbfa14216bbcdc303d3c65ab8bc4c23f7fcfcf3140d01561b58b94cb4e",
+      "reprocrowd": {
+        "kind": "schema",
+        "added_at": "2026-12-12T14:18:54Z"
+      }
+    },
+    {
+      "name": "schema-descriptive-llm-output",
+      "path": "schemas/descriptive-llm-output.schema.json",
+      "type": "json",
+      "format": "json",
+      "mediatype": "application/schema+json",
+      "bytes": 10031,
+      "hash": "sha256:c44b72e95cafd719fd744f45b82cf6bdcf351589a38243367b6a1e901c2b8356",
+      "reprocrowd": {
+        "kind": "schema",
+        "added_at": "2026-12-12T14:18:54Z"
       }
     },
     {
@@ -214,25 +358,22 @@
       }
     },
     {
-      "name": "in-glrep-hypothesis.png",
-      "path": "inputs/glrep_hypothesis.png",
+      "name": "in-gl2003-replication-raw-2023-03-28.csv",
+      "path": "inputs/gl2003-replication-raw-2023-03-28.csv",
       "type": "file",
-      "format": "png",
-      "mediatype": "image/png",
-      "bytes": 108655,
-      "hash": "sha256:b214ec00dd60fcbf52471d874d0135a46247a82f713f53759b103b9546a857a8",
+      "format": "csv",
+      "mediatype": "text/csv",
+      "bytes": 217415,
+      "hash": "sha256:8e86ba0a3a956269f8017a8bf97d6826e8b4ec76e84d76ca7ea8b4105fcd9762",
       "reprocrowd": {
         "kind": "input",
-        "added_at": "2026-11-13T10:38:44Z",
-        "role": "other",
-        "note": "",
+        "added_at": "2026-12-12T14:18:54Z",
+        "role": "data",
+        "note": "Survey export. Semicolon separator and comma decimal mark.",
         "used": true,
         "origin": {
-          "type": "fetched",
-          "url": "https://osf.io/download/czw5a/",
-          "repo": "osf",
-          "id": "rge23",
-          "label": "fetched from OSF project rge23"
+          "type": "local",
+          "path": "gl2003-replication-raw-2023-03-28.csv"
         }
       }
     },
@@ -246,269 +387,33 @@
       "hash": "sha256:a0b4a383acbe04b6a2653bcdb7c8e7723e6f85a95d4a44bb3478cdddd8f90a00",
       "reprocrowd": {
         "kind": "input",
-        "added_at": "2026-11-13T10:38:46Z",
+        "added_at": "2026-12-12T14:18:54Z",
         "role": "other",
-        "note": "",
+        "note": "Original questionnaire in German.",
         "used": true,
         "origin": {
-          "type": "fetched",
-          "url": "https://osf.io/download/rnt74/",
-          "repo": "osf",
-          "id": "rge23",
-          "label": "fetched from OSF project rge23"
+          "type": "local",
+          "path": "questionnaire_german.pdf"
         }
       }
     },
     {
-      "name": "in-analyses-prereg.r",
-      "path": "inputs/analyses_prereg.R",
-      "type": "file",
-      "format": "r",
-      "mediatype": "application/octet-stream",
-      "bytes": 7935,
-      "hash": "sha256:87cf82e33af65b9caaf1e283b2649b7a03df453b3e6c460710778c6fe7302362",
-      "reprocrowd": {
-        "kind": "input",
-        "added_at": "2026-11-13T10:38:48Z",
-        "role": "code",
-        "note": "",
-        "used": true,
-        "origin": {
-          "type": "fetched",
-          "url": "https://osf.io/download/6ua4s/",
-          "repo": "osf",
-          "id": "rge23",
-          "label": "fetched from OSF project rge23"
-        }
-      }
-    },
-    {
-      "name": "in-analyses-final.r",
-      "path": "inputs/analyses_final.R",
-      "type": "file",
-      "format": "r",
-      "mediatype": "application/octet-stream",
-      "bytes": 12642,
-      "hash": "sha256:ebe8db5838ed3467463f2139635811ba628bfb7985935d5d1f5c20b3fa728fd1",
-      "reprocrowd": {
-        "kind": "input",
-        "added_at": "2026-11-13T10:38:50Z",
-        "role": "code",
-        "note": "",
-        "used": true,
-        "origin": {
-          "type": "fetched",
-          "url": "https://osf.io/download/2m3w6/",
-          "repo": "osf",
-          "id": "rge23",
-          "label": "fetched from OSF project rge23"
-        }
-      }
-    },
-    {
-      "name": "in-gl2003-replication-raw-2023-03-28.csv",
-      "path": "inputs/gl2003-replication-raw-2023-03-28.csv",
-      "type": "file",
-      "format": "csv",
-      "mediatype": "application/vnd.ms-excel",
-      "bytes": 217415,
-      "hash": "sha256:8e86ba0a3a956269f8017a8bf97d6826e8b4ec76e84d76ca7ea8b4105fcd9762",
-      "reprocrowd": {
-        "kind": "input",
-        "added_at": "2026-11-13T10:38:52Z",
-        "role": "data",
-        "note": "",
-        "used": true,
-        "origin": {
-          "type": "fetched",
-          "url": "https://osf.io/download/2s3tv/",
-          "repo": "osf",
-          "id": "rge23",
-          "label": "fetched from OSF project rge23"
-        }
-      }
-    },
-    {
-      "name": "in-gl2003-replication-processed-2023-03-28.csv",
-      "path": "inputs/gl2003-replication-processed-2023-03-28.csv",
-      "type": "file",
-      "format": "csv",
-      "mediatype": "application/vnd.ms-excel",
-      "bytes": 72071,
-      "hash": "sha256:156f1276cb4255f7dc018d8c19856201b19795b2b91f24e49f69dfb2e2ed821a",
-      "reprocrowd": {
-        "kind": "input",
-        "added_at": "2026-11-13T10:38:53Z",
-        "role": "data",
-        "note": "",
-        "used": true,
-        "origin": {
-          "type": "fetched",
-          "url": "https://osf.io/download/4qwyt/",
-          "repo": "osf",
-          "id": "rge23",
-          "label": "fetched from OSF project rge23"
-        }
-      }
-    },
-    {
-      "name": "in-esconversion-red.r",
-      "path": "inputs/esconversion_red.R",
-      "type": "file",
-      "format": "r",
-      "mediatype": "application/octet-stream",
-      "bytes": 952,
-      "hash": "sha256:00bf286dccf127b1b8277f7a482de88414a822e233989393ea99a78fff18b9b6",
-      "reprocrowd": {
-        "kind": "input",
-        "added_at": "2026-11-13T10:38:55Z",
-        "role": "code",
-        "note": "",
-        "used": true,
-        "origin": {
-          "type": "fetched",
-          "url": "https://osf.io/download/7zb3a/",
-          "repo": "osf",
-          "id": "rge23",
-          "label": "fetched from OSF project rge23"
-        }
-      }
-    },
-    {
-      "name": "in-gl2003-replication-processed-2024-05-23.csv",
-      "path": "inputs/gl2003-replication-processed-2024-05-23.csv",
-      "type": "file",
-      "format": "csv",
-      "mediatype": "application/vnd.ms-excel",
-      "bytes": 77767,
-      "hash": "sha256:8663e448ab852bd57951fc90b8118d66e11da05884afb03aeeaf553c53e0782d",
-      "reprocrowd": {
-        "kind": "input",
-        "added_at": "2026-11-13T10:38:56Z",
-        "role": "data",
-        "note": "",
-        "used": true,
-        "origin": {
-          "type": "fetched",
-          "url": "https://osf.io/download/bkgdh/",
-          "repo": "osf",
-          "id": "rge23",
-          "label": "fetched from OSF project rge23"
-        }
-      }
-    },
-    {
-      "name": "in-readme.txt",
-      "path": "inputs/readme.txt",
+      "name": "in-dictionary.txt",
+      "path": "inputs/dictionary.txt",
       "type": "file",
       "format": "txt",
       "mediatype": "text/plain",
-      "bytes": 693,
-      "hash": "sha256:5128b04a4b291275df050e02c2a27629fa1799e08ad66adfddcfd34f209af0de",
+      "bytes": 290,
+      "hash": "sha256:2881343b1a35d7099fd2e1f165650a981454311f7673c3f00b8bd97bb02f513a",
       "reprocrowd": {
         "kind": "input",
-        "added_at": "2026-11-13T10:38:58Z",
-        "role": "data",
-        "note": "",
-        "used": true,
-        "origin": {
-          "type": "fetched",
-          "url": "https://osf.io/download/ynp4r/",
-          "repo": "osf",
-          "id": "rge23",
-          "label": "fetched from OSF project rge23"
-        }
-      }
-    },
-    {
-      "name": "in-analyses-final-rev1.r",
-      "path": "inputs/analyses_final_rev1.R",
-      "type": "file",
-      "format": "r",
-      "mediatype": "application/octet-stream",
-      "bytes": 14421,
-      "hash": "sha256:6c191df37772f1a34a8836734aaafe11b0a4954071d270f5381d0ea451e09456",
-      "reprocrowd": {
-        "kind": "input",
-        "added_at": "2026-11-13T10:39:02Z",
-        "role": "code",
-        "note": "",
-        "used": true,
-        "origin": {
-          "type": "fetched",
-          "url": "https://osf.io/download/9ja54/",
-          "repo": "osf",
-          "id": "rge23",
-          "label": "fetched from OSF project rge23"
-        }
-      }
-    },
-    {
-      "name": "in-aemreplication-preprint.pdf",
-      "path": "inputs/AEMreplication_preprint.pdf",
-      "type": "file",
-      "format": "pdf",
-      "mediatype": "application/pdf",
-      "bytes": 1063743,
-      "hash": "sha256:130816010bc48737597a6550fcf014908300410bbfa56584d7aa0dd60c1b45d3",
-      "reprocrowd": {
-        "kind": "input",
-        "added_at": "2026-11-13T10:39:07Z",
+        "added_at": "2026-12-12T14:18:54Z",
         "role": "other",
-        "note": "",
+        "note": "Variable descriptions from the study materials.",
         "used": true,
         "origin": {
-          "type": "fetched",
-          "url": "https://osf.io/download/y5auj/",
-          "repo": "osf",
-          "id": "rge23",
-          "label": "fetched from OSF project rge23"
-        }
-      }
-    },
-    {
-      "name": "in-g-l-effectsizes.r",
-      "path": "inputs/g&l_effectsizes.R",
-      "type": "file",
-      "format": "r",
-      "mediatype": "application/octet-stream",
-      "bytes": 1833,
-      "hash": "sha256:190b9531bc004f408b87f28b3b193fb0624dcce8c06a2d0d06d58f9be03f57bb",
-      "reprocrowd": {
-        "kind": "input",
-        "added_at": "2026-11-13T10:39:10Z",
-        "role": "code",
-        "note": "",
-        "used": true,
-        "origin": {
-          "type": "fetched",
-          "url": "https://osf.io/download/wyrvg/",
-          "repo": "osf",
-          "id": "rge23",
-          "label": "fetched from OSF project rge23"
-        }
-      }
-    },
-    {
-      "name": "in-gleffectsizes.jpg",
-      "path": "inputs/GLeffectsizes.jpg",
-      "type": "file",
-      "format": "jpg",
-      "mediatype": "image/jpeg",
-      "bytes": 368020,
-      "hash": "sha256:cb8dc0ae8cb15c5a9d4f348fd5362c3638d66e52aeaa31844c99745de754e563",
-      "reprocrowd": {
-        "kind": "input",
-        "added_at": "2026-11-13T10:39:12Z",
-        "role": "other",
-        "note": "",
-        "used": true,
-        "origin": {
-          "type": "fetched",
-          "url": "https://osf.io/download/apxs4/",
-          "repo": "osf",
-          "id": "rge23",
-          "label": "fetched from OSF project rge23"
+          "type": "local",
+          "path": "dictionary.txt"
         }
       }
     },
@@ -518,12 +423,12 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/json",
-      "bytes": 158560,
-      "hash": "sha256:a0a4ae387aca4e31c9d02bb0b41ff9ef442965a7ba47be124a8b6211701bfa5f",
+      "bytes": 14505,
+      "hash": "sha256:d95d378e842b9fa7b8d2afe064472a9b73e970c44b546e82af30011ad6736b68",
       "jsonSchema": "schemas/targets.schema.json",
       "reprocrowd": {
         "kind": "curation",
-        "added_at": "2026-11-13T10:36:51Z"
+        "added_at": "2026-12-12T14:18:54Z"
       }
     },
     {
@@ -532,12 +437,12 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/json",
-      "bytes": 161276,
-      "hash": "sha256:84c61dfa2af1152dc7ef7c6163bbd9a6e46b8ea57a68a7c2091265c0203bfcb4",
+      "bytes": 4409,
+      "hash": "sha256:abe5b721c8cb4eff27ac4fd180004c865bfa6c26c78f646e4eb0766dddbb48cc",
       "jsonSchema": "schemas/actions.schema.json",
       "reprocrowd": {
         "kind": "curation",
-        "added_at": "2026-11-13T10:36:51Z"
+        "added_at": "2026-12-12T14:18:54Z"
       }
     },
     {
@@ -546,13 +451,13 @@
       "type": "file",
       "format": "r",
       "mediatype": "text/plain",
-      "bytes": 51236,
-      "hash": "sha256:48e55b4d919ae0a2180724a7879db166d3920d8b5eac20037d120dc7d9716a40",
+      "bytes": 3769,
+      "hash": "sha256:9d2626b11ed494e18add36a7634949e32b3a219a90d16d8415805e01b4353146",
       "reprocrowd": {
         "kind": "script",
-        "added_at": "2026-11-13T10:52:57Z",
+        "added_at": "2026-12-12T14:18:54Z",
         "template": "r",
-        "generated_hash": "sha256:22ee73724b754679be0cf014c7036030c155270cf18ade9f5028174d4e2b4212"
+        "generated_hash": "sha256:515d87d9cfdaab3e6710ee0d7c23f4fa3ae612787f2f6b69cb0eff5cfc7c036d"
       }
     },
     {
@@ -561,13 +466,13 @@
       "type": "file",
       "format": "md",
       "mediatype": "text/plain",
-      "bytes": 726,
-      "hash": "sha256:c5441c55a8206a4846b8c4e1967884dcbed446877d411d1ebe45b0f8a234359e",
+      "bytes": 3306,
+      "hash": "sha256:eae48774a955af9cc170dabd8322884277eba1e8b83844bb800ece9c75320789",
       "reprocrowd": {
         "kind": "script",
-        "added_at": "2026-11-13T10:52:57Z",
+        "added_at": "2026-12-12T14:18:54Z",
         "template": "r",
-        "generated_hash": "sha256:c5441c55a8206a4846b8c4e1967884dcbed446877d411d1ebe45b0f8a234359e"
+        "generated_hash": "sha256:5605dd76445da8ddb92e002b1b2e8336a2ae9aa74686a6a1237c0cb0158155e1"
       }
     },
     {
@@ -576,13 +481,13 @@
       "type": "file",
       "format": "md",
       "mediatype": "text/plain",
-      "bytes": 3088,
-      "hash": "sha256:7ffda4f08749411b7f692e105ff6d05caefb458251edefeca86d91476a60166f",
+      "bytes": 3223,
+      "hash": "sha256:a2fc8abc8f27958379339fb04c4902bcc6664f61343575503b6dd955552f1324",
       "reprocrowd": {
         "kind": "script",
-        "added_at": "2026-11-13T10:52:57Z",
+        "added_at": "2026-12-12T14:18:54Z",
         "template": "r",
-        "generated_hash": "sha256:eb1e7e78b77469642536c7245f558ad0e77d7f80fafcce270090ee08b495ea26"
+        "generated_hash": "sha256:a2fc8abc8f27958379339fb04c4902bcc6664f61343575503b6dd955552f1324"
       }
     },
     {
@@ -591,12 +496,12 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/json",
-      "bytes": 45412,
-      "hash": "sha256:b3941e2f4923df644987a567e76647fe9e6f5b9eae7898ee92fe8071d1f0bae8",
+      "bytes": 14559,
+      "hash": "sha256:3b2c8367ac97ed75f02c5750bcc7cf16cc405cb584f11719a7acb48c4202f053",
       "jsonSchema": "schemas/results-schema.schema.json",
       "reprocrowd": {
         "kind": "export",
-        "added_at": "2026-11-13T10:52:57Z"
+        "added_at": "2026-12-12T14:18:54Z"
       }
     },
     {
@@ -605,12 +510,12 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/json",
-      "bytes": 23945,
-      "hash": "sha256:24d304cc248c8824f4d6eaeaa87510ff577c44cbc7faaeb5b1a1b4cc17c469b5",
+      "bytes": 5712,
+      "hash": "sha256:bfb454151183bd2e97e2cc23860164725aaae7f78e3cb8d2de9a63497836f51b",
       "jsonSchema": "schemas/analysis-plan.schema.json",
       "reprocrowd": {
         "kind": "export",
-        "added_at": "2026-11-13T10:52:57Z"
+        "added_at": "2026-12-12T14:18:54Z"
       }
     },
     {
@@ -619,76 +524,11 @@
       "type": "file",
       "format": "r",
       "mediatype": "application/octet-stream",
-      "bytes": 188,
-      "hash": "sha256:eae4f072a9d538253739812d34e08c4e8c01c17e946af2634452783668554241",
+      "bytes": 46,
+      "hash": "sha256:67db99e6071cecbc802ab5a1be6566002788d720a0fb8420a6e75453a5733635",
       "reprocrowd": {
         "kind": "code",
-        "added_at": "2026-11-13T11:12:23Z"
-      }
-    },
-    {
-      "name": "out-figures-t139.png",
-      "path": "outputs/figures/T139.png",
-      "type": "file",
-      "format": "png",
-      "mediatype": "image/png",
-      "bytes": 152811,
-      "hash": "sha256:649d347711b343589b61c3f7019c366bf898fbce6da712b3f326d2201daae3c7",
-      "reprocrowd": {
-        "kind": "output",
-        "added_at": "2026-11-13T11:12:23Z"
-      }
-    },
-    {
-      "name": "out-figures-t140.png",
-      "path": "outputs/figures/T140.png",
-      "type": "file",
-      "format": "png",
-      "mediatype": "image/png",
-      "bytes": 175235,
-      "hash": "sha256:a0f3a527d95ed58fbfd4986caa9d96c2b73e1cf5111d39d869779e1cd40b5358",
-      "reprocrowd": {
-        "kind": "output",
-        "added_at": "2026-11-13T11:12:23Z"
-      }
-    },
-    {
-      "name": "out-figures-t141.png",
-      "path": "outputs/figures/T141.png",
-      "type": "file",
-      "format": "png",
-      "mediatype": "image/png",
-      "bytes": 36948,
-      "hash": "sha256:c89e5a1c1ffe2f7ce2baa799a35dbf1fbfd7e790b6438019985c78a17b340dba",
-      "reprocrowd": {
-        "kind": "output",
-        "added_at": "2026-11-13T11:12:23Z"
-      }
-    },
-    {
-      "name": "out-figures-t142.png",
-      "path": "outputs/figures/T142.png",
-      "type": "file",
-      "format": "png",
-      "mediatype": "image/png",
-      "bytes": 41456,
-      "hash": "sha256:8b653d95fce9a5486459ed8bc9be84d219f0064127cb7c7ccd85fcc199430206",
-      "reprocrowd": {
-        "kind": "output",
-        "added_at": "2026-11-13T11:12:23Z"
-      }
-    },
-    {
-      "name": "out-figures-t143.png",
-      "path": "outputs/figures/T143.png",
-      "type": "file",
-      "format": "png",
-      "mediatype": "image/png",
-      "bytes": 170211,
-      "hash": "sha256:ca8a1f63b58c63e0c62ad69114352786bda16b196cf07543c33796a75224ae53",
-      "reprocrowd": {
-        "kind": "output",
-        "added_at": "2026-11-13T11:12:23Z"
+        "added_at": "2026-12-12T14:18:54Z"
       }
     },
     {
@@ -697,12 +537,39 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/json",
-      "bytes": 14216,
-      "hash": "sha256:adee43d5dba4c547f82c6816302e64d125df4011e9bdb7cb0b06545a53d014e5",
+      "bytes": 3796,
+      "hash": "sha256:24a1e2300ff5a7d19446b91b76f34a505612134f11864d2ba551b20aea5a660b",
       "jsonSchema": "schemas/results-output.schema.json",
       "reprocrowd": {
         "kind": "output",
-        "added_at": "2026-11-13T11:12:23Z"
+        "added_at": "2026-12-12T14:18:55Z"
+      }
+    },
+    {
+      "name": "evidence-log",
+      "path": "evidence/run.log",
+      "type": "file",
+      "format": "log",
+      "mediatype": "text/plain",
+      "bytes": 39,
+      "hash": "sha256:6cde58ad4436b4cfbee50f3c1383b7b957b73314f2b923a8d8dbc1e0750ac2a8",
+      "reprocrowd": {
+        "kind": "report",
+        "added_at": "2026-12-12T14:18:55Z"
+      }
+    },
+    {
+      "name": "execution-evidence",
+      "path": "evidence/execution.json",
+      "type": "json",
+      "format": "json",
+      "mediatype": "application/json",
+      "bytes": 11851,
+      "hash": "sha256:320d0370a88345d17f407eba2da20701ff18889e586fa2492c412388efd06ff1",
+      "jsonSchema": "schemas/execution-evidence.schema.json",
+      "reprocrowd": {
+        "kind": "report",
+        "added_at": "2026-12-12T14:18:55Z"
       }
     },
     {
@@ -711,11 +578,11 @@
       "type": "file",
       "format": "html",
       "mediatype": "text/html",
-      "bytes": 600889,
-      "hash": "sha256:d3ad1927123d3bf093b42be338c96c9f04925b10e829c2cbe27c70eff6f1d3bb",
+      "bytes": 139725,
+      "hash": "sha256:d866d29a572f78a3fd1730c3260c30d05c049f714171e913123f7a34657411a4",
       "reprocrowd": {
         "kind": "report",
-        "added_at": "2026-11-13T11:15:50Z"
+        "added_at": "2026-12-12T14:18:55Z"
       }
     },
     {
@@ -724,21 +591,24 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/json",
-      "bytes": 49048,
-      "hash": "sha256:3462ccbb57f638f0e807823700ba64e9bcd9d18d454a7a5c42c59483d95ad059",
+      "bytes": 19132,
+      "hash": "sha256:1f75254eee1617bbf51594f51b74fe3df0daea1d900e127c6db25747c5e4ed34",
       "jsonSchema": "schemas/comparison.schema.json",
       "reprocrowd": {
         "kind": "report",
-        "added_at": "2026-11-13T11:15:50Z"
+        "added_at": "2026-12-12T14:18:55Z"
       }
     }
   ],
   "reprocrowd": {
+    "track": "recreation",
     "version": "1.0",
-    "created_at": "2026-11-13T10:36:51Z",
+    "created_at": "2026-12-12T14:18:53Z",
     "identifiers": {},
+    "interpretation_revision": 0,
+    "descriptive_revision": 0,
     "submissions": [],
-    "deposits": []
-  },
-  "title": "Geers & Lassiter (2003): Affective expectations and need for cognition"
+    "deposits": [],
+    "pilots": []
+  }
 }

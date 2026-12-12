@@ -23,7 +23,7 @@ from string import Template
 from threading import Event
 from typing import Any
 
-from . import providers, sandbox
+from . import providers, sandbox, recreation
 from . import childenv
 from .config import ISOLATION_ENV, LlmProfile, expand_argv, isolate_argv, settings
 from .errors import ApiError
@@ -128,6 +128,7 @@ def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, templ
     """``cwd``: where the CLI starts; default the package folder."""
     name, p, argv, structured = command(profile_name, read_files=read_files, schema=schema, model=model)
     used_model = model if model is not None else p.model
+    boundary = recreation.access(pkg)
     call_id, folder = _new_call_folder(pkg, task)
     (folder / "prompt.txt").write_text(prompt, encoding="utf-8")
     started, t0 = now(), time.monotonic()
@@ -144,7 +145,7 @@ def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, templ
     try:
         # PWD follows cwd: some CLIs (OpenCode) resolve relative paths from $PWD, which would otherwise be the service's folder.
         start = cwd or pkg.root
-        proc = subprocess.Popen(resolve_argv(argv), cwd=start, env={**childenv.for_cli(argv, p.env_pass), **ISOLATION_ENV, "PWD": str(start)}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        proc = subprocess.Popen(boundary.wrap(resolve_argv(argv)), cwd=start, env={**childenv.for_cli(argv, p.env_pass), **ISOLATION_ENV, "PWD": str(start)}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, encoding="utf-8", errors="replace", start_new_session=True)
     except OSError as e:
         record("", str(e), None)

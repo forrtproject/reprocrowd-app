@@ -104,7 +104,16 @@ try {
   const exId = await call("openExample", examples[0].id);
   assert.ok(exId, `opening example ${examples[0].id} returns a package id`);
   const listed = await win.evaluate(async () => (await window.reprocrowd.call("listPackages")).ok);
-  assert.ok(listed.some((p) => p.id === exId), "the backend lists the opened example");
+  const previous = listed.find((p) => p.id === exId);
+  assert.ok(previous, "the backend lists the opened example");
+  // A pre-revision copy may contain local edits. Upgrade alongside it, once.
+  fs.writeFileSync(path.join(previous.path, ".reprocrowd-example"), examples[0].id);
+  const edit = path.join(previous.path, "local-note.txt");
+  fs.writeFileSync(edit, "preserve");
+  const upgraded = await call("openExample", examples[0].id);
+  assert.notEqual(upgraded, exId);
+  assert.equal(await call("openExample", examples[0].id), upgraded);
+  assert.equal(fs.readFileSync(edit, "utf8"), "preserve");
 
   step("new from file: a local Markdown paper is parsed");
   const paperMd = path.join(userData, "local-paper.md");
