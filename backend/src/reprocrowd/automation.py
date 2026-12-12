@@ -532,8 +532,9 @@ class _Pass:
         if lost:
             raise _pause("mapping_review_required", "The targets changed, so the confirmations of these mappings no longer hold; review and confirm "
                          "them again (or leave them unconfirmed, which the verdict reports), then resume.", place="original_code",
-                         hint="Confirm mappings in step 4, or rc original-code set with confirmed_by; then resume.", targets=lost)
-        unconfirmed = [x.target_id for x in spec.mappings if (x.author == "llm" or x.outputs_seen) and not (x.confirmed_by or "").strip()]
+                         hint="Confirm mappings in step 5, or rc original-code set with confirmed_by; then resume.", targets=lost)
+        unconfirmed = [x.target_id for x in spec.mappings if (x.author == "llm" or x.outputs_seen or x.kind in {"table_cells", "categorical_predicate"})
+                       and not (x.confirmed_by or "").strip()]
         if unconfirmed:
             self.state.warnings.append(f"unconfirmed mappings stay unverified in the verdict: {', '.join(unconfirmed)}")
         job = self.finished_run()

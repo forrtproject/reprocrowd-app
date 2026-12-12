@@ -7,11 +7,10 @@ from __future__ import annotations
 
 from . import evidence, jobs, original_code
 from .curation import load_frozen
-from .errors import conflict, invalid, not_found
+from .errors import ApiError, conflict, invalid, not_found
 from .package import Package
 from .run import RESULTS
 from .schemas.common import now
-from .schemas.exports import ReproducedOutput
 from .schemas.jobs import RunResult
 from .schemas.manifest import OtherMeta
 from .schemas.original_code import AttestationsFile, FigureAttestation
@@ -35,16 +34,19 @@ def get(pkg: Package) -> AttestationsFile:
 
 def _reproduced(pkg: Package, target_id: str) -> tuple[str, str]:
     """(job, hash) of the latest run's figure, if the published file is still the one the run extracted."""
-    run = evidence.latest_run(pkg)
-    result = run.result if run and isinstance(run.result, RunResult) else None
-    entries = pkg.read_json(result.extraction_file)["entries"] if result and result.extraction_file and pkg.path(result.extraction_file).is_file() else []
-    x = next((x for x in entries if x["target_id"] == target_id and x["ok"] and x["figure_sha256"]), None)
-    if x is None or not pkg.path(RESULTS).is_file():
-        raise conflict("figure_not_reproduced", f"the latest run has no figure for {target_id}")
-    out = next((o for o in ReproducedOutput.model_validate(pkg.read_json(RESULTS)).results if o.id == target_id), None)
-    if out is None or out.file is None or evidence.digest(pkg, out.file) != x["figure_sha256"]:
-        raise conflict("figure_not_reproduced", f"the figure file of {target_id} is not the one the latest run wrote; run the code again")
-    return run.id, x["figure_sha256"]
+    from . import verdict
+
+    try:
+        run = evidence.latest_run(pkg)
+        result = run.result if run and isinstance(run.result, RunResult) else None
+        if run and result and result.results_sha256 and evidence.digest(pkg, RESULTS) == result.results_sha256:
+            attempt, outputs = verdict.checked_attempt(pkg, run)
+            if any(o.id == target_id and o.file for o in outputs):
+                row = next(x for x in attempt["runs"][-1]["extractions"] if x["target_id"] == target_id)
+                return run.id, row["figure_sha256"]
+    except (ApiError, OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
+        pass  # A missing or malformed record cannot support a review.
+    raise conflict("figure_not_reproduced", f"the latest run has no verifiable figure for {target_id}; run the code again")
 
 
 def attest(pkg: Package, target_id: str, *, verdict: str, attested_by: str, note: str = "", expected_reproduced_figure_sha256: str | None = None,

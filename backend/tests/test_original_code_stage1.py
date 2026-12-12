@@ -461,6 +461,41 @@ def test_discover_python(client, pkg_a, tmp_path):
     assert [h.file for h in r.hazards if h.rule == "unparsed_script"] == [I + "broken.py"]
 
 
+def test_discover_python_package_imports(client, pkg_a, tmp_path):
+    add_inputs(client, pkg_a, tmp_path, {
+        "main.py": "import pkg.nested.tools as tools\nfrom pkg import stats, CONSTANT\nfrom pkg.stats import mean\n",
+        "pkg/__init__.py": "CONSTANT = 42\n", "pkg/stats.py": "def mean(): pass\n",
+        "pkg/nested/__init__.py": "from . import tools\n", "pkg/nested/tools.py": "from .. import stats\n",
+    })
+    r = discovery.discover(pkg_a, FakeProbe())
+    assert not r.detected_libraries["python"]
+    assert [e.path for e in r.executable_entrypoints if e.enabled] == ["inputs/proj/main.py"]
+    assert all(e.confidence == "resolved" for e in r.dependency_edges)
+    edges = {(e.source_file.removeprefix("inputs/proj/"), e.resolved_path.removeprefix("inputs/proj/")) for e in r.dependency_edges}
+    assert {("main.py", "pkg/__init__.py"), ("main.py", "pkg/nested/__init__.py"), ("main.py", "pkg/nested/tools.py"),
+            ("main.py", "pkg/stats.py"), ("pkg/nested/tools.py", "pkg/stats.py"), ("pkg/nested/__init__.py", "pkg/nested/tools.py")} <= edges
+
+
+def test_discover_python_namespace_imports(client, pkg_a, tmp_path):
+    add_inputs(client, pkg_a, tmp_path, {
+        "main.py": "import ns.helper\nfrom ns.nested import stats\nimport external\n",
+        "ns/helper.py": "", "ns/nested/stats.py": "", "other/external/unrelated.py": "",
+    })
+    r = discovery.discover(pkg_a, FakeProbe())
+    assert r.detected_libraries["python"] == ["external"]
+    assert {e.resolved_path for e in r.dependency_edges} == {"inputs/proj/ns/helper.py", "inputs/proj/ns/nested/stats.py"}
+    assert {e.path for e in r.executable_entrypoints if e.enabled} == {"inputs/proj/main.py", "inputs/proj/other/external/unrelated.py"}
+
+
+def test_provenance_deduplicates_declared_targets():
+    from reprocrowd.provenance import original_code_plan
+    from reprocrowd.schemas.original_code import OriginalCodeSpec
+
+    config = spec(entrypoints=[entry(produces_targets=["T002", "T001", "T002", "T003"])], mappings=[mapping()])
+    plan = original_code_plan(OriginalCodeSpec.model_validate(config), {"inputs/proj/a.R": "a.R"})
+    assert plan.steps[0].produces == ["T001", "T002", "T003"]
+
+
 def test_discover_no_author_code(client, pkg_a, tmp_path):
     add_inputs(client, pkg_a, tmp_path, {"data.csv": "a\n", "codebook.pdf": b"%PDF", "DESCRIPTION": "x", "Makefile": "all:\n"})
     r = discovery.discover(pkg_a, FakeProbe())

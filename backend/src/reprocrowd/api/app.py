@@ -29,7 +29,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from ..schemas.evidence import ExecutionEvidence
 from ..schemas.exports import ResultsSchema
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile
-from .. import attestations, automation, evidence, lint, providers, sandbox, verdict
+from .. import attestations, automation, evidence, extractor, lint, providers, sandbox, verdict
 from .. import __version__, acquire, converters, openalex, pilots, zenodo, codegen, coordinates, curation, database, deps, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
 from ..config import settings
 from ..errors import ApiError, not_found
@@ -742,6 +742,14 @@ def freeze_targets(pkg: Pkg):
 # ---------- original code (Track A) ----------
 
 
+@api.get("/packages/{pkg}/original-code/bundle-fingerprint", tags=["original-code"], response_model=str,
+         summary="Hash the paths and live contents of the used inputs for comparison with a discovery scan",
+         responses=errors("track_mismatch"))
+def original_code_fingerprint(pkg: Pkg):
+    original_code.require_track(pkg)
+    return original_code.bundle_fingerprint(pkg)
+
+
 @api.post("/packages/{pkg}/original-code:discover", tags=["original-code"], response_model=DiscoveryReport, summary="Scan the inputs for the authors' code",
           description="Static and read-only: scripts, what they call, read and write, shipped outputs, packages, runtimes on this machine, hazards "
                       "and suggested blockers. Runs no author code and stores nothing.")
@@ -768,6 +776,29 @@ def put_original_code(pkg: Pkg, body: OriginalCodeSpec, response: Response):
     if first:
         created(response, f"/v1/packages/{pkg.id}/original-code")
     return out
+
+
+@api.get("/packages/{pkg}/original-code/mappings", tags=["original-code"], response_model=M.MappingReview,
+         summary="Review output mappings against frozen target types without reported values", responses=errors("track_mismatch"))
+def get_mappings(pkg: Pkg):
+    original_code.require_track(pkg)
+    with pkg.locked():
+        spec, frozen = original_code.load_spec(pkg), curation.load_frozen(pkg)
+        mappings = {m.target_id: m for m in spec.mappings} if spec else {}
+        return M.MappingReview(
+            spec=spec, spec_sha256=original_code.file_digest(pkg, original_code.FILE),
+            target_set_sha256=curation.target_set_sha256(frozen.results) if frozen else None,
+            targets=[M.MappingTarget(id=t.id, type=t.type, description=t.description,
+                                     incompatible=t.id in mappings and not extractor.compatible(t, mappings[t.id]))
+                     for t in frozen.results] if frozen else [])
+
+
+@api.put("/packages/{pkg}/original-code/mappings/{target}", tags=["original-code"], response_model=OriginalCodeSpec,
+         summary="Set or remove one mapping against the reviewed configuration and frozen targets",
+         responses=errors("track_mismatch", "not_found", "invalid_reference", "mapping_stale", "staging_collision", "job_running"))
+def put_mapping(pkg: Pkg, target: str, body: M.MappingUpdate):
+    change = body.mapping.reviewer if isinstance(body.mapping, M.MappingConfirmation) else body.mapping
+    return original_code.save_mapping(pkg, target, change, body.expected_spec_sha256, body.expected_target_set_sha256)
 
 
 @api.post("/packages/{pkg}/original-code/ports/{entrypoint}:approve", tags=["original-code"], response_model=EntrypointSpec, summary="Approve a ported script",

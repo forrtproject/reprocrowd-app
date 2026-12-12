@@ -575,11 +575,13 @@ def recorded_verdict(pkg: Package) -> PackageVerdict:
     """The verdict published with the report, still the one the package gives, with the evidence published next to it."""
     if not pkg.path("evidence/execution.json").exists():
         raise conflict("report_stale", "there is no execution evidence; regenerate the report and archive")
-    v = verdict.require_current(pkg)
-    published, live = pkg.read_json("evidence/execution.json"), evidence.get(pkg)
-    latest = (live.run or {}).get("id")
-    if ((published.get("run") or {}).get("id") != latest or published.get("launch_basis") != live.launch_basis or
-            published.get("verdict_summary") != verdict.summary(v)):
+    with pkg.locked():
+        live = evidence.collect(pkg)
+        v = verdict.require_current(pkg, live)
+        live.log_path = None  # working logs are deliberately excluded from the published evidence
+        live.verdict_summary = verdict.summary(v)
+        published = pkg.read_json("evidence/execution.json")
+    if published != live.model_dump(mode="json", exclude_none=True):
         raise conflict("report_stale", "the run, the code or the inputs changed since the report; regenerate the report and archive")
     return v
 

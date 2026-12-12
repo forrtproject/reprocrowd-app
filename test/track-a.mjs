@@ -1,0 +1,205 @@
+// Offline Electron test of the built app. Requires Python 3, base R and an active OS sandbox.
+import { _electron as electron } from "playwright-core";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), "track-a-"));
+const packagesRoot = path.join(temp, "packages");
+const folder = path.join(packagesRoot, "paired");
+const paper = path.join(temp, "paper.md");
+const inputs = path.join(temp, "analysis");
+const env = { ...process.env, REPROCROWD_USER_DATA: temp, REPROCROWD_MULTI_INSTANCE: "1", REPROCROWD_HIDDEN: "1" };
+delete env.ELECTRON_RUN_AS_NODE;
+fs.writeFileSync(path.join(temp, "settings.json"), JSON.stringify({ packagesRoot, checkUpdates: false }));
+fs.writeFileSync(paper, "# Paired observations\n\n## Results\n\nFour participants improved by 3.00 points on average (SD 1.83).\n");
+fs.mkdirSync(inputs);
+fs.writeFileSync(path.join(inputs, "scores.csv"), "pre,post\n5,6\n3,5\n4,8\n2,7\n");
+fs.writeFileSync(path.join(inputs, "mean.py"), `import csv, statistics
+with open("scores.csv") as f:
+    gains = [int(row["post"]) - int(row["pre"]) for row in csv.DictReader(f)]
+with open("means.csv", "w") as f:
+    csv.writer(f).writerows([["group", "estimate"], ["01", statistics.mean(gains)]])
+`);
+fs.writeFileSync(path.join(inputs, "spread.R"), `x <- read.csv("scores.csv")
+write.csv(data.frame(stat = "sd", estimate = sd(x$post - x$pre)), "spread.csv", row.names = FALSE)
+`);
+
+let app, win;
+const shot = name => win.screenshot({ path: path.join(root, "test-output", "track-a-" + name + ".png") });
+const step = n => win.locator("#route button").nth(n - 1).click();
+const api = (method, sub, body) => win.evaluate(async args => {
+  const r = await window.reprocrowd.call("pkg", args);
+  if (r.err !== undefined) throw new Error(r.err + " " + JSON.stringify(r.problem));
+  return r.ok.data;
+}, [method, sub, body]);
+const errors = [];
+try {
+  app = await electron.launch({ args: [root], env });
+  win = await app.firstWindow();
+  win.on("pageerror", e => errors.push(e.message));
+  await win.setViewportSize({ width: 1260, height: 840 });
+  await win.click("#file-btn", { timeout: 90000 });
+  await win.check(".dlg-new [name=track][value=original_code]");
+  await win.fill(".dlg-new [name=file]", paper);
+  await win.fill(".dlg-new [name=folder]", folder);
+  await Promise.all([win.waitForEvent("load"), win.click("#nf-create:not([disabled])")]);
+  await win.waitForSelector("#route button", { timeout: 90000 });
+  await api("POST", "/inputs", { path: inputs });
+  for (const [description, expected] of [["Mean improvement", "3.00"], ["Sample standard deviation of improvement", "1.83"]])
+    await api("POST", "/targets", { type: "number", unreferenced: true, note: "Results paragraph", description, expected });
+
+  await step(5);
+  await win.getByText("Go to original code").waitFor();
+  console.log("Discovering Python and R scripts");
+  await step(4);
+  await win.click("#oc-discover");
+  await win.waitForSelector("#oc-prefill:enabled");
+  const script = path.join(folder, "inputs", "analysis", "mean.py");
+  const source = fs.readFileSync(script, "utf8");
+  fs.writeFileSync(script, source.replace("statistics", "otherstats")); // external edit of the same length
+  await win.click("#oc-prefill");
+  await win.getByText(/Inputs changed/).waitFor({ timeout: 5000 });
+  assert(await win.isDisabled("#oc-prefill"));
+  await shot("changed-inputs");
+  assert.equal(await win.locator("#oc-scripts [name=enabled]").count(), 0);
+  fs.writeFileSync(script, source);
+  await win.click("#oc-discover");
+  await win.waitForSelector("#oc-prefill:enabled");
+  const scores = path.join(folder, "inputs", "analysis", "scores.csv");
+  const data = fs.readFileSync(scores);
+  await step(5);
+  await win.getByText("Go to original code").waitFor();
+  fs.appendFileSync(scores, "1,7\n");
+  await step(4);
+  await win.getByText(/Inputs changed/).waitFor();
+  assert(await win.isDisabled("#oc-prefill"));
+  fs.writeFileSync(scores, data);
+  await win.click("#oc-discover");
+  await win.click("#oc-prefill:enabled");
+  const firstScript = win.locator('#oc-scripts [name="enabled"]').first();
+  await firstScript.uncheck();
+  assert(await win.locator('#oc-scripts [name="required"]').first().isDisabled());
+  await step(5);
+  await win.getByText(/Save the unsaved configuration/).waitFor();
+  await win.getByText("Go to original code").click();
+  assert(!(await firstScript.isChecked()));
+  await firstScript.check();
+  await shot("setup");
+  await win.click("#oc-save");
+  await win.waitForSelector("#oc-save:enabled");
+  const spec = await api("GET", "/original-code");
+  assert.equal(spec.entrypoints.length, 2);
+  // A configuration from the advanced editor may select an entire table for a scalar.
+  await api("PUT", "/original-code", { ...spec, mappings: [{
+    target_id: "T001", entrypoint: spec.entrypoints.find(e => e.path.endsWith("mean.py")).id,
+    artifact_relpath: "means.csv", kind: "csv_table", selector: {}, confirmed_by: "Previous reviewer",
+  }] });
+  await step(5);
+  await win.waitForSelector("[data-map]");
+  assert.match(await win.innerText("#rp-body"), /0 of 2 ready to run/);
+  assert.match(await win.locator(".map-row").first().innerText(), /incompatible output/i);
+  assert.equal(await win.innerText('[data-map="0"]'), "Remap");
+  assert.doesNotMatch(await win.innerText("#rp-body"), /3\.00|1\.83/);
+  const map = async (index, script, file, row, mode) => {
+    await win.click(`[data-map="${index}"]`);
+    const dlg = win.locator(".dlg-mapping");
+    if (!index) {
+      assert.equal(await dlg.locator("[name=kind]").inputValue(), "csv_cell");
+      assert.equal(await dlg.locator("[name=reviewer]").inputValue(), "");
+      await shot("incompatible");
+    }
+    await dlg.locator("[name=entrypoint]").selectOption(spec.entrypoints.find(e => e.path.endsWith(script)).id);
+    await dlg.locator("[name=path]").fill(file);
+    await dlg.locator("[name=rowMode]").selectOption(mode);
+    await dlg.locator("[name=row]").fill(row);
+    await dlg.locator("[name=col]").fill("estimate");
+    await dlg.locator("[name=reviewer]").fill("Test reviewer");
+    if (!index) await shot("editor");
+    await dlg.locator("button.primary").click();
+    await dlg.waitFor({ state: "detached" });
+    await win.locator(".map-row").nth(index).getByText("Ready to run").waitFor();
+  };
+  await map(0, "mean.py", "means.csv", "01", "label");
+  await map(1, "spread.R", "spread.csv", "1", "index");
+  const saved = await api("GET", "/original-code");
+  assert.deepEqual(saved.mappings.map(m => m.selector.row), ["01", 1]);
+  await shot("mappings");
+  console.log("Running twice under OS isolation");
+  await step(6);
+  await win.waitForSelector("#rp-run:enabled");
+  assert(await win.isChecked("#rp-twice"));
+  await win.click("#rp-run");
+  await win.locator(".original-verdict").getByText("Identical in 2 runs").waitFor({ timeout: 60000 });
+  const verdict = await api("GET", "/verdict");
+  assert.equal(verdict.confined, true);
+  assert.equal(verdict.package_status, "reproduced_original", JSON.stringify(verdict.claims));
+  await shot("verdict");
+
+  console.log("Checking report, archive and stale evidence refusal");
+  await step(7);
+  await win.click("#rp-report");
+  await win.click("#rp-zip:enabled");
+  await win.waitForSelector("#rp-zip-show");
+  await shot("report");
+  const archive = path.join(folder, "archive");
+  const zip = fs.readdirSync(archive).find(p => p.endsWith(".zip"));
+  execFileSync("python3", ["-c", `import json, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    paths = z.namelist()
+    assert not any("jobs/" in p for p in paths)
+    for name in ("report.html", "verdict.json", "evidence/execution.json"):
+        assert any(p.endswith(name) for p in paths), paths
+    v = json.loads(z.read(next(p for p in paths if p.endswith("verdict.json"))))
+    assert v["package_status"] == "reproduced_original" and v["total_targets"] == 2
+`, path.join(archive, zip)]);
+  const first = path.join(folder, "jobs", verdict.basis.attempt_job_id, "artifacts/run1", saved.mappings[0].entrypoint, "means.csv");
+  const original = fs.readFileSync(first);
+  fs.appendFileSync(first, "tampered\n");
+  assert.equal((await api("GET", "/verdict")).package_status, "stale_or_invalid");
+  await assert.rejects(api("PUT", "/archive", {}), /report_stale/);
+  fs.writeFileSync(first, original);
+
+  console.log("Checking review after a run and an intentionally wrong selection");
+  await step(5);
+  await win.click('[data-map="0"]');
+  const edit = win.locator(".dlg-mapping");
+  assert(await edit.locator("[name=seen]").isChecked());
+  assert(await edit.locator("[name=seen]").isDisabled());
+  assert(await edit.locator('#map-files option[value="means.csv"]').count());
+  await edit.locator("[name=col]").fill("group"); // yields 01 instead of 3
+  await edit.locator("button.primary").click();
+  await win.getByText("Needs review", { exact: true }).waitFor();
+  assert.equal((await api("GET", "/verdict")).package_status, "stale_or_invalid");
+  await win.click('[data-map="0"]');
+  await edit.locator("[name=reviewer]").fill("Test reviewer");
+  await edit.locator("button.primary").click();
+  await win.getByText("2 of 2 ready to run").waitFor();
+  await step(6);
+  await win.click("#rp-run:enabled");
+  await win.locator(".original-verdict").getByText("Identical in 2 runs").waitFor({ timeout: 60000 });
+  const failure = await api("GET", "/verdict");
+  assert.equal(failure.package_status, "failed_reproduction");
+  assert.equal(failure.counts.failed_verification, 1);
+  await shot("mismatch");
+  await step(5);
+  await win.click('[data-remove="0"]');
+  await win.click('.dlg-confirm button[value="ok"]');
+  await win.getByText("Unmapped", { exact: true }).waitFor();
+  assert.deepEqual((await api("GET", "/original-code")).mappings.map(m => m.target_id), ["T002"]);
+  assert.deepEqual(errors, []);
+  console.log("Track A passed");
+} catch (error) {
+  if (win && !win.isClosed()) {
+    await shot("failure");
+    console.error((await win.innerText("body")).slice(-1100), errors);
+  }
+  throw error;
+} finally {
+  await app?.close();
+  fs.rmSync(temp, { recursive: true, force: true });
+}
