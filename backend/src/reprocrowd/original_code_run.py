@@ -25,7 +25,7 @@ from .package import Package, atomic_write, dump_json, sha256_file
 from .run import RESULTS, _prepare_clean_env, _preserve_user_libs, _RUNTIME_CACHE_NAMES, _RUNTIME_CACHE_DIRS, classify_failure, find_program, frozen_targets
 from .schemas.curation import Target
 from .schemas.exports import OutputResult, ReproducedOutput
-from .schemas.jobs import DeterminismCheck, DeterminismDiff, EntrypointRunRecord, Job, JobStatus, RunIsolation, RunResult
+from .schemas.jobs import EntrypointRunRecord, Job, JobStatus, RunIsolation, RunResult
 from .schemas.original_code import EntrypointSpec, ExtractionMapping, OriginalCodeSpec, RepairPatch, safe_relative
 
 _COMMAND = "Original code"
@@ -388,6 +388,8 @@ def _extract(folder: Path, repeat: Repeat, spec: OriginalCodeSpec, targets: dict
         target = targets.get(mapping.target_id)
         if target is None or not _matches_type(target, outcome, mapping):
             row.update(ok=False, error_code="invalid_extracted_value", error_detail="The extraction does not match the frozen target type.")
+        elif target.type == "categorical" and outcome.raw_token is not None:
+            row["value"] = outcome.raw_token  # e.g. a category code "01" is distinct from "1"
         elif outcome.figure_path is not None and outcome.figure_suffix is not None:
             row.update(figure_sha256=digest, figure_source_relpath=relative)
             repeat.figures[mapping.target_id] = (outcome.figure_path, outcome.figure_suffix)
@@ -410,33 +412,6 @@ def _matches_type(target: Target, outcome: extractor.ExtractionOutcome, mapping:
     # A numeric extractor may return a string token (e.g., '<.05'), which the
     # established comparison layer parses according to the target.
     return isinstance(outcome.value, (str, int, float)) and not isinstance(outcome.value, bool)
-
-
-def _determinism(repeats: list[Repeat], runs: int) -> DeterminismCheck | None:
-    if runs < 2:
-        return None
-    claims = []
-    for repeat in repeats:
-        claims.append({e["target_id"]: {key: e.get(key) for key in ("value", "table", "raw_token", "unit", "figure_sha256", "operand_values")}
-                       for e in repeat.extractions if e["ok"]})
-    if len(claims) < 2 or not (claims[0] or claims[1]):
-        return DeterminismCheck(runs=runs, status="failed", summary="No extracted claims could be compared across two runs.")
-    a, b = claims[:2]
-    differences = []
-    for target in sorted(a.keys() | b.keys()):
-        if target not in a or target not in b:
-            differences.append(DeterminismDiff(target=target, kind="missing_in_run", detail="Extraction succeeded in only one run."))
-            continue
-        for key in a[target]:
-            # JSON distinguishes 1 from 1.0 and preserves signed zero.
-            if json.dumps(a[target][key]) != json.dumps(b[target][key]):
-                kind = {"table": "table_changed", "figure_sha256": "file_changed"}.get(key, "value_changed")
-                differences.append(DeterminismDiff(target=target, kind=kind, detail=f"Extracted {key} changed."))
-    status = ("different" if any(d.kind != "missing_in_run" for d in differences)
-              else "failed" if differences else "identical")
-    return DeterminismCheck(runs=runs, status=status, differences=differences,
-                            summary={"identical": f"{len(a)} extracted claims match exactly.", "different": "Extracted claims differ.",
-                                     "failed": "Some claims were extracted in only one run."}[status])
 
 
 def _publish(pkg: Package, repeat: Repeat) -> None:
@@ -678,7 +653,7 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool) -> Job:
         def finish(job: Job) -> RunResult:
             repeats = attempt.repeats
             latest = repeats[-1] if repeats else Repeat(0)
-            det = _determinism(repeats, runs)
+            det = original_code.claim_determinism([r.extractions for r in repeats], runs)
             isolations = [r.isolation for r in repeats if r.isolation is not None]
             isolation = next((i for i in isolations if not i.confined), isolations[-1] if isolations else None)
             extraction_file, attempt_file = f"jobs/{jid}/extraction.json", f"jobs/{jid}/attempt.json"

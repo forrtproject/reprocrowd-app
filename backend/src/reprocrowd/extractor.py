@@ -154,7 +154,8 @@ def _number(token: str) -> Cell:
     if "." not in value and "e" not in value.lower() and len(value) < 400:
         return int(value)
     parsed = float(value)
-    return parsed if math.isfinite(parsed) and (parsed != 0 or Decimal(value).is_zero()) else token
+    # The comparison layer reads the decimal spelling. A float can create a false tie or cross a strict bound.
+    return parsed if math.isfinite(parsed) and Decimal(repr(parsed)) == Decimal(value) else token
 
 
 def _table_keys(grid: list[list[str | None]], header: bool, row_labels: bool) -> tuple[list, list]:
@@ -274,10 +275,15 @@ def _json_float(raw: str) -> float:
     return value
 
 
+def _json_decimal(raw: str) -> float | str:
+    value = _json_float(raw)
+    return value if Decimal(repr(value)) == Decimal(raw) else raw
+
+
 def _pointer(data: bytes, pointer: Any) -> dict[str, Any]:
     if not isinstance(pointer, str) or pointer and not pointer.startswith("/"):
         raise _ExtractionError("invalid_selector", "JSON Pointer must be empty or begin with '/'.")
-    node = json.loads(data, object_pairs_hook=_json_object, parse_float=_json_float, parse_constant=_json_float)
+    node = json.loads(data, object_pairs_hook=_json_object, parse_float=_json_decimal, parse_constant=_json_float)
     tokens = pointer[1:].split("/") if pointer else []
     for token in tokens:
         if re.search(r"~(?![01])", token):

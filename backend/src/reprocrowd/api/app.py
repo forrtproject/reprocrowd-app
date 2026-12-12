@@ -770,6 +770,14 @@ def put_original_code(pkg: Pkg, body: OriginalCodeSpec, response: Response):
     return out
 
 
+@api.put("/packages/{pkg}/original-code/mappings/{target}", tags=["original-code"], response_model=OriginalCodeSpec,
+         summary="Set or remove one mapping against the reviewed configuration and frozen targets",
+         responses=errors("track_mismatch", "not_found", "invalid_reference", "mapping_stale", "staging_collision", "job_running"))
+def put_mapping(pkg: Pkg, target: str, body: M.MappingUpdate):
+    change = body.mapping.reviewer if isinstance(body.mapping, M.MappingConfirmation) else body.mapping
+    return original_code.save_mapping(pkg, target, change, body.expected_spec_sha256, body.expected_target_set_sha256)
+
+
 @api.post("/packages/{pkg}/original-code/ports/{entrypoint}:approve", tags=["original-code"], response_model=EntrypointSpec, summary="Approve a ported script",
           description="Takes the hashes of the translation and of the original as the person reviewed them; refused if either file is another one. "
                       "Until then, and after any change to either file, runs are refused. Updates `REPRODUCTION-NOTES.txt`.",

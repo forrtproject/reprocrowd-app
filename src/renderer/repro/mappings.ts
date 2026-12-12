@@ -1,0 +1,199 @@
+// Track A, step 5. Keep reported values out of the editor and preserve advanced selectors on the server.
+import { ApiError, pkg } from "../api";
+import type { ExtractionMapping, Job, OriginalCodeSpec, ResultsSchema, Target } from "../types";
+import { $, confirmDialog, esc, modal, showError } from "../util";
+import { optionalFile, sha256, type OriginalCodeStep } from "./script";
+import type { Step, Wizard } from "./wizard";
+
+const formats = {
+  csv_cell: "CSV cell", tsv_cell: "TSV cell", json_pointer: "JSON pointer",
+  csv_table: "Whole CSV table", tsv_table: "Whole TSV table", figure_file: "Figure file",
+};
+type Snapshot = { expected_spec_sha256: string; expected_target_set_sha256: string };
+type Format = keyof typeof formats;
+const choices = (t: Target): Format[] => t.type === "figure" ? ["figure_file"] :
+  t.type === "table" ? ["csv_table", "tsv_table"] : ["csv_cell", "tsv_cell", "json_pointer"];
+
+function simple(t: Target, m: ExtractionMapping) {
+  if (!choices(t).includes(m.kind as Format)) return false;
+  const s = m.selector;
+  if (m.kind.endsWith("_cell")) return Object.keys(s).length === 2 &&
+    [s.row, s.col].every(v => typeof v === "string" || Number.isSafeInteger(v));
+  if (m.kind === "json_pointer") return Object.keys(s).length === 1 && typeof s.pointer === "string";
+  return !Object.keys(s).length;
+}
+
+function address(axis: "row" | "col", value: unknown) {
+  return `<div class="map-pair"><label>${axis === "row" ? "Row" : "Column"} by
+    <select name="${axis}Mode"><option value="label">Exact label</option>
+      <option value="index" ${typeof value === "number" ? "selected" : ""}>Index (from 0)</option></select></label>
+    <label>${axis === "row" ? "Row" : "Column"} value<input name="${axis}" required value="${esc(value)}"></label></div>`;
+}
+
+function location(m: ExtractionMapping) {
+  const { row, col, pointer } = m.selector;
+  const at = row !== undefined && col !== undefined ? ` · row ${JSON.stringify(row)}, column ${JSON.stringify(col)}` :
+    pointer !== undefined ? ` · ${pointer || "(root)"}` : "";
+  return `<code>${esc(m.entrypoint)} → ${esc(m.artifact_relpath)}</code> · ${esc(formats[m.kind as Format] ?? m.kind)}${esc(at)}
+    ${m.unit ? " · " + esc(m.unit) : ""}${m.confirmed_by ? " · Confirmed by " + esc(m.confirmed_by) : ""}`;
+}
+
+export class LookupMappingsStep implements Step {
+  title = "Lookup mappings";
+  private spec?: OriginalCodeSpec;
+  private digest?: string;
+  private frozen?: ResultsSchema;
+  private artifacts = new Map<string, string[]>();
+  private hasRun = false;
+
+  constructor(private w: Wizard, private setup: OriginalCodeStep) {}
+
+  async load() {
+    const [bytes, frozen, jobs] = await Promise.all([
+      optionalFile(pkg.bytes("/files/original_code.json")),
+      optionalFile(pkg.get<ResultsSchema>("/files/results_schema.json")),
+      pkg.get<Job[]>("/jobs"),
+    ]);
+    this.spec = bytes && JSON.parse(new TextDecoder().decode(bytes));
+    this.digest = bytes && await sha256(bytes);
+    this.frozen = frozen;
+    const run = jobs.filter(j => j.type === "run").at(-1);
+    this.hasRun = !!run;
+    const steps = run?.result?.type === "run" ? run.result.entrypoints : [];
+    this.artifacts = new Map(steps?.map(e => [e.id, Object.keys(e.artifacts)]));
+  }
+
+  draw(body: HTMLElement) {
+    const targets = this.frozen?.results ?? [];
+    const reason = this.setup.hasDraft ? "Save the unsaved configuration in step 4 before changing mappings." :
+      !this.spec?.entrypoints.some(e => e.enabled) ? "Scan the inputs and save at least one enabled script in step 4." :
+      !targets.length || !this.frozen?.target_set_sha256 ? "Add targets in step 2 and freeze them in step 4." : "";
+    if (reason || !this.spec) {
+      body.innerHTML = `<section class="card"><h3>Lookup mappings</h3><p>${reason}</p>
+        <button class="primary">Go to original code</button></section>`;
+      $("button", body).onclick = () => this.w.go(3);
+      return;
+    }
+    const snapshot = { expected_spec_sha256: this.digest!, expected_target_set_sha256: this.frozen!.target_set_sha256! };
+    const mappings = new Map(this.spec.mappings.map(m => [m.target_id, m]));
+    const enabled = new Set(this.spec.entrypoints.filter(e => e.enabled).map(e => e.id));
+    let ready = 0;
+    const rows = targets.map((t, i) => {
+      const m = mappings.get(t.id);
+      const warning = !m ? "Unmapped" : !enabled.has(m.entrypoint) ? "Script disabled" :
+        m.uses_shipped_intermediate ? "Shipped intermediate" : m.specification_status === "different" ? "Different specification" :
+        !m.confirmed_by && (m.author === "llm" || m.outputs_seen || ["table_cells", "categorical_predicate"].includes(m.kind)) ?
+          "Needs review" : "";
+      if (!warning) ready++;
+      return `<div class="map-row"><div>
+        <div class="card-head"><b>${esc(t.id)}</b><span class="muted small">${esc(t.type)}</span>
+        <span class="badge ${warning ? "warn-badge" : "ok-badge"}">${warning || "Ready to run"}</span></div>
+        ${esc(t.description)}${m ? `<div class="small muted">${location(m)}</div>` : ""}
+        </div><div class="actions"><button data-map="${i}">${!m ? "Map output" : simple(t, m) ? "Edit" : "Review"}</button>
+        ${m ? `<button data-remove="${i}">Remove</button>` : ""}</div></div>`;
+    });
+    body.innerHTML = `<section class="card"><div class="card-head"><h3>Lookup mappings</h3>
+      <b>${ready} of ${targets.length} ready to run</b></div>
+      <p class="hint">Choose where each script writes its result. Reported values are hidden during mapping.
+      Step 6 checks the selections against fresh outputs. Unmapped targets remain unverified.</p>
+      ${rows.join("")}</section>`;
+    body.querySelectorAll<HTMLButtonElement>("[data-map]").forEach(b => {
+      const t = targets[Number(b.dataset.map)];
+      b.onclick = () => this.edit(t, mappings.get(t.id), snapshot);
+    });
+    body.querySelectorAll<HTMLButtonElement>("[data-remove]").forEach(b => {
+      const t = targets[Number(b.dataset.remove)];
+      b.onclick = async () => {
+        if (await confirmDialog("Remove mapping?", `Keep ${esc(t.id)} and clear its output selection and confirmation?`, "Remove", true))
+          await this.w.busy("mapping", "Removing mapping", () => this.save(t, snapshot, null));
+      };
+    });
+  }
+
+  private save(t: Target, snapshot: Snapshot, mapping: unknown) {
+    return pkg.put("/original-code/mappings/" + encodeURIComponent(t.id), { ...snapshot, mapping });
+  }
+
+  private edit(t: Target, m: ExtractionMapping | undefined, snapshot: Snapshot) {
+    const advanced = m && !simple(t, m);
+    const steps = this.spec!.entrypoints.filter(e => e.enabled);
+    const seen = this.hasRun || m?.outputs_seen;
+    const dlg = modal("dlg-mapping", `<h3>${advanced ? "Review mapping" : "Map output"} · ${esc(t.id)}</h3>
+      <p>${esc(t.description)}</p>
+      <form>${advanced ? `<div>${location(m)}</div><pre>${esc(JSON.stringify(m.selector, null, 2))}</pre>
+        <p class="hint">Edit this advanced selector in step 4. Confirmation keeps it unchanged.</p>` : `
+      <label>Script that produces the output<select name="entrypoint" required>
+        ${steps.length > 1 || (m && !steps.some(e => e.id === m.entrypoint)) ? '<option value="">Choose script…</option>' : ""}
+        ${steps.map(e => `<option value="${esc(e.id)}" ${e.id === m?.entrypoint ? "selected" : ""}>${esc(e.id)} · ${esc(e.path)}</option>`).join("")}
+      </select></label>
+      <label>Output path relative to the workspace<input name="path" required list="map-files" placeholder="results/estimates.csv" value="${esc(m?.artifact_relpath)}"></label>
+      <datalist id="map-files"></datalist>
+      <div class="map-pair"><label>Read from<select name="kind">${choices(t).map(k =>
+        `<option value="${k}" ${k === m?.kind ? "selected" : ""}>${formats[k]}</option>`).join("")}</select></label>
+        ${t.type === "number" ? `<label>Output unit<select name="unit"><option value="">As written</option>
+          <option ${m?.unit === "%" ? "selected" : ""}>%</option><option ${m?.unit === "proportion" ? "selected" : ""}>proportion</option></select></label>` : ""}</div>
+      <fieldset id="map-cell">${address("row", m?.selector.row)}${address("col", m?.selector.col)}
+        <div class="hint">Labels come from the first column and header. Indices count every row and column, starting at 0.</div></fieldset>
+      <fieldset id="map-json"><label>JSON pointer (blank selects the root)<input name="pointer" pattern="/.*" placeholder="/model/estimate" value="${esc(m?.selector.pointer)}"></label></fieldset>
+      <label class="inline"><input name="seen" type="checkbox" ${seen ? "checked disabled" : ""}> Outputs or reported values were visible${this.hasRun ? " (code already run)" : ""}</label>`}
+      ${m?.author === "llm" ? "<b>Proposed by a model</b>" : ""}
+      ${m?.uses_shipped_intermediate ? "<b>Uses a shipped intermediate</b>" : ""}
+      ${m?.specification_status === "different" ? `<b>Different specification · ${esc(m.specification_note)}</b>` : ""}
+      <label>Confirm this selection with your name${advanced ? "" : " (optional)"}<input name="reviewer" autocomplete="off" ${advanced ? "required" : ""}></label>
+      <div class="hint">Model suggestions and selections made with values visible need confirmation to count.${m?.confirmed_by && !advanced ? " Saving clears the previous confirmation." : ""}</div>
+      <menu><button type="button">Cancel</button><button class="primary" type="submit">${advanced ? "Confirm" : "Save mapping"}</button></menu></form>`);
+    const form = $("form", dlg) as HTMLFormElement;
+    const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement;
+    $("button", form).onclick = () => dlg.close();
+    if (!advanced) {
+      const refresh = () => {
+        const kind = field("kind").value;
+        for (const [id, visible] of [["cell", kind.endsWith("_cell")], ["json", kind === "json_pointer"]] as const) {
+          const group = $<HTMLFieldSetElement>("#map-" + id, dlg);
+          group.hidden = group.disabled = !visible;
+        }
+        for (const axis of ["row", "col"]) field(axis).pattern = field(axis + "Mode").value === "index" ? "[0-9]+" : ".+";
+        $("#map-files", dlg).innerHTML = (this.artifacts.get(field("entrypoint").value) ?? []).map(p => `<option value="${esc(p)}"></option>`).join("");
+      };
+      form.onchange = refresh;
+      refresh();
+    }
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const submit = $<HTMLButtonElement>("button.primary", form);
+      if (submit.disabled) return;
+      submit.disabled = true;
+      try {
+        const reviewer = field("reviewer").value.trim();
+        const axis = (key: string) => {
+          const raw = field(key).value;
+          if (field(key + "Mode").value === "label") return raw;
+          if (!Number.isSafeInteger(Number(raw))) throw new Error("The index is too large.");
+          return Number(raw);
+        };
+        if (advanced) await this.save(t, snapshot, { reviewer });
+        else {
+          const kind = field("kind").value;
+          await this.save(t, snapshot, {
+            ...m, target_id: t.id, entrypoint: field("entrypoint").value, artifact_relpath: field("path").value, kind,
+            selector: kind.endsWith("_cell") ? { row: axis("row"), col: axis("col") } :
+              kind === "json_pointer" ? { pointer: field("pointer").value } : {},
+            unit: t.type === "number" ? field("unit").value || null : m?.unit,
+            outputs_seen: field("seen").checked, confirmed_by: reviewer || null, confirmed_at: null,
+            mapping_fingerprint: null, target_freeze_sha256: null,
+          });
+        }
+        dlg.close();
+        this.w.setStatus("Mapping saved for " + t.id);
+        await this.w.render();
+      } catch (err) {
+        submit.disabled = false;
+        if (err instanceof ApiError && err.code === "mapping_stale") {
+          dlg.close();
+          await this.w.render();
+        }
+        showError("Saving mapping", err);
+      }
+    };
+  }
+}

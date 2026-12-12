@@ -39,6 +39,22 @@ def latest_run(pkg: Package):
 
 
 def get(pkg: Package) -> ExecutionEvidence:
+    """Only show a saved verdict that still agrees with both repeats and the current inputs."""
+    from . import verdict
+
+    with pkg.locked():
+        ev = collect(pkg)
+        if ev.track == "original_code" and pkg.path(verdict.FILE).is_file():
+            try:
+                ev.verdict_summary = verdict.summary(verdict.require_current(pkg, ev))
+            except ApiError as exc:
+                if exc.code != "report_stale":
+                    raise
+        return ev
+
+
+def collect(pkg: Package) -> ExecutionEvidence:
+    """Process facts used to compute a verdict, independent of any saved verdict."""
     from .run import frozen_targets, load_plan, RESULTS
     m = pkg.load()
     history = jobs.list_jobs(pkg)
@@ -120,11 +136,9 @@ def _original_code(pkg: Package, ev: ExecutionEvidence, run) -> None:
         except (ApiError, OSError, ValueError, KeyError, TypeError):
             entries = {}  # verdict.evaluate reports it
     try:
-        frozen, spec, saved = load_frozen(pkg), load_spec(pkg), verdict.recorded(pkg)
+        frozen, spec = load_frozen(pkg), load_spec(pkg)
     except ValueError:
         return  # validation and the verdict report it
-    if saved and verdict.same_basis(saved.basis, verdict.basis(pkg)):
-        ev.verdict_summary = verdict.summary(saved)
     mapped = {x.target_id: x for x in spec.mappings} if spec else {}
     for t in frozen.results if frozen else []:
         raw, m = entries.get(t.id), mapped.get(t.id)
@@ -141,7 +155,7 @@ def _original_code(pkg: Package, ev: ExecutionEvidence, run) -> None:
 
 def write(pkg: Package, verdict_summary: dict | None = None) -> ExecutionEvidence:
     """``verdict_summary``: of the verdict written with this evidence (original code)."""
-    ev = get(pkg)
+    ev = collect(pkg)
     if ev.track == "original_code":
         ev.verdict_summary = verdict_summary
         # The log of the authors' code can quote their source (Stata echoes every command) and their data: it stays here.

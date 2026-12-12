@@ -174,6 +174,7 @@ npm start                 # build and run (uses backend/ through uv if no bundle
 npm run bundle-backend    # build/backend: standalone Python with reprocrowd installed
 npm run dist              # installers for this system in dist/ (with bundled backend)
 npm run test:contracts    # fast unit and contract checks (no Electron)
+npm run test:track-a      # offline Electron check after build (Python 3, Rscript and OS sandbox)
 node test/e2e.mjs         # end-to-end suite (after npm run build)
 node test/quit-early.mjs  # early-quit check (or pass a packaged binary path)
 node test/smoke.mjs       # offline check of packaged app in dist/ (after npm run dist)

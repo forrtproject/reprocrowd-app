@@ -14,6 +14,7 @@
     "bundle-backend": "node scripts/bundle-backend.mjs",
     "dist": "npm run build && npm run bundle-backend && electron-builder",
     "test:e2e": "node test/e2e.mjs",
+    "test:track-a": "node test/track-a.mjs",
     "test:backend": "cd backend && uv run pytest -q",
     "schemas": "cd backend && uv run reprocrowd-schemas export",
     "test:contracts": "node test/contracts.mjs && node test/ensure-text.mjs && node test/docling-version.mjs",

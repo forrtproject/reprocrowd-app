@@ -4,6 +4,7 @@ The server computes what others rely on: the fingerprints of the source bundle a
 mapping the hash of what a person's confirmation covers. A confirmation never outlives a change to what it confirmed."""
 from __future__ import annotations
 
+import json
 import unicodedata
 from datetime import datetime, timezone
 from graphlib import CycleError, TopologicalSorter
@@ -13,11 +14,39 @@ from .errors import conflict, invalid, not_found
 from .package import Package, dump_json, sha256_file
 from .schemas.common import now
 from .schemas.exports import ResultsSchema
+from .schemas.jobs import DeterminismCheck, DeterminismDiff
 from .schemas.manifest import Manifest, OtherMeta, Resource
 from .schemas.original_code import EntrypointSpec, ExtractionMapping, OriginalCodeSpec, SourceBundle, TableCellsSelector, safe_relative
 
 FILE = "original_code.json"
 RESOURCE = "original-code"
+
+
+def claim_determinism(extractions: list[list[dict]], runs: int) -> DeterminismCheck | None:
+    if runs < 2:
+        return None
+    claims = []
+    for entries in extractions:
+        claims.append({e["target_id"]: {key: e.get(key) for key in ("value", "table", "raw_token", "unit", "figure_sha256", "operand_values", "copied_from_workspace")}
+                       for e in entries if e["ok"]})
+    if len(claims) < 2 or not (claims[0] or claims[1]):
+        return DeterminismCheck(runs=runs, status="failed", summary="No extracted claims could be compared across two runs.")
+    a, b = claims[:2]
+    differences = []
+    for target in sorted(a.keys() | b.keys()):
+        if target not in a or target not in b:
+            differences.append(DeterminismDiff(target=target, kind="missing_in_run", detail="Extraction succeeded in only one run."))
+            continue
+        for key in a[target]:
+            # JSON distinguishes 1 from 1.0 and preserves signed zero.
+            if json.dumps(a[target][key]) != json.dumps(b[target][key]):
+                kind = {"table": "table_changed", "figure_sha256": "file_changed"}.get(key, "value_changed")
+                differences.append(DeterminismDiff(target=target, kind=kind, detail=f"Extracted {key} changed."))
+    status = ("different" if any(d.kind != "missing_in_run" for d in differences)
+              else "failed" if differences else "identical")
+    return DeterminismCheck(runs=runs, status=status, differences=differences,
+                            summary={"identical": f"{len(a)} extracted claims match exactly.", "different": "Extracted claims differ.",
+                                     "failed": "Some claims were extracted in only one run."}[status])
 
 
 def require_track(pkg: Package) -> None:
@@ -277,6 +306,30 @@ def _complete(x: ExtractionMapping, old: ExtractionMapping | None, frozen_sha: s
     keep = given and (stored or x.mapping_fingerprint == fingerprint or x.confirmed_at is None)
     at = None if not keep else old.confirmed_at if stored and old else now()
     return new.model_copy(update={"mapping_fingerprint": fingerprint, "confirmed_by": x.confirmed_by if keep else None, "confirmed_at": at})
+
+
+def save_mapping(pkg: Package, target: str, mapping: ExtractionMapping | str | None, spec_sha: str, targets_sha: str) -> OriginalCodeSpec:
+    """Update just the reviewed mapping. Check both snapshots under the same lock as the write."""
+    require_track(pkg)
+    with pkg.locked():
+        frozen = load_frozen(pkg)
+        if file_digest(pkg, FILE) != spec_sha or not frozen or target_set_sha256(frozen.results) != targets_sha:
+            raise conflict("mapping_stale", "The configuration or frozen targets changed. Reload the mappings and review again.")
+        spec = get_spec(pkg)
+        if isinstance(mapping, str):
+            current = next((x for x in spec.mappings if x.target_id == target), None)
+            if not current or not mapping.strip():
+                raise invalid("invalid_reference", "Select an existing mapping and name the reviewer.")
+            mapping = current.model_copy(update={"confirmed_by": mapping.strip(), "confirmed_at": None,
+                                                 "mapping_fingerprint": None, "target_freeze_sha256": None})
+        if target not in {t.id for t in frozen.results} or (mapping and mapping.target_id != target):
+            raise invalid("invalid_reference", "The mapping must refer to this frozen target.")
+        if mapping and not any(e.id == mapping.entrypoint and e.enabled for e in spec.entrypoints):
+            raise invalid("invalid_reference", "Select an enabled entrypoint.")
+        mappings = list(spec.mappings)
+        index = next((i for i, x in enumerate(mappings) if x.target_id == target), len(mappings))
+        mappings[index:index + 1] = [mapping] if mapping else []
+        return save_spec(pkg, spec.model_copy(update={"mappings": mappings}))
 
 
 def save_spec(pkg: Package, spec: OriginalCodeSpec, *, within_job: bool = False) -> OriginalCodeSpec:

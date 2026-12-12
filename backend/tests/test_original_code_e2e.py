@@ -937,3 +937,103 @@ def test_cli(confined, tmp_path, monkeypatch):
     assert "error 404 not_found" in rc("figures", pkg.id, "T009", code=1)  # still gets the original of a target
     assert rc("repairs", "reject", pkg.id, p["id"])["status"] == "rejected"
     assert rc("verdict", pkg.id, "--json")["package_status"] == "stale_or_invalid"
+
+
+def test_both_repeats_must_support_the_verdict(confined, pkg_a, tmp_path):
+    url = one(confined, pkg_a, tmp_path, 1.23, "1.23")
+    jid = latest(confined, url)
+    report(confined, url)
+    for rel in ("artifacts/run1/E01/res.csv", "extraction_run1.json", "extraction_run2.json"):
+        path = pkg_a.path(f"jobs/{jid}/{rel}")
+        original = path.read_bytes()
+        path.write_bytes(b"{}")
+        assert verdict_of(confined, url)["package_status"] == "stale_or_invalid", rel
+        assert confined.get(url + "/evidence").json().get("verdict_summary") is None
+        problem(confined.put(url + "/archive"), 409, "report_stale")
+        path.write_bytes(original)
+    assert verdict_of(confined, url)["package_status"] == "reproduced_original"
+    edit_json(pkg_a, f"jobs/{jid}/attempt.json", _set(["runs", 0, "extractions", 0, "value"], 99))
+    edit_json(pkg_a, f"jobs/{jid}/extraction_run1.json", _set(["entries", 0, "value"], 99))
+    assert verdict_of(confined, url)["package_status"] == "stale_or_invalid"
+
+
+def test_incomplete_extraction_records_fail_closed(confined, pkg_a, tmp_path):
+    url = one(confined, pkg_a, tmp_path, 42, "42")
+    base = f"jobs/{latest(confined, url)}"
+    for i in (1, 2):
+        edit_json(pkg_a, base + "/attempt.json", lambda d: d["runs"][i - 1]["extractions"][0].pop("raw_token"))
+        edit_json(pkg_a, base + f"/extraction_run{i}.json", lambda d: d["entries"][0].pop("raw_token"))
+    edit_json(pkg_a, base + "/extraction.json", lambda d: d["entries"][0].pop("raw_token"))
+    assert verdict_of(confined, url)["package_status"] == "stale_or_invalid"
+
+
+def test_one_run_cannot_claim_repeatability(confined, pkg_a, tmp_path):
+    url = one(confined, pkg_a, tmp_path, 1.23, "1.23", runs=1)
+    jid = latest(confined, url)
+    edit_json(pkg_a, f"jobs/{jid}.json", _set(["result", "claim_determinism"], {"status": "identical", "runs": 2, "summary": "identical"}))
+    assert verdict_of(confined, url)["package_status"] == "stale_or_invalid"
+
+
+def test_failed_required_script_cannot_certify_the_package(confined, pkg_a, tmp_path):
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n"), "b.py": "raise SystemExit(3)"},
+                       entrypoints=[py(), py("b.py", id="E02")])
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "failed"
+    v = verdict_of(confined, url)
+    assert claim(v)["status"] == "verified" and v["package_status"] == "inconclusive"
+    assert "E02" in v["reason"]
+
+
+def test_copy_in_first_repeat_is_not_independent(confined, pkg_a, tmp_path):
+    # Different file bytes but identical selected cell. Only the first run copied a supplied output.
+    code = "from pathlib import Path\np = Path('shipped.csv')\nPath('res.csv').write_bytes(p.read_bytes() + (b'' if 'run1-' in str(p.resolve()) else b'\\n'))\n"
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": code, "shipped.csv": "n\n42\n"})
+    job = run_job(confined, pkg_a, url, runs=2)
+    runs = read(pkg_a, job["result"]["attempt_file"])["runs"]
+    assert [r["extractions"][0]["copied_from_workspace"] for r in runs] == [True, False]
+    assert verdict_of(confined, url)["package_status"] == "inconclusive"
+
+
+def test_review_one_mapping_against_both_snapshots(client, pkg_a, tmp_path):
+    url, _ = configure(client, pkg_a, tmp_path, {"a.py": ""}, targets=[target(42), target(43)], mappings=[cell("T002")])
+    path = url + "/original-code/mappings/T001"
+
+    def request(mapping):
+        return {"expected_spec_sha256": "sha256:" + sha256_file(pkg_a.path("original_code.json")),
+                "expected_target_set_sha256": read(pkg_a, "results_schema.json")["target_set_sha256"], "mapping": mapping}
+
+    data = request(cell(outputs_seen=True, confirmed_by="Reviewer"))
+    old = read(pkg_a, "original_code.json")["mappings"][0]
+    problem(client.put(path, json=data | {"expected_target_set_sha256": "sha256:" + "0" * 64}), 409, "mapping_stale")
+    problem(client.put(path, json=request(cell("T002"))), 422, "invalid_reference")
+    saved = client.put(path, json=data)
+    assert saved.status_code == 200 and saved.json()["mappings"][1]["confirmed_at"]
+    problem(client.put(path, json=data | {"mapping": None}), 409, "mapping_stale")
+    edited = client.put(path, json=request(saved.json()["mappings"][1] | {"artifact_relpath": "other.csv"}))
+    assert edited.status_code == 200 and not edited.json()["mappings"][1].get("confirmed_by")
+    reviewed = client.put(path, json=request({"reviewer": "Second reviewer"})).json()["mappings"][1]
+    assert reviewed["confirmed_by"] == "Second reviewer" and reviewed["artifact_relpath"] == "other.csv"
+    assert client.put(path, json=request(None)).status_code == 200
+    assert read(pkg_a, "original_code.json")["mappings"] == [old]
+
+
+def test_exact_tokens_survive_lookup_and_comparison(confined, pkg_a, tmp_path):
+    # A double would turn the first into a rounding tie and the second into equality.
+    csv = "id,n\n1,1.23500000000000000001\n2,01\n"
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv=csv, res__json='{"p":0.0499999999999999999}')},
+                       targets=[target("1.23"), target("<.05"), target("01", type="categorical"), target("1", type="categorical")],
+                       mappings=[cell(), mapping("T002", artifact_relpath="res.json", kind="json_pointer", selector={"pointer": "/p"}),
+                                 *(mapping(t, artifact_relpath="res.csv", selector={"row": 2, "col": "n"}) for t in ("T003", "T004"))])
+    run_job(confined, pkg_a, url, runs=2)
+    v = verdict_of(confined, url)
+    assert [x["status"] for x in v["claims"]] == ["failed_verification", "verified", "verified", "failed_verification"]
+    assert claim(v, "T002")["bound_satisfied"]
+    assert report(confined, url)["package_status"] == "failed_reproduction"
+
+
+def test_archived_evidence_must_match_actual_run(confined, pkg_a, tmp_path):
+    url = one(confined, pkg_a, tmp_path, 1.23, "1.23")
+    report(confined, url)
+    edit_json(pkg_a, "evidence/execution.json", _set(["targets", 0, "artifact_sha256"], "sha256:" + "0" * 64))
+    with pkg_a.edit() as manifest:
+        pkg_a.refresh(manifest, "execution-evidence")
+    problem(confined.put(url + "/archive"), 409, "report_stale")

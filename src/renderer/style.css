@@ -617,3 +617,16 @@ pre.port-review-code { padding-inline: 8px; max-height: 50vh; }
 .nf-pdf .ok-mark { color: var(--ok); font-weight: 600; }
 .nf-pdf .hint button.ghost { padding: 0 4px; font-size: 12px; text-decoration: underline; }
 .nf-pdf details pre { white-space: pre-wrap; max-height: 160px; overflow: auto; font-size: 11px; }
+
+/* Original-code lookup mappings */
+.map-row { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; border-top: 1px solid var(--border); padding: 14px 0; }
+.map-row > div:first-child { flex: 1 1 350px; overflow-wrap: anywhere; }
+.map-row .small.muted { margin-top: 4px; }
+.dlg-mapping { width: min(560px, 94vw); overflow-wrap: anywhere; }
+.dlg-mapping fieldset { border: 0; margin: 0; padding: 0; }
+.map-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 4px 0; }
+.map-pair label, .dlg-mapping select { min-width: 0; }
+.oc-choice { display: flex; gap: 4px 12px; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--border); padding: 8px 0; }
+.oc-choice label { display: flex; gap: 5px; align-items: center; }
+.oc-choice label:first-child { flex: 1 1 180px; overflow-wrap: anywhere; }
+.oc-choice > div { width: 100%; }

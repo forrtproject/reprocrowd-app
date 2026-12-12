@@ -225,17 +225,3 @@ export class CodegenStep implements Step {
     this.w.repoll();
   }
 }
-
-export class LookupMappingsStep implements Step {
-  title = "Lookup mappings";
-
-  async load() {}
-
-  draw(body: HTMLElement) {
-    body.innerHTML = `<section class="card">
-      <h3>Lookup mappings</h3>
-      <p>In step 6, ReproCrowd runs the authors' scripts and reads each frozen target from their outputs using the mappings in <code>original_code.json</code>.</p>
-      <p class="hint">Edit mappings or run the coding assistant in step 4 (Original code), then continue to step 6.</p>
-    </section>`;
-  }
-}

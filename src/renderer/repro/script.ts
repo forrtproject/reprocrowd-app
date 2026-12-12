@@ -127,7 +127,7 @@ const EMPTY_SPEC = {
 };
 const json = (value: unknown) => JSON.stringify(value, null, 2);
 
-function optionalFile<T>(request: Promise<T>) {
+export function optionalFile<T>(request: Promise<T>) {
   return request.catch((e) => {
     if (e instanceof ApiError && e.code === "not_found") return undefined;
     throw e;
@@ -138,6 +138,7 @@ export class OriginalCodeStep implements Step {
   title = "Original code";
   private spec?: OriginalCodeSpec;
   private draft?: string;
+  get hasDraft() { return this.draft !== undefined; }
   private discovery?: DiscoveryReport;
   private frozen?: ResultsSchema;
   private patches: RepairPatch[] = [];
@@ -147,6 +148,7 @@ export class OriginalCodeStep implements Step {
   private rPackageSpecs = { r: "", r_forge: "", r_github: "" };
   private assist = new JobFollower("original_code_assist");
   private discoveryJobs = "";
+  private scannedInputs?: string;
   private discoveryError?: string;
   private profiles: AgentProfile[] = [];
   private models?: LlmModels;
@@ -169,11 +171,17 @@ export class OriginalCodeStep implements Step {
     this.models = models;
     // The assistant may be writing proposals and the specification. Keep the last snapshot until its checks finish.
     if (this.assist.running) return;
-    const [spec, repairs, frozen, notes] = await Promise.all([
+    const [spec, repairs, frozen, notes, inputs] = await Promise.all([
       pkg.originalCode(), pkg.repairs(),
       optionalFile(pkg.get<ResultsSchema>("/files/results_schema.json")),
-      optionalFile(pkg.text("/files/REPRODUCTION-NOTES.txt")),
+      optionalFile(pkg.text("/files/REPRODUCTION-NOTES.txt")), pkg.get("/inputs"),
     ]);
+    const signature = JSON.stringify(inputs);
+    if (this.scannedInputs !== signature) {
+      this.discovery = undefined;
+      this.discoveryError = undefined;
+      this.scannedInputs = signature;
+    }
     this.spec = spec;
     this.patches = repairs.patches.filter((p) => p.status === "proposed" || p.status === "approved");
     this.frozen = frozen;
@@ -233,7 +241,7 @@ export class OriginalCodeStep implements Step {
           <div class="card-head"><h3>Discover the authors' scripts</h3></div>
           <p class="hint">Find scripts, missing packages, and pre-existing outputs without running any code.</p>
           <div class="actions"><button id="oc-discover" ${busy}>Scan inputs</button>
-            <button id="oc-prefill" ${busy || !this.discovery ? "disabled" : ""}>Prefill config</button></div>
+            <button id="oc-prefill" ${busy || !this.discovery ? "disabled" : ""}>Prefill configuration</button></div>
           ${this.discoveryError ? `<p class="warn">Couldn’t refresh scan: ${esc(this.discoveryError)}</p>` : ""}
           ${this.discovery ? discoveryHtml(this.discovery, busy) : ""}
           <details class="original-repair" ${Object.values(this.rPackageSpecs).some(Boolean) ? "open" : ""}>
@@ -255,18 +263,21 @@ export class OriginalCodeStep implements Step {
             ${installed ? installSummary(installed) : ""}` : ""}
         </section>
         <section class="card">
-          <div class="card-head"><h3>Configuration <code class="muted">original_code.json</code></h3><span class="badge">${this.draft !== undefined ? "Unsaved edits" : this.spec ? "Saved" : "Draft"}</span></div>
-          <p class="hint">Choose which scripts run, which shipped outputs to quarantine, and how outputs map to frozen targets.</p>
+          <div class="card-head"><h3>Configuration <code class="muted">original_code.json</code></h3><span id="oc-state" class="badge">${this.draft !== undefined ? "Unsaved edits" : this.spec ? "Saved" : "Draft"}</span></div>
+          <p class="hint">Scan and prefill the configuration, then check the scripts and quarantined outputs. Saving freezes the targets the first time. Connect outputs in step 5.</p>
           <div class="actions"><button id="oc-freeze" ${busy}>Freeze targets</button>
             <span class="small muted">${this.frozen ? `${this.frozen.results.length} frozen` : "Freeze targets before running"} · <a href="#" id="oc-freeze-info">Why freeze?</a></span></div>
           ${this.frozen?.results.length ? `<details><summary>Frozen targets (${this.frozen.results.length})</summary><ul class="original-findings">${this.frozen.results.map((t) =>
             `<li><code>${esc(t.id)}</code> ${esc(t.description)}</li>`).join("")}</ul></details>` : ""}
+          <div id="oc-scripts"></div>
+          <details><summary>Advanced configuration (JSON)</summary>
           <details><summary>Mapping example</summary>
             <p class="hint">Each mapping reads a target value from a fresh output file. Set <code>confirmed_by</code> to the reviewer's name once verified.</p>
             <pre class="code-view"><code>${esc(json({ target_id: "T001", entrypoint: "E01", artifact_relpath: "results.csv", kind: "csv_cell", selector: { row: 1, col: "estimate" } }))}</code></pre>
           </details>
-          <textarea id="oc-spec" aria-label="Original code specification JSON" class="mono original-spec" spellcheck="false" rows="18" ${busy ? "readonly" : ""}>${esc(this.draft ?? json(this.spec ?? EMPTY_SPEC))}</textarea>
-          <div class="actions"><button id="oc-save" class="primary" ${busy}>Save configuration</button></div>
+          <textarea id="oc-spec" aria-label="Original code specification JSON" class="mono original-spec" spellcheck="false" rows="18" ${busy ? "readonly" : ""}>${esc(this.draft ?? json(this.spec ?? EMPTY_SPEC))}</textarea></details>
+          <div class="actions"><button id="oc-save" class="primary" ${busy}>Save configuration</button>
+            <button id="oc-discard" ${busy} ${this.hasDraft ? "" : "hidden"}>Discard edits</button></div>
         </section>
       </div>
       <section class="card">
@@ -282,7 +293,31 @@ export class OriginalCodeStep implements Step {
     this.drawJobEvents();
     this.bindAssist(body);
     const editor = $<HTMLTextAreaElement>("#oc-spec", body);
-    editor.addEventListener("input", () => { this.draft = editor.value; });
+    const scripts = $("#oc-scripts", body);
+    const updateScripts = () => {
+      try {
+        const draft = this.readDraft(editor.value);
+        scripts.innerHTML = scriptChoices(draft, busy);
+      } catch {
+        scripts.innerHTML = '<p class="warn">Check the JSON in Advanced configuration before saving.</p>';
+      }
+    };
+    updateScripts();
+    editor.addEventListener("input", () => {
+      this.draft = editor.value;
+      $("#oc-state", body).textContent = "Unsaved edits";
+      $("#oc-discard", body).hidden = false;
+      updateScripts();
+    });
+    scripts.onchange = event => {
+      const input = event.target as HTMLInputElement;
+      const draft = this.readDraft(editor.value);
+      const step = draft.entrypoints[Number(input.dataset.script)];
+      if (input.name === "enabled" || input.name === "required") step[input.name] = input.checked;
+      else return;
+      editor.value = json(draft);
+      editor.dispatchEvent(new Event("input"));
+    };
     $("#oc-discover", body).addEventListener("click", () => this.w.busy("original-code", "Scanning inputs", () => this.discover()));
     body.querySelector("#oc-install")?.addEventListener("click", () => {
       const request: InstallDepsJobCreate = { type: "install_deps", from_discovery: true };
@@ -334,6 +369,12 @@ export class OriginalCodeStep implements Step {
         <p>Freezing locks the list of reported results from step 2 before you run the authors' code, so verification is scored against a fixed target set.</p>
         <p>If you later edit a target and freeze again, confirmations on affected output mappings are cleared so a reviewer checks them against the updated targets.</p>`);
     });
+    $("#oc-discard", body).onclick = async () => {
+      if (await confirmDialog("Discard edits?", "Restore the last saved configuration and lose your unsaved changes?", "Discard", true)) {
+        this.draft = undefined;
+        await this.w.render();
+      }
+    };
     $("#oc-save", body).addEventListener("click", () => this.w.busy("original-code", "Saving original code", async () => {
       this.spec = await pkg.saveOriginalCode(this.readDraft(editor.value));
       this.draft = undefined;
@@ -509,7 +550,7 @@ export class OriginalCodeStep implements Step {
 const fileUrl = (path: string) => "/files/" + path.split("/").map((part) =>
   encodeURIComponent(part).replace(/[!'()*~]/g, (char) => "%" + char.charCodeAt(0).toString(16))).join("/");
 
-async function sha256(bytes: ArrayBuffer) {
+export async function sha256(bytes: ArrayBuffer) {
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   return "sha256:" + [...hash].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
@@ -547,6 +588,27 @@ function assistSummary(result: OriginalCodeAssistResult) {
   </div>`;
 }
 
+function scriptChoices(spec: OriginalCodeSpec, disabled: string) {
+  if (!spec.entrypoints?.length) return '<p class="hint">No scripts configured.</p>';
+  const enabled = new Set(spec.entrypoints.filter(e => e.enabled !== false).map(e => e.id));
+  const quarantine = spec.quarantine_preexisting ?? [];
+  return `<h4>Scripts to run · ${enabled.size} of ${spec.entrypoints.length}</h4>
+    <p class="hint">All required scripts must succeed in both runs for a positive verdict.</p>
+    ${spec.entrypoints.map((e, i) => {
+      const missing = e.depends_on?.filter(id => !enabled.has(id)) ?? [];
+      return `<div class="oc-choice">
+        <label><input type="checkbox" data-script="${i}" name="enabled" ${enabled.has(e.id) ? "checked" : ""} ${disabled}>
+          <b>${esc(e.id)}</b> <code>${esc(e.path)}</code></label>
+        <label><input type="checkbox" data-script="${i}" name="required" ${e.required !== false ? "checked" : ""}
+          ${disabled || !enabled.has(e.id) ? "disabled" : ""}> Required</label>
+        ${e.depends_on?.length ? `<div class="small muted">After ${esc(e.depends_on.join(", "))}</div>` : ""}
+        ${enabled.has(e.id) && missing.length ? `<div class="warn">Blocked until you enable ${esc(missing.join(", "))}.</div>` : ""}
+      </div>`;
+    }).join("")}
+    ${quarantine.length ? `<details><summary>Quarantined outputs (${quarantine.length})</summary>
+      <ul class="original-findings">${quarantine.map(p => `<li><code>${esc(p)}</code></li>`).join("")}</ul></details>` : ""}`;
+}
+
 function discoveryHtml(d: DiscoveryReport, disabled: string) {
   const missing = Object.entries(d.missing_libraries).filter(([, names]) => names.length);
   return `<div class="original-discovery">
@@ -556,8 +618,9 @@ function discoveryHtml(d: DiscoveryReport, disabled: string) {
     ${d.unsupported_language_files.length ? `<h4>Unsupported files</h4><ul class="original-findings">${d.unsupported_language_files.map((path) => `<li><code>${esc(path)}</code></li>`).join("")}</ul>` : ""}
     <h4>Pre-existing outputs to quarantine</h4>
     ${d.preexisting_outputs.length ? `<ul class="original-findings">${d.preexisting_outputs.map((path) => `<li><code>${esc(path)}</code></li>`).join("")}</ul>` : "<p>None found.</p>"}
-    <h4>Unavailable runtimes</h4>
-    <p>${d.runtimes.some((r) => !r.available) ? esc(d.runtimes.filter((r) => !r.available).map((r) => r.name).join(", ")) : "All required runtimes available."}</p>
+    <details><summary>All runtime checks</summary>
+      <ul class="original-findings">${d.runtimes.map(r =>
+        `<li>${esc(r.name)} · ${r.available ? "Available" : "Unavailable"}</li>`).join("")}</ul></details>
     <h4>Missing packages</h4>
     ${missing.length ? `<ul class="original-findings">${missing.map(([lang, names]) => `<li><b>${lang === "r" ? "R" : lang === "python" ? "Python" : esc(lang)}</b>: ${esc(names.join(", "))}</li>`).join("")}</ul>
       <button id="oc-install" ${disabled}>Install missing packages…</button>` : "<p>None missing.</p>"}
