@@ -5,6 +5,7 @@ import { ApiError, host, pkg, type Work } from "../api";
 import { countSentences } from "../doc";
 import { ROLES, type AcquireFailure, type Action, type AcquirePreview, type AcquireResult, type Document, type Resource, type Role } from "../types";
 import { choose, confirmDialog, esc, modal, plural, sizeText } from "../util";
+import { AutomationPanel } from "./automation";
 import type { Step, Wizard } from "./wizard";
 
 const REPOSITORIES = "Zenodo, OSF, GitHub, GitLab, Figshare";
@@ -141,10 +142,22 @@ export class InputsStep implements Step {
   /** Links ("repo:id") the user chose no files from in the last fetch, so the list doesn't call them empty. */
   private unchosen = new Set<string>();
 
-  constructor(private w: Wizard) {}
+  private auto: AutomationPanel;
+
+  constructor(private w: Wizard) {
+    this.auto = new AutomationPanel(w);
+  }
+
+  pollMs = () => 1500;
+
+  /** Only while the automated workflow runs. */
+  poll() {
+    return this.auto.poll();
+  }
 
   async load() {
     this.inputs = (await pkg.get<Resource[]>("/inputs")) as InputRes[];
+    await this.auto.load();
     const name = this.w.app.jats();
     if (!(this.docs.get(name) && !(this.docs.get(name) instanceof Error))) this.docs.set(name, await this.w.app.loadDoc(name).catch((e) => e as Error));
   }
@@ -224,13 +237,13 @@ export class InputsStep implements Step {
     const contents = d instanceof Error ? `<span class="warn-inline">${esc(d.message)}</span>` : d ? `${d.sections.length} sections · ${countSentences(d)} sentences · ${d.figures.length} figures · ${d.tables.length} tables` : "";
     const archives = this.inputs.filter((r) => this.inputs.some((m) => m.reprocrowd.archive === r.name));
     const loose = this.inputs.filter((r) => !r.reprocrowd.archive && !archives.includes(r));
-    // One change to the list at a time: adding, fetching and deleting each disable the others.
-    const locked = ["upload", "fetch", "delete"].some((k) => this.w.running.has(k));
-    const roleSel = (r: InputRes) => `<select data-f="role" ${r.reprocrowd.used ? "" : "disabled"}>${ROLES.map((x) => `<option ${x === r.reprocrowd.role ? "selected" : ""}>${x}</option>`).join("")}</select>`;
+    const inputsBusy = ["upload", "fetch", "delete"].some((k) => this.w.running.has(k));
+    const locked = inputsBusy || this.auto.active;
+    const roleSel = (r: InputRes) => `<select data-f="role" ${locked || !r.reprocrowd.used ? "disabled" : ""}>${ROLES.map((x) => `<option ${x === r.reprocrowd.role ? "selected" : ""}>${x}</option>`).join("")}</select>`;
     const row = (r: InputRes, nested: string) => `<tr data-name="${esc(r.name)}" class="${nested} ${r.reprocrowd.used ? "" : "rp-disabled"}">
-        <td><input type="checkbox" data-f="used" ${r.reprocrowd.used ? "checked" : ""} title="Use this file in the reproduction" /></td>
+        <td><input type="checkbox" data-f="used" ${r.reprocrowd.used ? "checked" : ""} ${locked ? "disabled" : ""} title="Use this file in the reproduction" /></td>
         <td><code>${esc(nested ? r.path.split("/").slice(2).join("/") || r.path : r.path.replace(/^inputs\//, ""))}</code></td><td>${roleSel(r)}</td>
-        <td><input data-f="note" value="${esc(r.reprocrowd.note)}" placeholder="note" ${r.reprocrowd.used ? "" : "disabled"} /></td>
+        <td><input data-f="note" value="${esc(r.reprocrowd.note)}" placeholder="note" ${locked || !r.reprocrowd.used ? "disabled" : ""} /></td>
         <td class="nowrap">${sizeText(r.bytes)}</td><td>${nested ? "" : `<button data-act="del" title="Delete from the package" ${locked ? "disabled" : ""}>✕</button>`}</td></tr>`;
     let rows = loose.map((r) => row(r, "")).join("");
     for (const a of archives) {
@@ -274,20 +287,22 @@ export class InputsStep implements Step {
     <div class="card rp-drop">
       <div class="card-head"><h3>Input files</h3><span class="muted">${counts}</span><span class="spacer"></span>
         <button id="rp-fetch" ${busy ? "disabled" : ""} title="Find data/code repository links in the manuscript and download them here">Fetch supplemental materials…</button>
-        <label class="btn primary ${busy ? "disabled" : ""}">Add files…<input type="file" multiple hidden id="rp-add-files" /></label><button id="rp-add-dir" ${busy ? "disabled" : ""}>Add a folder…</button></div>
+        <label class="btn primary ${busy ? "disabled" : ""}">Add files…<input type="file" multiple hidden id="rp-add-files" ${busy ? "disabled" : ""} /></label><button id="rp-add-dir" ${busy ? "disabled" : ""}>Add a folder…</button></div>
       <p class="hint">${this.w.originalCode ? "Add the study's data and the authors' analysis scripts, leaving files needed for execution ticked so Original code (step 4) can scan them." : "Add the study's published data (the analysis is rebuilt from the paper's methods, so author code is not needed)."} Roles are guessed from file types; your notes are passed on to the LLM and the report. ZIP archives unpack automatically (untick files to exclude them without altering the archive). Drag files here or use <b>Fetch supplemental materials…</b> to pull from Zenodo, OSF, GitHub, GitLab, or Figshare.</p>
       ${this.w.originalCode ? `<div class="original-note">${authorCode.length ? `<details><summary>${authorCode.length} file${authorCode.length === 1 ? "" : "s"} marked as code · ${authorCode.filter((r) => r.reprocrowd.used).length} in use</summary>
         <ul class="original-findings">${authorCode.map((r) => `<li><code>${esc(r.path)}</code>${r.reprocrowd.used ? "" : " (unticked)"}</li>`).join("")}</ul></details>` : "No files marked as code yet."}</div>` : ""}
       ${toolbar}
       <table class="tbl-list rp-inputs"><thead><tr><th title="Used">Use</th><th>File</th><th>Role</th><th>Note</th><th>Size</th><th></th></tr></thead>
         <tbody>${rows || `<tr><td colspan="6" class="muted">No input files yet.</td></tr>`}</tbody></table>
-    </div>${this.fetchList()}`;
+    </div>${this.auto.html(inputsBusy)}${this.fetchList()}`;
+    this.auto.bind(body);
 
     body.querySelector("#rp-link-doi")?.addEventListener("click", (e) => {
       e.preventDefault();
       this.openLinkDoiDialog(doi, d instanceof Error ? undefined : d);
     });
     const add = async (files: File[]) => {
+      if (locked || this.auto.active) return;
       const added: unknown[] = [];
       await this.w.busy("upload", `Adding ${plural(files.length, "file")}`, async () => {
         for (const f of files) added.push(await pkg.upload("inputs", f));
@@ -312,7 +327,7 @@ export class InputsStep implements Step {
         return;
       }
       const choice = await fetchDialog(preview);
-      if (!choice) return;
+      if (!choice || this.auto.active) return;
       const chosen = new Set(choice.action === "selected" ? choice.keys : preview.files.map((f) => f.key));
       this.unchosen = new Set(preview.links.map((l) => `${l.repo}:${l.id}`)
         .filter((k) => preview.files.some((f) => `${f.repo}:${f.id}` === k) && !preview.files.some((f) => `${f.repo}:${f.id}` === k && chosen.has(f.key))));
@@ -333,6 +348,7 @@ export class InputsStep implements Step {
         if (!(await confirmDialog("Delete unselected inputs", `Delete the ${plural(unusedCount, "file")} not ticked as used?${shortList(unusedTops)}${kept}`, "Delete", true))) return;
       }
       const label = which === "all" ? "Deleting all inputs" : "Deleting unselected inputs";
+      if (this.auto.active) return;
       const r = await this.w.busy("delete", label, async () => {
         try {
           return await pkg.post<{ deleted: string[] }>("/inputs:delete", { which });
@@ -348,7 +364,7 @@ export class InputsStep implements Step {
     const card = body.querySelector<HTMLElement>(".rp-drop")!;
     card.addEventListener("dragover", (e) => {
       e.preventDefault();
-      card.classList.add("over");
+      if (!locked && !this.auto.active) card.classList.add("over");
     });
     card.addEventListener("dragleave", () => card.classList.remove("over"));
     card.addEventListener("drop", (e) => {
@@ -363,7 +379,7 @@ export class InputsStep implements Step {
       const el = e.target as HTMLInputElement | HTMLSelectElement;
       const name = el.closest<HTMLElement>("tr[data-name]")?.dataset.name;
       const f = el.dataset.f;
-      if (!name || !f) return;
+      if (!name || !f || this.auto.active) return;
       const value = f === "used" ? (el as HTMLInputElement).checked : f === "role" ? (el.value as Role) : el.value.trim();
       try {
         const r = (await pkg.patch<Resource>(`/inputs/${encodeURIComponent(name)}`, { [f]: value })) as InputRes;
@@ -381,6 +397,7 @@ export class InputsStep implements Step {
       const n = this.inputs.filter((m) => m.reprocrowd.archive === name).length;
       const what = n ? `the archive <code>${esc(this.shown(name))}</code> and all ${n} files unpacked from it` : `<code>${esc(this.shown(name))}</code>`;
       if (!(await confirmDialog("Delete input", `Delete ${what} from the package?`, "Delete", true))) return;
+      if (this.auto.active) return;
       await this.w.busy("delete", `Deleting ${this.shown(name)}`, async () => {
         try {
           await pkg.del(`/inputs/${encodeURIComponent(name)}`);

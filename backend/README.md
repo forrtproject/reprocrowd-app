@@ -59,6 +59,29 @@ rc figures attest orig T005 --verdict match --by "Doe, Jane"   # record visual f
 rc verdict orig                                  # deterministic Track A verdict
 ```
 
+### Automated workflow
+
+On a package prepared as above (paper parsed, inputs added), `rc automation` runs the same steps in the service up to the
+local report, and pauses where a person is needed:
+
+```sh
+rc automation start phacking --mode review-targets   # extract targets, then stop for review (exit 3 = paused)
+rc target list phacking                              # review and edit them
+rc automation resume phacking --allow-execution      # actions, script, editing-only codegen, two runs, report.html
+rc automation status phacking                        # JSON state (null if none); exit 0 completed, 3 paused, 4 running, 1 otherwise
+rc automation cancel phacking                        # request that a running pass stop
+rc automation discard phacking                       # forget a stopped pass and keep its package files
+```
+
+`--mode full` proceeds through the workflow without a target-review pause. Analysis execution requires
+`--allow-execution` or a yes to the `rc` prompt in a terminal. Each resume needs its own consent. The workflow
+remembers the source, template and profiles, and accepts new choices on resume. Original-code packages require a
+configuration (`rc original-code …`) and an enforced, verified OS sandbox. The workflow freezes the targets, runs the
+configured author scripts twice and writes the report and verdict. Interpretation, archives and deposits stay manual.
+To use the same commands from an agent, copy or link the
+[reprocrowd skill folder](../.agents/skills/reprocrowd/) into your agent's skills folder.
+See the [workflow contract](../docs/contracts.md#automated-workflow).
+
 `rc --help` lists all commands. `REPROCROWD_URL` and `REPROCROWD_TOKEN` point the client at another service; with a service on
 another machine, `rc fulltext add … --upload` and `rc input add … --upload` send the file's content.
 

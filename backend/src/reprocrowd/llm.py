@@ -20,9 +20,10 @@ import time
 from importlib import resources
 from pathlib import Path
 from string import Template
+from threading import Event
 from typing import Any
 
-from . import providers
+from . import providers, sandbox
 from . import childenv
 from .config import ISOLATION_ENV, LlmProfile, expand_argv, isolate_argv, settings
 from .errors import ApiError
@@ -102,8 +103,28 @@ def _new_call_folder(pkg: Package, task: str) -> tuple[str, Path]:
             continue
 
 
+class _CallCancelled(Exception):
+    pass
+
+
+def _communicate(proc: subprocess.Popen[str], prompt: str, timeout: float, cancel: Event | None) -> tuple[str, str]:
+    if cancel is None:
+        return proc.communicate(prompt, timeout=timeout)
+    deadline = time.monotonic() + timeout
+    pending: str | None = prompt
+    while not cancel.is_set():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(proc.args, timeout)
+        try:
+            return proc.communicate(pending, timeout=min(0.2, remaining))
+        except subprocess.TimeoutExpired:
+            pending = None  # communicate retains the input and output buffers between waits
+    raise _CallCancelled
+
+
 def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, template: str, instructions: str, read_files: bool = False,
-        schema: str | None = None, model: str | None = None, cwd: Path | None = None) -> LlmCall:
+        schema: str | None = None, model: str | None = None, cwd: Path | None = None, cancel: Event | None = None) -> LlmCall:
     """``cwd``: where the CLI starts; default the package folder."""
     name, p, argv, structured = command(profile_name, read_files=read_files, schema=schema, model=model)
     used_model = model if model is not None else p.model
@@ -128,18 +149,33 @@ def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, templ
     except OSError as e:
         record("", str(e), None)
         raise ApiError(502, "llm_call_failed", f"could not start the LLM command: {e}", {"call": call_id, "argv": argv})
+    managed_windows = os.name == "nt" and cancel is not None
+    if managed_windows:
+        sandbox.assign_to_job_object(proc)
     try:
-        out, err = proc.communicate(prompt, timeout=p.timeout_s)
-    except subprocess.TimeoutExpired:
-        # Kill the whole process group (the CLI may have spawned children); on Windows there is no process group,
-        # so the process itself is killed.
-        if hasattr(os, "killpg"):
-            os.killpg(proc.pid, signal.SIGKILL)
-        else:
-            proc.kill()
-        out, err = proc.communicate()
+        out, err = _communicate(proc, prompt, p.timeout_s, cancel)
+    except (subprocess.TimeoutExpired, _CallCancelled) as e:
+        # An automated Windows call may be a command shim with descendants holding the output pipes.
+        try:
+            if managed_windows:
+                sandbox.kill_process_tree(proc, grace_s=1)
+            elif hasattr(os, "killpg"):
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+        except ProcessLookupError:
+            pass
+        try:
+            out, err = proc.communicate(timeout=2 if managed_windows else None)
+        except subprocess.TimeoutExpired as incomplete:
+            out, err = ((data or b"").decode("utf-8", errors="replace") for data in (incomplete.output, incomplete.stderr))
         record(out, err, None)
+        if isinstance(e, _CallCancelled):
+            raise ApiError(409, "llm_call_cancelled", "The LLM call was cancelled.", {"call": call_id}) from e
         raise ApiError(504, "llm_timeout", f"the LLM call exceeded {p.timeout_s} s", {"call": call_id})
+    finally:
+        if managed_windows and getattr(proc, "_reprocrowd_job", None):
+            sandbox.kill_process_tree(proc, grace_s=1)
     call = record(out, err, proc.returncode)
     if proc.returncode != 0:
         raise ApiError(502, "llm_call_failed", f"the LLM command exited with {proc.returncode}",

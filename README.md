@@ -97,6 +97,15 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
     reproducibility verdict.
   In step 1, **Fetch supplemental materials…** scans paper links (Zenodo, OSF, GitHub, GitLab,
   Figshare) and downloads chosen files.
+- **Automated workflow** (step 1, below the input files): **Full run** does the steps for you up to
+  the local report (targets, analysis plan, master script, editing-only code generation and two
+  runs; for original code, the frozen targets and two sandboxed runs of the authors' code, with the
+  verdict). **Review targets first** stops after the targets so you can edit them, then **Resume**.
+  The workflow takes you to the relevant step when it needs inputs, original-code set-up or review
+  of mapping confirmations invalidated by target edits. Mappings that need confirmation stay
+  unverified in the verdict. Running the analysis requires consent. Interpretation and sharing
+  stay manual. The [CLI guide](backend/README.md#automated-workflow) and
+  [agent skill](.agents/skills/reprocrowd/SKILL.md) use the same `rc automation` workflow.
 - **Steps 2–3 (Reader & Table views)**: read the paper alongside extracted target or action cards
   linked to their source passages. Mark sentences, figures, or tables to extract from marked text
   only, or switch to **Table** view to inspect all fields grouped by LLM run.
