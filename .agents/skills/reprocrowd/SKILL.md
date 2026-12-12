@@ -21,7 +21,7 @@ description: Run ReproCrowd's automated reproduction workflow on an existing pac
 
 1. Create the package with the requested track if it does not exist. Add the supplied paper with `rc fulltext add` and parse it with `rc extract parse`.
 2. Find the data deposit linked in the paper or supplied by the user. Follow the repository's file listings to the individual files, download the public inputs to a working directory, and check that they are the expected files (for example, a CSV instead of a login or preview page). Report access restrictions and unavailable files.
-3. Register each download with `rc input add`. For recreation, use the deposited data and supporting materials. For original-code verification, also fetch the authors' analysis files, preserve their layout, and use `rc original-code discover` to inspect the entry points and identify missing inputs. Ask before installing dependencies or approving changes to the authors' code.
+3. For recreation, register the deposited data and supporting materials with `rc input add`. For original-code verification, keep the scripts, data, and supporting files in their original directory layout. Register the project directory or ZIP with a single `rc input add` call so relative paths survive. For a remote service, use a ZIP with `--upload`. Then use `rc original-code discover` to inspect the entry points and identify missing inputs. Ask before installing dependencies or approving changes to the authors' code.
 
 ### Run the workflow
 
