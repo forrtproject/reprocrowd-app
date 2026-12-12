@@ -1019,8 +1019,8 @@ def delete_automation(pkg: Pkg):
                      "was written against). Numbers are rounded to the reported decimals (`rounding=reported`) or to a fixed "
                      "number; a deviation up to `threshold` % counts as within tolerance; tables are compared cell by cell.",
          responses=errors("script_missing", "results_missing"))
-def get_comparison(pkg: Pkg, rounding: Annotated[str, Query(pattern=r"^(reported|\d{1,2})$")] = "reported",
-                   threshold: Annotated[float, Query(ge=0)] = 5):
+def get_comparison(pkg: Pkg, rounding: Annotated[str, Query(pattern=r"^(reported|[0-9]|10)$")] = "reported",
+                   threshold: Annotated[float, Query(ge=0, allow_inf_nan=False)] = 5):
     st = CompareSettings(rounding="reported" if rounding == "reported" else int(rounding), threshold=threshold)
     return run.comparison(pkg, st)
 
@@ -1120,9 +1120,9 @@ def get_figure(pkg: Pkg, target: str):
                      "every file with its hash) and `comparison.json`. In an original-code package also `verdict.json`; a blocked one "
                      "gets a report without results and comparison. 201 the first time, 200 when replacing.",
          responses={201: {"model": M.ReportResult, "description": "created"}, **errors("script_missing", "results_missing", "package_invalid", "job_running")})
-def put_report(pkg: Pkg, body: M.ReportRequest, response: Response):
+def put_report(pkg: Pkg, body: CompareSettings, response: Response):
     first = pkg.load().get("report") is None
-    out = report.write_report(pkg, CompareSettings(rounding=body.rounding, threshold=body.threshold))
+    out = report.write_report(pkg, body)
     if first:
         created(response, f"/v1/packages/{pkg.id}/report")
     return out

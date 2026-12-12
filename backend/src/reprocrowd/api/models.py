@@ -524,11 +524,6 @@ class SyncReport(BaseModel):
 # ---------- report and archive ----------
 
 
-class ReportRequest(Req):
-    rounding: Literal["reported"] | int = Field(default="reported", description='"reported" or a number of decimals')
-    threshold: float = Field(default=5, ge=0, description="% deviation counted as within tolerance")
-
-
 class ReportResult(BaseModel):
     matched: int = Field(description="targets with status match (same as summary.match)")
     within: int = Field(description="targets within the exploratory tolerance (same as summary.within)")

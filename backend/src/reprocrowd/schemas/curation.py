@@ -13,7 +13,7 @@ from typing import Any, Generic, Literal, TypeVar
 
 from ..numbers import normalize_number
 
-from pydantic import ConfigDict, Field, field_validator, model_validator
+from pydantic import ConfigDict, Field, StrictFloat, StrictInt, field_validator, model_validator
 
 from .common import LlmCall, Model
 from .document import ref_kind
@@ -56,6 +56,8 @@ class Referenced(Model):
 
 # ---------- targets ----------
 
+# A JSON boolean must not turn into 0 or 1, including in the first pass over LLM output.
+TargetValue = StrictFloat | StrictInt | str | list[list[str]] | None
 TargetType = Literal["number", "categorical", "table", "figure"]
 Comparator = Literal["=", "<", "<=", ">", ">=", "~"]
 
@@ -78,7 +80,7 @@ class TargetFields(Referenced):
         return normalize_number(data) if isinstance(data, dict) else data
 
     description: str = Field(min_length=1, description="self-contained: variable, model/test, subgroup")
-    expected: float | int | str | list[list[str]] | None = Field(default=None, description="number for number, string for categorical, rows of cell strings for table, null for figure")
+    expected: TargetValue = Field(default=None, description="number for number, string for categorical, rows of cell strings for table, null for figure")
     comparator: Comparator | None = Field(default=None, description='for numbers: how the paper states it ("p < .001" -> "<"); null means "="')
     decimals: int | None = Field(default=None, ge=0, description="decimals as printed")
     unit: str | None = None
@@ -178,7 +180,7 @@ class _LlmItem(Model):
 class TargetLlmItem(_LlmItem):
     type: TargetType
     description: str
-    expected: float | int | str | list[list[str]] | None = None
+    expected: TargetValue = None
     comparator: Comparator | None = None
     decimals: int | None = None
     unit: str | None = None

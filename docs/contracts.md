@@ -18,6 +18,10 @@ Codegen and run job requests record `code_context` (`macos_sandbox_exec`, `linux
 
 For a new numerical target, send `expected` as a string, e.g. `"0.1700"` or `"< .001"`. `rc target add phacking -f type=number -f description="Mean RT" -f expected=0.1700 --unreferenced --note …` and `rc target edit phacking T001 --set expected=0.170` send the typed token unchanged. The server derives numeric `expected`, the number-only `printed` token, separate `comparator`, and `decimals` where applicable. Contradictory supplied values or precision return 422 `target_contradiction`. Table cells retain their original strings and use the same parser. Commas are accepted only as well-formed thousands grouping: `"1,234"` means 1234, while decimal commas such as `"1,5"` or `"0,512"` are rejected.
 
+When both `expected` and `printed` are strings, they must agree on the value and precision. An operator supplied with either token must agree with any other supplied operator. JSON booleans are invalid as numbers in targets, scalar results and table cells. A table target with no non-blank cells counts as missing in the comparison and cannot verify a claim in the original-code verdict.
+
+The live comparison and the report accept `rounding` set to `reported` (default) or an integer from 0 to 10 decimal places. The exploratory `threshold` must be a finite, non-negative percentage.
+
 The printed token determines the rounding quantum (the place to which a result is rounded): `.1700` → 0.0001; `1.20e-5` → 0.0000001; `1.2e3` → 100. Trailing zeroes therefore matter. Older numeric targets with `decimals` use that field; targets without either field have inferred precision and a warning. Lost trailing zeroes cannot be recovered.
 
 Policy `reprocrowd-compare/4`, mode `either_direction_at_ties`:

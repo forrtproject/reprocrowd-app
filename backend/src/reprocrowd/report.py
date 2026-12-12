@@ -699,7 +699,10 @@ def recorded_comparison(pkg: Package) -> Comparison:
     """The comparison published with the report, never a default recomputation."""
     if not pkg.path(COMPARISON).exists():
         raise conflict("report_stale", "create or regenerate the report before archiving or depositing")
-    saved = Comparison.model_validate(pkg.read_json(COMPARISON))
+    try:
+        saved = Comparison.model_validate(pkg.read_json(COMPARISON))
+    except ValueError as error:
+        raise conflict("report_stale", "the recorded comparison is invalid; regenerate the report and archive") from error
     if pkg.path("evidence/execution.json").exists():
         published = pkg.read_json("evidence/execution.json")
         latest = evidence.latest_run(pkg)

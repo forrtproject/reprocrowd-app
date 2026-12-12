@@ -65,18 +65,23 @@ def normalize_number(data: dict[str, Any]) -> dict[str, Any]:
             data["comparator"] = None
         return data  # legacy numeric values: precision may already have been lost
     parsed = parse_printed(printed if printed is not None else expected, data.get("comparator"))
+    comparator = parsed.comparator
     if printed is not None and expected is not None:
-        supplied = parse_printed(expected, data.get("comparator"))
+        # An operator can be attached to either token. Reconcile both with the explicit field.
+        supplied = parse_printed(expected, comparator)
+        comparator = supplied.comparator
         # Numeric expected is a derived float in saved packages; compare its float
         # projection so a long printed decimal can be loaded without losing its token.
         differs = supplied.value != parsed.value if isinstance(expected, str) else float(supplied.value) != float(parsed.value)
         if differs:
             raise PydanticCustomError("target_contradiction", "printed and expected values differ")
+        if isinstance(expected, str) and supplied.quantum != parsed.quantum:
+            raise PydanticCustomError("target_contradiction", "printed and expected precision differ")
     decimals = -parsed.quantum if parsed.quantum <= 0 else None
     if data.get("decimals") is not None and data["decimals"] != decimals:
         raise PydanticCustomError("target_contradiction", "decimals contradict the printed precision")
     data.update(printed=parsed.token, expected=float(parsed.value), decimals=decimals,
-                comparator=None if parsed.comparator in (None, "=") else parsed.comparator)
+                comparator=None if comparator == "=" else comparator)
     return data
 
 

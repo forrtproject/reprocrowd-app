@@ -1,7 +1,7 @@
 """Comparison of reproduced results (outputs/results.json) with the targets (results_schema.json)."""
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 from datetime import datetime
 from .curation import Ref
 
@@ -27,8 +27,8 @@ STATUS_LABEL: dict[str, str] = {
 
 
 class CompareSettings(Model):
-    rounding: Literal["reported"] | int = Field(default="reported", description='"reported": round to the decimals printed in the paper; or a number of decimals (0–10)')
-    threshold: float = Field(default=5, ge=0, description="deviation in % up to which a numeric result counts as within tolerance")
+    rounding: Literal["reported"] | Annotated[int, Field(strict=True, ge=0, le=10)] = Field(default="reported", description='"reported": round to the decimals printed in the paper; or a number of decimals (0–10)')
+    threshold: float = Field(default=5, ge=0, allow_inf_nan=False, strict=True, description="deviation in % up to which a numeric result counts as within tolerance")
 
 
 class Cell(Model):
