@@ -582,7 +582,7 @@ def check_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="machin
 
 @app.command("usage")
 def usage_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="per-call usage and measured totals")):
-    """Count Codex tokens in retained package logs, including retries."""
+    """Count Codex and OpenCode tokens in retained package logs, including retries."""
     data = call("GET", f"/packages/{pkg}/usage")
     if json_:
         out(data)

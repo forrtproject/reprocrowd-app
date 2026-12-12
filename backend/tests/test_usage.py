@@ -57,3 +57,24 @@ def test_registry_concurrent_creation(client, tmp_path):
     with ThreadPoolExecutor(max_workers=4) as pool:
         ids = set(pool.map(create, range(8)))
     assert {p.id for p in Registry().list()} == ids
+
+
+def test_opencode_usage_sums_steps_and_normalizes_token_categories(client, pkg):
+    root = Registry().get(pkg).root
+    folder = root / "llm-calls" / "actions-1"
+    folder.mkdir(parents=True)
+    (folder / "call.json").write_text(json.dumps(dict(profile="opencode", model="test", task="actions",
+                                                      output_format="opencode-json", exit_code=0)))
+    tokens = dict(input=10, output=5, reasoning=3, cache=dict(read=15, write=2), total=35)
+    step = json.dumps(dict(type="step_finish", part=dict(tokens=tokens)))
+    log = folder / "stdout.txt"
+    log.write_text(step + '\n{"type":"text"}\n' + step)
+    url = f"/v1/packages/{pkg}/usage"
+    report = client.get(url).json()
+    assert report["calls"][0]["turns"] == 2
+    assert report["totals"] == dict(input_tokens=54, cached_input_tokens=30, cache_write_input_tokens=4,
+                                    output_tokens=16, reasoning_output_tokens=6, total_tokens=70)
+    # One missing step counter makes the invocation incomplete.
+    log.write_text(step + '\n{"type":"step_finish","part":{}}')
+    report = client.get(url).json()
+    assert report["totals"] is None and report["unmeasured"] == 1
