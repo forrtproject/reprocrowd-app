@@ -74,5 +74,5 @@ def attest(pkg: Package, target_id: str, *, verdict: str, attested_by: str, note
             pkg.write_json(m, RESOURCE, FILE, f, schema=RESOURCE, meta=OtherMeta(kind="curation", added_at=now()))
         from . import report  # the opt-in assessment in report.html was based on the earlier attestations
 
-        report.reconcile_interpretation(pkg)
+        report.reconcile(pkg)
         return a

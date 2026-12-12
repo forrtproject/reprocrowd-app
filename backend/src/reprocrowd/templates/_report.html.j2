@@ -4,10 +4,11 @@ Order: the deterministic headline, the opt-in interpretive assessment (if any), 
 {% set ns = namespace(i=0) %}
 {% set track_a = verdict is not none %}
 {% set has_interp = interpretation is not none or interpretation_stale %}
+{% set has_desc = descriptive is not none or descriptive_stale %}
 {#- No template (a script whose template this version doesn't know): say so where the pipeline and its command are named. #}
 {% set template_known = tpl is not none %}{% if not track_a and not template_known %}{% set tpl = {"label": "template unavailable (unrecognised template)", "command": "command unknown"} %}{% endif %}
 {% if track_a %}
-{% set toc = [("summary", "Verdict", "")] + ([("interpretive-assessment", "Interpretive assessment", "ai")] if has_interp else []) + [("targets", "Verdict per target", ""), ("code", "Code and changes", ""), ("environment", "Environment", ""), ("exploratory", "Exploratory comparison", ""), ("evidence", "Execution evidence", "")] %}
+{% set toc = [("summary", "Verdict", "")] + ([("interpretive-assessment", "Interpretive assessment", "ai")] if has_interp else []) + [("targets", "Verdict per target", "")] + ([("descriptive-reproducibility", "Descriptive reproducibility", "ai")] if has_desc else []) + [("code", "Code and changes", ""), ("environment", "Environment", ""), ("exploratory", "Exploratory comparison", ""), ("evidence", "Execution evidence", "")] %}
 {% else %}
 {% set toc = [("summary", "Results at a glance", "")] + ([("interpretive-assessment", "Interpretive assessment", "ai")] if has_interp else []) + [("results", "All results", ""), ("method", "How it was run", ""), ("plan", "Analysis plan", "")] %}
 {% endif %}
@@ -21,7 +22,7 @@ Order: the deterministic headline, the opt-in interpretive assessment (if any), 
 <p class="kicker">Computational reproduction report</p>
 <h1>{{ title }}</h1>
 <p class="byline">{% if authors %}<span>{{ authors }}</span>{% endif %}{% for k, v in identifiers.items() %}<span>{{ k }} {% if k == "doi" %}<a href="https://doi.org/{{ v }}">{{ v }}</a>{% else %}{{ v }}{% endif %}</span>{% endfor %}</p>
-<p class="byline"><span>{% if track_a %}Track A · authors' original code{% elif evidence.track == "recreation" %}Track B · recreation from the paper{% else %}Track unspecified (older package){% endif %}</span><span>Generated {{ generated_at|shortdate }} by ReproCrowd</span>{% if interpretation is not none %}<!--rc:interpretation--><span>Includes an LLM-assisted interpretive assessment</span><!--/rc:interpretation-->{% endif %}</p>
+<p class="byline"><span>{% if track_a %}Track A · authors' original code{% elif evidence.track == "recreation" %}Track B · recreation from the paper{% else %}Track unspecified (older package){% endif %}</span><span>Generated {{ generated_at|shortdate }} by ReproCrowd</span>{% if interpretation is not none %}<!--rc:interpretation--><span>Includes an LLM-assisted interpretive assessment</span><!--/rc:interpretation-->{% endif %}{% if descriptive is not none %}<!--rc:descriptive--><span>Includes an LLM-assisted descriptive reproducibility check</span><!--/rc:descriptive-->{% endif %}</p>
 {% if paper_export %}<p class="prose src-note">{% if paper_export.pdf %}Open-access package · <a href="{{ paper_export.pdf.path }}">Annotated paper PDF</a> ({{ paper_export.pdf.source_license }}){% else %}Closed-access package · {% if paper_export.pdf_status == "pdf_unavailable" %}The licensed PDF could not be retrieved or read.{% else %}No PDF with a confirmed redistribution licence was found.{% endif %}{% endif %}</p>{% endif %}
 <nav class="toc" aria-label="Contents"><ol>{% for a, l, c in toc %}<li{% if c %} class="{{ c }}"{% endif %}><a href="#{{ a }}">{{ l }}</a></li>{% endfor %}</ol></nav>
 </header>

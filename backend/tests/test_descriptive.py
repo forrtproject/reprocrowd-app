@@ -1,0 +1,934 @@
+"""Tests for the opt-in Track A descriptive reproducibility check (descriptive.json)."""
+import hashlib
+import json
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from reprocrowd import cli, descriptive, report, zenodo
+from reprocrowd.config import LlmProfile, settings
+from reprocrowd.errors import ApiError
+from reprocrowd.package import Package
+from test_api import problem
+from test_jobs import wait
+from test_original_code_e2e import confined, one, pkg_a  # noqa: F401
+from test_run import package_with_targets
+
+FAKE_LLM = str(Path(__file__).parent / "fake_llm.py")
+FIXTURE_DIR = Path(__file__).parent / "fixtures" / "descriptive"
+
+
+def _add_fake_profiles(monkeypatch):
+    for mode in ("ok", "badschema", "badref", "badpath", "badline", "nonverbatim", "leakline", "crossfile", "structured"):
+        prof = LlmProfile(
+            argv=[sys.executable, FAKE_LLM, mode],
+            model=f"fake-{mode}",
+            effort="low",
+            timeout_s=30,
+            output="claude-json" if mode == "structured" else "text",
+            json_schema_argv=["--json-schema", "{schema}"] if mode == "structured" else [],
+        )
+        monkeypatch.setitem(settings().llm_profiles, f"desc-{mode}", prof)
+
+
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _add_paper(client, p: str):
+    ft = client.post(p + "/fulltexts", json={"path": str(FIXTURE_DIR / "paper.jats.xml")})
+    assert ft.status_code == 201, ft.text
+    ex = client.post(p + "/extractions", json={"method": "parse", "fulltext": ft.json()["name"]})
+    assert ex.status_code == 201, ex.text
+    return ex.json()["name"]
+
+
+def _or_target(extraction: str = "ex-paper-jats"):
+    return {"type": "number", "description": "Adjusted OR", "expected": "0.42", "refs": [{"extraction": extraction, "id": "sec3.p1.s1"}]}
+
+
+def _create_track_a_fixture_pkg(client, tmp_path: Path, name: str = "desc-pkg", *, add_script: bool = True, add_paper: bool = True):
+    folder = tmp_path / name
+    r = client.post("/v1/packages", json={"path": str(folder), "track": "original_code"})
+    assert r.status_code == 201, r.text
+    pkg_id = r.json()["id"]
+    p = f"/v1/packages/{pkg_id}"
+    if add_paper:
+        _add_paper(client, p)
+    if add_script:
+        inp = client.post(p + "/inputs", json={"path": str(FIXTURE_DIR / "analysis.R"), "role": "code"})
+        assert inp.status_code == 201, inp.text
+    return pkg_id, folder, p
+
+
+def _spec_with_license(client, p: str, redistribution_allowed: str = "yes", entrypoints: list[dict] | None = None):
+    spec = {
+        "source_bundle": {
+            "license_info": {
+                "declared_license": "MIT" if redistribution_allowed == "yes" else None,
+                "redistribution_allowed": redistribution_allowed,
+            }
+        },
+        "entrypoints": entrypoints or [],
+        "mappings": [],
+        "blockers": [],
+    }
+    r = client.put(p + "/original-code", json=spec)
+    assert r.status_code in (200, 201), r.text
+    return r.json()
+
+
+def test_track_b_refused_and_missing_inputs_refused(client, pkg, tmp_path):
+    # Track B returns 409 track_mismatch on every descriptive endpoint.
+    package_with_targets(client, pkg)
+    pb = f"/v1/packages/{pkg}"
+    problem(client.get(pb + "/descriptive"), 409, "track_mismatch")
+    problem(client.post(pb + "/descriptive:preview", json={}), 409, "track_mismatch")
+    problem(client.put(pb + "/descriptive", json={}), 409, "track_mismatch")
+    problem(client.delete(pb + "/descriptive"), 409, "track_mismatch")
+
+    # Track A without scripts -> 409 descriptive_inputs_missing
+    _, _, p_no_code = _create_track_a_fixture_pkg(client, tmp_path, "no-code", add_script=False, add_paper=True)
+    problem(client.post(p_no_code + "/descriptive:preview", json={}), 409, "descriptive_inputs_missing")
+    problem(client.put(p_no_code + "/descriptive", json={}), 409, "descriptive_inputs_missing")
+
+    # Track A without paper -> 409 descriptive_inputs_missing
+    _, _, p_no_paper = _create_track_a_fixture_pkg(client, tmp_path, "no-paper", add_script=True, add_paper=False)
+    problem(client.post(p_no_paper + "/descriptive:preview", json={}), 409, "descriptive_inputs_missing")
+    problem(client.put(p_no_paper + "/descriptive", json={}), 409, "descriptive_inputs_missing")
+
+
+def test_pre_report_never_run_track_a_and_later_report(client, tmp_path, monkeypatch):
+    """PUT /descriptive works on a never-run Track A package without original_code.json or report.html,
+    and a subsequent PUT /report automatically embeds it."""
+    _add_fake_profiles(monkeypatch)
+    _, root, p = _create_track_a_fixture_pkg(client, tmp_path, "never-run")
+
+    # Absent before running
+    problem(client.get(p + "/descriptive"), 404, "not_found")
+
+    # Preview works with no report, no run, no original_code.json
+    pv = client.post(p + "/descriptive:preview", json={"instructions": "Check covariates carefully."})
+    assert pv.status_code == 200, pv.text
+    prompt = pv.json()["prompt"]
+    assert "### Script: inputs/analysis.R" in prompt
+    assert "hospitalised ~ vaccinated + age_c + sex + ethnicity" in prompt
+    assert "Check covariates carefully." in prompt
+    assert "interpretive assessment" not in prompt.lower()
+    assert not (root / "descriptive.json").exists()
+
+    # PUT /descriptive succeeds (201), in_report is False, quotes withheld (no original_code.json -> unknown licence)
+    r = client.put(p + "/descriptive", json={"profile": "desc-ok"})
+    assert r.status_code == 201 and r.headers["location"] == f"{p}/descriptive", r.text
+    view = r.json()
+    assert view["stale"] is False and view["stale_reason"] is None and view["in_report"] is False
+    d = view["descriptive"]
+    assert d["policy"] == "reprocrowd-descriptive/1"
+    assert d["taxonomy"] == "cummins-elson-devito-2026"
+    assert d["basis"]["code_quotes"] == "withheld"
+    assert d["coverage"]["complete"] is True
+    assert d["counts"] == {"consistent": 0, "differs": 1, "not_found_in_code": 1, "unclear": 0}
+    assert [a["id"] for a in d["reported_analyses"]] == ["D01", "D02"]
+    assert d["reported_analyses"][0]["status"] == "differs"
+    assert d["reported_analyses"][0]["differing_dimensions"] == ["variable", "inference"]
+    assert d["reported_analyses"][1]["status"] == "not_found_in_code"
+    assert [c["id"] for c in d["code_only"]] == ["C01"]
+    # Verbatim checked, quote withheld because licence is unknown
+    c_ev = d["reported_analyses"][0]["code_evidence"][0]
+    assert c_ev["verbatim"] is True and c_ev["quote"] is None and c_ev["sha256"].startswith("sha256:")
+
+    # Saving original_code.json with a blocker (licence still unknown) does NOT make descriptive.json stale!
+    assert client.post(p + "/targets", json=_or_target()).status_code == 201
+    _spec_with_license(client, p, redistribution_allowed="unknown")
+    r_spec = client.put(p + "/original-code", json={
+        "source_bundle": {"license_info": {"redistribution_allowed": "unknown"}},
+        "entrypoints": [{"id": "E01", "path": "inputs/analysis.R", "runner": "r_script"}],
+        "mappings": [],
+        "blockers": [{"code": "private_data", "detail": "Patient cohort cannot be shared", "target_ids": ["T001"]}],
+    })
+    assert r_spec.status_code in (200, 201), r_spec.text
+
+    # Still current after saving original_code.json!
+    g = client.get(p + "/descriptive")
+    assert g.status_code == 200 and g.json()["stale"] is False and g.json()["in_report"] is False
+
+    # Now create the blocked report: it picks up descriptive.json automatically!
+    rep = client.put(p + "/report", json={})
+    assert rep.status_code == 201, rep.text
+    assert rep.json()["descriptive"] == "descriptive.json" and rep.json()["descriptive_stale"] is False
+    g2 = client.get(p + "/descriptive").json()
+    assert g2["stale"] is False and g2["in_report"] is True
+    html = (root / "report.html").read_text()
+    assert 'id="descriptive-reproducibility"' in html
+    assert "quote withheld (licence)" in html
+    assert "<script>alert(1)</script>" not in html
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
+    # Long multi-paragraph / bulleted summary (>500 chars) is preserved intact and rendered as list HTML.
+    assert len(d["summary"]) > 500
+    assert '<p class="listhead">Key findings</p>\n<ul><li>Region covariate is omitted from the model formula.</li>' in html
+    assert client.get(p + "/validation").json()["valid"] is True
+
+
+def test_quote_withholding_and_freetext_redaction_and_license_change(client, tmp_path, monkeypatch):
+    """Quotes are stored only when redistribution_allowed == 'yes'; otherwise withheld and >=30-char script lines
+    copied into prose are redacted. Changing licence between yes and non-yes invalidates descriptive.json."""
+    _add_fake_profiles(monkeypatch)
+    _, root, p = _create_track_a_fixture_pkg(client, tmp_path, "quote-policy")
+    # Add target + blocked spec so we can render report.html and archive
+    assert client.post(p + "/targets", json=_or_target()).status_code == 201
+    client.put(p + "/original-code", json={
+        "source_bundle": {"license_info": {"redistribution_allowed": "restricted"}},
+        "entrypoints": [{"id": "E01", "path": "inputs/analysis.R", "runner": "r_script"}],
+        "mappings": [],
+        "blockers": [{"code": "private_data", "detail": "Private", "target_ids": ["T001"]}],
+    })
+    assert client.put(p + "/report", json={}).status_code == 201
+
+    # Run with leakline mode while redistribution_allowed == "restricted": leaked >=30-char script line must be redacted!
+    r = client.put(p + "/descriptive", json={"profile": "desc-leakline"})
+    assert r.status_code == 201, r.text
+    d = r.json()["descriptive"]
+    assert d["basis"]["code_quotes"] == "withheld"
+    assert "[code not shown]" in d["summary"]
+    assert "[code not shown]" in d["reported_analyses"][0]["dimensions"][0]["code_does"]
+    # Ensure the leaked script line is in neither descriptive.json nor report.html
+    first_long = next(line.strip() for line in (FIXTURE_DIR / "analysis.R").read_text().splitlines() if len(" ".join(line.split())) >= 30)
+    assert first_long not in (root / "descriptive.json").read_text()
+    assert first_long not in (root / "report.html").read_text()
+    # Every stored code quote is null
+    assert all(ev["quote"] is None for a in d["reported_analyses"] for ev in a["code_evidence"])
+
+    # Switch licence to "yes": existing withheld descriptive.json becomes stale -> regenerate includes quotes!
+    client.put(p + "/original-code", json={
+        "source_bundle": {"license_info": {"declared_license": "MIT", "redistribution_allowed": "yes"}},
+        "entrypoints": [{"id": "E01", "path": "inputs/analysis.R", "runner": "r_script"}],
+        "mappings": [],
+        "blockers": [{"code": "private_data", "detail": "Private", "target_ids": ["T001"]}],
+    })
+    assert client.get(p + "/descriptive").json()["stale"] is True
+    assert client.put(p + "/report", json={}).status_code == 200  # refreshes report for new original_code.json
+    r2 = client.put(p + "/descriptive", json={"profile": "desc-ok"})
+    assert r2.status_code == 200, r2.text
+    d2 = r2.json()["descriptive"]
+    assert d2["basis"]["code_quotes"] == "included"
+    assert d2["reported_analyses"][0]["code_evidence"][0]["quote"] is not None
+    assert "quote withheld (licence)" not in (root / "report.html").read_text()
+
+    # Tighten licence back to "no": descriptive.json becomes stale, report strips it on serve, archive refuses!
+    client.put(p + "/original-code", json={
+        "source_bundle": {"license_info": {"redistribution_allowed": "no"}},
+        "entrypoints": [{"id": "E01", "path": "inputs/analysis.R", "runner": "r_script"}],
+        "mappings": [],
+        "blockers": [{"code": "private_data", "detail": "Private", "target_ids": ["T001"]}],
+    })
+    assert client.put(p + "/report", json={}).status_code == 200
+    assert client.get(p + "/descriptive").json()["stale"] is True
+    assert "Descriptive reproducibility · out of date" in client.get(p + "/report").text
+    problem(client.put(p + "/archive", json={}), 409, "report_stale")
+
+
+def test_full_track_a_run_coexistence_with_interpretation_and_isolation(pkg_a, tmp_path, monkeypatch, confined):  # noqa: F811
+    """Descriptive check coexists with interpretation.json, survives re-runs / report regeneration / entrypoint
+    reordering, and never modifies comparison.json, verdict.json, or interpretation.json."""
+    _add_fake_profiles(monkeypatch)
+    p = one(confined, pkg_a, tmp_path, 1.23, "1.23")
+    root = pkg_a.root
+    client = confined
+    _add_paper(client, p)
+    # Add a second script via API so we can test entrypoint reordering and used-toggle staleness
+    extra = tmp_path / "helper.py"
+    extra.write_text("# Helper script\nx = 1 + 1\n")
+    inp_extra = client.post(p + "/inputs", json={"path": str(extra), "role": "code"})
+    assert inp_extra.status_code == 201, inp_extra.text
+    extra_name = inp_extra.json()[0]["name"]
+    assert client.put(p + "/report", json={}).status_code == 201
+
+    # Generate both interpretation and descriptive check
+    assert client.put(p + "/interpretation", json={}).status_code == 201
+    cmp_sha = _sha(root / "comparison.json")
+    ver_sha = _sha(root / "verdict.json")
+    int_sha = _sha(root / "interpretation.json")
+
+    r_desc = client.put(p + "/descriptive", json={"profile": "desc-structured"})
+    assert r_desc.status_code == 201 and r_desc.json()["in_report"] is True, r_desc.text
+    assert r_desc.json()["descriptive"]["provenance"]["profile"] == "desc-structured"
+
+    # Deterministic files + interpretation.json are byte-identical!
+    assert _sha(root / "comparison.json") == cmp_sha
+    assert _sha(root / "verdict.json") == ver_sha
+    assert _sha(root / "interpretation.json") == int_sha
+
+    # Both sections appear in report.html!
+    html = (root / "report.html").read_text()
+    assert report.shown_interpretation(html) is not None
+    assert report.shown_descriptive(html) is not None
+
+    # Regenerating and deleting interpretation.json MUST preserve the descriptive section in report.html!
+    assert client.put(p + "/interpretation", json={}).status_code == 200
+    assert report.shown_descriptive((root / "report.html").read_text()) == r_desc.json()["descriptive"]["provenance"]["llm_call_id"]
+    assert client.delete(p + "/interpretation").status_code == 204
+    assert report.shown_interpretation((root / "report.html").read_text()) is None
+    assert report.shown_descriptive((root / "report.html").read_text()) == r_desc.json()["descriptive"]["provenance"]["llm_call_id"]
+
+    # Reordering entrypoints in original_code.json does NOT invalidate descriptive.json (order-independent code_sha256).
+    spec = client.get(p + "/original-code").json()
+    extra_rel = inp_extra.json()[0]["path"]
+    spec["entrypoints"].append({"id": "E02", "path": extra_rel, "runner": "python_script"})
+    assert client.put(p + "/original-code", json=spec).status_code == 200
+    spec["entrypoints"] = list(reversed(spec["entrypoints"]))
+    assert client.put(p + "/original-code", json=spec).status_code == 200
+    assert client.get(p + "/descriptive").json()["stale"] is False
+
+    # Re-running the Track A code and regenerating the report leaves descriptive.json CURRENT!
+    assert wait(client, pkg_a.id, client.post(p + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
+    assert client.get(p + "/descriptive").json()["stale"] is False
+    rep2 = client.put(p + "/report", json={})
+    assert rep2.status_code == 200 and rep2.json()["descriptive"] == "descriptive.json" and rep2.json()["descriptive_stale"] is False
+    assert client.get(p + "/descriptive").json()["in_report"] is True
+
+    # Shareable archive leaves out local-only descriptive.json and omits the descriptive section from archived report.html,
+    # while keeping the working descriptive.json and working report.html (and recording CC-BY-4.0 in working licenses.json).
+    arc = client.put(p + "/archive", json={})
+    assert arc.status_code == 201, arc.text
+    with zipfile.ZipFile(root / arc.json()["path"]) as z:
+        assert "descriptive.json" not in z.namelist()
+        assert b"LLM-assisted descriptive reproducibility check" not in z.read("report.html")
+        assert b'id="descriptive-reproducibility"' not in z.read("report.html")
+    assert (root / "descriptive.json").is_file()
+    working_lic = json.loads((root / "licenses.json").read_text())
+    assert "opt-in assessments" in working_lic["rules"]["quotes"]
+    desc_lic = next(f for f in working_lic["files"] if f["path"] == "descriptive.json")
+    assert desc_lic["kind"] == "report" and desc_lic["rights"] == "ours" and desc_lic["license"] == "CC-BY-4.0"
+    assert "authors' scripts" in desc_lic["note"]
+
+    # Toggling an input script's `used` flag makes descriptive.json stale; restoring it makes it current again
+    assert client.patch(f"{p}/inputs/{extra_name}", json={"used": False}).status_code == 200
+    assert client.get(p + "/descriptive").json()["stale"] is True
+    assert client.patch(f"{p}/inputs/{extra_name}", json={"used": True}).status_code == 200
+    assert client.get(p + "/descriptive").json()["stale"] is False
+
+    # Replacing descriptive.json after archiving makes GET /archive refuse archive_stale
+    assert client.put(p + "/descriptive", json={"profile": "desc-ok"}).status_code == 200
+    problem(client.get(p + "/archive"), 409, "archive_stale")
+
+    # Deleting descriptive.json removes it, strips report.html, and leaves deterministic files untouched
+    cmp_sha2, ver_sha2 = _sha(root / "comparison.json"), _sha(root / "verdict.json")
+    assert client.delete(p + "/descriptive").status_code == 204
+    assert not (root / "descriptive.json").exists()
+    assert report.shown_descriptive((root / "report.html").read_text()) is None
+    assert _sha(root / "comparison.json") == cmp_sha2
+    assert _sha(root / "verdict.json") == ver_sha2
+    problem(client.get(p + "/descriptive"), 404, "not_found")
+
+
+def test_grounding_errors_crossfile_and_nonverbatim(client, tmp_path, monkeypatch):
+    _add_fake_profiles(monkeypatch)
+    _, root, p = _create_track_a_fixture_pkg(client, tmp_path, "grounding")
+    # Add a second script for the crossfile test
+    second = tmp_path / "other.R"
+    second.write_text("# Totally different script\ny <- mean(c(1, 2, 3))\n")
+    assert client.post(p + "/inputs", json={"path": str(second), "role": "code"}).status_code == 201
+
+    # Schema and reference errors refuse with 422 llm_output_invalid
+    for mode, stage in (("badschema", "schema"), ("badref", "references"), ("badpath", "references"), ("badline", "references")):
+        r = client.put(p + "/descriptive", json={"profile": f"desc-{mode}"})
+        data = problem(r, 422, "llm_output_invalid")
+        assert data["stage"] == stage, (mode, data)
+    assert not (root / "descriptive.json").exists()
+
+    # Cross-file quote (line 1 of script 2 with quote copied from script 1) MUST be verbatim=False!
+    r_cross = client.put(p + "/descriptive", json={"profile": "desc-crossfile"})
+    assert r_cross.status_code == 201, r_cross.text
+    c_ev = r_cross.json()["descriptive"]["reported_analyses"][0]["code_evidence"][0]
+    assert c_ev["path"] == "inputs/other.R" and c_ev["verbatim"] is False
+
+    # Non-verbatim quotes are stored with verbatim=False and labelled in report.html
+    assert client.post(p + "/targets", json=_or_target()).status_code == 201
+    client.put(p + "/original-code", json={
+        "source_bundle": {"license_info": {"declared_license": "MIT", "redistribution_allowed": "yes"}},
+        "entrypoints": [], "mappings": [],
+        "blockers": [{"code": "private_data", "detail": "Private", "target_ids": ["T001"]}],
+    })
+    assert client.put(p + "/report", json={}).status_code == 201
+    r_nv = client.put(p + "/descriptive", json={"profile": "desc-nonverbatim"})
+    assert r_nv.status_code == 200, r_nv.text
+    d_nv = r_nv.json()["descriptive"]
+    assert d_nv["reported_analyses"][0]["paper_evidence"][0]["verbatim"] is False
+    assert d_nv["reported_analyses"][0]["code_evidence"][0]["verbatim"] is False
+    html = (root / "report.html").read_text()
+    assert "paraphrased" in html
+    assert "quote not verified verbatim" in html
+
+
+def test_staleness_damaged_file_revision_race_and_zenodo_gate(pkg_a, tmp_path, monkeypatch, confined):  # noqa: F811
+    _add_fake_profiles(monkeypatch)
+    p = one(confined, pkg_a, tmp_path, 1.23, "1.23")
+    root = pkg_a.root
+    client = confined
+    _add_paper(client, p)
+    assert client.put(p + "/report", json={}).status_code == 201
+    assert client.put(p + "/descriptive", json={"profile": "desc-ok"}).status_code == 201
+
+    # 1. Editing an author script makes descriptive.json stale; in_report becomes False; served report withdraws it; archive refuses.
+    script_path = next((root / "inputs").rglob("*.py"))
+    orig_bytes = script_path.read_bytes()
+    script_path.write_text(script_path.read_text() + "\n# edited\n")
+    g = client.get(p + "/descriptive").json()
+    assert g["stale"] is True and g["in_report"] is False and "author scripts" in (g["stale_reason"] or "")
+    assert "Descriptive reproducibility · withdrawn" in client.get(p + "/report").text
+    assert "Descriptive reproducibility · withdrawn" in client.get(p + "/files/report.html").text
+    problem(client.put(p + "/archive", json={}), 409, "report_stale")
+
+    # Restore script -> current again
+    script_path.write_bytes(orig_bytes)
+    assert client.get(p + "/descriptive").json()["stale"] is False
+
+    # 2. Damaged descriptive.json returns 409 descriptive_invalid, does NOT invalidate verdict.json, and can be deleted.
+    (root / "descriptive.json").write_text("{corrupt")
+    problem(client.get(p + "/descriptive"), 409, "descriptive_invalid")
+    v = client.get(p + "/verdict")
+    assert v.status_code == 200 and v.json()["package_status"] != "stale_or_invalid"
+    assert client.delete(p + "/descriptive").status_code == 204
+
+    # 3. Revision race: deletion during generation fails with 409 descriptive_changed and writes nothing.
+    assert client.put(p + "/descriptive", json={"profile": "desc-ok"}).status_code == 201
+    orig_run = descriptive.llm.run
+
+    def _race_run(*args, **kwargs):
+        res = orig_run(*args, **kwargs)
+        # Simulate another request removing descriptive.json while the model was running
+        descriptive.delete(pkg_a)
+        return res
+
+    monkeypatch.setattr(descriptive.llm, "run", _race_run)
+    problem(client.put(p + "/descriptive", json={"profile": "desc-ok"}), 409, "descriptive_changed")
+    assert not (root / "descriptive.json").exists()
+    monkeypatch.setattr(descriptive.llm, "run", orig_run)
+
+    # 4. Zenodo publish gate: changing/removing descriptive.json after draft creation invalidates the archive and refuses publish_deposit.
+    pkg_obj = pkg_a
+    with pkg_obj.edit() as m:
+        m.reprocrowd.identifiers["doi"] = "10.1234/test-desc"
+    assert client.put(p + "/descriptive", json={"profile": "desc-ok"}).status_code == 201
+    assert client.put(p + "/archive", json={}).status_code in (200, 201)
+    from reprocrowd.schemas.common import now
+    from reprocrowd.schemas.manifest import ZenodoCreator, ZenodoDeposit
+
+    dep = ZenodoDeposit(
+        id="zen-12345678",
+        server=zenodo.server(True)[0],
+        sandbox=True,
+        deposition_id=42,
+        status="draft",
+        title="Test",
+        url="https://sandbox.zenodo.org/deposit/42",
+        file="pkg.zip",
+        sha256="a" * 64,
+        archive_sha256=pkg_obj.load().reprocrowd.archive.sha256,
+        creators=[ZenodoCreator(name="Doe, Jane")],
+        created_at=now(),
+    )
+    with pkg_obj.edit() as m:
+        m.reprocrowd.deposits.append(dep)
+    assert client.delete(p + "/descriptive").status_code == 204
+    with pytest.raises(ApiError) as exc:
+        zenodo.publish_deposit(pkg_obj, dep.id, "fake-token")
+    assert exc.value.code == "archive_stale"
+
+
+def test_notebook_cell_mapping_budget_omission_and_plain_fulltext(client, tmp_path, monkeypatch):
+    """Notebooks map L<n> to cell + cell-local line; oversized scripts are omitted with coverage.complete=False;
+    plain fulltext markdown works when no structured extractions exist; non-executable languages (.sas) are inspected."""
+    _add_fake_profiles(monkeypatch)
+    folder = tmp_path / "nb-pkg"
+    r = client.post("/v1/packages", json={"path": str(folder), "track": "original_code"})
+    assert r.status_code == 201
+    pkg_id = r.json()["id"]
+    p = f"/v1/packages/{pkg_id}"
+
+    # Plain markdown fulltext (no structured extractions)
+    md = tmp_path / "paper.md"
+    md.write_text("# Methods\nWe fitted a logistic regression predicting hospitalisation from vaccination, age, and region at alpha = .05.\n")
+    ft = client.post(p + "/fulltexts", json={"path": str(md)})
+    assert ft.status_code == 201, ft.text
+
+    # Notebook with markdown cell, 2 code cells, and fake base64 output (must NOT leak into prompt)
+    nb_path = tmp_path / "analysis.ipynb"
+    nb = {
+        "nbformat": 4,
+        "nbformat_minor": 5,
+        "metadata": {"kernelspec": {"language": "python"}},
+        "cells": [
+            {"cell_type": "markdown", "source": ["# Markdown prose that must be ignored\n"]},
+            {
+                "cell_type": "code",
+                "source": ["import statsmodels.api as sm\n", "model = sm.Logit(y, X).fit()\n"],
+                "outputs": [{"output_type": "display_data", "data": {"image/png": "BASE64_OUTPUT_BLOB_SHOULD_NOT_APPEAR"}}],
+            },
+            {
+                "cell_type": "code",
+                "source": ["significant = model.pvalues < 0.01\n", "print(significant)\n"],
+                "outputs": [],
+            },
+        ],
+    }
+    nb_path.write_text(json.dumps(nb))
+    assert client.post(p + "/inputs", json={"path": str(nb_path), "role": "code"}).status_code == 201
+
+    # Add a SAS script (unsupported runtime, but SHOULD be inspected by descriptive check!)
+    sas_path = tmp_path / "extra.sas"
+    sas_path.write_text("proc logistic data=cohort; model hospitalised = vaccinated age; run;\n")
+    assert client.post(p + "/inputs", json={"path": str(sas_path), "role": "code"}).status_code == 201
+
+    # Add an oversized R script (> 80,000 chars) -> omitted cleanly, setting coverage.complete = False
+    huge_path = tmp_path / "huge.R"
+    huge_path.write_text("# big generated script\n" + ("x <- 1234567890\n" * 6000))
+    assert client.post(p + "/inputs", json={"path": str(huge_path), "role": "code"}).status_code == 201
+
+    # Add a CSV data file -> MUST NOT be sent
+    csv_path = tmp_path / "secret_patients.csv"
+    csv_path.write_text("patient_id,name\n1,Alice\n")
+    assert client.post(p + "/inputs", json={"path": str(csv_path), "role": "data"}).status_code == 201
+
+    pv = client.post(p + "/descriptive:preview", json={}).json()["prompt"]
+    assert "### Script: inputs/analysis.ipynb" in pv
+    assert "### Script: inputs/extra.sas" in pv
+    assert "BASE64_OUTPUT_BLOB_SHOULD_NOT_APPEAR" not in pv
+    assert "Markdown prose that must be ignored" not in pv
+    assert "secret_patients.csv" not in pv
+    assert "inputs/huge.R" in pv  # listed in coverage summary as omitted
+
+    res = client.put(p + "/descriptive", json={"profile": "desc-ok"})
+    assert res.status_code == 201, res.text
+    d = res.json()["descriptive"]
+    assert d["coverage"]["complete"] is False
+    assert any(o["path"] == "inputs/huge.R" for o in d["coverage"]["omitted"])
+    assert any(s["path"] == "inputs/extra.sas" and s["language"] == "sas" for s in d["coverage"]["scripts"])
+    # Notebook citations mapped to 1-based notebook cell index (cell 1 is markdown, so code cells are 2 and 3) + line within cell.
+    c1 = d["reported_analyses"][0]["code_evidence"][0]
+    assert c1["path"] == "inputs/analysis.ipynb" and c1["cell"] == 2 and c1["line_start"] == 1
+    c_only = d["code_only"][0]["code_evidence"][0]
+    assert c_only["path"] == "inputs/analysis.ipynb" and c_only["cell"] == 3 and c_only["line_start"] == 2
+    # Plain fulltext paper evidence has extraction=None, passage=None
+    p_ev = d["reported_analyses"][0]["paper_evidence"][0]
+    assert p_ev["extraction"] is None and p_ev["passage"] is None
+
+
+def test_cli_descriptive_commands(client, tmp_path, monkeypatch):
+    _add_fake_profiles(monkeypatch)
+    pkg_id, _, _ = _create_track_a_fixture_pkg(client, tmp_path, "cli-desc")
+
+    def fake_call(method, path, body=None, **_kw):
+        r = client.request(method, "/v1" + path, json=body)
+        assert r.status_code < 400, r.text
+        return None if r.status_code == 204 else r.json()
+
+    monkeypatch.setattr(cli, "call", fake_call)
+    runner = CliRunner()
+
+    r_prev = runner.invoke(cli.app, ["descriptive", "preview", pkg_id])
+    assert r_prev.exit_code == 0 and "inputs/analysis.R" in r_prev.output
+
+    r_run = runner.invoke(cli.app, ["descriptive", "run", pkg_id, "--profile", "desc-ok"])
+    assert r_run.exit_code == 0 and "reprocrowd-descriptive/1" in r_run.output
+
+    r_show = runner.invoke(cli.app, ["descriptive", "show", pkg_id])
+    assert r_show.exit_code == 0 and "D01 (differs [variable, inference])" in r_show.output and "C01" in r_show.output
+
+    r_json = runner.invoke(cli.app, ["descriptive", "show", pkg_id, "--json"])
+    assert r_json.exit_code == 0 and json.loads(r_json.output)["descriptive"]["policy"] == "reprocrowd-descriptive/1"
+
+    r_rm = runner.invoke(cli.app, ["descriptive", "rm", pkg_id])
+    assert r_rm.exit_code == 0
+
+
+def _custom_profile(monkeypatch, name: str, payload: dict):
+    script = f"import sys; sys.stdin.read(); print({json.dumps(json.dumps(payload))})"
+    monkeypatch.setitem(
+        settings().llm_profiles,
+        name,
+        LlmProfile(argv=[sys.executable, "-c", script], model=f"custom-{name}", effort="low", timeout_s=30, output="text"),
+    )
+
+
+def test_section_prioritization_under_paper_budget(client, tmp_path, monkeypatch):
+    """Plural/compound Methods & Results headings get tier 0, Backmatter gets tier 3, and over-budget papers keep Methods/Results ahead of Intro/References."""
+    for heading in ("Method", "Methods", "Materials and Methods", "Participants", "Measures", "Statistical analysis", "Results", "Sensitivity analyses", "Preregistration", "Appendices"):
+        assert descriptive._section_tier(heading) == 0, heading
+    for heading in ("References", "Acknowledgments", "Acknowledgements", "Conflicts of interest", "Declarations", "Author contributions", "Data availability", "Funding"):
+        assert descriptive._section_tier(heading) == 3, heading
+    for heading in ("Introduction", "Background", "Discussion"):
+        assert descriptive._section_tier(heading) == 2, heading
+
+    # Build a synthetic extraction whose Introduction + References blow past a tight budget while Methods & Results fit.
+    _, root, p = _create_track_a_fixture_pkg(client, tmp_path, "budget-paper", add_paper=False)
+    jats = tmp_path / "big_paper.jats.xml"
+    intro_filler = " ".join(f"Background filler sentence number {i} discusses broad literature context." for i in range(60))
+    refs_filler = " ".join(f"Reference entry number {i} Author et al. Journal of Examples 2020." for i in range(60))
+    jats.write_text(
+        f"""<article><front><article-meta><title-group><article-title>Budget Test</article-title></title-group></article-meta></front>
+        <body>
+          <sec id="s1"><title>Introduction</title><p>{intro_filler}</p></sec>
+          <sec id="s2"><title>Materials and Methods</title><p>Participants completed the primary logistic regression model adjusting for age and region.</p></sec>
+          <sec id="s3"><title>Results</title><p>Vaccination reduced hospitalisation with adjusted OR = 0.42.</p></sec>
+          <sec id="s4"><title>References</title><p>{refs_filler}</p></sec>
+        </body></article>""",
+        encoding="utf-8",
+    )
+    ft = client.post(p + "/fulltexts", json={"path": str(jats)})
+    assert ft.status_code == 201, ft.text
+    ex = client.post(p + "/extractions", json={"method": "parse", "fulltext": ft.json()["name"]})
+    assert ex.status_code == 201, ex.text
+
+    monkeypatch.setattr(descriptive, "_PAPER_BUDGET", 1_600)
+    pv = client.post(p + "/descriptive:preview", json={})
+    assert pv.status_code == 200, pv.text
+    prompt = pv.json()["prompt"]
+    assert "Materials and Methods" in prompt and "primary logistic regression model" in prompt
+    assert "Results" in prompt and "adjusted OR = 0.42" in prompt
+    assert "Background filler sentence" not in prompt
+    assert "Reference entry number" not in prompt
+
+    # Also check coverage callout wording when ONLY the paper is excerpted (no scripts omitted): must NOT claim "uninspected script".
+    assert client.post(p + "/targets", json={"type": "number", "description": "OR", "expected": "0.42", "refs": [{"extraction": ex.json()["name"], "id": "sec3.p1.s1"}]}).status_code == 201
+    client.put(p + "/original-code", json={
+        "source_bundle": {"license_info": {"redistribution_allowed": "unknown"}},
+        "entrypoints": [{"id": "E01", "path": "inputs/analysis.R", "runner": "r_script"}],
+        "mappings": [],
+        "blockers": [{"code": "private_data", "detail": "Private", "target_ids": ["T001"]}],
+    })
+    assert client.put(p + "/report", json={}).status_code == 201
+    _add_fake_profiles(monkeypatch)
+    r = client.put(p + "/descriptive", json={"profile": "desc-ok"})
+    assert r.status_code == 201, r.text
+    d = r.json()["descriptive"]
+    assert d["coverage"]["paper_complete"] is False and d["coverage"]["omitted"] == [] and d["coverage"]["complete"] is False
+    html = (root / "report.html").read_text()
+    assert "the paper text was excerpted to fit the prompt budget" in html
+    assert "may reflect an uninspected script" not in html
+    assert "may live in an omitted script" not in html
+
+
+def test_notebook_cross_cell_citation_rejected_and_marker_excluded(client, tmp_path, monkeypatch):
+    """Cross-cell notebook citations are refused at references stage; synthetic # --- cell k --- markers never verify as verbatim."""
+    folder = tmp_path / "nb-cross"
+    pkg_id = client.post("/v1/packages", json={"path": str(folder), "track": "original_code"}).json()["id"]
+    p = f"/v1/packages/{pkg_id}"
+    md = tmp_path / "p.md"
+    md.write_text("# Methods\nWe ran a linear model predicting outcome y from predictor x.\n")
+    assert client.post(p + "/fulltexts", json={"path": str(md)}).status_code == 201
+
+    nb_path = tmp_path / "nb.ipynb"
+    nb_path.write_text(json.dumps({
+        "nbformat": 4, "nbformat_minor": 5, "metadata": {},
+        "cells": [
+            {"cell_type": "markdown", "source": ["# Intro\n"]},
+            {"cell_type": "code", "source": ["x = 1\n", "y = x + 2\n"], "outputs": []},
+            {"cell_type": "code", "source": ["z = y * 3\n", "print(z)\n"], "outputs": []},
+        ],
+    }))
+    assert client.post(p + "/inputs", json={"path": str(nb_path), "role": "code"}).status_code == 201
+    # Rendered lines: L1="# --- cell 2 ---", L2="x = 1", L3="y = x + 2", L4="# --- cell 3 ---", L5="z = y * 3", L6="print(z)"
+
+    def make_payload(line_start: int, line_end: int, quote: str) -> dict:
+        return {
+            "summary": "Notebook test summary.",
+            "reported_analyses": [{
+                "title": "Main model",
+                "paper_description": "Linear model of y on x.",
+                "found_in_code": True,
+                "summary": "Consistent.",
+                "dimensions": [{"dimension": "test", "status": "consistent", "paper_says": "Linear model", "code_does": "Computes y from x"}],
+                "paper_evidence": [{"extraction": None, "passage": None, "quote": "We ran a linear model predicting outcome y from predictor x."}],
+                "code_evidence": [{"path": "inputs/nb.ipynb", "line_start": line_start, "line_end": line_end, "quote": quote}],
+            }],
+            "code_only": [],
+        }
+
+    # Cross-cell range (L2-L5 spans cell 2 and cell 3) -> 422 llm_output_invalid (references)
+    _custom_profile(monkeypatch, "nb-cross", make_payload(2, 5, "x = 1"))
+    data = problem(client.put(p + "/descriptive", json={"profile": "nb-cross"}), 422, "llm_output_invalid")
+    assert data["stage"] == "references" and any("one code cell" in e for e in data["errors"])
+
+    # Marker-only range (L1-L1) -> 422 llm_output_invalid (references)
+    _custom_profile(monkeypatch, "nb-marker-only", make_payload(1, 1, "# --- cell 2 ---"))
+    data2 = problem(client.put(p + "/descriptive", json={"profile": "nb-marker-only"}), 422, "llm_output_invalid")
+    assert data2["stage"] == "references"
+
+    # Range starting on marker (L1-L2) with quote copying the marker -> marker is NOT in cited_slice so verbatim is False!
+    _custom_profile(monkeypatch, "nb-marker-quote", make_payload(1, 2, "# --- cell 2 ---"))
+    r_ok = client.put(p + "/descriptive", json={"profile": "nb-marker-quote"})
+    assert r_ok.status_code == 201, r_ok.text
+    ev = r_ok.json()["descriptive"]["reported_analyses"][0]["code_evidence"][0]
+    assert ev["cell"] == 2 and ev["line_start"] == 1 and ev["line_end"] == 1 and ev["verbatim"] is False
+
+
+def test_row_status_derivation_consistent_and_unclear(client, tmp_path, monkeypatch):
+    """Backend derives consistent (all dims consistent), unclear (any unclear or no dims on found_in_code=True), differs, and not_found_in_code."""
+    _, _, p = _create_track_a_fixture_pkg(client, tmp_path, "derive-status")
+    _custom_profile(monkeypatch, "derive-all", {
+        "summary": "All four row statuses.",
+        "reported_analyses": [
+            {
+                "title": "Consistent analysis",
+                "paper_description": "Logistic model.",
+                "found_in_code": True,
+                "summary": "All checked dimensions match.",
+                "dimensions": [
+                    {"dimension": "test", "status": "consistent", "paper_says": "Logistic", "code_does": "Logistic"},
+                    {"dimension": "sample", "status": "consistent", "paper_says": "Adults", "code_does": "Adults"},
+                ],
+                "paper_evidence": [{"extraction": "ex-paper-jats", "passage": "sec1.p1.s1", "quote": "We fitted a logistic regression"}],
+                "code_evidence": [{"path": "inputs/analysis.R", "line_start": 1, "line_end": 2, "quote": "library(stats)"}],
+            },
+            {
+                "title": "Unclear due to dim",
+                "paper_description": "Subgroup check.",
+                "found_in_code": True,
+                "summary": "One dimension unclear.",
+                "dimensions": [
+                    {"dimension": "test", "status": "consistent", "paper_says": "Logistic", "code_does": "Logistic"},
+                    {
+                        "dimension": "coding", "status": "unclear", "paper_says": "Reference group unspecified", "code_does": "Uses default factor levels",
+                        "paper_evidence": [{"extraction": "ex-paper-jats", "passage": "sec1.p1.s1", "quote": "We fitted a logistic regression"}],
+                    },
+                ],
+                "paper_evidence": [{"extraction": "ex-paper-jats", "passage": "sec1.p1.s1", "quote": "We fitted a logistic regression"}],
+                "code_evidence": [{"path": "inputs/analysis.R", "line_start": 1, "line_end": 2, "quote": "library(stats)"}],
+            },
+            {
+                "title": "Unclear due to empty dims",
+                "paper_description": "Minimal mention.",
+                "found_in_code": True,
+                "summary": "No dimensions assessed.",
+                "dimensions": [],
+                "paper_evidence": [{"extraction": "ex-paper-jats", "passage": "sec1.p1.s1", "quote": "We fitted a logistic regression"}],
+                "code_evidence": [{"path": "inputs/analysis.R", "line_start": 1, "line_end": 2, "quote": "library(stats)"}],
+            },
+        ],
+        "code_only": [],
+    })
+    r = client.put(p + "/descriptive", json={"profile": "derive-all"})
+    assert r.status_code == 201, r.text
+    d = r.json()["descriptive"]
+    assert d["counts"] == {"consistent": 1, "differs": 0, "not_found_in_code": 0, "unclear": 2}
+    assert [a["status"] for a in d["reported_analyses"]] == ["consistent", "unclear", "unclear"]
+    assert "dimension_counts" not in d
+
+
+def test_redaction_all_fields_nonverbatim_paper_quote_path_order_and_rmd_prose(client, tmp_path, monkeypatch):
+    """When quotes are withheld: all prose fields + non-verbatim paper quotes are redacted, redaction runs BEFORE local
+    path stripping, genuine verbatim paper quotes stay intact, and .Rmd markdown prose is NOT falsely redacted."""
+    _, root, p = _create_track_a_fixture_pkg(client, tmp_path, "redact-full", add_script=False)
+
+    # Create an .Rmd file containing both markdown prose (similar to paper text) AND a code chunk with a local-path line.
+    path_code_line = f'setwd("{root}/inputs") # private local author path line'
+    chunk_code_line = "model_fit <- glm(hospitalised ~ vaccinated + age_c + sex, data = df, family = binomial())"
+    rmd_prose_line = "Participants aged 18 or older were included in the cohort after excluding incomplete records."
+    rmd = tmp_path / "analysis.Rmd"
+    rmd.write_text(
+        f"# Analysis Report\n\n{rmd_prose_line}\n\n```{{r setup}}\n{path_code_line}\n{chunk_code_line}\n```\n",
+        encoding="utf-8",
+    )
+    assert client.post(p + "/inputs", json={"path": str(rmd), "role": "code"}).status_code == 201
+
+    _custom_profile(monkeypatch, "redact-probe", {
+        "summary": f"Summary repeats path line: {path_code_line} and keeps Rmd prose: {rmd_prose_line}",
+        "reported_analyses": [{
+            "title": f"Title leaks {chunk_code_line}",
+            "paper_description": f"Paper desc leaks {chunk_code_line}",
+            "found_in_code": True,
+            "summary": f"Row summary leaks {chunk_code_line}",
+            "dimensions": [{
+                "dimension": "variable",
+                "status": "differs",
+                "paper_says": f"Paper says with Rmd prose: {rmd_prose_line}",
+                "code_does": f"Code does leaks {chunk_code_line}",
+                "note": f"Note leaks {path_code_line}",
+                "paper_evidence": [
+                    {"extraction": "ex-paper-jats", "passage": "sec1.p1.s1", "quote": f"Smuggled code in paper quote: {chunk_code_line}"},
+                ],
+                "code_evidence": [{"path": "inputs/analysis.Rmd", "line_start": 6, "line_end": 7, "quote": chunk_code_line}],
+            }],
+            "paper_evidence": [{"extraction": "ex-paper-jats", "passage": "sec2.p1.s1", "quote": "Eligible participants were adults aged 18 years or older."}],
+            "code_evidence": [{"path": "inputs/analysis.Rmd", "line_start": 6, "line_end": 7, "quote": chunk_code_line}],
+        }],
+        "code_only": [{
+            "title": f"Code only title {chunk_code_line}",
+            "kind": "step",
+            "dimension": "sample",
+            "description": f"Code only desc {path_code_line}",
+            "code_evidence": [{"path": "inputs/analysis.Rmd", "line_start": 6, "line_end": 6, "quote": path_code_line}],
+        }],
+    })
+
+    r = client.put(p + "/descriptive", json={"profile": "redact-probe"})
+    assert r.status_code == 201, r.text
+    d = r.json()["descriptive"]
+    stored_text = (root / "descriptive.json").read_text()
+
+    # Neither code line (including the one with pkg.root!) may appear anywhere in descriptive.json
+    assert chunk_code_line not in stored_text
+    assert path_code_line not in stored_text
+    assert "private local author path line" not in stored_text
+
+    # Every leaked prose field AND the non-verbatim paper quote was redacted
+    row = d["reported_analyses"][0]
+    dim = row["dimensions"][0]
+    assert "[code not shown]" in d["summary"]
+    assert "[code not shown]" in row["title"]
+    assert "[code not shown]" in row["paper_description"]
+    assert "[code not shown]" in row["summary"]
+    assert "[code not shown]" in dim["code_does"]
+    assert "[code not shown]" in (dim["note"] or "")
+    assert dim["paper_evidence"][0]["verbatim"] is False and "[code not shown]" in dim["paper_evidence"][0]["quote"]
+    assert "[code not shown]" in d["code_only"][0]["title"]
+    assert "[code not shown]" in d["code_only"][0]["description"]
+
+    # Genuine verbatim paper quote AND .Rmd markdown prose survived untouched!
+    assert row["paper_evidence"][0]["verbatim"] is True and "Eligible participants were adults aged 18 years or older." in row["paper_evidence"][0]["quote"]
+    assert rmd_prose_line in d["summary"]
+    assert rmd_prose_line in dim["paper_says"]
+
+
+def test_symlinks_outside_paths_and_cp1252_stata_script(client, tmp_path, monkeypatch):
+    """Symlinked scripts are omitted cleanly without reading external files; cp1252-encoded .do scripts decode cleanly."""
+    pkg_id, root, p = _create_track_a_fixture_pkg(client, tmp_path, "enc-sym", add_script=False)
+
+    # cp1252 Stata script with non-UTF-8 characters (em-dash \x97, accented é \xe9)
+    do_path = tmp_path / "model.do"
+    do_bytes = "* Analyse d\xe9mographique \x97 mod\xe8le principal\nlogit hospitalised vaccinated age\n".encode("latin-1")
+    do_path.write_bytes(do_bytes)
+    assert client.post(p + "/inputs", json={"path": str(do_path), "role": "code"}).status_code == 201
+
+    # Add a second script, then replace the on-disk file with a symlink pointing outside the package!
+    sym_src = tmp_path / "linked.R"
+    sym_src.write_text("x <- 1\n")
+    assert client.post(p + "/inputs", json={"path": str(sym_src), "role": "code"}).status_code == 201
+    secret_outside = tmp_path / "outside_secret.R"
+    secret_outside.write_text("SECRET_OUTSIDE_FILE_CONTENT <- 999\n")
+    in_pkg_script = root / "inputs" / "linked.R"
+    in_pkg_script.unlink()
+    in_pkg_script.symlink_to(secret_outside)
+
+    pv = client.post(p + "/descriptive:preview", json={})
+    assert pv.status_code == 200, pv.text
+    prompt = pv.json()["prompt"]
+    # cp1252 decoded properly (no U+FFFD replacement char, proper em-dash and accents)
+    assert "Analyse démographique — modèle principal" in prompt
+    assert "\ufffd" not in prompt
+    # Symlink omitted, external content never read
+    assert "SECRET_OUTSIDE_FILE_CONTENT" not in prompt
+    assert "inputs/linked.R" in prompt  # listed as omitted in coverage summary
+
+    ctx = descriptive.build_context(Package(pkg_id, root))
+    assert any(o.path == "inputs/linked.R" and "symbolic link" in o.reason for o in ctx.coverage.omitted)
+    assert ctx.coverage.complete is False
+
+
+def test_hardened_grounding_schema_and_script_edges(client, tmp_path, monkeypatch):
+    """Unreadable extractions fail closed; symlinked fulltexts are rejected; malformed notebook sources and chunkless .Rmd
+    files are omitted; .Rmd prose citations are rejected; shell scripts (.sh) are inspected; stored schemas enforce quote/range/coverage invariants."""
+    from pydantic import ValidationError
+    from reprocrowd.grounding import atomic_package_update
+    from reprocrowd.schemas.descriptive import CodeCitation, Descriptive, DescriptiveCoverage, ReportedAnalysisLlm
+
+    # 1. Unreadable paper extraction fails closed even when another extraction is readable (never reports paper_complete=True).
+    _, root1, p1 = _create_track_a_fixture_pkg(client, tmp_path, "bad-ex")
+    ft2 = tmp_path / "paper2.jats.xml"
+    ft2.write_text((FIXTURE_DIR / "paper.jats.xml").read_text(encoding="utf-8").replace("observational cohort study", "supplemental cohort study"), encoding="utf-8")
+    r_ft2 = client.post(p1 + "/fulltexts", json={"path": str(ft2)})
+    assert r_ft2.status_code == 201
+    r_ex2 = client.post(p1 + "/extractions", json={"method": "parse", "fulltext": r_ft2.json()["name"]})
+    assert r_ex2.status_code == 201
+    (root1 / r_ex2.json()["path"]).write_text("{corrupt extraction", encoding="utf-8")
+    problem(client.post(p1 + "/descriptive:preview", json={}), 409, "descriptive_inputs_missing")
+
+    # 2. Symlinked plain-text fulltext pointing outside the package is rejected (cannot read arbitrary local files).
+    _, root2, p2 = _create_track_a_fixture_pkg(client, tmp_path, "sym-ft", add_paper=False)
+    md = tmp_path / "local.md"
+    md.write_text("# Methods\nReal text.\n")
+    r_ft = client.post(p2 + "/fulltexts", json={"path": str(md)})
+    assert r_ft.status_code == 201
+    secret_ft = tmp_path / "etc_secret.txt"
+    secret_ft.write_text("TOP_SECRET_HOST_FILE\n")
+    in_pkg_ft = root2 / r_ft.json()["path"]
+    in_pkg_ft.unlink()
+    in_pkg_ft.symlink_to(secret_ft)
+    problem(client.post(p2 + "/descriptive:preview", json={}), 409, "descriptive_inputs_missing")
+
+    # 3. Malformed notebook source list ([123]), chunkless .Rmd, shell script (.sh), and .Rmd prose citation rejection.
+    pkg3_id, root3, p3 = _create_track_a_fixture_pkg(client, tmp_path, "script-edges", add_script=False)
+    bad_nb = tmp_path / "broken.ipynb"
+    bad_nb.write_text(json.dumps({"nbformat": 4, "cells": [{"cell_type": "code", "source": [123, None]}]}))
+    no_chunk_rmd = tmp_path / "notes.Rmd"
+    no_chunk_rmd.write_text("# Just Markdown prose\nNo executable chunks here.\n")
+    real_rmd = tmp_path / "run.Rmd"
+    real_rmd.write_text("# Title\nProse line outside chunk.\n\n~~~{r}\nx <- glm(y ~ a, data = d)\n~~~\n\n```{r unterminated}\ny <- mean(d$x)\n")
+    sh_script = tmp_path / "run_all.sh"
+    sh_script.write_text("#!/usr/bin/env bash\nRscript run.R\n")
+    for fp in (bad_nb, no_chunk_rmd, real_rmd, sh_script):
+        assert client.post(p3 + "/inputs", json={"path": str(fp), "role": "code"}).status_code == 201
+
+    ctx3 = descriptive.build_context(Package(pkg3_id, root3))
+    included_paths = {s.path for s in ctx3.coverage.scripts}
+    omitted_map = {o.path: o.reason for o in ctx3.coverage.omitted}
+    assert "inputs/run.Rmd" in included_paths and "inputs/run_all.sh" in included_paths
+    assert "inputs/broken.ipynb" in omitted_map and "invalid notebook" in omitted_map["inputs/broken.ipynb"]
+    assert "inputs/notes.Rmd" in omitted_map and "no executable code chunks" in omitted_map["inputs/notes.Rmd"]
+
+    # Citing Markdown prose (L2) in run.Rmd must be rejected at references stage.
+    _custom_profile(monkeypatch, "rmd-prose-cite", {
+        "summary": "Cites prose.",
+        "reported_analyses": [{
+            "title": "Model",
+            "paper_description": "Logistic model.",
+            "found_in_code": True,
+            "summary": "Summary.",
+            "dimensions": [],
+            "paper_evidence": [{"extraction": "ex-paper-jats", "passage": "sec2.p1.s1", "quote": "Eligible participants were adults aged 18 years or older."}],
+            "code_evidence": [{"path": "inputs/run.Rmd", "line_start": 2, "line_end": 2, "quote": "Prose line outside chunk."}],
+        }],
+        "code_only": [],
+    })
+    err = problem(client.put(p3 + "/descriptive", json={"profile": "rmd-prose-cite"}), 422, "llm_output_invalid")
+    assert err["stage"] == "references" and any("Markdown prose" in e for e in err["errors"])
+
+    # 4. Schema validators: withheld quote rejection, CodeCitation range check, DescriptiveCoverage.complete check, found_in_code=False check.
+    with pytest.raises(ValidationError):
+        CodeCitation(path="inputs/a.R", sha256="sha256:abc", line_start=5, line_end=2, verbatim=True)
+    with pytest.raises(ValidationError):
+        CodeCitation(path="inputs/a.R", sha256="sha256:abc", line_start=1, line_end=250, verbatim=True)
+    with pytest.raises(ValidationError):
+        DescriptiveCoverage(paper_sources=["a"], paper_complete=False, scripts=[], omitted=[], complete=True)
+    with pytest.raises(ValidationError):
+        ReportedAnalysisLlm(
+            title="t", paper_description="p", found_in_code=False, summary="s",
+            paper_evidence=[{"extraction": "e", "passage": "p", "quote": "q"}],
+            code_evidence=[{"path": "inputs/a.R", "line_start": 1, "line_end": 1, "quote": "x <- 1"}],
+        )
+
+    # Stored descriptive.json with withheld policy + non-null code quote must fail validation (409 descriptive_invalid on GET).
+    _add_fake_profiles(monkeypatch)
+    r_valid = client.put(p3 + "/descriptive", json={"profile": "desc-ok"})
+    assert r_valid.status_code == 201, r_valid.text
+    raw_desc = json.loads((root3 / "descriptive.json").read_text())
+    raw_desc["reported_analyses"][0]["code_evidence"][0]["quote"] = "leaked_code <- 1"
+    with pytest.raises(ValidationError):
+        Descriptive.model_validate(raw_desc)
+    (root3 / "descriptive.json").write_text(json.dumps(raw_desc))
+    problem(client.get(p3 + "/descriptive"), 409, "descriptive_invalid")
+
+    # 5. atomic_package_update restores datapackage.json byte-for-byte on failure.
+    pkg3 = Package(pkg3_id, root3)
+    before_manifest = (root3 / "datapackage.json").read_bytes()
+    with pytest.raises(RuntimeError):
+        with atomic_package_update(pkg3, ("descriptive.json",)):
+            with pkg3.edit() as m:
+                m.reprocrowd.descriptive_revision += 99
+            raise RuntimeError("boom")
+    assert (root3 / "datapackage.json").read_bytes() == before_manifest
+    assert pkg3.last_saved() == before_manifest

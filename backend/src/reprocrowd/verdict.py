@@ -33,7 +33,7 @@ from .validation import Issue, validate_package
 FILE = "verdict.json"
 RESOURCE = "verdict"
 #: Resources the report step writes itself: out of date or damaged copies don't invalidate what they are computed from.
-GENERATED = {"report", "comparison", RESOURCE, "execution-evidence", "evidence-log", "interpretation"}
+GENERATED = {"report", "comparison", RESOURCE, "execution-evidence", "evidence-log", "interpretation", "descriptive"}
 STATUSES: tuple[ClaimStatus, ...] = get_args(ClaimStatus)
 STATUS_LABEL: dict[str, str] = {
     "verified": "✓ verified", "verified_within_rounding": "✓ verified within rounding", "different_specification": "≠ different specification",

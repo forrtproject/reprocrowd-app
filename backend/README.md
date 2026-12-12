@@ -57,6 +57,7 @@ rc original-code install-deps orig --r car@3.1-2 --r-forge carEx   # install an 
 rc repairs list orig                             # review proposed portability/code repairs
 rc figures attest orig T005 --verdict match --by "Doe, Jane"   # record visual figure attestation
 rc verdict orig                                  # deterministic Track A verdict
+rc descriptive run orig                          # optional LLM-assisted descriptive reproducibility check (paper vs code)
 ```
 
 ### Automated workflow

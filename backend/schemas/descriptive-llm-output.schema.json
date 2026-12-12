@@ -1,0 +1,336 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/descriptive-llm-output.schema.json",
+  "title": "DescriptiveLlmOutput (output of the descriptive-reproducibility prompt)",
+  "$defs": {
+    "CodeCitationLlm": {
+      "additionalProperties": false,
+      "description": "A grounded citation to specific lines of one supplied author script.",
+      "properties": {
+        "path": {
+          "description": "exact package-relative script path as shown in the prompt (e.g. 'inputs/analysis.R')",
+          "maxLength": 300,
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        },
+        "line_start": {
+          "description": "first 1-based line number (from the L<n> prefix in the prompt)",
+          "minimum": 1,
+          "title": "Line Start",
+          "type": "integer"
+        },
+        "line_end": {
+          "description": "last 1-based line number (inclusive)",
+          "minimum": 1,
+          "title": "Line End",
+          "type": "integer"
+        },
+        "quote": {
+          "description": "concise verbatim code snippet from the cited lines (ideally <= 200 chars; join pieces with ' … ')",
+          "maxLength": 300,
+          "minLength": 1,
+          "title": "Quote",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "line_start",
+        "line_end",
+        "quote"
+      ],
+      "title": "CodeCitationLlm",
+      "type": "object"
+    },
+    "CodeOnlyItemLlm": {
+      "additionalProperties": false,
+      "description": "An analysis, variant, or undisclosed processing step present in the code but not described in the paper.",
+      "properties": {
+        "title": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "kind": {
+          "description": "analysis: separate unreported analysis; variant: unreported model/subgroup variant; step: undisclosed processing inside a described analysis",
+          "enum": [
+            "analysis",
+            "variant",
+            "step"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "dimension": {
+          "anyOf": [
+            {
+              "enum": [
+                "variable",
+                "coding",
+                "test",
+                "parameter_model",
+                "inference",
+                "transformation",
+                "sample"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "relevant dimension (especially for kind='step')",
+          "title": "Dimension"
+        },
+        "description": {
+          "description": "plain-language explanation of what this code does and why it appears undescribed in the paper (do not paste raw lines of code)",
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "code_evidence": {
+          "items": {
+            "$ref": "#/$defs/CodeCitationLlm"
+          },
+          "minItems": 1,
+          "title": "Code Evidence",
+          "type": "array"
+        }
+      },
+      "required": [
+        "title",
+        "kind",
+        "description",
+        "code_evidence"
+      ],
+      "title": "CodeOnlyItemLlm",
+      "type": "object"
+    },
+    "DimensionCheckLlm": {
+      "additionalProperties": false,
+      "description": "Comparison of one Cummins, Elson & DeVito dimension for a reported analysis.",
+      "properties": {
+        "dimension": {
+          "enum": [
+            "variable",
+            "coding",
+            "test",
+            "parameter_model",
+            "inference",
+            "transformation",
+            "sample"
+          ],
+          "title": "Dimension",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "consistent",
+            "differs",
+            "unclear"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "paper_says": {
+          "description": "plain-language summary of what the paper describes for this dimension",
+          "maxLength": 400,
+          "minLength": 1,
+          "title": "Paper Says",
+          "type": "string"
+        },
+        "code_does": {
+          "description": "plain-language summary of what the code implements (or omits) for this dimension, without copying raw lines of code",
+          "maxLength": 400,
+          "minLength": 1,
+          "title": "Code Does",
+          "type": "string"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "optional concise rationale for a discrepancy or ambiguity",
+          "title": "Note"
+        },
+        "paper_evidence": {
+          "items": {
+            "$ref": "#/$defs/PaperQuoteLlm"
+          },
+          "title": "Paper Evidence",
+          "type": "array"
+        },
+        "code_evidence": {
+          "items": {
+            "$ref": "#/$defs/CodeCitationLlm"
+          },
+          "title": "Code Evidence",
+          "type": "array"
+        }
+      },
+      "required": [
+        "dimension",
+        "status",
+        "paper_says",
+        "code_does"
+      ],
+      "title": "DimensionCheckLlm",
+      "type": "object"
+    },
+    "PaperQuoteLlm": {
+      "additionalProperties": false,
+      "description": "A grounded citation to a specific paper passage (or plain fulltext fallback).",
+      "properties": {
+        "extraction": {
+          "anyOf": [
+            {
+              "maxLength": 120,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "extraction resource name (e.g. 'ex-paper-jats'); required when structured extractions are provided, null only for plain fulltext",
+          "title": "Extraction"
+        },
+        "passage": {
+          "anyOf": [
+            {
+              "maxLength": 120,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "passage ID within that extraction (e.g. 'sec2.p1.s1', 'tab1'); required when extraction is set",
+          "title": "Passage"
+        },
+        "quote": {
+          "description": "concise verbatim quote from the cited passage (ideally <= 300 chars; join pieces with ' … ')",
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Quote",
+          "type": "string"
+        }
+      },
+      "required": [
+        "quote"
+      ],
+      "title": "PaperQuoteLlm",
+      "type": "object"
+    },
+    "ReportedAnalysisLlm": {
+      "additionalProperties": false,
+      "description": "One statistical analysis (or homogeneous group of analyses) reported in the paper.",
+      "properties": {
+        "title": {
+          "description": "short descriptive title of the reported analysis",
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "paper_description": {
+          "description": "concise summary of the analysis as described in the paper",
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Paper Description",
+          "type": "string"
+        },
+        "found_in_code": {
+          "description": "false if no implementation of this reported analysis was found in the supplied scripts",
+          "title": "Found In Code",
+          "type": "boolean"
+        },
+        "summary": {
+          "description": "plain-language synthesis of correspondence or discrepancies (do not paste raw lines of code)",
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Summary",
+          "type": "string"
+        },
+        "dimensions": {
+          "description": "dimensions actually assessed for this analysis (each dimension at most once; omit when found_in_code is false)",
+          "items": {
+            "$ref": "#/$defs/DimensionCheckLlm"
+          },
+          "maxItems": 7,
+          "title": "Dimensions",
+          "type": "array"
+        },
+        "paper_evidence": {
+          "description": "at least one paper quote describing this analysis",
+          "items": {
+            "$ref": "#/$defs/PaperQuoteLlm"
+          },
+          "minItems": 1,
+          "title": "Paper Evidence",
+          "type": "array"
+        },
+        "code_evidence": {
+          "description": "primary script location(s) implementing this analysis (required when found_in_code is true)",
+          "items": {
+            "$ref": "#/$defs/CodeCitationLlm"
+          },
+          "title": "Code Evidence",
+          "type": "array"
+        }
+      },
+      "required": [
+        "title",
+        "paper_description",
+        "found_in_code",
+        "summary",
+        "paper_evidence"
+      ],
+      "title": "ReportedAnalysisLlm",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Structured JSON returned by the descriptive-reproducibility prompt.",
+  "properties": {
+    "summary": {
+      "description": "concise plain-text synthesis of overall paper-to-code alignment and key discrepancies",
+      "maxLength": 2000,
+      "minLength": 1,
+      "title": "Summary",
+      "type": "string"
+    },
+    "reported_analyses": {
+      "items": {
+        "$ref": "#/$defs/ReportedAnalysisLlm"
+      },
+      "maxItems": 40,
+      "title": "Reported Analyses",
+      "type": "array"
+    },
+    "code_only": {
+      "items": {
+        "$ref": "#/$defs/CodeOnlyItemLlm"
+      },
+      "maxItems": 20,
+      "title": "Code Only",
+      "type": "array"
+    }
+  },
+  "required": [
+    "summary"
+  ],
+  "type": "object"
+}

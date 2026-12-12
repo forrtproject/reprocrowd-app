@@ -469,13 +469,13 @@ def test_unreadable_interpretation_is_reported_and_removable(client, pkg):
 
 
 def test_prompt_budgets_hold_at_the_edges():
-    from reprocrowd.interpretation import _truncate_head_tail
+    from reprocrowd.grounding import truncate_head_tail
 
     for budget in (0, 10, 50, 120, 1_000):
         for n in (0, 49, 51, 1_000, 100_000):
-            out = _truncate_head_tail("x" * n, budget)
+            out = truncate_head_tail("x" * n, budget)
             assert len(out) <= max(budget, 0) or n <= budget, (budget, n, len(out))
-    assert _truncate_head_tail("a" * 600 + "b" * 600, 300).startswith("a") and _truncate_head_tail("a" * 600 + "b" * 600, 300).endswith("b")
+    assert truncate_head_tail("a" * 600 + "b" * 600, 300).startswith("a") and truncate_head_tail("a" * 600 + "b" * 600, 300).endswith("b")
 
 
 def test_publication_paths_refuse_an_assessment_that_is_not_current(client, pkg, monkeypatch):

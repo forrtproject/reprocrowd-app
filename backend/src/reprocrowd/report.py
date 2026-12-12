@@ -10,7 +10,7 @@ from typing import Any
 from jinja2 import Environment, PackageLoader, StrictUndefined
 from markupsafe import Markup, escape
 
-from . import evidence, interpretation, jobs, licensing, lint, original_code, publication_archive, repairs, verdict
+from . import descriptive, evidence, interpretation, jobs, licensing, lint, original_code, publication_archive, repairs, verdict
 from .errors import conflict
 from .figures import listing as figure_listing
 from .package import Package, atomic_write
@@ -20,6 +20,17 @@ from . import provenance
 from .extractions import Passages
 from .extractions import get as get_extraction
 from .schemas.comparison import STATUS_LABEL, CompareSettings, Comparison
+from .schemas.curation import Ref
+from .schemas.descriptive import (
+    CODE_ONLY_KIND_LABEL,
+    DIMENSION_LABEL,
+    DIMENSION_ORDER,
+    DIMENSION_SHORT_LABEL,
+    DIMENSIONS,
+    ROW_STATUS_LABEL,
+    Descriptive,
+)
+from .schemas.document import ref_kind
 from .schemas.exports import AnalysisPlan, InputEntry, InputsList
 from .schemas.interpretation import (
     CATEGORY_LABEL,
@@ -46,6 +57,14 @@ _INTERP_LABELS = {
     "category": CATEGORY_LABEL,
     "impact": IMPACT_LABEL,
     "false_assurance": FALSE_ASSURANCE_LABEL,
+}
+
+_DESC_LABELS = {
+    "dimension": DIMENSION_LABEL,
+    "dimension_short": DIMENSION_SHORT_LABEL,
+    "dimension_def": {k: v[2] for k, v in DIMENSIONS.items()},
+    "row_status": ROW_STATUS_LABEL,
+    "code_only_kind": CODE_ONLY_KIND_LABEL,
 }
 
 
@@ -158,42 +177,92 @@ def _interpretation_context(pkg: Package, cmp: Comparison | None, v: PackageVerd
     return (None, reason) if stale else (saved, None)
 
 
-_INTERP_BLOCK = re.compile(r"<!--rc:interpretation(?: id=([\w.:-]+))?-->(.*?)<!--/rc:interpretation-->", re.S)
+def _descriptive_context(pkg: Package) -> tuple[Descriptive | None, str | None]:
+    """Current opt-in Track A descriptive check if present and up to date, else (None, stale_reason)."""
+    if pkg.load().reprocrowd.track != "original_code" or not pkg.path(descriptive.FILE).is_file():
+        return None, None
+    try:
+        saved = descriptive.load(pkg)
+    except ValueError:
+        return None, f"{descriptive.FILE} is not readable"
+    stale, reason = descriptive.staleness(pkg, saved)
+    return (None, reason) if stale else (saved, None)
+
+
+_BLOCKS: dict[str, dict[str, Any]] = {
+    "interpretation": {
+        "re": re.compile(r"<!--rc:interpretation(?: id=([\w.:-]+))?-->(.*?)<!--/rc:interpretation-->", re.S),
+        "marker": b"<!--rc:interpretation",
+        "section_id": "interpretive-assessment",
+        "kicker": "Interpretive assessment · withdrawn",
+        "heading": "Interpretive assessment",
+        "suffix": "The LLM-assisted assessment is not shown.",
+    },
+    "descriptive": {
+        "re": re.compile(r"<!--rc:descriptive(?: id=([\w.:-]+))?-->(.*?)<!--/rc:descriptive-->", re.S),
+        "marker": b"<!--rc:descriptive",
+        "section_id": "descriptive-reproducibility",
+        "kicker": "Descriptive reproducibility · withdrawn",
+        "heading": "Descriptive reproducibility",
+        "suffix": "The LLM-assisted descriptive reproducibility check is not shown.",
+    },
+}
+
+
+def shown_block(html: str, kind: str) -> str | None:
+    """The id (its LLM call) of the opt-in ``kind`` block report.html shows; None if it shows none (or only a notice)."""
+    return next((m[1] or "?" for m in _BLOCKS[kind]["re"].finditer(html) if 'class="ai"' in m[2]), None)
 
 
 def shown_interpretation(html: str) -> str | None:
-    """The id (its LLM call) of the assessment report.html shows; None if it shows none (or only a notice)."""
-    return next((m[1] or "?" for m in _INTERP_BLOCK.finditer(html) if 'class="ai"' in m[2]), None)
+    return shown_block(html, "interpretation")
+
+
+def shown_descriptive(html: str) -> str | None:
+    return shown_block(html, "descriptive")
 
 
 def has_live_interpretation(html: str) -> bool:
     return shown_interpretation(html) is not None
 
 
-def strip_interpretation(html: str, reason: str) -> str:
-    """report.html without the assessment: the section becomes a notice (same id and number, so the contents still link to it)."""
+def strip_block(html: str, kind: str, reason: str) -> str:
+    """report.html without the opt-in ``kind`` block: the section becomes a notice (same id and number)."""
+    spec = _BLOCKS[kind]
+
     def notice(m: re.Match) -> str:
         if "<section" not in m[2]:
             return ""  # the byline
         num = re.search(r'<span class="num">(\d+)</span>', m[2])
-        return ('<!--rc:interpretation--><section id="interpretive-assessment" class="ai stale">'
-                '<p class="ai-kicker">Interpretive assessment · withdrawn</p>'
-                f'<h2>{num[0] if num else ""}Interpretive assessment</h2><p class="ai-label">{escape(reason)} '
-                'The LLM-assisted assessment is not shown.</p></section><!--/rc:interpretation-->')
-    return _INTERP_BLOCK.sub(notice, html)
+        return (
+            f'<!--rc:{kind}--><section id="{spec["section_id"]}" class="ai stale">'
+            f'<p class="ai-kicker">{spec["kicker"]}</p>'
+            f'<h2>{num[0] if num else ""}{spec["heading"]}</h2><p class="ai-label">{escape(reason)} '
+            f'{spec["suffix"]}</p></section><!--/rc:{kind}-->'
+        )
+
+    return spec["re"].sub(notice, html)
 
 
-def withdraw_interpretation(pkg: Package, reason: str) -> None:
-    """Take the assessment out of report.html on disk, by text: it works when the report can't be re-rendered (report_stale)."""
+def strip_interpretation(html: str, reason: str) -> str:
+    return strip_block(html, "interpretation", reason)
+
+
+def withdraw_block(pkg: Package, kind: str, reason: str) -> None:
+    """Take an opt-in block out of report.html on disk, by text: works even when the report can't be re-rendered."""
     with pkg.locked():
         p = pkg.path(REPORT)
         m = pkg.load()
-        if m.get("report") and p.is_file() and has_live_interpretation(html := p.read_text(encoding="utf-8")):
+        if m.get("report") and p.is_file() and shown_block(html := p.read_text(encoding="utf-8"), kind) is not None:
             with pkg.edit() as m:
-                _put_report(pkg, m, strip_interpretation(html, reason))
+                _put_report(pkg, m, strip_block(html, kind, reason))
 
 
-def _withdrawal(pkg: Package, shown: str) -> str | None:
+def withdraw_interpretation(pkg: Package, reason: str) -> None:
+    withdraw_block(pkg, "interpretation", reason)
+
+
+def _withdrawal_interpretation(pkg: Package, shown: str) -> str | None:
     """Why the assessment ``shown`` in report.html must not be shown; None while it is the current one."""
     try:
         saved = interpretation.load(pkg)
@@ -207,27 +276,51 @@ def _withdrawal(pkg: Package, shown: str) -> str | None:
     return f"{reason[0].upper()}{reason[1:]}." if stale and reason else None
 
 
+def _withdrawal_descriptive(pkg: Package, shown: str) -> str | None:
+    """Why the descriptive check ``shown`` in report.html must not be shown; None while it is the current one."""
+    try:
+        saved = descriptive.load(pkg)
+    except ValueError:
+        return f"{descriptive.FILE} can't be read."
+    if saved is None:
+        return "The descriptive reproducibility check was removed."
+    if saved.provenance.llm_call_id != shown:
+        return "report.html shows another descriptive check than descriptive.json; regenerate the report."
+    stale, reason = descriptive.staleness(pkg, saved)
+    return f"{reason[0].upper()}{reason[1:]}." if stale and reason else None
+
+
+def _withdrawal(pkg: Package, kind: str, shown: str) -> str | None:
+    return _withdrawal_interpretation(pkg, shown) if kind == "interpretation" else _withdrawal_descriptive(pkg, shown)
+
+
 def served_html(pkg: Package) -> str:
-    """report.html as served: an assessment that was removed, or no longer matches the package, is left out (in this response;
-    the file itself is rewritten by reconcile_interpretation, a new report or a new assessment)."""
+    """report.html as served: any opt-in section (interpretive or descriptive) that was removed or no longer matches the
+    package is left out in this response."""
     html = pkg.path(REPORT).read_text(encoding="utf-8")
-    if (shown := shown_interpretation(html)) and (why := _withdrawal(pkg, shown)):
-        return strip_interpretation(html, why)
+    for kind in ("interpretation", "descriptive"):
+        if (shown := shown_block(html, kind)) and (why := _withdrawal(pkg, kind, shown)):
+            html = strip_block(html, kind, why)
     return html
 
 
-def reconcile_interpretation(pkg: Package) -> None:
-    """After a change that can make the assessment out of date (a finished job, a figure attestation): take it out of
-    report.html on disk as well. Never raises: the served report and the archive check it again."""
+def reconcile(pkg: Package) -> None:
+    """After a change that can make an opt-in section out of date (a finished job, a figure attestation): take stale
+    sections out of report.html on disk as well. Never raises: the served report and archive check again."""
     p = pkg.path(REPORT)
     try:
-        if not p.is_file() or b"<!--rc:interpretation" not in p.read_bytes():
-            return  # the usual case, without the lock
+        if not p.is_file():
+            return
+        raw = p.read_bytes()
+        if not any(spec["marker"] in raw for spec in _BLOCKS.values()):
+            return
         with pkg.locked():
-            if (shown := shown_interpretation(p.read_text(encoding="utf-8"))) and (why := _withdrawal(pkg, shown)):
-                withdraw_interpretation(pkg, why)
+            for kind in ("interpretation", "descriptive"):
+                html = p.read_text(encoding="utf-8")
+                if (shown := shown_block(html, kind)) and (why := _withdrawal(pkg, kind, shown)):
+                    withdraw_block(pkg, kind, why)
     except Exception:
-        log.exception("could not reconcile report.html with interpretation.json")
+        log.exception("could not reconcile report.html with opt-in assessments")
 
 
 def _last_run(pkg: Package):
@@ -256,18 +349,20 @@ def _write_recreation(pkg: Package, st: CompareSettings) -> dict[str, Any]:
     interp, interp_stale = _interpretation_context(pkg, cmp, None)
     html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=cmp, outputs=outputs, tpl=tpl, codegen=codegen[-1] if codegen else None,
                    reproduced=sum(r.status in ("match", "within") for r in numeric), numeric=len(numeric), verdict=None, original=None,
-                   interpretation=interp, interpretation_stale=interp_stale)
+                   interpretation=interp, interpretation_stale=interp_stale, descriptive=None, descriptive_stale=None)
     with pkg.edit() as m:
         _put_report(pkg, m, html)
         pkg.write_json(m, "comparison", COMPARISON, cmp, schema="comparison", meta=OtherMeta(kind="report", added_at=now()))
     return _result(cmp, numeric, interp=interp, interp_stale=interp_stale)
 
 
-def _result(cmp: Comparison | None, numeric: list, *, interp: Interpretation | None = None, interp_stale: str | None = None) -> dict[str, Any]:
+def _result(cmp: Comparison | None, numeric: list, *, interp: Interpretation | None = None, interp_stale: str | None = None,
+            desc: Descriptive | None = None, desc_stale: str | None = None) -> dict[str, Any]:
     summary = cmp.summary if cmp else {}
     return {"path": REPORT, "comparison": COMPARISON if cmp else None, "summary": summary, "matched": summary.get("match", 0),
             "within": summary.get("within", 0), "reproduced": f"{summary.get('match', 0)}/{len(numeric)}",
-            "interpretation": interpretation.FILE if interp is not None else None, "interpretation_stale": bool(interp_stale)}
+            "interpretation": interpretation.FILE if interp is not None else None, "interpretation_stale": bool(interp_stale),
+            "descriptive": descriptive.FILE if desc is not None else None, "descriptive_stale": bool(desc_stale)}
 
 
 def _put_report(pkg: Package, m, html: str) -> None:
@@ -297,8 +392,9 @@ def _write_original_code(pkg: Package, st: CompareSettings) -> dict[str, Any]:
                 "ports": [e for e in spec.entrypoints if e.ported_from and e.port_approved_by] if spec else []}
     numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
     interp, interp_stale = _interpretation_context(pkg, cmp, v)
+    desc, desc_stale = _descriptive_context(pkg)
     html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, reproduced=0, numeric=len(numeric),
-                   verdict=v, original=original, interpretation=interp, interpretation_stale=interp_stale)
+                   verdict=v, original=original, interpretation=interp, interpretation_stale=interp_stale, descriptive=desc, descriptive_stale=desc_stale)
     with pkg.edit() as m:
         _put_report(pkg, m, html)
         pkg.write_json(m, verdict.RESOURCE, verdict.FILE, v, schema="verdict", meta=OtherMeta(kind="report", added_at=now()))
@@ -308,22 +404,22 @@ def _write_original_code(pkg: Package, st: CompareSettings) -> dict[str, Any]:
             if m.get("comparison"):
                 pkg.remove(m, "comparison")
             pkg.path(COMPARISON).unlink(missing_ok=True)
-    return _result(cmp, numeric, interp=interp, interp_stale=interp_stale) | {"verdict": verdict.FILE, "package_status": v.package_status, "claim_counts": v.counts}
+    return _result(cmp, numeric, interp=interp, interp_stale=interp_stale, desc=desc, desc_stale=desc_stale) | {"verdict": verdict.FILE, "package_status": v.package_status, "claim_counts": v.counts}
 
 
 def refresh_html(pkg: Package) -> None:
     """Re-render only report.html from the already-recorded deterministic files (comparison.json, verdict.json,
-    evidence/execution.json) plus the current interpretation.json. Never modifies deterministic JSON outputs."""
+    evidence/execution.json) plus the current interpretation.json and descriptive.json. Never modifies deterministic JSON outputs."""
     with pkg.locked():
         html = render_html(pkg)
         with pkg.edit() as m:
             _put_report(pkg, m, html)
 
 
-def render_html(pkg: Package, *, assessment: Interpretation | None = None, paper: PaperEvidence | None = None,
-                exported: Manifest | None = None) -> str:
-    """report.html as refresh_html would write it; writes nothing. ``assessment``: render this one (being saved) instead of
-    interpretation.json."""
+def render_html(pkg: Package, *, assessment: Interpretation | None = None, descriptive_check: Descriptive | None = None,
+                paper: PaperEvidence | None = None, exported: Manifest | None = None) -> str:
+    """report.html as refresh_html would write it; writes nothing. ``assessment`` / ``descriptive_check``: override the
+    corresponding on-disk file while it is being saved."""
     from .schemas.evidence import ExecutionEvidence
 
     with pkg.locked():
@@ -335,6 +431,7 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None, paper
         if paper:
             execution = execution.model_copy(update={"log_path": None})
         if v is not None:
+            desc, desc_stale = (None, None) if paper else ((descriptive_check, None) if descriptive_check is not None else _descriptive_context(pkg))
             try:
                 spec = original_code.load_spec(pkg)
             except ValueError as e:
@@ -342,11 +439,11 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None, paper
             plan = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec)) if spec else AnalysisPlan(steps=[])
             rows = [provenance.TargetNode(t.id, t.description, c.status, verdict.STATUS_LABEL[c.status]) for t, c in zip(targets, v.claims)]
             original = {"spec": spec, "status_label": verdict.STATUS_LABEL, "package_label": verdict.PACKAGE_LABEL, "claims": {c.target_id: c for c in v.claims},
-                        "rows": {r.target: r for r in cmp.rows} if cmp else {}, 
+                        "rows": {r.target: r for r in cmp.rows} if cmp else {},
                         "ports": [e for e in spec.entrypoints if e.ported_from and e.port_approved_by] if spec else []}
             numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
             html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, reproduced=0, numeric=len(numeric),
-                           verdict=v, original=original, interpretation=interp, interpretation_stale=interp_stale, paper=paper, exported=exported)
+                           verdict=v, original=original, interpretation=interp, interpretation_stale=interp_stale, descriptive=desc, descriptive_stale=desc_stale, paper=paper, exported=exported)
         else:
             tpl = current_template(pkg)
             plan = AnalysisPlan.model_validate(pkg.read_json("analysis_plan.json"))
@@ -357,7 +454,7 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None, paper
             numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
             html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=cmp, outputs=outputs, tpl=tpl, codegen=codegen[-1] if codegen else None,
                            reproduced=sum(r.status in ("match", "within") for r in numeric), numeric=len(numeric), verdict=None, original=None,
-                           interpretation=interp, interpretation_stale=interp_stale, paper=paper, exported=exported)
+                           interpretation=interp, interpretation_stale=interp_stale, descriptive=None, descriptive_stale=None, paper=paper, exported=exported)
         return html
 
 
@@ -439,12 +536,18 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
             used_by.setdefault(f"{p['extraction']}:{p['id']}", []).append(tid)
     passage_list = sorted(({**n.data, "used_by": used_by.get(f"{n.data['extraction']}:{n.data['id']}", [])}
                            for n in graph.nodes.values() if n.kind == "passage"), key=lambda d: (d["extraction"], d["id"]))
-    # passages that plan steps or the assessment cite but no result uses: listed too, so every link resolves
+    # passages that plan steps or opt-in assessments cite but no result uses: listed too, so every link resolves
     interp = context.get("interpretation")
+    desc = context.get("descriptive")
     cited = [r for st in plan.steps for r in st.refs]
     if interp is not None:
         cited += [r for item in (*interp.claim_assessments, *interp.false_assurance_flags, *interp.paper_error_candidates, *interp.scope_and_limitations)
                   for r in item.paper_refs]
+    if desc is not None:
+        for a in desc.reported_analyses:
+            for q in (*a.paper_evidence, *(pq for dc in a.dimensions for pq in dc.paper_evidence)):
+                if q.extraction and q.passage and ref_kind(q.passage) is not None:
+                    cited.append(Ref(extraction=q.extraction, id=q.passage))
     have = {(d["extraction"], d["id"]) for d in passage_list}
     extra = {(r.extraction, r.id): r for r in cited if (r.extraction, r.id) not in have}
     if paper:
@@ -475,7 +578,8 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         traces=traces, colors=provenance.COLORS, run=_last_run(pkg),
         inputs=m.by_kind("input"), extractions=m.by_kind("extraction"), fulltexts=m.by_kind("fulltext"), llm_runs=llm_runs,
         figures=figures, validation=validation, code_checks=code_checks, resources=sorted(inventory.resources, key=lambda r: r.path),
-        interp_labels=_INTERP_LABELS, css=Markup((Path(__file__).parent / "templates" / "_report.css").read_text(encoding="utf-8")), passage_list=passage_list, paper_export=paper, inventory=_inventory(inventory), checked_claims=checked, figure_claims=figure_claims,
+        interp_labels=_INTERP_LABELS, desc_labels=_DESC_LABELS, desc_dims=DIMENSION_ORDER,
+        css=Markup((Path(__file__).parent / "templates" / "_report.css").read_text(encoding="utf-8")), passage_list=passage_list, paper_export=paper, inventory=_inventory(inventory), checked_claims=checked, figure_claims=figure_claims,
         blocked_groups=sorted(blocked_groups.items(), key=lambda kv: -len(kv[1])), disclosure=disclosure, **context)
 
 
@@ -513,10 +617,16 @@ def write_archive(pkg: Package) -> ArchiveInfo:
         if not m.get("report"):
             raise conflict("report_missing", "create the report first (PUT …/report)")
         cmp, v = recorded(pkg)
-        current = interpretation.require_current_if_present(pkg, cmp=cmp, v=v)
-        shown = shown_interpretation(pkg.path(REPORT).read_text(encoding="utf-8"))
-        if shown and (current is None or current.provenance.llm_call_id != shown):
-            raise conflict("report_stale", "report.html shows an interpretive assessment that isn't the current interpretation.json; regenerate the report before archiving")
+        current_interp = interpretation.require_current_if_present(pkg, cmp=cmp, v=v)
+        current_desc = descriptive.require_current(pkg)
+        html_on_disk = pkg.path(REPORT).read_text(encoding="utf-8")
+        for kind, current, label, filename in (
+            ("interpretation", current_interp, "interpretive assessment", interpretation.FILE),
+            ("descriptive", current_desc, "descriptive reproducibility check", descriptive.FILE),
+        ):
+            shown = shown_block(html_on_disk, kind)
+            if shown and (current is None or current.provenance.llm_call_id != shown):
+                raise conflict("report_stale", f"report.html shows a {label} that isn't the current {filename}; regenerate the report before archiving")
         report = validate_package(pkg)
         if not report.valid:
             raise conflict("package_invalid", "the package doesn't validate; fix it before archiving",
@@ -546,6 +656,7 @@ def require_archive_matches(pkg: Package) -> Path:
     path = archive_path(pkg)
     recorded(pkg)
     interpretation.require_publishable(pkg)
+    descriptive.require_current(pkg)
     publication_archive.manifest(pkg, path)
     publication_archive.verify_bytes(pkg, path)
     return path

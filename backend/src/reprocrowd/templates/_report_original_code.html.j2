@@ -56,6 +56,8 @@ part "summary" (the verdict, before the interpretive assessment) and part "body"
 </div>{% endfor %}{% endif %}
 </section>
 
+{% include "_report_descriptive.html.j2" %}
+
 <section id="code" class="appendix"><h2>{{ rm.num(ns) }}Code and changes</h2>
 {% if spec %}{% set b = spec.source_bundle %}{% set lic = b.license_info %}
 <dl class="facts">

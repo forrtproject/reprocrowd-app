@@ -82,6 +82,11 @@ class Package:
         atomic_write(self.root / MANIFEST, data)
         _saved[str(self.root)] = data
 
+    def restore_manifest(self, data: bytes) -> None:
+        """Restore exact prior datapackage.json bytes on rollback while keeping own-write tracking consistent."""
+        atomic_write(self.root / MANIFEST, data)
+        _saved[str(self.root)] = data
+
     def last_saved(self) -> bytes | None:
         """The manifest as this service last wrote it: anything else on disk was written by something else (an agent)."""
         return _saved.get(str(self.root))
