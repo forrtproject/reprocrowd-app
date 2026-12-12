@@ -215,7 +215,10 @@ class Registry:
 
     def __init__(self, path: Path | None = None):
         self.file = (path or settings().registry).expanduser()
-        self._lock = threading.Lock()
+        # API requests construct separate Registry instances for the same file.
+        # Serialize the whole read-modify-write, not just the atomic rename.
+        with _locks_guard:
+            self._lock = _locks.setdefault(str(self.file.resolve()), threading.RLock())
 
     def _read(self) -> dict[str, str]:
         try:

@@ -11,7 +11,7 @@ from typing import NamedTuple
 
 from . import files, gitrepo, jobs, recreation
 from .providers import exec_restriction, terminal_error
-from .config import AgentProfile, expand_argv, isolate_argv, settings
+from .config import CODEX_NO_EXEC, AgentProfile, expand_argv, isolate_argv, settings
 from .errors import ApiError, conflict
 from .package import Package
 from .schemas.jobs import CodegenResult, Job
@@ -59,7 +59,15 @@ def plan(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: s
     if tpl is None:
         raise conflict("script_missing", "create the master script first (PUT …/script)")
     tools, argv, env = command(name, prof, allow_exec=allow_exec, model=model)
-    return Plan(name, prof, tpl, tools, argv, agent_prompt(pkg, tpl, instructions, allow_exec=allow_exec), env)
+    prompt = agent_prompt(pkg, tpl, instructions, allow_exec=allow_exec)
+    # With a second OS sandbox around Codex, its own patch helper can require
+    # interactive approval. Give only the app's editing-only profile a scoped writer.
+    if not allow_exec and pkg.load().reprocrowd.track == "recreation" and prof.no_exec_argv == CODEX_NO_EXEC:
+        option = next(arg for arg in CODEX_NO_EXEC if arg.startswith("mcp_servers.rc_files.args="))
+        argv[argv.index(option)] = option[:-1] + f', "--edit-master", "{tpl.master}"]'
+        prompt += (f"\nUse rc_files.write_script to save {tpl.master} and its dependency file. "
+                   "Pass the complete file contents. Use this tool instead of apply_patch.\n")
+    return Plan(name, prof, tpl, tools, argv, prompt, env)
 
 
 def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: str, model: str | None = None) -> Job:

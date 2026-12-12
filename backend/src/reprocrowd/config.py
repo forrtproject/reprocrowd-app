@@ -95,9 +95,8 @@ def expand_argv(argv: list[str], values: dict[str, str]) -> list[str]:
 # The prompt is read from stdin (no prompt argument), so mode flags can be appended.
 CODEX_ARGV = ["codex", "exec", "--json", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--disable", "apps", "--disable", "plugins",
               "-m", "{model}", "-c", "model_reasoning_effort={effort}"]
-# Editing-only Codex: no shell, no sub-agents; reading through reprocrowd.mcp_files (read-only, confined to the package,
-# its tools approved for this server only); edits with apply_patch. {python} is the backend's own interpreter.
-# Checked with codex-cli 0.167.0: it read and edited, could not run ls or read an environment nonce.
+# Editing-only Codex has no shell or subagents. The backend interpreter runs a
+# package-local file server. Only recreation codegen opts into its script writer.
 CODEX_NO_EXEC = ["--disable", "shell_tool", "--disable", "unified_exec", "--disable", "multi_agent",
                  "-c", "mcp_servers.rc_files.command='{python}'", "-c", 'mcp_servers.rc_files.args=["-I", "-m", "reprocrowd.mcp_files"]',
                  "-c", 'mcp_servers.rc_files.default_tools_approval_mode="approve"']

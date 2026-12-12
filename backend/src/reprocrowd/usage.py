@@ -1,0 +1,108 @@
+"""Package-local model accounting. Read each invocation's original log exactly once."""
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable
+from pathlib import Path
+
+from pydantic import BaseModel
+
+from . import jobs
+from .package import Package
+
+
+class Tokens(BaseModel):
+    input_tokens: int
+    cached_input_tokens: int | None
+    output_tokens: int
+    reasoning_output_tokens: int | None
+    cache_write_input_tokens: int | None
+    total_tokens: int
+
+
+class Invocation(BaseModel):
+    id: str
+    stage: str
+    profile: str
+    model: str
+    status: str
+    turns: int = 0
+    usage: Tokens | None = None
+
+
+class UsageReport(BaseModel):
+    calls: list[Invocation]
+    unmeasured: int
+    totals: Tokens | None
+
+
+def total(items: list[Tokens]) -> Tokens | None:
+    if not items:
+        return None
+
+    def optional(key: str) -> int | None:
+        values = [getattr(row, key) for row in items]
+        return None if None in values else sum(values)
+
+    return Tokens(input_tokens=sum(row.input_tokens for row in items),
+                  cache_write_input_tokens=optional("cache_write_input_tokens"),
+                  cached_input_tokens=optional("cached_input_tokens"),
+                  output_tokens=sum(row.output_tokens for row in items),
+                  reasoning_output_tokens=optional("reasoning_output_tokens"),
+                  total_tokens=sum(row.total_tokens for row in items))
+
+
+def codex_turns(lines: Iterable[str]) -> list[Tokens]:
+    measured = []
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get("type") != "turn.completed":
+            continue
+        u = event.get("usage")
+        if not isinstance(u, dict):
+            return []
+        i, o = u.get("input_tokens"), u.get("output_tokens")
+        c, r = u.get("cached_input_tokens"), u.get("reasoning_output_tokens")
+        w = u.get("cache_write_input_tokens")
+        if any(type(v) is not int or v < 0 for v in (i, o)):
+            return []
+        if any(v is not None and (type(v) is not int or not 0 <= v <= limit) for v, limit in ((c, i), (r, o), (w, i))):
+            return []
+        measured.append(Tokens(input_tokens=i, cache_write_input_tokens=w, cached_input_tokens=c, output_tokens=o,
+                               reasoning_output_tokens=r, total_tokens=i + o))
+    return measured
+
+
+def _measure(row: Invocation, protocol: str, path: Path) -> Invocation:
+    if protocol == "codex-json" and path.is_file() and path.resolve() == path:
+        with path.open(encoding="utf-8", errors="replace") as log:
+            turns = codex_turns(log)
+        row.turns = len(turns)
+        row.usage = total(turns)
+    return row
+
+
+def report(pkg: Package) -> UsageReport:
+    calls = []
+    for path in sorted(pkg.path("llm-calls").glob("*/call.json")):
+        try:
+            call = json.loads(path.read_bytes()) if path.resolve() == path else None
+        except (ValueError, OSError):
+            call = None
+        if not isinstance(call, dict) or not all(isinstance(call.get(k, ""), str) for k in ("task", "profile", "model")):
+            calls.append(Invocation(id=path.parent.name, stage="unknown", profile="", model="", status="unreadable"))
+            continue
+        row = Invocation(id=path.parent.name, stage=call.get("task", "unknown"), model=call.get("model") or "",
+                         profile=call.get("profile", ""), status="exited_zero" if call.get("exit_code") == 0 else "failed")
+        calls.append(_measure(row, call.get("output_format", ""), path.with_name("stdout.txt")))
+    for job in jobs.list_jobs(pkg):
+        if job.type not in ("codegen", "original_code_assist"):
+            continue
+        row = Invocation(id=job.id, stage=job.type, model=job.request.get("model") or "",
+                         profile=job.profile or "", status=job.status)
+        calls.append(_measure(row, job.events_format, pkg.path(f"jobs/{job.id}/stdout.log")))
+    measured = [row.usage for row in calls if row.usage is not None]
+    return UsageReport(calls=calls, unmeasured=len(calls) - len(measured), totals=total(measured))

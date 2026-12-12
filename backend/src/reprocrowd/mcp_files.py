@@ -1,13 +1,13 @@
-"""A read-only file server for coding agents (MCP over stdio), confined to one folder.
+"""A package file server for coding agents (MCP over stdio), confined to one folder.
 
-Codex reads files only through its shell. When the analysis must not run, the app disables that shell and gives
-Codex these tools instead, so it can still read the package it must change (it edits with apply_patch):
+When the analysis must not run, the app disables the Codex shell and supplies these tools instead:
 
     python -I -m reprocrowd.mcp_files [ROOT]   # ROOT defaults to the working directory (the package)
 
 -I (isolated mode) keeps the package folder off sys.path, so files the agent writes there are never imported.
-Tools: list_files, read_file, search. Nothing here writes, runs a command or leaves ROOT (paths are resolved, so
-symlinks out of ROOT are refused). Standard library only; the messages are MCP's newline-delimited JSON-RPC 2.0.
+Tools: list_files, read_file, search. By default all tools are read-only. --edit-master adds a writer for the specified master and dependency file only.
+No tool runs a command or leaves ROOT (paths are resolved, so
+symlinks out of ROOT are refused). The messages are MCP's newline-delimited JSON-RPC 2.0.
 """
 from __future__ import annotations
 
@@ -37,6 +37,28 @@ TOOLS = [
 ]
 
 
+MASTER_FILES = {"analysis.R", "_targets.R", "analysis.py", "Snakefile"}
+WRITE_TOOL = {
+    "name": "write_script", "description": "Save a complete analysis script or dependency file. Replaces the file without executing it.",
+    "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+                    "required": ["path", "content"]},
+}
+
+
+def write_script(root: Path, master: str, path: str, content: str) -> str:
+    deps = "install.R" if master.endswith(".R") else "requirements.txt"
+    if master not in MASTER_FILES or path not in (master, deps):
+        raise Refused("only the master script and dependency file are editable")
+    dest = root / path
+    if dest.is_symlink() or (dest.exists() and (not dest.is_file() or dest.stat().st_nlink != 1)):
+        raise Refused("expected a regular file without links")
+    if not isinstance(content, str) or not content.strip() or len(content.encode()) > 2_000_000:
+        raise Refused("expected a non-empty script up to 2 MB")
+    from .package import atomic_write
+    atomic_write(dest, content.encode("utf-8"))
+    return f"Saved {path}"
+
+
 class Refused(Exception):
     pass
 
@@ -61,18 +83,28 @@ def files(root: Path, base: Path):
 
 def read(path: Path, offset: int | None, limit: int | None) -> str:
     start = (offset or 1) - 1
-    out, size, n = [], 0, 0
+    if path.suffix.lower() == ".pdf":
+        # The text reader must not feed raw PDF bytes into the model's context.
+        from pypdf import PdfReader
+        with path.open("rb") as source:
+            lines = (line for page in PdfReader(source).pages for line in page.extract_text().splitlines(keepends=True))
+            return _bounded(lines, start, limit)
     with path.open(encoding="utf-8", errors="replace") as f:
-        for n, line in enumerate(f):
-            if n < start:
-                continue
-            if limit is not None and n >= start + limit:
-                return "".join(out)
-            if size + len(line) > MAX_BYTES:
-                out.append(f"\n[stopped at line {n} after {size} bytes; continue with offset={n + 1}]\n")
-                return "".join(out)
-            out.append(line)
-            size += len(line)
+        return _bounded(f, start, limit)
+
+
+def _bounded(lines, start: int, limit: int | None) -> str:
+    out, size = [], 0
+    for n, line in enumerate(lines):
+        if n < start:
+            continue
+        if limit is not None and n >= start + limit:
+            return "".join(out)
+        if size + len(line) > MAX_BYTES:
+            out.append(f"\n[stopped at line {n} after {size} bytes; continue with offset={n + 1}]\n")
+            return "".join(out)
+        out.append(line)
+        size += len(line)
     return "".join(out)
 
 
@@ -107,7 +139,7 @@ def call(root: Path, name: str, args: dict) -> str:
     raise Refused(f"unknown tool {name!r}")
 
 
-def handle(root: Path, msg: dict) -> dict | None:
+def handle(root: Path, msg: dict, master: str = "") -> dict | None:
     method, mid = msg.get("method"), msg.get("id")
     if mid is None:  # a notification (e.g. notifications/initialized): no reply
         return None
@@ -115,11 +147,16 @@ def handle(root: Path, msg: dict) -> dict | None:
         result = {"protocolVersion": (msg.get("params") or {}).get("protocolVersion", "2025-06-18"),
                   "capabilities": {"tools": {}}, "serverInfo": {"name": "reprocrowd-files", "version": "1"}}
     elif method == "tools/list":
-        result = {"tools": TOOLS}
+        result = {"tools": [*TOOLS, WRITE_TOOL] if master in MASTER_FILES else TOOLS}
     elif method == "tools/call":
         params = msg.get("params") or {}
         try:
-            result = {"content": [{"type": "text", "text": call(root, params.get("name", ""), params.get("arguments") or {})}]}
+            args = params.get("arguments") or {}
+            if master in MASTER_FILES and params.get("name") == "write_script":
+                text = write_script(root, master, args["path"], args["content"])
+            else:
+                text = call(root, params.get("name", ""), args)
+            result = {"content": [{"type": "text", "text": text}]}
         except Exception as e:  # any failure is a tool error for the agent, never the end of the server
             result = {"content": [{"type": "text", "text": f"refused: {e}" if isinstance(e, Refused) else f"error: {type(e).__name__}: {e}"}],
                       "isError": True}
@@ -131,7 +168,8 @@ def handle(root: Path, msg: dict) -> dict | None:
 
 
 def main() -> None:
-    root = Path(sys.argv[1] if len(sys.argv) > 1 else ".").resolve()
+    master = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == "--edit-master" else ""
+    root = Path(sys.argv[1] if len(sys.argv) > 1 and not master else ".").resolve()
     for line in sys.stdin:
         if not line.strip():
             continue
@@ -144,7 +182,7 @@ def main() -> None:
                 reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request"}}
             else:
                 try:
-                    reply = handle(root, msg)
+                    reply = handle(root, msg, master)
                 except Exception as e:  # a malformed request (e.g. non-object params) gets an error reply; the server keeps running
                     reply = {"jsonrpc": "2.0", "id": msg.get("id"), "error": {"code": -32602, "message": f"invalid params: {type(e).__name__}: {e}"}}
         if reply is not None:

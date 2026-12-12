@@ -1,0 +1,59 @@
+import json
+
+from reprocrowd.package import Registry
+from reprocrowd.usage import codex_turns
+
+
+def test_retained_usage(client, pkg):
+    root = Registry().get(pkg).root
+    for name, code in (("targets-1", 0), ("targets-2", 1), ("targets-3", None)):
+        folder = root / "llm-calls" / name
+        folder.mkdir(parents=True)
+        (folder / "call.json").write_text(json.dumps(dict(profile="codex", task="targets", model="test",
+                                                          output_format="codex-json", exit_code=code)))
+        if code is not None:
+            turn = dict(type="turn.completed", usage=dict(input_tokens=12, cached_input_tokens=10,
+                                                          output_tokens=4, reasoning_output_tokens=2))
+            (folder / "stdout.txt").write_text("other\n" + (json.dumps(turn) + "\n") * 2)
+    data = client.get(f"/v1/packages/{pkg}/usage").json()
+    assert data["unmeasured"] == 1 and len(data["calls"]) == 3
+    assert data["totals"] == dict(input_tokens=48, cached_input_tokens=40, output_tokens=16,
+                                  reasoning_output_tokens=8, cache_write_input_tokens=None, total_tokens=64)
+    assert data["calls"][1]["status"] == "failed"
+
+
+def test_usage_does_not_invent_counts():
+    assert not codex_turns(['{"type":"turn.completed","usage":{"input_tokens":5}}'])
+    assert not codex_turns(['{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":2,"cached_input_tokens":6}}'])
+    assert codex_turns(['{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":2}}'])[0].cached_input_tokens is None
+
+
+def test_codegen_invocation_counts_once(client, pkg, monkeypatch):
+    import sys
+
+    from reprocrowd.config import AgentProfile, settings
+    from test_jobs import ready_package, wait
+
+    ready_package(client, pkg)
+    url = f"/v1/packages/{pkg}"
+    assert client.put(url + "/script", json={"template": "r"}).is_success
+    turn = dict(type="turn.completed", usage=dict(input_tokens=50, cached_input_tokens=15, output_tokens=7))
+    command = [sys.executable, "-c", "print(" + repr(json.dumps(turn)) + ")"]
+    monkeypatch.setitem(settings().agent_profiles, "fixture", AgentProfile(argv=command, model="example", events="codex-json"))
+    r = client.post(url + "/jobs", json={"type": "codegen", "profile": "fixture", "allow_exec": True})
+    wait(client, pkg, r.json()["id"])
+    report = client.get(url + "/usage").json()
+    assert len(report["calls"]) == 1 and report["calls"][0]["model"] == "example"
+    assert report["totals"]["total_tokens"] == 57
+    assert report["totals"]["cached_input_tokens"] == 15
+
+
+def test_registry_concurrent_creation(client, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    def create(i):
+        return Registry().create(tmp_path / f"study-{i}", None).id
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        ids = set(pool.map(create, range(8)))
+    assert {p.id for p in Registry().list()} == ids

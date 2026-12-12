@@ -29,7 +29,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from ..schemas.evidence import ExecutionEvidence
 from ..schemas.exports import ResultsSchema
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile
-from .. import attestations, automation, evidence, lint, providers, sandbox, verdict
+from .. import attestations, automation, evidence, lint, providers, sandbox, usage, verdict
 from .. import __version__, acquire, converters, openalex, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
 from ..config import settings
 from ..errors import ApiError, not_found
@@ -1023,6 +1023,14 @@ def get_comparison(pkg: Pkg, rounding: Annotated[str, Query(pattern=r"^(reported
                    threshold: Annotated[float, Query(ge=0)] = 5):
     st = CompareSettings(rounding="reported" if rounding == "reported" else int(rounding), threshold=threshold)
     return run.comparison(pkg, st)
+
+
+@api.get("/packages/{pkg}/usage", tags=["jobs"], response_model=usage.UsageReport,
+         summary="Model token usage from retained CLI logs, including retries",
+         description="Codex completed turns only. Cached tokens are included in input, reasoning in output. "
+                     "Missing or unsupported usage is unmeasured. Totals sum the measured calls.")
+def get_usage(pkg: Pkg):
+    return usage.report(pkg)
 
 
 @api.get("/packages/{pkg}/evidence", tags=["comparison"], response_model=ExecutionEvidence,
