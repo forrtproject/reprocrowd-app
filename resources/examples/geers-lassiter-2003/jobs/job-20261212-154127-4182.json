@@ -1,5 +1,5 @@
 {
-  "id": "job-20261212-153300-5659",
+  "id": "job-20261212-154127-4182",
   "type": "run",
   "status": "succeeded",
   "argv": [
@@ -12,18 +12,18 @@
     "runs": 2,
     "code_context": "macos_sandbox_exec"
   },
-  "created_at": "2026-12-12T15:33:00.771747Z",
-  "finished_at": "2026-12-12T15:33:01Z",
-  "duration_ms": 998,
+  "created_at": "2026-12-12T15:41:28.066962Z",
+  "finished_at": "2026-12-12T15:41:29Z",
+  "duration_ms": 956,
   "exit_code": 0,
-  "stdout": "jobs/job-20261212-153300-5659/stdout.log",
-  "stderr": "jobs/job-20261212-153300-5659/stderr.log",
+  "stdout": "jobs/job-20261212-154127-4182/stdout.log",
+  "stderr": "jobs/job-20261212-154127-4182/stderr.log",
   "events_format": "text",
   "result": {
-    "commit_before": "5cde611",
+    "commit_before": "ff3011d",
     "snapshot": {
       "AGENT_PROMPT.md": "sha256:28f6af516195786e7cf4796ddda1d3d8942ecbf77abb48bd9095b43eba502e77",
-      "README.md": "sha256:eae48774a955af9cc170dabd8322884277eba1e8b83844bb800ece9c75320789",
+      "README.md": "sha256:56cfded62b9624a3bcd9960fcf88a707f9d140f29d3014fe225d273b1157805e",
       "analysis.R": "sha256:9d2626b11ed494e18add36a7634949e32b3a219a90d16d8415805e01b4353146",
       "analysis_plan.json": "sha256:bfb454151183bd2e97e2cc23860164725aaae7f78e3cb8d2de9a63497836f51b",
       "inputs/dictionary.txt": "sha256:bd6504cf617a38b7dd96624d862f26c2caf20a2b8da93ce1c0d0cc6e6796cb8e",
@@ -36,11 +36,11 @@
     "log_sha256": "sha256:6cde58ad4436b4cfbee50f3c1383b7b957b73314f2b923a8d8dbc1e0750ac2a8",
     "type": "run",
     "command": "Rscript analysis.R",
-    "log": "jobs/job-20261212-153300-5659/stdout.log",
+    "log": "jobs/job-20261212-154127-4182/stdout.log",
     "results_file": true,
     "output_errors": [],
     "output_warnings": [],
-    "commit_after": "36a0402",
+    "commit_after": "0aa7bff",
     "runs": 2,
     "determinism": {
       "runs": 2,

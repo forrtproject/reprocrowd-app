@@ -136,6 +136,11 @@ def test_pre_report_never_run_track_a_and_later_report(client, tmp_path, monkeyp
     assert d["reported_analyses"][0]["differing_dimensions"] == ["variable", "inference"]
     from reprocrowd.schemas.descriptive import ReportedAnalysis
     from pydantic import ValidationError
+    from reprocrowd.schemas.descriptive import DimensionCheck
+    dim = next(v for v in d["reported_analyses"][0]["dimensions"] if v["status"] == "differs")
+    for edits in ({"paper_evidence": []}, {"code_evidence": []}, {"status": "unclear", "paper_evidence": []}):
+        with pytest.raises(ValidationError, match="must cite"):
+            DimensionCheck.model_validate(dim | edits)
     for edits in ({"status": "consistent"}, {"differing_dimensions": []}):
         with pytest.raises(ValidationError, match="disagree"):
             ReportedAnalysis.model_validate(d["reported_analyses"][0] | edits)

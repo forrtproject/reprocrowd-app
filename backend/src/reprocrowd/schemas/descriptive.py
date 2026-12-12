@@ -28,7 +28,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal, get_args
 
-from pydantic import Field, model_validator
+from pydantic import ConfigDict, Field, model_validator
 
 from .common import Model
 
@@ -172,20 +172,16 @@ class CodeCitationLlm(Model):
         return self
 
 
-class DimensionCheckLlm(Model):
-    """Comparison of one Cummins, Elson & DeVito dimension for a reported analysis."""
+class _DimensionEvidence(Model):
+    """Citation rules shared by provider responses and stored assessments."""
 
-    dimension: DescriptiveDimension
     status: DimStatus
-    paper_says: str = Field(min_length=1, max_length=400, description="plain-language summary of what the paper describes for this dimension")
-    code_does: str = Field(
-        min_length=1,
-        max_length=400,
-        description="plain-language summary of what the code implements (or omits) for this dimension, without copying raw lines of code",
-    )
-    note: str | None = Field(default=None, max_length=500, description="optional concise rationale for a discrepancy or ambiguity")
-    paper_evidence: list[PaperQuoteLlm] = Field(default_factory=list)
-    code_evidence: list[CodeCitationLlm] = Field(default_factory=list)
+    model_config = ConfigDict(json_schema_extra={"allOf": [
+        {"if": {"properties": {"status": {"enum": ["differs", "unclear"]}}},
+         "then": {"required": ["paper_evidence"], "properties": {"paper_evidence": {"minItems": 1}}}},
+        {"if": {"properties": {"status": {"const": "differs"}}},
+         "then": {"required": ["code_evidence"], "properties": {"code_evidence": {"minItems": 1}}}},
+    ]})
 
     @model_validator(mode="after")
     def _evidence_requirements(self):
@@ -199,6 +195,20 @@ class DimensionCheckLlm(Model):
                 raise ValueError("an unclear dimension must cite at least one paper_evidence quote")
         return self
 
+
+class DimensionCheckLlm(_DimensionEvidence):
+    """Comparison of one Cummins, Elson & DeVito dimension for a reported analysis."""
+
+    dimension: DescriptiveDimension
+    paper_says: str = Field(min_length=1, max_length=400, description="plain-language summary of what the paper describes for this dimension")
+    code_does: str = Field(
+        min_length=1,
+        max_length=400,
+        description="plain-language summary of what the code implements (or omits) for this dimension, without copying raw lines of code",
+    )
+    note: str | None = Field(default=None, max_length=500, description="optional concise rationale for a discrepancy or ambiguity")
+    paper_evidence: list[PaperQuoteLlm] = Field(default_factory=list)
+    code_evidence: list[CodeCitationLlm] = Field(default_factory=list)
 
 class ReportedAnalysisLlm(Model):
     """One statistical analysis (or homogeneous group of analyses) reported in the paper."""
@@ -292,11 +302,10 @@ class CodeCitation(Model):
         return self
 
 
-class DimensionCheck(Model):
+class DimensionCheck(_DimensionEvidence):
     """Stored dimension-level comparison with verified evidence."""
 
     dimension: DescriptiveDimension
-    status: DimStatus
     paper_says: str
     code_does: str
     note: str | None = None
