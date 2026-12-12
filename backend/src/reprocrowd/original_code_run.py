@@ -14,7 +14,6 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass, field
-from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from typing import Any, Iterator, Mapping
 
@@ -60,27 +59,11 @@ class Attempt:
 
 
 def _entrypoints(spec: OriginalCodeSpec, staged: dict[str, str]) -> list[tuple[EntrypointSpec, str]]:
-    enabled = {e.id: e for e in spec.entrypoints if e.enabled}
-    by_id = {e.id: e for e in spec.entrypoints}
-    order = TopologicalSorter({e.id: e.depends_on for e in spec.entrypoints})
-    try:
-        order.prepare()
-    except CycleError as e:
-        raise conflict("original_code_blocked", "The entrypoint dependencies contain a cycle.") from e
     result = []
-    # Take the least ready id at each step, including steps unlocked by the last one.
-    ready = set(order.get_ready())
-    while ready:
-        eid = min(ready)
-        ready.remove(eid)
-        order.done(eid)
-        ready.update(order.get_ready())
-        if eid not in enabled:
-            continue
-        ep = by_id[eid]
+    for ep in original_code.execution_order(spec):
         source = original_code.resolve_script(staged, ep)
         if source is None or source not in staged:
-            raise conflict("original_code_blocked", f"{eid}: {ep.path} is not a staged script.")
+            raise conflict("original_code_blocked", f"{ep.id}: {ep.path} is not a staged script.")
         result.append((ep, source))
     return result
 

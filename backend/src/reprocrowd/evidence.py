@@ -41,15 +41,18 @@ def latest_run(pkg: Package):
 def get(pkg: Package) -> ExecutionEvidence:
     from .run import frozen_targets, load_plan, RESULTS
     m = pkg.load()
-    run = latest_run(pkg)
+    history = jobs.list_jobs(pkg)
+    run = next((j for j in reversed(history) if j.type == "run"), None)
     ev = ExecutionEvidence(track=m.reprocrowd.track, stale_reason="no run")
+    if ev.track == "original_code":
+        ev.launch_basis = snapshot(pkg)
     if run:
         ev.run = {"id": run.id, "status": run.status, "exit_code": run.exit_code,
                   "created_at": run.created_at.isoformat(), "finished_at": run.finished_at.isoformat() if run.finished_at else None,
                   "command": run.request.get("command"), "template": run.request.get("template")}
         result = run.result
         if result and result.type == "run" and result.snapshot is not None:
-            current = snapshot(pkg)
+            current = ev.launch_basis if ev.launch_basis is not None else snapshot(pkg)
             ev.stale = [p for p, h in result.snapshot.items() if current.get(p) != h]
             ev.added_since_run = sorted(set(current) - set(result.snapshot))
             ev.stale_hashes = {p: current.get(p) for p in sorted(set(ev.stale) | set(ev.added_since_run))}
@@ -67,7 +70,7 @@ def get(pkg: Package) -> ExecutionEvidence:
                                "no snapshot (older run)")
         # A log edited after the run no longer matches its recorded hash; it is not offered as the run's log.
         ev.log_path = run.stdout if pkg.path(run.stdout).is_file() and (ev.log_sha256 is None or digest(pkg, run.stdout) == ev.log_sha256) else None
-    cg = next((j for j in reversed(jobs.list_jobs(pkg)) if j.type == "codegen"), None)
+    cg = next((j for j in reversed(history) if j.type == "codegen"), None)
     if cg:
         ev.codegen = {"profile": cg.profile, "model": cg.request.get("model"), "allow_exec": cg.request.get("allow_exec"),
                       "exec_restriction": cg.request.get("exec_restriction", "unknown"),
@@ -105,7 +108,6 @@ def _original_code(pkg: Package, ev: ExecutionEvidence, run) -> None:
     from . import verdict
     from .original_code import load_spec
 
-    ev.launch_basis = snapshot(pkg)
     result = run.result if run and run.result and run.result.type == "run" else None
     entries: dict[str, dict] = {}
     if result:

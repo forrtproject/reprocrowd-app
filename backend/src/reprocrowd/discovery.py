@@ -124,6 +124,7 @@ class Reference:
     path: str | None
     from_root: bool = False
     default_suffix: str = ""
+    optional: bool = False  # an imported name may be an attribute, not a module
 
 
 @dataclass
@@ -233,20 +234,35 @@ _PY_DATA = {"read_csv", "read_table", "read_excel", "read_stata", "read_spss", "
 _PY_OUTPUT = {"to_csv", "to_excel", "to_parquet", "to_json", "to_stata", "to_pickle", "savefig", "savetxt"}
 
 
-def _scan_py(s: Script, local: dict[str, str]) -> bool:
+def _scan_py(s: Script, local: set[str]) -> bool:
     try:
         tree = ast.parse(s.code)
     except (SyntaxError, ValueError, RecursionError):
         return False
+
+    def imported(module: str, level: int = 0, names: list[ast.alias] | None = None) -> None:
+        if not level and module.split(".")[0] not in local:
+            return
+        up = "../" * max(level - 1, 0)
+        prefix = "." * level
+        parts = module.split(".") if module else []
+        # Importing pkg.sub.mod executes the package initializers too.
+        for i in range(1, len(parts)):
+            s.references.append(Reference("script", prefix + ".".join(parts[:i]), up + "/".join(parts[:i]) + "/__init__.py", optional=True))
+        base = up + "/".join(parts)
+        if module:
+            s.references.append(Reference("script", prefix + module, base + ".py"))
+        for name in names or []:
+            if name.name != "*":
+                expr = prefix + (module + "." if module else "") + name.name
+                s.references.append(Reference("script", expr, posixpath.join(base, name.name) + ".py", optional=True))
+
     for x in ast.walk(tree):
         if isinstance(x, ast.Import):
-            s.references += [Reference("script", a.name, a.name.replace(".", "/") + ".py") for a in x.names if a.name.split(".")[0] in local]
+            for alias in x.names:
+                imported(alias.name)
         elif isinstance(x, ast.ImportFrom):
-            base = (x.module or "").replace(".", "/")
-            if x.level or (x.module or "").split(".")[0] in local:
-                up = "../" * max(x.level - 1, 0)
-                names = [base] if base else [a.name for a in x.names]
-                s.references += [Reference("script", f"{'.' * x.level}{x.module or ''}", f"{up}{n}.py") for n in names]
+            imported(x.module or "", x.level, x.names)
         elif isinstance(x, ast.Call):
             leaf = x.func.attr if isinstance(x.func, ast.Attribute) else x.func.id if isinstance(x.func, ast.Name) else ""
             arg = x.args[0] if x.args else next((k.value for k in x.keywords if k.arg in lint._PY_IO_FUNCS | {"file", "path", "filepath_or_buffer", "io", "fname", "path_or_buf"}), None)
@@ -336,7 +352,7 @@ def _norm(base: str, path: str) -> str | None:
     return full if full.startswith("inputs/") else None
 
 
-def _resolve(s: Script, ref: Reference, paths: set[str], roots: list[str]) -> DiscoveryEdge:
+def _resolve(s: Script, ref: Reference, paths: set[str], roots: list[str]) -> DiscoveryEdge | None:
     edge = DiscoveryEdge(source_file=s.path, target_expr=ref.expr, resolved_path=None, kind=ref.kind, confidence="unresolved")
     if not ref.path or _URL.match(ref.path):
         return edge
@@ -349,7 +365,20 @@ def _resolve(s: Script, ref: Reference, paths: set[str], roots: list[str]) -> Di
     bases = (nearest or roots) if ref.from_root else [own, *nearest]
     if not ref.from_root:
         bases += [b for d in s.dirs if not re.match(r"^(?:[A-Za-z]:|[/~\\])", d) and (b := _norm(own, d.replace("\\", "/")))]
-    found = [] if absolute else sorted({p for b in bases if (p := _norm(b, path)) in paths})
+    if s.language == "python" and ref.kind == "script":
+        # Relative imports stay inside the enclosing package, regardless of chdir.
+        bases = [own] if ref.expr.startswith(".") else [own, *nearest]
+        found = set()
+        for b in bases:
+            init = _norm(b, path.removesuffix(".py") + "/__init__.py")
+            candidate = init if init in paths else _norm(b, path)
+            if candidate in paths and candidate != s.path:
+                found.add(candidate)
+        if not found and ref.optional:
+            return None
+        found = sorted(found)
+    else:
+        found = [] if absolute else sorted({p for b in bases if (p := _norm(b, path)) in paths})
     if len(found) == 1:
         return edge.model_copy(update={"resolved_path": found[0], "confidence": "resolved"})
     # A file of the same name somewhere else is a lead, not an answer.
@@ -428,7 +457,7 @@ def discover(pkg: Package, probe: Probe | None = None) -> DiscoveryReport:
     for s in scripts:
         for ref in s.references:
             edge = _resolve(s, ref, known, roots)
-            if edge in edges:
+            if edge is None or edge in edges:
                 continue
             edges.append(edge)
             if ref.kind == "data" and ref.path and edge.confidence == "unresolved" and not _URL.match(ref.path):
@@ -470,12 +499,12 @@ def _scan(pkg: Package, scripts: list[Script], hazards: list[DiscoveryHazard]) -
     """References, hazards (lint's checks, which know nothing of who wrote the code) and packages of every script."""
     r_libs: set[str] = set()
     py_libs: set[str] = set()
-    local: dict[str, str] = {}
+    local: set[str] = set()
     for s in scripts:
         if s.path.endswith(".py"):
-            local[posixpath.splitext(posixpath.basename(s.path))[0]] = s.path
+            local.add(posixpath.splitext(posixpath.basename(s.path))[0])
             if posixpath.basename(s.path) == "__init__.py":
-                local[posixpath.basename(posixpath.dirname(s.path))] = s.path
+                local.add(posixpath.basename(posixpath.dirname(s.path)))
     root = pkg.root.resolve()
     non_utf8 = lint._non_utf8_text_inputs(pkg)
     for s in scripts:
@@ -493,7 +522,7 @@ def _scan(pkg: Package, scripts: list[Script], hazards: list[DiscoveryHazard]) -
         if not ok:
             hazards.append(DiscoveryHazard(rule="unparsed_script", file=s.path, message="the script can't be parsed; its dependencies are unknown"))
     stdlib = set(sys.stdlib_module_names) | {"__future__"}
-    return {"r": sorted(r_libs - lint._R_SHIPPED), "python": sorted(py_libs - stdlib - set(local) - {""})}
+    return {"r": sorted(r_libs - lint._R_SHIPPED), "python": sorted(py_libs - stdlib - local - {""})}
 
 
 def _preexisting(paths: list[str], executable: list[str], edges: list[DiscoveryEdge]) -> list[str]:

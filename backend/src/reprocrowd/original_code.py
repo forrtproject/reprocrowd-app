@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import unicodedata
 from datetime import datetime, timezone
+from graphlib import CycleError, TopologicalSorter
 
 from .curation import Curation, canonical_sha256, find_cycle, freeze_targets, load_frozen, target_set_sha256
 from .errors import conflict, invalid, not_found
@@ -92,6 +93,27 @@ def _refuse_collisions(staged: dict[str, str]) -> None:
         for i in range(1, len(parts)):
             if (other := by_dest.get("/".join(parts[:i]))) is not None:
                 raise conflict("staging_collision", f"{other} would be staged as a file where {src} needs a folder", {"inputs": [other, src], "path": dest})
+
+
+def execution_order(spec: OriginalCodeSpec) -> list[EntrypointSpec]:
+    """Enabled steps in dependency order, shared by the runner and report."""
+    by_id = {e.id: e for e in spec.entrypoints}
+    order = TopologicalSorter({e.id: e.depends_on for e in spec.entrypoints})
+    try:
+        order.prepare()
+    except CycleError as e:
+        raise conflict("original_code_blocked", "The entrypoint dependencies contain a cycle.") from e
+    result = []
+    # Take the least ready id at each step, including steps unlocked by the last one.
+    ready = set(order.get_ready())
+    while ready:
+        eid = min(ready)
+        ready.remove(eid)
+        order.done(eid)
+        ready.update(order.get_ready())
+        if eid in by_id and by_id[eid].enabled:
+            result.append(by_id[eid])
+    return result
 
 
 def resolve_entrypoint(staged: dict[str, str], path: str) -> str | None:

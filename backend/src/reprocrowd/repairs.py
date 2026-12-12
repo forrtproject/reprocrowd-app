@@ -122,9 +122,12 @@ def _approved(f: RepairsFile, target_file: str) -> list[RepairPatch]:
 def apply_approved(pkg: Package) -> dict[str, bytes]:
     """The patched content of every file with approved patches, by package path. Refused if a file changed since."""
     f = load(pkg)
+    approved = {p.target_file for p in f.patches if p.status == "approved"}
+    if not approved:
+        return {}
     bundle = bundle_fingerprint(pkg)
     out = {}
-    for path in sorted({p.target_file for p in f.patches if p.status == "approved"}):
+    for path in sorted(approved):
         patches = _approved(f, path)
         data = pkg.path(path).read_bytes() if pkg.path(path).is_file() else b""
         for p in patches:

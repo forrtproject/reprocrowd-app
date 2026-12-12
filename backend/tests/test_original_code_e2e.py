@@ -97,6 +97,48 @@ def test_reproduced_original_report_and_archive(confined, pkg_a, tmp_path):
     assert not {n for n in names if n.startswith("jobs/") or n in ("repairs.json", "evidence/run.log")}
 
 
+def test_evidence_hashes_once_per_request(confined, pkg_a, tmp_path, monkeypatch):
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n"), "data.csv": "n\n21\n"},
+                       targets=[target(42)] * 3, mappings=[cell(f"T00{i}") for i in (1, 2, 3)])
+    job = run_job(confined, pkg_a, url)
+    hashed = []
+    digest = evidence.digest
+
+    def track(pkg, rel):
+        hashed.append(rel)
+        return digest(pkg, rel)
+
+    monkeypatch.setattr(evidence, "digest", track)
+    data = "inputs/proj/data.csv"
+    assert verdict_of(confined, url)["counts"]["verified"] == 3
+    assert hashed.count(data) == 1
+    assert hashed.count(f"jobs/{job['id']}/artifacts/run1/E01/res.csv") == 1
+    pkg_a.path(data).write_text("n\n22\n")
+    ev = confined.get(url + "/evidence").json()
+    assert ev["stale"] == [data] and ev["launch_basis"][data] == ev["stale_hashes"][data]
+    assert hashed.count(data) == 2
+
+
+def test_report_dependency_order(confined, pkg_a, tmp_path):
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n"), "b.py": "", "c.py": "", "d.py": ""},
+                       entrypoints=[py(depends_on=["E02"]), py("b.py", id="E02", depends_on=["E03"]), py("c.py", id="E03"),
+                                    py("d.py", id="E04", produces_targets=["T001"])])
+    run_job(confined, pkg_a, url)
+    report(confined, url)
+    html = pkg_a.path("report.html").read_text()
+    assert 'data-from="s:E01" data-to="t:T001"' in html  # extraction mapping overrides E04’s declaration
+    assert html.index("steps 1") < html.index("steps 2") < html.index("steps 3")
+    assert html.index('data-node="s:E03"') < html.index('data-node="s:E02"') < html.index('data-node="s:E01"')
+
+
+def test_report_names_disabled_dependency(confined, pkg_a, tmp_path):
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": "", "b.py": ""},
+                       entrypoints=[py(depends_on=["E02"]), py("b.py", id="E02", enabled=False)])
+    run_job(confined, pkg_a, url)
+    assert report(confined, url)["package_status"] == "blocked"
+    assert "Needs E02 (disabled)" in pkg_a.path("report.html").read_text()
+
+
 def test_reproduced_original_in_a_real_sandbox(client, pkg_a, tmp_path):
     if not sandbox.probe_sandbox().available:
         pytest.skip("no OS sandbox on this machine")
@@ -264,6 +306,26 @@ def test_copied_files_verify_nothing(confined, pkg_a, tmp_path):
     v = verdict_of(confined, url)
     assert (claim(v)["status"], claim(v)["blocker_code"], claim(v)["copied_from_workspace"]) == ("unverifiable_blocked", "copied_from_workspace", True)
     assert v["package_status"] == "inconclusive"
+
+
+def test_copied_files_cannot_be_certified_by_editing_copy_flags(confined, pkg_a, tmp_path):
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": "import shutil\nshutil.copy('shipped.csv', 'res.csv')\n", "shipped.csv": "n\n42\n"})
+    job = run_job(confined, pkg_a, url, runs=2)
+    base = f"jobs/{job['id']}"
+    edit_json(pkg_a, base + ".json", _set(["result", "entrypoints", 0, "copied_from_workspace"], []))
+    edit_json(pkg_a, base + "/extraction.json", _set(["entries", 0, "copied_from_workspace"], False))
+    for i in (1, 2):
+        edit_json(pkg_a, base + f"/extraction_run{i}.json", _set(["entries", 0, "copied_from_workspace"], False))
+        edit_json(pkg_a, base + "/attempt.json", _set(["runs", i - 1, "entrypoints", 0, "copied_from_workspace"], []))
+        edit_json(pkg_a, base + "/attempt.json", _set(["runs", i - 1, "extractions", 0, "copied_from_workspace"], False))
+    assert verdict_of(confined, url)["package_status"] == "stale_or_invalid"
+
+
+def test_quarantined_bytes_are_not_staged(confined, pkg_a, tmp_path):
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n"), "shipped.csv": "n\n42\n"},
+                       quarantine_preexisting=["inputs/proj/shipped.csv"])
+    run_job(confined, pkg_a, url, runs=2)
+    assert verdict_of(confined, url)["package_status"] == "reproduced_original"
 
 
 @pytest.mark.parametrize("flags", [{"author": "llm"}, {"outputs_seen": True}])
@@ -473,6 +535,30 @@ def test_figure_attestation_lifecycle(confined, pkg_a, tmp_path):
 
     run_job(confined, pkg_a, url, runs=2)  # the same figure from another run was not compared
     assert claim(verdict_of(confined, url))["blocker_code"] == "figure_pending_visual"
+
+
+def test_attestation_refuses_damaged_run(confined, pkg_a, tmp_path):
+    url = figure_package(confined, pkg_a, tmp_path)
+    base = "jobs/" + latest(confined, url)
+    attempt = read(pkg_a, base + "/attempt.json")
+    attempt["runs"][-1]["entrypoints"][0]["status"] = "failed"
+    for rel, replacement in [
+        (base + "/attempt.json", json.dumps(attempt).encode()),
+        (base + "/artifacts/run2/E01/fig.png", b"changed"),
+        (base + "/attempt.json", b"{}"),
+        (base + "/extraction.json", b'{"entries": [null]}'),
+        (base + ".json", b"{"),
+        ("outputs/results.json", b"[]"),
+        ("outputs/results.json", pkg_a.path("outputs/results.json").read_bytes() + b" "),
+    ]:
+        path = pkg_a.path(rel)
+        saved = path.read_bytes()
+        path.write_bytes(replacement)
+        problem(attest(confined, url), 409, "figure_not_reproduced")
+        assert not pkg_a.path("attestations.json").exists()
+        path.write_bytes(saved)
+    edit_json(pkg_a, base + "/extraction.json", _set(["entries", 0, "artifact_sha256"], "sha256:" + "0" * 64))
+    problem(attest(confined, url), 409, "figure_not_reproduced")
 
 
 def test_a_changed_figure_is_no_longer_attested(confined, pkg_a, tmp_path):

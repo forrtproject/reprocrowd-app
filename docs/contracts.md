@@ -126,7 +126,9 @@ Confirm either mapping in the Original code configuration or with `rc original-c
 | Attempt (`jobs/<id>/`, local) | entrypoint records, artifact hashes, extractions, `outputs/results.json` | an edit makes the verdict `stale_or_invalid` |
 | Review | `attestations.json` | makes the report stale (409 `report_stale` on archiving), never the run |
 
-`original_code.json` is launch evidence, so confirming a mapping after a run makes that run stale: run again. A figure attestation (`PUT …/figures/{target}/attestation`, `rc figures attest`) is bound to the run and the hashes of both figures.
+`original_code.json` is launch evidence, so confirming a mapping after a run makes that run stale: run again. A figure attestation (`PUT …/figures/{target}/attestation`, `rc figures attest`) is bound to the run and the hashes of both figures. If the latest attempt, extraction record, results or extracted files are missing or disagree, the service returns 409 `figure_not_reproduced` without saving the review.
+
+The verdict checks each successful extraction’s copy flag against the hashes of the files staged at launch, including approved repairs and enabled translations. Quarantined outputs and unpacked archive containers do not count as staged files. A conflicting flag makes the run record invalid. Several targets can share one output file, whose bytes are checked once per verdict. Each new request checks the files again.
 
 ### Verdict (`reprocrowd-verdict/1`)
 

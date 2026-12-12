@@ -7,6 +7,7 @@ verified only if nothing stands in the way.
 """
 from __future__ import annotations
 
+import hashlib
 import tempfile
 from collections import Counter
 from dataclasses import dataclass, replace
@@ -251,8 +252,8 @@ def public_text(pkg: Package, text: str | None) -> str:
     return " ".join(out.split())[:500]
 
 
-def _attempt(pkg: Package, job: Job) -> dict[str, Any]:
-    """attempt.json of the run; ValueError if missing or mismatched."""
+def checked_attempt(pkg: Package, job: Job) -> tuple[dict[str, Any], list[OutputResult]]:
+    """The run record and published outputs, checked against the job, extraction and artifact bytes."""
     result = job.result
     if not isinstance(result, RunResult) or not result.attempt_file or not result.extraction_file:
         raise ValueError("no attempt is recorded")
@@ -262,7 +263,28 @@ def _attempt(pkg: Package, job: Job) -> dict[str, Any]:
     attempt = pkg.read_json(result.attempt_file)
     if attempt.get("job_id") != job.id:
         raise ValueError("the attempt record belongs to another job")
-    return attempt
+    runs = attempt["runs"]
+    entries = runs[-1]["extractions"] if runs else []
+    if (runs and runs[-1]["run"] != len(runs)) or len({x["target_id"] for x in entries}) != len(entries):
+        raise ValueError("the latest repeat or its target IDs are inconsistent")
+    if (runs[-1]["entrypoints"] if runs else []) != [e.model_dump(mode="json", exclude_none=True) for e in result.entrypoints]:
+        raise ValueError("the latest attempt and job disagree about the entrypoints")
+    if pkg.read_json(result.extraction_file) != {"run": len(runs), "entries": entries}:
+        raise ValueError("the extraction record differs from the latest attempt")
+    if attempt["results_sha256"] != result.results_sha256 or attempt["snapshot"] != result.snapshot:
+        raise ValueError("the attempt and job disagree about the inputs or results")
+    return attempt, _check_outputs(pkg, job.id, result, runs)
+
+
+def _check_copies(pkg: Package, spec: OriginalCodeSpec, attempt: dict[str, Any]) -> None:
+    """Reconstruct the initial workspace, including the composed approved edits and enabled translations."""
+    patched = repairs.apply_approved(pkg)
+    staged = set(original_code.staging_map(pkg, spec)) | set(original_code.ported_paths(spec, enabled_only=True))
+    hashes = {"sha256:" + hashlib.sha256(patched[p]).hexdigest() if p in patched else attempt["snapshot"][p] for p in staged}
+    for run in attempt["runs"]:
+        for x in run["extractions"]:
+            if x["ok"] and x["copied_from_workspace"] is not (x["artifact_sha256"] in hashes):
+                raise ValueError(f"the recorded copy status of {x['target_id']} disagrees with the staged files")
 
 
 def _check_ports(pkg: Package, spec: OriginalCodeSpec) -> None:
@@ -272,17 +294,24 @@ def _check_ports(pkg: Package, spec: OriginalCodeSpec) -> None:
             raise ValueError(problem[1])
 
 
-def _check_outputs(pkg: Package, job: Job, attempt: dict[str, Any]) -> list[OutputResult]:
+def _check_outputs(pkg: Package, job_id: str, result: RunResult, runs: list[dict[str, Any]]) -> list[OutputResult]:
     """The published results are exactly the latest repeat's extractions, whose files are still as recorded."""
-    runs = attempt["runs"]
-    for x in runs[-1]["extractions"] if runs else []:
-        rel = f"jobs/{job.id}/artifacts/run{len(runs)}/{x['entrypoint']}/{x['artifact_relpath']}"
-        if x["ok"] and evidence.digest(pkg, rel) != x["artifact_sha256"]:
+    recorded = {e.id: e for e in result.entrypoints if e.status == "succeeded"}
+    hashes = {}
+    rows = [x for x in runs[-1]["extractions"] if x["ok"]] if runs else []
+    for x in rows:
+        step, path = x["entrypoint"], x["artifact_relpath"]
+        rel = f"jobs/{job_id}/artifacts/run{len(runs)}/{step}/{path}"
+        if rel not in hashes:  # several targets may come from the same table
+            hashes[rel] = evidence.digest(pkg, rel)
+        digest = hashes[rel]
+        if not digest or digest != x["artifact_sha256"] or digest != recorded[step].artifacts.get(path):
             raise ValueError(f"the recorded output file of {x['target_id']} is missing or changed")
+        if x["figure_sha256"] is not None and (x["figure_sha256"] != digest or x["figure_source_relpath"] != path):
+            raise ValueError(f"the figure of {x['target_id']} differs from the extracted artifact")
     if not pkg.path(RESULTS).is_file():
         return []
     outputs = ReproducedOutput.model_validate(pkg.read_json(RESULTS)).results
-    rows = [x for x in runs[-1]["extractions"] if x["ok"]] if runs else []
     if [o.id for o in outputs] != [x["target_id"] for x in rows]:
         raise ValueError(f"{RESULTS} doesn't hold the run's extractions")
     for o, x in zip(outputs, rows):
@@ -529,11 +558,10 @@ def _evaluate(pkg: Package) -> PackageVerdict:
         try:
             if spec is None:
                 raise ValueError(f"{original_code.FILE} is missing")
-            attempt = _attempt(pkg, run)
+            attempt, found_outputs = checked_attempt(pkg, run)
             _check_ports(pkg, spec)
-            found_outputs = _check_outputs(pkg, run, attempt)
+            _check_copies(pkg, spec, attempt)
             if attempt["applied_patches"]:
-                repairs.apply_approved(pkg)  # also against today's rules for what counts as a compatibility patch
                 spec_changing_patch_ids = {p["id"] for p in attempt["applied_patches"] if p.get("category") in _SPEC_CHANGING_PATCHES}
             runs = attempt["runs"]
             records = {r.id: r for r in result.entrypoints}
