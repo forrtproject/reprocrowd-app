@@ -867,7 +867,7 @@ def test_hardened_grounding_schema_and_script_edges(client, tmp_path, monkeypatc
     no_chunk_rmd = tmp_path / "notes.Rmd"
     no_chunk_rmd.write_text("# Just Markdown prose\nNo executable chunks here.\n")
     real_rmd = tmp_path / "run.Rmd"
-    real_rmd.write_text("# Title\nProse line outside chunk.\n\n```{r}\nx <- glm(y ~ a, data = d)\n```\n")
+    real_rmd.write_text("# Title\nProse line outside chunk.\n\n~~~{r}\nx <- glm(y ~ a, data = d)\n~~~\n\n```{r unterminated}\ny <- mean(d$x)\n")
     sh_script = tmp_path / "run_all.sh"
     sh_script.write_text("#!/usr/bin/env bash\nRscript run.R\n")
     for fp in (bad_nb, no_chunk_rmd, real_rmd, sh_script):

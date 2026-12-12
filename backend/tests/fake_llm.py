@@ -103,12 +103,16 @@ elif "descriptive reproducibility check" in prompt.lower():
     second_ex, second_pid, second_ptext = passages[1] if len(passages) > 1 else (first_ex, first_pid, first_ptext)
     first_path, first_lines = scripts[0] if scripts else ("inputs/analysis.R", [(1, "x <- 1")])
     if first_path.lower().endswith((".rmd", ".qmd")):
-        code_lines, in_chunk = [], False
+        code_lines, fence = [], None
         for ln, txt in first_lines:
             s = txt.strip()
-            if s.startswith("```"):
-                in_chunk = (not in_chunk) and ("{" in s)
-            elif in_chunk and s:
+            if fence is None:
+                fm = re.match(r"^(`{3,}|~{3,})\s*\{\s*\w+\b[^}]*\}\s*$", s)
+                if fm:
+                    fence = fm.group(1)
+            elif s.startswith(fence) and not s.strip(fence[0]):
+                fence = None
+            elif s:
                 code_lines.append((ln, txt))
     else:
         code_lines = [(ln, txt) for ln, txt in first_lines if txt.strip() and not txt.strip().startswith("# --- cell ")]

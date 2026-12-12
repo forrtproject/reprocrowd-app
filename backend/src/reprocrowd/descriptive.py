@@ -265,8 +265,8 @@ def _select_scripts(pkg: Package) -> tuple[list[_ScriptEntry], list[OmittedScrip
             lines = raw_text.splitlines()
             line_map = None
             if suffix in (".rmd", ".qmd"):
-                chunks = portability.code_chunks(raw_text)
-                chunk_set = {ln for _, start, end in chunks for ln in range(start + 1, end + 1)}
+                chunks = portability.code_chunks("\n".join(lines))
+                chunk_set = {ln for _, start, end in chunks for ln in range(start + 1, min(end, len(lines)) + 1)}
                 if not chunk_set:
                     omitted.append(OmittedScript(path=rel, reason="contains no executable code chunks"))
                     continue
