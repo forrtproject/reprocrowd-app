@@ -274,5 +274,9 @@ def test_original_code_curation_keeps_other_input_formats(client, tmp_path):
         source = tmp_path / filename
         source.write_text("x")
         assert client.post(f"/v1/packages/{pkg}/inputs", json={"path": str(source), "role": role}).is_success
-    listing = Curation(Registry().get(pkg), "actions")._inputs_listing()
+    package = Registry().get(pkg)
+    author = next(r.name for r in package.load().by_kind("input") if r.reprocrowd.role == "code")
+    action = {"kind": "analysis", "summary": "Inspect code", "inputs": [author], "unreferenced": True, "note": "Author code"}
+    assert client.post(f"/v1/packages/{pkg}/actions", json=action).is_success
+    listing = Curation(package, "actions")._inputs_listing()
     assert "measures.custom" in listing and "analysis.R" not in listing

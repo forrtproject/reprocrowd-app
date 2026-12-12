@@ -84,17 +84,17 @@ class Context:
         return errors
 
     @cached_property
-    def selected_inputs(self) -> dict[str, Resource]:
+    def action_inputs(self) -> dict[str, Resource]:
         inputs = self.manifest.by_kind("input")
         if self.manifest.reprocrowd.track == "original_code":
-            return {r.name: r for r in inputs if r.reprocrowd.used and r.reprocrowd.role != "code"}
+            return {r.name: r for r in inputs}
         return {r.name: r for r in inputs if recreation.selected(self.pkg, r)}
 
     def item_errors(self, spec: Spec, item: BaseModel, actions: list[Action] | None = None) -> list[str]:
         errors = self.ref_errors(item.refs)
         if spec.kind == "actions":
-            inputs = self.selected_inputs
-            errors += [f"inputs: no selected study input {i!r}" for i in item.inputs if i not in inputs]
+            inputs = self.action_inputs
+            errors += [f"inputs: no available input {i!r}" for i in item.inputs if i not in inputs]
             target_ids = {t.id for t, _ in Curation(self.pkg, "targets").effective(include_disabled=True)}
             errors += [f"produces: no target {t!r}" for t in item.produces if t not in target_ids]
             if actions is not None:
@@ -442,13 +442,13 @@ class Curation:
             if unknown:
                 raise ValueError(f"depends_on: {', '.join(unknown)} are not keys of earlier actions")
             data["depends_on"] = [key_to_id[d] for d in it.depends_on]
-            by_path = {r.path.removeprefix("inputs/"): r.name for r in ctx.selected_inputs.values()}
+            by_path = {r.path.removeprefix("inputs/"): r.name for r in ctx.action_inputs.values()}
             data["inputs"] = [by_path.get(i.removeprefix("inputs/"), i) for i in it.inputs]
         return self.spec.item.model_validate(data)
 
     def _inputs_listing(self) -> str:
         rows = [f"- {r.name}: {r.path} [{r.reprocrowd.role}]{' — ' + r.reprocrowd.note if r.reprocrowd.note else ''}"
-                for r in Context(self.pkg).selected_inputs.values()]
+                for r in Context(self.pkg).action_inputs.values() if r.reprocrowd.used and r.reprocrowd.role != "code"]
         return "\n".join(rows) or "(no input files)"
 
     def _targets_listing(self) -> str:
