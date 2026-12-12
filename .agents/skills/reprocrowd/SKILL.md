@@ -17,6 +17,14 @@ description: Run ReproCrowd's automated reproduction workflow on an existing pac
 
 ## Steps
 
+### Prepare inputs when requested
+
+1. Create the package with the requested track if it does not exist. Add the supplied paper with `rc fulltext add` and parse it with `rc extract parse`.
+2. Find the data deposit linked in the paper or supplied by the user. Follow the repository's file listings to the individual files, download the public inputs to a working directory, and check that they are the expected files (for example, a CSV instead of a login or preview page). Report access restrictions and unavailable files.
+3. Register each download with `rc input add`. For recreation, use the deposited data and supporting materials. For original-code verification, also fetch the authors' analysis files, preserve their layout, and use `rc original-code discover` to inspect the entry points and identify missing inputs. Ask before installing dependencies or approving changes to the authors' code.
+
+### Run the workflow
+
 1. `rc automation status PKG`: see whether a pass exists (prints `null` if none; exit 0 completed, 3 paused, 4 running, 1 otherwise or none).
 2. Start: `rc automation start PKG --mode full` (or `--mode review-targets` when the user wants to check targets first). Add `--extraction NAME` when the package has several, `--llm-profile`/`--agent-profile` when the user named them.
 3. Read the final JSON on stdout. On a pause, act on `problem.code` with `problem.hint`, then `rc automation resume PKG` (with `--allow-execution` once consented). Repeat until `completed` or a blocker the user must resolve.
