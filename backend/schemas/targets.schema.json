@@ -17,7 +17,8 @@
             "reconcile",
             "targets",
             "actions",
-            "interpretation"
+            "interpretation",
+            "descriptive"
           ],
           "title": "Task",
           "type": "string"

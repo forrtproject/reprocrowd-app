@@ -948,6 +948,68 @@ def interpret_rm(pkg: str):
     out(call("DELETE", f"/packages/{pkg}/interpretation"))
 
 
+desc_cli = typer.Typer(
+    help="Opt-in Track A descriptive reproducibility check (does the authors' code do what the paper says?).",
+    no_args_is_help=True,
+)
+app.add_typer(desc_cli, name="descriptive")
+
+
+@desc_cli.command("run")
+def descriptive_run(pkg: str, profile: Optional[str] = typer.Option(None, help="LLM profile (rc profiles)"),
+                    model: Optional[str] = typer.Option(None, help="override the profile's model"),
+                    instructions: str = "", prompt_file: Optional[Path] = typer.Option(None, help="custom prompt template ('-' = stdin)")):
+    """Run or replace the Track A descriptive reproducibility check (descriptive.json) and update report.html if current."""
+    body = {"profile": profile, "model": model, "instructions": instructions, "prompt": read_text(prompt_file)}
+    out(call("PUT", f"/packages/{pkg}/descriptive", body, timeout=LLM_TIMEOUT))
+
+
+@desc_cli.command("preview")
+def descriptive_preview(pkg: str, profile: Optional[str] = typer.Option(None, help="LLM profile (rc profiles)"),
+                        model: Optional[str] = typer.Option(None, help="override the profile's model"),
+                        instructions: str = "", prompt_file: Optional[Path] = typer.Option(None, help="custom prompt template ('-' = stdin)")):
+    """Show the prompt and command for the descriptive reproducibility check without calling an LLM."""
+    body = {"profile": profile, "model": model, "instructions": instructions, "prompt": read_text(prompt_file)}
+    out(call("POST", f"/packages/{pkg}/descriptive:preview", body))
+
+
+@desc_cli.command("show")
+def descriptive_show(pkg: str, as_json: bool = typer.Option(False, "--json", help="full JSON response")):
+    """Show the stored Track A descriptive reproducibility check."""
+    data = call("GET", f"/packages/{pkg}/descriptive")
+    if as_json:
+        out(data)
+        return
+    d = data["descriptive"]
+    if data.get("stale"):
+        typer.echo(f"WARNING: STALE — {data.get('stale_reason')}", err=True)
+    if not data.get("in_report"):
+        typer.echo("Note: not yet included in report.html (create or regenerate the report to include it).", err=True)
+    c = d["counts"]
+    typer.echo(
+        f"Descriptive check ({d['provenance']['profile']} / {d['provenance']['model'] or 'default'} · code quotes {d['basis']['code_quotes']}): "
+        f"{c['consistent']} consistent, {c['differs']} differs, {c['not_found_in_code']} not found, {c['unclear']} unclear; "
+        f"{len(d['code_only'])} in code only"
+    )
+    typer.echo(d["summary"])
+    if d["reported_analyses"]:
+        typer.echo("\nReported analyses:")
+        for a in d["reported_analyses"]:
+            dims = f" [{', '.join(a['differing_dimensions'])}]" if a["differing_dimensions"] else ""
+            typer.echo(f"  - {a['id']} ({a['status']}{dims}): {a['title']}")
+    if d["code_only"]:
+        typer.echo("\nIn code only:")
+        for item in d["code_only"]:
+            dim = f", {item['dimension']}" if item.get("dimension") else ""
+            typer.echo(f"  - {item['id']} ({item['kind']}{dim}): {item['title']}")
+
+
+@desc_cli.command("rm")
+def descriptive_rm(pkg: str):
+    """Remove descriptive.json and strip it from report.html."""
+    out(call("DELETE", f"/packages/{pkg}/descriptive"))
+
+
 @app.command("archive")
 def archive_cmd(pkg: str, download: Optional[Path] = typer.Option(None, help="also save the ZIP here")):
     """Create the shareable ZIP with passage hashes and an eligible annotated PDF."""

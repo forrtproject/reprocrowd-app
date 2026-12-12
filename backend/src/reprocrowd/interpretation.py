@@ -17,7 +17,6 @@ import hashlib
 import json
 import re
 import tempfile
-import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -27,8 +26,18 @@ from . import attestations, evidence, jobs, lint, llm, original_code, repairs, v
 from .curation import canonical_sha256
 from .errors import ApiError, conflict, not_found, pydantic_errors
 from .extractions import Passages
-from .extractions import get as get_extraction
-from .package import MANIFEST, Package, atomic_write
+from .grounding import (
+    atomic_package_update,
+    context_digest,
+    delete_opt_in,
+    format_extraction_outline,
+    format_passage_line,
+    is_verbatim,
+    load_extractions,
+    load_text_fulltexts,
+    truncate_head_tail,
+)
+from .package import Package
 from .run import RESULTS, frozen_targets, load_plan
 from .schemas import json_schema_text
 from .schemas.common import now
@@ -47,7 +56,7 @@ from .schemas.interpretation import (
     PaperErrorCandidate,
     ScopeNote,
 )
-from .schemas.manifest import Manifest, OtherMeta
+from .schemas.manifest import OtherMeta
 from .schemas.original_code import PackageVerdict
 from .scripts import current_template
 
@@ -97,10 +106,6 @@ def _recorded_inputs(pkg: Package, cmp: Comparison | None, v: PackageVerdict | N
         except ValueError:
             v = None
     return cmp, v
-
-
-def context_digest(text: str) -> str:
-    return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
 
 
 def _context_of(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None) -> str | None:
@@ -252,61 +257,31 @@ def _require_report(pkg: Package) -> tuple[Comparison | None, PackageVerdict | N
 # ---------- context assembly ----------
 
 
-def _truncate_head_tail(text: str, budget: int, label: str = "content") -> str:
-    """At most ``budget`` characters: the head and the tail of ``text`` with a note of what was left out."""
-    if len(text) <= budget:
-        return text
-    marker = "\n\n[... {} characters of " + label + " omitted ...]\n\n"
-    room = budget - len(marker.format(len(text)))
-    if room < 40:
-        return text[:max(0, budget)]
-    head = room * 45 // 100
-    tail = room - head
-    return text[:head] + marker.format(len(text) - head - tail) + text[len(text) - tail:]
-
-
 def _numbered_log(pkg: Package, text: str, budget: int) -> str:
     lines = text.splitlines()
     if not lines:
         return "(empty)"
     numbered = [f"L{i + 1}: {verdict.public_text(pkg, line)}" for i, line in enumerate(lines)]
     joined = "\n".join(numbered)
-    return _truncate_head_tail(joined, budget, "log")
-
-
-def _format_passage_line(ex_name: str, pid: str, text: str) -> str:
-    clean = " ".join(text.split())
-    return f"[{ex_name}:{pid}] {clean}"
+    return truncate_head_tail(joined, budget, "log")
 
 
 def _collect_paper_excerpts(pkg: Package, targets: list, priority_target_ids: set[str]) -> tuple[str, list[str]]:
     """Build bounded paper excerpts with [extraction:id] tags, guaranteeing all target-referenced passages.
     Falls back to readable text fulltexts (e.g. fulltext/paper.md) if no structured extractions exist."""
     m = pkg.load()
-    ex_resources = m.by_kind("extraction")
-    if not ex_resources:
-        md_chunks: list[str] = []
-        md_sources: list[str] = []
-        for r in m.by_kind("fulltext"):
-            if r.reprocrowd.flavor in ("md", "txt") or r.path.lower().endswith((".md", ".txt")):
-                p = pkg.path(r.path)
-                if p.is_file():
-                    md_sources.append(r.path)
-                    txt = p.read_text(encoding="utf-8", errors="replace")
-                    md_chunks.append(f"### Full text (`{r.path}` — no structured passage IDs; cite via evidence source='paper')\n" + txt)
-        if md_chunks:
-            return _truncate_head_tail("\n\n".join(md_chunks), _PAPER_BUDGET, "paper text"), md_sources
+    if not m.by_kind("extraction"):
+        fulltexts = load_text_fulltexts(pkg)
+        if fulltexts:
+            md_sources = [rel for rel, _ in fulltexts]
+            md_chunks = [
+                f"### Full text (`{rel}` — no structured passage IDs; cite via evidence source='paper')\n{txt}"
+                for rel, txt in fulltexts
+            ]
+            return truncate_head_tail("\n\n".join(md_chunks), _PAPER_BUDGET, "paper text"), md_sources
         return "(no paper extractions or readable text fulltexts in package)", []
 
-    sources: list[str] = []
-    docs: dict[str, Any] = {}
-    for r in ex_resources:
-        try:
-            _, doc = get_extraction(pkg, r.name)
-            docs[r.name] = doc
-            sources.append(r.path)
-        except Exception:
-            continue
+    docs, sources = load_extractions(pkg)
     if not docs:
         return "(extractions could not be read)", sources
 
@@ -327,24 +302,7 @@ def _collect_paper_excerpts(pkg: Package, targets: list, priority_target_ids: se
                     guaranteed.append(key)
 
     # 2. Build full outline across extractions.
-    full_chunks: list[str] = []
-    for ex_name, doc in docs.items():
-        lines = [f"### Extraction: {ex_name}" + (f" ({doc.title})" if doc.title else "")]
-        for sec in doc.sections:
-            lines.append(f"## {sec.title} (section {sec.id}; cite its sentences, not the section)")
-            for p in sec.paragraphs:
-                for s in p.sentences:
-                    lines.append(_format_passage_line(ex_name, s.id, s.text))
-        for tab in doc.tables:
-            cap = " ".join(s.text for s in tab.caption)
-            rows_preview = " | ".join(" ; ".join(r) for r in tab.rows[:12])
-            if len(tab.rows) > 12:
-                rows_preview += f" | ... ({len(tab.rows)} rows total)"
-            lines.append(_format_passage_line(ex_name, tab.id, f"{tab.label}: {cap} :: {rows_preview}"))
-        for fig in doc.figures:
-            cap = " ".join(s.text for s in fig.caption)
-            lines.append(_format_passage_line(ex_name, fig.id, f"{fig.label}: {cap}"))
-        full_chunks.append("\n".join(lines))
+    full_chunks = ["\n".join(format_extraction_outline(ex_name, doc)) for ex_name, doc in docs.items()]
 
     full_text = "\n\n".join(full_chunks)
     if len(full_text) <= _PAPER_BUDGET:
@@ -355,7 +313,7 @@ def _collect_paper_excerpts(pkg: Package, targets: list, priority_target_ids: se
     used, skipped = len(out_lines[0]), 0
     for ex_name, pid in guaranteed:
         txt = passages.text(Ref(extraction=ex_name, id=pid)) or ""
-        line = _truncate_head_tail(_format_passage_line(ex_name, pid, txt), _PASSAGE_CAP, "passage")
+        line = truncate_head_tail(format_passage_line(ex_name, pid, txt), _PASSAGE_CAP, "passage")
         if used + len(line) + 1 > int(_PAPER_BUDGET * 0.55):
             skipped += 1
             continue
@@ -368,7 +326,7 @@ def _collect_paper_excerpts(pkg: Package, targets: list, priority_target_ids: se
     remaining = _PAPER_BUDGET - used - 200
     if remaining > 500:
         out_lines.append("\n### Full document outline (excerpted to budget)")
-        out_lines.append(_truncate_head_tail(full_text, remaining, "paper outline"))
+        out_lines.append(truncate_head_tail(full_text, remaining, "paper outline"))
     return "\n".join(out_lines), sources
 
 
@@ -382,7 +340,7 @@ def _script_excerpt(pkg: Package, priority_target_ids: set[str]) -> tuple[str | 
     lines = text.splitlines()
     if len(text) <= _SCRIPT_BUDGET:
         numbered = "\n".join(f"L{i + 1}: {line}" for i, line in enumerate(lines))
-        return f"### Master script (`{rel}`, {len(lines)} lines)\n" + _truncate_head_tail(numbered, _SCRIPT_BUDGET, "script"), [rel]
+        return f"### Master script (`{rel}`, {len(lines)} lines)\n" + truncate_head_tail(numbered, _SCRIPT_BUDGET, "script"), [rel]
 
     # Select lines mentioning priority targets, notes/warnings/caveats, or statistical model calls.
     target_pat = re.compile(r"\b(" + "|".join(re.escape(tid) for tid in sorted(priority_target_ids)) + r")\b") if priority_target_ids else None
@@ -611,7 +569,7 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
         notes_path = pkg.path(repairs.NOTES)
         if notes_path.is_file():
             sources.append(repairs.NOTES)
-            notes_lines = by("reproduction_notes", _truncate_head_tail(notes_path.read_text(encoding="utf-8", errors="replace"), 4000, repairs.NOTES).splitlines())
+            notes_lines = by("reproduction_notes", truncate_head_tail(notes_path.read_text(encoding="utf-8", errors="replace"), 4000, repairs.NOTES).splitlines())
     else:
         plan = load_plan(pkg)
         if plan and plan.steps:
@@ -640,7 +598,7 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
                 priority_ids.add(c.target_id)
 
     # 4. Target-by-target comparison / verdict table
-    rows = _truncate_head_tail(_format_target_rows(targets, cmp, v), _TARGETS_BUDGET, "target rows").splitlines()
+    rows = truncate_head_tail(_format_target_rows(targets, cmp, v), _TARGETS_BUDGET, "target rows").splitlines()
     sections.append("### Targets, comparison, and verdict details\n" + "\n".join(rows))
     # each source is checked against its own fields of the rows that were sent (the rows hold both; a quote that spans both
     # counts as a paraphrase); for that, the rows of the targets whose row was sent are rendered again with one source's fields
@@ -677,7 +635,7 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
 
     unique_sources = list(dict.fromkeys(sources))
     full = "\n\n".join(sections)
-    text = _truncate_head_tail(full, _CONTEXT_BUDGET, "context")
+    text = truncate_head_tail(full, _CONTEXT_BUDGET, "context")
     kept = set(text.splitlines()) if len(text) < len(full) else None  # cut by the overall cap: only what survived counts as sent
     if kept is not None:  # cut by the overall cap: the rows of targets whose row was cut aren't citable either
         alive = {line[4:].split("**", 1)[0] for line in kept if line.startswith("- **")}
@@ -761,13 +719,6 @@ def _deterministic_status_map(cmp: Comparison | None, v: PackageVerdict | None) 
     return cmp_status
 
 
-def _norm(text: str) -> str:
-    text = unicodedata.normalize("NFKC", text).lower()
-    for a, b in (("\u2018", "'"), ("\u2019", "'"), ("\u201c", '"'), ("\u201d", '"'), ("\u2013", "-"), ("\u2014", "-")):
-        text = text.replace(a, b)
-    return " ".join(text.split())
-
-
 _TARGET_ID = re.compile(r"\bT\d{2,}\b")
 _LINE_NO = re.compile(r"\bL(\d+)\b")
 
@@ -840,19 +791,13 @@ def _cited_entry(e: EvidenceExcerpt, cited: str) -> str:
     return cited
 
 
-_MIN_FRAGMENT = 6  # shorter parts (a number, a word) match by chance
-
-
 def _cite(pkg: Package, items: list[EvidenceExcerpt], parts: dict[str, str]) -> list[CitedEvidence]:
     """Path-sanitized citations, each marked verbatim if every part of its quote (parts joined by '…') is in the entry its locator
     names within the cited source."""
     out = []
     for e in items:
-        cited = _norm(_cited_entry(e, _cited_text(e, parts)))
-        frags = [f.strip(" \"'") for f in re.split(r"\s*(?:\u2026|\.\.\.)\s*", _norm(e.quote))]
-        frags = [f for f in frags if f]
         out.append(CitedEvidence(source=e.source, locator=verdict.public_text(pkg, e.locator)[:200], quote=verdict.public_text(pkg, e.quote),
-                                 verbatim=bool(frags) and all(len(f) >= _MIN_FRAGMENT and f in cited for f in frags)))
+                                 verbatim=is_verbatim(e.quote, _cited_entry(e, _cited_text(e, parts)))))
     return out
 
 
@@ -931,34 +876,14 @@ def generate(pkg: Package, *, instructions: str = "", prompt: str | None = None,
         # interpretation.json and report.html change together: the report is rendered first (nothing written if that fails), and if
         # saving fails part-way, both files get their earlier bytes back (the manifest isn't saved then either)
         schema_copy = f"schemas/{SCHEMA}.schema.json"  # write_json refreshes the package's copy of the schema
-        saved = {rel: (pkg.path(rel).read_bytes() if pkg.path(rel).is_file() else None) for rel in (FILE, report.REPORT, schema_copy, MANIFEST)}
-        try:
+        with atomic_package_update(pkg, (FILE, report.REPORT, schema_copy)):
             with pkg.edit() as m:  # first the assessment, so that the report's file summary shows it with its hash
                 pkg.write_json(m, RESOURCE, FILE, interp, schema=SCHEMA, meta=OtherMeta(kind="report", added_at=now()))
             html = report.render_html(pkg, assessment=interp)
             with pkg.edit() as m:
                 report._put_report(pkg, m, html)
                 m.reprocrowd.interpretation_revision += 1
-        except BaseException:
-            for rel, data in saved.items():
-                if data is None:
-                    pkg.path(rel).unlink(missing_ok=True)
-                elif rel == MANIFEST:
-                    pkg.save(Manifest.model_validate_json(data))  # through save, which records it as the package's own write
-                else:
-                    atomic_write(pkg.path(rel), data)
-            raise
     return interp, created
-
-
-def _archive_members(pkg: Package, rel: str) -> set[str]:
-    import zipfile
-
-    try:
-        with zipfile.ZipFile(pkg.path(rel)) as z:
-            return set(z.namelist())
-    except (OSError, zipfile.BadZipFile):
-        return set()
 
 
 def revision(pkg: Package) -> int:
@@ -976,27 +901,11 @@ def digest(pkg: Package) -> str | None:
 def delete(pkg: Package) -> None:
     """Remove interpretation.json (opt back out). report.html loses the section first, by text, so that it goes even when the
     deterministic report is out of date and can't be re-rendered; then it is re-rendered if it can be. Deterministic files stay."""
-    from . import report
-
-    with pkg.locked():
-        jobs.ensure_idle(pkg)
-        m = pkg.load()
-        if not m.get(RESOURCE) and not pkg.path(FILE).exists():
-            raise not_found("interpretation", FILE)
-        report.withdraw_interpretation(pkg, "The interpretive assessment was removed.")
-        gone: list[str] = [FILE]
-        with pkg.edit() as m:  # the record first; the files only once it is saved
-            if m.get(RESOURCE):
-                pkg.remove(m, RESOURCE, delete_file=False)
-            # the archive made with it would still hand out what was opted out of
-            if m.reprocrowd.archive is not None and FILE in _archive_members(pkg, m.reprocrowd.archive.path):
-                gone.append(m.reprocrowd.archive.path)
-                m.reprocrowd.archive = None
-            m.reprocrowd.interpretation_revision += 1
-        for rel in gone:
-            pkg.path(rel).unlink(missing_ok=True)
-        if pkg.load().get("report"):
-            try:
-                report.refresh_html(pkg)
-            except ApiError:
-                pass  # the report itself needs regenerating; it already has no assessment
+    delete_opt_in(
+        pkg,
+        resource=RESOURCE,
+        file=FILE,
+        block="interpretation",
+        revision_attr="interpretation_revision",
+        withdrawn_reason="The interpretive assessment was removed.",
+    )

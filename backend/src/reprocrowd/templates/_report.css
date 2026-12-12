@@ -205,3 +205,22 @@ td.n{white-space:normal;max-width:11rem}
 @media print{details.trace{display:none}.tw{overflow:visible}.tw table{font-size:8.5pt;width:100%;table-layout:fixed}.tw td,.tw th{overflow-wrap:anywhere}.tw .st{white-space:normal}.tw table>thead th:first-child{width:3.4rem}.tw table>thead th:nth-child(2){width:40%}table.cells{font-size:6.5pt}td.n{max-width:none}}
 @media print{.figpair img{max-height:9cm;width:auto}}
 @media print{article.finding{break-inside:auto}.finding h4,.finding .meta,.finding .tids{break-after:avoid}}
+/* descriptive reproducibility section */
+.desc-counts{display:flex;flex-wrap:wrap;gap:.4rem .9rem;margin:0 0 1rem;font:.85rem/1.4 var(--sans)}
+.desc-counts .dc{background:#fff;border:1px solid var(--ai-rule);border-radius:3px;padding:.25rem .6rem;color:var(--muted)}
+.desc-counts .dc b{font-variant-numeric:tabular-nums;color:var(--ink)}
+.desc-counts .dc-consistent b{color:var(--ok)}.desc-counts .dc-differs b{color:var(--bad)}.desc-counts .dc-not_found_in_code b{color:var(--na)}.desc-counts .dc-unclear b{color:var(--warn)}.desc-counts .dc-code_only b{color:var(--spec)}
+.st-desc-consistent{color:var(--ok)}.st-desc-differs{color:var(--bad)}.st-desc-not_found_in_code{color:var(--na)}.st-desc-unclear{color:var(--warn)}
+.desc-matrix th.dm-col,.desc-matrix td.dm-cell{text-align:center;padding-left:.35rem;padding-right:.35rem;width:4.4rem}
+.tw>table.desc-matrix>tbody>tr>td:nth-child(2){width:auto;min-width:12rem}
+.dm{display:inline-block;font:700 .9rem/1 var(--sans);min-width:1.25rem;text-align:center}
+.dm-consistent{color:var(--ok)}.dm-differs{color:var(--bad)}.dm-unclear{color:var(--warn)}.dm-none{color:var(--faint);font-weight:400}
+.desc-sum{font:600 .96rem/1.4 var(--sans);color:var(--ink);cursor:pointer}
+.desc-paper{font:.9rem/1.5 var(--sans);color:var(--muted);margin:.5rem 0 .35rem;max-width:48rem}
+.dim-pill{display:inline-block;font:600 .72rem/1.2 var(--sans);padding:.18em .48em;border-radius:3px;border:1px solid #e0b3ae;background:#fff;color:var(--bad)}
+.desc-detail td.dim-name{font-weight:600;white-space:nowrap;width:9rem}
+.tw>table.desc-detail>tbody>tr>td:nth-child(2){width:34%;min-width:10rem}
+.desc-ev-row td{padding-top:0;border-bottom:1px solid var(--rule)}
+.code-q{margin:.25rem 0 .1rem;padding:.35rem .55rem;background:#fff;border:1px solid var(--rule);border-radius:3px;font:.78rem/1.45 var(--mono);overflow-x:auto;white-space:pre-wrap;word-break:break-word;color:var(--ink)}
+.muted{color:var(--faint)}
+@media print{.desc-counts .dc{border-color:#999}.desc-detail tbody tr td:nth-child(2){width:32%}}

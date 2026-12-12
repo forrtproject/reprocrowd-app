@@ -872,6 +872,13 @@
           "title": "Interpretation Revision",
           "type": "integer"
         },
+        "descriptive_revision": {
+          "default": 0,
+          "description": "advances with every save and removal of descriptive.json: a generation that started at another revision is refused",
+          "minimum": 0,
+          "title": "Descriptive Revision",
+          "type": "integer"
+        },
         "submissions": {
           "items": {
             "$ref": "#/$defs/Submission"

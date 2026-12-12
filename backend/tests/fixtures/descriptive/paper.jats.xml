@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<article>
+  <front>
+    <article-meta>
+      <title-group>
+        <article-title>Vaccination status and COVID-19 hospitalisation: an observational cohort study</article-title>
+      </title-group>
+      <abstract>
+        <p>We examined the association between prior SARS-CoV-2 vaccination and COVID-19 hospitalisation in an adult observational cohort.</p>
+      </abstract>
+    </article-meta>
+  </front>
+  <body>
+    <sec>
+      <title>Methods</title>
+      <p>Eligible participants were adults aged 18 years or older. Participants with more than 20% missing responses across the study variables were excluded prior to analysis. Where more than one eligible record was available for an individual, we retained the earliest record so that each participant contributed a single observation.</p>
+      <p>For the primary analysis, we estimated the association between prior SARS-CoV-2 vaccination and COVID-19 hospitalisation using logistic regression, adjusting for age, sex, ethnicity, and region of residence. Hospitalisation and vaccination were coded 0 (no) and 1 (yes). Sex, ethnicity, and region were entered using treatment coding with Female, White, and North East as their respective reference categories, and age was mean-centred before inclusion in the model. All covariates were entered as additive main effects fitted by maximum likelihood, and associations were reported as odds ratios with 95% Wald confidence intervals evaluated using two-sided Wald tests at an alpha level of .05.</p>
+      <p>In a secondary analysis of hospital length of stay among admitted patients, we fitted a linear mixed-effects model predicting log-transformed days in hospital from vaccination status with a random intercept and random slope for vaccination by hospital, estimated using restricted maximum likelihood (REML).</p>
+    </sec>
+    <sec>
+      <title>Results</title>
+      <p>In the primary logistic regression model, prior vaccination was associated with lower odds of COVID-19 hospitalisation (OR = 0.42, 95% CI 0.31 to 0.57, p &lt; .001). In the secondary mixed-effects model of length of stay, vaccination was associated with shorter admissions (b = -0.18, p = .021).</p>
+    </sec>
+  </body>
+</article>

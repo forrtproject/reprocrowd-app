@@ -287,6 +287,8 @@ export interface ReportResult {
   claim_counts?: ClaimCounts | null;
   interpretation?: string | null;
   interpretation_stale?: boolean;
+  descriptive?: string | null;
+  descriptive_stale?: boolean;
 }
 
 export type OverallAssessment =
@@ -380,6 +382,19 @@ export interface Interpretation {
 }
 export interface InterpretationRequest { profile?: string; model?: string; instructions?: string; prompt?: string }
 export interface InterpretationView { interpretation: Interpretation; stale: boolean; stale_reason: string | null }
+
+export type DescriptiveRowStatus = "consistent" | "differs" | "not_found_in_code" | "unclear";
+export type CodeQuotesPolicy = "included" | "withheld";
+export interface Descriptive {
+  basis: { code_quotes: CodeQuotesPolicy };
+  provenance: { profile: string; model: string; generated_at: string };
+  coverage: { scripts: { path: string }[]; omitted: { path: string; reason: string }[]; complete: boolean };
+  summary: string;
+  counts: Record<DescriptiveRowStatus, number>;
+  code_only: { id: string }[];
+}
+export type DescriptiveRequest = InterpretationRequest;
+export interface DescriptiveView { descriptive: Descriptive; stale: boolean; stale_reason: string | null; in_report: boolean }
 
 export type ProvenanceClass = "unmodified_author_code" | "technical_adaptation" | "code_correction" | "translated" | "reconstructed";
 export type BlockerCode = "no_author_code" | "unsupported_language" | "missing_runtime" | "missing_dependency" | "missing_input" |

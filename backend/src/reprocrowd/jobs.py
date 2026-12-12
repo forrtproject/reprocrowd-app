@@ -290,7 +290,7 @@ def _settle(pkg: Package, key: str, job: Job) -> None:
             _finishing.discard(key)
     from . import report  # a run (or any job) can leave the opt-in assessment in report.html out of date; after the job is done
 
-    report.reconcile_interpretation(pkg)
+    report.reconcile(pkg)
 
 
 class JobStopped(Exception):

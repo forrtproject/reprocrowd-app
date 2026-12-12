@@ -37,7 +37,7 @@ def code_license() -> str:
 def rules() -> dict[str, str]:
     return {
         "metadata": f"{METADATA}: datapackage.json, bibliographic metadata, targets, actions, plan, schemas and other descriptive files",
-        "outputs": f"{OUTPUTS}: report, comparison, execution evidence, run log, results, reproduced figures and the opt-in interpretive assessment",
+        "outputs": f"{OUTPUTS}: report, comparison, execution evidence, run log, results, reproduced figures, and opt-in assessments",
         "code": f"{code_license()}: the master script and other analysis code written for this reproduction",
         "third_party": "not relicensed: the article's full texts, extractions and original figures keep the article's licence; "
                        "input data and code keep the licence under which they were published at their source",
@@ -104,6 +104,8 @@ def _entry(r: Resource, paper: str | None, doi: str | None, declared: str | None
             note = QUOTES + "; original figures shown in it keep the article's licence"
         elif r.path == "interpretation.json":
             note = QUOTES
+        elif r.path == "descriptive.json":
+            note = QUOTES + "; cites, and where the source licence allows quotes, the authors' scripts, which remain under their original terms"
         else:
             note = ""
         return LicenseEntry(path=r.path, kind=kind, rights="ours", license=OUTPUTS, note=note)

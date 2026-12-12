@@ -5,7 +5,7 @@ paper, without Zotero. The workflow follows the ReproCrowd Zotero plugin. The se
 and LLM operations; the CLI only sends HTTP requests, so any client can use the same API.
 
 See [contracts.md](https://github.com/forrtproject/reprocrowd-app/blob/main/docs/contracts.md) for
-newer contracts (Track A original-code verification, interpretive assessment, GitHub pilots,
+newer contracts (Track A original-code verification, interpretive assessment, descriptive reproducibility, GitHub pilots,
 sandboxing, and provider protocols), and [TODO](#todo) below for remaining future items.
 
 > **Implemented in** notes (like this one) say which files implement each component. Paths are relative to
@@ -440,10 +440,11 @@ ReproCrowd's own virtualenv, so `python3`/`Rscript` are the user's.
 
 `PUT …/report {rounding, threshold}` writes `report.html` and `comparison.json` (schema `comparison`). The
 report (template `templates/_report.html.j2` with `_report_original_code.html.j2`,
-`_report_interpretation.html.j2`, `_report_macros.j2` and the inline stylesheet `_report.css`; autoescaped)
+`_report_interpretation.html.j2`, `_report_descriptive.html.j2`, `_report_macros.j2` and the inline stylesheet `_report.css`; autoescaped)
 opens with the deterministic headline (counts and the results that did not match; for Track A the verdict), then
 the opt-in interpretive assessment if there is one, then every result (tables cell by cell, original and
-reproduced figures side by side; Track A groups unchecked targets by the verdict's reason), how it was run, the
+reproduced figures side by side; Track A groups unchecked targets by the verdict's reason and shows the opt-in
+descriptive reproducibility check if present), how it was run, the
 plan, each cited passage of the paper once (results link to it), the provenance diagram, sources with their
 origin, the LLM extractions with profile/model/effort, and a summary of the package files with every file and
 its SHA-256 collapsed. Free text from the LLM goes through the `prose` filter (blank lines → paragraphs, `- `

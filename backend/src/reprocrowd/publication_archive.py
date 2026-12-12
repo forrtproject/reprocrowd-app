@@ -21,7 +21,7 @@ from .schemas.evidence import ExecutionEvidence
 from .schemas.manifest import ArchiveInfo, Manifest, OtherMeta, Resource
 
 ARCHIVE_DIR = "archive"
-_LOCAL = {"targets.json", "actions.json", "metadata/openalex.json", "interpretation.json", "evidence/run.log", "AGENT_PROMPT.md"}
+_LOCAL = {"targets.json", "actions.json", "metadata/openalex.json", "interpretation.json", "descriptive.json", "evidence/run.log", "AGENT_PROMPT.md"}
 _PAPER_KINDS = {"fulltext", "extraction", "figure"}
 _SOURCE_COMMENT = re.compile(
     r"^([ \t]*)# Source text:\r?\n\1#   \[(?:sec\d+\.p\d+|fig\d+|tab\d+)(?:\.s\d+)?\][^\r\n]*\r?\n"
@@ -112,6 +112,7 @@ def build(pkg: Package, m: Manifest, targets, plan, render) -> ArchiveInfo:
     exported.reprocrowd.deposits = []
     exported.reprocrowd.pilots = []
     exported.reprocrowd.interpretation_revision = 0
+    exported.reprocrowd.descriptive_revision = 0
     exported.resources = []
     blobs: dict[str, bytes] = {}
     exported_at = now()

@@ -30,7 +30,7 @@ from ..schemas.evidence import ExecutionEvidence
 from ..schemas.exports import ResultsSchema
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile
 from .. import attestations, automation, evidence, lint, providers, sandbox, verdict
-from .. import __version__, acquire, converters, openalex, pilots, zenodo, codegen, coordinates, curation, database, deps, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
+from .. import __version__, acquire, converters, openalex, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
 from ..config import settings
 from ..errors import ApiError, not_found
 from ..extractions import Scope
@@ -1178,11 +1178,63 @@ def delete_interpretation(pkg: Pkg):
     interpretation.delete(pkg)
 
 
+@api.get("/packages/{pkg}/descriptive", tags=["report"], response_model=M.DescriptiveView,
+         summary="Get the stored opt-in Track A descriptive reproducibility check",
+         description="Returns `descriptive.json` together with whether it still matches the current paper, author scripts, and quote policy, "
+                     "and whether `report.html` currently shows it.",
+         responses=errors("track_mismatch", "not_found", "descriptive_invalid"))
+def get_descriptive(pkg: Pkg):
+    saved = descriptive.get(pkg)
+    stale, reason, in_report = descriptive.status(pkg, saved)
+    return M.DescriptiveView(descriptive=saved, stale=stale, stale_reason=reason, in_report=in_report)
+
+
+@api.post("/packages/{pkg}/descriptive:preview", tags=["report"], response_model=M.PromptPreview,
+          summary="Show the prompt of the opt-in Track A descriptive reproducibility check",
+          description="Builds the grounded descriptive-check prompt (paper excerpts and author scripts in `inputs/`) without calling an LLM or writing files.",
+          responses=errors("track_mismatch", "descriptive_inputs_missing", "unknown_profile"))
+def preview_descriptive(pkg: Pkg, body: M.DescriptiveRequest = Body(default_factory=M.DescriptiveRequest)):
+    text, _, name, prof, argv, structured = descriptive.preview(
+        pkg, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model
+    )
+    return M.PromptPreview(
+        prompt=text, argv=argv, profile=name, model=prof.model if body.model is None else body.model,
+        effort=prof.effort, output_schema=structured, **providers.preview(prof, argv)
+    )
+
+
+@api.put("/packages/{pkg}/descriptive", tags=["report"], response_model=M.DescriptiveView,
+         summary="Generate or replace the opt-in Track A descriptive reproducibility check",
+         description="Reads the paper extractions (or readable text fulltexts) and the authors' scripts in `inputs/`; runs an LLM call to compare "
+                     "reported methods against implemented code across the seven Cummins, Elson & DeVito (2026) dimensions (`descriptive.json`) "
+                     "and updates `report.html` when a current report exists. Never alters `comparison.json`, `verdict.json`, or `interpretation.json`. "
+                     "201 the first time, 200 when replacing.",
+         responses={201: {"model": M.DescriptiveView, "description": "created"},
+                    **errors("track_mismatch", "descriptive_inputs_missing", "descriptive_changed", "report_stale", "job_running",
+                             "unknown_profile", "llm_call_failed", "llm_timeout", "llm_output_invalid")})
+def put_descriptive(pkg: Pkg, response: Response, body: M.DescriptiveRequest = Body(default_factory=M.DescriptiveRequest)):
+    saved, first, in_report = descriptive.generate(
+        pkg, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model
+    )
+    if first:
+        created(response, f"/v1/packages/{pkg.id}/descriptive")
+    return M.DescriptiveView(descriptive=saved, stale=False, stale_reason=None, in_report=in_report)
+
+
+@api.delete("/packages/{pkg}/descriptive", tags=["report"], status_code=204,
+            summary="Remove the opt-in Track A descriptive reproducibility check",
+            description="Deletes `descriptive.json` and takes the section out of `report.html`, also when the report itself is out of date. "
+                        "Never alters `comparison.json`, `verdict.json`, or `interpretation.json`.",
+            responses=errors("track_mismatch", "not_found", "job_running"))
+def delete_descriptive(pkg: Pkg):
+    descriptive.delete(pkg)
+
+
 @api.put("/packages/{pkg}/archive", tags=["report"], response_model=ArchiveInfo, summary="Create or replace the ZIP of the package",
          description="Builds the shareable Frictionless ZIP from a validated working package and current report. Includes paper "
                      "passage hashes and, when the exact PDF source licence permits it, an annotated PDF.",
          responses={201: {"model": ArchiveInfo, "description": "created"}, **errors("package_invalid", "report_missing", "report_stale",
-                     "job_running", "verbatim_overlap", "paper_scan_failed")})
+                     "descriptive_invalid", "job_running", "verbatim_overlap", "paper_scan_failed")})
 def put_archive(pkg: Pkg, response: Response):
     first = pkg.load().reprocrowd.archive is None
     info = report.write_archive(pkg)
@@ -1192,9 +1244,9 @@ def put_archive(pkg: Pkg, response: Response):
 
 
 @api.get("/packages/{pkg}/archive", tags=["report"], response_class=FileResponse, summary="Download the ZIP",
-         description="Downloads the current shareable archive. The service refuses a stale report or assessment (`report_stale`) and "
+         description="Downloads the current shareable archive. The service refuses a stale report or opt-in assessment (`report_stale`) and "
                      "a ZIP that differs from the current working package or predates the paper access policy (`archive_stale`).",
-         responses=errors("archive_missing", "archive_stale", "report_stale", "interpretation_invalid"))
+         responses=errors("archive_missing", "archive_stale", "report_stale", "interpretation_invalid", "descriptive_invalid"))
 def get_archive(pkg: Pkg):
     with pkg.locked():  # checked and opened together: a new archive (written aside, then renamed) doesn't change what this sends
         path = report.require_archive_matches(pkg)
@@ -1209,7 +1261,7 @@ def get_archive(pkg: Pkg):
 
 
 @api.get("/packages/{pkg}/archive/status", tags=["report"], response_model=ArchiveInfo, summary="Check the ZIP before revealing it on disk",
-         responses=errors("archive_missing", "archive_stale", "report_stale", "interpretation_invalid"))
+         responses=errors("archive_missing", "archive_stale", "report_stale", "interpretation_invalid", "descriptive_invalid"))
 def check_archive(pkg: Pkg):
     with pkg.locked():
         report.require_archive_matches(pkg)

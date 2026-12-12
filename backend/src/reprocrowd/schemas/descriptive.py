@@ -1,0 +1,382 @@
+"""Opt-in Track A descriptive reproducibility check (descriptive.json).
+
+Checks whether the authors' scripts in inputs/ implement the analyses described in the paper, using the
+seven-dimension taxonomy of Cummins, Elson & DeVito (2026), "Descriptive Reproducibility"
+(MetaArXiv 5439n_v1). Separate from deterministic comparison (comparison.json), Track A verdicts
+(verdict.json), and the interpretive assessment (interpretation.json): never alters any of them.
+
+Comparability with Jamie Cummins's CodeBot (github.com/JamieCummins/codebot):
+  ReproCrowd dimension   CodeBot default dimension
+  --------------------   -------------------------
+  variable               Variable Specification
+  test                   Test Specification
+  parameter_model        Model Specification
+  inference              Inference Criteria Specification
+  sample                 Sample Specification
+  coding                 (preprint taxonomy; not in CodeBot's 5 medical defaults)
+  transformation         (preprint taxonomy; not in CodeBot's 5 medical defaults)
+
+  ReproCrowd status      CodeBot match_status
+  -----------------      --------------------
+  consistent             match
+  differs                mismatch
+  unclear                mismatch (CodeBot folds insufficient info into mismatch)
+  not_found_in_code      mismatch / empty code_value
+"""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Literal, get_args
+
+from pydantic import Field, model_validator
+
+from .common import Model
+
+DescriptivePolicy = Literal["reprocrowd-descriptive/1"]
+DescriptiveTaxonomy = Literal["cummins-elson-devito-2026"]
+
+MAX_CITED_LINES = 200
+
+ADVISORY_NOTICE = (
+    "Opt-in LLM-assisted descriptive reproducibility check comparing the paper's methods narrative against the "
+    "authors' scripts in inputs/ along the seven dimensions of Cummins, Elson & DeVito (2026). "
+    "Decision support for a human reviewer; does not alter comparison.json, verdict.json, or interpretation.json, "
+    "and is not peer review or a certificate of scientific validity."
+)
+
+DescriptiveDimension = Literal[
+    "variable",
+    "coding",
+    "test",
+    "parameter_model",
+    "inference",
+    "transformation",
+    "sample",
+]
+
+DIMENSION_ORDER: tuple[DescriptiveDimension, ...] = get_args(DescriptiveDimension)
+
+#: Canonical (label, short_label, definition) for each dimension (single source of truth for prompt and report).
+DIMENSIONS: dict[DescriptiveDimension, tuple[str, str, str]] = {
+    "variable": (
+        "Variable",
+        "Var",
+        "Variable identity and role assignment in the analysis (outcome/dependent variable, predictors/exposures, "
+        "covariates, moderators, mediators, or swapped/omitted variables).",
+    ),
+    "coding": (
+        "Coding",
+        "Code",
+        "Levels, recoding, or contrast schemes of variables (e.g., dummy vs effect coding, reference categories, "
+        "binary 0/1 coding, or factor level ordering).",
+    ),
+    "test": (
+        "Test",
+        "Test",
+        "Statistical test or model family used (e.g., multilevel vs fixed-effects regression, ANCOVA vs t-test, "
+        "logistic vs linear model, Cox proportional-hazards, non-parametric test).",
+    ),
+    "parameter_model": (
+        "Parameter / model",
+        "Model",
+        "Structural form and estimation settings of the model (random intercepts/slopes, interaction terms, "
+        "ML vs REML, link function, robust/clustered SEs, Bayesian priors, chains, or iterations).",
+    ),
+    "inference": (
+        "Inference",
+        "Infer",
+        "Decision rules and inferential criteria (alpha threshold, one- vs two-sided tests, confidence interval "
+        "width/type, or multiple-comparison corrections such as Bonferroni vs Holm).",
+    ),
+    "transformation": (
+        "Transformation",
+        "Trans",
+        "Variable derivation, composite scoring, reverse-scoring, centring/standardising, log/rank transforms, "
+        "winsorisation, or missing-value imputation before analysis.",
+    ),
+    "sample": (
+        "Sample",
+        "Sample",
+        "Which observations or participants enter the analysis (inclusion/exclusion rules, filtering bounds, "
+        "missingness drop rules, deduplication, or subgrouping).",
+    ),
+}
+
+DIMENSION_LABEL: dict[str, str] = {k: v[0] for k, v in DIMENSIONS.items()}
+DIMENSION_SHORT_LABEL: dict[str, str] = {k: v[1] for k, v in DIMENSIONS.items()}
+
+RowStatus = Literal["consistent", "differs", "not_found_in_code", "unclear"]
+DimStatus = Literal["consistent", "differs", "unclear"]
+CodeOnlyKind = Literal["analysis", "variant", "step"]
+CodeQuotesPolicy = Literal["included", "withheld"]
+
+ROW_STATUS_LABEL: dict[str, str] = {
+    "consistent": "Consistent",
+    "differs": "Differs",
+    "not_found_in_code": "Not found in code",
+    "unclear": "Unclear",
+}
+
+CODE_ONLY_KIND_LABEL: dict[str, str] = {
+    "analysis": "Unreported analysis",
+    "variant": "Unreported variant",
+    "step": "Undisclosed step",
+}
+
+
+# ---------- LLM output models (what the model produces) ----------
+
+
+class PaperQuoteLlm(Model):
+    """A grounded citation to a specific paper passage (or plain fulltext fallback)."""
+
+    extraction: str | None = Field(
+        default=None,
+        max_length=120,
+        description="extraction resource name (e.g. 'ex-paper-jats'); required when structured extractions are provided, null only for plain fulltext",
+    )
+    passage: str | None = Field(
+        default=None,
+        max_length=120,
+        description="passage ID within that extraction (e.g. 'sec2.p1.s1', 'tab1'); required when extraction is set",
+    )
+    quote: str = Field(
+        min_length=1,
+        max_length=500,
+        description="concise verbatim quote from the cited passage (ideally <= 300 chars; join pieces with ' … ')",
+    )
+
+
+class CodeCitationLlm(Model):
+    """A grounded citation to specific lines of one supplied author script."""
+
+    path: str = Field(
+        min_length=1,
+        max_length=300,
+        description="exact package-relative script path as shown in the prompt (e.g. 'inputs/analysis.R')",
+    )
+    line_start: int = Field(ge=1, description="first 1-based line number (from the L<n> prefix in the prompt)")
+    line_end: int = Field(ge=1, description="last 1-based line number (inclusive)")
+    quote: str = Field(
+        min_length=1,
+        max_length=300,
+        description="concise verbatim code snippet from the cited lines (ideally <= 200 chars; join pieces with ' … ')",
+    )
+
+    @model_validator(mode="after")
+    def _valid_range(self):
+        if self.line_end < self.line_start:
+            raise ValueError("line_end must be >= line_start")
+        if self.line_end - self.line_start + 1 > MAX_CITED_LINES:
+            raise ValueError(f"a single citation may span at most {MAX_CITED_LINES} lines")
+        return self
+
+
+class DimensionCheckLlm(Model):
+    """Comparison of one Cummins, Elson & DeVito dimension for a reported analysis."""
+
+    dimension: DescriptiveDimension
+    status: DimStatus
+    paper_says: str = Field(min_length=1, max_length=400, description="plain-language summary of what the paper describes for this dimension")
+    code_does: str = Field(
+        min_length=1,
+        max_length=400,
+        description="plain-language summary of what the code implements (or omits) for this dimension, without copying raw lines of code",
+    )
+    note: str | None = Field(default=None, max_length=500, description="optional concise rationale for a discrepancy or ambiguity")
+    paper_evidence: list[PaperQuoteLlm] = Field(default_factory=list)
+    code_evidence: list[CodeCitationLlm] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _evidence_requirements(self):
+        if self.status == "differs":
+            if not self.paper_evidence:
+                raise ValueError("a differing dimension must cite at least one paper_evidence quote")
+            if not self.code_evidence:
+                raise ValueError("a differing dimension must cite at least one code_evidence location")
+        elif self.status == "unclear":
+            if not self.paper_evidence:
+                raise ValueError("an unclear dimension must cite at least one paper_evidence quote")
+        return self
+
+
+class ReportedAnalysisLlm(Model):
+    """One statistical analysis (or homogeneous group of analyses) reported in the paper."""
+
+    title: str = Field(min_length=1, max_length=200, description="short descriptive title of the reported analysis")
+    paper_description: str = Field(min_length=1, max_length=500, description="concise summary of the analysis as described in the paper")
+    found_in_code: bool = Field(description="false if no implementation of this reported analysis was found in the supplied scripts")
+    summary: str = Field(
+        min_length=1,
+        max_length=1000,
+        description="plain-language synthesis of correspondence or discrepancies (do not paste raw lines of code)",
+    )
+    dimensions: list[DimensionCheckLlm] = Field(
+        default_factory=list,
+        max_length=7,
+        description="dimensions actually assessed for this analysis (each dimension at most once; omit when found_in_code is false)",
+    )
+    paper_evidence: list[PaperQuoteLlm] = Field(min_length=1, description="at least one paper quote describing this analysis")
+    code_evidence: list[CodeCitationLlm] = Field(
+        default_factory=list,
+        description="primary script location(s) implementing this analysis (required when found_in_code is true)",
+    )
+
+    @model_validator(mode="after")
+    def _check_analysis(self):
+        dims = [d.dimension for d in self.dimensions]
+        if len(dims) != len(set(dims)):
+            raise ValueError("each dimension may appear at most once per reported analysis")
+        if self.found_in_code and not self.code_evidence:
+            raise ValueError("reported analysis with found_in_code=true must include at least one code_evidence citation")
+        return self
+
+
+class CodeOnlyItemLlm(Model):
+    """An analysis, variant, or undisclosed processing step present in the code but not described in the paper."""
+
+    title: str = Field(min_length=1, max_length=200)
+    kind: CodeOnlyKind = Field(description="analysis: separate unreported analysis; variant: unreported model/subgroup variant; step: undisclosed processing inside a described analysis")
+    dimension: DescriptiveDimension | None = Field(default=None, description="relevant dimension (especially for kind='step')")
+    description: str = Field(
+        min_length=1,
+        max_length=1000,
+        description="plain-language explanation of what this code does and why it appears undescribed in the paper (do not paste raw lines of code)",
+    )
+    code_evidence: list[CodeCitationLlm] = Field(min_length=1)
+
+
+class DescriptiveLlmOutput(Model):
+    """Structured JSON returned by the descriptive-reproducibility prompt."""
+
+    summary: str = Field(min_length=1, max_length=2000, description="concise plain-text synthesis of overall paper-to-code alignment and key discrepancies")
+    reported_analyses: list[ReportedAnalysisLlm] = Field(default_factory=list, max_length=40)
+    code_only: list[CodeOnlyItemLlm] = Field(default_factory=list, max_length=20)
+
+
+# ---------- Stored artifact models (descriptive.json) ----------
+
+
+class PaperQuote(Model):
+    """Stored paper citation verified against the excerpts sent to the model."""
+
+    extraction: str | None = None
+    passage: str | None = None
+    quote: str = Field(min_length=1, max_length=500)
+    verbatim: bool = Field(description="true if every part of quote matched the cited passage word for word (ignoring case, spacing, quote/dash style)")
+
+
+class CodeCitation(Model):
+    """Stored script citation bound to the file's SHA-256 and exact lines; quote text is stored only when redistribution is allowed."""
+
+    path: str = Field(min_length=1, max_length=300)
+    sha256: str = Field(description="SHA-256 of the cited script file as inspected")
+    line_start: int = Field(ge=1, description="1-based start line in the file (or within the code cell for notebooks)")
+    line_end: int = Field(ge=1, description="1-based end line in the file (or within the code cell for notebooks)")
+    cell: int | None = Field(default=None, ge=1, description="1-based notebook cell index for Jupyter notebooks (.ipynb); null for plain-text scripts")
+    verbatim: bool = Field(description="true if the model's quote matched the cited lines of this file word for word before any withholding")
+    quote: str | None = Field(
+        default=None,
+        max_length=300,
+        description="verbatim code snippet when source licence allows redistribution (redistribution_allowed == 'yes'); null when withheld",
+    )
+
+
+class DimensionCheck(Model):
+    """Stored dimension-level comparison with verified evidence."""
+
+    dimension: DescriptiveDimension
+    status: DimStatus
+    paper_says: str
+    code_does: str
+    note: str | None = None
+    paper_evidence: list[PaperQuote] = Field(default_factory=list)
+    code_evidence: list[CodeCitation] = Field(default_factory=list)
+
+
+class ReportedAnalysis(Model):
+    """Stored row for one paper-reported analysis; id, status, and differing_dimensions are derived by the backend."""
+
+    id: str = Field(pattern=r"^D\d{2,}$")
+    title: str
+    paper_description: str
+    status: RowStatus = Field(description="backend-derived from found_in_code and dimension statuses")
+    differing_dimensions: list[DescriptiveDimension] = Field(default_factory=list, description="backend-derived list of dimensions judged 'differs'")
+    summary: str
+    dimensions: list[DimensionCheck] = Field(default_factory=list)
+    paper_evidence: list[PaperQuote] = Field(min_length=1)
+    code_evidence: list[CodeCitation] = Field(default_factory=list)
+
+
+class CodeOnlyItem(Model):
+    """Stored item implemented in author code but not described in the paper."""
+
+    id: str = Field(pattern=r"^C\d{2,}$")
+    title: str
+    kind: CodeOnlyKind
+    dimension: DescriptiveDimension | None = None
+    description: str
+    code_evidence: list[CodeCitation] = Field(min_length=1)
+
+
+class InspectedScript(Model):
+    path: str
+    sha256: str
+    language: str
+    lines: int = Field(ge=0)
+
+
+class OmittedScript(Model):
+    path: str
+    reason: str
+
+
+class DescriptiveCoverage(Model):
+    """Which paper sources and author scripts were actually inspected vs omitted due to size or budget limits."""
+
+    paper_sources: list[str] = Field(default_factory=list)
+    paper_complete: bool
+    scripts: list[InspectedScript] = Field(default_factory=list)
+    omitted: list[OmittedScript] = Field(default_factory=list)
+    complete: bool = Field(description="true only when paper_complete is true and no author scripts were omitted")
+
+
+class DescriptiveBasis(Model):
+    """Inputs and quote-redistribution policy this check was generated from; any drift makes descriptive.json stale."""
+
+    policy: DescriptivePolicy = "reprocrowd-descriptive/1"
+    track: Literal["original_code"] = "original_code"
+    paper_sha256: str = Field(description="canonical digest of the paper sources (extractions or text fulltexts) inspected")
+    code_sha256: str = Field(description="canonical digest of the sorted (path, sha256) set of inspected scripts plus omitted script paths")
+    code_quotes: CodeQuotesPolicy = Field(description="'included' iff license_info.redistribution_allowed == 'yes', else 'withheld'")
+    created_at: datetime
+
+
+class DescriptiveProvenance(Model):
+    """Which LLM profile, model, prompt template, and context digest produced this check."""
+
+    llm_call_id: str = Field(description="id under llm-calls/ for full prompt/output audit trail (local only, never archived)")
+    profile: str
+    model: str
+    effort: str
+    template: Literal["default", "custom"]
+    instructions: str = ""
+    generated_at: datetime
+    duration_ms: int = Field(ge=0)
+    context_sha256: str = Field(description="SHA-256 of the prompt context sent to the model (for audit)")
+
+
+class Descriptive(Model):
+    """descriptive.json: opt-in Track A descriptive reproducibility check (paper narrative vs authors' scripts)."""
+
+    schema_version: Literal["1.0"] = "1.0"
+    policy: DescriptivePolicy = "reprocrowd-descriptive/1"
+    taxonomy: DescriptiveTaxonomy = "cummins-elson-devito-2026"
+    advisory_notice: str = ADVISORY_NOTICE
+    basis: DescriptiveBasis
+    provenance: DescriptiveProvenance
+    coverage: DescriptiveCoverage
+    summary: str
+    counts: dict[RowStatus, int]
+    reported_analyses: list[ReportedAnalysis] = Field(default_factory=list)
+    code_only: list[CodeOnlyItem] = Field(default_factory=list)

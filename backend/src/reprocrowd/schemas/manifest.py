@@ -285,6 +285,8 @@ class PackageMeta(Model):
     archive: ArchiveInfo | None = None
     interpretation_revision: int = Field(default=0, ge=0, description="advances with every save and removal of interpretation.json: "
                                          "a generation that started at another revision is refused")
+    descriptive_revision: int = Field(default=0, ge=0, description="advances with every save and removal of descriptive.json: "
+                                      "a generation that started at another revision is refused")
     submissions: list[Submission] = Field(default_factory=list)
     deposits: list[ZenodoDeposit] = Field(default_factory=list, description="Zenodo deposits")
     reproduction_id: str | None = Field(default=None, pattern=r"^repro-[0-9a-f]{10}$",

@@ -44,7 +44,7 @@ requires (R, Python, Stata, etc.).
    (**Claude Code**, **Codex CLI**, **OpenCode**, or a custom plain-text CLI). Saving restarts the
    backend and rolls back automatically if startup fails; no model is called while editing.
 3. Inside a reproduction, pick a profile and model in steps 2–3 (extraction), step 4/5 (coding agent), and
-   step 7 (optional interpretive assessment). **Show prompt** previews the exact command and prompt
+   step 7 (optional interpretive assessment and Track A descriptive reproducibility check). **Show prompt** previews the exact command and prompt
    without running it. Unticking **Allow running the analysis** lets the agent read and edit files
    but not run code (Claude Code: `--disallowedTools Bash`; OpenCode: a permission setting; Codex:
    no shell, read-only file tools). None of these is an OS sandbox; see
@@ -112,7 +112,9 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
 - **Step 7 (Report, interpretive assessment & sharing)**:
   - **Report & archive**: builds a self-contained `report.html`, `comparison.json`, `verdict.json`
     (original code), and validated Frictionless ZIP. Optionally add an opt-in, advisory
-    **Interpretive assessment** explaining discrepancies and flagging potential false assurances.
+    **Interpretive assessment** explaining discrepancies and flagging potential false assurances, and
+    (on Track A) an opt-in **Descriptive reproducibility** check comparing the paper's methods
+    narrative against the authors' scripts in `inputs/`.
   - **Pilot on GitHub**: submits a public, **unreviewed** pre-release to
     [forrtproject/reprocrowd-pilots](https://github.com/forrtproject/reprocrowd-pilots) via `gh auth
     login`. Each reproduction gets one issue and each run gets an immutable, SHA-256-verified
@@ -133,7 +135,7 @@ extraction profiles…** (Claude Code by default). Selecting a model never switc
 Master scripts and original code run using your installed R, Python, or Stata runtimes.
 
 See [docs/contracts.md](docs/contracts.md) for printed-precision comparison, recreation versus
-original-code tracks, interpretive assessment, sandboxing, and provider contracts.
+original-code tracks, interpretive assessment, descriptive reproducibility checks, sandboxing, and provider contracts.
 
 ## How it fits together
 
