@@ -90,6 +90,8 @@ def test_edit_master_is_opt_in_and_confined(tmp_path):
 
     assert write("analysis.R", "")
     assert not write("analysis.R") and not write("install.R")
+    for name in ("analysis.R", "install.R"):
+        assert (tmp_path / name).read_text() == "print(1)\n"
     for path in ("analysis.py", "../analysis.R", "inputs/analysis.R", ".git/config", "outputs/results.json"):
         assert write(path)
     outside = tmp_path / "other"
@@ -108,3 +110,10 @@ def test_pdf_reader_refuses_oversized_inputs(tmp_path):
         stream.truncate(33 * 1024**2)
     with pytest.raises(Refused, match="32 MiB"):
         read(pdf, 1, 1)
+
+def test_pdf_pages_have_distinct_lines():
+    from types import SimpleNamespace
+    from reprocrowd.mcp_files import _pdf_lines
+
+    pages = [SimpleNamespace(extract_text=lambda: "first"), SimpleNamespace(extract_text=lambda: "second\n")]
+    assert list(_pdf_lines(pages)) == ["first\n", "second\n"]

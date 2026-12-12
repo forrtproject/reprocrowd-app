@@ -102,6 +102,13 @@ def read(path: Path, offset: int | None, limit: int | None) -> str:
         return _bounded(f, start, limit)
 
 
+def _pdf_lines(pages):
+    for page in pages:
+        # A page may end without a newline. Keep line offsets unambiguous.
+        for line in page.extract_text().splitlines():
+            yield line + "\n"
+
+
 def _bounded(lines, start: int, limit: int | None) -> str:
     out, size = [], 0
     for n, line in enumerate(lines):
@@ -186,7 +193,7 @@ def main() -> None:
         from pypdf import PdfReader, filters
         filters.ZLIB_MAX_OUTPUT_LENGTH = 8 * 1024**2
         with Path(sys.argv[2]).open("rb") as source:
-            lines = (line for page in PdfReader(source).pages for line in page.extract_text().splitlines(keepends=True))
+            lines = _pdf_lines(PdfReader(source).pages)
             text = _bounded(lines, int(sys.argv[3]), int(sys.argv[4]) or None)
             sys.stdout.buffer.write(text.encode("utf-8"))
         return

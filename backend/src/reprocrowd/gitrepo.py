@@ -37,7 +37,10 @@ def only_current_inputs(pkg: Package, visible: set[Path]) -> bool:
     if not available():
         return False
     root = pkg.root.resolve()
-    history = _git(pkg, "log", "--all", "--reflog", "--no-renames", "--format=", "--raw", "--no-abbrev", "-z", "--", "inputs/")
+    try:
+        history = _git(pkg, "log", "--all", "--reflog", "--no-renames", "--format=", "--raw", "--no-abbrev", "-z", "--", "inputs/")
+    except (UnicodeDecodeError, OSError, subprocess.TimeoutExpired):
+        return False
     if history.returncode:
         return False
     records = list(filter(None, history.stdout.split("\0")))

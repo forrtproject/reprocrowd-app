@@ -214,3 +214,29 @@ def test_linux_recreation_run_uses_private_network_and_runtime_mounts(tmp_path):
     assert "--unshare-net" in cmd and "--unshare-net" not in access.wrap(["opencode", "run"])
     assert "--bind / /" not in " ".join(cmd)
     assert ["--ro-bind", str(data), str(data)] == cmd[cmd.index(str(data)) - 1:cmd.index(str(data)) + 2]
+
+
+def test_scoped_writer_survives_extra_codex_flags(client, pkg, monkeypatch):
+    from reprocrowd import codegen
+    from reprocrowd.config import Settings
+    from reprocrowd.package import Registry
+
+    ready_package(client, pkg)
+    profile = Settings().agent_profiles["codex"].model_copy(deep=True)
+    profile.no_exec_argv.extend(["-c", "model_verbosity='low'"])
+    monkeypatch.setitem(settings().agent_profiles, "extra", profile)
+    for execute in (False, True):
+        plan = codegen.plan(Registry().get(pkg), profile="extra", allow_exec=execute, instructions="")
+        assert any("--edit-master" in arg for arg in plan.argv) == (not execute)
+
+
+def test_unreadable_git_history_is_not_treated_as_clean(client, pkg, monkeypatch):
+    from reprocrowd import gitrepo
+    from reprocrowd.package import Registry
+
+    def undecodable(*args):
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad name")
+
+    monkeypatch.setattr(gitrepo, "available", lambda: True)
+    monkeypatch.setattr(gitrepo, "_git", undecodable)
+    assert not gitrepo.only_current_inputs(Registry().get(pkg), set())
