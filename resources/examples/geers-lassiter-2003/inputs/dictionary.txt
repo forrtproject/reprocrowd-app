@@ -4,6 +4,9 @@ ai		affect index
 nfc		need for cognition
 expectation	expectation condition
 nfc_pos		whether nfc was measured before or after watching the movie
-ac1		attention check question 1 (TRUE = correct)
-ac2-ac4		see ac1
+ac1-ac4		derived correctness flags (TRUE = correct), one per attention item
+IK01_01		raw attention item 1, correct code 1
+IK01_02		raw attention item 2, correct code 2
+IK01_03		raw attention item 3, correct code 1
+IK01_04		raw attention item 4, correct code 2
 ac		number of correct attention check items

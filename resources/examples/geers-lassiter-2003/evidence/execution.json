@@ -2,11 +2,11 @@
   "schema_version": "1",
   "track": "recreation",
   "run": {
-    "id": "job-20261212-152657-80ca",
+    "id": "job-20261212-153300-5659",
     "status": "succeeded",
     "exit_code": 0,
-    "created_at": "2026-12-12T15:26:58.141209+00:00",
-    "finished_at": "2026-12-12T15:26:59+00:00",
+    "created_at": "2026-12-12T15:33:00.771747+00:00",
+    "finished_at": "2026-12-12T15:33:01+00:00",
     "command": "Rscript analysis.R",
     "template": "r",
     "code_context": "macos_sandbox_exec"

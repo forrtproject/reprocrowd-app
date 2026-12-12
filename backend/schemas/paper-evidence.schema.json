@@ -5,6 +5,16 @@
   "$defs": {
     "PaperPassage": {
       "additionalProperties": false,
+      "if": {
+        "properties": {
+          "quote": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "quote"
+        ]
+      },
       "properties": {
         "extraction": {
           "description": "resource name of the extraction, e.g. ex-grobid",
@@ -73,6 +83,16 @@
         "sha256",
         "targets"
       ],
+      "then": {
+        "properties": {
+          "pdf_page": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pdf_page"
+        ]
+      },
       "title": "PaperPassage",
       "type": "object"
     },
@@ -129,6 +149,34 @@
   },
   "additionalProperties": false,
   "description": "Cited passages and the status of the article PDF in a shareable archive.",
+  "else": {
+    "properties": {
+      "pdf": {
+        "type": "null"
+      },
+      "pdf_status": {
+        "not": {
+          "const": "annotated"
+        }
+      },
+      "passages": {
+        "items": {
+          "properties": {
+            "pdf_page": {
+              "type": "null"
+            }
+          }
+        }
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "access": {
+        "const": "open"
+      }
+    }
+  },
   "properties": {
     "policy": {
       "const": "reprocrowd-paper-evidence/1",
@@ -177,5 +225,18 @@
     "pdf_status",
     "passages"
   ],
+  "then": {
+    "properties": {
+      "pdf": {
+        "type": "object"
+      },
+      "pdf_status": {
+        "const": "annotated"
+      }
+    },
+    "required": [
+      "pdf"
+    ]
+  },
   "type": "object"
 }

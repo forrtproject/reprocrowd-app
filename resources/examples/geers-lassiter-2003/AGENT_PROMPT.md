@@ -14,7 +14,7 @@ Read first:
   - inputs/questionnaire_german.pdf: Original questionnaire in German.
   - inputs/dictionary.txt: Variable descriptions from the study materials.
 
-Rebuild the analysis from the article and selected data alone. Do not seek or use author scripts, including external copies.
+Rebuild the analysis from the article and selected study inputs alone. Do not seek or use author scripts, including external copies.
 The app restricts access to study inputs for Track B jobs. Use only the files listed above.
 The saved AGENT_PROMPT.md is the default with execution allowed; jobs/<id>/stdin.txt records the prompt actually sent.
 

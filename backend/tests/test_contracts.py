@@ -398,3 +398,39 @@ def test_numeric_expected_edit_replaces_printed_precision(client, pkg):
     r = client.patch(url + "/T001", json={"expected": 0.18})
     assert r.status_code == 200, r.text
     assert (r.json()["item"]["printed"], r.json()["item"]["decimals"]) == (None, None)
+
+
+def test_exported_archive_schema_constraints():
+    from jsonschema import Draft202012Validator
+
+    def schema(name):
+        return json.loads((Path(__file__).parents[1] / "schemas" / f"{name}.schema.json").read_text())
+
+    path = Draft202012Validator(schema("datapackage")["$defs"]["Resource"]["properties"]["path"])
+    assert path.is_valid("inputs/data.csv")
+    for unsafe in ("/file", "../file", "a/../b", "dir\\file", "D:/data", "https://example.org/data"):
+        assert not path.is_valid(unsafe)
+
+    counts = Draft202012Validator(schema("verdict")["properties"]["counts"])
+    complete = dict.fromkeys(counts.schema["required"], 0)
+    assert counts.is_valid(complete)
+    assert not counts.is_valid({"verified": 0})
+    assert not counts.is_valid(complete | {"verified": -1})
+
+    paper = Draft202012Validator(schema("paper-evidence"))
+    closed = {"access": "closed", "pdf_status": "no_licensed_pdf", "passages": []}
+    assert paper.is_valid(closed)
+    assert not paper.is_valid(closed | {"access": "open"})
+    assert not paper.is_valid(closed | {"pdf_status": "annotated"})
+    passage = {"kind": "sentence", "extraction": "ex-test", "id": "sec1.p1.s1", "sha256": "a"*64, "targets": []}
+    assert paper.is_valid(closed | {"passages": [passage]})
+    assert not paper.is_valid(closed | {"passages": [passage | {"quote": "test"}]})
+    assert not paper.is_valid(closed | {"passages": [passage | {"pdf_page": 1}]})
+
+    targets = Draft202012Validator(schema("targets"))
+    example = Path(__file__).parents[2] / "resources/examples/geers-lassiter-2003/targets.json"
+    doc = json.loads(example.read_text())
+    doc["manual"][0].update(type="categorical", expected="yes", comparator=None, decimals=None, printed=None)
+    assert targets.is_valid(doc)
+    doc["manual"][0]["printed"] = "1"
+    assert not targets.is_valid(doc)

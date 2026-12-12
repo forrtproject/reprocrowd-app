@@ -63,6 +63,11 @@ Comparator = Literal["=", "<", "<=", ">", ">=", "~"]
 class TargetFields(Referenced):
     """A reported result the reproduction must recompute (target without id)."""
 
+    model_config = ConfigDict(json_schema_extra={
+        "if": {"properties": {"type": {"const": "number"}}},
+        "else": {"properties": {k: {"type": "null"} for k in ("printed", "comparator", "decimals")}},
+    })
+
     type: TargetType
     printed: str | None = Field(default=None, pattern=r"^[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$",
                                 description="exact numeric token, without unit or comparator; preserves printed precision")

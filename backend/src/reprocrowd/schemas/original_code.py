@@ -14,7 +14,7 @@ import json
 import re
 from datetime import datetime
 from decimal import Decimal
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args
 
 from pydantic import Field, StrictBool, field_validator, model_validator
 
@@ -513,7 +513,10 @@ class PackageVerdict(Model):
     basis: VerdictBasis
     total_targets: int
     disabled_targets: list[str] = Field(default_factory=list, description="targets disabled when the targets were frozen; not in the total")
-    counts: dict[ClaimStatus, int] = Field(description="number of targets per status, all five listed")
+    counts: dict[ClaimStatus, Annotated[int, Field(ge=0)]] = Field(
+        min_length=len(get_args(ClaimStatus)), description="number of targets per status, all five listed",
+        json_schema_extra={"required": list(get_args(ClaimStatus))},
+    )
     figures_pending_visual: int = 0
     provenance_counts: dict[str, int] = Field(default_factory=dict)
     blockers: list[Blocker] = Field(default_factory=list)

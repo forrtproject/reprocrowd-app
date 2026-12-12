@@ -138,7 +138,9 @@ class Resource(Model):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     name: str = Field(pattern=RESOURCE_NAME, description="unique id, e.g. ft-grobid, ex-grobid, in-data-csv")
-    path: str = Field(pattern=RESOURCE_PATH, description="package-relative, /-separated")
+    path: str = Field(pattern=RESOURCE_PATH, description="package-relative, /-separated", json_schema_extra={
+        "not": {"pattern": r"^/|\\|(^|/)\.\.(/|$)|(^|/)[a-zA-Z]:|^[A-Za-z][A-Za-z0-9+.-]*://"},
+    })
     type: Literal["file", "json"] = Field(description='"json" for JSON files (frictionless parses them), "file" otherwise')
     format: str
     mediatype: str
