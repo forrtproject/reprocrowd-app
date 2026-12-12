@@ -1,13 +1,20 @@
 // Track A, step 5. Keep reported values out of the editor and preserve advanced selectors on the server.
 import { ApiError, pkg } from "../api";
-import type { ExtractionMapping, Job, OriginalCodeSpec, ResultsSchema, Target } from "../types";
+import type { ExtractionMapping, Job, OriginalCodeSpec, Target as FrozenTarget } from "../types";
 import { $, confirmDialog, esc, modal, showError } from "../util";
-import { optionalFile, sha256, type OriginalCodeStep } from "./script";
+import type { OriginalCodeStep } from "./script";
 import type { Step, Wizard } from "./wizard";
 
 const formats = {
   csv_cell: "CSV cell", tsv_cell: "TSV cell", json_pointer: "JSON pointer",
   csv_table: "Whole CSV table", tsv_table: "Whole TSV table", figure_file: "Figure file",
+};
+type Target = Pick<FrozenTarget, "id" | "type" | "description"> & { incompatible: boolean };
+type MappingReview = {
+  spec?: OriginalCodeSpec;
+  spec_sha256?: string;
+  target_set_sha256?: string;
+  targets: Target[];
 };
 type Snapshot = { expected_spec_sha256: string; expected_target_set_sha256: string };
 type Format = keyof typeof formats;
@@ -40,23 +47,18 @@ function location(m: ExtractionMapping) {
 
 export class LookupMappingsStep implements Step {
   title = "Lookup mappings";
-  private spec?: OriginalCodeSpec;
-  private digest?: string;
-  private frozen?: ResultsSchema;
+  private review: MappingReview = { targets: [] };
   private artifacts = new Map<string, string[]>();
   private hasRun = false;
 
   constructor(private w: Wizard, private setup: OriginalCodeStep) {}
 
   async load() {
-    const [bytes, frozen, jobs] = await Promise.all([
-      optionalFile(pkg.bytes("/files/original_code.json")),
-      optionalFile(pkg.get<ResultsSchema>("/files/results_schema.json")),
+    const [review, jobs] = await Promise.all([
+      pkg.get<MappingReview>("/original-code/mappings"),
       pkg.get<Job[]>("/jobs"),
     ]);
-    this.spec = bytes && JSON.parse(new TextDecoder().decode(bytes));
-    this.digest = bytes && await sha256(bytes);
-    this.frozen = frozen;
+    this.review = review;
     const run = jobs.filter(j => j.type === "run").at(-1);
     this.hasRun = !!run;
     const steps = run?.result?.type === "run" ? run.result.entrypoints : [];
@@ -64,23 +66,23 @@ export class LookupMappingsStep implements Step {
   }
 
   draw(body: HTMLElement) {
-    const targets = this.frozen?.results ?? [];
+    const { targets, spec, spec_sha256, target_set_sha256 } = this.review;
     const reason = this.setup.hasDraft ? "Save the unsaved configuration in step 4 before changing mappings." :
-      !this.spec?.entrypoints.some(e => e.enabled) ? "Scan the inputs and save at least one enabled script in step 4." :
-      !targets.length || !this.frozen?.target_set_sha256 ? "Add targets in step 2 and freeze them in step 4." : "";
-    if (reason || !this.spec) {
+      !spec?.entrypoints.some(e => e.enabled) ? "Scan the inputs and save at least one enabled script in step 4." :
+      !targets.length || !target_set_sha256 ? "Add targets in step 2 and freeze them in step 4." : "";
+    if (reason || !spec || !spec_sha256 || !target_set_sha256) {
       body.innerHTML = `<section class="card"><h3>Lookup mappings</h3><p>${reason}</p>
         <button class="primary">Go to original code</button></section>`;
       $("button", body).onclick = () => this.w.go(3);
       return;
     }
-    const snapshot = { expected_spec_sha256: this.digest!, expected_target_set_sha256: this.frozen!.target_set_sha256! };
-    const mappings = new Map(this.spec.mappings.map(m => [m.target_id, m]));
-    const enabled = new Set(this.spec.entrypoints.filter(e => e.enabled).map(e => e.id));
+    const snapshot = { expected_spec_sha256: spec_sha256, expected_target_set_sha256: target_set_sha256 };
+    const mappings = new Map(spec.mappings.map(m => [m.target_id, m]));
+    const enabled = new Set(spec.entrypoints.filter(e => e.enabled).map(e => e.id));
     let ready = 0;
     const rows = targets.map((t, i) => {
       const m = mappings.get(t.id);
-      const warning = !m ? "Unmapped" : !enabled.has(m.entrypoint) ? "Script disabled" :
+      const warning = !m ? "Unmapped" : t.incompatible ? "Incompatible output" : !enabled.has(m.entrypoint) ? "Script disabled" :
         m.uses_shipped_intermediate ? "Shipped intermediate" : m.specification_status === "different" ? "Different specification" :
         !m.confirmed_by && (m.author === "llm" || m.outputs_seen || ["table_cells", "categorical_predicate"].includes(m.kind)) ?
           "Needs review" : "";
@@ -89,7 +91,7 @@ export class LookupMappingsStep implements Step {
         <div class="card-head"><b>${esc(t.id)}</b><span class="muted small">${esc(t.type)}</span>
         <span class="badge ${warning ? "warn-badge" : "ok-badge"}">${warning || "Ready to run"}</span></div>
         ${esc(t.description)}${m ? `<div class="small muted">${location(m)}</div>` : ""}
-        </div><div class="actions"><button data-map="${i}">${!m ? "Map output" : simple(t, m) ? "Edit" : "Review"}</button>
+        </div><div class="actions"><button data-map="${i}">${!m ? "Map output" : t.incompatible ? "Remap" : simple(t, m) ? "Edit" : "Review"}</button>
         ${m ? `<button data-remove="${i}">Remove</button>` : ""}</div></div>`;
     });
     body.innerHTML = `<section class="card"><div class="card-head"><h3>Lookup mappings</h3>
@@ -115,11 +117,13 @@ export class LookupMappingsStep implements Step {
   }
 
   private edit(t: Target, m: ExtractionMapping | undefined, snapshot: Snapshot) {
-    const advanced = m && !simple(t, m);
-    const steps = this.spec!.entrypoints.filter(e => e.enabled);
+    const advanced = m && !t.incompatible && !simple(t, m);
+    const steps = this.review.spec!.entrypoints.filter(e => e.enabled);
     const seen = this.hasRun || m?.outputs_seen;
     const dlg = modal("dlg-mapping", `<h3>${advanced ? "Review mapping" : "Map output"} · ${esc(t.id)}</h3>
       <p>${esc(t.description)}</p>
+      ${t.incompatible && m ? `<p class="warn">The saved ${esc(m.kind)} selector cannot produce this ${esc(t.type)} target.
+        Saving replaces the selector. You can also edit it in step 4.</p>` : ""}
       <form>${advanced ? `<div>${location(m)}</div><pre>${esc(JSON.stringify(m.selector, null, 2))}</pre>
         <p class="hint">Edit this advanced selector in step 4. Confirmation keeps it unchanged.</p>` : `
       <label>Script that produces the output<select name="entrypoint" required>

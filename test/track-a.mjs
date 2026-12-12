@@ -72,12 +72,25 @@ try {
   await win.waitForSelector("#oc-save:enabled");
   const spec = await api("GET", "/original-code");
   assert.equal(spec.entrypoints.length, 2);
+  // A configuration from the advanced editor may select an entire table for a scalar.
+  await api("PUT", "/original-code", { ...spec, mappings: [{
+    target_id: "T001", entrypoint: spec.entrypoints.find(e => e.path.endsWith("mean.py")).id,
+    artifact_relpath: "means.csv", kind: "csv_table", selector: {}, confirmed_by: "Previous reviewer",
+  }] });
   await step(5);
   await win.waitForSelector("[data-map]");
+  assert.match(await win.innerText("#rp-body"), /0 of 2 ready to run/);
+  assert.match(await win.locator(".map-row").first().innerText(), /incompatible output/i);
+  assert.equal(await win.innerText('[data-map="0"]'), "Remap");
   assert.doesNotMatch(await win.innerText("#rp-body"), /3\.00|1\.83/);
   const map = async (index, script, file, row, mode) => {
     await win.click(`[data-map="${index}"]`);
     const dlg = win.locator(".dlg-mapping");
+    if (!index) {
+      assert.equal(await dlg.locator("[name=kind]").inputValue(), "csv_cell");
+      assert.equal(await dlg.locator("[name=reviewer]").inputValue(), "");
+      await shot("incompatible");
+    }
     await dlg.locator("[name=entrypoint]").selectOption(spec.entrypoints.find(e => e.path.endsWith(script)).id);
     await dlg.locator("[name=path]").fill(file);
     await dlg.locator("[name=rowMode]").selectOption(mode);

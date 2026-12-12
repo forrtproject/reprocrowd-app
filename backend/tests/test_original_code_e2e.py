@@ -1037,3 +1037,31 @@ def test_archived_evidence_must_match_actual_run(confined, pkg_a, tmp_path):
     with pkg_a.edit() as manifest:
         pkg_a.refresh(manifest, "execution-evidence")
     problem(confined.put(url + "/archive"), 409, "report_stale")
+
+
+def test_incompatible_mapping_must_be_replaced_before_confirmation(client, pkg_a, tmp_path):
+    url, _ = configure(client, pkg_a, tmp_path, {"a.py": ""}, mappings=[grid(confirmed_by="Previous reviewer")])
+    path = url + "/original-code/mappings"
+    review = client.get(path).json()
+    assert review["targets"] == [{"id": "T001", "type": "number", "description": "mean RT", "incompatible": True}]
+    snapshot = {"expected_spec_sha256": review["spec_sha256"], "expected_target_set_sha256": review["target_set_sha256"]}
+    for bad in ({"reviewer": "New reviewer"}, grid(), mapping(kind="figure_file", selector={})):
+        problem(client.put(path + "/T001", json=snapshot | {"mapping": bad}), 422, "invalid_reference")
+    assert client.get(path).json() == review
+    assert client.put(path + "/T001", json=snapshot | {"mapping": cell()}).status_code == 200
+    assert not client.get(path).json()["targets"][0]["incompatible"]
+
+
+def test_mapping_review_distinguishes_html_cells_from_tables(confined, pkg_a, tmp_path):
+    table = target([["", "M"], ["a", "42"]], type="table")
+    axis = {"row_label": "a", "column_header": "M"}
+    selectors = [{}, axis, {"row": 1}, {}, axis, {"row": "a"}, {"col": "M"}]
+    html = "<table><tr><th></th><th>M</th></tr><tr><td>a</td><td>42</td></tr></table>"
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__html=html)}, targets=[target(42)] * 3 + [table] * 4,
+                       mappings=[mapping(f"T{i:03}", artifact_relpath="res.html", kind="html_table", selector={"table_index": 0, **s})
+                                 for i, s in enumerate(selectors, 1)])
+    review = confined.get(url + "/original-code/mappings").json()
+    assert [t["incompatible"] for t in review["targets"]] == [True, False, True, False, True, False, False]
+    run_job(confined, pkg_a, url, runs=2)
+    v = verdict_of(confined, url)
+    assert [c["target_id"] for c in v["claims"] if c["status"] == "verified"] == ["T002", "T004", "T006", "T007"]

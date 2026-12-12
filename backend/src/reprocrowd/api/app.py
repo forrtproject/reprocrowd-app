@@ -29,7 +29,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from ..schemas.evidence import ExecutionEvidence
 from ..schemas.exports import ResultsSchema
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile
-from .. import attestations, automation, evidence, lint, providers, sandbox, verdict
+from .. import attestations, automation, evidence, extractor, lint, providers, sandbox, verdict
 from .. import __version__, acquire, converters, openalex, pilots, zenodo, codegen, coordinates, curation, database, deps, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
 from ..config import settings
 from ..errors import ApiError, not_found
@@ -768,6 +768,21 @@ def put_original_code(pkg: Pkg, body: OriginalCodeSpec, response: Response):
     if first:
         created(response, f"/v1/packages/{pkg.id}/original-code")
     return out
+
+
+@api.get("/packages/{pkg}/original-code/mappings", tags=["original-code"], response_model=M.MappingReview,
+         summary="Review output mappings against frozen target types without reported values", responses=errors("track_mismatch"))
+def get_mappings(pkg: Pkg):
+    original_code.require_track(pkg)
+    with pkg.locked():
+        spec, frozen = original_code.load_spec(pkg), curation.load_frozen(pkg)
+        mappings = {m.target_id: m for m in spec.mappings} if spec else {}
+        return M.MappingReview(
+            spec=spec, spec_sha256=original_code.file_digest(pkg, original_code.FILE),
+            target_set_sha256=curation.target_set_sha256(frozen.results) if frozen else None,
+            targets=[M.MappingTarget(id=t.id, type=t.type, description=t.description,
+                                     incompatible=t.id in mappings and not extractor.compatible(t, mappings[t.id]))
+                     for t in frozen.results] if frozen else [])
 
 
 @api.put("/packages/{pkg}/original-code/mappings/{target}", tags=["original-code"], response_model=OriginalCodeSpec,

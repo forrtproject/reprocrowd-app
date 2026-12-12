@@ -127,7 +127,7 @@ const EMPTY_SPEC = {
 };
 const json = (value: unknown) => JSON.stringify(value, null, 2);
 
-export function optionalFile<T>(request: Promise<T>) {
+function optionalFile<T>(request: Promise<T>) {
   return request.catch((e) => {
     if (e instanceof ApiError && e.code === "not_found") return undefined;
     throw e;
@@ -550,7 +550,7 @@ export class OriginalCodeStep implements Step {
 const fileUrl = (path: string) => "/files/" + path.split("/").map((part) =>
   encodeURIComponent(part).replace(/[!'()*~]/g, (char) => "%" + char.charCodeAt(0).toString(16))).join("/");
 
-export async function sha256(bytes: ArrayBuffer) {
+async function sha256(bytes: ArrayBuffer) {
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   return "sha256:" + [...hash].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }

@@ -396,15 +396,8 @@ def _extract(folder: Path, repeat: Repeat, spec: OriginalCodeSpec, targets: dict
 
 
 def _matches_type(target: Target, outcome: extractor.ExtractionOutcome, mapping: ExtractionMapping) -> bool:
-    if mapping.kind == "categorical_predicate":
-        return target.type == "categorical"
-    if mapping.kind == "table_cells":
-        if target.type != "table" or outcome.table is None:
-            return False
-        row_off = int(mapping.selector.get("omit_header", False))
-        col_off = int(mapping.selector.get("omit_row_labels", False))
-        expected = [row[col_off:] for row in target.expected[row_off:]]
-        return any(cell.strip() for row in expected for cell in row) and [len(row) for row in outcome.table] == list(map(len, expected))
+    if not extractor.compatible(target, mapping):
+        return False
     if target.type == "figure":
         return outcome.figure_path is not None
     if target.type == "table":

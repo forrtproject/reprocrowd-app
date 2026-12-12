@@ -9,6 +9,7 @@ import unicodedata
 from datetime import datetime, timezone
 from graphlib import CycleError, TopologicalSorter
 
+from . import extractor
 from .curation import Curation, canonical_sha256, find_cycle, freeze_targets, load_frozen, target_set_sha256
 from .errors import conflict, invalid, not_found
 from .package import Package, dump_json, sha256_file
@@ -322,8 +323,11 @@ def save_mapping(pkg: Package, target: str, mapping: ExtractionMapping | str | N
                 raise invalid("invalid_reference", "Select an existing mapping and name the reviewer.")
             mapping = current.model_copy(update={"confirmed_by": mapping.strip(), "confirmed_at": None,
                                                  "mapping_fingerprint": None, "target_freeze_sha256": None})
-        if target not in {t.id for t in frozen.results} or (mapping and mapping.target_id != target):
+        result = next((t for t in frozen.results if t.id == target), None)
+        if result is None or (mapping and mapping.target_id != target):
             raise invalid("invalid_reference", "The mapping must refer to this frozen target.")
+        if mapping and not extractor.compatible(result, mapping):
+            raise invalid("invalid_reference", f"{mapping.kind} cannot extract this {result.type} target. Choose another selector.")
         if mapping and not any(e.id == mapping.entrypoint and e.enabled for e in spec.entrypoints):
             raise invalid("invalid_reference", "Select an enabled entrypoint.")
         mappings = list(spec.mappings)

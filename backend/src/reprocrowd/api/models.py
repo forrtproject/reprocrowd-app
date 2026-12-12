@@ -12,7 +12,7 @@ from ..schemas.curation import Action, ActionFields, Comparator, Ref, Target, Ta
 from ..schemas.interpretation import Interpretation
 from ..schemas.jobs import Job, TodoStatus
 from ..schemas.manifest import ZenodoCreator, Resource, Role
-from ..schemas.original_code import SHA256, ClaimStatus, ExtractionMapping, LineEdit, PackageStatus, PatchCategory
+from ..schemas.original_code import SHA256, ClaimStatus, ExtractionMapping, LineEdit, OriginalCodeSpec, PackageStatus, PatchCategory
 
 
 class Req(Model):
@@ -335,6 +335,22 @@ class RepairApproval(Req):
     expected_plan_fingerprint: str
     expected_composed_plan_fingerprint: str
     attested_by: str = Field(min_length=1, description="who takes responsibility for the approval")
+
+
+class MappingTarget(BaseModel):
+    id: str
+    type: TargetType
+    description: str
+    incompatible: bool
+
+
+class MappingReview(BaseModel):
+    """One consistent view for reviewing selectors without disclosing reported values."""
+
+    spec: OriginalCodeSpec | None
+    spec_sha256: str | None
+    target_set_sha256: str | None
+    targets: list[MappingTarget]
 
 
 class MappingConfirmation(Req):
