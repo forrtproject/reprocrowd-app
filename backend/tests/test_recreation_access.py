@@ -1,0 +1,282 @@
+"""Run real child processes against synthetic, mixed study deposits."""
+import json
+import os
+import sys
+import zipfile
+
+import pytest
+
+from reprocrowd import sandbox
+from reprocrowd.config import AgentProfile, LlmProfile, settings
+from test_api import problem
+from test_jobs import ready_package, wait
+
+
+def deposit(client, pkg, tmp_path):
+    root = ready_package(client, pkg)
+    url = f"/v1/packages/{pkg}"
+    bundle = tmp_path / "supplement.zip"
+    with zipfile.ZipFile(bundle, "w") as z:
+        z.writestr("data.csv", "x\n42\n")
+        z.writestr("analysis.R", "original analysis")
+    assert client.post(url + "/inputs", json={"path": str(bundle)}).status_code == 201
+    for name, role in (("model.PY", "data"), ("private.txt", "code")):
+        f = tmp_path / name
+        f.write_text("original analysis")
+        r = client.post(url + "/inputs", json={"path": str(f), "role": role, "note": "original method"})
+        assert r.status_code == 201
+    for name in ("renamed.csv", "renamed.xlsx"):
+        f = tmp_path / name
+        f.write_bytes(bundle.read_bytes())
+        assert client.post(url + "/inputs", json={"path": str(f)}).status_code == 201
+    other = tmp_path / "author"
+    assert client.post("/v1/packages", json={"path": str(other), "track": "original_code"}).status_code == 201
+    (other / "inputs").mkdir(exist_ok=True)
+    (other / "inputs/author.R").write_text("original analysis")
+    (root / "inputs/unregistered.R").write_text("original analysis")
+    assert client.put(url + "/script", json={"template": "r"}).status_code == 200
+    return root, url
+
+
+PROBE = """
+from pathlib import Path
+assert Path("inputs/supplement/data.csv").read_text().strip().endswith("42")
+for name in ["../../author/inputs/author.R", "renamed.csv", "renamed.xlsx", "model.PY", "private.txt", "unregistered.R", "supplement/analysis.R", "supplement.zip"]:
+    try:
+        (Path.cwd() / "inputs" / name).read_bytes()
+    except OSError:
+        continue
+    raise AssertionError(name)
+try:
+    Path(".git/HEAD").read_text()
+except OSError:
+    pass
+else:
+    raise AssertionError("git history was readable")
+"""
+
+
+@pytest.mark.parametrize("allow_exec", [False, True])
+def test_agent_and_run_cannot_read_author_code(client, pkg, tmp_path, monkeypatch, allow_exec):
+    root, url = deposit(client, pkg, tmp_path)
+    for name in ("AGENT_PROMPT.md", "analysis_plan.json", "analysis.R"):
+        text = (root / name).read_text()
+        assert "supplement/data.csv" in text
+        assert all(word not in text for word in ("renamed.csv", "renamed.xlsx", "model.PY", "private.txt", "original method", "supplement.zip", "supplement/analysis.R"))
+    if not sandbox.probe_sandbox().available:
+        pytest.skip("mixed-project enforcement requires an OS sandbox")
+    script = PROBE + """
+Path("probe.txt").write_text("done")
+"""
+    monkeypatch.setitem(settings().agent_profiles, "probe", AgentProfile(argv=[sys.executable, "-c", script, "{tools}"], events="text"))
+    response = client.post(url + "/jobs", json={"type": "codegen", "profile": "probe", "allow_exec": allow_exec})
+    assert response.status_code == 202, response.text
+    job = wait(client, pkg, response.json()["id"])
+    assert job["status"] == "succeeded", (root / job["stderr"]).read_text()
+    assert job["request"]["code_context"] == sandbox.probe_sandbox().backend
+    assert set(job["request"]["code_files_on_disk"]) >= {"inputs/model.PY", "inputs/private.txt"}
+    assert (root / "inputs/private.txt").read_text() == "original analysis"
+    assert client.put(url + "/script", json={"template": "python", "on_modified": "overwrite"}).is_success
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    (root / "analysis.py").write_text(PROBE + '''
+import os
+assert "PYTHONPATH" not in os.environ
+Path("outputs").mkdir(exist_ok=True)
+Path("outputs/results.json").write_text('{"results":[{"id":"T001","value":2.31}]}')
+''')
+    run = wait(client, pkg, client.post(url + "/jobs", json={"type": "run", "runs": 2}).json()["id"])
+    assert run["status"] == "succeeded", (root / run["stdout"]).read_text()
+    assert run["result"]["determinism"]["status"] == "identical"
+    assert "inputs/model.PY" not in run["result"]["snapshot"]
+
+
+def test_model_call_has_the_same_boundary(client, pkg, tmp_path, monkeypatch):
+    root, url = deposit(client, pkg, tmp_path)
+    if not sandbox.probe_sandbox().available:
+        pytest.skip("mixed-project enforcement requires an OS sandbox")
+    script = PROBE + """\nimport sys
+assert 'original method' not in sys.stdin.read()
+"""
+    action = {"kind": "analysis", "summary": "Estimate", "refs": ["sec2.p1.s1"]}
+    answer = {"actions": [
+        action | {"key": "hidden", "inputs": ["private.txt"]},
+        action | {"key": "accepted", "inputs": ["supplement/data.csv"]},
+        action | {"key": "dependent", "depends_on": ["hidden"]},
+    ]}
+    script += f"print({json.dumps(answer)!r})"
+    monkeypatch.setitem(settings().llm_profiles, "probe", LlmProfile(argv=[sys.executable, "-c", script]))
+    r = client.post(url + "/actions/runs", json={"profile": "probe", "extraction": "ex-paper-tei"})
+    assert r.is_success, r.text
+    assert len(r.json()["entries"]) == 1
+    assert [entry["item"]["key"] for entry in r.json()["rejected"]] == ["hidden", "dependent"]
+
+
+def test_mixed_project_fails_closed_before_launch(client, pkg, tmp_path, monkeypatch):
+    root, url = deposit(client, pkg, tmp_path)
+    monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "test"))
+    before = client.get(url + "/jobs").json()
+    for body in ({"type": "codegen", "allow_exec": True}, {"type": "run", "allow_unconfined": True}):
+        problem(client.post(url + "/jobs", json=body), 409, "isolation_unavailable")
+    assert client.get(url + "/jobs").json() == before
+
+
+@pytest.mark.parametrize("link", ["symlink", "hardlink"])
+def test_linked_input_is_never_granted(client, pkg, tmp_path, link):
+    root, url = deposit(client, pkg, tmp_path)
+    data = root / "inputs/data.csv"
+    data.unlink()
+    try:
+        (os.symlink if link == "symlink" else os.link)(root / "inputs/private.txt", data)
+    except OSError as exc:
+        pytest.skip(str(exc))
+    problem(client.post(url + "/jobs", json={"type": "codegen"}), 409, "package_invalid")
+
+
+def test_deleted_author_script_in_history_blocks_unconfined_launch(client, pkg, monkeypatch):
+    from reprocrowd import gitrepo
+    from reprocrowd.package import Registry
+
+    if not gitrepo.available():
+        pytest.skip("git required for history test")
+    root = ready_package(client, pkg)
+    url = f"/v1/packages/{pkg}"
+    assert client.put(url + "/script", json={"template": "r"}).is_success
+    source = root / "inputs/removed.R"
+    source.write_text("original analysis")
+    package = Registry().get(pkg)
+    gitrepo.commit(package, "mixed inputs")
+    source.unlink()
+    gitrepo.commit(package, "remove author script")
+    monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "test"))
+    problem(client.post(url + "/jobs", json={"type": "codegen"}), 409, "isolation_unavailable")
+
+
+def test_registered_author_package_blocks_unconfined_agent(client, pkg, monkeypatch, tmp_path):
+    ready_package(client, pkg)
+    url = f"/v1/packages/{pkg}"
+    assert client.put(url + "/script", json={"template": "r"}).is_success
+    other = client.post("/v1/packages", json={"path": str(tmp_path / "author"), "track": "original_code"}).json()["id"]
+    source = tmp_path / "author.R"
+    source.write_text("original analysis")
+    assert client.post(f"/v1/packages/{other}/inputs", json={"path": str(source)}).is_success
+    monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "test"))
+    problem(client.post(url + "/jobs", json={"type": "codegen"}), 409, "isolation_unavailable")
+
+
+def test_bundled_example_contains_only_independent_inputs(client, tmp_path):
+    import shutil
+    from pathlib import Path
+
+    from reprocrowd import evidence, recreation
+    from reprocrowd.package import Registry
+    from reprocrowd.validation import validate_package
+
+    source = Path(__file__).resolve().parents[2] / "resources/examples/geers-lassiter-2003"
+    root = shutil.copytree(source, tmp_path / "example", ignore=shutil.ignore_patterns("example.json"))
+    example = Registry().create(root, None, adopt=True)
+    manifest = example.load()
+    assert manifest.reprocrowd.track == "recreation"
+    assert all(recreation.selected(example, r) for r in manifest.by_kind("input"))
+    assert {p.name for p in (root / "inputs").iterdir()} == {
+        "gl2003-replication-raw-2023-03-28.csv", "dictionary.txt", "questionnaire_german.pdf",
+    }
+    assert validate_package(example).valid
+    ev = evidence.get(example)
+    assert not ev.stale and not ev.added_since_run and ev.results_match_run and ev.log_path
+    assert ev.determinism.status == "identical"
+    assert example.read_json("comparison.json")["summary"] == {"match": 26, "deviation": 18}
+
+
+def test_missing_used_data_prevents_plan(client, pkg, tmp_path):
+    root, url = deposit(client, pkg, tmp_path)
+    (root / "inputs/supplement/data.csv").unlink()
+    problem(client.put(url + "/script", json={"template": "python", "on_modified": "overwrite"}), 409, "package_invalid")
+
+
+def test_no_mask_rejects_changed_input_history(client, pkg, monkeypatch):
+    from reprocrowd import gitrepo, recreation
+    from reprocrowd.errors import ApiError
+    from reprocrowd.package import Registry
+
+    if not gitrepo.available():
+        pytest.skip("requires git")
+    root = ready_package(client, pkg)
+    package = Registry().get(pkg)
+    data = root / "inputs/data.csv"
+    body = data.read_bytes()
+    gitrepo.commit(package, "initial")
+    monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "test"))
+    assert recreation.access(package).backend == "data_only"
+    data.write_bytes(body + b"old data\n")
+    gitrepo.commit(package, "previous contents")
+    data.write_bytes(body)
+    with pytest.raises(ApiError, match="isolate excluded"):
+        recreation.access(package)
+
+
+def test_linux_recreation_run_uses_private_network_and_runtime_mounts(tmp_path):
+    from reprocrowd.recreation import Access
+
+    root = tmp_path / "package"
+    data = root / "inputs/data.csv"
+    data.parent.mkdir(parents=True)
+    data.write_text("x\n2\n")
+    access = Access("linux_bwrap", [data], [data.parent])
+    cmd = access.wrap(["python", "analysis.py"], scratch=tmp_path / "scratch")
+    assert "--unshare-net" in cmd and "--unshare-net" not in access.wrap(["opencode", "run"])
+    assert "--bind / /" not in " ".join(cmd)
+    assert ["--ro-bind", str(data), str(data)] == cmd[cmd.index(str(data)) - 1:cmd.index(str(data)) + 2]
+
+
+def test_scoped_writer_survives_extra_codex_flags(client, pkg, monkeypatch):
+    from reprocrowd import codegen
+    from reprocrowd.config import Settings
+    from reprocrowd.package import Registry
+
+    ready_package(client, pkg)
+    profile = Settings().agent_profiles["codex"].model_copy(deep=True)
+    profile.no_exec_argv.extend(["-c", "model_verbosity='low'"])
+    monkeypatch.setitem(settings().agent_profiles, "extra", profile)
+    for execute in (False, True):
+        plan = codegen.plan(Registry().get(pkg), profile="extra", allow_exec=execute, instructions="")
+        assert any("--edit-master" in arg for arg in plan.argv) == (not execute)
+
+
+def test_unreadable_git_history_is_not_treated_as_clean(client, pkg, monkeypatch):
+    from reprocrowd import gitrepo
+    from reprocrowd.package import Registry
+
+    def undecodable(*args):
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad name")
+
+    monkeypatch.setattr(gitrepo, "available", lambda: True)
+    monkeypatch.setattr(gitrepo, "_git", undecodable)
+    assert not gitrepo.only_current_inputs(Registry().get(pkg), set())
+
+
+def test_actions_only_accept_selected_study_inputs(client, pkg, tmp_path):
+    root, url = deposit(client, pkg, tmp_path)
+    resources = json.loads((root / "datapackage.json").read_text())["resources"]
+    names = {r["path"]: r["name"] for r in resources}
+    action = {"kind": "analysis", "summary": "Estimate", "refs": [{"extraction": "ex-paper-tei", "id": "sec2.p1.s1"}]}
+    for path in ("inputs/private.txt", "inputs/model.PY", "inputs/renamed.csv"):
+        response = client.post(url + "/actions", json=action | {"inputs": [names[path]]})
+        problem(response, 422, "invalid_reference")
+    assert client.post(url + "/actions", json=action | {"inputs": [names["inputs/supplement/data.csv"]]}).is_success
+
+
+def test_original_code_curation_keeps_other_input_formats(client, tmp_path):
+    from reprocrowd.curation import Curation
+    from reprocrowd.package import Registry
+
+    pkg = client.post("/v1/packages", json={"path": str(tmp_path / "author"), "track": "original_code"}).json()["id"]
+    for filename, role in (("measures.custom", "data"), ("analysis.R", "code")):
+        source = tmp_path / filename
+        source.write_text("x")
+        assert client.post(f"/v1/packages/{pkg}/inputs", json={"path": str(source), "role": role}).is_success
+    package = Registry().get(pkg)
+    author = next(r.name for r in package.load().by_kind("input") if r.reprocrowd.role == "code")
+    action = {"kind": "analysis", "summary": "Inspect code", "inputs": [author], "unreferenced": True, "note": "Author code"}
+    assert client.post(f"/v1/packages/{pkg}/actions", json=action).is_success
+    listing = Curation(package, "actions")._inputs_listing()
+    assert "measures.custom" in listing and "analysis.R" not in listing

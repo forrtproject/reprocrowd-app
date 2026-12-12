@@ -14,10 +14,15 @@ def main(protocol):
     def emit(event): print(json.dumps(event), flush=True)
     if case in ("timeout", "cancel"):
         if case == "cancel":
-            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-            tmp = Path(sys.argv[2] + ".tmp")  # written, then renamed: the runner never reads a half-written pid
-            tmp.write_text(str(child.pid))
-            os.replace(tmp, sys.argv[2])
+            # The host and the transport may be in different PID namespaces.
+            # Let the descendant itself signal readiness while holding the lock.
+            child = subprocess.Popen([sys.executable, "-c", """
+import fcntl, os, sys, time
+with open(sys.argv[1] + ".tmp", "w") as f:
+    fcntl.flock(f, fcntl.LOCK_EX)
+    os.replace(f.name, sys.argv[1])
+    time.sleep(60)
+""", sys.argv[2]])
             def reap(signum, frame):
                 child.wait(timeout=3)
                 raise SystemExit(128 + signum)

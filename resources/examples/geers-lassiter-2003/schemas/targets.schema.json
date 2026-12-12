@@ -16,7 +16,9 @@
           "enum": [
             "reconcile",
             "targets",
-            "actions"
+            "actions",
+            "interpretation",
+            "descriptive"
           ],
           "title": "Task",
           "type": "string"
@@ -65,7 +67,7 @@
           "type": "string"
         },
         "output": {
-          "description": "raw stdout of the call",
+          "description": "stdout of the call. In run records kept with the package (targets.json, actions.json) event-stream CLIs keep only answer and turn-status events; the raw stdout is in llm-calls/<id>/stdout.txt",
           "title": "Output",
           "type": "string"
         },
@@ -75,7 +77,8 @@
           "enum": [
             "text",
             "claude-json",
-            "opencode-json"
+            "opencode-json",
+            "codex-json"
           ],
           "title": "Output Format",
           "type": "string"
@@ -258,6 +261,26 @@
     },
     "Target": {
       "additionalProperties": false,
+      "else": {
+        "properties": {
+          "printed": {
+            "type": "null"
+          },
+          "comparator": {
+            "type": "null"
+          },
+          "decimals": {
+            "type": "null"
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "type": {
+            "const": "number"
+          }
+        }
+      },
       "properties": {
         "refs": {
           "items": {
@@ -293,6 +316,20 @@
           ],
           "title": "Type",
           "type": "string"
+        },
+        "printed": {
+          "anyOf": [
+            {
+              "pattern": "^[-+]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][-+]?\\d+)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "exact numeric token, without unit or comparator; preserves printed precision",
+          "title": "Printed"
         },
         "description": {
           "description": "self-contained: variable, model/test, subgroup",
@@ -374,6 +411,20 @@
           ],
           "default": null,
           "title": "Unit"
+        },
+        "external_id": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "id of this result in the source it was imported from (namespace:id)",
+          "title": "External Id"
         },
         "id": {
           "pattern": "^T\\d{3,}$",

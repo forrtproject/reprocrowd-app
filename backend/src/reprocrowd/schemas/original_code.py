@@ -14,9 +14,9 @@ import json
 import re
 from datetime import datetime
 from decimal import Decimal
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args
 
-from pydantic import Field, StrictBool, field_validator, model_validator
+from pydantic import ConfigDict, Field, StrictBool, field_validator, model_validator
 
 from ..numbers import parse_printed
 from .common import Model
@@ -94,6 +94,11 @@ class EntrypointSpec(Model):
     """A script to run: the authors' own, or (``ported_from``) a translation of one whose runtime isn't available, kept under
     ports/. The four ``port_approved_*``/``port_*sha256`` fields are the server's: only POST …/ports/{id}:approve sets them, and
     saving the configuration keeps them only while the translation, the original and the rationale are the approved ones."""
+
+    model_config = ConfigDict(json_schema_extra={
+        "if": {"required": ["ported_from"], "properties": {"ported_from": {"type": "string"}}},
+        "then": {"required": ["port_rationale"], "properties": {"port_rationale": {"type": "string", "pattern": r"\S"}}},
+    })
 
     id: str = Field(pattern=r"^E\d{2,}$")
     path: str = Field(description="the script: package-relative path of a used input, or its path in the staged workspace; ported: a file under ports/")
@@ -230,6 +235,11 @@ class CategoricalPredicateSelector(DelimitedSelector):
 
 class ExtractionMapping(Model):
     """How to extract a target from an entrypoint's output using selectors or a fixed predicate."""
+
+    model_config = ConfigDict(json_schema_extra={
+        "if": {"required": ["specification_status"], "properties": {"specification_status": {"const": "different"}}},
+        "then": {"required": ["specification_note"], "properties": {"specification_note": {"type": "string", "pattern": r"\S"}}},
+    })
 
     target_id: str
     entrypoint: str
@@ -513,7 +523,10 @@ class PackageVerdict(Model):
     basis: VerdictBasis
     total_targets: int
     disabled_targets: list[str] = Field(default_factory=list, description="targets disabled when the targets were frozen; not in the total")
-    counts: dict[ClaimStatus, int] = Field(description="number of targets per status, all five listed")
+    counts: dict[ClaimStatus, Annotated[int, Field(ge=0)]] = Field(
+        min_length=len(get_args(ClaimStatus)), description="number of targets per status, all five listed",
+        json_schema_extra={"required": list(get_args(ClaimStatus))},
+    )
     figures_pending_visual: int = 0
     provenance_counts: dict[str, int] = Field(default_factory=dict)
     blockers: list[Blocker] = Field(default_factory=list)

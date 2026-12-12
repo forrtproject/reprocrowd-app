@@ -38,6 +38,7 @@ rc script status phacking                        # markers left
 rc check phacking                                # run static code and portability checks
 rc run phacking --runs 2                         # run the master script (repeat for repeatability check)
 rc evidence phacking --json                      # local execution evidence, changed files, source refs
+rc usage phacking --json                         # measured Codex or OpenCode tokens per call and total, including retries
 rc compare phacking                              # reproduced vs. expected, per target
 rc coordinates phacking                          # what each full text locates on the PDF
 rc figures phacking                              # original figures: as published, cropped, or full page

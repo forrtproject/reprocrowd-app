@@ -13,344 +13,34 @@
       "produces": []
     },
     {
-      "id": "L02",
-      "kind": "load",
-      "summary": "Load inputs/gl2003-replication-processed-2023-03-28.csv",
-      "refs": [],
-      "inputs": [
-        "inputs/gl2003-replication-processed-2023-03-28.csv"
-      ],
-      "depends_on": [],
-      "produces": []
-    },
-    {
-      "id": "L03",
-      "kind": "load",
-      "summary": "Load inputs/gl2003-replication-processed-2024-05-23.csv",
-      "refs": [],
-      "inputs": [
-        "inputs/gl2003-replication-processed-2024-05-23.csv"
-      ],
-      "depends_on": [],
-      "produces": []
-    },
-    {
-      "id": "L04",
-      "kind": "load",
-      "summary": "Load inputs/readme.txt",
-      "refs": [],
-      "inputs": [
-        "inputs/readme.txt"
-      ],
-      "depends_on": [],
-      "produces": []
-    },
-    {
       "id": "A01",
       "kind": "analysis",
-      "summary": "Compute the original negative-expectation effect size by deriving f, eta-squared and the 90% CI from the reported F(1,156)=12.09, MSE=3.30, p=.001, r^2=.07 and N=160 using esc::esc_f and MBESS::ci.pvaf.",
+      "summary": "Calculate available-item means for affect and need for cognition (NFC). Keep participants with both scores and a condition. Estimate balanced three-group power at f = .20.",
       "refs": [
         {
           "extraction": "ex-local",
-          "id": "sec1.p37.s1"
+          "id": "sec1.p37.s8"
         },
         {
           "extraction": "ex-local",
-          "id": "sec1.p37.s3"
+          "id": "sec1.p37.s9"
         }
       ],
       "inputs": [
-        "inputs/analyses_final_rev1.R"
-      ],
-      "depends_on": [
-        "L01",
-        "L02",
-        "L03",
-        "L04"
-      ],
-      "produces": [
-        "T008",
-        "T009",
-        "T010",
-        "T011",
-        "T012",
-        "T013",
-        "T014",
-        "T015",
-        "T016"
-      ]
-    },
-    {
-      "id": "A02",
-      "kind": "analysis",
-      "summary": "Compute the original expectation x NFC interaction effect size by deriving f, eta-squared and the 90% CI from the reported F(1,154)=6.40, MSE=3.21, p=.01, r^2=.04 and N=160 using esc::esc_f and MBESS::ci.pvaf.",
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p37.s2"
-        },
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p37.s3"
-        }
-      ],
-      "inputs": [
-        "inputs/analyses_final_rev1.R"
-      ],
-      "depends_on": [
-        "A01"
-      ],
-      "produces": [
-        "T001",
-        "T002",
-        "T003",
-        "T017",
-        "T018",
-        "T019",
-        "T020",
-        "T021",
-        "T022",
-        "T023",
-        "T024"
-      ]
-    },
-    {
-      "id": "A03",
-      "kind": "analysis",
-      "summary": "Compute the total sample size needed to achieve 95% power for the smaller effect of f=0.2 using pwr.anova.test with 3 groups (390 participants).",
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p37.s4"
-        }
-      ],
-      "inputs": [
-        "inputs/analyses_final_rev1.R"
-      ],
-      "depends_on": [
-        "A02"
-      ],
-      "produces": [
-        "T025"
-      ]
-    },
-    {
-      "id": "A04",
-      "kind": "analysis",
-      "summary": "Round the required sample size up to N=400 and compute the multiple of the original sample size (400/160 = 2.5).",
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p37.s6"
-        }
-      ],
-      "inputs": [
-        "inputs/analyses_final_rev1.R"
-      ],
-      "depends_on": [
-        "A03"
-      ],
-      "produces": [
-        "T026",
-        "T027"
-      ]
-    },
-    {
-      "id": "A05",
-      "kind": "transform",
-      "summary": "Load the raw data, keep only interview-mode rows, recode -9 to missing, compute the affect index as the mean of the three affect items (BK01_01..03), compute the NFC score as the mean of the 16 German NFC items, recode the experimental condition (RD01) into positive/negative/none, and apply the exclusion criteria retaining only participants with non-missing NFC, affect index and experimental condition.",
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p39.s4"
-        },
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p39.s5"
-        }
-      ],
-      "inputs": [
-        "inputs/gl2003-replication-raw-2023-03-28.csv",
-        "inputs/analyses_final_rev1.R"
+        "inputs/gl2003-replication-raw-2023-03-28.csv"
       ],
       "depends_on": [
         "L01"
       ],
       "produces": [
         "T028",
-        "T030"
+        "T029"
       ]
     },
     {
-      "id": "A06",
+      "id": "A02",
       "kind": "analysis",
-      "summary": "Compute the achieved statistical power for f=0.2 with the achieved sample size, the detectable effect size at 95% power, and the achieved power for the original f=0.200, using pwr.anova.test with 3 groups.",
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p37.s9"
-        },
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p39.s15"
-        },
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p39.s16"
-        }
-      ],
-      "inputs": [
-        "inputs/analyses_final_rev1.R"
-      ],
-      "depends_on": [
-        "A05"
-      ],
-      "produces": [
-        "T029",
-        "T031",
-        "T032"
-      ]
-    },
-    {
-      "id": "A07",
-      "kind": "analysis",
-      "summary": "Compute age descriptives: count participants who reported age, count missing values, and compute mean, SD, min and max age.",
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p39.s17"
-        },
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p39.s18"
-        }
-      ],
-      "inputs": [
-        "inputs/analyses_final_rev1.R"
-      ],
-      "depends_on": [
-        "A05"
-      ],
-      "produces": [
-        "T033",
-        "T034",
-        "T035",
-        "T036",
-        "T037",
-        "T038"
-      ]
-    },
-    {
-      "id": "A08",
-      "kind": "analysis",
-      "summary": "Tabulate gender: count male, female, diverse participants, those who did not want to disclose, and missing values.",
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p39.s19"
-        },
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s1"
-        }
-      ],
-      "inputs": [
-        "inputs/analyses_final_rev1.R"
-      ],
-      "depends_on": [
-        "A05"
-      ],
-      "produces": [
-        "T039",
-        "T040",
-        "T041",
-        "T042",
-        "T043"
-      ]
-    },
-    {
-      "id": "A09",
-      "kind": "analysis",
-      "summary": "Tabulate occupation: count students, apprentices, employed, in search of employment, retired, and missing values.",
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s2"
-        },
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s3"
-        }
-      ],
-      "inputs": [
-        "inputs/analyses_final_rev1.R"
-      ],
-      "depends_on": [
-        "A05"
-      ],
-      "produces": [
-        "T044",
-        "T045",
-        "T046",
-        "T047",
-        "T048",
-        "T049"
-      ]
-    },
-    {
-      "id": "A10",
-      "kind": "analysis",
-      "summary": "Compute Cronbach's alpha for the 3-item affect index in the replication sample (with 95% CI) and report the original study's alpha of .93.",
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s5"
-        },
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s6"
-        }
-      ],
-      "inputs": [
-        "inputs/analyses_final_rev1.R"
-      ],
-      "depends_on": [
-        "A05"
-      ],
-      "produces": [
-        "T050",
-        "T051",
-        "T052",
-        "T053"
-      ]
-    },
-    {
-      "id": "A11",
-      "kind": "analysis",
-      "summary": "Compute Cronbach's alpha for the 16-item German NFC scale in the replication sample with 95% CI.",
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s9"
-        }
-      ],
-      "inputs": [
-        "inputs/analyses_final_rev1.R"
-      ],
-      "depends_on": [
-        "A05"
-      ],
-      "produces": [
-        "T054",
-        "T055",
-        "T056",
-        "T057"
-      ]
-    },
-    {
-      "id": "A12",
-      "kind": "analysis",
-      "summary": "Run a one-way ANOVA of remembered expectation (BK03_07) on the induced expectation condition and report F, p and significance.",
+      "summary": "Test remembered expectations across the three conditions by one-way ANOVA.",
       "refs": [
         {
           "extraction": "ex-local",
@@ -358,165 +48,25 @@
         }
       ],
       "inputs": [
-        "inputs/analyses_final_rev1.R"
+        "inputs/gl2003-replication-raw-2023-03-28.csv"
       ],
       "depends_on": [
-        "A05"
+        "L01"
       ],
       "produces": [
         "T058",
-        "T059",
-        "T060"
+        "T059"
       ]
     },
     {
-      "id": "A13",
+      "id": "A03",
       "kind": "analysis",
-      "summary": "Run Tukey HSD post-hoc comparisons of remembered expectation means between the positive and negative expectation groups; report group means, SDs, Ns, the mean difference, its 95% CI and the p-value.",
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s13"
-        }
-      ],
-      "inputs": [
-        "inputs/analyses_final_rev1.R"
-      ],
-      "depends_on": [
-        "A05"
-      ],
-      "produces": [
-        "T061",
-        "T062",
-        "T063",
-        "T064",
-        "T065",
-        "T066",
-        "T067",
-        "T068",
-        "T069",
-        "T070"
-      ]
-    },
-    {
-      "id": "A14",
-      "kind": "analysis",
-      "summary": "Report the descriptive statistics (mean, SD, N) for the control/no-expectation group's remembered expectation.",
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s14"
-        },
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p43.s1"
-        }
-      ],
-      "inputs": [
-        "inputs/analyses_final_rev1.R"
-      ],
-      "depends_on": [
-        "A05"
-      ],
-      "produces": [
-        "T071",
-        "T072",
-        "T073"
-      ]
-    },
-    {
-      "id": "A15",
-      "kind": "analysis",
-      "summary": "Create a violin/jitter plot of remembered expectation by induced expectation condition (Figure 1), with solid lines representing medians.",
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p43.s3"
-        },
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p44.s2"
-        }
-      ],
-      "inputs": [
-        "inputs/analyses_final_rev1.R"
-      ],
-      "depends_on": [
-        "A05"
-      ],
-      "produces": [
-        "T139"
-      ]
-    },
-    {
-      "id": "A16",
-      "kind": "analysis",
-      "summary": "Fit a linear regression of affect index on expectation condition, NFC and their interaction; report the overall model F, p and R-squared and its significance.",
+      "summary": "Regress affect on condition, continuous NFC and their interaction. Compute sequential F tests, η² and two-sided 90% confidence intervals.",
       "refs": [
         {
           "extraction": "ex-local",
           "id": "sec1.p48.s3"
-        }
-      ],
-      "inputs": [
-        "inputs/analyses_final_rev1.R"
-      ],
-      "depends_on": [
-        "A05"
-      ],
-      "produces": [
-        "T074",
-        "T075",
-        "T076",
-        "T077"
-      ]
-    },
-    {
-      "id": "A17",
-      "kind": "analysis",
-      "summary": "Report that none of the model's individual effects were significant (all ps > .143).",
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p48.s4"
-        }
-      ],
-      "inputs": [
-        "inputs/analyses_final_rev1.R"
-      ],
-      "depends_on": [
-        "A16"
-      ],
-      "produces": [
-        "T078",
-        "T079"
-      ]
-    },
-    {
-      "id": "A18",
-      "kind": "analysis",
-      "summary": "Produce Table 2, the linear regression of affective reaction on expectation, NFC and their interaction, reporting the coefficient B, SE, t and p for all terms.",
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p48.s5"
-        }
-      ],
-      "inputs": [
-        "inputs/analyses_final_rev1.R"
-      ],
-      "depends_on": [
-        "A16"
-      ],
-      "produces": [
-        "T080"
-      ]
-    },
-    {
-      "id": "A19",
-      "kind": "analysis",
-      "summary": "Report the residual standard error (2.30 on 246 df) and the adjusted R-squared (.017) from the full regression model.",
-      "refs": [
+        },
         {
           "extraction": "ex-local",
           "id": "sec1.p49.s3"
@@ -524,31 +74,6 @@
         {
           "extraction": "ex-local",
           "id": "sec1.p49.s4"
-        }
-      ],
-      "inputs": [
-        "inputs/analyses_final_rev1.R"
-      ],
-      "depends_on": [
-        "A16"
-      ],
-      "produces": [
-        "T081",
-        "T082"
-      ]
-    },
-    {
-      "id": "A20",
-      "kind": "analysis",
-      "summary": "Run a two-way ANOVA of affect index on expectation condition and NFC (and their interaction); report F, p, eta-squared and the 90% CI for the expectation main effect, the NFC main effect and the interaction, and conclude there is no evidence for a group difference nor NFC moderation.",
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p50.s1"
-        },
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p50.s2"
         },
         {
           "extraction": "ex-local",
@@ -556,16 +81,17 @@
         }
       ],
       "inputs": [
-        "inputs/analyses_final_rev1.R"
+        "inputs/gl2003-replication-raw-2023-03-28.csv"
       ],
       "depends_on": [
-        "A05"
+        "L01"
       ],
       "produces": [
-        "T004",
-        "T005",
-        "T006",
-        "T007",
+        "T074",
+        "T075",
+        "T076",
+        "T081",
+        "T082",
         "T083",
         "T084",
         "T085",
@@ -580,14 +106,13 @@
         "T094",
         "T095",
         "T096",
-        "T097",
-        "T098"
+        "T097"
       ]
     },
     {
-      "id": "A21",
+      "id": "A04",
       "kind": "analysis",
-      "summary": "For each expectation condition (positive, negative, none), fit a simple linear regression of affect index on NFC and report the slope b, SE, t and p.",
+      "summary": "Estimate the NFC slope within each expectation condition.",
       "refs": [
         {
           "extraction": "ex-local",
@@ -595,10 +120,10 @@
         }
       ],
       "inputs": [
-        "inputs/analyses_final_rev1.R"
+        "inputs/gl2003-replication-raw-2023-03-28.csv"
       ],
       "depends_on": [
-        "A05"
+        "L01"
       ],
       "produces": [
         "T099",
@@ -612,139 +137,34 @@
         "T107",
         "T108",
         "T109",
-        "T110",
-        "T111"
+        "T110"
       ]
     },
     {
-      "id": "A22",
+      "id": "A05",
       "kind": "analysis",
-      "summary": "Create a scatter plot with linear regression lines (with 95% confidence bands) of affect index on need for cognition for each expectation condition (Figure 2).",
+      "summary": "Compare original and replication effects using Fisher-transformed correlations from F-derived partial η² and weights N − 3.",
       "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p52.s3"
-        },
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p54.s1"
-        }
-      ],
-      "inputs": [
-        "inputs/analyses_final_rev1.R"
-      ],
-      "depends_on": [
-        "A05"
-      ],
-      "produces": [
-        "T140"
-      ]
-    },
-    {
-      "id": "A23",
-      "kind": "analysis",
-      "summary": "Produce Table 3 comparing original and replication results for the interaction test and the three expectation-condition slopes, with interpretations according to LeBel et al. (2019).",
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p57.s2"
-        }
-      ],
-      "inputs": [
-        "inputs/analyses_final_rev1.R"
-      ],
-      "depends_on": [
-        "A16",
-        "A21"
-      ],
-      "produces": [
-        "T112"
-      ]
-    },
-    {
-      "id": "A24",
-      "kind": "analysis",
-      "summary": "Create a histogram of the affect index scores (Figure 3).",
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p65.s1"
-        },
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p66.s2"
-        }
-      ],
-      "inputs": [
-        "inputs/analyses_final_rev1.R"
-      ],
-      "depends_on": [
-        "A05"
-      ],
-      "produces": [
-        "T141"
-      ]
-    },
-    {
-      "id": "A25",
-      "kind": "analysis",
-      "summary": "Create a histogram of the need for cognition scores (Figure 4).",
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p68.s1"
-        },
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p69.s2"
-        }
-      ],
-      "inputs": [
-        "inputs/analyses_final_rev1.R"
-      ],
-      "depends_on": [
-        "A05"
-      ],
-      "produces": [
-        "T142"
-      ]
-    },
-    {
-      "id": "A26",
-      "kind": "analysis",
-      "summary": "Convert the focal original (eta2=.04, N=160) and replication (eta2<.01, N=252) effect sizes to r=sqrt(eta2) and fit a fixed-effects meta-analytic moderator model (Lakens, 2022) with study as moderator; report the replication coefficient, QM and p.",
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p62.s3"
-        },
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p62.s4"
-        },
         {
           "extraction": "ex-local",
           "id": "sec1.p63.s4"
         }
       ],
       "inputs": [
-        "inputs/analyses_final_rev1.R"
+        "inputs/gl2003-replication-raw-2023-03-28.csv"
       ],
       "depends_on": [
-        "A02",
-        "A20"
+        "L01"
       ],
       "produces": [
-        "T113",
-        "T114",
         "T115",
         "T116"
       ]
     },
     {
-      "id": "A27",
+      "id": "A06",
       "kind": "analysis",
-      "summary": "Run a one-way ANOVA of affect index on expectation condition and report the F statistic and p-value.",
+      "summary": "Test affect across expectation conditions by one-way ANOVA.",
       "refs": [
         {
           "extraction": "ex-local",
@@ -752,10 +172,10 @@
         }
       ],
       "inputs": [
-        "inputs/analyses_final_rev1.R"
+        "inputs/gl2003-replication-raw-2023-03-28.csv"
       ],
       "depends_on": [
-        "A05"
+        "L01"
       ],
       "produces": [
         "T117",
@@ -763,33 +183,9 @@
       ]
     },
     {
-      "id": "A28",
+      "id": "A07",
       "kind": "analysis",
-      "summary": "Create a violin/jitter plot of affect index scores by expectation condition (Figure 5).",
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p72.s1"
-        },
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p73.s2"
-        }
-      ],
-      "inputs": [
-        "inputs/analyses_final_rev1.R"
-      ],
-      "depends_on": [
-        "A05"
-      ],
-      "produces": [
-        "T143"
-      ]
-    },
-    {
-      "id": "A29",
-      "kind": "analysis",
-      "summary": "Count participants by number of correctly identified movie statements (4, 3, 2, 1, missing), compute the percentages, and confirm no participant got all four statements wrong.",
+      "summary": "Repeat the main model for participants answering all four attention items correctly.",
       "refs": [
         {
           "extraction": "ex-local",
@@ -797,106 +193,21 @@
         },
         {
           "extraction": "ex-local",
-          "id": "sec1.p75.s2"
-        }
-      ],
-      "inputs": [
-        "inputs/analyses_final_rev1.R"
-      ],
-      "depends_on": [
-        "A05"
-      ],
-      "produces": [
-        "T119",
-        "T120",
-        "T121",
-        "T122",
-        "T123",
-        "T124",
-        "T125",
-        "T126",
-        "T127",
-        "T128",
-        "T129"
-      ]
-    },
-    {
-      "id": "A30",
-      "kind": "analysis",
-      "summary": "Re-run the main hypothesis model on the 149 participants who answered all four attention check items correctly; report F, p and R-squared.",
-      "refs": [
-        {
-          "extraction": "ex-local",
           "id": "sec1.p75.s3"
         }
       ],
       "inputs": [
-        "inputs/analyses_final_rev1.R"
+        "inputs/gl2003-replication-raw-2023-03-28.csv"
       ],
       "depends_on": [
-        "A29"
+        "A03",
+        "L01"
       ],
       "produces": [
+        "T119",
         "T130",
         "T131",
         "T132"
-      ]
-    },
-    {
-      "id": "A31",
-      "kind": "analysis",
-      "summary": "Report the replication and original sample sizes (Nreplication=252, Noriginal=160) and the approximate statistical power (~80%) in the discussion.",
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p77.s3"
-        }
-      ],
-      "inputs": [],
-      "depends_on": [
-        "A05"
-      ],
-      "produces": [
-        "T133",
-        "T134",
-        "T135"
-      ]
-    },
-    {
-      "id": "A32",
-      "kind": "analysis",
-      "summary": "Report the preregistered target sample size (400) and that the achieved sample still had >80% power for the original effect.",
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p79.s7"
-        }
-      ],
-      "inputs": [],
-      "depends_on": [
-        "A05"
-      ],
-      "produces": [
-        "T136",
-        "T137"
-      ]
-    },
-    {
-      "id": "A33",
-      "kind": "analysis",
-      "summary": "Report the recommended minimum sample size (N ≥ 400) for future studies.",
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p84.s1"
-        }
-      ],
-      "inputs": [],
-      "depends_on": [
-        "A32"
-      ],
-      "produces": [
-        "T138"
       ]
     },
     {
@@ -906,112 +217,21 @@
       "refs": [],
       "inputs": [],
       "depends_on": [
+        "A01",
+        "A02",
         "A04",
+        "A05",
         "A06",
-        "A07",
-        "A08",
-        "A09",
-        "A10",
-        "A11",
-        "A12",
-        "A13",
-        "A14",
-        "A15",
-        "A17",
-        "A18",
-        "A19",
-        "A22",
-        "A23",
-        "A24",
-        "A25",
-        "A26",
-        "A27",
-        "A28",
-        "A30",
-        "A31",
-        "A33"
+        "A07"
       ],
       "produces": [
-        "T001",
-        "T002",
-        "T003",
-        "T004",
-        "T005",
-        "T006",
-        "T007",
-        "T008",
-        "T009",
-        "T010",
-        "T011",
-        "T012",
-        "T013",
-        "T014",
-        "T015",
-        "T016",
-        "T017",
-        "T018",
-        "T019",
-        "T020",
-        "T021",
-        "T022",
-        "T023",
-        "T024",
-        "T025",
-        "T026",
-        "T027",
         "T028",
         "T029",
-        "T030",
-        "T031",
-        "T032",
-        "T033",
-        "T034",
-        "T035",
-        "T036",
-        "T037",
-        "T038",
-        "T039",
-        "T040",
-        "T041",
-        "T042",
-        "T043",
-        "T044",
-        "T045",
-        "T046",
-        "T047",
-        "T048",
-        "T049",
-        "T050",
-        "T051",
-        "T052",
-        "T053",
-        "T054",
-        "T055",
-        "T056",
-        "T057",
         "T058",
         "T059",
-        "T060",
-        "T061",
-        "T062",
-        "T063",
-        "T064",
-        "T065",
-        "T066",
-        "T067",
-        "T068",
-        "T069",
-        "T070",
-        "T071",
-        "T072",
-        "T073",
         "T074",
         "T075",
         "T076",
-        "T077",
-        "T078",
-        "T079",
-        "T080",
         "T081",
         "T082",
         "T083",
@@ -1029,7 +249,6 @@
         "T095",
         "T096",
         "T097",
-        "T098",
         "T099",
         "T100",
         "T101",
@@ -1042,39 +261,14 @@
         "T108",
         "T109",
         "T110",
-        "T111",
-        "T112",
-        "T113",
-        "T114",
         "T115",
         "T116",
         "T117",
         "T118",
         "T119",
-        "T120",
-        "T121",
-        "T122",
-        "T123",
-        "T124",
-        "T125",
-        "T126",
-        "T127",
-        "T128",
-        "T129",
         "T130",
         "T131",
-        "T132",
-        "T133",
-        "T134",
-        "T135",
-        "T136",
-        "T137",
-        "T138",
-        "T139",
-        "T140",
-        "T141",
-        "T142",
-        "T143"
+        "T132"
       ]
     }
   ]

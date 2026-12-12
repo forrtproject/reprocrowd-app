@@ -6,6 +6,73 @@
     "ArchiveInfo": {
       "additionalProperties": false,
       "description": "The last ZIP of the package (PUT …/archive).",
+      "oneOf": [
+        {
+          "properties": {
+            "paper_access": {
+              "type": "null"
+            },
+            "source_manifest_sha256": {
+              "type": "null"
+            },
+            "pdf_status": {
+              "type": "null"
+            },
+            "annotated_passages": {
+              "type": "null"
+            }
+          }
+        },
+        {
+          "properties": {
+            "paper_access": {
+              "const": "open"
+            },
+            "source_manifest_sha256": {
+              "type": "string"
+            },
+            "pdf_status": {
+              "enum": [
+                "annotated"
+              ]
+            },
+            "annotated_passages": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "paper_access",
+            "source_manifest_sha256",
+            "pdf_status",
+            "annotated_passages"
+          ]
+        },
+        {
+          "properties": {
+            "paper_access": {
+              "const": "closed"
+            },
+            "source_manifest_sha256": {
+              "type": "string"
+            },
+            "pdf_status": {
+              "enum": [
+                "no_licensed_pdf",
+                "pdf_unavailable"
+              ]
+            },
+            "annotated_passages": {
+              "const": 0
+            }
+          },
+          "required": [
+            "paper_access",
+            "source_manifest_sha256",
+            "pdf_status",
+            "annotated_passages"
+          ]
+        }
+      ],
       "properties": {
         "path": {
           "description": "package-relative, under archive/ (not itself a resource)",
@@ -974,6 +1041,9 @@
         },
         "path": {
           "description": "package-relative, /-separated",
+          "not": {
+            "pattern": "^/|\\\\|(^|/)\\.\\.(/|$)|(^|/)[a-zA-Z]:|^[A-Za-z][A-Za-z0-9+.-]*://"
+          },
           "pattern": "^[^\\x00-\\x1f\\x7f\\x85\\u2028\\u2029]+$",
           "title": "Path",
           "type": "string"
@@ -1008,6 +1078,10 @@
         "jsonSchema": {
           "anyOf": [
             {
+              "not": {
+                "pattern": "^/|\\\\|(^|/)\\.\\.(/|$)|(^|/)[a-zA-Z]:|^[A-Za-z][A-Za-z0-9+.-]*://"
+              },
+              "pattern": "^[^\\x00-\\x1f\\x7f\\x85\\u2028\\u2029]+$",
               "type": "string"
             },
             {

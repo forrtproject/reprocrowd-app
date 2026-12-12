@@ -9,9 +9,10 @@ from __future__ import annotations
 import sys
 from typing import NamedTuple
 
-from . import files, gitrepo, jobs
+from . import files, gitrepo, jobs, recreation
 from .providers import exec_restriction, terminal_error
-from .config import AgentProfile, expand_argv, isolate_argv, settings
+from .childenv import cli_name
+from .config import CODEX_FILES_ARGS, AgentProfile, expand_argv, isolate_argv, settings
 from .errors import ApiError, conflict
 from .package import Package
 from .schemas.jobs import CodegenResult, Job
@@ -59,12 +60,23 @@ def plan(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: s
     if tpl is None:
         raise conflict("script_missing", "create the master script first (PUT …/script)")
     tools, argv, env = command(name, prof, allow_exec=allow_exec, model=model)
-    return Plan(name, prof, tpl, tools, argv, agent_prompt(pkg, tpl, instructions, allow_exec=allow_exec), env)
+    prompt = agent_prompt(pkg, tpl, instructions, allow_exec=allow_exec)
+    # With a second OS sandbox around Codex, its own patch helper can require
+    # interactive approval. Give only the app's editing-only profile a scoped writer.
+    if (not allow_exec and pkg.load().reprocrowd.track == "recreation" and cli_name(argv) == "codex"
+            and CODEX_FILES_ARGS in argv and f"mcp_servers.rc_files.command='{sys.executable}'" in argv):
+        argv[argv.index(CODEX_FILES_ARGS)] = CODEX_FILES_ARGS[:-1] + f', "--edit-master", "{tpl.master}"]'
+        prompt += (f"\nUse rc_files.write_script to save {tpl.master} and its dependency file. "
+                   "Pass the complete file contents. Use this tool instead of apply_patch.\n")
+        if sys.platform == "win32":
+            prompt += "Direct PDF reading is disabled on Windows. Use the article text in extractions/ instead.\n"
+    return Plan(name, prof, tpl, tools, argv, prompt, env)
 
 
 def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: str, model: str | None = None) -> Job:
     name, prof, tpl, tools, argv, prompt, env = plan(pkg, profile=profile, allow_exec=allow_exec, instructions=instructions, model=model)
     jobs.ensure_idle(pkg)
+    boundary = recreation.access(pkg)
     jid = jobs.new_id(pkg)
 
     git_note, before = None, None
@@ -91,6 +103,7 @@ def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: 
                "template": tpl.id, "tools": tools, "env": env,
                # What restricted this run: "none" when execution was allowed, whatever the profile could have enforced.
                "exec_restriction": "none" if allow_exec else exec_restriction(prof, tools),
-               "code_context": "excluded_from_prompt", "code_files_on_disk": [r.path for r in pkg.load().by_kind("input") if r.reprocrowd.role == "code" and pkg.path(r.path).exists()]}
+               "code_context": boundary.backend,
+               "code_files_on_disk": [r.path for r in pkg.load().by_kind("input") if recreation.author_code(r) and pkg.path(r.path).exists()]}
     return jobs.start(pkg, jid=jid, type="codegen", argv=argv, stdin=prompt, timeout_s=prof.timeout_s, events_format=prof.events,
-                      profile=name, request=request, finish=finish, env=env, env_pass=prof.env_pass)
+                      profile=name, request=request, exec_argv=boundary.wrap(argv), finish=finish, env=env, env_pass=prof.env_pass)

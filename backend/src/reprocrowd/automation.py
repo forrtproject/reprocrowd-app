@@ -22,7 +22,7 @@ from typing import Any, Callable, Literal
 
 from pydantic import BaseModel, Field
 
-from . import codegen, curation, evidence, jobs, original_code, report, run, sandbox, scripts
+from . import codegen, curation, evidence, jobs, original_code, recreation, report, run, sandbox, scripts
 from .config import settings
 from .curation import Curation, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
@@ -412,7 +412,7 @@ class _Pass:
 
     def recreation(self) -> None:
         m = self.pkg.load()
-        if not any(r.reprocrowd.used and r.reprocrowd.role == "data" for r in m.by_kind("input")):
+        if not any(recreation.selected(self.pkg, r) and r.reprocrowd.role == "data" for r in m.by_kind("input")):
             raise _pause("inputs_missing", "Add the study's data (inputs used with role data) before the analysis can be recreated.", place="inputs",
                          hint=f"rc input add {self.pkg.id} DATA_FILE")
         self.items("targets")

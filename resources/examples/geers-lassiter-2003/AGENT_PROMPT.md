@@ -7,20 +7,15 @@ Read first:
 - analysis_plan.json: the same steps as structured data (ids, inputs, dependencies, target ids each step produces).
 - results_schema.json: the reproduction targets, in "results" (ids, descriptions, expected values). Their "refs" point at the passages of the paper that report them: an extraction (extractions/<name>.json, the paper's text) and a sentence, figure or table id in it.
 - schemas/results-output.schema.json: the required format of outputs/results.json.
-- datapackage.json: every file of the package. Input files are the resources with "reprocrowd": {"kind": "input"}; their "role" (data / code / other) and "note" describe them. Never modify files in inputs/, and ignore inputs with "used": false.
+- Use only the study inputs listed below. Never modify files in inputs/.
 - Data files:
-  - inputs/gl2003-replication-raw-2023-03-28.csv
-  - inputs/gl2003-replication-processed-2023-03-28.csv
-  - inputs/gl2003-replication-processed-2024-05-23.csv
-  - inputs/readme.txt
+  - inputs/gl2003-replication-raw-2023-03-28.csv: Survey export. Semicolon separator and comma decimal mark.
 - Other material:
-  - inputs/glrep_hypothesis.png
-  - inputs/questionnaire_german.pdf
-  - inputs/AEMreplication_preprint.pdf
-  - inputs/GLeffectsizes.jpg
+  - inputs/questionnaire_german.pdf: Original questionnaire in German.
+  - inputs/dictionary.txt: Variable descriptions from the study materials.
 
-Do not open inputs whose role is code (the original authors' code). Rebuild the analysis from the article and data.
-Author code was excluded from this prompt, not isolated from the package folder.
+Rebuild the analysis from the article and selected study inputs alone. Do not seek or use author scripts, including external copies.
+The app restricts access to study inputs for Track B jobs. Use only the files listed above.
 The saved AGENT_PROMPT.md is the default with execution allowed; jobs/<id>/stdin.txt records the prompt actually sent.
 
 Rules:
@@ -28,7 +23,7 @@ Rules:
 2. Replace every `TODO(LLM):` marker with working code and delete the marker. Keep the step header comments (ids, summaries, source text) intact and in order.
 3. Use paths relative to the package root.
 4. Compute every result from the data. NEVER copy expected values from results_schema.json into the output; the point is to test whether they reproduce.
-5. Write values at full precision; never round reproduced values. outputs/results.json: {"results": [{"id": "<target id>", "value": <unrounded number or string>, "step": "<step id>"}, ...]}. Use "table" (array of rows, same layout as expected, header row included) for table targets, and "file" for figure targets (save figures as outputs/figures/<target id>.png). If a result cannot be computed, emit it with "value": null and a "note" explaining why.
+5. Write values at full precision; never round reproduced values. outputs/results.json: {"results": [{"id": "<target id>", "value": <unrounded number or string>, "step": "<step id>"}, ...]}. Use "table" (array of rows, same layout as expected, header row included) for table targets, and "file" for figure targets (save figures as outputs/figures/<target id>.png). If a result cannot be computed, emit it with "value": null and a "note" explaining why. For a target whose unit is %, add "unit": "%" if your code computes a percentage or "unit": "proportion" if it computes a proportion. Keep the existing jsonlite::write_json call with digits = NA.
 6. List required packages in install.R (install.packages(...) calls).
 7. If something in the paper is ambiguous, pick the most plausible reading and document it in a comment starting with "# ASSUMPTION:".
 8. When finished, run the pipeline once if you can and fix errors.

@@ -580,6 +580,26 @@ def check_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="machin
             typer.echo(f"    -> {f['suggestion']}")
 
 
+@app.command("usage")
+def usage_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="per-call usage and measured totals")):
+    """Count Codex and OpenCode tokens in retained package logs, including retries."""
+    data = call("GET", f"/packages/{pkg}/usage")
+    if json_:
+        out(data)
+        return
+
+    def counts(u):
+        if not u:
+            return "unmeasured"
+        cached = u["cached_input_tokens"]
+        return (f"{u['total_tokens']:,} total ({u['input_tokens']:,} input, "
+                f"{'unknown' if cached is None else format(cached, ',')} cached, {u['output_tokens']:,} output)")
+
+    for row in data["calls"]:
+        typer.echo(f"{row['id']}  {row['stage']}  {row['model'] or row['profile']}  {row['status']}  {counts(row['usage'])}")
+    typer.echo(f"Measured tokens  {counts(data['totals'])}  |  {data['unmeasured']} unmeasured calls")
+
+
 @app.command("evidence")
 def evidence_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="machine-readable process evidence")):
     data = call("GET", f"/packages/{pkg}/evidence")

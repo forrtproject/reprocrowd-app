@@ -77,23 +77,24 @@ def run_conformance(profile_overrides: dict | None = None, protocols: tuple[str,
                             if case == "terminal-error":
                                 record(protocol, "agent", "error-at-exit-zero", 0, job["exit_code"])
                     if protocol != "claude-json" and os.name == "posix":
-                        pidfile = root / f"{protocol}.pid"
-                        argv = [sys.executable, str(HERE / f"{protocol}.py"), "cancel", str(pidfile)]
+                        lockfile = root / "package" / f"{protocol}.lock"
+                        argv = [sys.executable, str(HERE / f"{protocol}.py"), "cancel", str(lockfile)]
                         settings().agent_profiles["fixture"] = AgentProfile(argv=argv, events=protocol, timeout_s=15)
                         response = client.post(p + "/jobs", json={"type": "codegen", "profile": "fixture"})
                         assert response.status_code == 202, response.text
                         deadline = time.monotonic() + 5
-                        while not pidfile.exists() and time.monotonic() < deadline: time.sleep(.025)
-                        assert pidfile.exists(), "fake did not start its descendant"
-                        child = int(pidfile.read_text())
+                        while not lockfile.exists() and time.monotonic() < deadline: time.sleep(.025)
+                        assert lockfile.exists(), "fake did not start its descendant"
+                        import fcntl
                         client.delete(p + "/jobs/" + response.json()["id"])
                         job = wait(response.json()["id"])
                         record(protocol, "agent", "cancel", "cancelled", job["status"])
-                        try:
-                            os.kill(child, 0)
-                            gone = False
-                        except ProcessLookupError:
-                            gone = True
+                        with lockfile.open() as stream:
+                            try:
+                                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                                gone = True
+                            except BlockingIOError:
+                                gone = False
                         record(protocol, "agent", "cancel-descendant-posix", True, gone)
         finally:
             if old_config is None: os.environ.pop("REPROCROWD_CONFIG", None)

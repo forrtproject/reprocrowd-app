@@ -134,6 +134,16 @@ def test_pre_report_never_run_track_a_and_later_report(client, tmp_path, monkeyp
     assert [a["id"] for a in d["reported_analyses"]] == ["D01", "D02"]
     assert d["reported_analyses"][0]["status"] == "differs"
     assert d["reported_analyses"][0]["differing_dimensions"] == ["variable", "inference"]
+    from reprocrowd.schemas.descriptive import ReportedAnalysis
+    from pydantic import ValidationError
+    from reprocrowd.schemas.descriptive import DimensionCheck
+    dim = next(v for v in d["reported_analyses"][0]["dimensions"] if v["status"] == "differs")
+    for edits in ({"paper_evidence": []}, {"code_evidence": []}, {"status": "unclear", "paper_evidence": []}):
+        with pytest.raises(ValidationError, match="must cite"):
+            DimensionCheck.model_validate(dim | edits)
+    for edits in ({"status": "consistent"}, {"differing_dimensions": []}):
+        with pytest.raises(ValidationError, match="disagree"):
+            ReportedAnalysis.model_validate(d["reported_analyses"][0] | edits)
     assert d["reported_analyses"][1]["status"] == "not_found_in_code"
     assert [c["id"] for c in d["code_only"]] == ["C01"]
     # Verbatim checked, quote withheld because licence is unknown
@@ -717,6 +727,13 @@ def test_row_status_derivation_consistent_and_unclear(client, tmp_path, monkeypa
     assert d["counts"] == {"consistent": 1, "differs": 0, "not_found_in_code": 0, "unclear": 2}
     assert [a["status"] for a in d["reported_analyses"]] == ["consistent", "unclear", "unclear"]
     assert "dimension_counts" not in d
+
+    from reprocrowd.schemas.descriptive import ReportedAnalysis
+
+    row = d["reported_analyses"][0]
+    row["dimensions"].append(row["dimensions"][0])
+    with pytest.raises(ValueError, match="at most once"):
+        ReportedAnalysis.model_validate(row)
 
 
 def test_redaction_all_fields_nonverbatim_paper_quote_path_order_and_rmd_prose(client, tmp_path, monkeypatch):
