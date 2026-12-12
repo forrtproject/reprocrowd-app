@@ -25,7 +25,7 @@
           "type": "integer"
         },
         "line_end": {
-          "description": "1-based end line in the file (or within the code cell for notebooks)",
+          "description": "Inclusive end line in the file or notebook cell. Consumers must validate line_start <= line_end < line_start + 200 separately.",
           "minimum": 1,
           "title": "Line End",
           "type": "integer"

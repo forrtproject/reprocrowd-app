@@ -84,11 +84,20 @@ def files(root: Path, base: Path):
 def read(path: Path, offset: int | None, limit: int | None) -> str:
     start = (offset or 1) - 1
     if path.suffix.lower() == ".pdf":
-        # The text reader must not feed raw PDF bytes into the model's context.
-        from pypdf import PdfReader
-        with path.open("rb") as source:
-            lines = (line for page in PdfReader(source).pages for line in page.extract_text().splitlines(keepends=True))
-            return _bounded(lines, start, limit)
+        # A small PDF can expand to a very large content stream. Isolate the
+        # parser from the file server and bound memory, time and output.
+        if os.name != "posix" or path.stat().st_size > 32 * 1024**2:
+            raise Refused("PDF text extraction requires POSIX and a file no larger than 32 MiB")
+        import subprocess
+        try:
+            proc = subprocess.run([sys.executable, "-I", "-m", "reprocrowd.mcp_files", "--pdf",
+                                   str(path), str(start), str(limit or 0)], timeout=20,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            raise Refused("PDF text extraction timed out") from None
+        if proc.returncode:
+            raise Refused("PDF could not be read within the extraction limits")
+        return proc.stdout.decode("utf-8")
     with path.open(encoding="utf-8", errors="replace") as f:
         return _bounded(f, start, limit)
 
@@ -168,6 +177,19 @@ def handle(root: Path, msg: dict, master: str = "") -> dict | None:
 
 
 def main() -> None:
+    if len(sys.argv) == 5 and sys.argv[1] == "--pdf":
+        import resource
+        resource.setrlimit(resource.RLIMIT_CPU, (15, 15))
+        # Darwin rejects RLIMIT_AS. Cap decompression on both platforms.
+        if sys.platform.startswith("linux"):
+            resource.setrlimit(resource.RLIMIT_AS, (1024**3, 1024**3))
+        from pypdf import PdfReader, filters
+        filters.ZLIB_MAX_OUTPUT_LENGTH = 8 * 1024**2
+        with Path(sys.argv[2]).open("rb") as source:
+            lines = (line for page in PdfReader(source).pages for line in page.extract_text().splitlines(keepends=True))
+            text = _bounded(lines, int(sys.argv[3]), int(sys.argv[4]) or None)
+            sys.stdout.buffer.write(text.encode("utf-8"))
+        return
     master = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == "--edit-master" else ""
     root = Path(sys.argv[1] if len(sys.argv) > 1 and not master else ".").resolve()
     for line in sys.stdin:

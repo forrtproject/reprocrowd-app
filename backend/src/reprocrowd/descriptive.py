@@ -69,6 +69,7 @@ from .schemas.descriptive import (
     PaperQuoteLlm,
     ReportedAnalysis,
     RowStatus,
+    derive_row_status,
 )
 from .schemas.manifest import OtherMeta
 
@@ -840,17 +841,6 @@ def _store_code_citations(pkg: Package, citations: list[CodeCitationLlm], ctx: _
 # ---------- generate / delete ----------
 
 
-def _derive_row_status(found_in_code: bool, dims: list[DimensionCheck]) -> tuple[RowStatus, list[DescriptiveDimension]]:
-    if not found_in_code:
-        return "not_found_in_code", []
-    differing = [d.dimension for d in dims if d.status == "differs"]
-    if differing:
-        return "differs", differing
-    if not dims or any(d.status == "unclear" for d in dims):
-        return "unclear", []
-    return "consistent", []
-
-
 def generate(
     pkg: Package,
     *,
@@ -919,7 +909,7 @@ def generate(
                         code_evidence=_store_code_citations(pkg, d.code_evidence, ctx, include_quotes=include_quotes),
                     )
                 )
-        row_status, differing = _derive_row_status(item.found_in_code, stored_dims)
+        row_status, differing = derive_row_status(item.found_in_code, stored_dims)
         counts[row_status] += 1
         reported.append(
             ReportedAnalysis(

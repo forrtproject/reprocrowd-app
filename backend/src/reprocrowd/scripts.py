@@ -74,6 +74,9 @@ def _env() -> Environment:
 def resolve_plan(pkg: Package) -> AnalysisPlan:
     """Load steps (one per used data input) → enabled actions in order → the results step."""
     m = pkg.load()
+    for r in m.by_kind("input"):
+        if r.reprocrowd.used and not recreation.author_code(r) and not pkg.path(r.path).is_file():
+            raise conflict("package_invalid", f"Restore the selected input {r.path} or deselect it before creating a plan.")
     used_inputs = [r for r in m.by_kind("input") if recreation.selected(pkg, r)]
     data = [r for r in used_inputs if r.reprocrowd.role == "data"]
     loads = [PlanStep(id=f"L{i:02d}", kind="load", summary=f"Load {r.path}", inputs=[r.path]) for i, r in enumerate(data, 1)]

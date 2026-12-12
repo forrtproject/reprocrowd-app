@@ -97,3 +97,14 @@ def test_edit_master_is_opt_in_and_confined(tmp_path):
     (tmp_path / "analysis.R").unlink()
     (tmp_path / "analysis.R").symlink_to(outside)
     assert write("analysis.R") and outside.read_text() == "original"
+
+
+def test_pdf_reader_refuses_oversized_inputs(tmp_path):
+    import pytest
+    from reprocrowd.mcp_files import Refused, read
+
+    pdf = tmp_path / "large.pdf"
+    with pdf.open("wb") as stream:
+        stream.truncate(33 * 1024**2)
+    with pytest.raises(Refused, match="32 MiB"):
+        read(pdf, 1, 1)

@@ -134,6 +134,11 @@ def test_pre_report_never_run_track_a_and_later_report(client, tmp_path, monkeyp
     assert [a["id"] for a in d["reported_analyses"]] == ["D01", "D02"]
     assert d["reported_analyses"][0]["status"] == "differs"
     assert d["reported_analyses"][0]["differing_dimensions"] == ["variable", "inference"]
+    from reprocrowd.schemas.descriptive import ReportedAnalysis
+    from pydantic import ValidationError
+    for edits in ({"status": "consistent"}, {"differing_dimensions": []}):
+        with pytest.raises(ValidationError, match="disagree"):
+            ReportedAnalysis.model_validate(d["reported_analyses"][0] | edits)
     assert d["reported_analyses"][1]["status"] == "not_found_in_code"
     assert [c["id"] for c in d["code_only"]] == ["C01"]
     # Verbatim checked, quote withheld because licence is unknown

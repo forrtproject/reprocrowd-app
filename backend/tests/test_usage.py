@@ -78,3 +78,20 @@ def test_opencode_usage_sums_steps_and_normalizes_token_categories(client, pkg):
     log.write_text(step + '\n{"type":"step_finish","part":{}}')
     report = client.get(url).json()
     assert report["totals"] is None and report["unmeasured"] == 1
+
+
+def test_registry_link_keeps_target_and_lock(tmp_path):
+    import os
+    import pytest
+
+    target = tmp_path / "registry.json"
+    target.write_text('{"packages": {}}')
+    link = tmp_path / "alias.json"
+    try:
+        os.symlink(target, link)
+    except OSError:
+        pytest.skip("no symlinks")
+    first = Registry(link)
+    first.create(tmp_path / "study", None)
+    assert link.is_symlink() and len(Registry(target).list()) == 1
+    assert first._lock is Registry(link)._lock is Registry(target)._lock

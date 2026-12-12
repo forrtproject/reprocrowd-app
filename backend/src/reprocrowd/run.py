@@ -489,10 +489,13 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
 
     scratch = Path(tempfile.mkdtemp(prefix="reprocrowd-run-"))
     clean_env, isolation = _prepare_clean_env(argv, scratch)
-    if boundary.backend == "macos_sandbox_exec":
-        exec_argv = boundary.wrap(argv, mac_profile=_SANDBOX_PROFILE)
+    if boundary.backend in ("macos_sandbox_exec", "linux_bwrap"):
+        libraries = tuple(Path(p) for key in ("R_LIBS", "PYTHONUSERBASE")
+                          for p in clean_env.get(key, "").split(os.pathsep) if p)
+        exec_argv = boundary.wrap(argv, scratch=scratch, libraries=libraries)
+        isolation.network_denied_by = "namespace" if boundary.backend == "linux_bwrap" else "sandbox"
     else:
-        exec_argv = boundary.wrap(_wrap_network(argv, isolation.network_denied_by))
+        exec_argv = _wrap_network(argv, isolation.network_denied_by)
 
     run1_state: dict[str, Any] = {"captured": False, "results_bytes": None, "outputs": {}, "t_end": 0.0}
 

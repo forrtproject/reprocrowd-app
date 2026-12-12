@@ -7,15 +7,16 @@ can grant access to scripts or the containers from which they were unpacked.
 from __future__ import annotations
 
 import json
+import sys
 import shutil
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import gitrepo, sandbox
-from .errors import ApiError, conflict
+from .errors import conflict
 from .inputs import DATA_EXT, guess_role
-from .package import Package, Registry, sha256_file
+from .package import Package, Registry
 from .schemas.manifest import Resource
 
 # Unknown file types, including archive containers, stay outside the grant.
@@ -56,30 +57,75 @@ class Access:
     allowed: list[Path]
     hidden: list[Path]
 
-    def wrap(self, argv: list[str], *, mac_profile: str | None = None) -> list[str]:
+    def wrap(self, argv: list[str], *, scratch: Path | None = None, libraries: tuple[Path, ...] = ()) -> list[str]:
+        if self.backend not in ("macos_sandbox_exec", "linux_bwrap"):
+            return argv
+        root = self.hidden[0].parent
+        home = Path.home().resolve()
+        runtime = [Path(sys.prefix), Path(sys.base_prefix), *libraries]
+        program = shutil.which(argv[0])
+        if program:
+            runtime.extend([Path(program), Path(program).resolve()])
+        # An analysis gets a disposable home and no provider credentials. Model
+        # CLIs need their own login, caches and network to deliver the request.
+        state = []
+        if scratch is None:
+            cli = Path(argv[0]).stem.lower()
+            locations = {
+                "codex": [".codex"],
+                "claude": [".claude", ".claude.json"],
+                "opencode": [".config/opencode", ".local/share/opencode", ".local/state/opencode", ".cache/opencode"],
+            }
+            state = [home / name for name in locations.get(cli, [])]
+            runtime.extend([Path(__file__).resolve().parent, home / ".local/share/uv/python"])
+            # A configured interpreter may launch a provider adapter by absolute
+            # path. Grant the adapter and its sibling Python modules, not its parent.
+            if len(argv) > 1 and Path(argv[1]).is_absolute() and argv[1].endswith(".py"):
+                adapter = Path(argv[1])
+                runtime.extend(p for p in adapter.parent.glob("*.py") if p.is_file() and not p.is_symlink())
+        else:
+            state = [scratch.resolve()]
+        runtime = [p.resolve() for p in runtime if p.exists() and p.resolve() not in (home, Path("/"))]
         if self.backend == "macos_sandbox_exec":
-            # A second sandbox-exec cannot be nested. Extend the run's network
-            # policy in the same profile, leaving model transports available.
-            rules = [mac_profile or "(version 1)(allow default)"]
+            rules = ["(version 1)", "(allow default)"]
+            if scratch is not None:
+                rules.extend(["(deny network*)", '(allow network* (local ip "localhost:*"))',
+                              "(deny file-read-data)", '(allow file-read-data (literal "/"))'])
+                runtime.extend(Path(p) for p in ("/System", "/Library/Frameworks", "/usr", "/bin", "/sbin",
+                                                  "/opt/homebrew", "/private/etc", "/private/var/db/timezone", "/dev"))
+            rules.append(f"(deny file-read-data (subpath {json.dumps(str(home), ensure_ascii=False)}))")
+            for p in [root, *runtime, *state]:
+                rules.append(f"(allow file-read-data (subpath {json.dumps(str(p), ensure_ascii=False)}))")
             for p in self.hidden:
-                rules.append(f"(deny file-read* file-write* (subpath {json.dumps(str(p), ensure_ascii=False)}))")
+                rules.append(f"(deny file-read* file-read-data file-write* (subpath {json.dumps(str(p), ensure_ascii=False)}))")
             for p in self.allowed:
-                rules.append(f"(allow file-read* (literal {json.dumps(str(p), ensure_ascii=False)}))")
+                rules.append(f"(allow file-read* file-read-data (literal {json.dumps(str(p), ensure_ascii=False)}))")
             return ["sandbox-exec", "-p", "\n".join(rules), *argv]
-        if self.backend == "linux_bwrap":
-            # Leave provider configuration and the editable master script in
-            # place. Mount the allowlisted files into an otherwise empty tree.
-            cmd = ["bwrap", "--die-with-parent", "--unshare-pid", "--bind", "/", "/", "--proc", "/proc"]
-            for p in self.hidden:
-                if p.is_dir():
-                    cmd += ["--tmpfs", str(p)]
-            for p in self.allowed:
-                cmd += ["--ro-bind", str(p), str(p)]
-            for p in self.hidden:
-                if p.is_dir():
-                    cmd += ["--remount-ro", str(p)]
-            return [*cmd, "--", *argv]
-        return argv
+
+        cmd = ["bwrap", "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--proc", "/proc",
+               "--dev", "/dev", "--tmpfs", "/tmp", *sandbox.linux_runtime_mounts()]
+        if scratch is not None:
+            cmd.append("--unshare-net")
+        else:
+            for name in ("/etc/ssl", "/etc/hosts", "/etc/nsswitch.conf", "/etc/resolv.conf"):
+                if Path(name).exists():
+                    cmd += ["--ro-bind", name, name]
+        for p in dict.fromkeys(runtime):
+            cmd += ["--ro-bind", str(p), str(p)]
+        for p in [*state, root]:
+            if p.exists():
+                cmd += ["--bind", str(p), str(p)]
+        # bubblewrap resolves bind sources against the original host root,
+        # independently of earlier mounts in the new namespace.
+        for p in self.hidden:
+            if p.is_dir():
+                cmd += ["--tmpfs", str(p)]
+        for p in self.allowed:
+            cmd += ["--ro-bind", str(p), str(p)]
+        for p in self.hidden:
+            if p.is_dir():
+                cmd += ["--remount-ro", str(p)]
+        return [*cmd, "--chdir", str(root), "--", *argv]
 
 
 def access(pkg: Package) -> Access:
@@ -119,30 +165,14 @@ def access(pkg: Package) -> Access:
             if not any(path.is_relative_to(parent) for parent in hidden):
                 hidden.append(path)
         return Access(cap.backend, allowed, hidden)
-    # A data-only project may have an export of its own recreation. Check the
-    # recorded archive and its input paths before accepting it without an OS mask.
-    info = m.reprocrowd.archive
-    for path in (root / "archive").glob("*.zip"):
-        if not info or path != pkg.path(info.path) or sha256_file(path) != info.sha256:
-            excluded = True
-            break
-        with zipfile.ZipFile(path) as z:
-            if any(name.startswith("inputs/") and root / name not in visible for name in z.namelist()):
-                excluded = True
+    # Without a filesystem mask, never infer safe contents from archive
+    # member names or a sibling project's manifest.
+    if any((root / "archive").glob("*")):
+        excluded = True
     if (root / ".git").exists() and not excluded:
-        paths = gitrepo.input_history(pkg)
-        excluded = paths is None or any(root / name not in visible for name in paths)
-    if not excluded:
-        for other in Registry().list():
-            if other.root.resolve() == root or not other.root.is_dir():
-                continue
-            try:
-                excluded = any(author_code(r) for r in other.load().by_kind("input"))
-            except (ApiError, ValueError, OSError):
-                excluded = True
-            if excluded:
-                raise conflict("isolation_unavailable", "Track B cannot isolate other registered packages on this system. "
-                               "Enable the OS sandbox or unregister projects containing author code.")
+        excluded = not gitrepo.only_current_inputs(pkg, visible)
+    if any(other.root.resolve() != root and other.root.is_dir() for other in Registry().list()):
+        raise conflict("isolation_unavailable", "Other registered projects cannot be isolated. Enable the OS sandbox.")
     if excluded:
         raise conflict("isolation_unavailable", "Track B cannot isolate excluded files on this system. "
                        "Use a fresh project with only the paper and data, or enable the OS sandbox.")

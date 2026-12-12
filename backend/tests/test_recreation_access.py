@@ -173,3 +173,44 @@ def test_bundled_example_contains_only_independent_inputs(client, tmp_path):
     assert not ev.stale and not ev.added_since_run and ev.results_match_run and ev.log_path
     assert ev.determinism.status == "identical"
     assert example.read_json("comparison.json")["summary"] == {"match": 26, "deviation": 18}
+
+
+def test_missing_used_data_prevents_plan(client, pkg, tmp_path):
+    root, url = deposit(client, pkg, tmp_path)
+    (root / "inputs/supplement/data.csv").unlink()
+    problem(client.put(url + "/script", json={"template": "python", "on_modified": "overwrite"}), 409, "package_invalid")
+
+
+def test_no_mask_rejects_changed_input_history(client, pkg, monkeypatch):
+    from reprocrowd import gitrepo, recreation
+    from reprocrowd.errors import ApiError
+    from reprocrowd.package import Registry
+
+    if not gitrepo.available():
+        pytest.skip("requires git")
+    root = ready_package(client, pkg)
+    package = Registry().get(pkg)
+    data = root / "inputs/data.csv"
+    body = data.read_bytes()
+    gitrepo.commit(package, "initial")
+    monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "test"))
+    assert recreation.access(package).backend == "data_only"
+    data.write_bytes(body + b"old data\n")
+    gitrepo.commit(package, "previous contents")
+    data.write_bytes(body)
+    with pytest.raises(ApiError, match="isolate excluded"):
+        recreation.access(package)
+
+
+def test_linux_recreation_run_uses_private_network_and_runtime_mounts(tmp_path):
+    from reprocrowd.recreation import Access
+
+    root = tmp_path / "package"
+    data = root / "inputs/data.csv"
+    data.parent.mkdir(parents=True)
+    data.write_text("x\n2\n")
+    access = Access("linux_bwrap", [data], [data.parent])
+    cmd = access.wrap(["python", "analysis.py"], scratch=tmp_path / "scratch")
+    assert "--unshare-net" in cmd and "--unshare-net" not in access.wrap(["opencode", "run"])
+    assert "--bind / /" not in " ".join(cmd)
+    assert ["--ro-bind", str(data), str(data)] == cmd[cmd.index(str(data)) - 1:cmd.index(str(data)) + 2]
