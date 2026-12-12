@@ -7,6 +7,7 @@ token: --token / $REPROCROWD_TOKEN.
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 import time
@@ -617,11 +618,19 @@ def evidence_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="mac
         typer.echo(f"Added since run: {', '.join(data['added_since_run']) or 'none'}; targets: {len(data['targets'])} (process-level evidence)")
 
 
+def _comparison_options(rounding: str, threshold: float) -> dict:
+    if rounding != "reported" and rounding not in {str(n) for n in range(11)}:
+        raise typer.BadParameter('use "reported" or a number of decimals from 0 to 10', param_hint="--rounding")
+    if not math.isfinite(threshold) or threshold < 0:
+        raise typer.BadParameter("use a finite, non-negative percentage", param_hint="--threshold")
+    return {"rounding": rounding if rounding == "reported" else int(rounding), "threshold": threshold}
+
+
 @app.command("compare")
-def compare_cmd(pkg: str, rounding: str = typer.Option("reported", help='"reported" or a number of decimals'),
+def compare_cmd(pkg: str, rounding: str = typer.Option("reported", help='"reported" or 0–10 decimals'),
                 threshold: float = typer.Option(5, help="% deviation counted as within tolerance"), as_json: bool = typer.Option(False, "--json")):
     """Compare the reproduced results with the targets."""
-    c = call("GET", f"/packages/{pkg}/comparison", params={"rounding": rounding, "threshold": threshold})
+    c = call("GET", f"/packages/{pkg}/comparison", params=_comparison_options(rounding, threshold))
     if as_json:
         out(c)
         return
@@ -898,10 +907,10 @@ def coordinates_cmd(pkg: str):
 
 
 @app.command("report")
-def report_cmd(pkg: str, rounding: str = typer.Option("reported", help='"reported" or a number of decimals'), threshold: float = 5,
+def report_cmd(pkg: str, rounding: str = typer.Option("reported", help='"reported" or 0–10 decimals'), threshold: float = 5,
                open_: bool = typer.Option(False, "--open", help="open report.html in the browser")):
     """Create the report (report.html, comparison.json; original code: also verdict.json)."""
-    r = call("PUT", f"/packages/{pkg}/report", {"rounding": rounding if rounding == "reported" else int(rounding), "threshold": threshold})
+    r = call("PUT", f"/packages/{pkg}/report", _comparison_options(rounding, threshold))
     out(r)
     if open_:
         import webbrowser

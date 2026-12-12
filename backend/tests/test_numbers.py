@@ -40,6 +40,18 @@ def test_precision_and_ties():
     assert round_to(Decimal("1200"), 2) == Decimal("1.2e3")
 
 
+def test_comparison_keeps_the_digits_that_decide_a_strict_bound():
+    value = 0.0499999999
+    scalar = row("<.05", value)
+    assert scalar.status == "match" and scalar.reproduced_text == "0.0499999999 (unrounded)"
+    share = Target(id="T001", type="number", description="share", expected=">5", unit="%", unreferenced=True, note="test")
+    observed = OutputResult(id=share.id, value=.0501, unit="proportion")
+    assert compare_target(share, observed, CompareSettings(rounding=0)).reproduced_text == "5.0100% (0.0501 as a proportion)"
+    t = Target(id="T001", type="table", description="p", expected=[["<.05"]], unreferenced=True, note="test")
+    table = compare_target(t, OutputResult(id=t.id, table=[[value]]), CompareSettings())
+    assert table.status == "match" and table.cells[0][0].reproduced == str(value)
+
+
 def test_table_operators_and_scientific():
     t = Target(id="T001", type="table", description="table", expected=[["≤ .05", "1.2e-5"]], unreferenced=True, note="test")
     r = compare_target(t, OutputResult(id=t.id, table=[[.03, 9e-5]]), CompareSettings())
@@ -216,3 +228,79 @@ def test_duplicate_result_is_not_scored():
     t = Target(id="T001", type="number", description="value", expected=".17", unreferenced=True, note="test")
     out = {"results": [{"id": "T001", "value": .4}, {"id": "T001", "value": .17}]}
     assert compare([t], out, CompareSettings()).summary == {"missing": 1}
+
+
+def test_bound_and_printed_token_are_reconciled_before_scoring(client, pkg):
+    url = f"/v1/packages/{pkg}/targets"
+    base = dict(type="number", description="p", unreferenced=True, note="test")
+    response = client.post(url, json=base | {"expected": "< .05", "printed": ".05"})
+    assert response.status_code == 201, response.text
+    t = Target.model_validate(response.json())
+    assert t.comparator == "<"
+    assert compare_target(t, OutputResult(id=t.id, value=.05), CompareSettings()).status == "deviation"
+    for expected, printed in ((">.05", "<.05"), (".050", ".05"), ("1.2e3", "1200")):
+        response = client.post(url, json=base | {"expected": expected, "printed": printed})
+        assert response.status_code == 422 and response.json()["code"] == "target_contradiction", response.text
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_booleans_are_not_target_or_result_numbers(client, pkg, value):
+    from reprocrowd.schemas.curation import TargetLlmItem
+
+    url = f"/v1/packages/{pkg}/targets"
+    base = dict(type="number", description="count", unreferenced=True, note="test")
+    assert client.post(url, json=base | {"expected": value}).status_code == 422
+    with pytest.raises(ValueError):
+        TargetLlmItem(type="number", description="count", expected=value, refs=["sec1.p1.s1"])
+    t = Target.model_validate(client.post(url, json=base | {"expected": str(int(value))}).json())
+    assert client.patch(f"{url}/{t.id}", json={"expected": value}).status_code == 422
+    table = Target(id=t.id, type="table", description="count", expected=[[str(int(value))]], unreferenced=True, note="test")
+    for target, result in ((t, {"value": value}), (table, {"table": [[value]]})):
+        cmp = compare([target], {"results": [{"id": t.id, **result}]}, CompareSettings())
+        assert cmp.output_errors and cmp.summary == {"missing": 1}
+
+
+@pytest.mark.parametrize("expected", [[], [[]], [["", " "], ["\t"]]])
+def test_blank_tables_are_missing_in_comparisons_as_in_track_a_verdicts(expected):
+    t = Target(id="T001", type="table", description="table", expected=expected, unreferenced=True, note="test")
+    for table in (expected, [["A", 1]]):
+        result = compare_target(t, OutputResult(id=t.id, table=table), CompareSettings())
+        assert result.status == "missing" and "No reported cells" in result.reproduced_text
+
+
+def test_report_and_live_comparison_accept_the_same_rounding_range(client, pkg):
+    import json
+    from test_run import package_with_targets
+
+    root = package_with_targets(client, pkg)
+    p = f"/v1/packages/{pkg}"
+    (root / "outputs").mkdir(exist_ok=True)
+    (root / "outputs/results.json").write_text(json.dumps({"results": [{"id": "T001", "value": 4.99}]}))
+    for rounding in ("reported", 0, 10):
+        live = client.get(p + "/comparison", params={"rounding": rounding})
+        report = client.put(p + "/report", json={"rounding": rounding})
+        assert live.is_success and report.is_success
+        assert live.json()["summary"] == report.json()["summary"] == {"deviation": 1, "missing": 3}
+    recorded = (root / "comparison.json").read_bytes()
+    for rounding in (-1, 11, True, "invalid"):
+        assert client.get(p + "/comparison", params={"rounding": rounding}).status_code == 422
+        assert client.put(p + "/report", json={"rounding": rounding}).status_code == 422
+    assert client.get(p + "/comparison", params={"threshold": "inf"}).status_code == 422
+    assert (root / "comparison.json").read_bytes() == recorded
+    # An older report may have been saved with an invalid setting. Guide the user to regenerate it.
+    old = json.loads(recorded)
+    old["settings"]["rounding"] = -1
+    (root / "comparison.json").write_text(json.dumps(old))
+    stale = client.put(p + "/archive")
+    assert stale.status_code == 409 and stale.json()["code"] == "report_stale"
+
+
+def test_cli_rejects_invalid_comparison_settings(monkeypatch):
+    from typer.testing import CliRunner
+    from reprocrowd import cli
+
+    monkeypatch.setattr(cli, "call", lambda *a, **kw: pytest.fail("invalid settings sent to the service"))
+    for command in ("compare", "report"):
+        for option, value in (("--rounding", "-1"), ("--rounding", "two"), ("--threshold", "inf")):
+            result = CliRunner().invoke(cli.app, [command, "pkg", option, value])
+            assert result.exit_code == 2 and option in result.output
