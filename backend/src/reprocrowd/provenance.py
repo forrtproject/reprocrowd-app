@@ -110,7 +110,7 @@ def original_code_plan(spec: OriginalCodeSpec, staged: dict[str, str]) -> Analys
         produces = [t for t, step in mapped.items() if step == e.id] + [t for t in e.produces_targets if t not in mapped]
         steps.append(PlanStep(id=e.id, kind="analysis", summary=summary,
                               inputs=[p for p in (e.ported_from, resolve_script(staged, e)) if p],
-                              depends_on=[d for d in e.depends_on if d in enabled], produces=produces))
+                              depends_on=[d for d in e.depends_on if d in enabled], produces=list(dict.fromkeys(produces))))
     return AnalysisPlan(steps=steps)
 
 

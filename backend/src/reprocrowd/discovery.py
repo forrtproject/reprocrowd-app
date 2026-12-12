@@ -234,15 +234,21 @@ _PY_DATA = {"read_csv", "read_table", "read_excel", "read_stata", "read_spss", "
 _PY_OUTPUT = {"to_csv", "to_excel", "to_parquet", "to_json", "to_stata", "to_pickle", "savefig", "savetxt"}
 
 
-def _scan_py(s: Script, local: set[str]) -> bool:
+def _scan_py(s: Script, roots: list[str], modules: set[str], directories: set[str], local: set[str]) -> bool:
     try:
         tree = ast.parse(s.code)
     except (SyntaxError, ValueError, RecursionError):
         return False
 
+    own = posixpath.dirname(s.path)
+    bases = [own, *(r for r in roots if own.startswith(r + "/"))]
+
     def imported(module: str, level: int = 0, names: list[ast.alias] | None = None) -> None:
-        if not level and module.split(".")[0] not in local:
-            return
+        if not level:
+            top = module.split(".")[0]
+            if not any(f"{b}/{top}" in modules or f"{b}/{top}" in directories for b in bases):
+                return
+            local.add(top)
         up = "../" * max(level - 1, 0)
         prefix = "." * level
         parts = module.split(".") if module else []
@@ -251,7 +257,9 @@ def _scan_py(s: Script, local: set[str]) -> bool:
             s.references.append(Reference("script", prefix + ".".join(parts[:i]), up + "/".join(parts[:i]) + "/__init__.py", optional=True))
         base = up + "/".join(parts)
         if module:
-            s.references.append(Reference("script", prefix + module, base + ".py"))
+            # An implicit namespace has no initializer of its own.
+            namespace = any(_norm(b, base) in directories for b in ([own] if level else bases))
+            s.references.append(Reference("script", prefix + module, base + ".py", optional=namespace))
         for name in names or []:
             if name.name != "*":
                 expr = prefix + (module + "." if module else "") + name.name
@@ -447,7 +455,7 @@ def discover(pkg: Package, probe: Probe | None = None) -> DiscoveryReport:
         if posixpath.basename(rel) in lint._STARTUP_FILENAMES:
             hazards.append(DiscoveryHazard(rule="runtime_startup_file", file=rel, message="startup file: it would run before the authors' scripts"))
 
-    libraries = _scan(pkg, scripts, hazards)
+    libraries = _scan(pkg, scripts, hazards, roots)
     if any(p.lower().endswith((".rmd", ".qmd")) for p in executable):
         libraries["r"] = sorted({*libraries["r"], "rmarkdown"})
 
@@ -495,16 +503,12 @@ def discover(pkg: Package, probe: Probe | None = None) -> DiscoveryReport:
         bundle_fingerprint=bundle_fingerprint(pkg))
 
 
-def _scan(pkg: Package, scripts: list[Script], hazards: list[DiscoveryHazard]) -> dict[str, list[str]]:
+def _scan(pkg: Package, scripts: list[Script], hazards: list[DiscoveryHazard], roots: list[str]) -> dict[str, list[str]]:
     """References, hazards (lint's checks, which know nothing of who wrote the code) and packages of every script."""
     r_libs: set[str] = set()
     py_libs: set[str] = set()
-    local: set[str] = set()
-    for s in scripts:
-        if s.path.endswith(".py"):
-            local.add(posixpath.splitext(posixpath.basename(s.path))[0])
-            if posixpath.basename(s.path) == "__init__.py":
-                local.add(posixpath.basename(posixpath.dirname(s.path)))
+    modules = {s.path.removesuffix(".py") for s in scripts if s.path.endswith(".py")}
+    directories = {parent.as_posix() for p in modules for parent in Path(p).parents}
     root = pkg.root.resolve()
     non_utf8 = lint._non_utf8_text_inputs(pkg)
     for s in scripts:
@@ -514,15 +518,17 @@ def _scan(pkg: Package, scripts: list[Script], hazards: list[DiscoveryHazard]) -
             ok = _scan_r(s)
             lint._check_r_file(s.path, s.code, root, non_utf8, r_libs, findings)
         elif s.language == "python":
-            ok = _scan_py(s, local)
-            lint._check_python_file(s.path, s.code, root, non_utf8, py_libs, findings)
+            local, imports = set(), set()
+            ok = _scan_py(s, roots, modules, directories, local)
+            lint._check_python_file(s.path, s.code, root, non_utf8, imports, findings)
+            py_libs.update(imports - local)
         else:
             _scan_stata(s, hazards)
         hazards += [DiscoveryHazard(rule=f.rule, severity=f.severity, file=f.file, line=f.line, message=f.message) for f in findings]
         if not ok:
             hazards.append(DiscoveryHazard(rule="unparsed_script", file=s.path, message="the script can't be parsed; its dependencies are unknown"))
     stdlib = set(sys.stdlib_module_names) | {"__future__"}
-    return {"r": sorted(r_libs - lint._R_SHIPPED), "python": sorted(py_libs - stdlib - local - {""})}
+    return {"r": sorted(r_libs - lint._R_SHIPPED), "python": sorted(py_libs - stdlib - {""})}
 
 
 def _preexisting(paths: list[str], executable: list[str], edges: list[DiscoveryEdge]) -> list[str]:

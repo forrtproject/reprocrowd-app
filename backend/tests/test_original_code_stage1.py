@@ -476,6 +476,26 @@ def test_discover_python_package_imports(client, pkg_a, tmp_path):
             ("main.py", "pkg/stats.py"), ("pkg/nested/tools.py", "pkg/stats.py"), ("pkg/nested/__init__.py", "pkg/nested/tools.py")} <= edges
 
 
+def test_discover_python_namespace_imports(client, pkg_a, tmp_path):
+    add_inputs(client, pkg_a, tmp_path, {
+        "main.py": "import ns.helper\nfrom ns.nested import stats\nimport external\n",
+        "ns/helper.py": "", "ns/nested/stats.py": "", "other/external/unrelated.py": "",
+    })
+    r = discovery.discover(pkg_a, FakeProbe())
+    assert r.detected_libraries["python"] == ["external"]
+    assert {e.resolved_path for e in r.dependency_edges} == {"inputs/proj/ns/helper.py", "inputs/proj/ns/nested/stats.py"}
+    assert {e.path for e in r.executable_entrypoints if e.enabled} == {"inputs/proj/main.py", "inputs/proj/other/external/unrelated.py"}
+
+
+def test_provenance_deduplicates_declared_targets():
+    from reprocrowd.provenance import original_code_plan
+    from reprocrowd.schemas.original_code import OriginalCodeSpec
+
+    config = spec(entrypoints=[entry(produces_targets=["T002", "T001", "T002", "T003"])], mappings=[mapping()])
+    plan = original_code_plan(OriginalCodeSpec.model_validate(config), {"inputs/proj/a.R": "a.R"})
+    assert plan.steps[0].produces == ["T001", "T002", "T003"]
+
+
 def test_discover_no_author_code(client, pkg_a, tmp_path):
     add_inputs(client, pkg_a, tmp_path, {"data.csv": "a\n", "codebook.pdf": b"%PDF", "DESCRIPTION": "x", "Makefile": "all:\n"})
     r = discovery.discover(pkg_a, FakeProbe())
