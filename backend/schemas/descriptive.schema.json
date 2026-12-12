@@ -162,7 +162,7 @@
           "type": "string"
         },
         "code_sha256": {
-          "description": "canonical digest of the sorted (path, sha256) set of inspected scripts plus omitted script paths",
+          "description": "canonical digest of the sorted (path, sha256) set of inspected scripts plus omitted (path, reason) pairs",
           "title": "Code Sha256",
           "type": "string"
         },

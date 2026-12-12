@@ -229,6 +229,8 @@ class ReportedAnalysisLlm(Model):
             raise ValueError("each dimension may appear at most once per reported analysis")
         if self.found_in_code and not self.code_evidence:
             raise ValueError("reported analysis with found_in_code=true must include at least one code_evidence citation")
+        if not self.found_in_code and (self.dimensions or self.code_evidence):
+            raise ValueError("reported analysis with found_in_code=false must leave dimensions and code_evidence empty")
         return self
 
 
@@ -280,6 +282,14 @@ class CodeCitation(Model):
         max_length=300,
         description="verbatim code snippet when source licence allows redistribution (redistribution_allowed == 'yes'); null when withheld",
     )
+
+    @model_validator(mode="after")
+    def _valid_range(self):
+        if self.line_end < self.line_start:
+            raise ValueError("line_end must be >= line_start")
+        if self.line_end - self.line_start + 1 > MAX_CITED_LINES:
+            raise ValueError(f"a single citation may span at most {MAX_CITED_LINES} lines")
+        return self
 
 
 class DimensionCheck(Model):
@@ -340,6 +350,13 @@ class DescriptiveCoverage(Model):
     omitted: list[OmittedScript] = Field(default_factory=list)
     complete: bool = Field(description="true only when paper_complete is true and no author scripts were omitted")
 
+    @model_validator(mode="after")
+    def _check_complete(self):
+        expected = self.paper_complete and not self.omitted
+        if self.complete != expected:
+            raise ValueError(f"complete must be {expected} when paper_complete={self.paper_complete} and omitted has {len(self.omitted)} item(s)")
+        return self
+
 
 class DescriptiveBasis(Model):
     """Inputs and quote-redistribution policy this check was generated from; any drift makes descriptive.json stale."""
@@ -347,7 +364,7 @@ class DescriptiveBasis(Model):
     policy: DescriptivePolicy = "reprocrowd-descriptive/1"
     track: Literal["original_code"] = "original_code"
     paper_sha256: str = Field(description="canonical digest of the paper sources (extractions or text fulltexts) inspected")
-    code_sha256: str = Field(description="canonical digest of the sorted (path, sha256) set of inspected scripts plus omitted script paths")
+    code_sha256: str = Field(description="canonical digest of the sorted (path, sha256) set of inspected scripts plus omitted (path, reason) pairs")
     code_quotes: CodeQuotesPolicy = Field(description="'included' iff license_info.redistribution_allowed == 'yes', else 'withheld'")
     created_at: datetime
 
@@ -380,3 +397,15 @@ class Descriptive(Model):
     counts: dict[RowStatus, int]
     reported_analyses: list[ReportedAnalysis] = Field(default_factory=list)
     code_only: list[CodeOnlyItem] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _check_quote_policy(self):
+        if self.basis.code_quotes == "withheld":
+            citations = [
+                *(ev for row in self.reported_analyses for ev in row.code_evidence),
+                *(ev for row in self.reported_analyses for dc in row.dimensions for ev in dc.code_evidence),
+                *(ev for item in self.code_only for ev in item.code_evidence),
+            ]
+            if any(ev.quote is not None for ev in citations):
+                raise ValueError("stored code citations must have quote=null when basis.code_quotes == 'withheld'")
+        return self

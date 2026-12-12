@@ -79,7 +79,9 @@ LLM_OUTPUT_SCHEMA = "descriptive-llm-output"
 PROMPT_NAME = "descriptive"
 
 #: Author script suffixes inspected by the descriptive check (derived from discovery constants).
-SCRIPT_SUFFIXES: frozenset[str] = frozenset(discovery.RUNNERS) | discovery.UNSUPPORTED | {".ado", ".stan", ".sql"}
+SCRIPT_SUFFIXES: frozenset[str] = (
+    frozenset(discovery.RUNNERS) | discovery.UNSUPPORTED | discovery.UNSUPPORTED_OTHER | {".ado", ".stan", ".sql"}
+)
 
 _LANGUAGE_BY_SUFFIX: dict[str, str] = {
     ".r": "r",
@@ -95,6 +97,15 @@ _LANGUAGE_BY_SUFFIX: dict[str, str] = {
     ".jl": "julia",
     ".stan": "stan",
     ".sql": "sql",
+    ".sh": "shell",
+    ".bash": "shell",
+    ".pl": "perl",
+    ".rb": "ruby",
+    ".java": "java",
+    ".scala": "scala",
+    ".go": "go",
+    ".rs": "rust",
+    ".f90": "fortran",
 }
 
 # Prompt budgets (characters). Whole-file script inclusion keeps not_found_in_code sound when coverage.complete is true.
@@ -129,6 +140,9 @@ class _ScriptEntry:
     #: For .ipynb notebooks: 1-based rendered line -> (1-based notebook cell index, 1-based line within cell; 0 for cell marker).
     line_map: dict[int, tuple[int, int]] | None
     rendered_text: str
+    #: For .Rmd/.qmd files: 1-based executable code chunk line numbers, and chunk+enclosing-fence line numbers.
+    code_chunk_lines: frozenset[int] | None = None
+    code_chunk_fence_lines: frozenset[int] | None = None
 
 
 # ---------- script selection & notebook rendering ----------
@@ -161,7 +175,14 @@ def _render_notebook(raw_text: str) -> tuple[list[str], dict[int, tuple[int, int
         rendered.append(f"# --- cell {cell_idx} ---")
         line_map[len(rendered)] = (cell_idx, 0)
         src = cell.get("source")
-        text = "".join(src) if isinstance(src, list) else str(src or "")
+        if isinstance(src, list):
+            if not all(isinstance(part, str) for part in src):
+                return None
+            text = "".join(src)
+        elif isinstance(src, str) or src is None:
+            text = src or ""
+        else:
+            return None
         cell_lines = text.splitlines() or [""]
         for cl_idx, line in enumerate(cell_lines, 1):
             rendered.append(line)
@@ -232,6 +253,8 @@ def _select_scripts(pkg: Package) -> tuple[list[_ScriptEntry], list[OmittedScrip
         suffix = posixpath.splitext(rel)[1].lower()
         raw_bytes = p.read_bytes()
         raw_text = _decode_script(raw_bytes)
+        code_chunk_lines: frozenset[int] | None = None
+        code_chunk_fence_lines: frozenset[int] | None = None
         if suffix == ".ipynb":
             parsed = _render_notebook(raw_text)
             if parsed is None:
@@ -241,6 +264,20 @@ def _select_scripts(pkg: Package) -> tuple[list[_ScriptEntry], list[OmittedScrip
         else:
             lines = raw_text.splitlines()
             line_map = None
+            if suffix in (".rmd", ".qmd"):
+                chunks = portability.code_chunks(raw_text)
+                chunk_set = {ln for _, start, end in chunks for ln in range(start + 1, end + 1)}
+                if not chunk_set:
+                    omitted.append(OmittedScript(path=rel, reason="contains no executable code chunks"))
+                    continue
+                fence_set = set(chunk_set)
+                for _, start, end in chunks:
+                    if start >= 1:
+                        fence_set.add(start)
+                    if end + 1 <= len(lines):
+                        fence_set.add(end + 1)
+                code_chunk_lines = frozenset(chunk_set)
+                code_chunk_fence_lines = frozenset(fence_set)
 
         numbered = "\n".join(f"L{i}: {line}" for i, line in enumerate(lines, 1)) if lines else "(empty file)"
         if len(numbered) > _MAX_SCRIPT_CHARS:
@@ -259,6 +296,8 @@ def _select_scripts(pkg: Package) -> tuple[list[_ScriptEntry], list[OmittedScrip
                 lines=lines,
                 line_map=line_map,
                 rendered_text=numbered,
+                code_chunk_lines=code_chunk_lines,
+                code_chunk_fence_lines=code_chunk_fence_lines,
             )
         )
     return included, omitted
@@ -319,7 +358,7 @@ def _collect_paper_context(pkg: Package) -> tuple[str, list[str], bool, bool, di
     """
     m = pkg.load()
     if m.by_kind("extraction"):
-        docs, sources = load_extractions(pkg)
+        docs, sources = load_extractions(pkg, strict=True)
         if not docs:
             raise conflict("descriptive_inputs_missing", "paper extractions exist in the manifest but none could be read")
         units: list[_PaperUnit] = []
@@ -402,7 +441,7 @@ def _collect_paper_context(pkg: Package) -> tuple[str, list[str], bool, bool, di
         return "\n\n".join(out_blocks), sources, False, True, sent_passages
 
     # Fallback: plain-text fulltexts (md/txt). Keep the leading budget rather than head+tail so Methods/Results survive ahead of References.
-    fulltexts = load_text_fulltexts(pkg)
+    fulltexts = load_text_fulltexts(pkg, max_chars=_PAPER_BUDGET + 1)
     if not fulltexts:
         raise conflict("descriptive_inputs_missing", "no readable paper extraction or text fulltext in package")
     sources = [rel for rel, _ in fulltexts]
@@ -412,7 +451,7 @@ def _collect_paper_context(pkg: Package) -> tuple[str, list[str], bool, bool, di
     if complete:
         text = joined
     else:
-        note = f"\n\n[... {len(joined) - _PAPER_BUDGET:,}+ characters of trailing paper text omitted (budget) ...]"
+        note = "\n\n[... trailing paper text omitted (budget) ...]"
         text = joined[: max(0, _PAPER_BUDGET - len(note))] + note
     return text, sources, complete, False, {}
 
@@ -511,6 +550,9 @@ def status(pkg: Package, saved: Descriptive) -> tuple[bool, str | None, bool]:
     from . import report
 
     stale, reason = staleness(pkg, saved)
+    if stale:
+        # report.served_html withdraws stale checks, so a stale check is never live in the served report.
+        return stale, reason, False
     in_report = False
     p = pkg.path(report.REPORT)
     if pkg.load().get("report") and p.is_file():
@@ -674,6 +716,10 @@ def _validate_code_citations(path: str, citations: list[CodeCitationLlm], ctx: _
                 errors.append(f"{where}: lines L{c.line_start}-L{c.line_end} in {c.path} hit only a cell header marker, not code lines")
             elif len(code_cells) > 1:
                 errors.append(f"{where}: lines L{c.line_start}-L{c.line_end} in {c.path} span multiple notebook cells; cite within one code cell")
+        elif entry.code_chunk_lines is not None and entry.code_chunk_fence_lines is not None:
+            cited_range = range(c.line_start, c.line_end + 1)
+            if not any(n in entry.code_chunk_lines for n in cited_range) or any(n not in entry.code_chunk_fence_lines for n in cited_range):
+                errors.append(f"{where}: lines L{c.line_start}-L{c.line_end} in {c.path} cite Markdown prose outside executable code chunks")
     return errors
 
 
@@ -719,12 +765,8 @@ def _build_redactor(ctx: _BuiltContext) -> _CodeRedactor:
     """Collect candidate code lines for redaction (skipping markdown prose outside chunks in .Rmd/.qmd)."""
     unique: set[str] = set()
     for entry in ctx.script_index.values():
-        if entry.language in ("r_markdown", "quarto"):
-            source_lines = [
-                line
-                for _, start, end in portability.code_chunks("\n".join(entry.lines))
-                for line in entry.lines[start:end]
-            ]
+        if entry.code_chunk_lines is not None:
+            source_lines = [entry.lines[ln - 1] for ln in sorted(entry.code_chunk_lines)]
         else:
             source_lines = entry.lines
         for raw_line in source_lines:
@@ -769,7 +811,10 @@ def _store_code_citations(pkg: Package, citations: list[CodeCitationLlm], ctx: _
     for c in citations:
         entry = ctx.script_index[c.path]
         if entry.line_map is None:
-            cited_slice = "\n".join(entry.lines[c.line_start - 1 : c.line_end])
+            if entry.code_chunk_lines is not None:
+                cited_slice = "\n".join(entry.lines[n - 1] for n in range(c.line_start, c.line_end + 1) if n in entry.code_chunk_lines)
+            else:
+                cited_slice = "\n".join(entry.lines[c.line_start - 1 : c.line_end])
             cell_idx, line_start, line_end = None, c.line_start, c.line_end
         else:
             # Validated to stay within a single code cell; exclude synthetic # --- cell k --- markers from verbatim matching.

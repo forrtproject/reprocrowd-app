@@ -385,7 +385,8 @@ export interface InterpretationView { interpretation: Interpretation; stale: boo
 
 export type DescriptiveRowStatus = "consistent" | "differs" | "not_found_in_code" | "unclear";
 export type CodeQuotesPolicy = "included" | "withheld";
-export interface Descriptive {
+/** Subset of descriptive.json read by the desktop Step 7 card (full contract in backend/schemas/descriptive.schema.json). */
+export interface DescriptiveSummary {
   basis: { code_quotes: CodeQuotesPolicy };
   provenance: { profile: string; model: string; generated_at: string };
   coverage: { scripts: { path: string }[]; omitted: { path: string; reason: string }[]; complete: boolean };
@@ -394,7 +395,7 @@ export interface Descriptive {
   code_only: { id: string }[];
 }
 export type DescriptiveRequest = InterpretationRequest;
-export interface DescriptiveView { descriptive: Descriptive; stale: boolean; stale_reason: string | null; in_report: boolean }
+export interface DescriptiveView { descriptive: DescriptiveSummary; stale: boolean; stale_reason: string | null; in_report: boolean }
 
 export type ProvenanceClass = "unmodified_author_code" | "technical_adaptation" | "code_correction" | "translated" | "reconstructed";
 export type BlockerCode = "no_author_code" | "unsupported_language" | "missing_runtime" | "missing_dependency" | "missing_input" |

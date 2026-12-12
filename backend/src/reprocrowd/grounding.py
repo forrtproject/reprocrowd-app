@@ -15,10 +15,10 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
-from .errors import ApiError, not_found
+from .errors import ApiError, conflict, not_found
 from .extractions import get as get_extraction
 from .package import MANIFEST, Package, atomic_write
-from .schemas.manifest import Manifest, Resource
+from .schemas.manifest import Resource
 
 #: Minimum normalized length for a quote fragment to count as a verbatim match (shorter parts match by chance).
 MIN_FRAGMENT = 6
@@ -126,8 +126,11 @@ def format_extraction_outline(ex_name: str, doc: Any) -> list[str]:
     return lines
 
 
-def load_extractions(pkg: Package) -> tuple[dict[str, Any], list[str]]:
-    """Load all readable extraction resources in manifest order: ``(name -> Document, package-relative paths)``."""
+def load_extractions(pkg: Package, *, strict: bool = False) -> tuple[dict[str, Any], list[str]]:
+    """Load extraction resources in manifest order: ``(name -> Document, package-relative paths)``.
+
+    When ``strict`` is true, any unreadable extraction raises ``descriptive_inputs_missing`` instead of being skipped.
+    """
     m = pkg.load()
     docs: dict[str, Any] = {}
     sources: list[str] = []
@@ -136,24 +139,39 @@ def load_extractions(pkg: Package) -> tuple[dict[str, Any], list[str]]:
             _, doc = get_extraction(pkg, r.name)
             docs[r.name] = doc
             sources.append(r.path)
-        except Exception:
+        except Exception as e:
+            if strict:
+                raise conflict("descriptive_inputs_missing", f"paper extraction {r.name!r} ({r.path}) could not be read: {e}") from e
             continue
     return docs, sources
 
 
 def is_text_fulltext(pkg: Package, r: Resource) -> bool:
-    """True when ``r`` is a readable plain-text fulltext resource (md/txt) on disk."""
-    return (r.reprocrowd.flavor in ("md", "txt") or r.path.lower().endswith((".md", ".txt"))) and pkg.path(r.path).is_file()
+    """True when ``r`` is a regular plain-text fulltext (md/txt) inside the package root (rejects symlinks)."""
+    if not (r.reprocrowd.flavor in ("md", "txt") or r.path.lower().endswith((".md", ".txt"))):
+        return False
+    p = pkg.path(r.path)
+    return not p.is_symlink() and p.exists() and p.is_file() and p.resolve().is_relative_to(pkg.root.resolve())
 
 
-def load_text_fulltexts(pkg: Package) -> list[tuple[str, str]]:
-    """Readable plain-text fulltexts (md/txt) in manifest order: ``[(package-relative path, text)]``."""
+def load_text_fulltexts(pkg: Package, *, max_chars: int | None = None) -> list[tuple[str, str]]:
+    """Readable plain-text fulltexts (md/txt) inside the package in manifest order: ``[(package-relative path, text)]``.
+
+    When ``max_chars`` is set, reads at most ``max_chars`` characters from each file.
+    """
     m = pkg.load()
-    return [
-        (r.path, pkg.path(r.path).read_text(encoding="utf-8", errors="replace"))
-        for r in m.by_kind("fulltext")
-        if is_text_fulltext(pkg, r)
-    ]
+    out: list[tuple[str, str]] = []
+    for r in m.by_kind("fulltext"):
+        if not is_text_fulltext(pkg, r):
+            continue
+        p = pkg.path(r.path)
+        if max_chars is None:
+            text = p.read_text(encoding="utf-8", errors="replace")
+        else:
+            with p.open("r", encoding="utf-8", errors="replace") as f:
+                text = f.read(max_chars)
+        out.append((r.path, text))
+    return out
 
 
 # ---------- opt-in assessment commit & removal helpers ----------
@@ -171,7 +189,7 @@ def atomic_package_update(pkg: Package, paths: Iterable[str]) -> Iterator[None]:
             if data is None:
                 pkg.path(rel).unlink(missing_ok=True)
             elif rel == MANIFEST:
-                pkg.save(Manifest.model_validate_json(data))
+                pkg.restore_manifest(data)
             else:
                 atomic_write(pkg.path(rel), data)
         raise

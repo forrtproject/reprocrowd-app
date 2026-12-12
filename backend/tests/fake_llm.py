@@ -102,9 +102,19 @@ elif "descriptive reproducibility check" in prompt.lower():
     first_ex, first_pid, first_ptext = passages[0] if passages else (None, None, "Reported methods excerpt")
     second_ex, second_pid, second_ptext = passages[1] if len(passages) > 1 else (first_ex, first_pid, first_ptext)
     first_path, first_lines = scripts[0] if scripts else ("inputs/analysis.R", [(1, "x <- 1")])
-    code_lines = [(ln, txt) for ln, txt in first_lines if txt.strip() and not txt.strip().startswith("# --- cell ")]
-    c1_ln, c1_txt = code_lines[0] if code_lines else (1, "x <- 1")
-    c2_ln, c2_txt = code_lines[-1] if len(code_lines) > 1 else (c1_ln, c1_txt)
+    if first_path.lower().endswith((".rmd", ".qmd")):
+        code_lines, in_chunk = [], False
+        for ln, txt in first_lines:
+            s = txt.strip()
+            if s.startswith("```"):
+                in_chunk = (not in_chunk) and ("{" in s)
+            elif in_chunk and s:
+                code_lines.append((ln, txt))
+    else:
+        code_lines = [(ln, txt) for ln, txt in first_lines if txt.strip() and not txt.strip().startswith("# --- cell ")]
+    substantive = [(ln, txt) for ln, txt in code_lines if len(txt.strip()) >= 6] or code_lines
+    c1_ln, c1_txt = substantive[0] if substantive else (1, "x <- 1")
+    c2_ln, c2_txt = substantive[-1] if len(substantive) > 1 else (c1_ln, c1_txt)
     long_line = next((txt.strip() for _, txt in code_lines if len(" ".join(txt.split())) >= 30), c1_txt.strip())
 
     def _pquote(ex, pid, txt, fallback="Paper description"):
@@ -112,8 +122,7 @@ elif "descriptive reproducibility check" in prompt.lower():
         return {"extraction": ex, "passage": pid, "quote": q}
 
     def _cquote(path, ln, txt):
-        q = txt.strip()[:120] if len(txt.strip()) >= 6 else "model fit"
-        return {"path": path, "line_start": ln, "line_end": ln, "quote": q}
+        return {"path": path, "line_start": ln, "line_end": ln, "quote": txt.strip()[:120] or txt[:120] or "x"}
 
     summary_text = (
         "Primary model differs from the paper on covariates and alpha threshold. <script>alert(1)</script>\n\n"

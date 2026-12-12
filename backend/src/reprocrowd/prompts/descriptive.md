@@ -43,6 +43,7 @@ $dimensions
   - EVERY `code_evidence` entry MUST set `path` to an exact script path shown in a `### Script: <path>` header below, and `line_start` / `line_end` to exact 1-based line numbers shown as `L<n>:` in that script (at most 200 lines per citation). Never invent file paths or line numbers.
   - Copy `quote` word for word from those exact cited lines of that file (ideally <= 200 characters; join separated parts with ` … `).
   - For Jupyter notebooks (`.ipynb`), cite `L<n>` lines within a single code cell (do not cite `# --- cell k ---` marker lines alone or span across two `# --- cell k ---` markers).
+  - For R Markdown (`.Rmd`) and Quarto (`.qmd`) files, cite `L<n>` lines inside executable code chunks, not Markdown prose outside chunks.
 $instructions
 Output ONLY one JSON object, with no commentary and no code fences, that validates against this JSON Schema:
 

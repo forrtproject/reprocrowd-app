@@ -47,7 +47,7 @@ def _add_paper(client, p: str):
 
 
 def _or_target(extraction: str = "ex-paper-jats"):
-    return {"type": "number", "description": "Adjusted OR", "expected": "0.42", "refs": [{"extraction": extraction, "id": "sec2.p1.s1"}]}
+    return {"type": "number", "description": "Adjusted OR", "expected": "0.42", "refs": [{"extraction": extraction, "id": "sec3.p1.s1"}]}
 
 
 def _create_track_a_fixture_pkg(client, tmp_path: Path, name: str = "desc-pkg", *, add_script: bool = True, add_paper: bool = True):
@@ -273,6 +273,15 @@ def test_full_track_a_run_coexistence_with_interpretation_and_isolation(pkg_a, t
     assert report.shown_interpretation((root / "report.html").read_text()) is None
     assert report.shown_descriptive((root / "report.html").read_text()) == r_desc.json()["descriptive"]["provenance"]["llm_call_id"]
 
+    # Reordering entrypoints in original_code.json does NOT invalidate descriptive.json (order-independent code_sha256).
+    spec = client.get(p + "/original-code").json()
+    extra_rel = inp_extra.json()[0]["path"]
+    spec["entrypoints"].append({"id": "E02", "path": extra_rel, "runner": "python_script"})
+    assert client.put(p + "/original-code", json=spec).status_code == 200
+    spec["entrypoints"] = list(reversed(spec["entrypoints"]))
+    assert client.put(p + "/original-code", json=spec).status_code == 200
+    assert client.get(p + "/descriptive").json()["stale"] is False
+
     # Re-running the Track A code and regenerating the report leaves descriptive.json CURRENT!
     assert wait(client, pkg_a.id, client.post(p + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
     assert client.get(p + "/descriptive").json()["stale"] is False
@@ -290,6 +299,7 @@ def test_full_track_a_run_coexistence_with_interpretation_and_isolation(pkg_a, t
         assert b'id="descriptive-reproducibility"' not in z.read("report.html")
     assert (root / "descriptive.json").is_file()
     working_lic = json.loads((root / "licenses.json").read_text())
+    assert "opt-in assessments" in working_lic["rules"]["quotes"]
     desc_lic = next(f for f in working_lic["files"] if f["path"] == "descriptive.json")
     assert desc_lic["kind"] == "report" and desc_lic["rights"] == "ours" and desc_lic["license"] == "CC-BY-4.0"
     assert "authors' scripts" in desc_lic["note"]
@@ -362,12 +372,12 @@ def test_staleness_damaged_file_revision_race_and_zenodo_gate(pkg_a, tmp_path, m
     assert client.put(p + "/report", json={}).status_code == 201
     assert client.put(p + "/descriptive", json={"profile": "desc-ok"}).status_code == 201
 
-    # 1. Editing an author script makes descriptive.json stale; served report withdraws it; archive refuses.
+    # 1. Editing an author script makes descriptive.json stale; in_report becomes False; served report withdraws it; archive refuses.
     script_path = next((root / "inputs").rglob("*.py"))
     orig_bytes = script_path.read_bytes()
     script_path.write_text(script_path.read_text() + "\n# edited\n")
     g = client.get(p + "/descriptive").json()
-    assert g["stale"] is True and "author scripts" in (g["stale_reason"] or "")
+    assert g["stale"] is True and g["in_report"] is False and "author scripts" in (g["stale_reason"] or "")
     assert "Descriptive reproducibility · withdrawn" in client.get(p + "/report").text
     assert "Descriptive reproducibility · withdrawn" in client.get(p + "/files/report.html").text
     problem(client.put(p + "/archive", json={}), 409, "report_stale")
@@ -817,3 +827,108 @@ def test_symlinks_outside_paths_and_cp1252_stata_script(client, tmp_path, monkey
     ctx = descriptive.build_context(Package(pkg_id, root))
     assert any(o.path == "inputs/linked.R" and "symbolic link" in o.reason for o in ctx.coverage.omitted)
     assert ctx.coverage.complete is False
+
+
+def test_hardened_grounding_schema_and_script_edges(client, tmp_path, monkeypatch):
+    """Unreadable extractions fail closed; symlinked fulltexts are rejected; malformed notebook sources and chunkless .Rmd
+    files are omitted; .Rmd prose citations are rejected; shell scripts (.sh) are inspected; stored schemas enforce quote/range/coverage invariants."""
+    from pydantic import ValidationError
+    from reprocrowd.grounding import atomic_package_update
+    from reprocrowd.schemas.descriptive import CodeCitation, Descriptive, DescriptiveCoverage, ReportedAnalysisLlm
+
+    # 1. Unreadable paper extraction fails closed even when another extraction is readable (never reports paper_complete=True).
+    _, root1, p1 = _create_track_a_fixture_pkg(client, tmp_path, "bad-ex")
+    ft2 = tmp_path / "paper2.jats.xml"
+    ft2.write_text((FIXTURE_DIR / "paper.jats.xml").read_text(encoding="utf-8").replace("observational cohort study", "supplemental cohort study"), encoding="utf-8")
+    r_ft2 = client.post(p1 + "/fulltexts", json={"path": str(ft2)})
+    assert r_ft2.status_code == 201
+    r_ex2 = client.post(p1 + "/extractions", json={"method": "parse", "fulltext": r_ft2.json()["name"]})
+    assert r_ex2.status_code == 201
+    (root1 / r_ex2.json()["path"]).write_text("{corrupt extraction", encoding="utf-8")
+    problem(client.post(p1 + "/descriptive:preview", json={}), 409, "descriptive_inputs_missing")
+
+    # 2. Symlinked plain-text fulltext pointing outside the package is rejected (cannot read arbitrary local files).
+    _, root2, p2 = _create_track_a_fixture_pkg(client, tmp_path, "sym-ft", add_paper=False)
+    md = tmp_path / "local.md"
+    md.write_text("# Methods\nReal text.\n")
+    r_ft = client.post(p2 + "/fulltexts", json={"path": str(md)})
+    assert r_ft.status_code == 201
+    secret_ft = tmp_path / "etc_secret.txt"
+    secret_ft.write_text("TOP_SECRET_HOST_FILE\n")
+    in_pkg_ft = root2 / r_ft.json()["path"]
+    in_pkg_ft.unlink()
+    in_pkg_ft.symlink_to(secret_ft)
+    problem(client.post(p2 + "/descriptive:preview", json={}), 409, "descriptive_inputs_missing")
+
+    # 3. Malformed notebook source list ([123]), chunkless .Rmd, shell script (.sh), and .Rmd prose citation rejection.
+    pkg3_id, root3, p3 = _create_track_a_fixture_pkg(client, tmp_path, "script-edges", add_script=False)
+    bad_nb = tmp_path / "broken.ipynb"
+    bad_nb.write_text(json.dumps({"nbformat": 4, "cells": [{"cell_type": "code", "source": [123, None]}]}))
+    no_chunk_rmd = tmp_path / "notes.Rmd"
+    no_chunk_rmd.write_text("# Just Markdown prose\nNo executable chunks here.\n")
+    real_rmd = tmp_path / "run.Rmd"
+    real_rmd.write_text("# Title\nProse line outside chunk.\n\n```{r}\nx <- glm(y ~ a, data = d)\n```\n")
+    sh_script = tmp_path / "run_all.sh"
+    sh_script.write_text("#!/usr/bin/env bash\nRscript run.R\n")
+    for fp in (bad_nb, no_chunk_rmd, real_rmd, sh_script):
+        assert client.post(p3 + "/inputs", json={"path": str(fp), "role": "code"}).status_code == 201
+
+    ctx3 = descriptive.build_context(Package(pkg3_id, root3))
+    included_paths = {s.path for s in ctx3.coverage.scripts}
+    omitted_map = {o.path: o.reason for o in ctx3.coverage.omitted}
+    assert "inputs/run.Rmd" in included_paths and "inputs/run_all.sh" in included_paths
+    assert "inputs/broken.ipynb" in omitted_map and "invalid notebook" in omitted_map["inputs/broken.ipynb"]
+    assert "inputs/notes.Rmd" in omitted_map and "no executable code chunks" in omitted_map["inputs/notes.Rmd"]
+
+    # Citing Markdown prose (L2) in run.Rmd must be rejected at references stage.
+    _custom_profile(monkeypatch, "rmd-prose-cite", {
+        "summary": "Cites prose.",
+        "reported_analyses": [{
+            "title": "Model",
+            "paper_description": "Logistic model.",
+            "found_in_code": True,
+            "summary": "Summary.",
+            "dimensions": [],
+            "paper_evidence": [{"extraction": "ex-paper-jats", "passage": "sec2.p1.s1", "quote": "Eligible participants were adults aged 18 years or older."}],
+            "code_evidence": [{"path": "inputs/run.Rmd", "line_start": 2, "line_end": 2, "quote": "Prose line outside chunk."}],
+        }],
+        "code_only": [],
+    })
+    err = problem(client.put(p3 + "/descriptive", json={"profile": "rmd-prose-cite"}), 422, "llm_output_invalid")
+    assert err["stage"] == "references" and any("Markdown prose" in e for e in err["errors"])
+
+    # 4. Schema validators: withheld quote rejection, CodeCitation range check, DescriptiveCoverage.complete check, found_in_code=False check.
+    with pytest.raises(ValidationError):
+        CodeCitation(path="inputs/a.R", sha256="sha256:abc", line_start=5, line_end=2, verbatim=True)
+    with pytest.raises(ValidationError):
+        CodeCitation(path="inputs/a.R", sha256="sha256:abc", line_start=1, line_end=250, verbatim=True)
+    with pytest.raises(ValidationError):
+        DescriptiveCoverage(paper_sources=["a"], paper_complete=False, scripts=[], omitted=[], complete=True)
+    with pytest.raises(ValidationError):
+        ReportedAnalysisLlm(
+            title="t", paper_description="p", found_in_code=False, summary="s",
+            paper_evidence=[{"extraction": "e", "passage": "p", "quote": "q"}],
+            code_evidence=[{"path": "inputs/a.R", "line_start": 1, "line_end": 1, "quote": "x <- 1"}],
+        )
+
+    # Stored descriptive.json with withheld policy + non-null code quote must fail validation (409 descriptive_invalid on GET).
+    _add_fake_profiles(monkeypatch)
+    r_valid = client.put(p3 + "/descriptive", json={"profile": "desc-ok"})
+    assert r_valid.status_code == 201, r_valid.text
+    raw_desc = json.loads((root3 / "descriptive.json").read_text())
+    raw_desc["reported_analyses"][0]["code_evidence"][0]["quote"] = "leaked_code <- 1"
+    with pytest.raises(ValidationError):
+        Descriptive.model_validate(raw_desc)
+    (root3 / "descriptive.json").write_text(json.dumps(raw_desc))
+    problem(client.get(p3 + "/descriptive"), 409, "descriptive_invalid")
+
+    # 5. atomic_package_update restores datapackage.json byte-for-byte on failure.
+    pkg3 = Package(pkg3_id, root3)
+    before_manifest = (root3 / "datapackage.json").read_bytes()
+    with pytest.raises(RuntimeError):
+        with atomic_package_update(pkg3, ("descriptive.json",)):
+            with pkg3.edit() as m:
+                m.reprocrowd.descriptive_revision += 99
+            raise RuntimeError("boom")
+    assert (root3 / "datapackage.json").read_bytes() == before_manifest
+    assert pkg3.last_saved() == before_manifest
