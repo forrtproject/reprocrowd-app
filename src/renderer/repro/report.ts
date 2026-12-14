@@ -349,6 +349,8 @@ export class ReportStep implements Step {
           d.code_only.length ? `${d.code_only.length} in code only` : "",
         ].filter(Boolean).join(" · ")
       : "";
+    const inspected = d?.coverage.scripts.length ?? 0;
+    const omitted = d?.coverage.omitted.length ?? 0;
     const nConsistent = d?.counts.consistent ?? 0;
     const nDiff = (d?.counts.differs ?? 0) + (d?.counts.not_found_in_code ?? 0);
     const nUnclear = d?.counts.unclear ?? 0;
@@ -359,7 +361,9 @@ export class ReportStep implements Step {
         : nUnclear > 0
           ? ["warn-badge", "Unclear items need review"]
           : nConsistent > 0
-            ? ["ok-badge", "Reported analyses consistent"]
+            ? d.coverage.complete
+              ? ["ok-badge", "Reported analyses consistent"]
+              : ["warn-badge", "Consistent in the material inspected"]
             : ["sandbox", "No reported analyses listed"];
     return `<section class="card">
       <h3>Descriptive reproducibility <span class="badge sandbox" title="Opt-in Track A LLM-assisted check; never alters comparison.json, verdict.json, or interpretation.json">Opt-in · LLM-assisted</span></h3>
@@ -369,8 +373,13 @@ export class ReportStep implements Step {
       ${d && !view?.stale && !view?.in_report ? `<p class="hint">${this.report ? "Not yet included in <code>report.html</code>: regenerate the report to show this check in it." : "Create the report when ready to include this check in <code>report.html</code>."}</p>` : ""}
       ${d && !view?.stale ? `<div class="original-note">
         <span class="badge ${badgeCls}">${badgeLabel}</span>
+        <p class="${d.coverage.complete ? "small muted" : "warn-inline"}">${d.coverage.complete ? "Full coverage." : "<b>Partial coverage.</b>"}
+          ${inspected} script${inspected === 1 ? "" : "s"} inspected, ${omitted} omitted.
+          ${d.coverage.paper_complete ? "" : "Only excerpts of the paper were inspected. Some reported analyses may be missing."}
+          ${omitted ? "An analysis marked “not found” may be in an omitted script." : ""}
+        </p>
         <p>${esc(d.summary)}</p>
-        <p class="small muted">${esc(counts)} · ${d.coverage.scripts.length} script${d.coverage.scripts.length === 1 ? "" : "s"} · code quotes ${esc(d.basis.code_quotes)} · Profile <code>${esc(d.provenance.profile)}</code> · ${esc(modelLabel(d.provenance.model, d.provenance.model_used))} · ${esc(when(d.provenance.generated_at))}</p>
+        <p class="small muted">${esc(counts)} · code quotes ${esc(d.basis.code_quotes)} · Profile <code>${esc(d.provenance.profile)}</code> · ${esc(modelLabel(d.provenance.model, d.provenance.model_used))} · ${esc(when(d.provenance.generated_at))}</p>
       </div>` : ""}
       <div class="actions">
         <button id="rp-desc-run" ${view?.stale ? `class="primary" ` : ""}${busy ? "disabled" : ""}>${busy ? "Checking…" : d ? "Regenerate descriptive check…" : "Run descriptive check…"}</button>

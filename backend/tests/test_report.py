@@ -16,7 +16,7 @@ def test_report_and_archive(client, pkg, tmp_path):
     client.post(P + "/targets", json={"type": "categorical", "description": "<script>alert(1)</script>", "expected": "x", "refs": REF})
     assert client.put(P + "/script", json={"template": "python"}).status_code == 200  # the target reaches results_schema.json
     problem(client.put(P + "/report", json={}), 409, "results_missing")
-    (root / "analysis.py").write_text(SCRIPT)
+    (root / "analysis.py").write_text(SCRIPT.replace('"Yes"', '"  YeS  "'))
     assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
     problem(client.put(P + "/archive"), 409, "report_missing")
 
@@ -27,7 +27,7 @@ def test_report_and_archive(client, pkg, tmp_path):
     html = client.get(P + "/report")
     assert html.headers["content-type"].startswith("text/html")
     text = html.text
-    assert "3 of 4 results match the paper" in text and "at the precision printed in the paper, and text exactly" in text and "✓ match" in text and "<svg" in text and "local file" in text
+    assert "3 of 4 results match the paper" in text and "at the precision printed in the paper. Text comparisons ignore case and extra whitespace" in text and "✓ match" in text and "<svg" in text and "local file" in text
     assert "<script>alert" not in text and "&lt;script&gt;alert(1)&lt;/script&gt;" in text  # paper/LLM text is escaped
 
     r = client.put(P + "/archive")

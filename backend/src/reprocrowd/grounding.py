@@ -47,26 +47,38 @@ def norm(text: str) -> str:
 
 
 def is_verbatim(quote: str, target_text: str, *, min_fragment: int = MIN_FRAGMENT) -> bool:
-    """True if every ellipsis-separated part of ``quote`` (>= ``min_fragment`` normalized chars) appears in ``target_text``."""
+    """True if every ellipsis-separated part of ``quote`` (>= ``min_fragment`` normalized chars) appears in order without overlap."""
     cited = norm(target_text)
     if not cited:
         return False
     frags = [f.strip(" \"'") for f in re.split(r"\s*(?:\u2026|\.\.\.)\s*", norm(quote))]
     frags = [f for f in frags if f]
-    return bool(frags) and all(len(f) >= min_fragment and f in cited for f in frags)
+    cursor = 0
+    for frag in frags:
+        start = cited.find(frag, cursor)
+        if len(frag) < min_fragment or start < 0:
+            return False
+        cursor = start + len(frag)
+    return bool(frags)
 
 
 def truncate_head_tail(text: str, budget: int, label: str = "content") -> str:
     """At most ``budget`` characters: the head and the tail of ``text`` with a note of what was left out."""
+    return excerpt(text, budget, label)[0]
+
+
+def excerpt(text: str, budget: int, label: str) -> tuple[str, list[tuple[int, int, int]]]:
+    """Truncate and return surviving spans as (original start, original end, new start)."""
     if len(text) <= budget:
-        return text
+        return text, [(0, len(text), 0)]
     marker = "\n\n[... {} characters of " + label + " omitted ...]\n\n"
     room = budget - len(marker.format(len(text)))
     if room < 40:
-        return text[:max(0, budget)]
+        return text[:max(0, budget)], [(0, max(0, budget), 0)]
     head = room * 45 // 100
     tail = room - head
-    return text[:head] + marker.format(len(text) - head - tail) + text[len(text) - tail:]
+    kept = text[:head] + marker.format(len(text) - head - tail) + text[len(text) - tail:]
+    return kept, [(0, head, 0), (len(text) - tail, len(text), len(kept) - tail)]
 
 
 def extraction_header(ex_name: str, doc: Any) -> str:
@@ -78,10 +90,10 @@ def format_passage_line(ex_name: str, pid: str, text: str) -> str:
     return f"[{ex_name}:{pid}] {clean}"
 
 
-def table_passage_text(tab: Any, *, max_rows: int = 12) -> str:
+def table_passage_text(tab: Any, *, max_rows: int | None = None) -> str:
     cap = " ".join(s.text for s in tab.caption)
     rows_preview = " | ".join(" ; ".join(r) for r in tab.rows[:max_rows])
-    if len(tab.rows) > max_rows:
+    if max_rows is not None and len(tab.rows) > max_rows:
         rows_preview += f" | ... ({len(tab.rows)} rows total)"
     return f"{tab.label}: {cap} :: {rows_preview}"
 

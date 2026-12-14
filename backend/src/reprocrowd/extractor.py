@@ -29,7 +29,8 @@ from pydantic import ValidationError
 
 from . import sandbox
 from .drivers import driver_path
-from .schemas.original_code import CategoricalPredicateSelector, CellAddress, TableCellsSelector, predicate_number
+from .schemas.curation import Target
+from .schemas.original_code import CategoricalPredicateSelector, CellAddress, ExtractionMapping, TableCellsSelector, predicate_number
 
 MAX_ARTIFACT_BYTES = 32 * 1024 * 1024
 _MAX_CELLS = 1_000_000
@@ -124,6 +125,38 @@ def _selector_axis(selector: Mapping, axis: str) -> Any:
     return choices[0] if choices else _MISSING
 
 
+def _html_cell(selector: Mapping) -> bool:
+    """A single axis selects a table slice. Only two singular axes select a cell."""
+    row = _selector_axis(selector, "row")
+    col = _selector_axis(selector, "col")
+    return row is not _MISSING and col is not _MISSING
+
+
+def compatible(target: Target, mapping: ExtractionMapping) -> bool:
+    """Can this selector produce the frozen target's shape? Actual values still need a run."""
+    kind = mapping.kind
+    if kind == "figure_file":
+        return target.type == "figure"
+    if kind == "categorical_predicate":
+        return target.type == "categorical"
+    if kind == "table_cells":
+        if target.type != "table":
+            return False
+        selector = TableCellsSelector.model_validate(mapping.selector)
+        expected = [row[int(selector.omit_row_labels):] for row in target.expected[int(selector.omit_header):]]
+        return any(cell.strip() for row in expected for cell in row) and list(map(len, selector.cells)) == list(map(len, expected))
+    if kind in {"csv_table", "tsv_table", "xlsx_table"}:
+        return target.type == "table"
+    if kind == "html_table":
+        try:
+            if not _html_cell(mapping.selector):
+                return target.type == "table"
+        except _ExtractionError:
+            return False
+    # An RDS path can resolve to a scalar or a table. JSON pointers only publish scalar values.
+    return target.type in {"number", "categorical"} or (kind == "rds_path" and target.type == "table")
+
+
 def _index(selection: Any, keys: Sequence, *, axis: str, skip_label: bool = False) -> int:
     if isinstance(selection, Mapping) and len(selection) == 1:
         name, selection = next(iter(selection.items()))
@@ -154,7 +187,8 @@ def _number(token: str) -> Cell:
     if "." not in value and "e" not in value.lower() and len(value) < 400:
         return int(value)
     parsed = float(value)
-    return parsed if math.isfinite(parsed) and (parsed != 0 or Decimal(value).is_zero()) else token
+    # The comparison layer reads the decimal spelling. A float can create a false tie or cross a strict bound.
+    return parsed if math.isfinite(parsed) and Decimal(repr(parsed)) == Decimal(value) else token
 
 
 def _table_keys(grid: list[list[str | None]], header: bool, row_labels: bool) -> tuple[list, list]:
@@ -274,10 +308,15 @@ def _json_float(raw: str) -> float:
     return value
 
 
+def _json_decimal(raw: str) -> float | str:
+    value = _json_float(raw)
+    return value if Decimal(repr(value)) == Decimal(raw) else raw
+
+
 def _pointer(data: bytes, pointer: Any) -> dict[str, Any]:
     if not isinstance(pointer, str) or pointer and not pointer.startswith("/"):
         raise _ExtractionError("invalid_selector", "JSON Pointer must be empty or begin with '/'.")
-    node = json.loads(data, object_pairs_hook=_json_object, parse_float=_json_float, parse_constant=_json_float)
+    node = json.loads(data, object_pairs_hook=_json_object, parse_float=_json_decimal, parse_constant=_json_float)
     tokens = pointer[1:].split("/") if pointer else []
     for token in tokens:
         if re.search(r"~(?![01])", token):
@@ -644,9 +683,7 @@ def extract(
         elif kind in {"xlsx_cell", "xlsx_table"}:
             result = _xlsx_result(data, selector, cell=kind.endswith("_cell"))
         elif kind == "html_table":
-            has_row = _selector_axis(selector, "row") is not _MISSING
-            has_col = _selector_axis(selector, "col") is not _MISSING
-            result = _table_result(_html_grid(data, selector), selector, cell=has_row and has_col)
+            result = _table_result(_html_grid(data, selector), selector, cell=_html_cell(selector))
         elif kind == "log_regex":
             result = _log(data, selector.get("pattern", selector.get("regex")), run_process)
         elif kind == "rds_path":

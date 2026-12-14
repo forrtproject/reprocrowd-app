@@ -85,6 +85,7 @@ def test_deposit_draft_then_publish(client, pkg):
     assert md["creators"] == ME and md["upload_type"] == "publication" and md["prereserve_doi"] is True
     assert md["related_identifiers"][0] == {"identifier": "10.1371/journal.pbio.1002106", "relation": "reviews", "resource_type": "publication-article", "scheme": "doi"}
     assert "ReproCrowd" in md["keywords"] and "all fine" in md["description"] and "3 of 3" in md["description"]
+    assert "text ignoring case and extra whitespace" in md["description"]
     assert "communities" not in md
 
     zf = uploaded_zip(z["upload"])
@@ -353,3 +354,24 @@ def test_concurrent_deposits_of_one_archive_are_refused(client, pkg):
         zenodo._creating.discard(key)
     assert client.post(f"/v1/packages/{pkg}/deposits", json={"zenodo_token": "t", "creators": ME}).status_code == 201
     assert not zenodo._creating  # released once the draft is recorded
+
+
+@respx.mock
+def test_output_bounds_excluded_from_live_report_and_deposit_counts(client, pkg, monkeypatch):
+    import test_submit
+
+    mock_openalex()
+    script = test_submit.SCRIPT.replace("2.3149", "'<2.31'").replace("512.38", "'≈512.4'")
+    monkeypatch.setattr(test_submit, "SCRIPT", script)
+    ready_published(client, pkg)
+    path = f"/v1/packages/{pkg}"
+    live = client.get(path + "/comparison").json()
+    assert live["summary"] == {"match": 1, "unparsable": 2, "missing": 1}
+    assert "1 of 3 results match" in client.get(path + "/report").text
+    z = mock_zenodo()
+    r = client.post(path + "/deposits", json={"zenodo_token": "fixture", "creators": ME})
+    assert r.status_code == 201, r.text
+    archived = json.loads(uploaded_zip(z["upload"]).read("comparison.json"))
+    assert archived["summary"] == live["summary"]
+    assert archived["policy"] == archived["basis"]["policy"] == live["policy"]
+    assert "1 of 3 match" in json.loads(z["create"].calls.last.request.content)["metadata"]["description"]

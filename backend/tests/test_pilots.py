@@ -359,7 +359,7 @@ def test_anyone_submits_through_a_fork_and_the_action_copies_each_run(client, pk
     assert not rel["draft"] and "v1" in rel["name"] and rel["tag_name"] == v1["tag"]
     assert {a["name"]: a["digest"] for a in rel["assets"]} == {a["name"]: a["digest"] for a in fork_rel["assets"]}
     assert {l["name"] for l in gh.issues[0]["labels"]} == {"reprocrowd-pilot", "unreviewed", "synthetic"}
-    assert "### Latest run: v1" in gh.issues[0]["body"] and "3 of 3 match (numbers at printed precision; text exactly)" in gh.issues[0]["body"]
+    assert "### Latest run: v1" in gh.issues[0]["body"] and "3 of 3 match (numbers at printed precision; text ignoring case and extra whitespace)" in gh.issues[0]["body"]
     listed = client.get(P + "/pilots").json()
     assert listed[0]["status"] == "published" and listed[0]["version"] == 1 and listed[0]["release_url"].endswith(v1["tag"])
     assert listed[0]["assets"][0]["url"].startswith(f"https://github.test/{REPO}/releases/download/")
@@ -619,7 +619,10 @@ def test_release_notes_use_the_repository_s_own_statement(client, pkg, gh):
     assert "Run **v1** is copied" in gh.run_action()[0]
     notes = gh.releases[REPO][0]["body"]
     assert "Certified" not in notes and "Pilot record — unreviewed" in notes and "<!-- reprocrowd-pilot-issue:1 -->" in notes
-    assert "new analysis code MIT" in notes and "outputs CC-BY-4.0" in notes and "3 of 3 match" in notes and "1000" not in notes
+    assert "new analysis code MIT" in notes and "outputs CC-BY-4.0" in notes and "3 of 3 match" in notes
+    # File sizes and digests can contain "1000" by chance. Check the actual published count.
+    from reprocrowd.pilot_copy import SUMMARY_RE
+    assert json.loads(SUMMARY_RE.search(notes).group(1))["match"] == 3
 
 
 def test_listing_asks_github_at_most_once_a_minute(client, pkg, gh, monkeypatch):

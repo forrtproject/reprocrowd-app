@@ -280,3 +280,35 @@ def test_original_code_curation_keeps_other_input_formats(client, tmp_path):
     assert client.post(f"/v1/packages/{pkg}/actions", json=action).is_success
     listing = Curation(package, "actions")._inputs_listing()
     assert "measures.custom" in listing and "analysis.R" not in listing
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS directory listing permissions")
+def test_home_adapter_imports_sibling_without_granting_directory_contents(client, pkg, tmp_path):
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    from reprocrowd import recreation
+    from reprocrowd.package import Registry
+
+    if not sandbox.probe_sandbox().available:
+        pytest.skip("requires macOS sandbox")
+    root, _ = deposit(client, pkg, tmp_path)
+    access = recreation.access(Registry().get(pkg))
+    (root / "jobs").mkdir(exist_ok=True)
+    (root / "jobs/private.txt").write_text("private")
+    with tempfile.TemporaryDirectory(dir=Path.home(), prefix="scratch-adapter-") as folder:
+        adapter = Path(folder) / "adapter.py"
+        adapter.with_name("helper.py").write_text("ok = True")
+        adapter.with_name("private.txt").write_text("private")
+        adapter.write_text(PROBE + """
+from helper import ok
+assert ok
+for path in [Path(__file__).with_name("private.txt"), Path("jobs/private.txt")]:
+    try:
+        path.read_text()
+    except OSError:
+        continue
+    raise AssertionError(path)
+""")
+        subprocess.run(access.wrap([sys.executable, str(adapter)]), cwd=root, check=True)

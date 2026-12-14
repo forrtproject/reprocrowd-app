@@ -427,6 +427,23 @@ def test_restart_reads_as_interrupted_and_resumes_explicitly(client, tmp_path):
     assert settle(client, url)["problem"]["code"] == "targets_review"  # resuming an interrupted pass doesn't pass the review
 
 
+def test_numeric_table_bound_stops_automation_before_the_report(client, tmp_path):
+    url = new_package(client, tmp_path)
+    root = Path(client.get(url).json()["path"])
+    post(client, url, action="start")
+    assert settle(client, url)["stage"] == "consent"
+    script = root / "analysis.py"
+    script.write_text(script.read_text().replace("[group, value]", '[group, "<512.40"]'))
+    client.post(url + ":sync")
+    post(client, url, action="resume", allow_execution=True)
+    state = settle(client, url)
+    assert (state["status"], state["problem"]["code"]) == ("failed", "outputs_invalid")
+    assert not (root / "report.html").exists()
+    errors = client.get(url + "/jobs").json()[-1]["result"]["output_errors"]
+    assert len(errors) == 1 and "T003" in errors[0] and "bound or approximation" in errors[0]
+    assert client.get(url + "/comparison").json()["output_errors"] == errors
+
+
 def test_run_failure_stops_without_a_report(client, tmp_path):
     url = new_package(client, tmp_path)
     root = Path(client.get(url).json()["path"])

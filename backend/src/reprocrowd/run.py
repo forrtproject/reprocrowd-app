@@ -30,7 +30,7 @@ from .compare import check_output, compare
 from .config import settings
 from .errors import conflict
 from .package import Package
-from .schemas.comparison import Comparison, CompareSettings, ComparisonBasis
+from .schemas.comparison import CURRENT_POLICY, Comparison, CompareSettings, ComparisonBasis
 from .schemas.common import now
 from .schemas.exports import AnalysisPlan
 from .schemas.curation import Target
@@ -647,9 +647,9 @@ def comparison(pkg: Package, st: CompareSettings) -> Comparison:
         layouts = original_code.table_layouts(original_code.load_spec(pkg)) if track_a else {}
     except ValueError as e:
         raise conflict("package_invalid", f"{original_code.FILE} can't be read: {e}")
-    result = compare(targets, raw, st, root=pkg.root, table_layouts=layouts)
-    result.basis = ComparisonBasis(results_sha256=evidence.digest(pkg, RESULTS), results_schema_sha256=evidence.digest(pkg, "results_schema.json"), created_at=now())
-    plan = None if track_a else load_plan(pkg)  # original code has entrypoints, not a plan
-    _, warnings, _ = check_output(raw, targets, plan, root=pkg.root)
-    result.output_warnings = warnings + ([] if plan or track_a else [NO_PLAN])
+    plan = None if track_a else load_plan(pkg)
+    result = compare(targets, raw, st, root=pkg.root, table_layouts=layouts, plan=plan)
+    result.basis = ComparisonBasis(policy=CURRENT_POLICY, results_sha256=evidence.digest(pkg, RESULTS), results_schema_sha256=evidence.digest(pkg, "results_schema.json"), created_at=now())
+    if not plan and not track_a:
+        result.output_warnings.append(NO_PLAN)
     return result

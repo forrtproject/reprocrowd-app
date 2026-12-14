@@ -124,6 +124,7 @@ class Reference:
     path: str | None
     from_root: bool = False
     default_suffix: str = ""
+    optional: bool = False  # an imported name may be an attribute, not a module
 
 
 @dataclass
@@ -233,20 +234,43 @@ _PY_DATA = {"read_csv", "read_table", "read_excel", "read_stata", "read_spss", "
 _PY_OUTPUT = {"to_csv", "to_excel", "to_parquet", "to_json", "to_stata", "to_pickle", "savefig", "savetxt"}
 
 
-def _scan_py(s: Script, local: dict[str, str]) -> bool:
+def _scan_py(s: Script, roots: list[str], modules: set[str], directories: set[str], local: set[str]) -> bool:
     try:
         tree = ast.parse(s.code)
     except (SyntaxError, ValueError, RecursionError):
         return False
+
+    own = posixpath.dirname(s.path)
+    bases = [own, *(r for r in roots if own.startswith(r + "/"))]
+
+    def imported(module: str, level: int = 0, names: list[ast.alias] | None = None) -> None:
+        if not level:
+            top = module.split(".")[0]
+            if not any(f"{b}/{top}" in modules or f"{b}/{top}" in directories for b in bases):
+                return
+            local.add(top)
+        up = "../" * max(level - 1, 0)
+        prefix = "." * level
+        parts = module.split(".") if module else []
+        # Importing pkg.sub.mod executes the package initializers too.
+        for i in range(1, len(parts)):
+            s.references.append(Reference("script", prefix + ".".join(parts[:i]), up + "/".join(parts[:i]) + "/__init__.py", optional=True))
+        base = up + "/".join(parts)
+        if module:
+            # An implicit namespace has no initializer of its own.
+            namespace = any(_norm(b, base) in directories for b in ([own] if level else bases))
+            s.references.append(Reference("script", prefix + module, base + ".py", optional=namespace))
+        for name in names or []:
+            if name.name != "*":
+                expr = prefix + (module + "." if module else "") + name.name
+                s.references.append(Reference("script", expr, posixpath.join(base, name.name) + ".py", optional=True))
+
     for x in ast.walk(tree):
         if isinstance(x, ast.Import):
-            s.references += [Reference("script", a.name, a.name.replace(".", "/") + ".py") for a in x.names if a.name.split(".")[0] in local]
+            for alias in x.names:
+                imported(alias.name)
         elif isinstance(x, ast.ImportFrom):
-            base = (x.module or "").replace(".", "/")
-            if x.level or (x.module or "").split(".")[0] in local:
-                up = "../" * max(x.level - 1, 0)
-                names = [base] if base else [a.name for a in x.names]
-                s.references += [Reference("script", f"{'.' * x.level}{x.module or ''}", f"{up}{n}.py") for n in names]
+            imported(x.module or "", x.level, x.names)
         elif isinstance(x, ast.Call):
             leaf = x.func.attr if isinstance(x.func, ast.Attribute) else x.func.id if isinstance(x.func, ast.Name) else ""
             arg = x.args[0] if x.args else next((k.value for k in x.keywords if k.arg in lint._PY_IO_FUNCS | {"file", "path", "filepath_or_buffer", "io", "fname", "path_or_buf"}), None)
@@ -336,7 +360,7 @@ def _norm(base: str, path: str) -> str | None:
     return full if full.startswith("inputs/") else None
 
 
-def _resolve(s: Script, ref: Reference, paths: set[str], roots: list[str]) -> DiscoveryEdge:
+def _resolve(s: Script, ref: Reference, paths: set[str], roots: list[str]) -> DiscoveryEdge | None:
     edge = DiscoveryEdge(source_file=s.path, target_expr=ref.expr, resolved_path=None, kind=ref.kind, confidence="unresolved")
     if not ref.path or _URL.match(ref.path):
         return edge
@@ -349,7 +373,20 @@ def _resolve(s: Script, ref: Reference, paths: set[str], roots: list[str]) -> Di
     bases = (nearest or roots) if ref.from_root else [own, *nearest]
     if not ref.from_root:
         bases += [b for d in s.dirs if not re.match(r"^(?:[A-Za-z]:|[/~\\])", d) and (b := _norm(own, d.replace("\\", "/")))]
-    found = [] if absolute else sorted({p for b in bases if (p := _norm(b, path)) in paths})
+    if s.language == "python" and ref.kind == "script":
+        # Relative imports stay inside the enclosing package, regardless of chdir.
+        bases = [own] if ref.expr.startswith(".") else [own, *nearest]
+        found = set()
+        for b in bases:
+            init = _norm(b, path.removesuffix(".py") + "/__init__.py")
+            candidate = init if init in paths else _norm(b, path)
+            if candidate in paths and candidate != s.path:
+                found.add(candidate)
+        if not found and ref.optional:
+            return None
+        found = sorted(found)
+    else:
+        found = [] if absolute else sorted({p for b in bases if (p := _norm(b, path)) in paths})
     if len(found) == 1:
         return edge.model_copy(update={"resolved_path": found[0], "confidence": "resolved"})
     # A file of the same name somewhere else is a lead, not an answer.
@@ -383,6 +420,7 @@ def _runner_dir(path: str, root: str, runner: str) -> str:
 def discover(pkg: Package, probe: Probe | None = None) -> DiscoveryReport:
     from .deps import isolated_libs  # avoid import cycle
 
+    fingerprint = bundle_fingerprint(pkg)  # bind the report to inputs before scanning or probing runtimes
     probe = probe or LocalProbe(isolated_libs(pkg))
     used = used_inputs(pkg.load())
     containers = {r.reprocrowd.archive for r in used if r.reprocrowd.archive}
@@ -418,7 +456,7 @@ def discover(pkg: Package, probe: Probe | None = None) -> DiscoveryReport:
         if posixpath.basename(rel) in lint._STARTUP_FILENAMES:
             hazards.append(DiscoveryHazard(rule="runtime_startup_file", file=rel, message="startup file: it would run before the authors' scripts"))
 
-    libraries = _scan(pkg, scripts, hazards)
+    libraries = _scan(pkg, scripts, hazards, roots)
     if any(p.lower().endswith((".rmd", ".qmd")) for p in executable):
         libraries["r"] = sorted({*libraries["r"], "rmarkdown"})
 
@@ -428,7 +466,7 @@ def discover(pkg: Package, probe: Probe | None = None) -> DiscoveryReport:
     for s in scripts:
         for ref in s.references:
             edge = _resolve(s, ref, known, roots)
-            if edge in edges:
+            if edge is None or edge in edges:
                 continue
             edges.append(edge)
             if ref.kind == "data" and ref.path and edge.confidence == "unresolved" and not _URL.match(ref.path):
@@ -463,19 +501,15 @@ def discover(pkg: Package, probe: Probe | None = None) -> DiscoveryReport:
         installed_libraries=installed, missing_libraries=missing, runtimes=runtimes,
         renv_lock_detected=any(posixpath.basename(p) == "renv.lock" for p in paths), hazards=hazards,
         suggested_blockers=_blockers(entrypoints, unsupported, available, missing, missing_inputs),
-        bundle_fingerprint=bundle_fingerprint(pkg))
+        bundle_fingerprint=fingerprint)
 
 
-def _scan(pkg: Package, scripts: list[Script], hazards: list[DiscoveryHazard]) -> dict[str, list[str]]:
+def _scan(pkg: Package, scripts: list[Script], hazards: list[DiscoveryHazard], roots: list[str]) -> dict[str, list[str]]:
     """References, hazards (lint's checks, which know nothing of who wrote the code) and packages of every script."""
     r_libs: set[str] = set()
     py_libs: set[str] = set()
-    local: dict[str, str] = {}
-    for s in scripts:
-        if s.path.endswith(".py"):
-            local[posixpath.splitext(posixpath.basename(s.path))[0]] = s.path
-            if posixpath.basename(s.path) == "__init__.py":
-                local[posixpath.basename(posixpath.dirname(s.path))] = s.path
+    modules = {s.path.removesuffix(".py") for s in scripts if s.path.endswith(".py")}
+    directories = {parent.as_posix() for p in modules for parent in Path(p).parents}
     root = pkg.root.resolve()
     non_utf8 = lint._non_utf8_text_inputs(pkg)
     for s in scripts:
@@ -485,15 +519,17 @@ def _scan(pkg: Package, scripts: list[Script], hazards: list[DiscoveryHazard]) -
             ok = _scan_r(s)
             lint._check_r_file(s.path, s.code, root, non_utf8, r_libs, findings)
         elif s.language == "python":
-            ok = _scan_py(s, local)
-            lint._check_python_file(s.path, s.code, root, non_utf8, py_libs, findings)
+            local, imports = set(), set()
+            ok = _scan_py(s, roots, modules, directories, local)
+            lint._check_python_file(s.path, s.code, root, non_utf8, imports, findings)
+            py_libs.update(imports - local)
         else:
             _scan_stata(s, hazards)
         hazards += [DiscoveryHazard(rule=f.rule, severity=f.severity, file=f.file, line=f.line, message=f.message) for f in findings]
         if not ok:
             hazards.append(DiscoveryHazard(rule="unparsed_script", file=s.path, message="the script can't be parsed; its dependencies are unknown"))
     stdlib = set(sys.stdlib_module_names) | {"__future__"}
-    return {"r": sorted(r_libs - lint._R_SHIPPED), "python": sorted(py_libs - stdlib - set(local) - {""})}
+    return {"r": sorted(r_libs - lint._R_SHIPPED), "python": sorted(py_libs - stdlib - {""})}
 
 
 def _preexisting(paths: list[str], executable: list[str], edges: list[DiscoveryEdge]) -> list[str]:

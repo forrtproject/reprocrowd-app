@@ -138,7 +138,7 @@ def _comparison_line(s: dict[str, Any]) -> str:
         return "no results to compare automatically (figures need visual comparison)"
     rounding = s.get("rounding", "reported")
     how = "numbers at printed precision" if rounding == "reported" else f"numbers rounded to {rounding} decimals"
-    return (f"{s['match']} of {s['numeric']} match ({how}; text exactly); {s['within']} more within "
+    return (f"{s['match']} of {s['numeric']} match ({how}; text ignoring case and extra whitespace); {s['within']} more within "
             f"{s['threshold']:g}% (exploratory)")
 
 

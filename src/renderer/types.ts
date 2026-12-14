@@ -245,7 +245,7 @@ export interface Job {
   model_used?: string | null;
   result?:
     | { type: "codegen"; commit_before?: string | null; commit_after?: string | null; changed_files: string[]; todo: TodoStatus; git_note?: string | null }
-    | { type: "run"; command: string; log: string; results_file: boolean; output_errors: string[]; output_warnings: string[]; commit_after?: string | null; runs?: number; determinism?: DeterminismCheck | null; claim_determinism?: DeterminismCheck | null; isolation?: RunIsolation | null; failure_hints?: FailureHint[] }
+    | { type: "run"; entrypoints?: { id: string; artifacts: Record<string, string> }[]; command: string; log: string; results_file: boolean; output_errors: string[]; output_warnings: string[]; commit_after?: string | null; runs?: number; determinism?: DeterminismCheck | null; claim_determinism?: DeterminismCheck | null; isolation?: RunIsolation | null; failure_hints?: FailureHint[] }
     | InstallDepsResult
     | OriginalCodeAssistResult
     | null;
@@ -273,7 +273,7 @@ export interface CompareRow {
 }
 export interface CompareSettings { rounding: "reported" | number; threshold: number }
 export interface ComparisonBasis { results_sha256: string; results_schema_sha256: string; created_at: string; policy: ComparePolicy }
-export type ComparePolicy = "reprocrowd-compare/4" | "reprocrowd-compare/3" | "reprocrowd-compare/2";
+export type ComparePolicy = "reprocrowd-compare/5" | "reprocrowd-compare/4" | "reprocrowd-compare/3" | "reprocrowd-compare/2";
 export interface Comparison { policy: ComparePolicy | null; rounding_mode: "either_direction_at_ties" | "half_even_exact_binary" | null; basis?: ComparisonBasis | null; settings: CompareSettings; summary: Record<string, number>; rows: CompareRow[]; output_errors: string[]; output_warnings: string[] }
 
 export interface FileEntry { path: string; size: number; modified: number; resource: string | null; kind: string | null }
@@ -349,10 +349,10 @@ export interface ScopeNote {
 }
 export interface Interpretation {
   schema_version: "1.0";
-  policy: "reprocrowd-interpretation/1";
+  policy: "reprocrowd-interpretation/2" | "reprocrowd-interpretation/1";
   advisory_notice: string;
   basis: {
-    policy: "reprocrowd-interpretation/1";
+    policy: "reprocrowd-interpretation/2" | "reprocrowd-interpretation/1";
     track: PackageTrack | null;
     results_schema_sha256: string | null;
     results_sha256: string | null;
@@ -394,7 +394,7 @@ export type CodeQuotesPolicy = "included" | "withheld";
 export interface DescriptiveSummary {
   basis: { code_quotes: CodeQuotesPolicy };
   provenance: { profile: string; model: string; model_used?: string | null; generated_at: string };
-  coverage: { scripts: { path: string }[]; omitted: { path: string; reason: string }[]; complete: boolean };
+  coverage: { paper_complete: boolean; scripts: { path: string }[]; omitted: { path: string; reason: string }[]; complete: boolean };
   summary: string;
   counts: Record<DescriptiveRowStatus, number>;
   code_only: { id: string }[];
