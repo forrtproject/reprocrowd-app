@@ -65,14 +65,17 @@ def test_assistant_model_is_not_an_analysis_run(confined, assist, study, pkg_a):
                  events="claude-stream-json", model="sonnet")
     ok(job)
     assert job["model_used"] == "claude-sonnet-5-5"
-    run_job(confined, pkg_a, url)
+    run = run_job(confined, pkg_a, url)
     usage = confined.get(url + "/usage").json()
     row, = usage["calls"]
     assert (row["stage"], row["model"], row["model_used"]) == ("original_code_assist", "sonnet", "claude-sonnet-5-5")
     assert usage["totals"] is None and usage["unmeasured"] == 1
     report(confined, url)
-    assert "claude-sonnet-5-5 (requested sonnet)" in pkg_a.path("report.html").read_text()
-    assert "codegen" not in json.loads(pkg_a.path("evidence/execution.json").read_text())
+    html = pkg_a.path("report.html").read_text()
+    assert "claude-sonnet-5-5 (requested sonnet)" in html
+    assert "<dt>Run</dt><dd>Succeeded (exit 0)" in html
+    evidence = read(pkg_a, "evidence/execution.json")
+    assert evidence["run"]["id"] == run["id"] and "codegen" not in evidence
     archive = confined.put(url + "/archive")
     assert archive.status_code == 201, archive.text
     with zipfile.ZipFile(pkg_a.path(archive.json()["path"])) as z:

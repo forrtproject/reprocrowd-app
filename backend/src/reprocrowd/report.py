@@ -576,7 +576,7 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         authors=", ".join(a.get("author", {}).get("display_name", "") for a in work.get("authorships", [])),
         generated_at=now().isoformat(), evidence=execution, cmp=cmp, settings=st, labels=STATUS_LABEL, targets={t.id: t for t in targets},
         plan=plan, svg=provenance.svg(graph), lineage=graph.lineage(),
-        traces=traces, colors=provenance.COLORS, run=_last_run(pkg) if v is None else None,
+        traces=traces, colors=provenance.COLORS, run=_last_run(pkg),
         assistants=[j for j in jobs.list_jobs(pkg) if j.type == "original_code_assist"] if v is not None and not paper else [],
         inputs=m.by_kind("input"), extractions=m.by_kind("extraction"), fulltexts=m.by_kind("fulltext"), llm_runs=llm_runs,
         figures=figures, validation=validation, code_checks=code_checks, resources=sorted(inventory.resources, key=lambda r: r.path),

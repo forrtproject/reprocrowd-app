@@ -97,7 +97,7 @@ export interface LlmCall {
   profile: string;
   argv: string[];
   model: string;
-  /** The model the CLI reports having run (Claude Code: claude-sonnet-5-5 for "sonnet"); null if it doesn't say. */
+  /** Primary model inferred from Claude’s modelUsage. Unknown for ambiguous counts or unsupported formats. */
   model_used?: string | null;
   effort: string;
   template: "default" | "custom";
