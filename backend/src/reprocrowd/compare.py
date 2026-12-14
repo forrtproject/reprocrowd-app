@@ -23,7 +23,7 @@ from typing import Any, Sequence
 from pydantic import ValidationError
 
 from .errors import pydantic_errors
-from .schemas.comparison import Cell, Comparison, CompareRow, CompareSettings, Status
+from .schemas.comparison import CURRENT_POLICY, Cell, Comparison, CompareRow, CompareSettings, Status
 from .schemas.curation import Target
 from .schemas.exports import OutputResult, ReproducedOutput
 from .schemas.original_code import TableCellsSelector
@@ -64,6 +64,7 @@ def _finite(x: float | None) -> float | None:
 
 # Relative tolerance says nothing about these: their size depends on the sample and the likelihood used.
 _CRITERION = re.compile(r"\b(?:AICc?|BIC|DIC|WAIC|Akaike|Bayesian information criterion|log[- ]?likelihood)\b", re.I)
+_BOUND_NOTE = "Numeric outputs need measured values. A bound or approximation is insufficient."
 _PERCENT = {"%", "percent", "per cent", "percentage"}
 
 
@@ -113,10 +114,12 @@ def _compare_cells(exp: list[list[str]], rep: list[list[Any]], row_off: int, col
             deviation = None
             if printed is not None:
                 total += 1
-                if parse_num(rv) is None:
-                    status: Status = "missing"
+                try:
+                    value = reproduced_decimal(rv)
+                except ValueError:
+                    status: Status = "missing" if parse_num(rv) is None else "unparsable"
                 else:
-                    status, deviation = compare_num(printed.value, reproduced_decimal(rv), printed.comparator or "=",
+                    status, deviation = compare_num(printed.value, value, printed.comparator or "=",
                                                     printed.quantum if st.rounding == "reported" else -st.rounding,
                                                     _threshold(f"{row[0]} {exp[0][j] if j < len(exp[0]) else ''}", st))
                 if status == "match":
@@ -181,19 +184,27 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
             return CompareRow(**base, status="missing", reproduced_text="—")
         cells, matched, total = _compare_table(t.expected, out.table, st, table_layout)
         flat = [c.status for row in cells for c in row]
-        status = "deviation" if any(s in ("deviation", "missing", "unparsable") for s in flat) else "within" if "within" in flat else "match"
+        if "unparsable" in flat:
+            status = "unparsable"
+            base["note"] = f"{out.note} {_BOUND_NOTE}" if out.note else _BOUND_NOTE
+        else:
+            status = "deviation" if any(s in ("deviation", "missing") for s in flat) else "within" if "within" in flat else "match"
         return CompareRow(**base, status=status, reproduced_text=f"{matched}/{total} numeric cells match", cells=cells, matched=matched, total=total)
     if out.value is None:
         return CompareRow(**base, status="missing", reproduced_text="—")
     if t.type == "categorical":
         return CompareRow(**base, status="match" if _norm(out.value) == _norm(t.expected) else "deviation", reproduced_text=_fmt(out.value))
-    e, r = parse_num(t.expected), parse_num(out.value)
-    if e is None or r is None:
+    try:
+        value = reproduced_decimal(out.value)
+    except ValueError:
+        if parse_num(out.value) is not None:
+            base["note"] = f"{out.note} {_BOUND_NOTE}" if out.note else _BOUND_NOTE
+        return CompareRow(**base, status="unparsable", reproduced_text=_fmt(out.value))
+    if parse_num(t.expected) is None:
         return CompareRow(**base, status="unparsable", reproduced_text=_fmt(out.value))
     printed = parse_printed(t.printed if t.printed is not None else repr(t.expected))
     exponent = printed.quantum if t.printed is not None or t.decimals is None else -t.decimals
     used_exponent = exponent if st.rounding == "reported" else -st.rounding
-    value = reproduced_decimal(out.value)
     percent = (t.unit or "").strip().lower() in _PERCENT
     if percent:
         if out.unit == "proportion":
@@ -240,8 +251,12 @@ def check_output(raw: Any, targets: list[Target], plan=None, root: Path | None =
                 warnings.append(f"{at}: step {r.step} does not produce {r.id} in the plan")
         if t is None:
             warnings.append(f"{at}: not a target")
-        elif t.type == "number" and r.value is not None and parse_num(r.value) is None:
-            errors.append(f"{at}: number target needs a numeric value")
+        elif t.type == "number" and r.value is not None:
+            try:
+                reproduced_decimal(r.value)
+            except ValueError:
+                problem = "number target needs a numeric value" if parse_num(r.value) is None else _BOUND_NOTE
+                errors.append(f"{at}: {problem}")
         elif t.type == "table" and r.table is None and r.value is not None:
             errors.append(f"{at}: table target needs \"table\"")
         elif t.type == "figure" and r.value is not None and not r.file:
@@ -265,6 +280,8 @@ def compare(targets: list[Target], raw_output: Any, st: CompareSettings, root: P
     rows = [compare_target(t, outs.get(t.id), st, root, table_layout=layouts.get(t.id)) for t in targets]
     summary: dict[str, int] = {}
     for r in rows:
+        if r.type == "table" and r.status == "unparsable":
+            errors.append(f"{r.target}: {_BOUND_NOTE}")
         summary[r.status] = summary.get(r.status, 0) + 1
-    return Comparison(policy="reprocrowd-compare/4", rounding_mode="either_direction_at_ties", settings=st, summary=summary, rows=rows,
+    return Comparison(policy=CURRENT_POLICY, rounding_mode="either_direction_at_ties", settings=st, summary=summary, rows=rows,
                       output_errors=errors, output_warnings=warnings)

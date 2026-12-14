@@ -181,7 +181,7 @@ def decide_package(f: PackageFacts) -> tuple[PackageStatus, str]:
 
 
 def _is_bound(value: Any) -> bool:
-    """The output gives a bound or an approximation ('<.001') where a value is needed: the comparison would read its number."""
+    """The output gives a bound or an approximation ('<.001') where a value is needed."""
     try:
         return isinstance(value, str) and parse_printed(value).comparator not in (None, "=")
     except ValueError:
@@ -443,10 +443,10 @@ def _unverified(c: _Context, t: Target) -> tuple[str, str] | None:
     row, out = c.rows.get(t.id), c.outputs.get(t.id)
     if row is None or out is None or row.status == "missing":
         return "missing", "The output holds no value."
-    if row.status == "unparsable":
-        return "unparsable", row.note or "The output can't be compared."
     if t.type == "number" and _is_bound(out.value):
         return "bound_in_output", "The output gives a bound or an approximation, not a value."
+    if row.status == "unparsable" and t.type != "table":
+        return "unparsable", row.note or "The output can't be compared."
     return None
 
 

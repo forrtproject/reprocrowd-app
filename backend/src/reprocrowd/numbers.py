@@ -96,7 +96,10 @@ def reproduced_decimal(value: Any) -> Decimal:
         if not math.isfinite(value):
             raise ValueError("non-finite result")
         return Decimal(repr(value))  # the decimal the analysis wrote, not its binary approximation
-    return parse_printed(value).value
+    parsed = parse_printed(value)
+    if parsed.comparator not in (None, "="):
+        raise ValueError("a bound or approximation is not a measured value")
+    return parsed.value
 
 
 def round_to(value: Decimal, exponent: int, rounding: str = ROUND_HALF_EVEN) -> Decimal:
