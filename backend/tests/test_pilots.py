@@ -619,7 +619,10 @@ def test_release_notes_use_the_repository_s_own_statement(client, pkg, gh):
     assert "Run **v1** is copied" in gh.run_action()[0]
     notes = gh.releases[REPO][0]["body"]
     assert "Certified" not in notes and "Pilot record — unreviewed" in notes and "<!-- reprocrowd-pilot-issue:1 -->" in notes
-    assert "new analysis code MIT" in notes and "outputs CC-BY-4.0" in notes and "3 of 3 match" in notes and "1000" not in notes
+    assert "new analysis code MIT" in notes and "outputs CC-BY-4.0" in notes and "3 of 3 match" in notes
+    # File sizes and digests can contain "1000" by chance. Check the actual published count.
+    from reprocrowd.pilot_copy import SUMMARY_RE
+    assert json.loads(SUMMARY_RE.search(notes).group(1))["match"] == 3
 
 
 def test_listing_asks_github_at_most_once_a_minute(client, pkg, gh, monkeypatch):
