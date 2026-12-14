@@ -32,7 +32,7 @@ from pydantic import ConfigDict, Field, model_validator
 
 from .common import Model
 
-DescriptivePolicy = Literal["reprocrowd-descriptive/1"]
+DescriptivePolicy = Literal["reprocrowd-descriptive/2", "reprocrowd-descriptive/1"]
 DescriptiveTaxonomy = Literal["cummins-elson-devito-2026"]
 
 MAX_CITED_LINES = 200
@@ -393,7 +393,7 @@ class DescriptiveCoverage(Model):
 class DescriptiveBasis(Model):
     """Inputs and quote-redistribution policy this check was generated from; any drift makes descriptive.json stale."""
 
-    policy: DescriptivePolicy = "reprocrowd-descriptive/1"
+    policy: DescriptivePolicy = "reprocrowd-descriptive/2"
     track: Literal["original_code"] = "original_code"
     paper_sha256: str = Field(description="canonical digest of the paper sources (extractions or text fulltexts) inspected")
     code_sha256: str = Field(description="canonical digest of the sorted (path, sha256) set of inspected scripts plus omitted (path, reason) pairs")
@@ -419,7 +419,7 @@ class Descriptive(Model):
     """descriptive.json: opt-in Track A descriptive reproducibility check (paper narrative vs authors' scripts)."""
 
     schema_version: Literal["1.0"] = "1.0"
-    policy: DescriptivePolicy = "reprocrowd-descriptive/1"
+    policy: DescriptivePolicy = "reprocrowd-descriptive/2"
     taxonomy: DescriptiveTaxonomy = "cummins-elson-devito-2026"
     advisory_notice: str = ADVISORY_NOTICE
     basis: DescriptiveBasis

@@ -105,7 +105,7 @@ def test_pre_report_never_run_track_a_and_later_report(client, tmp_path, monkeyp
     """PUT /descriptive works on a never-run Track A package without original_code.json or report.html,
     and a subsequent PUT /report automatically embeds it."""
     _add_fake_profiles(monkeypatch)
-    _, root, p = _create_track_a_fixture_pkg(client, tmp_path, "never-run")
+    pkg_id, root, p = _create_track_a_fixture_pkg(client, tmp_path, "never-run")
 
     # Absent before running
     problem(client.get(p + "/descriptive"), 404, "not_found")
@@ -126,7 +126,11 @@ def test_pre_report_never_run_track_a_and_later_report(client, tmp_path, monkeyp
     view = r.json()
     assert view["stale"] is False and view["stale_reason"] is None and view["in_report"] is False
     d = view["descriptive"]
-    assert d["policy"] == "reprocrowd-descriptive/1"
+    assert d["policy"] == d["basis"]["policy"] == "reprocrowd-descriptive/2"
+    old = descriptive.load(Package(pkg_id, root))
+    old.policy = old.basis.policy = "reprocrowd-descriptive/1"
+    stale, reason = descriptive.staleness(Package(pkg_id, root), old)
+    assert stale and "policy changed" in reason
     assert d["taxonomy"] == "cummins-elson-devito-2026"
     assert d["basis"]["code_quotes"] == "withheld"
     assert d["coverage"]["complete"] is True
@@ -543,13 +547,13 @@ def test_cli_descriptive_commands(client, tmp_path, monkeypatch):
     assert r_prev.exit_code == 0 and "inputs/analysis.R" in r_prev.output
 
     r_run = runner.invoke(cli.app, ["descriptive", "run", pkg_id, "--profile", "desc-ok"])
-    assert r_run.exit_code == 0 and "reprocrowd-descriptive/1" in r_run.output
+    assert r_run.exit_code == 0 and "reprocrowd-descriptive/2" in r_run.output
 
     r_show = runner.invoke(cli.app, ["descriptive", "show", pkg_id])
     assert r_show.exit_code == 0 and "D01 (differs [variable, inference])" in r_show.output and "C01" in r_show.output
 
     r_json = runner.invoke(cli.app, ["descriptive", "show", pkg_id, "--json"])
-    assert r_json.exit_code == 0 and json.loads(r_json.output)["descriptive"]["policy"] == "reprocrowd-descriptive/1"
+    assert r_json.exit_code == 0 and json.loads(r_json.output)["descriptive"]["policy"] == "reprocrowd-descriptive/2"
 
     r_rm = runner.invoke(cli.app, ["descriptive", "rm", pkg_id])
     assert r_rm.exit_code == 0

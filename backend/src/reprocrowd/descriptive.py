@@ -540,6 +540,8 @@ def staleness(pkg: Package, saved: Descriptive | None = None) -> tuple[bool, str
     if same_basis(saved.basis, current):
         return False, None
     reasons: list[str] = []
+    if saved.basis.policy != current.policy:
+        reasons.append("the evidence checking policy changed")
     if saved.basis.paper_sha256 != current.paper_sha256:
         reasons.append("paper text or extractions changed")
     if saved.basis.code_sha256 != current.code_sha256:

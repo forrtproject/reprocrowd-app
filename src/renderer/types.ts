@@ -345,10 +345,10 @@ export interface ScopeNote {
 }
 export interface Interpretation {
   schema_version: "1.0";
-  policy: "reprocrowd-interpretation/1";
+  policy: "reprocrowd-interpretation/2" | "reprocrowd-interpretation/1";
   advisory_notice: string;
   basis: {
-    policy: "reprocrowd-interpretation/1";
+    policy: "reprocrowd-interpretation/2" | "reprocrowd-interpretation/1";
     track: PackageTrack | null;
     results_schema_sha256: string | null;
     results_sha256: string | null;

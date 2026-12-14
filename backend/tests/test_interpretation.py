@@ -87,7 +87,13 @@ def test_track_b_interpretation_lifecycle_isolation_and_archive(client, pkg, tmp
     view = r.json()
     assert view["stale"] is False and view["stale_reason"] is None
     it = view["interpretation"]
-    assert it["policy"] == "reprocrowd-interpretation/1"
+    assert it["policy"] == it["basis"]["policy"] == "reprocrowd-interpretation/2"
+    from reprocrowd import interpretation as assessment
+    from reprocrowd.package import Package
+    old = assessment.load(Package(pkg, root))
+    old.policy = old.basis.policy = "reprocrowd-interpretation/1"
+    stale, reason = assessment.staleness(Package(pkg, root), old)
+    assert stale and "policy changed" in reason
     assert it["overall_assessment"] == "conclusions_supported_with_caveats"
     assert it["claim_assessments"][0]["deterministic_statuses"] == {"T001": "match"}
     assert it["false_assurance_flags"][0]["deterministic_statuses"] == {"T002": "match"}
@@ -255,7 +261,7 @@ def test_interpretation_cli_commands(client, pkg, monkeypatch):
 
     show_json = runner.invoke(cli.app, ["interpret", "show", pkg, "--json"])
     assert show_json.exit_code == 0, show_json.output
-    assert json.loads(show_json.stdout)["interpretation"]["policy"] == "reprocrowd-interpretation/1"
+    assert json.loads(show_json.stdout)["interpretation"]["policy"] == "reprocrowd-interpretation/2"
 
     rm_res = runner.invoke(cli.app, ["interpret", "rm", pkg])
     assert rm_res.exit_code == 0, rm_res.output
@@ -577,3 +583,50 @@ def test_cited_line_ranges_are_checked_line_by_line():
     huge = _evidence_errors("e", [EvidenceExcerpt(source="script", locator="L1-L999999999999999999999", quote="x")], parts, set())
     assert huge and "more than 200" in huge[0]  # counted, not expanded
     assert not _evidence_errors("e", [EvidenceExcerpt(source="script", locator="analysis.py:L5-L9", quote="x")], parts, set())
+
+
+def test_shortened_quotes_preserve_order_and_do_not_reuse_text():
+    from reprocrowd.grounding import is_verbatim
+
+    text = "Treatment group outperformed control group"
+    assert not is_verbatim("Control group … outperformed … treatment group", text)
+    assert not is_verbatim("Treatment group … treatment group", text)
+    assert not is_verbatim("Treatment group … group outperformed", text)
+    assert is_verbatim("Treatment   GROUP ... control group", text)
+    assert is_verbatim("Treatment group … treatment group", text + " and another treatment group")
+    assert is_verbatim("pre-test … “follow-up”", 'Pre–test and "follow-up"')
+
+
+def test_citations_use_only_sent_fields_and_cells_under_both_caps(client, pkg, monkeypatch):
+    from reprocrowd import interpretation, report
+    from reprocrowd.package import Package
+    from reprocrowd.schemas.interpretation import EvidenceExcerpt
+
+    root, _ = _track_b_with_report(client, pkg)
+    package = Package(pkg, root)
+    cmp, _ = report.recorded(package)
+    before = _sha(root / "comparison.json")
+    marker = "Unique unsent observation"
+
+    def check(tid):
+        for cap in ("_TARGETS_BUDGET", "_CONTEXT_BUDGET"):
+            with monkeypatch.context() as patch:
+                patch.setattr(interpretation, "_TARGETS_BUDGET", 200_000)
+                patch.setattr(interpretation, cap, 60_000)
+                text, _, parts = interpretation.build_context(package, cmp, None)
+                assert f"- **{tid}**" in text and marker not in text
+                assert marker not in parts["comparison"]
+                evidence = [EvidenceExcerpt(source="comparison", locator=tid, quote=q)
+                            for q in (marker, f"**{tid}**")]
+                assert [e.verbatim for e in interpretation._cite(package, evidence, parts)] == [False, True]
+
+    cmp.rows[0].note = "a" * 35_000 + marker + "a" * 35_000
+    check("T001")
+    cmp.rows[0].note = None
+    table = cmp.rows[2]
+    table.note = "a" * 35_000
+    cell = table.cells[-1][-1]
+    cell.status = "deviation"
+    cell.reproduced = marker + "b" * 35_000
+    check("T003")
+    assert _sha(root / "comparison.json") == before

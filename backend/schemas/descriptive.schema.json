@@ -145,8 +145,11 @@
       "description": "Inputs and quote-redistribution policy this check was generated from; any drift makes descriptive.json stale.",
       "properties": {
         "policy": {
-          "const": "reprocrowd-descriptive/1",
-          "default": "reprocrowd-descriptive/1",
+          "default": "reprocrowd-descriptive/2",
+          "enum": [
+            "reprocrowd-descriptive/2",
+            "reprocrowd-descriptive/1"
+          ],
           "title": "Policy",
           "type": "string"
         },
@@ -598,8 +601,11 @@
       "type": "string"
     },
     "policy": {
-      "const": "reprocrowd-descriptive/1",
-      "default": "reprocrowd-descriptive/1",
+      "default": "reprocrowd-descriptive/2",
+      "enum": [
+        "reprocrowd-descriptive/2",
+        "reprocrowd-descriptive/1"
+      ],
       "title": "Policy",
       "type": "string"
     },

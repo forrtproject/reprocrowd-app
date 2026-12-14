@@ -15,7 +15,7 @@ from pydantic import Field
 from .common import Model
 from .curation import Ref
 
-InterpretationPolicy = Literal["reprocrowd-interpretation/1"]
+InterpretationPolicy = Literal["reprocrowd-interpretation/2", "reprocrowd-interpretation/1"]
 
 ADVISORY_NOTICE = (
     "Opt-in LLM-assisted interpretive assessment grounded in cited evidence from this package. "
@@ -234,7 +234,7 @@ class ScopeNote(ScopeNoteLlm):
 class InterpretationBasis(Model):
     """Deterministic artifacts this interpretation was generated from; any drift makes the interpretation stale."""
 
-    policy: InterpretationPolicy = "reprocrowd-interpretation/1"
+    policy: InterpretationPolicy = "reprocrowd-interpretation/2"
     track: Literal["recreation", "original_code"] | None = None
     results_schema_sha256: str | None = None
     results_sha256: str | None = None
@@ -268,7 +268,7 @@ class Interpretation(Model):
     """interpretation.json: opt-in LLM-assisted interpretive assessment layered on top of deterministic results."""
 
     schema_version: Literal["1.0"] = "1.0"
-    policy: InterpretationPolicy = "reprocrowd-interpretation/1"
+    policy: InterpretationPolicy = "reprocrowd-interpretation/2"
     advisory_notice: str = ADVISORY_NOTICE
     basis: InterpretationBasis
     provenance: InterpretationProvenance

@@ -245,8 +245,11 @@
       "description": "Deterministic artifacts this interpretation was generated from; any drift makes the interpretation stale.",
       "properties": {
         "policy": {
-          "const": "reprocrowd-interpretation/1",
-          "default": "reprocrowd-interpretation/1",
+          "default": "reprocrowd-interpretation/2",
+          "enum": [
+            "reprocrowd-interpretation/2",
+            "reprocrowd-interpretation/1"
+          ],
           "title": "Policy",
           "type": "string"
         },
@@ -635,8 +638,11 @@
       "type": "string"
     },
     "policy": {
-      "const": "reprocrowd-interpretation/1",
-      "default": "reprocrowd-interpretation/1",
+      "default": "reprocrowd-interpretation/2",
+      "enum": [
+        "reprocrowd-interpretation/2",
+        "reprocrowd-interpretation/1"
+      ],
       "title": "Policy",
       "type": "string"
     },
