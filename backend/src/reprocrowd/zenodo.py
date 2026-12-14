@@ -345,7 +345,7 @@ def metadata(p: Prepared, creators: list[ZenodoCreator], note: str, excluded: li
         f"{based}</p>",
         outcome,
         f"<p><b>{'Exploratory comparison (separate from the verdict)' if v else 'Result'}:</b> {summary.get('match', 0)} of {total} match "
-        f"({'numbers at printed precision' if p.cmp.settings.rounding == 'reported' else f'numbers rounded to {p.cmp.settings.rounding} decimals'}; text exactly); "
+        f"({'numbers at printed precision' if p.cmp.settings.rounding == 'reported' else f'numbers rounded to {p.cmp.settings.rounding} decimals'}; text ignoring case and extra whitespace); "
         f"{summary.get('within', 0)} more within {p.cmp.settings.threshold}% (exploratory). "
         f"Policy {p.cmp.policy}, rounding {p.cmp.rounding_mode}. "
         f"({', '.join(f'{escape(k)}: {v}' for k, v in summary.items())}).</p>" if total else "",

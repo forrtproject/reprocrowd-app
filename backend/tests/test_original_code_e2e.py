@@ -87,7 +87,7 @@ def test_reproduced_original_report_and_archive(confined, pkg_a, tmp_path):
                               "artifact_sha256": c["artifact_sha256"], "copied_from_workspace": False, "provenance": "unmodified_author_code"}]
     assert confined.get(url + "/evidence").json()["verdict_summary"]["counts"] == v["counts"]
     html = pkg_a.path("report.html").read_text()
-    for text in ("Verdict</h2>", "Reproduced (unmodified author code)", "Exploratory comparison", "Entrypoints", "unmodified author code", "Environment"):
+    for text in ("Verdict</h2>", "Reproduced (unmodified author code)", "Exploratory comparison", "text ignoring case and extra whitespace", "Entrypoints", "unmodified author code", "Environment"):
         assert text in html
     assert "analysis_plan.json is missing" not in html and "Analysis plan" not in html and str(tmp_path) not in html
     first = confined.put(url + "/archive")

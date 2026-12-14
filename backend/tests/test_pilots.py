@@ -359,7 +359,7 @@ def test_anyone_submits_through_a_fork_and_the_action_copies_each_run(client, pk
     assert not rel["draft"] and "v1" in rel["name"] and rel["tag_name"] == v1["tag"]
     assert {a["name"]: a["digest"] for a in rel["assets"]} == {a["name"]: a["digest"] for a in fork_rel["assets"]}
     assert {l["name"] for l in gh.issues[0]["labels"]} == {"reprocrowd-pilot", "unreviewed", "synthetic"}
-    assert "### Latest run: v1" in gh.issues[0]["body"] and "3 of 3 match (numbers at printed precision; text exactly)" in gh.issues[0]["body"]
+    assert "### Latest run: v1" in gh.issues[0]["body"] and "3 of 3 match (numbers at printed precision; text ignoring case and extra whitespace)" in gh.issues[0]["body"]
     listed = client.get(P + "/pilots").json()
     assert listed[0]["status"] == "published" and listed[0]["version"] == 1 and listed[0]["release_url"].endswith(v1["tag"])
     assert listed[0]["assets"][0]["url"].startswith(f"https://github.test/{REPO}/releases/download/")

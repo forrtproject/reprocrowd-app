@@ -115,7 +115,9 @@ def decide_claim(f: ClaimFacts) -> Decision:
         return Decision("verified_within_rounding", 8, "Equal at the printed precision.", basis=f.basis)
     if f.row == "match" and f.basis == "categorical_predicate":
         return Decision("verified", 8, "The reviewed predicate matches the reported category.", basis=f.basis)
-    if f.row == "match" and f.basis in ("exact", "bound_satisfied", "categorical_exact"):
+    if f.row == "match" and f.basis == "categorical_exact":
+        return Decision("verified", 8, "Text matches ignoring case and extra whitespace.", basis=f.basis)
+    if f.row == "match" and f.basis in ("exact", "bound_satisfied"):
         return Decision("verified", 8, "The stated bound is satisfied." if f.basis == "bound_satisfied" else "Equal to the printed value.", basis=f.basis)
     return blocked(3, "unverified_extraction", "The comparison has no usable basis.")
 

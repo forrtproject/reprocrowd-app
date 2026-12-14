@@ -332,3 +332,12 @@ def test_output_thresholds_are_not_measurements(observed):
     assert row(".05", "<.05").status == "unparsable"
     assert row("<.05", ".01").status == "match"
     assert result.model_validate(result.model_dump() | {"policy": "reprocrowd-compare/4"}).policy.endswith("/4")
+
+
+@pytest.mark.parametrize("value,status", [("  YeS    indeed ", "match"), (" Yes instead ", "deviation")])
+def test_text_normalization_in_categories_and_table_cells(value, status):
+    props = dict(description="label", unreferenced=True, note="fixture")
+    targets = [Target(id="T001", type="categorical", expected="yes indeed", **props),
+               Target(id="T002", type="table", expected=[["yes indeed"]], **props)]
+    result = compare(targets, {"results": [{"id": "T001", "value": value}, {"id": "T002", "table": [[value]]}]}, CompareSettings())
+    assert result.summary == {status: 2}
