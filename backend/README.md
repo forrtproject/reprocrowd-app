@@ -38,6 +38,7 @@ rc script status phacking                        # markers left
 rc check phacking                                # run static code and portability checks
 rc run phacking --runs 2                         # run the master script (repeat for repeatability check)
 rc evidence phacking --json                      # local execution evidence, changed files, source refs
+rc usage phacking --json                         # measured Codex or OpenCode tokens per call and total, including retries
 rc compare phacking                              # reproduced vs. expected, per target
 rc coordinates phacking                          # what each full text locates on the PDF
 rc figures phacking                              # original figures: as published, cropped, or full page
@@ -57,6 +58,7 @@ rc original-code install-deps orig --r car@3.1-2 --r-forge carEx   # install an 
 rc repairs list orig                             # review proposed portability/code repairs
 rc figures attest orig T005 --verdict match --by "Doe, Jane"   # record visual figure attestation
 rc verdict orig                                  # deterministic Track A verdict
+rc descriptive run orig                          # optional LLM-assisted descriptive reproducibility check (paper vs code)
 ```
 
 ### Automated workflow

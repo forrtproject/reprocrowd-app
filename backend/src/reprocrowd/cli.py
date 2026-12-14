@@ -7,6 +7,7 @@ token: --token / $REPROCROWD_TOKEN.
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 import time
@@ -580,6 +581,26 @@ def check_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="machin
             typer.echo(f"    -> {f['suggestion']}")
 
 
+@app.command("usage")
+def usage_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="per-call usage and measured totals")):
+    """Count Codex and OpenCode tokens in retained package logs, including retries."""
+    data = call("GET", f"/packages/{pkg}/usage")
+    if json_:
+        out(data)
+        return
+
+    def counts(u):
+        if not u:
+            return "unmeasured"
+        cached = u["cached_input_tokens"]
+        return (f"{u['total_tokens']:,} total ({u['input_tokens']:,} input, "
+                f"{'unknown' if cached is None else format(cached, ',')} cached, {u['output_tokens']:,} output)")
+
+    for row in data["calls"]:
+        typer.echo(f"{row['id']}  {row['stage']}  {row['model'] or row['profile']}  {row['status']}  {counts(row['usage'])}")
+    typer.echo(f"Measured tokens  {counts(data['totals'])}  |  {data['unmeasured']} unmeasured calls")
+
+
 @app.command("evidence")
 def evidence_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="machine-readable process evidence")):
     data = call("GET", f"/packages/{pkg}/evidence")
@@ -597,11 +618,19 @@ def evidence_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="mac
         typer.echo(f"Added since run: {', '.join(data['added_since_run']) or 'none'}; targets: {len(data['targets'])} (process-level evidence)")
 
 
+def _comparison_options(rounding: str, threshold: float) -> dict:
+    if rounding != "reported" and rounding not in {str(n) for n in range(11)}:
+        raise typer.BadParameter('use "reported" or a number of decimals from 0 to 10', param_hint="--rounding")
+    if not math.isfinite(threshold) or threshold < 0:
+        raise typer.BadParameter("use a finite, non-negative percentage", param_hint="--threshold")
+    return {"rounding": rounding if rounding == "reported" else int(rounding), "threshold": threshold}
+
+
 @app.command("compare")
-def compare_cmd(pkg: str, rounding: str = typer.Option("reported", help='"reported" or a number of decimals'),
+def compare_cmd(pkg: str, rounding: str = typer.Option("reported", help='"reported" or 0–10 decimals'),
                 threshold: float = typer.Option(5, help="% deviation counted as within tolerance"), as_json: bool = typer.Option(False, "--json")):
     """Compare the reproduced results with the targets."""
-    c = call("GET", f"/packages/{pkg}/comparison", params={"rounding": rounding, "threshold": threshold})
+    c = call("GET", f"/packages/{pkg}/comparison", params=_comparison_options(rounding, threshold))
     if as_json:
         out(c)
         return
@@ -878,10 +907,10 @@ def coordinates_cmd(pkg: str):
 
 
 @app.command("report")
-def report_cmd(pkg: str, rounding: str = typer.Option("reported", help='"reported" or a number of decimals'), threshold: float = 5,
+def report_cmd(pkg: str, rounding: str = typer.Option("reported", help='"reported" or 0–10 decimals'), threshold: float = 5,
                open_: bool = typer.Option(False, "--open", help="open report.html in the browser")):
     """Create the report (report.html, comparison.json; original code: also verdict.json)."""
-    r = call("PUT", f"/packages/{pkg}/report", {"rounding": rounding if rounding == "reported" else int(rounding), "threshold": threshold})
+    r = call("PUT", f"/packages/{pkg}/report", _comparison_options(rounding, threshold))
     out(r)
     if open_:
         import webbrowser
@@ -946,6 +975,68 @@ def interpret_show(pkg: str, as_json: bool = typer.Option(False, "--json", help=
 def interpret_rm(pkg: str):
     """Remove interpretation.json and refresh report.html without it."""
     out(call("DELETE", f"/packages/{pkg}/interpretation"))
+
+
+desc_cli = typer.Typer(
+    help="Opt-in Track A descriptive reproducibility check (does the authors' code do what the paper says?).",
+    no_args_is_help=True,
+)
+app.add_typer(desc_cli, name="descriptive")
+
+
+@desc_cli.command("run")
+def descriptive_run(pkg: str, profile: Optional[str] = typer.Option(None, help="LLM profile (rc profiles)"),
+                    model: Optional[str] = typer.Option(None, help="override the profile's model"),
+                    instructions: str = "", prompt_file: Optional[Path] = typer.Option(None, help="custom prompt template ('-' = stdin)")):
+    """Run or replace the Track A descriptive reproducibility check (descriptive.json) and update report.html if current."""
+    body = {"profile": profile, "model": model, "instructions": instructions, "prompt": read_text(prompt_file)}
+    out(call("PUT", f"/packages/{pkg}/descriptive", body, timeout=LLM_TIMEOUT))
+
+
+@desc_cli.command("preview")
+def descriptive_preview(pkg: str, profile: Optional[str] = typer.Option(None, help="LLM profile (rc profiles)"),
+                        model: Optional[str] = typer.Option(None, help="override the profile's model"),
+                        instructions: str = "", prompt_file: Optional[Path] = typer.Option(None, help="custom prompt template ('-' = stdin)")):
+    """Show the prompt and command for the descriptive reproducibility check without calling an LLM."""
+    body = {"profile": profile, "model": model, "instructions": instructions, "prompt": read_text(prompt_file)}
+    out(call("POST", f"/packages/{pkg}/descriptive:preview", body))
+
+
+@desc_cli.command("show")
+def descriptive_show(pkg: str, as_json: bool = typer.Option(False, "--json", help="full JSON response")):
+    """Show the stored Track A descriptive reproducibility check."""
+    data = call("GET", f"/packages/{pkg}/descriptive")
+    if as_json:
+        out(data)
+        return
+    d = data["descriptive"]
+    if data.get("stale"):
+        typer.echo(f"WARNING: STALE — {data.get('stale_reason')}", err=True)
+    if not data.get("in_report"):
+        typer.echo("Note: not yet included in report.html (create or regenerate the report to include it).", err=True)
+    c = d["counts"]
+    typer.echo(
+        f"Descriptive check ({d['provenance']['profile']} / {d['provenance']['model'] or 'default'} · code quotes {d['basis']['code_quotes']}): "
+        f"{c['consistent']} consistent, {c['differs']} differs, {c['not_found_in_code']} not found, {c['unclear']} unclear; "
+        f"{len(d['code_only'])} in code only"
+    )
+    typer.echo(d["summary"])
+    if d["reported_analyses"]:
+        typer.echo("\nReported analyses:")
+        for a in d["reported_analyses"]:
+            dims = f" [{', '.join(a['differing_dimensions'])}]" if a["differing_dimensions"] else ""
+            typer.echo(f"  - {a['id']} ({a['status']}{dims}): {a['title']}")
+    if d["code_only"]:
+        typer.echo("\nIn code only:")
+        for item in d["code_only"]:
+            dim = f", {item['dimension']}" if item.get("dimension") else ""
+            typer.echo(f"  - {item['id']} ({item['kind']}{dim}): {item['title']}")
+
+
+@desc_cli.command("rm")
+def descriptive_rm(pkg: str):
+    """Remove descriptive.json and strip it from report.html."""
+    out(call("DELETE", f"/packages/{pkg}/descriptive"))
 
 
 @app.command("archive")

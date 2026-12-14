@@ -1,0 +1,242 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/repairs.schema.json",
+  "title": "RepairsFile (repairs.json (local only, never archived))",
+  "$defs": {
+    "LineEdit": {
+      "additionalProperties": false,
+      "description": "Replaces lines ``start_line``–``end_line`` (1-based, inclusive, of the unpatched file).",
+      "properties": {
+        "start_line": {
+          "minimum": 1,
+          "title": "Start Line",
+          "type": "integer"
+        },
+        "end_line": {
+          "minimum": 1,
+          "title": "End Line",
+          "type": "integer"
+        },
+        "expected_lines": {
+          "description": "the lines now there, without line ends",
+          "items": {
+            "type": "string"
+          },
+          "title": "Expected Lines",
+          "type": "array"
+        },
+        "replacement_lines": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Replacement Lines",
+          "type": "array"
+        }
+      },
+      "required": [
+        "start_line",
+        "end_line",
+        "expected_lines",
+        "replacement_lines"
+      ],
+      "title": "LineEdit",
+      "type": "object"
+    },
+    "RepairPatch": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^P\\d{2,}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "target_file": {
+          "description": "package-relative path of the author's file; the file itself is never changed",
+          "title": "Target File",
+          "type": "string"
+        },
+        "file_sha256": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "File Sha256",
+          "type": "string"
+        },
+        "bundle_fingerprint": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Bundle Fingerprint",
+          "type": "string"
+        },
+        "working_dir": {
+          "default": ".",
+          "title": "Working Dir",
+          "type": "string"
+        },
+        "target_input_resource": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "path_portability: name of the input the new path points to",
+          "title": "Target Input Resource"
+        },
+        "target_input_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target Input Sha256"
+        },
+        "edits": {
+          "items": {
+            "$ref": "#/$defs/LineEdit"
+          },
+          "minItems": 1,
+          "title": "Edits",
+          "type": "array"
+        },
+        "category": {
+          "enum": [
+            "path_portability",
+            "encoding",
+            "non_interactive",
+            "output_dir_creation",
+            "dependency_compat",
+            "bugfix",
+            "seed_added",
+            "estimator_change",
+            "data_filter_change",
+            "dependency_substitution"
+          ],
+          "title": "Category",
+          "type": "string"
+        },
+        "output_changing": {
+          "title": "Output Changing",
+          "type": "boolean"
+        },
+        "resulting_sha256": {
+          "description": "the file with this patch alone",
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Resulting Sha256",
+          "type": "string"
+        },
+        "plan_fingerprint": {
+          "description": "hash of everything the approval covers",
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Plan Fingerprint",
+          "type": "string"
+        },
+        "composed_plan_fingerprint": {
+          "anyOf": [
+            {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "hash of all patches to the file together (the approved ones and this one)",
+          "title": "Composed Plan Fingerprint"
+        },
+        "rationale": {
+          "minLength": 1,
+          "title": "Rationale",
+          "type": "string"
+        },
+        "status": {
+          "default": "proposed",
+          "enum": [
+            "proposed",
+            "approved",
+            "rejected",
+            "superseded"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "attested_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Attested By"
+        },
+        "attested_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Attested At"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "target_file",
+        "file_sha256",
+        "bundle_fingerprint",
+        "edits",
+        "category",
+        "output_changing",
+        "resulting_sha256",
+        "plan_fingerprint",
+        "rationale",
+        "created_at"
+      ],
+      "title": "RepairPatch",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "repairs.json (local; never archived)",
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "patches": {
+      "items": {
+        "$ref": "#/$defs/RepairPatch"
+      },
+      "title": "Patches",
+      "type": "array"
+    },
+    "last_patch": {
+      "default": 0,
+      "description": "highest patch number ever issued",
+      "minimum": 0,
+      "title": "Last Patch",
+      "type": "integer"
+    }
+  },
+  "type": "object"
+}

@@ -67,6 +67,16 @@
     "EntrypointSpec": {
       "additionalProperties": false,
       "description": "A script to run: the authors' own, or (``ported_from``) a translation of one whose runtime isn't available, kept under\nports/. The four ``port_approved_*``/``port_*sha256`` fields are the server's: only POST …/ports/{id}:approve sets them, and\nsaving the configuration keeps them only while the translation, the original and the rationale are the approved ones.",
+      "if": {
+        "properties": {
+          "ported_from": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ported_from"
+        ]
+      },
       "properties": {
         "id": {
           "pattern": "^E\\d{2,}$",
@@ -216,12 +226,33 @@
         "path",
         "runner"
       ],
+      "then": {
+        "properties": {
+          "port_rationale": {
+            "pattern": "\\S",
+            "type": "string"
+          }
+        },
+        "required": [
+          "port_rationale"
+        ]
+      },
       "title": "EntrypointSpec",
       "type": "object"
     },
     "ExtractionMapping": {
       "additionalProperties": false,
       "description": "How to extract a target from an entrypoint's output using selectors or a fixed predicate.",
+      "if": {
+        "properties": {
+          "specification_status": {
+            "const": "different"
+          }
+        },
+        "required": [
+          "specification_status"
+        ]
+      },
       "properties": {
         "target_id": {
           "title": "Target Id",
@@ -377,6 +408,17 @@
         "kind",
         "selector"
       ],
+      "then": {
+        "properties": {
+          "specification_note": {
+            "pattern": "\\S",
+            "type": "string"
+          }
+        },
+        "required": [
+          "specification_note"
+        ]
+      },
       "title": "ExtractionMapping",
       "type": "object"
     },

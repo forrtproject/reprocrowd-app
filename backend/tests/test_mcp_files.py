@@ -81,3 +81,39 @@ def test_special_files_and_malformed_requests(tmp_path):
     replies = [json.loads(line) for line in out]
     assert [(r["id"], r.get("error", {}).get("code")) for r in replies] == [(1, -32602), (2, None), (None, -32600), (None, -32700), (3, None)]
     assert replies[1]["result"]["isError"] and replies[4]["result"] == {}  # a tool error, then the server still answers
+
+
+def test_edit_master_is_opt_in_and_confined(tmp_path):
+    def write(path, master="analysis.R"):
+        args = {"name": "write_script", "arguments": {"path": path, "content": "print(1)\n"}}
+        return handle(tmp_path, {"method": "tools/call", "id": 1, "params": args}, master)["result"].get("isError", False)
+
+    assert write("analysis.R", "")
+    assert not write("analysis.R") and not write("install.R")
+    for name in ("analysis.R", "install.R"):
+        assert (tmp_path / name).read_text() == "print(1)\n"
+    for path in ("analysis.py", "../analysis.R", "inputs/analysis.R", ".git/config", "outputs/results.json"):
+        assert write(path)
+    outside = tmp_path / "other"
+    outside.write_text("original")
+    (tmp_path / "analysis.R").unlink()
+    (tmp_path / "analysis.R").symlink_to(outside)
+    assert write("analysis.R") and outside.read_text() == "original"
+
+
+def test_pdf_reader_refuses_oversized_inputs(tmp_path):
+    import pytest
+    from reprocrowd.mcp_files import Refused, read
+
+    pdf = tmp_path / "large.pdf"
+    with pdf.open("wb") as stream:
+        stream.truncate(33 * 1024**2)
+    with pytest.raises(Refused, match="32 MiB"):
+        read(pdf, 1, 1)
+
+def test_pdf_pages_have_distinct_lines():
+    from types import SimpleNamespace
+    from reprocrowd.mcp_files import _pdf_lines
+
+    pages = [SimpleNamespace(extract_text=lambda: "first"), SimpleNamespace(extract_text=lambda: "second\n")]
+    assert list(_pdf_lines(pages)) == ["first\n", "second\n"]

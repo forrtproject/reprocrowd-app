@@ -8,6 +8,9 @@ async function load(file) {
   return import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`);
 }
 globalThis.window = { reprocrowd: {} };
+const { parseTableRows } = await load('src/renderer/repro/curation.ts');
+assert.throws(() => parseTableRows('\t\n\t'), /non-blank cell/);
+assert.deepEqual(parseTableRows('A\t1\n\t'), [['A', '1'], ['', '']]);
 const { modelCompatible } = await load('src/renderer/api.ts');
 const claude = { cli: 'claude', id: 'claude/sonnet' };
 const open = { cli: 'opencode', id: 'vendor/model' };

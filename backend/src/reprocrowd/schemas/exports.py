@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import ConfigDict, Field, model_serializer, model_validator
+from pydantic import ConfigDict, Field, StrictFloat, StrictInt, model_serializer, model_validator
 
 from .common import Identifier, Model
 from .curation import Ref, Target
@@ -52,10 +52,13 @@ class AnalysisPlan(Model):
     steps: list[PlanStep]
 
 
+OutputValue = StrictFloat | StrictInt | str | None
+
+
 class OutputResult(Model):
     id: str = Field(description="target id")
-    value: float | int | str | None = Field(default=None, description="number/categorical targets; unrounded")
-    table: list[list[str | float | int | None]] | None = Field(default=None, description="table targets; same layout as expected")
+    value: OutputValue = Field(default=None, description="number/categorical targets; unrounded")
+    table: list[list[OutputValue]] | None = Field(default=None, description="table targets; same layout as expected")
     unit: Literal["%", "proportion"] | None = Field(default=None, description="number targets reported in %: the scale of value")
     file: str | None = Field(default=None, description="figure targets: package-relative image path")
     step: str | None = Field(default=None, description="plan step that produced it")

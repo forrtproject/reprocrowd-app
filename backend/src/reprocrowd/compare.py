@@ -51,8 +51,10 @@ def _norm(s: Any) -> str:
 def _fmt(x: Any) -> str:
     if x is None:
         return "—"
-    if isinstance(x, float):
-        return str(int(x)) if x.is_integer() else f"{x:.8g}"
+    # Show the same decimal used for comparison. Eight significant digits
+    # can make a result just below a strict bound look equal to the bound.
+    if isinstance(x, float) and x.is_integer() and abs(x) < 2**53:
+        return str(int(x))
     return str(x)
 
 
@@ -173,6 +175,8 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
     if out is None:
         return CompareRow(**base, status="missing", reproduced_text="—")
     if t.type == "table":
+        if not any(cell.strip() for row in t.expected for cell in row):
+            return CompareRow(**base, status="missing", reproduced_text="No reported cells to compare")
         if out.table is None:
             return CompareRow(**base, status="missing", reproduced_text="—")
         cells, matched, total = _compare_table(t.expected, out.table, st, table_layout)
@@ -190,7 +194,8 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
     exponent = printed.quantum if t.printed is not None or t.decimals is None else -t.decimals
     used_exponent = exponent if st.rounding == "reported" else -st.rounding
     value = reproduced_decimal(out.value)
-    if (t.unit or "").strip().lower() in _PERCENT:
+    percent = (t.unit or "").strip().lower() in _PERCENT
+    if percent:
         if out.unit == "proportion":
             value *= 100
         elif out.unit is None and 0 < abs(value) <= 1:
@@ -198,10 +203,17 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
             base["note"] = f"{out.note}; {problem}" if out.note else problem
             return CompareRow(**base, status="unparsable", reproduced_text=_fmt(out.value))
     status, dev = compare_num(printed.value, value, t.comparator or "=", used_exponent, _threshold(t.description, st))
-    down, up = rounded_both(value, used_exponent)
-    rounded = f"{down:f}" if down == up else f"{down:f} or {up:f} (tie)"
-    suffix = "" if st.rounding == "reported" else f"; rounded to {st.rounding} decimals (setting)"
-    return CompareRow(**base, status=status, deviation=_finite(dev), reproduced_text=f"{rounded}  ({_fmt(out.value)}){suffix}",
+    if t.comparator in ("<", ">"):
+        # A rounded display can appear to violate a bound that the raw result satisfies.
+        observed = f"{_fmt(out.value)} (unrounded)"
+        if percent and out.unit == "proportion":
+            observed = f"{value}% ({_fmt(out.value)} as a proportion)"
+    else:
+        down, up = rounded_both(value, used_exponent)
+        rounded = f"{down:f}" if down == up else f"{down:f} or {up:f} (tie)"
+        suffix = "" if st.rounding == "reported" else f"; rounded to {st.rounding} decimals (setting)"
+        observed = f"{rounded}  ({_fmt(out.value)}){suffix}"
+    return CompareRow(**base, status=status, deviation=_finite(dev), reproduced_text=observed,
                       precision="printed" if t.printed is not None else "explicit" if t.decimals is not None else "inferred", quantum=exponent)
 
 

@@ -65,12 +65,12 @@ export class CodegenStep implements Step {
         <h3>Implement the master script</h3>
         ${ready ? "" : `<p class="warn">Create the master script in step 4 first.</p>`}
         <div class="gen-row">
-          <div><b>Your own editor</b><div class="hint">Opens the package folder in your code editor. AGENT_PROMPT.md tells a coding agent there what to implement; copy it into the agent's chat.</div></div>
+          <div><b>Your own editor</b><div class="hint">External editors can read the whole folder, including author scripts. Use a data-only package for independent work outside ReproCrowd.</div></div>
           <button id="rp-editor" ${ready ? "" : "disabled"}>Open in editor</button>
           <button id="rp-copy" ${ready ? "" : "disabled"}>Copy agent prompt</button>
         </div>
         <div class="gen-row gen-agent">
-          <div><b>Headless coding agent</b><div class="hint">Runs in the package folder without interaction and implements the TODO(LLM): markers. The package is committed to git before and after.</div>
+          <div><b>Headless coding agent</b><div class="hint">Implements the script using selected data and supporting files. Author scripts and archive containers are excluded even when execution is enabled.</div>
             <div class="form-row">
               <label>Profile <select id="rp-profile" ${running ? "disabled" : ""}>${this.profiles.map((p) => `<option value="${esc(p.name)}" ${p === profile ? "selected" : ""}>${esc(p.name)}: ${esc(p.model || "default")}${p.effort ? `, ${esc(p.effort)}` : ""}</option>`).join("")}</select></label>
               <label>Model <select id="rp-model" ${running ? "disabled" : ""}><option value="">(profile default)</option></select></label>

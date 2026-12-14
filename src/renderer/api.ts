@@ -2,7 +2,7 @@
 // bridge. Errors keep the backend's problem details (code, detail, extra members) so callers can react to specific
 // problems.
 import type {
-  AcquirePreview, AcquireResult, AttestationCreate, DependencyInstallScope, DiscoveryReport, EntrypointSpec, FigureAttestation,
+  AcquirePreview, AcquireResult, AttestationCreate, DependencyInstallScope, DescriptiveRequest, DescriptiveView, DiscoveryReport, EntrypointSpec, FigureAttestation,
   GithubPilot, InterpretationRequest, InterpretationView, OriginalCodeSpec, PackageSummary, PackageTrack, PackageVerdict, PortApproval, PromptPreview, RepairApproval, RepairPatch, RepairsFile, ResultsSchema, RunIsolationStatus,
   ZenodoDeposit,
 } from "./types";
@@ -182,6 +182,13 @@ export const pkg = {
   previewInterpretation: (req: InterpretationRequest = {}) => pkg.post<PromptPreview>("/interpretation:preview", req),
   runInterpretation: (req: InterpretationRequest = {}) => data(pkg.put<InterpretationView>("/interpretation", req)),
   deleteInterpretation: () => pkg.del("/interpretation"),
+  descriptive: () => pkg.get<DescriptiveView>("/descriptive").catch((e) => {
+    if (e instanceof ApiError && e.code === "not_found") return undefined;
+    throw e;
+  }),
+  previewDescriptive: (req: DescriptiveRequest = {}) => pkg.post<PromptPreview>("/descriptive:preview", req),
+  runDescriptive: (req: DescriptiveRequest = {}) => data(pkg.put<DescriptiveView>("/descriptive", req)),
+  deleteDescriptive: () => pkg.del("/descriptive"),
 };
 
 export const host = {

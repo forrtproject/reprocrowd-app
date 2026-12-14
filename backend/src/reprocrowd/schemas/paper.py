@@ -1,7 +1,7 @@
 """Source evidence distributed with a reproduction."""
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import ConfigDict, Field, model_validator
 
 from .common import Model
 from .curation import Ref
@@ -22,6 +22,11 @@ class PublishedPdf(Model):
 
 
 class PaperPassage(Ref):
+    model_config = ConfigDict(json_schema_extra={
+        "if": {"required": ["quote"], "properties": {"quote": {"type": "string"}}},
+        "then": {"required": ["pdf_page"], "properties": {"pdf_page": {"type": "integer"}}},
+    })
+
     kind: Literal["sentence", "figure", "table"]
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     targets: list[str]
@@ -38,6 +43,28 @@ class PaperPassage(Ref):
 
 class PaperEvidence(Model):
     """Cited passages and the status of the article PDF in a shareable archive."""
+
+    model_config = ConfigDict(json_schema_extra={
+        "allOf": [{
+            "if": {"properties": {"passages": {"contains": {
+                "required": ["quote"], "properties": {"quote": {"type": "string"}},
+            }}}},
+            "then": {"required": ["pdf"], "properties": {"pdf": {
+                "type": "object", "required": ["source_title", "source_authors"],
+                "properties": {
+                    "source_title": {"type": "string", "pattern": r"\S"},
+                    "source_authors": {"minItems": 1, "items": {"pattern": r"\S"}},
+                },
+            }}},
+        }],
+        "if": {"properties": {"access": {"const": "open"}}},
+        "then": {"required": ["pdf"], "properties": {"pdf": {"type": "object"}, "pdf_status": {"const": "annotated"}}},
+        "else": {"properties": {
+            "pdf": {"type": "null"},
+            "pdf_status": {"not": {"const": "annotated"}},
+            "passages": {"items": {"properties": {"pdf_page": {"type": "null"}}}},
+        }},
+    })
 
     policy: Literal["reprocrowd-paper-evidence/1"] = "reprocrowd-paper-evidence/1"
     access: Literal["open", "closed"]

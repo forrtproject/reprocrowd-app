@@ -692,7 +692,7 @@ export function parseTableRows(text: string): string[][] {
   const rows = lines
     .filter((l) => !(sep === "|" && /^[\s|:]*-[\s|:-]*$/.test(l))) // a Markdown header rule
     .map((l) => (sep === "," ? csvCells(l) : (sep === "|" ? l.trim().replace(/^\|/, "").replace(/\|$/, "") : l).split(sep)).map((c) => c.trim()));
-  if (!rows.length) throw new Error(`A table target needs at least one row. ${TABLE_HINT}`);
+  if (!rows.some((row) => row.some(Boolean))) throw new Error(`A table target needs at least one non-blank cell. ${TABLE_HINT}`);
   return rows;
 }
 

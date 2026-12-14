@@ -1,0 +1,705 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/interpretation.schema.json",
+  "title": "Interpretation (interpretation.json (opt-in LLM-assisted interpretive assessment))",
+  "$defs": {
+    "CitedEvidence": {
+      "additionalProperties": false,
+      "description": "Stored citation, checked by the backend against the context the model was sent.",
+      "properties": {
+        "source": {
+          "description": "which artifact this evidence comes from",
+          "enum": [
+            "paper",
+            "run_log",
+            "comparison",
+            "verdict",
+            "script",
+            "reproduction_notes",
+            "original_code",
+            "evidence"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "locator": {
+          "description": "concrete locator, e.g. 'T046', 'ex-paper:sec3.p2.s1', 'run.log:L12-L16', 'E01', 'REPRODUCTION-NOTES.txt'",
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Locator",
+          "type": "string"
+        },
+        "quote": {
+          "description": "concise verbatim excerpt or concrete observed value/diagnostic from the cited source",
+          "maxLength": 600,
+          "minLength": 1,
+          "title": "Quote",
+          "type": "string"
+        },
+        "verbatim": {
+          "description": "the quote appears word for word (ignoring case, spacing and quote marks; parts joined by '…') in the context sent to the model; false: a paraphrase or a combination, not checked against the source",
+          "title": "Verbatim",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "source",
+        "locator",
+        "quote",
+        "verbatim"
+      ],
+      "title": "CitedEvidence",
+      "type": "object"
+    },
+    "ClaimAssessment": {
+      "additionalProperties": false,
+      "description": "Stored claim assessment enriched with backend-recorded deterministic statuses.",
+      "properties": {
+        "title": {
+          "description": "short headline for this claim or group of related claims",
+          "maxLength": 240,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "target_ids": {
+          "description": "frozen target IDs covered by this assessment (must match results_schema.json)",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Target Ids",
+          "type": "array"
+        },
+        "reproducibility": {
+          "enum": [
+            "not_reproduced",
+            "blocked_or_unverifiable",
+            "reproduced_with_caveat",
+            "reproduced_minor_difference"
+          ],
+          "title": "Reproducibility",
+          "type": "string"
+        },
+        "category": {
+          "description": "primary root cause of the discrepancy, block, or caveat",
+          "enum": [
+            "genuine_numerical_discrepancy",
+            "blocked_missing_materials",
+            "blocked_environment_or_runtime",
+            "specification_or_implementation_difference",
+            "unit_or_label_mismatch",
+            "paper_reporting_error",
+            "minor_rounding_or_precision",
+            "unverified_or_incomplete_extraction"
+          ],
+          "title": "Category",
+          "type": "string"
+        },
+        "impact": {
+          "description": "whether this matters for the paper's reported scientific conclusions",
+          "enum": [
+            "material",
+            "qualifying",
+            "negligible",
+            "undetermined"
+          ],
+          "title": "Impact",
+          "type": "string"
+        },
+        "affects_headline_conclusion": {
+          "description": "true if this changes, undermines, or leaves unsupported a core headline claim of the paper",
+          "title": "Affects Headline Conclusion",
+          "type": "boolean"
+        },
+        "explanation": {
+          "description": "grounded explanation of why the claim did not reproduce or diverged, and why its impact is rated as above",
+          "maxLength": 2000,
+          "minLength": 1,
+          "title": "Explanation",
+          "type": "string"
+        },
+        "paper_refs": {
+          "description": "paper passages cited (extraction name + passage id)",
+          "items": {
+            "$ref": "#/$defs/Ref"
+          },
+          "title": "Paper Refs",
+          "type": "array"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/CitedEvidence"
+          },
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "deterministic_statuses": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "backend-populated map of target_id → recorded deterministic status (from comparison.json and/or verdict.json)",
+          "title": "Deterministic Statuses",
+          "type": "object"
+        }
+      },
+      "required": [
+        "title",
+        "target_ids",
+        "reproducibility",
+        "category",
+        "impact",
+        "affects_headline_conclusion",
+        "explanation",
+        "evidence"
+      ],
+      "title": "ClaimAssessment",
+      "type": "object"
+    },
+    "FalseAssuranceFlag": {
+      "additionalProperties": false,
+      "description": "Stored false-assurance caveat enriched with backend-recorded deterministic statuses.",
+      "properties": {
+        "title": {
+          "maxLength": 240,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "target_ids": {
+          "description": "frozen target IDs affected (must match results_schema.json)",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Target Ids",
+          "type": "array"
+        },
+        "issue_type": {
+          "enum": [
+            "unit_or_scale",
+            "estimator_or_method",
+            "contrast_or_label",
+            "variable_swap",
+            "scope_boundary",
+            "other"
+          ],
+          "title": "Issue Type",
+          "type": "string"
+        },
+        "impact": {
+          "enum": [
+            "material",
+            "qualifying",
+            "negligible",
+            "undetermined"
+          ],
+          "title": "Impact",
+          "type": "string"
+        },
+        "explanation": {
+          "description": "why the apparent numeric match/tolerance hides a meaningful caveat",
+          "maxLength": 2000,
+          "minLength": 1,
+          "title": "Explanation",
+          "type": "string"
+        },
+        "paper_refs": {
+          "items": {
+            "$ref": "#/$defs/Ref"
+          },
+          "title": "Paper Refs",
+          "type": "array"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/CitedEvidence"
+          },
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "deterministic_statuses": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "backend-populated map of target_id → recorded deterministic status",
+          "title": "Deterministic Statuses",
+          "type": "object"
+        }
+      },
+      "required": [
+        "title",
+        "target_ids",
+        "issue_type",
+        "impact",
+        "explanation",
+        "evidence"
+      ],
+      "title": "FalseAssuranceFlag",
+      "type": "object"
+    },
+    "InterpretationBasis": {
+      "additionalProperties": false,
+      "description": "Deterministic artifacts this interpretation was generated from; any drift makes the interpretation stale.",
+      "properties": {
+        "policy": {
+          "const": "reprocrowd-interpretation/1",
+          "default": "reprocrowd-interpretation/1",
+          "title": "Policy",
+          "type": "string"
+        },
+        "track": {
+          "anyOf": [
+            {
+              "enum": [
+                "recreation",
+                "original_code"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Track"
+        },
+        "results_schema_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Results Schema Sha256"
+        },
+        "results_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Results Sha256"
+        },
+        "comparison_content_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "canonical hash of comparison.json excluding basis timestamps",
+          "title": "Comparison Content Sha256"
+        },
+        "verdict_content_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "canonical hash of verdict.json excluding basis timestamps",
+          "title": "Verdict Content Sha256"
+        },
+        "original_code_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Original Code Sha256"
+        },
+        "attestations_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Attestations Sha256"
+        },
+        "run_job_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Run Job Id"
+        },
+        "compare_rounding": {
+          "anyOf": [
+            {
+              "const": "reported",
+              "type": "string"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Compare Rounding"
+        },
+        "compare_threshold": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Compare Threshold"
+        },
+        "context_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "hash of the evidence sent to the model (paper excerpts, targets, comparison, verdict, execution evidence, scripts, plan, log): any change to it makes the interpretation stale",
+          "title": "Context Sha256"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "created_at"
+      ],
+      "title": "InterpretationBasis",
+      "type": "object"
+    },
+    "InterpretationProvenance": {
+      "additionalProperties": false,
+      "description": "Which LLM profile, model, prompt template, and package files produced this interpretation.",
+      "properties": {
+        "llm_call_id": {
+          "description": "id under llm-calls/ for full prompt/output audit trail",
+          "title": "Llm Call Id",
+          "type": "string"
+        },
+        "profile": {
+          "title": "Profile",
+          "type": "string"
+        },
+        "model": {
+          "title": "Model",
+          "type": "string"
+        },
+        "effort": {
+          "title": "Effort",
+          "type": "string"
+        },
+        "template": {
+          "enum": [
+            "default",
+            "custom"
+          ],
+          "title": "Template",
+          "type": "string"
+        },
+        "instructions": {
+          "default": "",
+          "title": "Instructions",
+          "type": "string"
+        },
+        "generated_at": {
+          "format": "date-time",
+          "title": "Generated At",
+          "type": "string"
+        },
+        "duration_ms": {
+          "minimum": 0,
+          "title": "Duration Ms",
+          "type": "integer"
+        },
+        "sources_consulted": {
+          "description": "package-relative files included in the prompt context",
+          "items": {
+            "type": "string"
+          },
+          "title": "Sources Consulted",
+          "type": "array"
+        }
+      },
+      "required": [
+        "llm_call_id",
+        "profile",
+        "model",
+        "effort",
+        "template",
+        "generated_at",
+        "duration_ms"
+      ],
+      "title": "InterpretationProvenance",
+      "type": "object"
+    },
+    "PaperErrorCandidate": {
+      "additionalProperties": false,
+      "description": "Stored paper-error candidate enriched with backend-recorded deterministic statuses.",
+      "properties": {
+        "title": {
+          "maxLength": 240,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "target_ids": {
+          "description": "related frozen target IDs, if any",
+          "items": {
+            "type": "string"
+          },
+          "title": "Target Ids",
+          "type": "array"
+        },
+        "reported_in_paper": {
+          "description": "exact value or statement printed in the paper",
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Reported In Paper",
+          "type": "string"
+        },
+        "evidence_of_error": {
+          "description": "concrete internal contradiction or computational evidence (e.g. estimate outside paper's own CI, prose vs table mismatch, arithmetic impossibility)",
+          "maxLength": 2000,
+          "minLength": 1,
+          "title": "Evidence Of Error",
+          "type": "string"
+        },
+        "impact": {
+          "enum": [
+            "material",
+            "qualifying",
+            "negligible",
+            "undetermined"
+          ],
+          "title": "Impact",
+          "type": "string"
+        },
+        "paper_refs": {
+          "items": {
+            "$ref": "#/$defs/Ref"
+          },
+          "title": "Paper Refs",
+          "type": "array"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/CitedEvidence"
+          },
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "deterministic_statuses": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "backend-populated map of target_id → recorded deterministic status",
+          "title": "Deterministic Statuses",
+          "type": "object"
+        }
+      },
+      "required": [
+        "title",
+        "reported_in_paper",
+        "evidence_of_error",
+        "impact",
+        "evidence"
+      ],
+      "title": "PaperErrorCandidate",
+      "type": "object"
+    },
+    "Ref": {
+      "additionalProperties": false,
+      "description": "Points at one sentence, figure or table of an extraction.",
+      "properties": {
+        "extraction": {
+          "description": "resource name of the extraction, e.g. ex-grobid",
+          "title": "Extraction",
+          "type": "string"
+        },
+        "id": {
+          "description": "sentence (sec3.p2.s1, fig1.s1), figure (fig1) or table (tab1) id in that extraction",
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "extraction",
+        "id"
+      ],
+      "title": "Ref",
+      "type": "object"
+    },
+    "ScopeNote": {
+      "additionalProperties": false,
+      "description": "Stored scope/limitation note.",
+      "properties": {
+        "topic": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Topic",
+          "type": "string"
+        },
+        "summary": {
+          "maxLength": 1500,
+          "minLength": 1,
+          "title": "Summary",
+          "type": "string"
+        },
+        "impact": {
+          "enum": [
+            "material",
+            "qualifying",
+            "negligible",
+            "undetermined"
+          ],
+          "title": "Impact",
+          "type": "string"
+        },
+        "target_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Target Ids",
+          "type": "array"
+        },
+        "paper_refs": {
+          "items": {
+            "$ref": "#/$defs/Ref"
+          },
+          "title": "Paper Refs",
+          "type": "array"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/CitedEvidence"
+          },
+          "title": "Evidence",
+          "type": "array"
+        }
+      },
+      "required": [
+        "topic",
+        "summary",
+        "impact"
+      ],
+      "title": "ScopeNote",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "interpretation.json: opt-in LLM-assisted interpretive assessment layered on top of deterministic results.",
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "policy": {
+      "const": "reprocrowd-interpretation/1",
+      "default": "reprocrowd-interpretation/1",
+      "title": "Policy",
+      "type": "string"
+    },
+    "advisory_notice": {
+      "default": "Opt-in LLM-assisted interpretive assessment grounded in cited evidence from this package. Separate from and does not alter the deterministic comparison (comparison.json) or original-code verdict (verdict.json). Not peer review and not a certificate of scientific validity.",
+      "title": "Advisory Notice",
+      "type": "string"
+    },
+    "basis": {
+      "$ref": "#/$defs/InterpretationBasis"
+    },
+    "provenance": {
+      "$ref": "#/$defs/InterpretationProvenance"
+    },
+    "overall_assessment": {
+      "enum": [
+        "conclusions_supported",
+        "conclusions_supported_with_caveats",
+        "conclusions_partially_supported",
+        "conclusions_not_supported",
+        "unassessable_blocked"
+      ],
+      "title": "Overall Assessment",
+      "type": "string"
+    },
+    "executive_summary": {
+      "title": "Executive Summary",
+      "type": "string"
+    },
+    "claim_assessments": {
+      "items": {
+        "$ref": "#/$defs/ClaimAssessment"
+      },
+      "title": "Claim Assessments",
+      "type": "array"
+    },
+    "false_assurance_flags": {
+      "items": {
+        "$ref": "#/$defs/FalseAssuranceFlag"
+      },
+      "title": "False Assurance Flags",
+      "type": "array"
+    },
+    "paper_error_candidates": {
+      "items": {
+        "$ref": "#/$defs/PaperErrorCandidate"
+      },
+      "title": "Paper Error Candidates",
+      "type": "array"
+    },
+    "scope_and_limitations": {
+      "items": {
+        "$ref": "#/$defs/ScopeNote"
+      },
+      "title": "Scope And Limitations",
+      "type": "array"
+    }
+  },
+  "required": [
+    "basis",
+    "provenance",
+    "overall_assessment",
+    "executive_summary"
+  ],
+  "type": "object"
+}

@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, create_model, mode
 from .. import deps
 from ..schemas.common import Identifier, Model
 from ..schemas.curation import Action, ActionFields, Comparator, Ref, Target, TargetFields, TargetType
+from ..schemas.descriptive import Descriptive
 from ..schemas.interpretation import Interpretation
 from ..schemas.jobs import Job, TodoStatus
 from ..schemas.manifest import ZenodoCreator, Resource, Role
@@ -553,11 +554,6 @@ class SyncReport(BaseModel):
 # ---------- report and archive ----------
 
 
-class ReportRequest(Req):
-    rounding: Literal["reported"] | int = Field(default="reported", description='"reported" or a number of decimals')
-    threshold: float = Field(default=5, ge=0, description="% deviation counted as within tolerance")
-
-
 class ReportResult(BaseModel):
     matched: int = Field(description="targets with status match (same as summary.match)")
     within: int = Field(description="targets within the exploratory tolerance (same as summary.within)")
@@ -570,14 +566,21 @@ class ReportResult(BaseModel):
     claim_counts: dict[ClaimStatus, int] | None = Field(default=None, description="original code: targets per verdict status, not comparison counts")
     interpretation: str | None = Field(default=None, description="path of interpretation.json if an opt-in interpretation exists and is current")
     interpretation_stale: bool = Field(default=False, description="true when an earlier interpretation.json exists but is out of date")
+    descriptive: str | None = Field(default=None, description="path of descriptive.json if an opt-in Track A descriptive check exists and is current")
+    descriptive_stale: bool = Field(default=False, description="true when an earlier descriptive.json exists but is out of date")
 
 
-class InterpretationRequest(Req):
-    """Parameters for the opt-in LLM-assisted interpretive reporting pass."""
+class LlmPassRequest(Req):
+    """Shared request fields for opt-in LLM reporting passes (interpretation and descriptive checks)."""
 
     profile: str | None = Field(default=None, description="LLM profile name; default from the service config")
     model: str | None = Field(default=None, description="override the profile's model, e.g. a model chosen from the CLI's available ones")
-    instructions: str = Field(default="", max_length=4000, description="extra instructions added to the interpretive prompt")
+    instructions: str = Field(default="", max_length=4000, description="extra instructions added to the prompt")
+
+
+class InterpretationRequest(LlmPassRequest):
+    """Parameters for the opt-in LLM-assisted interpretive reporting pass."""
+
     prompt: str | None = Field(default=None, description="custom prompt template; placeholders $schema, $context, $instructions. Omit for the default")
 
 
@@ -587,6 +590,21 @@ class InterpretationView(BaseModel):
     interpretation: Interpretation
     stale: bool = Field(default=False, description="true if targets, results, run, verdict, or comparison settings changed since this interpretation")
     stale_reason: str | None = None
+
+
+class DescriptiveRequest(LlmPassRequest):
+    """Parameters for the opt-in Track A descriptive reproducibility check."""
+
+    prompt: str | None = Field(default=None, description="custom prompt template; placeholders $dimensions, $schema, $context, $instructions. Omit for the default")
+
+
+class DescriptiveView(BaseModel):
+    """The stored opt-in Track A descriptive reproducibility check plus staleness and report inclusion status."""
+
+    descriptive: Descriptive
+    stale: bool = Field(default=False, description="true if paper text, author scripts, or source licence quote policy changed since this check")
+    stale_reason: str | None = None
+    in_report: bool = Field(default=False, description="true when report.html exists and currently shows this descriptive check")
 
 
 # ---------- package database ----------

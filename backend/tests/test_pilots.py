@@ -557,7 +557,7 @@ def test_leaving_out_the_inputs_brings_a_run_under_the_size_limit(client, pkg, g
     from reprocrowd import pilots
     P = f"/v1/packages/{pkg}"
     ready_published(client, pkg)
-    big = tmp_path / "raw.bin"
+    big = tmp_path / "raw.dat"  # an eligible Track B input, so the report becomes stale
     big.write_bytes(os.urandom(256 * 1024))  # incompressible: the ZIP grows by its size
     assert client.post(P + "/inputs", json={"path": str(big)}).status_code == 201
     problem(client.post(P + "/pilots:preview", json={}), 409, "report_stale")  # added after the report

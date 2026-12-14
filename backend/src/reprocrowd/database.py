@@ -106,9 +106,10 @@ class Prepared:
             what = "authors' code (a blocked package stays local)" if m.reprocrowd.track == "original_code" else "master script"
             raise conflict("run_not_succeeded", f"the last run of the {what} must have succeeded (POST …/jobs {{type: run}})")
         self.cmp, self.verdict = recorded(pkg)  # original code: a verdict, and no comparison if the package is blocked
-        from .interpretation import require_publishable
+        from . import descriptive as descriptive_mod, interpretation as interpretation_mod
 
-        require_publishable(pkg)  # an archived assessment must still be the current one
+        interpretation_mod.require_publishable(pkg)  # opt-in assessments in the working package must still be current
+        descriptive_mod.require_current(pkg)
         path = archive_path(pkg)
         self.archive = publication_archive.manifest(pkg, path)
         if local_only:

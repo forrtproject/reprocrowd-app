@@ -5,7 +5,7 @@ Policy ``reprocrowd-licensing/1``:
   outputs   (report, comparison, execution evidence, run log, results, reproduced figures, interpretive assessment) CC-BY-4.0
   code      (master script and other new analysis code)                       [licensing] code (default MIT; or CC-BY-4.0)
   third-party (the article's full texts, extractions and original figures; input data and code): not relicensed.
-Quoted passages of the article inside our files (targets, plan, report) remain under the article's terms. Our
+Quoted passages of the article inside our files (targets, plan, report, opt-in assessments) remain under the article's terms. Our
 licences cover only our own contribution: outputs computed from third-party data are also subject to that data's terms.
 The app's own source code stays MIT-licensed; this policy is about what a reproduction produces.
 """
@@ -37,11 +37,11 @@ def code_license() -> str:
 def rules() -> dict[str, str]:
     return {
         "metadata": f"{METADATA}: datapackage.json, bibliographic metadata, targets, actions, plan, schemas and other descriptive files",
-        "outputs": f"{OUTPUTS}: report, comparison, execution evidence, run log, results, reproduced figures and the opt-in interpretive assessment",
+        "outputs": f"{OUTPUTS}: report, comparison, execution evidence, run log, results, reproduced figures, and opt-in assessments",
         "code": f"{code_license()}: the master script and other analysis code written for this reproduction",
         "third_party": "not relicensed: the article's full texts, extractions and original figures keep the article's licence; "
                        "input data and code keep the licence under which they were published at their source",
-        "quotes": "passages of the article quoted in our files (targets, plan, report) remain under the article's terms",
+        "quotes": "passages of the article quoted in our files (targets, plan, report, opt-in assessments) remain under the article's terms",
         "derived": "our licences cover our own contribution only; outputs computed from third-party data are also subject to that data's terms",
     }
 
@@ -104,6 +104,8 @@ def _entry(r: Resource, paper: str | None, doi: str | None, declared: str | None
             note = QUOTES + "; original figures shown in it keep the article's licence"
         elif r.path == "interpretation.json":
             note = QUOTES
+        elif r.path == "descriptive.json":
+            note = QUOTES + "; cites, and where the source licence allows quotes, the authors' scripts, which remain under their original terms"
         else:
             note = ""
         return LicenseEntry(path=r.path, kind=kind, rights="ours", license=OUTPUTS, note=note)

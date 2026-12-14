@@ -132,19 +132,24 @@ class OtherMeta(Model):
 ResourceMeta = Annotated[Union[FulltextMeta, ExtractionMeta, InputMeta, ScriptMeta, OtherMeta], Field(discriminator="kind")]
 
 
+PackagePath = Annotated[str, Field(pattern=RESOURCE_PATH, json_schema_extra={
+    "not": {"pattern": r"^/|\\|(^|/)\.\.(/|$)|(^|/)[a-zA-Z]:|^[A-Za-z][A-Za-z0-9+.-]*://"},
+})]
+
+
 class Resource(Model):
     """One file of the package (Frictionless Data Resource)."""
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     name: str = Field(pattern=RESOURCE_NAME, description="unique id, e.g. ft-grobid, ex-grobid, in-data-csv")
-    path: str = Field(pattern=RESOURCE_PATH, description="package-relative, /-separated")
+    path: PackagePath = Field(description="package-relative, /-separated")
     type: Literal["file", "json"] = Field(description='"json" for JSON files (frictionless parses them), "file" otherwise')
     format: str
     mediatype: str
     bytes: int = Field(ge=0)
     hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
-    jsonSchema: str | None = Field(default=None, description="package-relative path of the JSON Schema the file must satisfy")
+    jsonSchema: PackagePath | None = Field(default=None, description="package-relative path of the JSON Schema the file must satisfy")
     # Packages made before the rename call it "metareader"; they load, and are saved under the new name.
     reprocrowd: ResourceMeta = Field(validation_alias=AliasChoices("reprocrowd", "metareader"))
 
@@ -161,6 +166,23 @@ class Resource(Model):
 
 class ArchiveInfo(Model):
     """The last ZIP of the package (PUT …/archive)."""
+
+    model_config = ConfigDict(json_schema_extra={"oneOf": [
+        {"properties": {key: {"type": "null"} for key in
+                        ("paper_access", "source_manifest_sha256", "pdf_status", "annotated_passages")}},
+        *[{
+            "required": ["paper_access", "source_manifest_sha256", "pdf_status", "annotated_passages"],
+            "properties": {
+                "paper_access": {"const": access},
+                "source_manifest_sha256": {"type": "string"},
+                "pdf_status": {"enum": statuses},
+                "annotated_passages": count,
+            },
+        } for access, statuses, count in (
+            ("open", ["annotated"], {"type": "integer"}),
+            ("closed", ["no_licensed_pdf", "pdf_unavailable"], {"const": 0}),
+        )],
+    ]})
 
     path: str = Field(description="package-relative, under archive/ (not itself a resource)")
     bytes: int
@@ -285,6 +307,8 @@ class PackageMeta(Model):
     archive: ArchiveInfo | None = None
     interpretation_revision: int = Field(default=0, ge=0, description="advances with every save and removal of interpretation.json: "
                                          "a generation that started at another revision is refused")
+    descriptive_revision: int = Field(default=0, ge=0, description="advances with every save and removal of descriptive.json: "
+                                      "a generation that started at another revision is refused")
     submissions: list[Submission] = Field(default_factory=list)
     deposits: list[ZenodoDeposit] = Field(default_factory=list, description="Zenodo deposits")
     reproduction_id: str | None = Field(default=None, pattern=r"^repro-[0-9a-f]{10}$",

@@ -13,6 +13,7 @@ from .document import Document, DocumentDraft
 from .exports import AnalysisPlan, InputsList, LicenseMap, ReproducedOutput, ResultsSchema
 from .comparison import Comparison
 from .evidence import ExecutionEvidence
+from .descriptive import Descriptive, DescriptiveLlmOutput
 from .interpretation import Interpretation, InterpretationLlmOutput
 from .jobs import Job
 from .manifest import Manifest
@@ -43,6 +44,8 @@ SCHEMAS: dict[str, tuple[type[BaseModel], str]] = {
     "verdict": (PackageVerdict, "verdict.json (written with the report; also GET …/verdict)"),
     "interpretation": (Interpretation, "interpretation.json (opt-in LLM-assisted interpretive assessment)"),
     "interpretation-llm-output": (InterpretationLlmOutput, "output of the interpretive-reporting prompt"),
+    "descriptive": (Descriptive, "descriptive.json (opt-in Track A descriptive reproducibility check)"),
+    "descriptive-llm-output": (DescriptiveLlmOutput, "output of the descriptive-reproducibility prompt"),
 }
 
 

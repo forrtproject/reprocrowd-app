@@ -1,0 +1,112 @@
+{#- Opt-in Track A LLM-assisted descriptive reproducibility check, included by _report_original_code.html.j2 after Verdict per target.
+The rc:descriptive comments delimit it, so that report.withdraw_block can take it out of a report that can't be re-rendered.
+Free text goes through the `prose` filter: paragraphs and "- " lists, everything escaped. -#}
+{% import "_report_macros.j2" as rm with context %}
+{%- macro paper_ev(items) -%}
+{% if items %}<ol class="ev">{% for ev in items %}<li><span class="where">Paper{% if ev.extraction and ev.passage %} · <a href="#passage-{{ ev.extraction }}-{{ ev.passage }}"><code>{{ ev.extraction }}:{{ ev.passage }}</code></a>{% endif %}{% if not ev.verbatim %} · <i title="Not matched word for word in the passage sent to the model">paraphrased</i>{% endif %}</span><q>{{ ev.quote }}</q></li>{% endfor %}</ol>{% endif %}
+{%- endmacro -%}
+{%- macro code_loc(ev) -%}<code>{{ ev.path }}{% if ev.cell %} (cell {{ ev.cell }}){% endif %}:L{{ ev.line_start }}{% if ev.line_end != ev.line_start %}–L{{ ev.line_end }}{% endif %}</code>{%- endmacro -%}
+{%- macro code_ev(items) -%}
+{% if items %}<ol class="ev">{% for ev in items %}<li><span class="where">Code · {{ code_loc(ev) }} <span class="hash" title="{{ ev.sha256 }}">{{ ev.sha256|shorthash }}…</span>{% if not ev.verbatim %} · <i title="Model snippet was not matched word for word at the cited lines">quote not verified verbatim</i>{% endif %}{% if ev.quote is none %} · <span class="muted">quote withheld (licence)</span>{% endif %}</span>{% if ev.quote is not none %}<pre class="code-q"><code>{{ ev.quote }}</code></pre>{% endif %}</li>{% endfor %}</ol>{% endif %}
+{%- endmacro -%}
+{%- macro dim_symbol(st) -%}{% if st == "consistent" %}<span class="dm dm-consistent" title="Consistent">✓</span>{% elif st == "differs" %}<span class="dm dm-differs" title="Differs">≠</span>{% elif st == "unclear" %}<span class="dm dm-unclear" title="Unclear">?</span>{% else %}<span class="dm dm-none" title="Not assessed">·</span>{% endif %}{%- endmacro -%}
+{% if descriptive is not none %}
+{% set D = descriptive %}
+<!--rc:descriptive id={{ D.provenance.llm_call_id }}--><section id="descriptive-reproducibility" class="ai">
+<p class="ai-kicker">Opt-in · LLM-assisted · advisory</p>
+<h2>{{ rm.num(ns) }}Descriptive reproducibility</h2>
+<p class="ai-label">Compares the paper's methods narrative against the authors' scripts in <code>inputs/</code> along the seven dimensions of Cummins, Elson &amp; DeVito (2026). Decision support for a human reviewer: it does not change the deterministic results (<code>comparison.json</code>, <code>verdict.json</code>) or <code>interpretation.json</code>, and is not peer review.</p>
+
+{% if not D.coverage.complete %}
+<div class="callout"><b>Incomplete coverage:</b> {% if D.coverage.omitted %}{{ D.coverage.omitted|length }} author script{{ "s were" if D.coverage.omitted|length != 1 else " was" }} omitted due to size or budget limits{% endif %}{% if D.coverage.omitted and not D.coverage.paper_complete %}, and {% endif %}{% if not D.coverage.paper_complete %}the paper text was excerpted to fit the prompt budget{% endif %}.{% if D.coverage.omitted %} Any <i>Not found in code</i> judgement below may reflect an uninspected script.{% endif %}{% if not D.coverage.paper_complete %} Some reported analyses or method details may not have been included in the paper excerpts.{% endif %}</div>
+{% endif %}
+
+<div class="desc-counts">
+<span class="dc dc-consistent"><b>{{ D.counts.get("consistent", 0) }}</b> consistent</span>
+<span class="dc dc-differs"><b>{{ D.counts.get("differs", 0) }}</b> differs</span>
+<span class="dc dc-not_found_in_code"><b>{{ D.counts.get("not_found_in_code", 0) }}</b> not found in code</span>
+<span class="dc dc-unclear"><b>{{ D.counts.get("unclear", 0) }}</b> unclear</span>
+<span class="dc dc-code_only"><b>{{ D.code_only|length }}</b> in code only</span>
+</div>
+
+<div class="exec prose">{{ D.summary|prose }}</div>
+
+{% if D.reported_analyses %}
+<h3 id="desc-reported">Reported analyses <span class="count">({{ D.reported_analyses|length }})</span></h3>
+<p class="intro">Symbols: <b>✓</b> consistent, <b>≠</b> differs, <b>?</b> unclear, <b>·</b> not assessed. Click an analysis below for dimension-level details and evidence.</p>
+<div class="tw"><table class="desc-matrix"><thead><tr><th>ID</th><th>Analysis</th><th>Status</th>{% for dim in desc_dims %}<th class="dm-col" title="{{ desc_labels.dimension_def[dim] }}">{{ desc_labels.dimension_short[dim] }}</th>{% endfor %}</tr></thead><tbody>
+{% for a in D.reported_analyses %}
+{% set by_dim = {} %}{% for dc in a.dimensions %}{% if by_dim.update({dc.dimension: dc.status}) %}{% endif %}{% endfor %}
+<tr{% if a.status == "differs" %} class="attn"{% endif %}>
+<td class="id"><a href="#desc-{{ a.id }}">{{ a.id }}</a></td>
+<td><a href="#desc-{{ a.id }}">{{ a.title }}</a></td>
+<td><span class="st st-desc-{{ a.status }}">{{ desc_labels.row_status[a.status] }}</span></td>
+{% for dim in desc_dims %}<td class="dm-cell">{{ dim_symbol(by_dim.get(dim)) }}</td>{% endfor %}
+</tr>
+{% endfor %}
+</tbody></table></div>
+
+{% for a in D.reported_analyses %}
+<article class="finding desc-item" id="desc-{{ a.id }}">
+<details{% if a.status in ("differs", "not_found_in_code") %} open{% endif %}>
+<summary class="desc-sum"><b>{{ a.id }}</b> · {{ a.title }} &nbsp; <span class="st st-desc-{{ a.status }}">{{ desc_labels.row_status[a.status] }}</span>{% if a.differing_dimensions %} &nbsp;·&nbsp; differs on {% for dim in a.differing_dimensions %}<span class="dim-pill">{{ desc_labels.dimension[dim] }}</span>{{ " " if not loop.last }}{% endfor %}{% endif %}</summary>
+<p class="desc-paper"><b>Reported in paper:</b> {{ a.paper_description }}</p>
+<div class="body">{{ a.summary|prose }}</div>
+{% if a.status == "not_found_in_code" and D.coverage.omitted %}<p class="src-note warnline">Note: one or more author scripts were omitted; this analysis may live in an omitted script.</p>{% endif %}
+
+{% if a.dimensions %}
+<div class="tw"><table class="desc-detail"><thead><tr><th>Dimension</th><th>Paper says</th><th>Code does</th><th>Status</th></tr></thead><tbody>
+{% for dc in a.dimensions %}
+<tr{% if dc.status == "differs" %} class="attn"{% endif %}>
+<td class="dim-name">{{ desc_labels.dimension[dc.dimension] }}</td>
+<td>{{ dc.paper_says }}</td>
+<td>{{ dc.code_does }}{% if dc.note %}<span class="why">{{ dc.note }}</span>{% endif %}</td>
+<td><span class="st st-desc-{{ dc.status }}">{{ desc_labels.row_status[dc.status] }}</span></td>
+</tr>
+{% if dc.paper_evidence or dc.code_evidence %}
+<tr class="desc-ev-row"><td></td><td colspan="3">{{ paper_ev(dc.paper_evidence) }}{{ code_ev(dc.code_evidence) }}</td></tr>
+{% endif %}
+{% endfor %}
+</tbody></table></div>
+{% endif %}
+
+<details class="desc-row-ev"><summary>Analysis-level evidence ({{ a.paper_evidence|length }} paper{% if a.code_evidence %}, {{ a.code_evidence|length }} code{% endif %})</summary>{{ paper_ev(a.paper_evidence) }}{{ code_ev(a.code_evidence) }}</details>
+</details>
+</article>
+{% endfor %}
+{% else %}
+<p class="intro">No paper-reported analyses were listed.</p>
+{% endif %}
+
+{% if D.code_only %}
+<h3 id="desc-code-only">In the code but not in the paper <span class="count">({{ D.code_only|length }})</span></h3>
+<p class="intro">Analyses, variants, or processing steps implemented in the authors' scripts that were not described in the paper.</p>
+{% for item in D.code_only %}<article class="finding" id="desc-{{ item.id }}">
+<h4>{{ item.id }} · {{ item.title }}</h4>
+<div class="meta"><span class="imp imp-qualifying">{{ desc_labels.code_only_kind[item.kind] }}</span>{% if item.dimension %}<span class="dim-pill">{{ desc_labels.dimension[item.dimension] }}</span>{% endif %}</div>
+<div class="body">{{ item.description|prose }}</div>
+{{ code_ev(item.code_evidence) }}
+</article>{% endfor %}
+{% endif %}
+
+{% set P = D.provenance %}
+<div class="ai-foot">
+<span>Profile {{ P.profile }} · model {{ P.model or "default" }}{% if P.effort %} · effort {{ P.effort }}{% endif %}</span>
+<span>Policy {{ D.policy }}</span>
+<span>Written {{ P.generated_at|shortdate }}</span>
+<span>Code quotes {{ D.basis.code_quotes }}</span>
+<span><a href="descriptive.json">Machine-readable descriptive check</a></span>
+<details><summary>Coverage ({{ D.coverage.scripts|length }} script{{ "s" if D.coverage.scripts|length != 1 }} inspected{% if D.coverage.omitted %}, {{ D.coverage.omitted|length }} omitted{% endif %})</summary>
+<ul>{% for s in D.coverage.scripts %}<li>{{ s.path }} ({{ s.language }}, {{ s.lines }} lines, {{ s.sha256|shorthash }}…)</li>{% endfor %}{% for o in D.coverage.omitted %}<li class="warnline">Omitted: {{ o.path }} — {{ o.reason }}</li>{% endfor %}</ul>
+</details>
+<p class="src-note" style="margin:.45rem 0 0">This check reads the authors' scripts as supplied in <code>inputs/</code>, not repaired copies or ported scripts, which the verdict may rest on.</p>
+</div>
+</section><!--/rc:descriptive-->
+{% elif descriptive_stale %}
+<!--rc:descriptive--><section id="descriptive-reproducibility" class="ai stale">
+<p class="ai-kicker">Descriptive reproducibility · out of date</p>
+<h2>{{ rm.num(ns) }}Descriptive reproducibility</h2>
+<p class="ai-label">{{ descriptive_stale[:1]|upper }}{{ descriptive_stale[1:] }}. The earlier LLM-assisted descriptive reproducibility check is hidden because it is not usable with this report.</p>
+<p class="src-note">Regenerate or remove it in ReproCrowd (step 7), or via CLI with <code>rc descriptive run</code> / <code>rc descriptive rm</code>.</p>
+</section><!--/rc:descriptive-->
+{% endif %}
