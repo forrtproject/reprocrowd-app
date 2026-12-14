@@ -17,6 +17,7 @@ import hashlib
 import json
 import re
 import tempfile
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -127,6 +128,7 @@ def basis(pkg: Package, cmp: Comparison | None = None, v: PackageVerdict | None 
         context = _context_of(pkg, cmp, v)
     run = evidence.latest_run(pkg)
     return InterpretationBasis(
+        policy="reprocrowd-interpretation/2",
         track=m.reprocrowd.track,
         results_schema_sha256=evidence.digest(pkg, "results_schema.json"),
         results_sha256=evidence.digest(pkg, RESULTS),
@@ -656,6 +658,12 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
     full = "\n\n".join(sections)
     text, spans = excerpt(full, _CONTEXT_BUDGET, "context")
     parts: dict[str, str] = {}
+
+    def register(src: str, fragment: str) -> None:
+        # Whitespace alone would make disconnected passages appear contiguous.
+        if fragment.strip():
+            parts[src] = parts[src] + "\n[…]\n" + fragment if src in parts else fragment
+
     for src, start, end in blocks:
         for lo, hi, _ in spans:
             left, right = max(start, lo), min(end, hi)
@@ -665,7 +673,7 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
                 # A cut line may have lost its locator.
                 left = full.find("\n", left, right)
             if 0 <= left < right:
-                parts[src] = parts.get(src, "") + "\n" + full[left:right]
+                register(src, full[left:right])
     # A surviving tail without its ID cannot be attributed to a target. Keep
     # source-specific fields separate even when both sources share one row.
     anchored: set[str] = set()
@@ -685,8 +693,7 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
                     sent.append(field)
                     last_end[src] = end
     for src, sent in rows_by_source.items():
-        parts[src] = parts.get(src, "") + "\n" + "".join(sent)
-    parts = {src: t for src, t in parts.items() if t.strip()}
+        register(src, "".join(sent))
     return text, unique_sources, parts
 
 
@@ -817,19 +824,32 @@ def _cited_entry(e: EvidenceExcerpt, cited: str) -> str:
     its passages. A row-, line- or passage-based source whose locator names none of them points at nothing (so no quote is verbatim);
     other sources (execution evidence, notes, original_code.json) are checked as a whole."""
     lines = cited.splitlines()
+
+    def selected(indices: Iterable[int]) -> str:
+        # Adjacent lines can be quoted continuously. Skipping another line,
+        # including an omission marker, must leave a gap in the citation.
+        out = []
+        previous = -1
+        for index in indices:
+            if out and index != previous + 1:
+                out.append("[…]")
+            out.append(lines[index])
+            previous = index
+        return "\n".join(out)
+
     if e.source in ("run_log", "script") and (nums := [int(n) for n in _LINE_NO.findall(e.locator)]):
         wanted = {f"L{n}: " for n in _cited_lines(nums) or ()}
-        return "\n".join(line for line in lines if line.split(": ", 1)[0] + ": " in wanted)
+        return selected(i for i, line in enumerate(lines) if line.split(": ", 1)[0] + ": " in wanted)
     if e.source == "paper" and (refs := _PASSAGE_LOCATOR.findall(e.locator)):
-        return "\n".join(line for line in lines if any(line.startswith(f"[{ref}]") for ref in refs))
+        return selected(i for i, line in enumerate(lines) if any(line.startswith(f"[{ref}]") for ref in refs))
     if e.source in ("comparison", "verdict") and (tids := set(_TARGET_ID.findall(e.locator))):
-        out, keep = [], False
-        for line in lines:
+        indices, keep = [], False
+        for i, line in enumerate(lines):
             if line.startswith("- **"):
                 keep = line[4:].split("**", 1)[0] in tids
             if keep:
-                out.append(line)
-        return "\n".join(out)
+                indices.append(i)
+        return selected(indices)
     if e.source in ("run_log", "script", "comparison", "verdict", "paper"):
         return ""
     return cited
@@ -896,6 +916,7 @@ def generate(pkg: Package, *, instructions: str = "", prompt: str | None = None,
 
     interp = Interpretation(
         advisory_notice=ADVISORY_NOTICE,
+        policy=current_basis.policy,
         basis=current_basis,
         provenance=InterpretationProvenance(
             llm_call_id=call.id, profile=call.profile, model=call.model, effort=call.effort, template=call.template,

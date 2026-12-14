@@ -5,6 +5,7 @@ import sys
 import zipfile
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from reprocrowd import cli
@@ -90,10 +91,18 @@ def test_track_b_interpretation_lifecycle_isolation_and_archive(client, pkg, tmp
     assert it["policy"] == it["basis"]["policy"] == "reprocrowd-interpretation/2"
     from reprocrowd import interpretation as assessment
     from reprocrowd.package import Package
-    old = assessment.load(Package(pkg, root))
-    old.policy = old.basis.policy = "reprocrowd-interpretation/1"
-    stale, reason = assessment.staleness(Package(pkg, root), old)
-    assert stale and "policy changed" in reason
+    for legacy in ({}, {"policy": "reprocrowd-interpretation/1"}):
+        raw = it.copy()
+        raw.pop("policy")
+        raw["basis"] = {k: v for k, v in it["basis"].items() if k != "policy"}
+        raw.update(legacy)
+        old = assessment.Interpretation.model_validate(raw)
+        assert old.policy == old.basis.policy == "reprocrowd-interpretation/1"
+        stale, reason = assessment.staleness(Package(pkg, root), old)
+        assert stale and "policy changed" in reason
+    for mismatch in ({"policy": old.policy}, {"basis": old.basis}):
+        with pytest.raises(ValueError, match="policy must match basis.policy"):
+            assessment.Interpretation.model_validate(it | mismatch)
     assert it["overall_assessment"] == "conclusions_supported_with_caveats"
     assert it["claim_assessments"][0]["deterministic_statuses"] == {"T001": "match"}
     assert it["false_assurance_flags"][0]["deterministic_statuses"] == {"T002": "match"}
@@ -630,3 +639,37 @@ def test_citations_use_only_sent_fields_and_cells_under_both_caps(client, pkg, m
     cell.reproduced = marker + "b" * 35_000
     check("T003")
     assert _sha(root / "comparison.json") == before
+
+
+def test_evidence_quote_cannot_bridge_a_context_cut_or_separate_blocks(client, pkg, monkeypatch):
+    from reprocrowd import interpretation, report
+    from reprocrowd.package import Package
+    from reprocrowd.schemas.interpretation import EvidenceExcerpt
+
+    root, _ = _track_b_with_report(client, pkg)
+    package = Package(pkg, root)
+    cmp, _ = report.recorded(package)
+    monkeypatch.setattr(interpretation, "_CONTEXT_BUDGET", 40_000)
+    monkeypatch.setattr(report, "_report_title", lambda *args: "a" * 80_000 + "\nSurviving suffix")
+    text, _, parts = interpretation.build_context(package, cmp, None)
+    assert "characters of context omitted" in text and "Surviving suffix" in text
+    left = parts["evidence"].splitlines()[0][-10:]
+    assert left == "a" * 10
+    items = [EvidenceExcerpt(source="evidence", locator="metadata", quote=left + sep + "Surviving suffix")
+             for sep in (" ", " … ")]
+    assert [e.verbatim for e in interpretation._cite(package, items, parts)] == [False, True]
+    # The metadata and execution evidence share a source but have other sections between them.
+    track = next(line for line in parts["evidence"].splitlines() if line.startswith("- Track:"))
+    items = [EvidenceExcerpt(source="evidence", locator="run", quote=track + sep + "- Run: {")
+             for sep in (" ", " … ")]
+    assert [e.verbatim for e in interpretation._cite(package, items, parts)] == [False, True]
+
+
+def test_locator_filter_preserves_adjacent_lines_and_separates_skipped_ones():
+    from reprocrowd.grounding import is_verbatim
+    from reprocrowd.interpretation import _cited_entry
+    from reprocrowd.schemas.interpretation import EvidenceExcerpt
+
+    item = EvidenceExcerpt(source="script", locator="L1-L2", quote="first line L2: second line")
+    assert is_verbatim(item.quote, _cited_entry(item, "L1: first line\nL2: second line"))
+    assert not is_verbatim(item.quote, _cited_entry(item, "L1: first line\n[…]\nL2: second line"))

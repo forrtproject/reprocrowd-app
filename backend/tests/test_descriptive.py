@@ -127,10 +127,18 @@ def test_pre_report_never_run_track_a_and_later_report(client, tmp_path, monkeyp
     assert view["stale"] is False and view["stale_reason"] is None and view["in_report"] is False
     d = view["descriptive"]
     assert d["policy"] == d["basis"]["policy"] == "reprocrowd-descriptive/2"
-    old = descriptive.load(Package(pkg_id, root))
-    old.policy = old.basis.policy = "reprocrowd-descriptive/1"
-    stale, reason = descriptive.staleness(Package(pkg_id, root), old)
-    assert stale and "policy changed" in reason
+    for legacy in ({}, {"policy": "reprocrowd-descriptive/1"}):
+        raw = d.copy()
+        raw.pop("policy")
+        raw["basis"] = {k: v for k, v in d["basis"].items() if k != "policy"}
+        raw.update(legacy)
+        old = descriptive.Descriptive.model_validate(raw)
+        assert old.policy == old.basis.policy == "reprocrowd-descriptive/1"
+        stale, reason = descriptive.staleness(Package(pkg_id, root), old)
+        assert stale and "policy changed" in reason
+    for mismatch in ({"policy": old.policy}, {"basis": old.basis}):
+        with pytest.raises(ValueError, match="policy must match basis.policy"):
+            descriptive.Descriptive.model_validate(d | mismatch)
     assert d["taxonomy"] == "cummins-elson-devito-2026"
     assert d["basis"]["code_quotes"] == "withheld"
     assert d["coverage"]["complete"] is True

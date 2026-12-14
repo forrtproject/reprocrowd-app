@@ -493,6 +493,7 @@ def basis(pkg: Package, *, included: list[_ScriptEntry] | None = None, omitted: 
         detail = f" ({len(omitted)} script(s) omitted: {'; '.join(f'{o.path}: {o.reason}' for o in omitted[:3])})" if omitted else ""
         raise conflict("descriptive_inputs_missing", f"no readable author scripts found among used inputs{detail}")
     return DescriptiveBasis(
+        policy="reprocrowd-descriptive/2",
         paper_sha256=paper_sha,
         code_sha256=_code_digest(included, omitted),
         code_quotes=code_quotes_policy(pkg),
@@ -945,6 +946,7 @@ def generate(
 
     desc = Descriptive(
         advisory_notice=ADVISORY_NOTICE,
+        policy=ctx.basis.policy,
         basis=ctx.basis,
         provenance=DescriptiveProvenance(
             llm_call_id=call.id,
