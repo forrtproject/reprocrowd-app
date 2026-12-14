@@ -673,3 +673,23 @@ def test_locator_filter_preserves_adjacent_lines_and_separates_skipped_ones():
     item = EvidenceExcerpt(source="script", locator="L1-L2", quote="first line L2: second line")
     assert is_verbatim(item.quote, _cited_entry(item, "L1: first line\nL2: second line"))
     assert not is_verbatim(item.quote, _cited_entry(item, "L1: first line\n[…]\nL2: second line"))
+
+
+def test_citation_preserves_gap_before_surviving_target_header(client, pkg, monkeypatch):
+    from reprocrowd import interpretation, report
+    from reprocrowd.package import Package
+    from reprocrowd.schemas.interpretation import EvidenceExcerpt
+
+    root, _ = _track_b_with_report(client, pkg)
+    package = Package(pkg, root)
+    cmp, _ = report.recorded(package)
+    # Track A verdict fields between these comparison fields are not part of the cited source.
+    first, second = "- **T001** first result", "- **T002** second result"
+    rows = first + " | verdict_reason='other evidence'\n" + second
+    fields = [("T001", "target", 0, len(first)), ("T001", "verdict", len(first) + 3, rows.index("\n")),
+              ("T002", "target", rows.index("\n") + 1, len(rows))]
+    monkeypatch.setattr(interpretation, "_format_target_rows", lambda *args: (rows, fields))
+    _, _, parts = interpretation.build_context(package, cmp, None)
+    items = [EvidenceExcerpt(source="comparison", locator="T001, T002", quote="first result" + sep + second)
+             for sep in (" ", " … ")]
+    assert [e.verbatim for e in interpretation._cite(package, items, parts)] == [False, True]

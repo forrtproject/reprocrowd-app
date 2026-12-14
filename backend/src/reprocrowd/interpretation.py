@@ -689,7 +689,9 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
                 if owner in ("target", src):
                     if src in last_end:
                         gap = text[last_end[src]:start]
-                        sent.append("\n" if header else gap if gap in (" | ", "\n") else " […] ")
+                        if gap not in (" | ", "\n"):
+                            gap = "\n[…]\n" if header else " […] "
+                        sent.append(gap)
                     sent.append(field)
                     last_end[src] = end
     for src, sent in rows_by_source.items():
