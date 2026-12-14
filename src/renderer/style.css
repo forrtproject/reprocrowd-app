@@ -520,12 +520,16 @@ body.view-library .lib-header { padding-right: 96px; }
 .track-choices { border: 1px solid var(--border); border-radius: 8px; margin: 4px 0; padding: 8px 10px 10px; }
 .track-choices .hint { margin: 2px 0 6px 20px; }
 .track-choices .hint:last-child { margin-bottom: 0; }
+.auto-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 6px; }
+.auto-modes legend { padding: 0 4px; }
 .sandbox-setting { border-top: 1px solid var(--line-soft); padding-top: 8px; }
 .sandbox-setting .hint { margin: 4px 0; }
 .original-note { background: var(--accent-soft); border-left: 3px solid var(--accent-line); margin: 8px 0; padding: 8px 10px; }
 .original-code-cols { flex: 0 0 auto; align-items: start; }
 .original-spec { width: 100%; margin-top: 8px; resize: vertical; }
 .original-discovery, .original-repair { border-top: 1px solid var(--line-soft); margin-top: 10px; padding-top: 6px; }
+#oc-install-specific label { display: flex; flex-direction: column; gap: 2px; margin: 6px 0; }
+#oc-install-specific label.inline { flex-direction: row; align-items: baseline; gap: 6px; }
 .original-findings { margin: 4px 0; padding-left: 20px; overflow-wrap: anywhere; }
 .original-code-cols .code-view, .original-repair .code-view { padding-inline: 8px; max-height: 260px; }
 .original-events { max-height: 280px; }

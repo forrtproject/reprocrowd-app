@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, create_model, mode
 from .. import deps
 from ..schemas.common import Identifier, Model
 from ..schemas.curation import Action, ActionFields, Comparator, Ref, Target, TargetFields, TargetType
+from ..schemas.descriptive import Descriptive
 from ..schemas.interpretation import Interpretation
 from ..schemas.jobs import Job, TodoStatus
 from ..schemas.manifest import ZenodoCreator, Resource, Role
@@ -457,7 +458,8 @@ class InstallDepsJobCreate(Req):
     """Install R and Python packages an original-code package needs."""
 
     type: Literal["install_deps"]
-    r: list[str] = Field(default_factory=list, description="R package names (CRAN)")
+    r: list[str] = Field(default_factory=list, description="R package names (CRAN) or exact historical versions (CRAN Archive), e.g. car@3.1-2")
+    r_forge: list[str] = Field(default_factory=list, description="R package names from the official R-Forge source repository")
     r_github: list[str] = Field(default_factory=list, description="R packages from GitHub, each pinned to the reviewed commit: owner/repo@<40-character commit SHA>; requires allow_github=true")
     allow_github: bool = Field(default=False, description="Explicit opt-in to install R packages from GitHub after reviewing the repository for untrusted code")
     python: list[str] = Field(default_factory=list, description="Python distributions (PyPI), each with at most one version condition, e.g. pandas or numpy==1.26.4")
@@ -467,11 +469,12 @@ class InstallDepsJobCreate(Req):
 
     @model_validator(mode="after")
     def _names(self):
-        self.r, self.python = deps.check_names("r", self.r), deps.check_names("python", self.python)
+        self.r, self.r_forge = deps.check_r_specs(self.r, self.r_forge)
+        self.python = deps.check_names("python", self.python)
         self.r_github = deps.check_github_specs(self.r_github)
         if self.r_github and not self.allow_github:
             raise ValueError("r_github requires allow_github=true (review each GitHub repository for untrusted code before opting in)")
-        if not (self.r or self.r_github or self.python or self.from_discovery):
+        if not (self.r or self.r_forge or self.r_github or self.python or self.from_discovery):
             raise ValueError("name at least one package, or set from_discovery")
         return self
 
@@ -521,11 +524,6 @@ class SyncReport(BaseModel):
 # ---------- report and archive ----------
 
 
-class ReportRequest(Req):
-    rounding: Literal["reported"] | int = Field(default="reported", description='"reported" or a number of decimals')
-    threshold: float = Field(default=5, ge=0, description="% deviation counted as within tolerance")
-
-
 class ReportResult(BaseModel):
     matched: int = Field(description="targets with status match (same as summary.match)")
     within: int = Field(description="targets within the exploratory tolerance (same as summary.within)")
@@ -538,14 +536,21 @@ class ReportResult(BaseModel):
     claim_counts: dict[ClaimStatus, int] | None = Field(default=None, description="original code: targets per verdict status, not comparison counts")
     interpretation: str | None = Field(default=None, description="path of interpretation.json if an opt-in interpretation exists and is current")
     interpretation_stale: bool = Field(default=False, description="true when an earlier interpretation.json exists but is out of date")
+    descriptive: str | None = Field(default=None, description="path of descriptive.json if an opt-in Track A descriptive check exists and is current")
+    descriptive_stale: bool = Field(default=False, description="true when an earlier descriptive.json exists but is out of date")
 
 
-class InterpretationRequest(Req):
-    """Parameters for the opt-in LLM-assisted interpretive reporting pass."""
+class LlmPassRequest(Req):
+    """Shared request fields for opt-in LLM reporting passes (interpretation and descriptive checks)."""
 
     profile: str | None = Field(default=None, description="LLM profile name; default from the service config")
     model: str | None = Field(default=None, description="override the profile's model, e.g. a model chosen from the CLI's available ones")
-    instructions: str = Field(default="", max_length=4000, description="extra instructions added to the interpretive prompt")
+    instructions: str = Field(default="", max_length=4000, description="extra instructions added to the prompt")
+
+
+class InterpretationRequest(LlmPassRequest):
+    """Parameters for the opt-in LLM-assisted interpretive reporting pass."""
+
     prompt: str | None = Field(default=None, description="custom prompt template; placeholders $schema, $context, $instructions. Omit for the default")
 
 
@@ -555,6 +560,21 @@ class InterpretationView(BaseModel):
     interpretation: Interpretation
     stale: bool = Field(default=False, description="true if targets, results, run, verdict, or comparison settings changed since this interpretation")
     stale_reason: str | None = None
+
+
+class DescriptiveRequest(LlmPassRequest):
+    """Parameters for the opt-in Track A descriptive reproducibility check."""
+
+    prompt: str | None = Field(default=None, description="custom prompt template; placeholders $dimensions, $schema, $context, $instructions. Omit for the default")
+
+
+class DescriptiveView(BaseModel):
+    """The stored opt-in Track A descriptive reproducibility check plus staleness and report inclusion status."""
+
+    descriptive: Descriptive
+    stale: bool = Field(default=False, description="true if paper text, author scripts, or source licence quote policy changed since this check")
+    stale_reason: str | None = None
+    in_report: bool = Field(default=False, description="true when report.html exists and currently shows this descriptive check")
 
 
 # ---------- package database ----------
@@ -622,9 +642,9 @@ class ZenodoRecord(BaseModel):
 
 class DepositOptions(Req):
     note: str = Field(default="", max_length=4000, description="shown in the record's description")
-    exclude: list[Literal["paper", "inputs"]] | None = Field(
-        default=None, description="groups of files to leave out of the upload. paper: full texts, extractions, original figures; inputs: "
-                                  "input files. Default: paper, unless OpenAlex reports an open license for it")
+    exclude: list[Literal["inputs"]] | None = Field(
+        default=None, description="input files to leave out. When omitted, inputs are left out if their licence restricts redistribution. "
+                                  "The archive determines which paper evidence can be shared")
     creators: list[ZenodoCreator] | None = Field(default=None, description="the record's creators (the person submitting). Default: [zenodo] creators")
     community: str | None = Field(default=None, description="Zenodo community to submit to; default from the config, \"\" for none")
 
@@ -656,8 +676,8 @@ class GithubAuth(Req):
 class PilotOptions(Req):
     repo: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", description="owner/name; default: [github] pilots_repo")
     note: str = Field(default="", max_length=2000, description="shown in the run's comment")
-    exclude: list[Literal["paper", "inputs"]] | None = Field(default=None, description="groups of files to leave out of the ZIP, as for Zenodo. "
-                                                                                       "Default: paper, unless OpenAlex reports an open license for it")
+    exclude: list[Literal["inputs"]] | None = Field(default=None, description="input files to leave out. When omitted, inputs "
+                                                   "are left out if their licence restricts redistribution")
     synthetic: bool = Field(default=False, description="label the issue and files as a synthetic test fixture")
 
 

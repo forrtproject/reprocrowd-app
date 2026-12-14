@@ -9,10 +9,10 @@ This project is in **alpha**. Fix awkward names, schemas, stored IDs, API shapes
 ## Before you start
 
 - **Check open PRs first** so you do not duplicate in-flight work.
-- **Assign the issue to your human host/operator** before starting so everyone can see who is actively working on it and agents do not collide.
+- Check existing assignments. If authorised, assign an unclaimed issue to your human operator so others can see who is working on it.
 - **Work on a dedicated branch** per issue/change (e.g. `issue/NNN-short-title`) and open a PR — never commit directly to `main`.
 - **Use `git worktree`** when multiple agents work on the same local checkout at the same time.
-- **Make atomic, bisectable commits**: each commit should build cleanly and represent one logical step.
+- **Make atomic, bisectable commits.** Each commit should build cleanly and represent one logical step.
 
 ## Architecture map
 
@@ -34,22 +34,23 @@ This project is in **alpha**. Fix awkward names, schemas, stored IDs, API shapes
 
 | Path | Committed? | How to update |
 | --- | --- | --- |
-| `backend/schemas/*.schema.json`, `backend/docs/schemas.md`, `backend/docs/openapi.json` | **Yes** — never hand-edit | Run `uv run --project backend reprocrowd-schemas export backend` (or `npm run schemas`) and verify with `uv run --project backend reprocrowd-schemas check backend` |
+| `backend/schemas/*.schema.json` | **Yes** — never hand-edit | Run `uv run --project backend reprocrowd-schemas export backend` (or `npm run schemas`) and verify with `uv run --project backend reprocrowd-schemas check backend` |
+| `backend/docs/schemas.md`, `backend/docs/openapi.json` | **No** (gitignored) | Generate the Markdown reference and OpenAPI snapshot locally with `uv run --project backend reprocrowd-schemas docs backend` |
 | `build/`, `dist/`, `test-output/` | **No** (gitignored) — never commit | Rebuilt locally via `npm run build`, `npm run bundle-backend`, `npm run dist`, or test runs |
 
 ## Change workflow
 
 1. **Read `docs/contracts.md`** before changing Track A/B semantics, verdict tiers, comparison/evidence rules, interpretive assessment, sandboxing, archiving, pilot submission, or provider profiles.
 2. **Edit across all affected layers together** (Pydantic models/FastAPI routes, `rc` CLI, Electron main/renderer TypeScript, docs). Keep option explanations in UI help/tooltips rather than cluttering inline labels.
-3. **Regenerate schemas** whenever Pydantic models or FastAPI routes change (`uv run --project backend reprocrowd-schemas export backend`).
+3. **Regenerate schemas and local documentation** after changing models or routes. Use the commands above.
 4. **Add or update tests** covering the new behavior or bug fix.
 5. **Run the offline checks** listed below before committing.
 6. **Do not bump `package.json`'s `version`** in feature/fix PRs — versions are bumped only when cutting a release tag `v<version>`.
 
 ## What not to break
 
-- **Schema & OpenAPI parity:** `uv run --project backend reprocrowd-schemas check backend` must stay clean, and backend/CLI/UI field names must agree.
-- **Deterministic vs. advisory outputs:** The opt-in interpretive assessment (`interpretation.json`) is advisory only and must never alter deterministic `comparison.json` or `verdict.json`. Stale or mismatched assessments must stay excluded from reports, archives, and submissions.
+- **Package schema parity:** `uv run --project backend reprocrowd-schemas check backend` must stay clean, and backend/CLI/UI field names must agree.
+- **Deterministic vs. advisory outputs:** The optional assessments (`interpretation.json` and `descriptive.json`) must never alter deterministic `comparison.json` or `verdict.json`. Stale or mismatched assessments must stay excluded from reports, archives, and submissions.
 - **Cross-platform & packaged-app assumptions:** Windows users do not necessarily have `bash` or `python3` on `PATH` (see `.github/workflows/release.yml`). Packaged apps enforce Electron fuses (`runAsNode: false`, `onlyLoadAppFromAsar: true`), so do not rely on loading unpackaged files outside `app.asar` / `extraResources`.
 - **Process lifecycle & locking:** Quitting the app or cancelling/timing out a job must stop child processes cleanly without leaving orphaned backends or analysis runs. Package mutations must respect package locking.
 - **Saved user data & settings:** Never break or silently wipe existing reproductions or `settings.json`.
@@ -60,14 +61,15 @@ This project is in **alpha**. Fix awkward names, schemas, stored IDs, API shapes
 
 Install checkout dependencies once with `npm ci` and `uv sync --project backend --locked`.
 
-### Standard offline checks (run before opening a PR; mirrors `.github/workflows/test.yml`)
+### Standard offline checks
+
+Run `npm run typecheck` locally before opening a PR. The Linux job in `.github/workflows/test.yml` runs these checks after dependency installation.
 
 ```sh
-npm run typecheck
-npm run build
 npm run test:contracts
+npm run build
 uv run --project backend reprocrowd-schemas check backend
-npm run test:backend
+uv run --project backend pytest backend/tests -q
 npm run test:providers
 ```
 
@@ -75,10 +77,16 @@ npm run test:providers
 
 - **Deterministic end-to-end offline scenario** (keeps inspectable artifacts in `test-output/paper-scenario/`): `npm run test:scenario` (run twice to confirm identical projections; `test_scenario.py` also runs this inside `npm run test:backend`).
 - **Packaged app smoke test** (offline, isolated via temp `REPROCROWD_USER_DATA` and `REPROCROWD_UPDATES=off`): `node test/smoke.mjs [path/to/ReproCrowd]`.
-- **Live network / live LLM checks** (`npm run test:e2e`, `backend/tests/provider_smoke.py --live`, `backend/tests/scenario.py --live`): never run in CI; only run explicitly when needed, following the billing/spend-cap safeguards in `docs/contracts.md`.
+- **Live checks** require explicit authorisation. Keep them out of CI and follow the billing safeguards in `docs/contracts.md`. After building, `npm run test:e2e` contacts OpenAlex. The provider and scenario examples below use a signed-in Codex CLI.
+
+```sh
+uv run --project backend python backend/tests/provider_smoke.py --live --profile codex
+uv run --project backend python backend/tests/scenario.py --live --llm codex --agent codex
+```
 
 ### Environment caveats to note
 
+- The backend suite includes `test_scenario.py`. Its mutation check calls `python3 analysis.py`, so both the full suite and `npm run test:scenario` need `python3` on PATH. On Windows, a `py` launcher alone is insufficient.
 - `test/docling-version.mjs` skips on Windows (its fake `docling` binaries are POSIX shell scripts).
 - Descendant-process cancellation in `npm run test:providers` is checked on POSIX and skipped elsewhere.
 - Some changes (native packaging, installers, OS-specific subprocess/sandbox behavior, live CLI providers) can only be verified on the target OS or real environment — state this explicitly rather than assuming it passed.
@@ -86,6 +94,6 @@ npm run test:providers
 ## Pull request expectations
 
 - Keep PRs small, focused on a single issue/change, and reference the issue (e.g. `Closes #NNN`).
-- Commit only source, docs, tests, and regenerated schema contracts (`backend/schemas/`, `backend/docs/`); never commit build outputs (`build/`, `dist/`, `test-output/`).
+- Commit only source, docs, tests, and regenerated schema contracts (`backend/schemas/`). Keep local schema documentation and build outputs out of Git.
 - Describe **what was tested** and **what could not be tested locally** (such as other OSes, installers, or live LLM providers).
 - Add the **`build-all`** label on PRs that touch packaging, `package.json`/lock files, `src/main/`, `scripts/`, or backend dependencies so CI builds and smoke-tests Windows, macOS, and Linux installers before merge.

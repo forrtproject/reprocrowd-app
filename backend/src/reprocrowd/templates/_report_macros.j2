@@ -28,10 +28,10 @@
 <tr{% if anchor %} id="target-{{ r.target }}"{% endif %}><td class="id">{% if link %}<a href="#target-{{ r.target }}">{{ r.target }}</a>{% else %}{{ r.target }}{% endif %}</td>
 <td>{{ r.description }}{% if r.note %}<span class="why">Note: {{ r.note }}</span>{% endif %}{% if with_trace %}{{ trace(r.target) }}{% endif %}</td>
 <td class="n">{{ r.expected_text }}</td><td class="n">{{ r.reproduced_text }}</td>
-<td class="n hide-sm">{{ "%.2f %%"|format(r.deviation) if r.deviation is not none else "" }}</td>
+<td class="n hide-sm">{{ "%.2f%%"|format(r.deviation) if r.deviation is not none else "" }}</td>
 <td><span class="st st-{{ r.status }}">{{ labels[r.status] }}</span></td></tr>
 {% if with_trace and r.cells %}<tr><td></td><td colspan="5"><details{% if r.status == "match" %} class="print-collapse"{% endif %}><summary>Cell comparison (reproduced, with the paper's value below)</summary><div class="tw"><table class="cells">
-{% for row in r.cells %}<tr>{% for c in row %}<td class="st-{{ c.status }}" title="expected {{ c.expected }}{% if c.deviation is not none %}, deviation {{ "%.2f"|format(c.deviation) }} %{% endif %}">{{ c.reproduced }}<small>{{ c.expected }}</small></td>{% endfor %}</tr>{% endfor %}
+{% for row in r.cells %}<tr>{% for c in row %}<td class="st-{{ c.status }}" title="expected {{ c.expected }}{% if c.deviation is not none %}, deviation {{ "%.2f"|format(c.deviation) }}%{% endif %}">{{ c.reproduced }}<small>{{ c.expected }}</small></td>{% endfor %}</tr>{% endfor %}
 </table></div></details></td></tr>{% endif %}
 {% if with_trace and r.target in figures %}{{ figure_pair(r.target, figures[r.target]) }}{% endif %}
 {%- endmacro -%}

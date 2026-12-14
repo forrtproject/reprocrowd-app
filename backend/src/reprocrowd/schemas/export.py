@@ -1,7 +1,8 @@
-"""Generate schemas/*.schema.json, docs/schemas.md (from the models) and docs/openapi.json (from the API).
+"""Export package schemas and generate backend documentation on demand.
 
-    reprocrowd-schemas export [REPO_ROOT]     write the files
-    reprocrowd-schemas check  [REPO_ROOT]     exit 1 if they are out of date
+    reprocrowd-schemas export [BACKEND_ROOT]     write schemas/*.schema.json
+    reprocrowd-schemas check  [BACKEND_ROOT]     exit 1 if the JSON Schemas are out of date
+    reprocrowd-schemas docs   [BACKEND_ROOT]     write docs/schemas.md and docs/openapi.json
 """
 from __future__ import annotations
 
@@ -65,7 +66,7 @@ def schemas_markdown() -> str:
     out = [
         "# Schemas",
         "",
-        "Generated from the Pydantic models in `src/reprocrowd/schemas/` by `reprocrowd-schemas export`; do not edit.",
+        "Generated from the Pydantic models in `src/reprocrowd/schemas/` by `reprocrowd-schemas docs`.",
         "The JSON Schemas are in `schemas/`; every package gets a copy in its own `schemas/` folder.",
         "",
         "Validation beyond what JSON Schema expresses (references resolve, ids unique, no dependency cycles) is",
@@ -85,34 +86,45 @@ def schemas_markdown() -> str:
     return "\n".join(out).rstrip() + "\n"
 
 
-def outputs(root: Path) -> dict[Path, str]:
-    files = {root / "schemas" / f"{n}.schema.json": json_schema_text(n) for n in SCHEMAS}
-    files[root / "docs" / "schemas.md"] = schemas_markdown()
+def schema_outputs(root: Path) -> dict[Path, str]:
+    return {root / "schemas" / f"{name}.schema.json": json_schema_text(name) for name in SCHEMAS}
+
+
+def documentation_outputs(root: Path) -> dict[Path, str]:
     from ..api.app import app  # the HTTP API description, also served live at /openapi.json
 
-    files[root / "docs" / "openapi.json"] = json.dumps(app.openapi(), indent=2, ensure_ascii=False) + "\n"
-    return files
+    return {
+        root / "docs" / "schemas.md": schemas_markdown(),
+        root / "docs" / "openapi.json": json.dumps(app.openapi(), indent=2, ensure_ascii=False) + "\n",
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     cmd = args[0] if args else "export"
+    if cmd in {"-h", "--help"}:
+        print(__doc__)
+        return 0
+    if cmd not in {"export", "check", "docs"} or len(args) > 2:
+        print(__doc__, file=sys.stderr)
+        return 2
     root = Path(args[1] if len(args) > 1 else ".")
+    files = documentation_outputs(root) if cmd == "docs" else schema_outputs(root)
     stale = []
-    for path, text in outputs(root).items():
+    for path, text in files.items():
         try:
             existing = path.read_text(encoding="utf-8") if path.exists() else None
         except (UnicodeDecodeError, OSError):  # written with another encoding: regenerate
             existing = None
         if existing != text:
             stale.append(path)
-            if cmd == "export":
+            if cmd != "check":
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text, encoding="utf-8")
     if cmd == "check" and stale:
         print("out of date:", *map(str, stale), sep="\n  ")
         return 1
-    if cmd == "export":
+    if cmd != "check":
         print(f"wrote {len(stale)} file(s)")
     return 0
 

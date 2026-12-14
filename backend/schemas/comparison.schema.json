@@ -254,6 +254,8 @@
               "type": "string"
             },
             {
+              "maximum": 10,
+              "minimum": 0,
               "type": "integer"
             }
           ],

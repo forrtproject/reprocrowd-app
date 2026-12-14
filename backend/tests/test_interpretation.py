@@ -126,17 +126,13 @@ def test_track_b_interpretation_lifecycle_isolation_and_archive(client, pkg, tmp
     assert rep.json()["interpretation"] == "interpretation.json" and rep.json()["interpretation_stale"] is False
     assert "Opt-in · LLM-assisted" in (root / "report.html").read_text()
 
-    # Archive includes interpretation.json + schema and licenses it as CC-BY-4.0 with quotes note.
+    # The working assessment can quote the paper. The shareable archive leaves it out.
     arc = client.put(p + "/archive")
     assert arc.status_code == 201, arc.text
     with zipfile.ZipFile(root / arc.json()["path"]) as z:
-        names = set(z.namelist())
-        assert "interpretation.json" in names
-        assert "schemas/interpretation.schema.json" in names
-        lics = {e["path"]: e for e in json.loads(z.read("licenses.json"))["files"]}
-        assert lics["interpretation.json"]["license"] == "CC-BY-4.0"
-        assert "quote" in lics["interpretation.json"]["note"]
-    # the pilots repository's copier (pilot_copy.py, mirrored there) accepts an archive that carries an assessment
+        assert "interpretation.json" not in z.namelist()
+        assert b"LLM-assisted interpretive assessment" not in z.read("report.html")
+    assert (root / "interpretation.json").is_file()
     from reprocrowd.pilot_copy import _from_zip
 
     summary, _ = _from_zip((root / arc.json()["path"]).read_bytes())
@@ -160,7 +156,7 @@ def test_track_b_interpretation_lifecycle_isolation_and_archive(client, pkg, tmp
     clean_html = (root / "report.html").read_text()
     assert "id=\"interpretive-assessment\"" not in clean_html
     problem(client.get(p + "/interpretation"), 404, "not_found")
-    assert client.put(p + "/archive").status_code == 201  # a new one: the earlier archive held the removed assessment
+    assert client.put(p + "/archive").status_code == 200
 
 
 def test_interpretation_grounding_and_schema_validation(client, pkg, monkeypatch):
@@ -459,7 +455,7 @@ def test_citations_are_checked_against_what_was_sent(client, pkg, monkeypatch):
         {"topic": "t", "summary": "s", "impact": "negligible", "paper_refs": [{"extraction": "ex-paper-tei", "id": "sec3.p1.s1"}]}]})
     errs = interp_mod._validate_references(Package(pkg, root), out, {"T001"}, sent_paper="")
     assert any("wasn't among the paper excerpts" in e for e in errs)
-    assert "paraphrase, not verbatim" in (root / "report.html").read_text()
+    assert "paraphrased" in (root / "report.html").read_text()
 
 
 def test_unreadable_interpretation_is_reported_and_removable(client, pkg):
@@ -473,13 +469,13 @@ def test_unreadable_interpretation_is_reported_and_removable(client, pkg):
 
 
 def test_prompt_budgets_hold_at_the_edges():
-    from reprocrowd.interpretation import _truncate_head_tail
+    from reprocrowd.grounding import truncate_head_tail
 
     for budget in (0, 10, 50, 120, 1_000):
         for n in (0, 49, 51, 1_000, 100_000):
-            out = _truncate_head_tail("x" * n, budget)
+            out = truncate_head_tail("x" * n, budget)
             assert len(out) <= max(budget, 0) or n <= budget, (budget, n, len(out))
-    assert _truncate_head_tail("a" * 600 + "b" * 600, 300).startswith("a") and _truncate_head_tail("a" * 600 + "b" * 600, 300).endswith("b")
+    assert truncate_head_tail("a" * 600 + "b" * 600, 300).startswith("a") and truncate_head_tail("a" * 600 + "b" * 600, 300).endswith("b")
 
 
 def test_publication_paths_refuse_an_assessment_that_is_not_current(client, pkg, monkeypatch):
@@ -506,7 +502,7 @@ def test_publication_paths_refuse_an_assessment_that_is_not_current(client, pkg,
     problem(client.get(p + "/archive"), 409, "report_stale")
 
     assert client.delete(p + "/interpretation").status_code == 204
-    problem(client.get(p + "/archive"), 409, "archive_missing")  # it held the assessment that was opted out of
+    problem(client.get(p + "/archive"), 409, "report_stale")
 
 
 def test_generation_is_committed_with_its_report_or_not_at_all(client, pkg, monkeypatch):

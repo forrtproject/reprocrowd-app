@@ -113,6 +113,18 @@ def build_macos_profile(
     return "\n".join(rules)
 
 
+def linux_runtime_mounts() -> list[str]:
+    cmd: list[str] = []
+    for name in (
+        "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/opt",
+        "/etc/alternatives", "/etc/fonts", "/etc/ld.so.cache", "/etc/ld.so.conf",
+        "/etc/ld.so.conf.d", "/etc/localtime", "/etc/R", "/etc/passwd", "/etc/group",
+    ):
+        if Path(name).exists():
+            cmd.extend(["--ro-bind", name, name])
+    return cmd
+
+
 def _linux_command(
     program: str,
     argv: list[str],
@@ -127,13 +139,7 @@ def _linux_command(
         program, "--die-with-parent", "--unshare-net", "--unshare-pid", "--unshare-ipc",
         "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/home",
     ]
-    for name in (
-        "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/opt",
-        "/etc/alternatives", "/etc/fonts", "/etc/ld.so.cache", "/etc/ld.so.conf",
-        "/etc/ld.so.conf.d", "/etc/localtime", "/etc/R", "/etc/passwd", "/etc/group",
-    ):
-        if Path(name).exists():
-            cmd.extend(["--ro-bind", name, name])
+    cmd.extend(linux_runtime_mounts())
     # Hide explicit denials within the system mounts before restoring narrow grants.
     readonly = {Path("/home"), Path("/proc")}
     denied = sorted(set(map(_real, [Path.home(), *read_deny])), key=lambda p: len(p.parts))
@@ -256,7 +262,7 @@ def probe_sandbox() -> SandboxCapability:
     except (IsolationUnavailableError, OSError, subprocess.SubprocessError) as error:
         return SandboxCapability(platform, backend, False, True, str(error), residual_risks=[_UNCONFINED])
     return SandboxCapability(platform, backend, True, True,
-                             "Verified writable scratch and denied host writes, private reads, and host networking.",
+                             "Verified: the workspace is writable; host writes, reads of private files, and host networking are denied.",
                              probe_verified=True, residual_risks=list(risks))
 
 

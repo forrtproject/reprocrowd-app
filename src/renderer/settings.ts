@@ -31,8 +31,8 @@ export async function settingsDialog(onSaved: (changed: boolean) => void, focus?
   const z = cfg.zenodo;
   const dlg = modal("dlg-settings", `<form method="dialog">
     <h3>Settings</h3>
-    <fieldset id="set-you"><legend>You, on Zenodo records</legend>
-      <p class="hint">A deposit is signed with your name: it is the creator of the Zenodo record.</p>
+    <fieldset id="set-you"><legend>Creator details (Zenodo)</legend>
+      <p class="hint">Used as the creator metadata when depositing a record on Zenodo.</p>
       <div class="grid3">
         <label>Name <input name="cr_name" value="${esc(z.creator.name)}" placeholder="Family, Given" /></label>
         <label>ORCID <input name="cr_orcid" value="${esc(z.creator.orcid)}" placeholder="0000-0000-0000-0000" spellcheck="false" /></label>
@@ -41,7 +41,7 @@ export async function settingsDialog(onSaved: (changed: boolean) => void, focus?
     </fieldset>
     <fieldset id="set-zenodo"><legend>Zenodo</legend>
       <div class="radio-row">
-        <label class="inline"><input type="radio" name="zserver" value="sandbox" ${z.sandbox ? "checked" : ""} /> <b>Sandbox</b> (sandbox.zenodo.org, for testing; DOIs aren't real)</label>
+        <label class="inline"><input type="radio" name="zserver" value="sandbox" ${z.sandbox ? "checked" : ""} /> <b>Sandbox</b> (sandbox.zenodo.org; for testing, DOIs aren't registered)</label>
         <label class="inline"><input type="radio" name="zserver" value="zenodo" ${z.sandbox ? "" : "checked"} /> <b>Zenodo</b> (zenodo.org; published records and DOIs are permanent)</label>
       </div>
       <div class="token-row">
@@ -54,7 +54,7 @@ export async function settingsDialog(onSaved: (changed: boolean) => void, focus?
       <p class="hint">Deposits are submitted to this Zenodo community, whose curators accept them.</p>
     </fieldset>
     <fieldset id="set-github"><legend>GitHub pilots</legend>
-      <p class="hint">A pilot is a public, unreviewed record of a reproduction on GitHub: an issue per reproduction and the files of every run. Any GitHub account can submit to a public repository that allows forks: the files go to your fork (or, if you own the repository, a draft release there), and the repository's Action copies them into its own release.</p>
+      <p class="hint">Public, unreviewed reproduction records on GitHub (one issue per reproduction, plus an immutable release per run). Files upload via your fork (or a draft release if you own the repo) and are copied by GitHub Actions.</p>
       <label>Repository <input name="ghrepo" value="${esc(cfg.github.repo)}" placeholder="owner/name" spellcheck="false" /></label>
       <p class="gh-login small"></p>
       <div class="actions"><button type="button" id="gh-verify">Check</button><button type="button" id="gh-login" class="primary" hidden>Log in with gh</button></div>
@@ -81,7 +81,7 @@ export async function settingsDialog(onSaved: (changed: boolean) => void, focus?
         <p id="be-dependency-install-hint" class="hint" aria-live="polite"></p>
       </div>
       <details ${focus === "backend" ? "open" : ""}><summary>Configuration: LLM and coding-agent profiles, OpenAlex</summary>
-        <p class="hint">TOML, as in the backend's <code>config.example.toml</code>, without <code>[server]</code> and <code>[database]</code> (the app sets those). LLM calls and the coding agent run the commands configured here, e.g. Claude Code (<code>claude</code>) on your PATH.</p>
+        <p class="hint">TOML matching the backend's <code>config.example.toml</code>, omitting <code>[server]</code> and <code>[database]</code>, which the app manages. LLM calls and the coding agent run the commands configured here.</p>
         <textarea class="mono big" name="becfg" spellcheck="false">${esc(cfg.backendConfig)}</textarea>
         <div class="actions"><button type="button" id="be-save" class="primary">Save configuration and restart</button><button type="button" id="be-reset">Reset to defaults</button></div>
       </details>
@@ -361,8 +361,8 @@ export async function settingsDialog(onSaved: (changed: boolean) => void, focus?
     else if (s.state === "checking") say("muted", "Checking…");
     else if (s.state === "not-available") say("muted", `You're up to date (${esc(s.current)}).${s.note ? ` ${esc(s.note)}` : ""}`);
     else if (s.state === "available") say("ok", `Version ${esc(s.version)} is available (you have ${esc(s.current)}).`);
-    else if (s.state === "downloading") say("ok", `Version ${esc(s.version)} is available; downloading… ${s.percent} %`);
-    else if (s.state === "ready") say("ok", `✓ Version ${esc(s.version)} is downloaded. Restart to install it${installOnQuit ? " (or it installs when you quit)" : ""}.`);
+    else if (s.state === "downloading") say("ok", `Downloading version ${esc(s.version)}… ${s.percent}%`);
+    else if (s.state === "ready") say("ok", `✓ Version ${esc(s.version)} is ready. Restart to install${installOnQuit ? " (or it installs when you quit)" : ""}.`);
     else if (s.state === "manual") say("ok", `Version ${esc(s.version)} is available (you have ${esc(s.current)}). ${esc(s.howTo)}`);
     else if (s.state === "error") upd.status.innerHTML = `<span class="warn-inline">${esc(s.message)}</span>${s.detail ? `<br><span class="muted">${esc(s.detail)}</span>` : ""}`;
     // While downloading, follow the progress until the dialog closes.

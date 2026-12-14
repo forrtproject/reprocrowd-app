@@ -2,7 +2,7 @@
 // bridge. Errors keep the backend's problem details (code, detail, extra members) so callers can react to specific
 // problems.
 import type {
-  AcquirePreview, AcquireResult, AttestationCreate, DependencyInstallScope, DiscoveryReport, EntrypointSpec, FigureAttestation,
+  AcquirePreview, AcquireResult, AttestationCreate, DependencyInstallScope, DescriptiveRequest, DescriptiveView, DiscoveryReport, EntrypointSpec, FigureAttestation,
   GithubPilot, InterpretationRequest, InterpretationView, OriginalCodeSpec, PackageSummary, PackageTrack, PackageVerdict, PortApproval, PromptPreview, RepairApproval, RepairPatch, RepairsFile, ResultsSchema, RunIsolationStatus,
   ZenodoDeposit,
 } from "./types";
@@ -113,7 +113,7 @@ export interface UpdateInfo { mode: "auto" | "notify" | "off"; explain: string; 
 /** What the window's creation or opening of a package is doing: step `step` (1-based) of `steps`, for `elapsed` ms. */
 export interface TextProgress { step: number; steps: number; label: string; elapsed: number; cancelling: boolean }
 export interface JatsAvailability { doi: string; available: boolean; source: "Europe PMC" | "PLOS" | null; pmcid: string | null; url: string | null; title: string | null; reason: string | null }
-export const JATS_ONLY = "Only articles with JATS XML full text (the open-access subset of PubMed Central, or PLOS journals) are supported at this time.";
+export const JATS_ONLY = "Starting from a DOI requires JATS XML full text from Europe PMC or PLOS. If you have a copy of the paper, start from a local file instead.";
 export interface Work { doi: string; title: string | null; authors: string[]; year: number | null; venue: string | null; license: string | null; open_access: boolean | null }
 export interface ZenodoRecord { id: number | string | null; doi: string | null; title: string | null; creators: string[]; published: string | null; url: string }
 export interface ZenodoAccount { sandbox: boolean; hasToken: boolean; creator: Creator; community: string }
@@ -182,6 +182,13 @@ export const pkg = {
   previewInterpretation: (req: InterpretationRequest = {}) => pkg.post<PromptPreview>("/interpretation:preview", req),
   runInterpretation: (req: InterpretationRequest = {}) => data(pkg.put<InterpretationView>("/interpretation", req)),
   deleteInterpretation: () => pkg.del("/interpretation"),
+  descriptive: () => pkg.get<DescriptiveView>("/descriptive").catch((e) => {
+    if (e instanceof ApiError && e.code === "not_found") return undefined;
+    throw e;
+  }),
+  previewDescriptive: (req: DescriptiveRequest = {}) => pkg.post<PromptPreview>("/descriptive:preview", req),
+  runDescriptive: (req: DescriptiveRequest = {}) => data(pkg.put<DescriptiveView>("/descriptive", req)),
+  deleteDescriptive: () => pkg.del("/descriptive"),
 };
 
 export const host = {

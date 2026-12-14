@@ -36,7 +36,10 @@ def test_report_and_archive(client, pkg, tmp_path):
     z = root / info["path"]
     names = set(zipfile.ZipFile(z).namelist())
     manifest = client.get(P + "/manifest").json()
-    assert names == {"datapackage.json"} | {res["path"] for res in manifest["resources"]}
+    with zipfile.ZipFile(z) as archive:
+        exported = json.loads(archive.read("datapackage.json"))
+    assert names == {"datapackage.json"} | {res["path"] for res in exported["resources"]}
+    assert "evidence/paper.json" in names and not {"targets.json", "actions.json", "evidence/run.log"} & names
     assert "report.html" in names and "outputs/results.json" in names and not any(n.startswith(("jobs/", "archive/", ".git")) for n in names)
     assert manifest["reprocrowd"]["archive"]["sha256"] == info["sha256"]
     extracted = tmp_path / "unzipped"
@@ -78,7 +81,7 @@ def test_report_names_added_files_and_survives_an_unknown_template(client, pkg):
     r = client.put(P + "/report", json={})
     assert r.status_code == 200, r.text
     html = (root / "report.html").read_text()
-    assert "<dd>template unavailable (the master script&#39;s template isn&#39;t one this version of ReproCrowd knows) · <code>command unknown</code>" in html
+    assert "<dd>template unavailable (unrecognised template) · <code>command unknown</code>" in html
     assert "Re-run with" not in html and "The command to re-run it is unavailable" in html
 
 

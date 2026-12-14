@@ -7,9 +7,13 @@ token: --token / $REPROCROWD_TOKEN.
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
+import time
+from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Optional
 
 import httpx
@@ -46,21 +50,31 @@ def call(method: str, path: str, body: Any = None, params: dict | None = None, t
         else:
             r = httpx.request(method, _state["url"] + path, json=body, params=params, headers=headers, timeout=timeout)
     except httpx.HTTPError as e:
-        typer.echo(f"cannot reach {_state['url']}: {e} (is `rc serve` running?)", err=True)
-        raise typer.Exit(2)
-    if r.status_code >= 400:
-        try:
-            p = r.json()
-            typer.echo(f"error {p.get('status')} {p.get('code')}: {p.get('detail')}", err=True)
-            extra = {k: v for k, v in p.items() if k not in {"type", "title", "status", "detail", "instance", "code", "request_id"}}
-            if extra:
-                typer.echo(json.dumps(extra, indent=2, ensure_ascii=False), err=True)
-        except ValueError:
-            typer.echo(f"error {r.status_code}: {r.text}", err=True)
-        raise typer.Exit(1)
+        raise _unreachable(e) from None
+    _check_response(r)
     if r.status_code == 204:
         return None
     return r.text if raw else r.json()
+
+
+def _unreachable(error: httpx.HTTPError) -> typer.Exit:
+    typer.echo(f"cannot reach {_state['url']}: {error} (is `rc serve` running?)", err=True)
+    return typer.Exit(2)
+
+
+def _check_response(response: httpx.Response) -> None:
+    if response.is_success:
+        return
+    response.read()
+    try:
+        p = response.json()
+        typer.echo(f"error {p.get('status')} {p.get('code')}: {p.get('detail')}", err=True)
+        extra = {k: v for k, v in p.items() if k not in {"type", "title", "status", "detail", "instance", "code", "request_id"}}
+        if extra:
+            typer.echo(json.dumps(extra, indent=2, ensure_ascii=False), err=True)
+    except ValueError:
+        typer.echo(f"error {response.status_code}: {response.text}", err=True)
+    raise typer.Exit(1)
 
 
 def out(data: Any) -> None:
@@ -567,6 +581,26 @@ def check_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="machin
             typer.echo(f"    -> {f['suggestion']}")
 
 
+@app.command("usage")
+def usage_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="per-call usage and measured totals")):
+    """Count Codex and OpenCode tokens in retained package logs, including retries."""
+    data = call("GET", f"/packages/{pkg}/usage")
+    if json_:
+        out(data)
+        return
+
+    def counts(u):
+        if not u:
+            return "unmeasured"
+        cached = u["cached_input_tokens"]
+        return (f"{u['total_tokens']:,} total ({u['input_tokens']:,} input, "
+                f"{'unknown' if cached is None else format(cached, ',')} cached, {u['output_tokens']:,} output)")
+
+    for row in data["calls"]:
+        typer.echo(f"{row['id']}  {row['stage']}  {row['model'] or row['profile']}  {row['status']}  {counts(row['usage'])}")
+    typer.echo(f"Measured tokens  {counts(data['totals'])}  |  {data['unmeasured']} unmeasured calls")
+
+
 @app.command("evidence")
 def evidence_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="machine-readable process evidence")):
     data = call("GET", f"/packages/{pkg}/evidence")
@@ -584,11 +618,19 @@ def evidence_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="mac
         typer.echo(f"Added since run: {', '.join(data['added_since_run']) or 'none'}; targets: {len(data['targets'])} (process-level evidence)")
 
 
+def _comparison_options(rounding: str, threshold: float) -> dict:
+    if rounding != "reported" and rounding not in {str(n) for n in range(11)}:
+        raise typer.BadParameter('use "reported" or a number of decimals from 0 to 10', param_hint="--rounding")
+    if not math.isfinite(threshold) or threshold < 0:
+        raise typer.BadParameter("use a finite, non-negative percentage", param_hint="--threshold")
+    return {"rounding": rounding if rounding == "reported" else int(rounding), "threshold": threshold}
+
+
 @app.command("compare")
-def compare_cmd(pkg: str, rounding: str = typer.Option("reported", help='"reported" or a number of decimals'),
+def compare_cmd(pkg: str, rounding: str = typer.Option("reported", help='"reported" or 0–10 decimals'),
                 threshold: float = typer.Option(5, help="% deviation counted as within tolerance"), as_json: bool = typer.Option(False, "--json")):
     """Compare the reproduced results with the targets."""
-    c = call("GET", f"/packages/{pkg}/comparison", params={"rounding": rounding, "threshold": threshold})
+    c = call("GET", f"/packages/{pkg}/comparison", params=_comparison_options(rounding, threshold))
     if as_json:
         out(c)
         return
@@ -662,7 +704,8 @@ def original_code_set(pkg: str, json_file: Path = typer.Argument(..., help="orig
 
 
 @oc.command("install-deps")
-def original_code_install_deps(pkg: str, r: str = typer.Option("", "--r", help="R packages (CRAN), separated by commas"),
+def original_code_install_deps(pkg: str, r: str = typer.Option("", "--r", help="R packages from CRAN, or CRAN Archive pins (e.g. car@3.1-2), comma-separated"),
+                               r_forge: str = typer.Option("", "--r-forge", help="R-Forge package names, comma-separated"),
                                r_github: str = typer.Option("", "--r-github", help="GitHub R packages pinned to a commit (owner/repo@<commit SHA>), comma-separated; needs --allow-github"),
                                allow_github: bool = typer.Option(False, "--allow-github", help="explicitly opt in to installing GitHub R packages after reviewing the repo"),
                                python: str = typer.Option("", "--python", help="Python packages, separated by commas (e.g. pandas,numpy==1.26.4)"),
@@ -670,11 +713,10 @@ def original_code_install_deps(pkg: str, r: str = typer.Option("", "--r", help="
                                scope: Optional[str] = typer.Option(None, help="isolated (the package's own library) or global (your libraries); default: the service's setting"),
                                follow_: bool = typer.Option(True, "--follow/--detach", help="print the log until it ends")):
     """Install R and Python packages the authors' code needs (a job). Runs no author code; reports packages that don't exist."""
-    names = {lang: [n.strip() for n in text.split(",") if n.strip()] for lang, text in (("r", r), ("python", python))}
-    gh_list = [n.strip() for n in r_github.split(",") if n.strip()]
-    body: dict[str, Any] = {**names, "from_discovery": from_discovery}
-    if gh_list:
-        body["r_github"] = gh_list
+    body: dict[str, Any] = {"from_discovery": from_discovery}
+    for field, value in (("r", r), ("r_forge", r_forge), ("r_github", r_github), ("python", python)):
+        if names := [n.strip() for n in value.split(",") if n.strip()]:
+            body[field] = names
     if allow_github:
         body["allow_github"] = True
     if scope:
@@ -730,6 +772,118 @@ def repairs_reject(pkg: str, patch: str):
     out(call("POST", f"/packages/{pkg}/repairs/{patch}:reject"))
 
 
+# ---------- automated workflow ----------
+
+auto = typer.Typer(help="The automated workflow: the existing steps in order, up to the local report. It pauses where a person is needed "
+                        "(target review, original-code set-up, mappings, consent to run). Sharing and deposits stay manual. Exit codes: 0 completed, "
+                        "3 paused (see problem.code and problem.hint), 4 running (status only), 1 failed, cancelled, interrupted or none, 2 service unreachable. The final state "
+                        "is printed as JSON on stdout.", no_args_is_help=True)
+app.add_typer(auto, name="automation")
+AUTO_EXIT = {"completed": 0, "paused": 3, "running": 4}
+
+
+def _auto_wait(pkg: str, state: dict) -> dict:
+    """Print stage changes to stderr until the pass stops running."""
+    seen = None
+    try:
+        while state and state["status"] == "running":
+            mark = (state["stage"], state.get("job"))
+            if mark != seen:
+                seen = mark
+                typer.echo(f"… {state['stage']}" + (f" (job {state['job']}: rc job events {pkg} {state['job']} --follow)" if state.get("job") else ""), err=True)
+            time.sleep(1)
+            state = call("GET", f"/packages/{pkg}/automation")
+    except KeyboardInterrupt:
+        typer.echo(f"\ndetached; the workflow keeps running in the service (rc automation status {pkg}; rc automation cancel {pkg})", err=True)
+        raise typer.Exit(130)
+    return state
+
+
+def _auto_report(state: dict | None) -> None:
+    """The state on stdout, a summary on stderr, and the exit code of its status."""
+    typer.echo(json.dumps(state, indent=2, ensure_ascii=False))
+    if state is None:
+        typer.echo("no automated workflow has run in this package", err=True)
+    elif state["status"] == "running":
+        typer.echo(f"running: {state['stage']}" + (f" (job {state['job']})" if state.get("job") else ""), err=True)
+    elif (p := state.get("problem")):
+        typer.echo(f"{state['status']} at {state['stage']}: [{p['code']}] {p['detail']}" + (f"\nnext: {p['hint']}" if p.get("hint") else ""), err=True)
+    elif state and state["status"] == "completed":
+        o = state.get("outcome") or {}
+        typer.echo(f"completed: {o.get('report')}" + (f"; verdict {o['package_status']}" if o.get("package_status") else f"; {o.get('reproduced')} reproduced")
+                   + (f"; figures awaiting visual attestation: {', '.join(o['figures_pending'])}" if o.get("figures_pending") else ""), err=True)
+    raise typer.Exit(AUTO_EXIT.get(state["status"], 1) if state else 1)
+
+
+def _consent_asked(state: dict) -> bool:
+    """In a terminal, a pause for consent asks; a yes is consent for this pass only (never stored)."""
+    p = state.get("problem") or {}
+    if state["status"] != "paused" or p.get("code") != "execution_consent_required" or not (sys.stdin.isatty() and sys.stderr.isatty()):
+        return False
+    typer.echo(p["detail"], err=True)
+    return typer.confirm("Run it now?", default=False, err=True)
+
+
+def _auto_submit(pkg: str, body: dict, follow_: bool) -> None:
+    body = {k: v for k, v in body.items() if v is not None}
+    state = call("POST", f"/packages/{pkg}/automation", body)
+    if not follow_:
+        out(state)
+        return
+    while _consent_asked(state := _auto_wait(pkg, state)):
+        state = call("POST", f"/packages/{pkg}/automation", body | {"action": "resume", "allow_execution": True})
+    _auto_report(state)
+
+
+def _auto_body(action: str, mode: Optional[str], allow_execution: bool, extraction, template, llm_profile, llm_model, agent_profile, agent_model) -> dict:
+    return {"action": action, "mode": mode, "allow_execution": allow_execution, "extraction": extraction, "template": template,
+            "llm_profile": llm_profile, "llm_model": llm_model, "agent_profile": agent_profile, "agent_model": agent_model}
+
+
+_EXEC_HELP = "consent to run the analysis (twice; original code in the OS sandbox) in this pass; without it the workflow pauses before the run " \
+             "(and asks, in a terminal)"
+
+
+@auto.command("start")
+def automation_start(pkg: str, mode: str = typer.Option("full", help="full (to the local report) or review-targets (stop after the targets)"),
+                     allow_execution: bool = typer.Option(False, "--allow-execution", help=_EXEC_HELP),
+                     extraction: Optional[str] = typer.Option(None, help="extraction to extract targets and actions from, if there are several"),
+                     template: Optional[str] = typer.Option(None, help="master-script template for a new script (default python)"),
+                     llm_profile: Optional[str] = None, llm_model: Optional[str] = None, agent_profile: Optional[str] = None, agent_model: Optional[str] = None,
+                     follow_: bool = typer.Option(True, "--follow/--detach", help="wait for it to stop (pause, completion, failure)")):
+    """Start the automated workflow on a package that has its paper (parsed) and inputs."""
+    if mode not in ("full", "review-targets"):
+        raise typer.BadParameter("mode is full or review-targets")
+    _auto_submit(pkg, _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, llm_profile, llm_model, agent_profile, agent_model), follow_)
+
+
+@auto.command("resume")
+def automation_resume(pkg: str, allow_execution: bool = typer.Option(False, "--allow-execution", help=_EXEC_HELP),
+                      extraction: Optional[str] = None, template: Optional[str] = None, llm_profile: Optional[str] = None, llm_model: Optional[str] = None,
+                      agent_profile: Optional[str] = None, agent_model: Optional[str] = None,
+                      follow_: bool = typer.Option(True, "--follow/--detach", help="wait for it to stop (pause, completion, failure)")):
+    """Continue a paused, interrupted, failed or cancelled workflow, with the package as it is now (e.g. the reviewed targets)."""
+    _auto_submit(pkg, _auto_body("resume", None, allow_execution, extraction, template, llm_profile, llm_model, agent_profile, agent_model), follow_)
+
+
+@auto.command("status")
+def automation_status(pkg: str):
+    """The workflow's state (JSON; null if it never ran), with the exit code of its status (0 completed, 3 paused, 4 running, 1 otherwise or none)."""
+    _auto_report(call("GET", f"/packages/{pkg}/automation"))
+
+
+@auto.command("cancel")
+def automation_cancel(pkg: str):
+    """Request cancellation of a running workflow and its active job."""
+    typer.echo(json.dumps(call("POST", f"/packages/{pkg}/automation:cancel"), indent=2, ensure_ascii=False))
+
+
+@auto.command("discard")
+def automation_discard(pkg: str):
+    """Forget a stopped workflow so a new one can start. Keep the package files."""
+    call("DELETE", f"/packages/{pkg}/automation")
+
+
 @app.command("verdict")
 def verdict_cmd(pkg: str, as_json: bool = typer.Option(False, "--json", help="the whole verdict")):
     """Original code: the fail-closed verdict on the package as it is now."""
@@ -753,10 +907,10 @@ def coordinates_cmd(pkg: str):
 
 
 @app.command("report")
-def report_cmd(pkg: str, rounding: str = typer.Option("reported", help='"reported" or a number of decimals'), threshold: float = 5,
+def report_cmd(pkg: str, rounding: str = typer.Option("reported", help='"reported" or 0–10 decimals'), threshold: float = 5,
                open_: bool = typer.Option(False, "--open", help="open report.html in the browser")):
     """Create the report (report.html, comparison.json; original code: also verdict.json)."""
-    r = call("PUT", f"/packages/{pkg}/report", {"rounding": rounding if rounding == "reported" else int(rounding), "threshold": threshold})
+    r = call("PUT", f"/packages/{pkg}/report", _comparison_options(rounding, threshold))
     out(r)
     if open_:
         import webbrowser
@@ -823,15 +977,90 @@ def interpret_rm(pkg: str):
     out(call("DELETE", f"/packages/{pkg}/interpretation"))
 
 
+desc_cli = typer.Typer(
+    help="Opt-in Track A descriptive reproducibility check (does the authors' code do what the paper says?).",
+    no_args_is_help=True,
+)
+app.add_typer(desc_cli, name="descriptive")
+
+
+@desc_cli.command("run")
+def descriptive_run(pkg: str, profile: Optional[str] = typer.Option(None, help="LLM profile (rc profiles)"),
+                    model: Optional[str] = typer.Option(None, help="override the profile's model"),
+                    instructions: str = "", prompt_file: Optional[Path] = typer.Option(None, help="custom prompt template ('-' = stdin)")):
+    """Run or replace the Track A descriptive reproducibility check (descriptive.json) and update report.html if current."""
+    body = {"profile": profile, "model": model, "instructions": instructions, "prompt": read_text(prompt_file)}
+    out(call("PUT", f"/packages/{pkg}/descriptive", body, timeout=LLM_TIMEOUT))
+
+
+@desc_cli.command("preview")
+def descriptive_preview(pkg: str, profile: Optional[str] = typer.Option(None, help="LLM profile (rc profiles)"),
+                        model: Optional[str] = typer.Option(None, help="override the profile's model"),
+                        instructions: str = "", prompt_file: Optional[Path] = typer.Option(None, help="custom prompt template ('-' = stdin)")):
+    """Show the prompt and command for the descriptive reproducibility check without calling an LLM."""
+    body = {"profile": profile, "model": model, "instructions": instructions, "prompt": read_text(prompt_file)}
+    out(call("POST", f"/packages/{pkg}/descriptive:preview", body))
+
+
+@desc_cli.command("show")
+def descriptive_show(pkg: str, as_json: bool = typer.Option(False, "--json", help="full JSON response")):
+    """Show the stored Track A descriptive reproducibility check."""
+    data = call("GET", f"/packages/{pkg}/descriptive")
+    if as_json:
+        out(data)
+        return
+    d = data["descriptive"]
+    if data.get("stale"):
+        typer.echo(f"WARNING: STALE — {data.get('stale_reason')}", err=True)
+    if not data.get("in_report"):
+        typer.echo("Note: not yet included in report.html (create or regenerate the report to include it).", err=True)
+    c = d["counts"]
+    typer.echo(
+        f"Descriptive check ({d['provenance']['profile']} / {d['provenance']['model'] or 'default'} · code quotes {d['basis']['code_quotes']}): "
+        f"{c['consistent']} consistent, {c['differs']} differs, {c['not_found_in_code']} not found, {c['unclear']} unclear; "
+        f"{len(d['code_only'])} in code only"
+    )
+    typer.echo(d["summary"])
+    if d["reported_analyses"]:
+        typer.echo("\nReported analyses:")
+        for a in d["reported_analyses"]:
+            dims = f" [{', '.join(a['differing_dimensions'])}]" if a["differing_dimensions"] else ""
+            typer.echo(f"  - {a['id']} ({a['status']}{dims}): {a['title']}")
+    if d["code_only"]:
+        typer.echo("\nIn code only:")
+        for item in d["code_only"]:
+            dim = f", {item['dimension']}" if item.get("dimension") else ""
+            typer.echo(f"  - {item['id']} ({item['kind']}{dim}): {item['title']}")
+
+
+@desc_cli.command("rm")
+def descriptive_rm(pkg: str):
+    """Remove descriptive.json and strip it from report.html."""
+    out(call("DELETE", f"/packages/{pkg}/descriptive"))
+
+
 @app.command("archive")
 def archive_cmd(pkg: str, download: Optional[Path] = typer.Option(None, help="also save the ZIP here")):
-    """Create the ZIP of the package (needs a valid package with a report)."""
-    out(call("PUT", f"/packages/{pkg}/archive"))
+    """Create the shareable ZIP with passage hashes and an eligible annotated PDF."""
+    out(call("PUT", f"/packages/{pkg}/archive", timeout=None))
     if download:
         headers = {"Authorization": f"Bearer {_state['token']}"} if _state.get("token") else {}
-        with httpx.stream("GET", f"{_state['url']}/packages/{pkg}/archive", headers=headers, timeout=None) as r, download.open("wb") as f:
-            for chunk in r.iter_bytes():
-                f.write(chunk)
+        with ExitStack() as stack:
+            try:
+                r = stack.enter_context(httpx.stream("GET", f"{_state['url']}/packages/{pkg}/archive", headers=headers, timeout=None))
+            except httpx.HTTPError as e:
+                raise _unreachable(e) from None
+            try:
+                _check_response(r)
+                with TemporaryDirectory(dir=download.parent, prefix=".reprocrowd-") as tmp:
+                    partial = Path(tmp) / download.name
+                    with partial.open("wb") as f:
+                        for chunk in r.iter_bytes():
+                            f.write(chunk)
+                    partial.replace(download)
+            except httpx.HTTPError as e:
+                typer.echo(f"download interrupted: {e}", err=True)
+                raise typer.Exit(1) from None
         typer.echo(f"saved {download}", err=True)
 
 
@@ -928,8 +1157,8 @@ def _deposit_options(note: str, exclude: Optional[list[str]], include_all: bool,
     return body
 
 
-_EXCLUDE = typer.Option(None, "--exclude", help="leave out a group of files: paper, inputs (repeatable); default: paper unless openly licensed, and inputs if their licence forbids redistribution")
-_ALL = typer.Option(False, "--include-all", help="upload everything")
+_EXCLUDE = typer.Option(None, "--exclude", help="leave out inputs; by default omitted if their licence restricts redistribution")
+_ALL = typer.Option(False, "--include-all", help="upload every file in the shareable ZIP")
 _CREATOR = typer.Option(None, "--creator", help='"Family, Given" (repeatable; default: [zenodo] creators)')
 _ORCID = typer.Option(None, "--orcid", help="ORCID of the creator at the same position")
 _AFFIL = typer.Option(None, "--affiliation", help="affiliation of the creator at the same position")
@@ -1067,7 +1296,7 @@ def pilot_list(pkg: str):
     out(call("GET", f"/packages/{pkg}/pilots"))
 
 
-job_app = typer.Typer(help="Jobs (code generation): status, progress, cancel.", no_args_is_help=True)
+job_app = typer.Typer(help="Jobs (code generation, runs, dependency installs, assistant): list, show, events, log, cancel.", no_args_is_help=True)
 app.add_typer(job_app, name="job")
 
 

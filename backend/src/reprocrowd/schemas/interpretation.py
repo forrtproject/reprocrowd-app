@@ -66,13 +66,13 @@ DiscrepancyCategory = Literal[
 
 CATEGORY_LABEL: dict[str, str] = {
     "genuine_numerical_discrepancy": "Genuine numerical discrepancy",
-    "blocked_missing_materials": "Blocked: missing code/data/materials",
-    "blocked_environment_or_runtime": "Blocked: runtime/environment failure",
-    "specification_or_implementation_difference": "Specification / implementation difference",
+    "blocked_missing_materials": "Blocked: missing code, data, or materials",
+    "blocked_environment_or_runtime": "Blocked: runtime or environment failure",
+    "specification_or_implementation_difference": "Specification or implementation difference",
     "unit_or_label_mismatch": "Unit, scale, or label mismatch",
     "paper_reporting_error": "Apparent error in the paper",
-    "minor_rounding_or_precision": "Minor rounding / precision",
-    "unverified_or_incomplete_extraction": "Unverified / incomplete extraction",
+    "minor_rounding_or_precision": "Minor rounding or precision difference",
+    "unverified_or_incomplete_extraction": "Unverified or incomplete extraction",
 }
 
 ConclusionImpact = Literal["material", "qualifying", "negligible", "undetermined"]

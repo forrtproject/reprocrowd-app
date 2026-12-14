@@ -13,7 +13,7 @@ from .package import Package, dump_json, sha256_file
 from .schemas.common import now
 from .schemas.exports import ResultsSchema
 from .schemas.manifest import Manifest, OtherMeta, Resource
-from .schemas.original_code import EntrypointSpec, ExtractionMapping, OriginalCodeSpec, SourceBundle, safe_relative
+from .schemas.original_code import EntrypointSpec, ExtractionMapping, OriginalCodeSpec, SourceBundle, TableCellsSelector, safe_relative
 
 FILE = "original_code.json"
 RESOURCE = "original-code"
@@ -22,7 +22,7 @@ RESOURCE = "original-code"
 def require_track(pkg: Package) -> None:
     track = pkg.load().reprocrowd.track
     if track != "original_code":
-        raise conflict("track_mismatch", f"this is a {track or 'package with an unspecified track'} package, not original_code", {"track": track})
+        raise conflict("track_mismatch", f"this package has {f'track {track}' if track else 'no track (an older package)'}, not original_code", {"track": track})
 
 
 # ---------- fingerprints ----------
@@ -186,6 +186,10 @@ def approve_port(pkg: Package, entrypoint_id: str, *, expected_port_sha256: str,
 
 def load_spec(pkg: Package) -> OriginalCodeSpec | None:
     return OriginalCodeSpec.model_validate(pkg.read_json(FILE)) if pkg.path(FILE).exists() else None
+
+
+def table_layouts(spec: OriginalCodeSpec | None) -> dict[str, TableCellsSelector]:
+    return {m.target_id: TableCellsSelector.model_validate(m.selector) for m in spec.mappings if m.kind == "table_cells"} if spec else {}
 
 
 def get_spec(pkg: Package) -> OriginalCodeSpec:

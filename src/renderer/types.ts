@@ -1,4 +1,4 @@
-// Shapes of the ReproCrowd backend's JSON (see backend/docs/schemas.md and backend/docs/openapi.json).
+// Shapes of the ReproCrowd backend's JSON (see backend/schemas and the live /openapi.json).
 
 export interface Box { page: number; x0: number; y0: number; x1: number; y1: number; origin: "top" | "bottom" }
 export interface Sentence { id: string; text: string; boxes?: Box[] | null }
@@ -190,6 +190,7 @@ export type JobStatus = "running" | "succeeded" | "failed" | "cancelled" | "time
 export interface InstallDepsJobCreate {
   type: "install_deps";
   r?: string[];
+  r_forge?: string[];
   r_github?: string[];
   allow_github?: boolean;
   python?: string[];
@@ -286,6 +287,8 @@ export interface ReportResult {
   claim_counts?: ClaimCounts | null;
   interpretation?: string | null;
   interpretation_stale?: boolean;
+  descriptive?: string | null;
+  descriptive_stale?: boolean;
 }
 
 export type OverallAssessment =
@@ -380,13 +383,27 @@ export interface Interpretation {
 export interface InterpretationRequest { profile?: string; model?: string; instructions?: string; prompt?: string }
 export interface InterpretationView { interpretation: Interpretation; stale: boolean; stale_reason: string | null }
 
+export type DescriptiveRowStatus = "consistent" | "differs" | "not_found_in_code" | "unclear";
+export type CodeQuotesPolicy = "included" | "withheld";
+/** Subset of descriptive.json read by the desktop Step 7 card (full contract in backend/schemas/descriptive.schema.json). */
+export interface DescriptiveSummary {
+  basis: { code_quotes: CodeQuotesPolicy };
+  provenance: { profile: string; model: string; generated_at: string };
+  coverage: { scripts: { path: string }[]; omitted: { path: string; reason: string }[]; complete: boolean };
+  summary: string;
+  counts: Record<DescriptiveRowStatus, number>;
+  code_only: { id: string }[];
+}
+export type DescriptiveRequest = InterpretationRequest;
+export interface DescriptiveView { descriptive: DescriptiveSummary; stale: boolean; stale_reason: string | null; in_report: boolean }
+
 export type ProvenanceClass = "unmodified_author_code" | "technical_adaptation" | "code_correction" | "translated" | "reconstructed";
 export type BlockerCode = "no_author_code" | "unsupported_language" | "missing_runtime" | "missing_dependency" | "missing_input" |
   "private_data" | "license_restricted" | "entrypoint_failed" | "inaccessible_output" | "isolation_unavailable" |
   "rds_requires_sandbox" | "unverified_extraction";
 export type RunnerKind = "r_script" | "r_markdown" | "python_script" | "stata_do" | "quarto" | "jupyter";
 export type ExtractionKind = "csv_cell" | "tsv_cell" | "csv_table" | "tsv_table" | "json_pointer" | "xlsx_cell" |
-  "xlsx_table" | "html_table" | "log_regex" | "rds_path" | "figure_file";
+  "xlsx_table" | "html_table" | "log_regex" | "rds_path" | "figure_file" | "table_cells" | "categorical_predicate";
 
 export interface SourceLicenseInfo {
   declared_license: string | null;
@@ -574,7 +591,7 @@ export interface ClaimVerdict {
   type: ResultType;
   status: ClaimStatus;
   reason: string;
-  match_basis: "exact" | "rounded" | "tie" | "bound_satisfied" | "categorical_exact" | "figure_attested" | null;
+  match_basis: "exact" | "rounded" | "tie" | "bound_satisfied" | "categorical_exact" | "categorical_predicate" | "figure_attested" | null;
   bound_satisfied: boolean;
   provenance: ProvenanceClass | null;
   entrypoint: string | null;
@@ -614,7 +631,13 @@ export interface PackageVerdict {
   claims: ClaimVerdict[];
 }
 
-export interface ArchiveInfo { path: string; bytes: number; sha256: string; created_at: string; manifest_sha256: string; files: number }
+export interface ArchiveInfo {
+  path: string; bytes: number; sha256: string; created_at: string; manifest_sha256: string; files: number;
+  source_manifest_sha256?: string | null;
+  paper_access?: "open" | "closed" | null;
+  pdf_status?: "annotated" | "no_licensed_pdf" | "pdf_unavailable" | null;
+  annotated_passages?: number | null;
+}
 export interface CropOutcome { target: string; ok: boolean; path?: string | null; page?: number | null; method?: "published" | "crop" | "page" | null; note?: string | null; error?: string | null; code?: string | null }
 export interface FigureOriginal { target: string; path: string; method: "published" | "crop" | "page"; page?: number | null; source?: string | null }
 export interface CoordinateReport { fulltext: string; format: string; has_coordinates: boolean; figures: number; tables: number; pdf: string | null; pdf_match: "verified" | "provenance" | "mismatch" | "unknown" | null }
@@ -630,6 +653,7 @@ export interface ZenodoDeposit {
   file: string;
   sha256: string;
   archive_sha256: string;
+  /** @deprecated Historical assessment hash in a legacy deposit. */
   interpretation_sha256: string | null;
   exclude: ("paper" | "inputs")[];
   excluded: string[];
@@ -665,4 +689,44 @@ export interface GithubPilot {
   error: string | null;
   created_at: string;
   published_at: string | null;
+}
+
+// The automated workflow (GET/POST/DELETE …/automation; backend/src/reprocrowd/automation.py).
+export type AutomationMode = "full" | "review_targets";
+export type AutomationStatus = "running" | "paused" | "completed" | "failed" | "cancelled" | "interrupted";
+export type AutomationPlace = "inputs" | "targets" | "actions" | "script" | "codegen" | "original_code" | "run" | "report" | "settings";
+export interface AutomationProblem { code: string; detail: string; data: Record<string, unknown>; place: AutomationPlace | null; hint: string | null }
+export interface AutomationOutcome {
+  report: string | null; run_job: string | null; run_status: string | null; matched: number | null; reproduced: string | null;
+  package_status: string | null; claim_counts: Record<string, number> | null; figures_pending: string[];
+}
+export interface AutomationOptions {
+  extraction?: string | null;
+  template?: string | null;
+  llm_profile?: string | null;
+  llm_model?: string | null;
+  agent_profile?: string | null;
+  agent_model?: string | null;
+}
+export interface AutomationState {
+  schema_version: "1";
+  mode: AutomationMode;
+  status: AutomationStatus;
+  stage: "prerequisites" | "targets" | "review" | "actions" | "script" | "codegen" | "setup" | "mappings" | "consent" | "run" | "report" | "done";
+  track: PackageTrack | null;
+  options: AutomationOptions;
+  job: string | null;
+  jobs: Record<string, string>;
+  review_resumed_at: string | null;
+  problem: AutomationProblem | null;
+  outcome: AutomationOutcome | null;
+  warnings: string[];
+  cancel_requested: boolean;
+  started_at: string;
+  updated_at: string;
+}
+export interface AutomationRequest extends AutomationOptions {
+  action: "start" | "resume";
+  mode?: AutomationMode;
+  allow_execution?: boolean;
 }

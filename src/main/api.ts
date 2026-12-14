@@ -20,7 +20,7 @@ import type { PackageTrack, RunIsolationStatus } from "../renderer/types";
 
 /** Read-only backend endpoints any window may call. */
 const GLOBAL_GETS = new Set(["/v1/health", "/v1/templates", "/v1/llm-profiles", "/v1/agent-profiles", "/v1/zenodo", "/v1/run-isolation"]);
-export const JATS_ONLY = "Only articles with JATS XML full text (the open-access subset of PubMed Central, or PLOS journals) are supported at this time.";
+export const JATS_ONLY = "Starting from a DOI requires JATS XML full text from Europe PMC or PLOS. If you have a copy of the paper, start from a local file instead.";
 const EDITORS = ["code", "codium", "cursor", "zed", "subl", "xdg-open"];
 const LONG = 3 * 3600_000; // LLM calls and conversions are synchronous requests bounded by the backend's own timeouts
 
@@ -153,7 +153,7 @@ const STEPS = {
   download: "Downloading the article's JATS XML",
   parse: "Converting the JATS XML into the paper's text",
   upload: "Adding the paper file to the package",
-  convert: "Converting the PDF with Docling (its first run downloads ~0.5 GB of models)",
+  convert: "Converting the PDF with Docling (the first run may download models)",
   extract: "Extracting the text of the paper file",
 } as const;
 export type Step = keyof typeof STEPS;
@@ -224,7 +224,7 @@ async function pdfText(P: string, ft: { name: string; reprocrowd?: any }, progre
       if (!CONVERSION_FAILED.includes((e as ServiceError).problem?.code as string)) throw e;
       // Not left in the package: opening it again would try to parse this file rather than the PDF.
       if (converted) await request("DELETE", `${P}/fulltexts/${enc(converted)}`).catch(() => {});
-      note?.(`Docling couldn't convert the PDF (${(e as Error).message}), so it was read as plain text: tables lost their rows and columns, so check numbers from tables against the PDF.`);
+      note?.(`Docling couldn't convert the PDF (${(e as Error).message}); it was read as plain text instead, so table structure was lost. Check table values against the PDF.`);
     }
   }
   progress?.to("extract");
@@ -332,7 +332,7 @@ export function makeApi(wc: WebContents) {
     } catch {
       throw new Error(`invalid package path ${sub}`);
     }
-    if (method !== "GET" && /^\/(fulltexts|extractions)\b/.test(rest)) throw new Error("The paper's text is its JATS XML, retrieved by the app.");
+    if (method !== "GET" && /^\/(fulltexts|extractions)\b/.test(rest)) throw new Error("The paper's text is managed by ReproCrowd and cannot be edited directly here.");
     return request(method, base() + sub, { json, query, responseType, timeout: method === "GET" ? 120_000 : LONG });
   }
 
@@ -378,14 +378,17 @@ export function makeApi(wc: WebContents) {
       const src = path.join(examplesDir(), id);
       if (!fs.existsSync(path.join(src, "datapackage.json"))) throw new Error(`No bundled example ${id}`);
       const all = await get<any[]>("/v1/packages");
-      const known = all.find((p) => exampleOf(p.path) === id);
+      // An updated example opens alongside the user's earlier copy, preserving any edits.
+      const meta = JSON.parse(fs.readFileSync(path.join(src, "example.json"), "utf8"));
+      const marker = meta.revision ? `${id}@${meta.revision}` : id;
+      const known = all.find((p) => exampleOf(p.path) === marker);
       if (known) return known.id as string; // already opened before
       const root = loadSettings().packagesRoot;
       let dest = path.join(root, slug(id));
       for (let i = 2; fs.existsSync(dest); i++) dest = path.join(root, `${slug(id)}-${i}`);
       // example.json only describes the example for the library; it isn't part of the package
       fs.cpSync(src, dest, { recursive: true, filter: (f) => f !== path.join(src, "example.json") });
-      fs.writeFileSync(exampleMarker(dest), id);
+      fs.writeFileSync(exampleMarker(dest), marker);
       return ((await request("POST", "/v1/packages", { json: { path: dest, adopt: true } })).data as any).id as string;
     },
     packageDeposits: async (id: string) => get<any[]>(`/v1/packages/${enc(id)}/deposits`),

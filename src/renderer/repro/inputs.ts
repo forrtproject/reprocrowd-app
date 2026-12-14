@@ -4,7 +4,8 @@
 import { ApiError, host, pkg, type Work } from "../api";
 import { countSentences } from "../doc";
 import { ROLES, type AcquireFailure, type Action, type AcquirePreview, type AcquireResult, type Document, type Resource, type Role } from "../types";
-import { choose, confirmDialog, esc, modal, sizeText } from "../util";
+import { confirmDialog, esc, modal, plural, sizeText } from "../util";
+import { AutomationPanel } from "./automation";
 import type { Step, Wizard } from "./wizard";
 
 const REPOSITORIES = "Zenodo, OSF, GitHub, GitLab, Figshare";
@@ -20,12 +21,12 @@ function fetchStatus(r: AcquireResult): [string, "info" | "error"] {
   const skipped = r.failures.filter((x) => x.file && x.code === SKIPPED).length;
   const files = r.failures.filter((x) => x.file && x.code !== SKIPPED).length;
   const problems = [
-    links && `${links} link(s) could not be read`,
-    files && `${files} file(s) could not be downloaded`,
-    skipped && `${skipped} file(s) skipped (download limit)`,
+    links && `${plural(links, "link")} could not be read`,
+    files && `${plural(files, "file")} could not be downloaded`,
+    skipped && `${plural(skipped, "file")} skipped (download limit)`,
   ].filter(Boolean);
-  const result = [n && `${n} file(s) added`, existing && `${existing} already present`].filter(Boolean).join(", ") || "no files added";
-  return [`Fetched supplemental materials: ${result} from ${r.links.length} link(s)${problems.length ? `; ${problems.join(", ")} (see the list below)` : ""}`, n || existing || !problems.length ? "info" : "error"];
+  const result = [n && `${plural(n, "file")} added`, existing && `${existing} already present`].filter(Boolean).join(", ") || "no files added";
+  return [`Fetched supplemental materials: ${result} from ${plural(r.links.length, "link")}${problems.length ? `; ${problems.join(", ")} (see the list below)` : ""}`, n || existing || !problems.length ? "info" : "error"];
 }
 
 type InputRes = Resource & { reprocrowd: Extract<Resource["reprocrowd"], { kind: "input" }> };
@@ -56,16 +57,16 @@ function fetchDialog(p: AcquirePreview): Promise<{ action: "all" } | { action: "
         : `<label class="rp-file"><input type="checkbox" data-group="${g}" data-key="${esc(f.key)}" data-size="${f.size}" checked /><code>${esc(f.path)}</code> <span class="muted">${fileSize(f.size)}</span></label>`).join("");
       const note = failure ? `<p class="rp-fetch-warn">Could not be read: ${esc(failure.error)}</p>`
         : !files.length ? `<p class="muted">No files found.</p>`
-        : !mine.length ? `<p class="muted">All ${files.length} file(s) are already in the package.</p>` : "";
-      const all = mine.length ? `<label class="rp-file"><input type="checkbox" data-all="${g}" checked /> all ${mine.length}${mine.length < files.length ? " new" : ""} file(s)</label>` : "";
+        : !mine.length ? `<p class="muted">All ${plural(files.length, "file")} already in the package.</p>` : "";
+      const all = mine.length ? `<label class="rp-file"><input type="checkbox" data-all="${g}" checked /> all ${mine.length}${mine.length < files.length ? " new" : ""} ${mine.length === 1 ? "file" : "files"}</label>` : "";
       return `<div class="rp-group"><h4><a href="${esc(link.url)}" target="_blank" rel="noopener">${esc(link.label)}</a> <span class="muted">(${esc(link.kind)})</span></h4>
         ${note}${all}<div class="rp-group-files">${rows}</div><p class="rp-fetch-warn" data-over="${g}" hidden></p></div>`;
     }).join("");
     const unknown = fresh.filter((f) => !f.size).length;
-    const found = `Found ${p.links.length} link(s) with ${p.files.length} file(s)`;
+    const found = `Found ${plural(p.links.length, "link")} with ${plural(p.files.length, "file")}`;
     const summary = !p.files.length ? `${found}.`
       : !fresh.length ? `${found}. All of them are already in the package, so there is nothing new to download.`
-      : `${found}${present ? `, ${present} of them already in the package. The ${fresh.length} new file(s) take` : ","} <b>${sizeText(p.total_bytes)}</b> in total${unknown ? ` (plus ${unknown} file(s) of unknown size)` : ""}.
+      : `${found}${present ? `, ${present} already in the package. The ${fresh.length} new ${fresh.length === 1 ? "file takes" : "files take"}` : ","} <b>${sizeText(p.total_bytes)}</b> in total${unknown ? ` (plus ${plural(unknown, "file")} of unknown size)` : ""}.
         Files beyond the ${sizeText(p.limit_bytes)} download limit per link are skipped. Choose what to download:`;
     const dlg = modal("dlg-fetch", `
       <h3>Fetch supplemental materials</h3>
@@ -80,7 +81,7 @@ function fetchDialog(p: AcquirePreview): Promise<{ action: "all" } | { action: "
     const update = () => {
       const on = boxes().filter((c) => c.checked);
       const bytes = on.reduce((n, c) => n + Number(c.dataset.size), 0);
-      dlg.querySelector("#rp-fetch-sum")!.textContent = `Selected: ${on.length} of ${fresh.length}${present ? " new" : ""} file(s), ${sizeText(bytes)}`;
+      dlg.querySelector("#rp-fetch-sum")!.textContent = `Selected: ${on.length} of ${fresh.length}${present ? " new" : ""} ${fresh.length === 1 ? "file" : "files"}, ${sizeText(bytes)}`;
       const sel = dlg.querySelector<HTMLButtonElement>('button[value="selected"]');
       if (sel) sel.disabled = !on.length;
       groups.forEach((_, g) => {
@@ -116,35 +117,28 @@ function fetchDialog(p: AcquirePreview): Promise<{ action: "all" } | { action: "
 export class InputsStep implements Step {
   title = "Inputs";
 
-  /** Imported code can be run by the coding agent while running the analysis is allowed (#91): say so, and offer to
-   * turn running off. Nothing is shown when running is already off or no code came in. */
-  private async warnAboutCode(added: unknown, source: string) {
-    if (this.w.originalCode) return;
-    const st = this.w.app.state;
-    const code = (Array.isArray(added) ? added.flat(2) : []).filter((r): r is InputRes => (r as InputRes)?.reprocrowd?.role === "code");
-    if (!st.allowExec || !code.length) return;
-    const names = code.slice(0, 6).map((r) => `<li><code>${esc(r.path.replace(/^inputs\//, ""))}</code></li>`).join("")
-      + (code.length > 6 ? `<li class="muted">and ${code.length - 6} more</li>` : "");
-    const choice = await choose("Code was added to the package", `<p>${code.length === 1 ? "One file" : `${code.length} files`} ${esc(source)} ${code.length === 1 ? "is" : "are"} code:</p>
-      <ul class="rp-del-list">${names}</ul>
-      <p>The coding agent can read ${code.length === 1 ? "it" : "them"} in the package folder. With <b>let it run the analysis</b> on (in Code generation), it also runs R and Python and installs packages with pip, without asking you. Code from elsewhere can do anything on this computer, and its files can hold instructions aimed at the agent.</p>
-      <p>Turn running off unless you trust where the code comes from.</p>`,
-      [["off", "Turn running off"], ["keep", "Keep it on", "primary"]]);
-    if (choice !== "off") return;
-    st.allowExec = false;
-    this.w.app.save();
-    this.w.setStatus("From its next run, the coding agent won't run code (an agent already running keeps its setting); turn it back on in Code generation.");
-  }
   private inputs: InputRes[] = [];
   private docs = new Map<string, Document | Error>();
   private fetch?: AcquireResult;
   /** Links ("repo:id") the user chose no files from in the last fetch, so the list doesn't call them empty. */
   private unchosen = new Set<string>();
 
-  constructor(private w: Wizard) {}
+  private auto: AutomationPanel;
+
+  constructor(private w: Wizard) {
+    this.auto = new AutomationPanel(w);
+  }
+
+  pollMs = () => 1500;
+
+  /** Only while the automated workflow runs. */
+  poll() {
+    return this.auto.poll();
+  }
 
   async load() {
     this.inputs = (await pkg.get<Resource[]>("/inputs")) as InputRes[];
+    await this.auto.load();
     const name = this.w.app.jats();
     if (!(this.docs.get(name) && !(this.docs.get(name) instanceof Error))) this.docs.set(name, await this.w.app.loadDoc(name).catch((e) => e as Error));
   }
@@ -173,22 +167,22 @@ export class InputsStep implements Step {
         return m.kind === "input" && m.origin.type === "fetched" && m.origin.repo === l.repo && m.origin.id === l.id;
       }).length;
       const parts: string[] = [];
-      if (files) parts.push(`<span class="ok small">✓ ${files} file(s) added</span>`);
+      if (files) parts.push(`<span class="ok small">✓ ${plural(files, "file")} added</span>`);
       if (existing) parts.push(`<span class="muted">${existing} already present</span>`);
       if (linkErr) parts.push(`<span class="warn-inline">${files ? "stopped early" : "could not be fetched"}: ${esc(linkErr.error)}</span>`);
       if (!files && !existing && !linkErr && !fileErrs.length && !skipped.length)
         parts.push(`<span class="muted">${this.unchosen.has(`${l.repo}:${l.id}`) ? "no files chosen" : "no downloadable files in this record"}</span>`);
-      const group = (list: AcquireFailure[], summary: string) =>
+      const group = (list: AcquireFailure[], summary: (n: number) => string) =>
         list.length
-          ? `<details><summary class="warn-inline">${list.length} ${summary}</summary><ul>${list
+          ? `<details><summary class="warn-inline">${summary(list.length)}</summary><ul>${list
               .map((x) => `<li><a href="${esc(x.file_url ?? "")}" target="_blank" rel="noopener">${esc(x.file ?? "")}</a>: ${esc(x.error)}</li>`)
               .join("")}</ul></details>`
           : "";
-      const details = group(skipped, "file(s) skipped: over the download limit") + group(fileErrs, "file(s) could not be downloaded");
+      const details = group(skipped, (n) => `${plural(n, "file")} skipped: over the download limit`) + group(fileErrs, (n) => `${plural(n, "file")} could not be downloaded`);
       return `<li><a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)}</a> <span class="muted">(${esc(l.kind)})</span> — ${parts.join("; ")}${details}</li>`;
     }).join("");
     return `<div class="card rp-fetch">
-      <div class="card-head"><h3>Detected data &amp; code links</h3><span class="muted">${f.links.length} link(s)</span></div>
+      <div class="card-head"><h3>Detected data &amp; code links</h3><span class="muted">${plural(f.links.length, "link")}</span></div>
       <ul class="rp-links">${rows}</ul>
       <p class="hint">Click a link to open it; files it added appear in the table above. Files that were skipped or could not be downloaded can be downloaded from their links and added by hand.</p>
     </div>`;
@@ -224,13 +218,13 @@ export class InputsStep implements Step {
     const contents = d instanceof Error ? `<span class="warn-inline">${esc(d.message)}</span>` : d ? `${d.sections.length} sections · ${countSentences(d)} sentences · ${d.figures.length} figures · ${d.tables.length} tables` : "";
     const archives = this.inputs.filter((r) => this.inputs.some((m) => m.reprocrowd.archive === r.name));
     const loose = this.inputs.filter((r) => !r.reprocrowd.archive && !archives.includes(r));
-    // One change to the list at a time: adding, fetching and deleting each disable the others.
-    const locked = ["upload", "fetch", "delete"].some((k) => this.w.running.has(k));
-    const roleSel = (r: InputRes) => `<select data-f="role" ${r.reprocrowd.used ? "" : "disabled"}>${ROLES.map((x) => `<option ${x === r.reprocrowd.role ? "selected" : ""}>${x}</option>`).join("")}</select>`;
+    const inputsBusy = ["upload", "fetch", "delete"].some((k) => this.w.running.has(k));
+    const locked = inputsBusy || this.auto.active;
+    const roleSel = (r: InputRes) => `<select data-f="role" ${locked || !r.reprocrowd.used ? "disabled" : ""}>${ROLES.map((x) => `<option ${x === r.reprocrowd.role ? "selected" : ""}>${x}</option>`).join("")}</select>`;
     const row = (r: InputRes, nested: string) => `<tr data-name="${esc(r.name)}" class="${nested} ${r.reprocrowd.used ? "" : "rp-disabled"}">
-        <td><input type="checkbox" data-f="used" ${r.reprocrowd.used ? "checked" : ""} title="Use this file in the reproduction" /></td>
+        <td><input type="checkbox" data-f="used" ${r.reprocrowd.used ? "checked" : ""} ${locked ? "disabled" : ""} title="Use this file in the reproduction" /></td>
         <td><code>${esc(nested ? r.path.split("/").slice(2).join("/") || r.path : r.path.replace(/^inputs\//, ""))}</code></td><td>${roleSel(r)}</td>
-        <td><input data-f="note" value="${esc(r.reprocrowd.note)}" placeholder="note" ${r.reprocrowd.used ? "" : "disabled"} /></td>
+        <td><input data-f="note" value="${esc(r.reprocrowd.note)}" placeholder="note" ${locked || !r.reprocrowd.used ? "disabled" : ""} /></td>
         <td class="nowrap">${sizeText(r.bytes)}</td><td>${nested ? "" : `<button data-act="del" title="Delete from the package" ${locked ? "disabled" : ""}>✕</button>`}</td></tr>`;
     let rows = loose.map((r) => row(r, "")).join("");
     for (const a of archives) {
@@ -251,11 +245,11 @@ export class InputsStep implements Step {
     const keptUnused = archives.filter((a) => !deadArchives.includes(a)).reduce((n, a) => n + members(a).filter((m) => !m.reprocrowd.used).length, 0);
     const files = this.inputs.filter((r) => !archives.includes(r));
     const authorCode = this.w.originalCode ? files.filter((r) => r.reprocrowd.role === "code") : [];
-    const keptNote = keptUnused ? ` ${keptUnused} unticked file(s) in partly used archives stay: files can't be removed from an archive, only left out.` : "";
+    const keptNote = keptUnused ? ` ${plural(keptUnused, "unticked file")} in partly used archives ${keptUnused === 1 ? "stays" : "stay"}: files can't be removed from an archive, only left out.` : "";
     const bulkButtons = `<button id="rp-del-unused" ${locked || !unusedCount ? "disabled" : ""} title="Delete the files that aren't ticked as used; an archive goes when none of its files is used.${keptNote}">Delete unselected${unusedCount ? ` (${unusedCount})` : ""}</button>
          <button id="rp-del-all" ${locked ? "disabled" : ""} title="Delete every input file from the package">Delete all</button>`;
     const toolbar = this.inputs.length
-      ? `<div class="rp-bulk"><span class="muted small">${files.filter((r) => r.reprocrowd.used).length} of ${files.length} file(s) used${keptUnused ? ` · ${keptUnused} unticked file(s) in partly used archives can only be left out` : ""}</span><span class="spacer"></span>${bulkButtons}</div>`
+      ? `<div class="rp-bulk"><span class="muted small">${files.filter((r) => r.reprocrowd.used).length} of ${plural(files.length, "file")} used${keptUnused ? ` · ${plural(keptUnused, "unticked file")} in partly used archives can only be left out` : ""}</span><span class="spacer"></span>${bulkButtons}</div>`
       : "";
 
     const doi = ids.doi ?? (app.summary().identifier?.scheme === "doi" ? app.summary().identifier!.value : "");
@@ -269,37 +263,37 @@ export class InputsStep implements Step {
       <div class="card-head"><h3>The paper's text</h3><span class="ok small">✓ ${ids.pmcid ? `JATS XML from Europe PMC (${esc(ids.pmcid)})` : "Text extracted"}</span></div>
       <p class="small">${contents}</p>
       ${doiLine}
-      <p class="hint">Targets (step 2) and analysis steps (step 3) are extracted from this text and point into it.</p>
+      <p class="hint">${this.w.originalCode ? "Targets (step 2) are extracted from this text and linked to their source passages." : "Targets (step 2) and analysis steps (step 3) are extracted from this text and linked to their source passages."}</p>
     </div>
     <div class="card rp-drop">
       <div class="card-head"><h3>Input files</h3><span class="muted">${counts}</span><span class="spacer"></span>
         <button id="rp-fetch" ${busy ? "disabled" : ""} title="Find data/code repository links in the manuscript and download them here">Fetch supplemental materials…</button>
-        <label class="btn primary ${busy ? "disabled" : ""}">Add files…<input type="file" multiple hidden id="rp-add-files" /></label><button id="rp-add-dir" ${busy ? "disabled" : ""}>Add a folder…</button></div>
-      <p class="hint">${this.w.originalCode ? "Add the data and the authors' analysis scripts. Keep the files needed for the run ticked so Original code (step 4) can scan them." : "The study's published data. The analysis is rebuilt from the procedures described in the paper, so the authors' code isn't needed."} The backend guesses the role from the file type; notes are passed on to the LLM and the report. Zip archives are unpacked; files in an archive can be left out (unticked) without changing it. You can also drop files here. <b>Fetch supplemental materials…</b> looks for data/code links (Zenodo, GitHub, GitLab, OSF, Figshare) in the manuscript and downloads them here.</p>
+        <label class="btn primary ${busy ? "disabled" : ""}">Add files…<input type="file" multiple hidden id="rp-add-files" ${busy ? "disabled" : ""} /></label><button id="rp-add-dir" ${busy ? "disabled" : ""}>Add a folder…</button></div>
+      <p class="hint">${this.w.originalCode ? "Add the study's data and the authors' analysis scripts, leaving files needed for execution ticked so Original code (step 4) can scan them." : "Add published data and supporting documents. Track B excludes author scripts and ZIP files, even if ticked. Select unpacked data files instead. Mixed deposits require macOS or Linux with a working sandbox."} Roles are guessed from file types; your notes are passed on to the LLM and the report. ZIP archives unpack automatically (untick files to exclude them without altering the archive). Drag files here or use <b>Fetch supplemental materials…</b> to pull from Zenodo, OSF, GitHub, GitLab, or Figshare.</p>
       ${this.w.originalCode ? `<div class="original-note">${authorCode.length ? `<details><summary>${authorCode.length} file${authorCode.length === 1 ? "" : "s"} marked as code · ${authorCode.filter((r) => r.reprocrowd.used).length} in use</summary>
         <ul class="original-findings">${authorCode.map((r) => `<li><code>${esc(r.path)}</code>${r.reprocrowd.used ? "" : " (unticked)"}</li>`).join("")}</ul></details>` : "No files marked as code yet."}</div>` : ""}
       ${toolbar}
       <table class="tbl-list rp-inputs"><thead><tr><th title="Used">Use</th><th>File</th><th>Role</th><th>Note</th><th>Size</th><th></th></tr></thead>
         <tbody>${rows || `<tr><td colspan="6" class="muted">No input files yet.</td></tr>`}</tbody></table>
-    </div>${this.fetchList()}`;
+    </div>${this.auto.html(inputsBusy)}${this.fetchList()}`;
+    this.auto.bind(body);
 
     body.querySelector("#rp-link-doi")?.addEventListener("click", (e) => {
       e.preventDefault();
       this.openLinkDoiDialog(doi, d instanceof Error ? undefined : d);
     });
     const add = async (files: File[]) => {
-      const added: unknown[] = [];
-      await this.w.busy("upload", `Adding ${files.length} file(s)`, async () => {
-        for (const f of files) added.push(await pkg.upload("inputs", f));
+      if (locked || this.auto.active) return;
+      await this.w.busy("upload", `Adding ${plural(files.length, "file")}`, async () => {
+        for (const f of files) await pkg.upload("inputs", f);
       });
-      await this.warnAboutCode(added, "you added");
     };
     body.querySelector<HTMLInputElement>("#rp-add-files")!.addEventListener("change", (e) => {
       const files = Array.from((e.target as HTMLInputElement).files ?? []);
       if (files.length) add(files);
     });
     body.querySelector("#rp-add-dir")?.addEventListener("click", async () =>
-      this.warnAboutCode(await this.w.busy("upload", "Adding a folder", () => host.addFiles("inputs", true)), "in the folder"));
+      this.w.busy("upload", "Adding a folder", () => host.addFiles("inputs", true)));
     body.querySelector("#rp-fetch")?.addEventListener("click", async () => {
       // busy() reports errors itself and returns undefined.
       const preview = await this.w.busy("fetch", "Checking supplemental materials", () => pkg.acquirePreview({}));
@@ -312,27 +306,27 @@ export class InputsStep implements Step {
         return;
       }
       const choice = await fetchDialog(preview);
-      if (!choice) return;
+      if (!choice || this.auto.active) return;
       const chosen = new Set(choice.action === "selected" ? choice.keys : preview.files.map((f) => f.key));
       this.unchosen = new Set(preview.links.map((l) => `${l.repo}:${l.id}`)
         .filter((k) => preview.files.some((f) => `${f.repo}:${f.id}` === k) && !preview.files.some((f) => `${f.repo}:${f.id}` === k && chosen.has(f.key))));
       const r = await this.w.busy("fetch", "Fetching supplemental materials", async () =>
         (this.fetch = await pkg.acquire(choice.action === "selected" ? { selected: choice.keys } : {})));
       if (r) this.w.setStatus(...fetchStatus(r));
-      if (r) await this.warnAboutCode(r.resources, "fetched");
     });
 
     const shortList = (rs: InputRes[], max = 8) =>
       `<ul class="rp-del-list">${rs.slice(0, max).map((r) => `<li><code>${esc(r.path.replace(/^inputs\//, ""))}</code>${deadArchives.includes(r) ? ` <span class="muted">(archive, ${members(r).length} files)</span>` : ""}</li>`).join("")}${rs.length > max ? `<li class="muted">and ${rs.length - max} more</li>` : ""}</ul>`;
     const bulkDelete = async (which: "all" | "unused") => {
       if (which === "all") {
-        const what = archives.length ? `, including ${archives.length} archive(s) and the ${files.length - loose.length} file(s) unpacked from them` : "";
-        if (!(await confirmDialog("Delete all inputs", `Delete all ${files.length} input file(s) from the package${what}? This can't be undone.`, "Delete all", true))) return;
+        const what = archives.length ? `, including ${plural(archives.length, "archive")} and the ${plural(files.length - loose.length, "file")} unpacked from them` : "";
+        if (!(await confirmDialog("Delete all inputs", `Delete all ${plural(files.length, "input file")} from the package${what}? This can't be undone.`, "Delete all", true))) return;
       } else {
         const kept = keptUnused ? `<p class="hint">${esc(keptNote.trim())}</p>` : "";
-        if (!(await confirmDialog("Delete unselected inputs", `Delete the ${unusedCount} file(s) not ticked as used?${shortList(unusedTops)}${kept}`, "Delete", true))) return;
+        if (!(await confirmDialog("Delete unselected inputs", `Delete the ${plural(unusedCount, "file")} not ticked as used?${shortList(unusedTops)}${kept}`, "Delete", true))) return;
       }
       const label = which === "all" ? "Deleting all inputs" : "Deleting unselected inputs";
+      if (this.auto.active) return;
       const r = await this.w.busy("delete", label, async () => {
         try {
           return await pkg.post<{ deleted: string[] }>("/inputs:delete", { which });
@@ -340,7 +334,7 @@ export class InputsStep implements Step {
           throw err instanceof ApiError && err.code === "in_use" ? await this.inUse(err, true) : err;
         }
       });
-      if (r) this.w.setStatus(`Deleted ${r.deleted.filter((n) => !archives.some((a) => a.name === n)).length} input file(s)${which === "unused" && keptUnused ? ` (${keptUnused} unticked file(s) in partly used archives kept)` : ""}`);
+      if (r) this.w.setStatus(`Deleted ${plural(r.deleted.filter((n) => !archives.some((a) => a.name === n)).length, "input file")}${which === "unused" && keptUnused ? ` (${plural(keptUnused, "unticked file")} in partly used archives kept)` : ""}`);
     };
     body.querySelector("#rp-del-all")?.addEventListener("click", () => bulkDelete("all"));
     body.querySelector("#rp-del-unused")?.addEventListener("click", () => bulkDelete("unused"));
@@ -348,7 +342,7 @@ export class InputsStep implements Step {
     const card = body.querySelector<HTMLElement>(".rp-drop")!;
     card.addEventListener("dragover", (e) => {
       e.preventDefault();
-      card.classList.add("over");
+      if (!locked && !this.auto.active) card.classList.add("over");
     });
     card.addEventListener("dragleave", () => card.classList.remove("over"));
     card.addEventListener("drop", (e) => {
@@ -363,7 +357,7 @@ export class InputsStep implements Step {
       const el = e.target as HTMLInputElement | HTMLSelectElement;
       const name = el.closest<HTMLElement>("tr[data-name]")?.dataset.name;
       const f = el.dataset.f;
-      if (!name || !f) return;
+      if (!name || !f || this.auto.active) return;
       const value = f === "used" ? (el as HTMLInputElement).checked : f === "role" ? (el.value as Role) : el.value.trim();
       try {
         const r = (await pkg.patch<Resource>(`/inputs/${encodeURIComponent(name)}`, { [f]: value })) as InputRes;
@@ -381,6 +375,7 @@ export class InputsStep implements Step {
       const n = this.inputs.filter((m) => m.reprocrowd.archive === name).length;
       const what = n ? `the archive <code>${esc(this.shown(name))}</code> and all ${n} files unpacked from it` : `<code>${esc(this.shown(name))}</code>`;
       if (!(await confirmDialog("Delete input", `Delete ${what} from the package?`, "Delete", true))) return;
+      if (this.auto.active) return;
       await this.w.busy("delete", `Deleting ${this.shown(name)}`, async () => {
         try {
           await pkg.del(`/inputs/${encodeURIComponent(name)}`);

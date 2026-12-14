@@ -32,6 +32,35 @@ def _git(pkg: Package, *args: str, env: dict | None = None) -> subprocess.Comple
     return subprocess.run(["git", *where, *SAFE_CONFIG, *args], cwd=pkg.root, capture_output=True, text=True, env=env, timeout=120)
 
 
+def only_current_inputs(pkg: Package, visible: set[Path]) -> bool:
+    """Require every historical input to have the same path and bytes as a granted file."""
+    if not available():
+        return False
+    root = pkg.root.resolve()
+    try:
+        history = _git(pkg, "log", "--all", "--reflog", "--no-renames", "--format=", "--raw", "--no-abbrev", "-z", "--", "inputs/")
+    except (UnicodeDecodeError, OSError, subprocess.TimeoutExpired):
+        return False
+    if history.returncode:
+        return False
+    records = list(filter(None, history.stdout.split("\0")))
+    if len(records) % 2:
+        return False
+    seen: dict[str, str] = {}
+    for meta, name in zip(records[::2], records[1::2]):
+        fields = meta.split()
+        if len(fields) != 5 or root / name not in visible:
+            return False
+        if name not in seen:
+            current = _git(pkg, "hash-object", "--no-filters", "--", name)
+            if current.returncode:
+                return False
+            seen[name] = current.stdout.strip()
+        if any(oid.strip("0") and oid != seen[name] for oid in fields[2:4]):
+            return False
+    return True
+
+
 def ensure(pkg: Package) -> None:
     dot = pkg.root / ".git"
     if not dot.exists() and not dot.is_symlink():

@@ -4,10 +4,11 @@ Order: the deterministic headline, the opt-in interpretive assessment (if any), 
 {% set ns = namespace(i=0) %}
 {% set track_a = verdict is not none %}
 {% set has_interp = interpretation is not none or interpretation_stale %}
+{% set has_desc = descriptive is not none or descriptive_stale %}
 {#- No template (a script whose template this version doesn't know): say so where the pipeline and its command are named. #}
-{% set template_known = tpl is not none %}{% if not track_a and not template_known %}{% set tpl = {"label": "template unavailable (the master script's template isn't one this version of ReproCrowd knows)", "command": "command unknown"} %}{% endif %}
+{% set template_known = tpl is not none %}{% if not track_a and not template_known %}{% set tpl = {"label": "template unavailable (unrecognised template)", "command": "command unknown"} %}{% endif %}
 {% if track_a %}
-{% set toc = [("summary", "Verdict", "")] + ([("interpretive-assessment", "Interpretive assessment", "ai")] if has_interp else []) + [("targets", "Verdict per target", ""), ("code", "Code and changes", ""), ("environment", "Environment", ""), ("exploratory", "Exploratory comparison", ""), ("evidence", "Execution evidence", "")] %}
+{% set toc = [("summary", "Verdict", "")] + ([("interpretive-assessment", "Interpretive assessment", "ai")] if has_interp else []) + [("targets", "Verdict per target", "")] + ([("descriptive-reproducibility", "Descriptive reproducibility", "ai")] if has_desc else []) + [("code", "Code and changes", ""), ("environment", "Environment", ""), ("exploratory", "Exploratory comparison", ""), ("evidence", "Execution evidence", "")] %}
 {% else %}
 {% set toc = [("summary", "Results at a glance", "")] + ([("interpretive-assessment", "Interpretive assessment", "ai")] if has_interp else []) + [("results", "All results", ""), ("method", "How it was run", ""), ("plan", "Analysis plan", "")] %}
 {% endif %}
@@ -21,7 +22,8 @@ Order: the deterministic headline, the opt-in interpretive assessment (if any), 
 <p class="kicker">Computational reproduction report</p>
 <h1>{{ title }}</h1>
 <p class="byline">{% if authors %}<span>{{ authors }}</span>{% endif %}{% for k, v in identifiers.items() %}<span>{{ k }} {% if k == "doi" %}<a href="https://doi.org/{{ v }}">{{ v }}</a>{% else %}{{ v }}{% endif %}</span>{% endfor %}</p>
-<p class="byline"><span>{% if track_a %}Track A · authors' original code{% elif evidence.track == "recreation" %}Track B · recreation from the paper{% else %}Track unspecified (older package){% endif %}</span><span>Generated {{ generated_at|shortdate }} by ReproCrowd</span>{% if interpretation is not none %}<!--rc:interpretation--><span>Includes an LLM-assisted interpretive assessment</span><!--/rc:interpretation-->{% endif %}</p>
+<p class="byline"><span>{% if track_a %}Track A · authors' original code{% elif evidence.track == "recreation" %}Track B · recreation from the paper{% else %}Track unspecified (older package){% endif %}</span><span>Generated {{ generated_at|shortdate }} by ReproCrowd</span>{% if interpretation is not none %}<!--rc:interpretation--><span>Includes an LLM-assisted interpretive assessment</span><!--/rc:interpretation-->{% endif %}{% if descriptive is not none %}<!--rc:descriptive--><span>Includes an LLM-assisted descriptive reproducibility check</span><!--/rc:descriptive-->{% endif %}</p>
+{% if paper_export %}<p class="prose src-note">{% if paper_export.pdf %}Open-access package · <a href="{{ paper_export.pdf.path }}">Annotated paper PDF</a> ({{ paper_export.pdf.source_license }}){% else %}Closed-access package · {% if paper_export.pdf_status == "pdf_unavailable" %}The licensed PDF could not be retrieved or read.{% else %}No PDF with a confirmed redistribution licence was found.{% endif %}{% endif %}</p>{% endif %}
 <nav class="toc" aria-label="Contents"><ol>{% for a, l, c in toc %}<li{% if c %} class="{{ c }}"{% endif %}><a href="#{{ a }}">{{ l }}</a></li>{% endfor %}</ol></nav>
 </header>
 
@@ -36,15 +38,15 @@ Order: the deterministic headline, the opt-in interpretive assessment (if any), 
 <p class="src-note">Deterministic comparison · <code>comparison.json</code> · policy {{ cmp.policy }} · rounding mode {{ cmp.rounding_mode }}</p>
 <div class="headline"><div>
 <p class="verdict-line">{% if numeric %}{{ n_match }} of {{ numeric }} results match the paper{% else %}No results to compare automatically{% endif %}</p>
-<p class="prose">Numbers, text and tables are compared automatically{% if n_fig %}; {{ n_fig }} figure{{ "s" if n_fig != 1 }} {{ "are" if n_fig != 1 else "is" }} compared visually (see <a href="#results">All results</a>){% endif %}. Numbers are compared {{ "at the precision printed in the paper" if settings.rounding == "reported" else "rounded to " ~ settings.rounding ~ " decimals" }}, and text exactly. {% if n_within %}Another {{ n_within }} {{ "is" if n_within == 1 else "are" }} within {{ settings.threshold }} % of the printed value; that tolerance is exploratory and does not count as a match.{% else %}Deviations above {{ settings.threshold }} % are flagged.{% endif %}</p>
+<p class="prose">Numbers, text, and tables are compared automatically{% if n_fig %}; {{ n_fig }} figure{{ "s" if n_fig != 1 }} {{ "are" if n_fig != 1 else "is" }} compared visually (see <a href="#results">All results</a>){% endif %}. Numbers are compared {{ "at the precision printed in the paper" if settings.rounding == "reported" else "rounded to " ~ settings.rounding ~ " decimals" }}, and text exactly. {% if n_within %}Another {{ n_within }} {{ "is" if n_within == 1 else "are" }} within {{ settings.threshold }}% of the printed value (exploratory tolerance; does not count as a match).{% else %}Deviations above {{ settings.threshold }}% are flagged.{% endif %}</p>
 <ul class="caveats">
 {% if evidence.determinism %}<li>Determinism check ({{ evidence.determinism.runs }} runs): {{ evidence.determinism.status }}. {{ evidence.determinism.summary }}</li>{% endif %}
 <li>{% if cmp.output_errors %}<span class="warn"><code>outputs/results.json</code> does not have the required format</span> (see below).{% else %}<code>outputs/results.json</code> has the required format.{% endif %}</li>
-<li>Package validation {% if validation.valid %}passed{% else %}<span class="warn">found {{ validation.errors|length }} error(s)</span>{% endif %}{% if validation.warnings %}, with {{ validation.warnings|length }} warning(s){% endif %}.</li>
+<li>Package validation {% if validation.valid %}passed{% else %}<span class="warn">found {{ validation.errors|length }} error{{ "s" if validation.errors|length != 1 }}</span>{% endif %}{% if validation.warnings %}, with {{ validation.warnings|length }} warning{{ "s" if validation.warnings|length != 1 }}{% endif %}.</li>
 </ul>
 </div><div>{% set items = [] %}{% for k, v in cmp.summary.items() %}{% set _ = items.append((k, labels[k], v)) %}{% endfor %}{{ rm.counts(items, cmp.summary.values()|sum) }}</div></div>
 {% if cmp.output_errors %}<div class="callout"><b>outputs/results.json does not have the required format:</b><ul>{% for e in cmp.output_errors %}<li>{{ e }}</li>{% endfor %}</ul></div>{% endif %}
-{% if cmp.output_warnings %}<details><summary>{{ cmp.output_warnings|length }} coverage warning(s)</summary><ul class="trace">{% for e in cmp.output_warnings %}<li>{{ e }}</li>{% endfor %}</ul></details>{% endif %}
+{% if cmp.output_warnings %}<details><summary>{{ cmp.output_warnings|length }} coverage warning{{ "s" if cmp.output_warnings|length != 1 }}</summary><ul class="trace">{% for e in cmp.output_warnings %}<li>{{ e }}</li>{% endfor %}</ul></details>{% endif %}
 {% if off %}<h3>Results that did not match ({{ off|length }})</h3>
 {{ rm.cmp_table(off, anchor=false, with_trace=false, link=true) }}
 <p class="src-note" style="margin-top:.5rem">Each ID links to its full entry under <a href="#results">All results</a>.</p>
@@ -54,13 +56,19 @@ Order: the deterministic headline, the opt-in interpretive assessment (if any), 
 {% include "_report_interpretation.html.j2" %}
 
 <section id="results"><h2>{{ rm.num(ns) }}All results</h2>
-<p class="src-note">Deterministic comparison · rounding {{ "as reported in the paper" if settings.rounding == "reported" else settings.rounding ~ " decimals" }} · deviations above {{ settings.threshold }} % flagged</p>
+<p class="src-note">Deterministic comparison · rounding {{ "as reported in the paper" if settings.rounding == "reported" else settings.rounding ~ " decimals" }} · deviations above {{ settings.threshold }}% flagged</p>
 {% if cmp.rows %}{{ rm.cmp_table(cmp.rows) }}{% else %}<p>There are no results to compare.</p>{% endif %}
 </section>
 
 <section id="method" class="appendix"><h2>{{ rm.num(ns) }}How it was run</h2>
 <dl class="facts">
-<dt>Track</dt><dd>{% if evidence.track == "recreation" %}Recreation (Track B): code written from the paper and the released data.<div class="sub">Recreation excludes author code from supplied context; it is not isolated from the package folder.</div>{% else %}{{ evidence.track or "unspecified (older package)" }}{% endif %}</dd>
+<dt>Track</dt><dd>{% if evidence.track == "recreation" %}Recreation (Track B) — analysis rebuilt from the paper and released data.
+<div class="sub">
+{% if codegen and codegen.request.get("code_context") in ("macos_sandbox_exec", "linux_bwrap") %}The OS restricted the coding agent to selected study inputs.
+{% elif codegen and codegen.request.get("code_context") == "data_only" %}No excluded inputs were present during code generation.
+{% elif codegen %}The agent ran without recorded input isolation.
+{% endif %}
+{% if run and run.request.get("code_context") in ("macos_sandbox_exec", "linux_bwrap") %}The OS restricted the analysis to selected study inputs.{% elif run and run.request.get("code_context") == "data_only" %}No excluded inputs were present. OS input isolation was unavailable.{% else %}No input isolation was recorded for this run.{% endif %}</div>{% else %}{{ evidence.track or "unspecified (older package)" }}{% endif %}</dd>
 <dt>Pipeline</dt><dd>{{ tpl.label }} · <code>{{ tpl.command }}</code></dd>
 {% if codegen %}<dt>Code generation</dt><dd>Agent profile <code>{{ codegen.profile }}</code>, model {{ codegen.request.model or "default" }}<div class="sub">Job {{ codegen.id }} · {{ codegen.status }}{% if codegen.result %} · {{ codegen.result.todo.remaining }} TODO markers left{% endif %}</div></dd>{% endif %}
 <dt>Last run</dt><dd>{% if run %}{{ run.status|capitalize }} (exit {{ run.exit_code }}) in {{ "%.1f"|format((run.duration_ms or 0) / 1000) }} s on {{ run.created_at|shortdate }}{% else %}Not run through ReproCrowd{% endif %}{% if not evidence.run %}<div class="sub">No recorded run in the evidence.</div>{% endif %}</dd>
@@ -72,9 +80,9 @@ Order: the deterministic headline, the opt-in interpretive assessment (if any), 
 {% if evidence.isolation.runtime_caches %}<li>Runtime caches left behind: <code>{{ evidence.isolation.runtime_caches|join(", ") }}</code></li>{% endif %}
 </ul></dd>{% endif %}
 {% if evidence.determinism %}<dt>Determinism</dt><dd>{{ evidence.determinism.runs }} runs: <b>{{ evidence.determinism.status }}</b> — {{ evidence.determinism.summary }}{% if evidence.determinism.differences %}<ul>{% for d in evidence.determinism.differences %}<li><code>{{ d.target or d.path or d.kind }}</code>: {{ d.detail }}{% if d.looks_like_clock %} (looks like clock/timestamp){% endif %}</li>{% endfor %}</ul>{% endif %}</dd>{% endif %}
-<dt>Static code checks</dt><dd>{% if code_checks.findings %}{{ code_checks.findings|length }} advisory warning(s) at report generation<ul>{% for f in code_checks.findings %}<li><code>{{ f.rule }}</code>{% if f.file %} at <code>{{ f.file }}{% if f.line %}:{{ f.line }}{% endif %}</code>{% endif %}: {{ f.message }}{% if f.suggestion %} <em>{{ f.suggestion }}</em>{% endif %}</li>{% endfor %}</ul>{% elif code_checks.checked_files %}No warnings ({{ code_checks.checked_files|join(", ") }}){% else %}Nothing checked{% endif %}</dd>
-<dt>Package validation</dt><dd>{% if validation.valid %}Passed{% else %}<span class="warn">{{ validation.errors|length }} error(s)</span>{% endif %}{% if validation.warnings %}, {{ validation.warnings|length }} warning(s){% endif %}</dd>
-<dt>Re-run</dt><dd>{% if template_known %}Re-run with <code>{{ tpl.command }}</code>{% else %}The command to re-run it is unavailable: the master script's template isn't one this version of ReproCrowd knows.{% endif %}</dd>
+<dt>Static code checks</dt><dd>{% if code_checks.findings %}{{ code_checks.findings|length }} advisory warning{{ "s" if code_checks.findings|length != 1 }} at report generation<ul>{% for f in code_checks.findings %}<li><code>{{ f.rule }}</code>{% if f.file %} at <code>{{ f.file }}{% if f.line %}:{{ f.line }}{% endif %}</code>{% endif %}: {{ f.message }}{% if f.suggestion %} <em>{{ f.suggestion }}</em>{% endif %}</li>{% endfor %}</ul>{% elif code_checks.checked_files %}No warnings ({{ code_checks.checked_files|join(", ") }}){% else %}Nothing checked{% endif %}</dd>
+<dt>Package validation</dt><dd>{% if validation.valid %}Passed{% else %}<span class="warn">{{ validation.errors|length }} error{{ "s" if validation.errors|length != 1 }}</span>{% endif %}{% if validation.warnings %}, {{ validation.warnings|length }} warning{{ "s" if validation.warnings|length != 1 }}{% endif %}</dd>
+<dt>Re-run</dt><dd>{% if template_known %}Re-run with <code>{{ tpl.command }}</code>{% else %}The command to re-run it is unavailable: this version of ReproCrowd does not recognise the master script's template.{% endif %}</dd>
 <dt>Evidence</dt><dd><a href="evidence/execution.json">Machine-readable evidence</a> · {% if evidence.log_path %}<a href="evidence/run.log">Run log{% if evidence.log_truncated %} (tail only){% endif %}</a>{% else %}Run log unavailable{% endif %}<div class="sub">Process evidence does not independently verify the scientific method or each result.</div></dd>
 </dl></section>
 
@@ -93,8 +101,10 @@ Order: the deterministic headline, the opt-in interpretive assessment (if any), 
 
 {% if passage_list %}
 <section id="passages" class="appendix"><h2>{{ rm.num(ns) }}Source passages</h2>
-<p class="prose">Each passage of the paper that a result or a step refers to, shown once; results link here instead of repeating the text.</p>
-<ul class="passages">{% for p in passage_list %}<li id="passage-{{ p.extraction }}-{{ p.id }}"><span class="pid">{{ p.extraction }} {{ p.id }}</span><q>{{ rm.trunc(p.text, 600) }}</q>{% if p.used_by %}<span class="used">Used by {{ (p.used_by|id_ranges)|join(", ") }}</span>{% endif %}</li>{% endfor %}</ul>
+{% if paper_export %}
+<p class="prose">Each cited passage has a SHA-256 fingerprint in <a href="evidence/paper.json">the paper evidence file</a>.{% if paper_export.has_quotes %} The file also includes uniquely matched sentences and captions from the licensed PDF under its source licence.{% endif %} For a sentence, normalize the text to Unicode NFC, trim and collapse whitespace to single spaces, and hash the UTF-8 bytes. Keep punctuation and case. For a figure, use its label followed by a colon, a space, and the caption sentences joined by spaces before normalizing and hashing. For a table, normalize each string and hash the compact UTF-8 JSON array <code>[label, [caption sentences], [[cells of row 1], [cells of row 2], …]]</code>, with Unicode characters left unescaped. Passage IDs come from the extraction.</p>
+{% else %}<p class="prose">Each passage of the paper that a result or a step refers to, shown once; results link here instead of repeating the text.</p>{% endif %}
+<ul class="passages">{% for p in passage_list %}<li id="passage-{{ p.extraction }}-{{ p.id }}"><span class="pid">{{ p.extraction }} {{ p.id }}</span>{% if paper_export %}<code title="{{ p.sha256 }}">SHA-256 {{ p.sha256|shorthash }}…</code>{% if p.pdf_page %} · <a href="{{ paper_export.pdf.path }}#page={{ p.pdf_page }}">PDF page {{ p.pdf_page }}</a>{% elif paper_export.pdf %} · No unique PDF match{% endif %}{% else %}<q>{{ rm.trunc(p.text, 600) }}</q>{% endif %}{% if p.used_by %}<span class="used">Used by {{ (p.used_by|id_ranges)|join(", ") }}</span>{% endif %}</li>{% endfor %}</ul>
 </section>
 {% endif %}
 
@@ -122,7 +132,7 @@ if (dag) dag.querySelectorAll(".node").forEach((g) => g.addEventListener("click"
 </section>
 
 <section id="files" class="appendix"><h2>{{ rm.num(ns) }}Sources and files</h2>
-<h3>Paper full text and extractions</h3>
+<h3>{% if paper_export %}Working paper sources{% else %}Paper full text and extractions{% endif %}</h3>
 <div class="tw"><table class="inv"><thead><tr><th>Full text</th><th>Format</th><th>Origin</th><th>SHA-256</th></tr></thead><tbody>
 {% for r in fulltexts %}<tr><td>{{ r.path }}</td><td>{{ r.reprocrowd.flavor }}</td><td>{% set o = r.reprocrowd.origin %}{% if o.type == "url" %}{{ o.label }}{% elif o.type == "conversion" %}{{ o.converter }} from {{ o.source }}{% else %}local file{% endif %}</td><td class="hash" title="{{ r.hash }}">{{ r.hash|shorthash }}…</td></tr>{% else %}<tr><td colspan="4">none</td></tr>{% endfor %}
 </tbody></table></div>

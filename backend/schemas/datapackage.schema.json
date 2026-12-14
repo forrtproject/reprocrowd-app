@@ -6,6 +6,73 @@
     "ArchiveInfo": {
       "additionalProperties": false,
       "description": "The last ZIP of the package (PUT …/archive).",
+      "oneOf": [
+        {
+          "properties": {
+            "paper_access": {
+              "type": "null"
+            },
+            "source_manifest_sha256": {
+              "type": "null"
+            },
+            "pdf_status": {
+              "type": "null"
+            },
+            "annotated_passages": {
+              "type": "null"
+            }
+          }
+        },
+        {
+          "properties": {
+            "paper_access": {
+              "const": "open"
+            },
+            "source_manifest_sha256": {
+              "type": "string"
+            },
+            "pdf_status": {
+              "enum": [
+                "annotated"
+              ]
+            },
+            "annotated_passages": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "paper_access",
+            "source_manifest_sha256",
+            "pdf_status",
+            "annotated_passages"
+          ]
+        },
+        {
+          "properties": {
+            "paper_access": {
+              "const": "closed"
+            },
+            "source_manifest_sha256": {
+              "type": "string"
+            },
+            "pdf_status": {
+              "enum": [
+                "no_licensed_pdf",
+                "pdf_unavailable"
+              ]
+            },
+            "annotated_passages": {
+              "const": 0
+            }
+          },
+          "required": [
+            "paper_access",
+            "source_manifest_sha256",
+            "pdf_status",
+            "annotated_passages"
+          ]
+        }
+      ],
       "properties": {
         "path": {
           "description": "package-relative, under archive/ (not itself a resource)",
@@ -33,6 +100,66 @@
         "files": {
           "title": "Files",
           "type": "integer"
+        },
+        "source_manifest_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "hash of the working package's resource list and paper identity",
+          "title": "Source Manifest Sha256"
+        },
+        "paper_access": {
+          "anyOf": [
+            {
+              "enum": [
+                "open",
+                "closed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "null for older archives that must be recreated",
+          "title": "Paper Access"
+        },
+        "pdf_status": {
+          "anyOf": [
+            {
+              "enum": [
+                "annotated",
+                "no_licensed_pdf",
+                "pdf_unavailable"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pdf Status"
+        },
+        "annotated_passages": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Annotated Passages"
         }
       },
       "required": [
@@ -812,6 +939,13 @@
           "title": "Interpretation Revision",
           "type": "integer"
         },
+        "descriptive_revision": {
+          "default": 0,
+          "description": "advances with every save and removal of descriptive.json: a generation that started at another revision is refused",
+          "minimum": 0,
+          "title": "Descriptive Revision",
+          "type": "integer"
+        },
         "submissions": {
           "items": {
             "$ref": "#/$defs/Submission"
@@ -907,6 +1041,9 @@
         },
         "path": {
           "description": "package-relative, /-separated",
+          "not": {
+            "pattern": "^/|\\\\|(^|/)\\.\\.(/|$)|(^|/)[a-zA-Z]:|^[A-Za-z][A-Za-z0-9+.-]*://"
+          },
           "pattern": "^[^\\x00-\\x1f\\x7f\\x85\\u2028\\u2029]+$",
           "title": "Path",
           "type": "string"
@@ -941,6 +1078,10 @@
         "jsonSchema": {
           "anyOf": [
             {
+              "not": {
+                "pattern": "^/|\\\\|(^|/)\\.\\.(/|$)|(^|/)[a-zA-Z]:|^[A-Za-z][A-Za-z0-9+.-]*://"
+              },
+              "pattern": "^[^\\x00-\\x1f\\x7f\\x85\\u2028\\u2029]+$",
               "type": "string"
             },
             {
@@ -1311,7 +1452,8 @@
             }
           ],
           "default": null,
-          "description": "hash of the interpretation.json in the uploaded archive (null: none); publishing is refused unless the package's is the same and current",
+          "deprecated": true,
+          "description": "historical assessment hash in a legacy deposit. New deposits omit the assessment and are checked against archive_sha256",
           "title": "Interpretation Sha256"
         },
         "exclude": {

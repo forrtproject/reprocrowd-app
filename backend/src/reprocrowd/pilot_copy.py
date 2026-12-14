@@ -46,15 +46,14 @@ DOI_RE = re.compile(rf"^10\.\d{{4,9}}/{DOI_CHAR}+$")
 POLICY_RE = re.compile(r"^reprocrowd-compare/\d+$")
 CODE_LICENCES = {"MIT", "CC-BY-4.0"}
 MAX_JSON = 20 * 1024**2  # comparison.json and licenses.json are read from the ZIP only up to this size
-DISCLAIMER = ("**Pilot record — unreviewed.** Made with ReproCrowd by recreating the analysis from the article's text and "
-              "published data. Agreement under the recorded comparison settings shows that this code produced the "
-              "reported numbers from these inputs. It is not peer review, a certificate of the study's validity, or an endorsement. The authors' "
-              "code was left out of the agent's context; that is not verified blinding.")
+DISCLAIMER = ("**Pilot record — unreviewed.** Made with ReproCrowd by recreating the analysis from the article and "
+              "published data. Agreement shows that this code reproduced the reported values under the recorded comparison "
+              "settings. It is not peer review, a certificate of the study's validity, or an endorsement. Author code was "
+              "excluded from agent context, which is not verified blinding.")
 ORIGINAL_CODE_DISCLAIMER = (
-    "**Pilot record — unreviewed.** Made with ReproCrowd by running the article's authors' own code on their published data. "
-    "The verdict says which reported results that code reproduced in one computing environment; it discloses the approved changes to "
-    "the code, approved translations of scripts, the provenance of every result and what blocked the others. It is not peer review, a scientific certificate of the "
-    "study's validity, or an endorsement.")
+    "**Pilot record — unreviewed.** Made with ReproCrowd by running the authors' own code on their published data. "
+    "The verdict records which reported results reproduced in one environment, disclosing any approved repairs, "
+    "translations, result provenance, and blockers. It is not peer review, a certificate of the study's validity, or an endorsement.")
 VERDICT_POLICY = "reprocrowd-verdict/1"
 CLAIM_STATUSES = ("verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification")
 PACKAGE_STATUSES = ("reproduced_original", "reproduced_with_technical_adaptations", "reproduced_with_code_corrections", "partial_reproduction",
@@ -140,7 +139,7 @@ def _comparison_line(s: dict[str, Any]) -> str:
     rounding = s.get("rounding", "reported")
     how = "numbers at printed precision" if rounding == "reported" else f"numbers rounded to {rounding} decimals"
     return (f"{s['match']} of {s['numeric']} match ({how}; text exactly); {s['within']} more within "
-            f"{s['threshold']:g} % (exploratory)")
+            f"{s['threshold']:g}% (exploratory)")
 
 
 class Refused(Exception):

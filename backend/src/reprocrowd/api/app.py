@@ -29,8 +29,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from ..schemas.evidence import ExecutionEvidence
 from ..schemas.exports import ResultsSchema
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile
-from .. import attestations, evidence, lint, providers, sandbox, verdict
-from .. import __version__, acquire, converters, openalex, pilots, zenodo, codegen, coordinates, curation, database, deps, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
+from .. import attestations, automation, evidence, lint, providers, sandbox, usage, verdict
+from .. import __version__, acquire, converters, openalex, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
 from ..config import settings
 from ..errors import ApiError, not_found
 from ..extractions import Scope
@@ -59,6 +59,7 @@ TAGS = [
     {"name": "actions", "description": "Analysis steps described in the paper (the former analysis plan)."},
     {"name": "script", "description": "Master-script templates rendered from targets and actions."},
     {"name": "jobs", "description": "Long-running work (coding agent, pipeline run) followed asynchronously, with live progress events."},
+    {"name": "automation", "description": "The automated workflow: the existing steps in order, up to the local report, pausing where a person is needed."},
     {"name": "comparison", "description": "Reproduced results compared with the targets."},
     {"name": "report", "description": "The reproduction report and the ZIP of the package."},
     {"name": "database", "description": "Submission to the package database (optional)."},
@@ -68,9 +69,13 @@ TAGS = [
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    yield
-    converters.stop_all()  # no PDF conversion outlives the service (it runs in its own process group)
-    await run_in_threadpool(jobs.stop_all)  # nor a job
+    automation.start_accepting()
+    try:
+        yield
+    finally:
+        await run_in_threadpool(automation.stop_all)
+        converters.stop_all()  # no PDF conversion outlives the service (it runs in its own process group)
+        await run_in_threadpool(jobs.stop_all)  # nor a job
 
 
 app = FastAPI(
@@ -864,7 +869,8 @@ def create_job(pkg: Pkg, body: Annotated[M.JobCreate, Body()], response: Respons
     if isinstance(body, M.RunJobCreate):
         job = run.start(pkg, runs=body.runs, allow_unconfined=body.allow_unconfined)
     elif isinstance(body, M.InstallDepsJobCreate):
-        job = deps.start(pkg, r=body.r, r_github=body.r_github, allow_github=body.allow_github, python=body.python, scope=body.scope, from_discovery=body.from_discovery)
+        job = deps.start(pkg, r=body.r, r_forge=body.r_forge, r_github=body.r_github, allow_github=body.allow_github,
+                         python=body.python, scope=body.scope, from_discovery=body.from_discovery)
     elif isinstance(body, M.OriginalCodeAssistJobCreate):
         job = original_code_agent.start(pkg, **body.model_dump(exclude={"type"}))
     else:
@@ -962,6 +968,49 @@ def job_stdout(pkg: Pkg, job: str):
     return PlainTextResponse(p.read_text(encoding="utf-8", errors="replace") if p.exists() else "")
 
 
+# ---------- automated workflow ----------
+
+AUTOMATION_PAUSES = ("source_missing", "source_ambiguous", "inputs_missing", "targets_empty", "actions_empty", "targets_review", "script_stale", "codegen_failed",
+                     "todo_remaining", "execution_consent_required", "run_failed", "outputs_invalid", "run_stopped", "original_code_setup_required",
+                     "mapping_review_required", "isolation_unavailable", "exec_restriction_unsupported", "automation_interrupted", "automation_cancelled")
+
+
+@api.get("/packages/{pkg}/automation", tags=["automation"], response_model=automation.AutomationState | None, summary="The automated workflow's state",
+         description="null if it never ran here. `status` running, paused (a person must act: see `problem`, with `place` and `hint`), completed "
+                     "(`outcome`: the report and, for original code, the verdict), failed, cancelled, or interrupted (the service stopped while it ran). "
+                     "Example pause and failure codes: " + ", ".join(f"`{c}`" for c in AUTOMATION_PAUSES) +
+                     ". A called step can report additional problem codes.")
+def get_automation(pkg: Pkg):
+    return automation.status(pkg)
+
+
+@api.post("/packages/{pkg}/automation", tags=["automation"], status_code=202, response_model=automation.AutomationState, summary="Start or resume the automated workflow",
+          description="Runs the existing steps in order in the service, up to the local report: target (and action) extraction with the LLM profile, "
+                      "for recreation the master script, editing-only code generation and the run, for original code the frozen targets and the authors' "
+                      "run in the OS sandbox; then the report. Targets and actions are extracted only in a package that never had any. `mode: "
+                      "review_targets` stops after the targets for review. Nothing is run without `allow_execution: true` in this request (never "
+                      "stored). Returns 202 at once; follow `GET …/automation`, and the job it waits for at `…/jobs/{job}/events`.",
+          responses=errors("automation_running", "automation_paused", "automation_not_resumable", "automation_stopping", "job_running"))
+def post_automation(pkg: Pkg, body: automation.AutomationRequest):
+    return automation.submit(pkg, body)
+
+
+@api.post("/packages/{pkg}/automation:cancel", tags=["automation"], response_model=automation.AutomationState | None,
+          summary="Cancel the automated workflow",
+          description="Request cancellation of a running pass, including its current extraction call or job. If the pass has already stopped, "
+                      "returns its recorded state.")
+def cancel_automation(pkg: Pkg):
+    return automation.cancel(pkg)
+
+
+@api.delete("/packages/{pkg}/automation", tags=["automation"], status_code=204, summary="Discard the stopped workflow's record",
+            description="A stopped pass's record is discarded, so a new one can start. The package's files are kept.",
+            responses=errors("automation_running"))
+def delete_automation(pkg: Pkg):
+    automation.discard(pkg)
+    return Response(status_code=204)
+
+
 # ---------- comparison ----------
 
 
@@ -970,10 +1019,18 @@ def job_stdout(pkg: Pkg, job: str):
                      "was written against). Numbers are rounded to the reported decimals (`rounding=reported`) or to a fixed "
                      "number; a deviation up to `threshold` % counts as within tolerance; tables are compared cell by cell.",
          responses=errors("script_missing", "results_missing"))
-def get_comparison(pkg: Pkg, rounding: Annotated[str, Query(pattern=r"^(reported|\d{1,2})$")] = "reported",
-                   threshold: Annotated[float, Query(ge=0)] = 5):
+def get_comparison(pkg: Pkg, rounding: Annotated[str, Query(pattern=r"^(reported|[0-9]|10)$")] = "reported",
+                   threshold: Annotated[float, Query(ge=0, allow_inf_nan=False)] = 5):
     st = CompareSettings(rounding="reported" if rounding == "reported" else int(rounding), threshold=threshold)
     return run.comparison(pkg, st)
+
+
+@api.get("/packages/{pkg}/usage", tags=["jobs"], response_model=usage.UsageReport,
+         summary="Model token usage from retained CLI logs, including retries",
+         description="Completed Codex turns and OpenCode steps. Cached tokens are included in input, reasoning in output. "
+                     "Missing or unsupported usage is unmeasured. Totals sum the measured calls.")
+def get_usage(pkg: Pkg):
+    return usage.report(pkg)
 
 
 @api.get("/packages/{pkg}/evidence", tags=["comparison"], response_model=ExecutionEvidence,
@@ -1063,9 +1120,9 @@ def get_figure(pkg: Pkg, target: str):
                      "every file with its hash) and `comparison.json`. In an original-code package also `verdict.json`; a blocked one "
                      "gets a report without results and comparison. 201 the first time, 200 when replacing.",
          responses={201: {"model": M.ReportResult, "description": "created"}, **errors("script_missing", "results_missing", "package_invalid", "job_running")})
-def put_report(pkg: Pkg, body: M.ReportRequest, response: Response):
+def put_report(pkg: Pkg, body: CompareSettings, response: Response):
     first = pkg.load().get("report") is None
-    out = report.write_report(pkg, CompareSettings(rounding=body.rounding, threshold=body.threshold))
+    out = report.write_report(pkg, body)
     if first:
         created(response, f"/v1/packages/{pkg.id}/report")
     return out
@@ -1129,10 +1186,63 @@ def delete_interpretation(pkg: Pkg):
     interpretation.delete(pkg)
 
 
+@api.get("/packages/{pkg}/descriptive", tags=["report"], response_model=M.DescriptiveView,
+         summary="Get the stored opt-in Track A descriptive reproducibility check",
+         description="Returns `descriptive.json` together with whether it still matches the current paper, author scripts, and quote policy, "
+                     "and whether `report.html` currently shows it.",
+         responses=errors("track_mismatch", "not_found", "descriptive_invalid"))
+def get_descriptive(pkg: Pkg):
+    saved = descriptive.get(pkg)
+    stale, reason, in_report = descriptive.status(pkg, saved)
+    return M.DescriptiveView(descriptive=saved, stale=stale, stale_reason=reason, in_report=in_report)
+
+
+@api.post("/packages/{pkg}/descriptive:preview", tags=["report"], response_model=M.PromptPreview,
+          summary="Show the prompt of the opt-in Track A descriptive reproducibility check",
+          description="Builds the grounded descriptive-check prompt (paper excerpts and author scripts in `inputs/`) without calling an LLM or writing files.",
+          responses=errors("track_mismatch", "descriptive_inputs_missing", "unknown_profile"))
+def preview_descriptive(pkg: Pkg, body: M.DescriptiveRequest = Body(default_factory=M.DescriptiveRequest)):
+    text, _, name, prof, argv, structured = descriptive.preview(
+        pkg, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model
+    )
+    return M.PromptPreview(
+        prompt=text, argv=argv, profile=name, model=prof.model if body.model is None else body.model,
+        effort=prof.effort, output_schema=structured, **providers.preview(prof, argv)
+    )
+
+
+@api.put("/packages/{pkg}/descriptive", tags=["report"], response_model=M.DescriptiveView,
+         summary="Generate or replace the opt-in Track A descriptive reproducibility check",
+         description="Reads the paper extractions (or readable text fulltexts) and the authors' scripts in `inputs/`; runs an LLM call to compare "
+                     "reported methods against implemented code across the seven Cummins, Elson & DeVito (2026) dimensions (`descriptive.json`) "
+                     "and updates `report.html` when a current report exists. Never alters `comparison.json`, `verdict.json`, or `interpretation.json`. "
+                     "201 the first time, 200 when replacing.",
+         responses={201: {"model": M.DescriptiveView, "description": "created"},
+                    **errors("track_mismatch", "descriptive_inputs_missing", "descriptive_changed", "report_stale", "job_running",
+                             "unknown_profile", "llm_call_failed", "llm_timeout", "llm_output_invalid")})
+def put_descriptive(pkg: Pkg, response: Response, body: M.DescriptiveRequest = Body(default_factory=M.DescriptiveRequest)):
+    saved, first, in_report = descriptive.generate(
+        pkg, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model
+    )
+    if first:
+        created(response, f"/v1/packages/{pkg.id}/descriptive")
+    return M.DescriptiveView(descriptive=saved, stale=False, stale_reason=None, in_report=in_report)
+
+
+@api.delete("/packages/{pkg}/descriptive", tags=["report"], status_code=204,
+            summary="Remove the opt-in Track A descriptive reproducibility check",
+            description="Deletes `descriptive.json` and takes the section out of `report.html`, also when the report itself is out of date. "
+                        "Never alters `comparison.json`, `verdict.json`, or `interpretation.json`.",
+            responses=errors("track_mismatch", "not_found", "job_running"))
+def delete_descriptive(pkg: Pkg):
+    descriptive.delete(pkg)
+
+
 @api.put("/packages/{pkg}/archive", tags=["report"], response_model=ArchiveInfo, summary="Create or replace the ZIP of the package",
-         description="Zips `datapackage.json` and every resource it lists (a Frictionless zipped data package) into "
-                     "`archive/`. Only for a package that validates and has a report; the archive's hash is recorded in the manifest.",
-         responses={201: {"model": ArchiveInfo, "description": "created"}, **errors("package_invalid", "report_missing", "report_stale", "job_running")})
+         description="Builds the shareable Frictionless ZIP from a validated working package and current report. Includes paper "
+                     "passage hashes and, when the exact PDF source licence permits it, an annotated PDF.",
+         responses={201: {"model": ArchiveInfo, "description": "created"}, **errors("package_invalid", "report_missing", "report_stale",
+                     "descriptive_invalid", "job_running", "verbatim_overlap", "paper_scan_failed")})
 def put_archive(pkg: Pkg, response: Response):
     first = pkg.load().reprocrowd.archive is None
     info = report.write_archive(pkg)
@@ -1142,9 +1252,9 @@ def put_archive(pkg: Pkg, response: Response):
 
 
 @api.get("/packages/{pkg}/archive", tags=["report"], response_class=FileResponse, summary="Download the ZIP",
-         description="Refused while the archive holds another interpretive assessment than the package (`archive_stale`), or while that "
-                     "assessment, or the report it sits in, is out of date (`report_stale`).",
-         responses=errors("archive_missing", "archive_stale", "report_stale", "interpretation_invalid"))
+         description="Downloads the current shareable archive. The service refuses a stale report or opt-in assessment (`report_stale`) and "
+                     "a ZIP that differs from the current working package or predates the paper access policy (`archive_stale`).",
+         responses=errors("archive_missing", "archive_stale", "report_stale", "interpretation_invalid", "descriptive_invalid"))
 def get_archive(pkg: Pkg):
     with pkg.locked():  # checked and opened together: a new archive (written aside, then renamed) doesn't change what this sends
         path = report.require_archive_matches(pkg)
@@ -1156,6 +1266,14 @@ def get_archive(pkg: Pkg):
                 yield data
 
     return StreamingResponse(chunks(), media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{path.name}"'})
+
+
+@api.get("/packages/{pkg}/archive/status", tags=["report"], response_model=ArchiveInfo, summary="Check the ZIP before revealing it on disk",
+         responses=errors("archive_missing", "archive_stale", "report_stale", "interpretation_invalid", "descriptive_invalid"))
+def check_archive(pkg: Pkg):
+    with pkg.locked():
+        report.require_archive_matches(pkg)
+        return pkg.load().reprocrowd.archive
 
 
 # ---------- package database ----------
@@ -1178,7 +1296,7 @@ def database_packages(doi: Annotated[str, Query(min_length=3)]):
                       "the package is published at once (`status: submitted`). Without it, the submission waits for the user "
                       "to sign in and confirm at `finish_url`; `GET …/submissions/{id}` reports whether that happened.",
           responses=errors("database_not_configured", "no_doi", "run_not_succeeded", "archive_missing", "archive_stale", "report_stale", "openalex_record_missing",
-                           "redistribution_restricted", "doi_changed", "duplicate_submission", "submission_rejected", "database_token_invalid", "database_forbidden",
+                           "redistribution_restricted", "paper_access_changed", "paper_scan_failed", "verbatim_overlap", "doi_changed", "duplicate_submission", "submission_rejected", "database_token_invalid", "database_forbidden",
                            "database_unreachable", "database_error", "job_running"))
 def submit(pkg: Pkg, response: Response, body: M.SubmissionCreate = Body(default_factory=M.SubmissionCreate)):
     sub = database.submit(pkg, body.note, body.database_token.get_secret_value() if body.database_token else None)
@@ -1200,7 +1318,7 @@ def get_submission(pkg: Pkg, sub: str):
 # ---------- Zenodo ----------
 
 DEPOSIT_PRECONDITIONS = ("local_paper_text", "no_doi", "run_not_succeeded", "archive_missing", "archive_stale", "report_stale", "openalex_record_missing", "job_running",
-                         "redistribution_restricted")
+                         "redistribution_restricted", "paper_access_changed", "paper_scan_failed", "verbatim_overlap")
 
 
 def _tok(body: M.ZenodoAuth) -> str | None:
@@ -1264,8 +1382,10 @@ def refresh_deposit(pkg: Pkg, dep: str, body: M.ZenodoAuth = Body(default_factor
 
 
 @api.post("/packages/{pkg}/deposits/{dep}:publish", tags=["zenodo"], response_model=ZenodoDeposit, summary="Publish a draft deposit",
-          description="Registers the DOI. A published record can't be deleted, only versioned.",
-          responses=errors("not_found", "deposit_not_draft", "deposit_server_unknown", "zenodo_token_missing", "zenodo_token_invalid",
+          description="Registers the DOI for a draft of the current shareable ZIP. Rechecks the source licence of an included annotated PDF.",
+          responses=errors("not_found", "deposit_not_draft", "deposit_server_unknown", "archive_missing", "archive_stale", "report_stale",
+                           "paper_access_changed", "job_running", "no_doi", "run_not_succeeded", "doi_changed", "interpretation_invalid",
+                           "openalex_record_missing", "zenodo_token_missing", "zenodo_token_invalid",
                            "zenodo_rejected", "zenodo_unreachable", "zenodo_error"))
 def publish_deposit(pkg: Pkg, dep: str, body: M.ZenodoAuth = Body(default_factory=M.ZenodoAuth)):
     return zenodo.publish_deposit(pkg, dep, _tok(body))

@@ -65,7 +65,7 @@ def attest(pkg: Package, target_id: str, *, verdict: str, attested_by: str, note
         original = evidence.digest(pkg, original_path(target_id))
         for seen, current in ((expected_reproduced_figure_sha256, reproduced), (expected_original_figure_sha256, original)):
             if seen is not None and seen != current:
-                raise conflict("attestation_stale", "the figure changed since it was looked at", {"expected": seen, "current": current})
+                raise conflict("attestation_stale", "the figure changed since it was attested", {"expected": seen, "current": current})
         a = FigureAttestation(target_id=target_id, attempt_job_id=job, original_figure_sha256=original, reproduced_figure_sha256=reproduced,
                               verdict=verdict, attested_by=attested_by.strip(), attested_at=now(), note=note)
         f = load(pkg)
@@ -74,5 +74,5 @@ def attest(pkg: Package, target_id: str, *, verdict: str, attested_by: str, note
             pkg.write_json(m, RESOURCE, FILE, f, schema=RESOURCE, meta=OtherMeta(kind="curation", added_at=now()))
         from . import report  # the opt-in assessment in report.html was based on the earlier attestations
 
-        report.reconcile_interpretation(pkg)
+        report.reconcile(pkg)
         return a

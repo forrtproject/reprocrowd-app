@@ -90,6 +90,20 @@
           "default": null,
           "title": "Unit"
         },
+        "external_id": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "leave null unless the document itself labels its results with ids",
+          "title": "External Id"
+        },
         "refs": {
           "description": "ids in brackets the result comes from",
           "items": {
