@@ -14,7 +14,6 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass, field
-from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from typing import Any, Iterator, Mapping
 
@@ -26,7 +25,7 @@ from .package import Package, atomic_write, dump_json, sha256_file
 from .run import RESULTS, _prepare_clean_env, _preserve_user_libs, _RUNTIME_CACHE_NAMES, _RUNTIME_CACHE_DIRS, classify_failure, find_program, frozen_targets
 from .schemas.curation import Target
 from .schemas.exports import OutputResult, ReproducedOutput
-from .schemas.jobs import DeterminismCheck, DeterminismDiff, EntrypointRunRecord, Job, JobStatus, RunIsolation, RunResult
+from .schemas.jobs import EntrypointRunRecord, Job, JobStatus, RunIsolation, RunResult
 from .schemas.original_code import EntrypointSpec, ExtractionMapping, OriginalCodeSpec, RepairPatch, safe_relative
 
 _COMMAND = "Original code"
@@ -60,27 +59,11 @@ class Attempt:
 
 
 def _entrypoints(spec: OriginalCodeSpec, staged: dict[str, str]) -> list[tuple[EntrypointSpec, str]]:
-    enabled = {e.id: e for e in spec.entrypoints if e.enabled}
-    by_id = {e.id: e for e in spec.entrypoints}
-    order = TopologicalSorter({e.id: e.depends_on for e in spec.entrypoints})
-    try:
-        order.prepare()
-    except CycleError as e:
-        raise conflict("original_code_blocked", "The entrypoint dependencies contain a cycle.") from e
     result = []
-    # Take the least ready id at each step, including steps unlocked by the last one.
-    ready = set(order.get_ready())
-    while ready:
-        eid = min(ready)
-        ready.remove(eid)
-        order.done(eid)
-        ready.update(order.get_ready())
-        if eid not in enabled:
-            continue
-        ep = by_id[eid]
+    for ep in original_code.execution_order(spec):
         source = original_code.resolve_script(staged, ep)
         if source is None or source not in staged:
-            raise conflict("original_code_blocked", f"{eid}: {ep.path} is not a staged script.")
+            raise conflict("original_code_blocked", f"{ep.id}: {ep.path} is not a staged script.")
         result.append((ep, source))
     return result
 
@@ -367,6 +350,8 @@ def _provenance(record: EntrypointRunRecord, ep: EntrypointSpec, prior: dict[str
 def _extract(folder: Path, repeat: Repeat, spec: OriginalCodeSpec, targets: dict[str, Target],
              isolation_by_step: dict[str, RunIsolation], ctx: jobs.JobContext, read_deny: list[Path]) -> None:
     for mapping in spec.mappings:
+        if mapping.target_id not in targets:  # disabled targets keep their mappings but do not participate
+            continue
         entry = repeat.entrypoints.get(mapping.entrypoint)
         relative = mapping.artifact_relpath
         row = dict(target_id=mapping.target_id, entrypoint=mapping.entrypoint, artifact_relpath=relative,
@@ -402,24 +387,19 @@ def _extract(folder: Path, repeat: Repeat, spec: OriginalCodeSpec, targets: dict
             row["operand_values"] = outcome.operand_values
         if not outcome.ok:
             continue
-        target = targets.get(mapping.target_id)
-        if target is None or not _matches_type(target, outcome, mapping):
+        target = targets[mapping.target_id]
+        if not _matches_type(target, outcome, mapping):
             row.update(ok=False, error_code="invalid_extracted_value", error_detail="The extraction does not match the frozen target type.")
+        elif target.type == "categorical" and outcome.raw_token is not None:
+            row["value"] = outcome.raw_token  # e.g. a category code "01" is distinct from "1"
         elif outcome.figure_path is not None and outcome.figure_suffix is not None:
             row.update(figure_sha256=digest, figure_source_relpath=relative)
             repeat.figures[mapping.target_id] = (outcome.figure_path, outcome.figure_suffix)
 
 
 def _matches_type(target: Target, outcome: extractor.ExtractionOutcome, mapping: ExtractionMapping) -> bool:
-    if mapping.kind == "categorical_predicate":
-        return target.type == "categorical"
-    if mapping.kind == "table_cells":
-        if target.type != "table" or outcome.table is None:
-            return False
-        row_off = int(mapping.selector.get("omit_header", False))
-        col_off = int(mapping.selector.get("omit_row_labels", False))
-        expected = [row[col_off:] for row in target.expected[row_off:]]
-        return any(cell.strip() for row in expected for cell in row) and [len(row) for row in outcome.table] == list(map(len, expected))
+    if not extractor.compatible(target, mapping):
+        return False
     if target.type == "figure":
         return outcome.figure_path is not None
     if target.type == "table":
@@ -427,33 +407,6 @@ def _matches_type(target: Target, outcome: extractor.ExtractionOutcome, mapping:
     # A numeric extractor may return a string token (e.g., '<.05'), which the
     # established comparison layer parses according to the target.
     return isinstance(outcome.value, (str, int, float)) and not isinstance(outcome.value, bool)
-
-
-def _determinism(repeats: list[Repeat], runs: int) -> DeterminismCheck | None:
-    if runs < 2:
-        return None
-    claims = []
-    for repeat in repeats:
-        claims.append({e["target_id"]: {key: e.get(key) for key in ("value", "table", "raw_token", "unit", "figure_sha256", "operand_values")}
-                       for e in repeat.extractions if e["ok"]})
-    if len(claims) < 2 or not (claims[0] or claims[1]):
-        return DeterminismCheck(runs=runs, status="failed", summary="No extracted claims could be compared across two runs.")
-    a, b = claims[:2]
-    differences = []
-    for target in sorted(a.keys() | b.keys()):
-        if target not in a or target not in b:
-            differences.append(DeterminismDiff(target=target, kind="missing_in_run", detail="Extraction succeeded in only one run."))
-            continue
-        for key in a[target]:
-            # JSON distinguishes 1 from 1.0 and preserves signed zero.
-            if json.dumps(a[target][key]) != json.dumps(b[target][key]):
-                kind = {"table": "table_changed", "figure_sha256": "file_changed"}.get(key, "value_changed")
-                differences.append(DeterminismDiff(target=target, kind=kind, detail=f"Extracted {key} changed."))
-    status = ("different" if any(d.kind != "missing_in_run" for d in differences)
-              else "failed" if differences else "identical")
-    return DeterminismCheck(runs=runs, status=status, differences=differences,
-                            summary={"identical": f"{len(a)} extracted claims match exactly.", "different": "Extracted claims differ.",
-                                     "failed": "Some claims were extracted in only one run."}[status])
 
 
 def _publish(pkg: Package, repeat: Repeat) -> None:
@@ -695,7 +648,7 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool) -> Job:
         def finish(job: Job) -> RunResult:
             repeats = attempt.repeats
             latest = repeats[-1] if repeats else Repeat(0)
-            det = _determinism(repeats, runs)
+            det = original_code.claim_determinism([r.extractions for r in repeats], runs)
             isolations = [r.isolation for r in repeats if r.isolation is not None]
             isolation = next((i for i in isolations if not i.confined), isolations[-1] if isolations else None)
             extraction_file, attempt_file = f"jobs/{jid}/extraction.json", f"jobs/{jid}/attempt.json"

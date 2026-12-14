@@ -6,7 +6,8 @@ import { isBackendDown, type Info } from "../api";
 import type { UiState } from "../state";
 import type { Document, PackageSummary } from "../types";
 import { $, esc, showError } from "../util";
-import { CodegenStep, LookupMappingsStep } from "./codegen";
+import { LookupMappingsStep } from "./mappings";
+import { CodegenStep } from "./codegen";
 import { CurationStep } from "./curation";
 import { InputsStep } from "./inputs";
 import { ReportStep } from "./report";
@@ -78,8 +79,9 @@ export class Wizard {
   /** Show the saved step (once the tab has restored its state). */
   async start() {
     if (this.originalCode) {
-      this.steps[3] = new OriginalCodeStep(this);
-      this.steps[4] = new LookupMappingsStep();
+      const setup = new OriginalCodeStep(this);
+      this.steps[3] = setup;
+      this.steps[4] = new LookupMappingsStep(this, setup);
     }
     this.started = true;
     await this.render();

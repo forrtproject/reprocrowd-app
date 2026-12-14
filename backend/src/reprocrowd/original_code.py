@@ -4,19 +4,50 @@ The server computes what others rely on: the fingerprints of the source bundle a
 mapping the hash of what a person's confirmation covers. A confirmation never outlives a change to what it confirmed."""
 from __future__ import annotations
 
+import json
 import unicodedata
 from datetime import datetime, timezone
+from graphlib import CycleError, TopologicalSorter
 
+from . import extractor
 from .curation import Curation, canonical_sha256, find_cycle, freeze_targets, load_frozen, target_set_sha256
 from .errors import conflict, invalid, not_found
 from .package import Package, dump_json, sha256_file
 from .schemas.common import now
 from .schemas.exports import ResultsSchema
+from .schemas.jobs import DeterminismCheck, DeterminismDiff
 from .schemas.manifest import Manifest, OtherMeta, Resource
 from .schemas.original_code import EntrypointSpec, ExtractionMapping, OriginalCodeSpec, SourceBundle, TableCellsSelector, safe_relative
 
 FILE = "original_code.json"
 RESOURCE = "original-code"
+
+
+def claim_determinism(extractions: list[list[dict]], runs: int) -> DeterminismCheck | None:
+    if runs < 2:
+        return None
+    claims = []
+    for entries in extractions:
+        claims.append({e["target_id"]: {key: e.get(key) for key in ("value", "table", "raw_token", "unit", "figure_sha256", "operand_values", "copied_from_workspace")}
+                       for e in entries if e["ok"]})
+    if len(claims) < 2 or not (claims[0] or claims[1]):
+        return DeterminismCheck(runs=runs, status="failed", summary="No extracted claims could be compared across two runs.")
+    a, b = claims[:2]
+    differences = []
+    for target in sorted(a.keys() | b.keys()):
+        if target not in a or target not in b:
+            differences.append(DeterminismDiff(target=target, kind="missing_in_run", detail="Extraction succeeded in only one run."))
+            continue
+        for key in a[target]:
+            # JSON distinguishes 1 from 1.0 and preserves signed zero.
+            if json.dumps(a[target][key]) != json.dumps(b[target][key]):
+                kind = {"table": "table_changed", "figure_sha256": "file_changed"}.get(key, "value_changed")
+                differences.append(DeterminismDiff(target=target, kind=kind, detail=f"Extracted {key} changed."))
+    status = ("different" if any(d.kind != "missing_in_run" for d in differences)
+              else "failed" if differences else "identical")
+    return DeterminismCheck(runs=runs, status=status, differences=differences,
+                            summary={"identical": f"{len(a)} extracted claims match exactly.", "different": "Extracted claims differ.",
+                                     "failed": "Some claims were extracted in only one run."}[status])
 
 
 def require_track(pkg: Package) -> None:
@@ -92,6 +123,27 @@ def _refuse_collisions(staged: dict[str, str]) -> None:
         for i in range(1, len(parts)):
             if (other := by_dest.get("/".join(parts[:i]))) is not None:
                 raise conflict("staging_collision", f"{other} would be staged as a file where {src} needs a folder", {"inputs": [other, src], "path": dest})
+
+
+def execution_order(spec: OriginalCodeSpec) -> list[EntrypointSpec]:
+    """Enabled steps in dependency order, shared by the runner and report."""
+    by_id = {e.id: e for e in spec.entrypoints}
+    order = TopologicalSorter({e.id: e.depends_on for e in spec.entrypoints})
+    try:
+        order.prepare()
+    except CycleError as e:
+        raise conflict("original_code_blocked", "The entrypoint dependencies contain a cycle.") from e
+    result = []
+    # Take the least ready id at each step, including steps unlocked by the last one.
+    ready = set(order.get_ready())
+    while ready:
+        eid = min(ready)
+        ready.remove(eid)
+        order.done(eid)
+        ready.update(order.get_ready())
+        if eid in by_id and by_id[eid].enabled:
+            result.append(by_id[eid])
+    return result
 
 
 def resolve_entrypoint(staged: dict[str, str], path: str) -> str | None:
@@ -257,6 +309,48 @@ def _complete(x: ExtractionMapping, old: ExtractionMapping | None, frozen_sha: s
     return new.model_copy(update={"mapping_fingerprint": fingerprint, "confirmed_by": x.confirmed_by if keep else None, "confirmed_at": at})
 
 
+def _without_deleted_targets(spec: OriginalCodeSpec, frozen: ResultsSchema) -> OriginalCodeSpec:
+    """Retain disabled targets for re-enabling. Never widen a targeted blocker to the whole package."""
+    known = {t.id for t in frozen.results} | set(frozen.disabled_targets)
+    blockers = []
+    for b in spec.blockers:
+        remaining = [t for t in b.target_ids if t in known]
+        if remaining or not b.target_ids:
+            blockers.append(b.model_copy(update={"target_ids": remaining}))
+    return spec.model_copy(update={
+        "blockers": blockers,
+        "entrypoints": [e.model_copy(update={"produces_targets": [t for t in e.produces_targets if t in known]}) for e in spec.entrypoints],
+        "mappings": [x for x in spec.mappings if x.target_id in known],
+    })
+
+
+def save_mapping(pkg: Package, target: str, mapping: ExtractionMapping | str | None, spec_sha: str, targets_sha: str) -> OriginalCodeSpec:
+    """Update just the reviewed mapping. Check both snapshots under the same lock as the write."""
+    require_track(pkg)
+    with pkg.locked():
+        frozen = load_frozen(pkg)
+        if file_digest(pkg, FILE) != spec_sha or not frozen or target_set_sha256(frozen.results) != targets_sha:
+            raise conflict("mapping_stale", "The configuration or frozen targets changed. Reload the mappings and review again.")
+        spec = _without_deleted_targets(get_spec(pkg), frozen)  # also handle packages frozen before cleanup was added
+        if isinstance(mapping, str):
+            current = next((x for x in spec.mappings if x.target_id == target), None)
+            if not current or not mapping.strip():
+                raise invalid("invalid_reference", "Select an existing mapping and name the reviewer.")
+            mapping = current.model_copy(update={"confirmed_by": mapping.strip(), "confirmed_at": None,
+                                                 "mapping_fingerprint": None, "target_freeze_sha256": None})
+        result = next((t for t in frozen.results if t.id == target), None)
+        if result is None or (mapping and mapping.target_id != target):
+            raise invalid("invalid_reference", "The mapping must refer to this frozen target.")
+        if mapping and not extractor.compatible(result, mapping):
+            raise invalid("invalid_reference", f"{mapping.kind} cannot extract this {result.type} target. Choose another selector.")
+        if mapping and not any(e.id == mapping.entrypoint and e.enabled for e in spec.entrypoints):
+            raise invalid("invalid_reference", "Select an enabled entrypoint.")
+        mappings = list(spec.mappings)
+        index = next((i for i, x in enumerate(mappings) if x.target_id == target), len(mappings))
+        mappings[index:index + 1] = [mapping] if mapping else []
+        return save_spec(pkg, spec.model_copy(update={"mappings": mappings}))
+
+
 def save_spec(pkg: Package, spec: OriginalCodeSpec, *, within_job: bool = False) -> OriginalCodeSpec:
     """``within_job``: called by the package's own running job (the assistant), which may not freeze the targets."""
     from . import jobs, repairs
@@ -267,9 +361,10 @@ def save_spec(pkg: Package, spec: OriginalCodeSpec, *, within_job: bool = False)
     with pkg.locked():
         staged = staging_map(pkg, spec)
         frozen = load_frozen(pkg)
-        known = frozen.results if frozen else [t for t, _ in Curation(pkg, "targets").effective()]
+        known = ({t.id for t in frozen.results} | set(frozen.disabled_targets) if frozen else
+                 {t.id for t, _ in Curation(pkg, "targets").effective()})
         # before anything is written: a refused save doesn't freeze the targets either
-        errors = _reference_errors(pkg, spec, staged, {t.id for t in known})
+        errors = _reference_errors(pkg, spec, staged, known)
         if errors:
             raise invalid("invalid_reference", f"{FILE}: references don't resolve", {"errors": errors})
         if frozen is None and known and not within_job:
@@ -297,8 +392,7 @@ def on_freeze(pkg: Package, frozen: ResultsSchema) -> None:
     if spec is None:
         return
     sha = target_set_sha256(frozen.results)
-    if all(x.target_freeze_sha256 == sha for x in spec.mappings):
-        return
+    spec = _without_deleted_targets(spec, frozen)
     _write(pkg, spec.model_copy(update={"mappings": [
         x if x.target_freeze_sha256 == sha else _complete(x.model_copy(update={"confirmed_by": None, "confirmed_at": None}), None, sha)
         for x in spec.mappings]}))
