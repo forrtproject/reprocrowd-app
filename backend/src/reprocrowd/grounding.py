@@ -78,10 +78,10 @@ def format_passage_line(ex_name: str, pid: str, text: str) -> str:
     return f"[{ex_name}:{pid}] {clean}"
 
 
-def table_passage_text(tab: Any, *, max_rows: int = 12) -> str:
+def table_passage_text(tab: Any, *, max_rows: int | None = None) -> str:
     cap = " ".join(s.text for s in tab.caption)
     rows_preview = " | ".join(" ; ".join(r) for r in tab.rows[:max_rows])
-    if len(tab.rows) > max_rows:
+    if max_rows is not None and len(tab.rows) > max_rows:
         rows_preview += f" | ... ({len(tab.rows)} rows total)"
     return f"{tab.label}: {cap} :: {rows_preview}"
 

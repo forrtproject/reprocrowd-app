@@ -36,7 +36,7 @@ from .grounding import (
     extraction_header,
     figure_passage_text,
     format_figure_line,
-    format_table_line,
+    format_passage_line,
     is_text_fulltext,
     is_verbatim,
     load_extractions,
@@ -341,6 +341,7 @@ class _PaperUnit:
     tier: int
     ex_name: str
     entries: list[tuple[str, tuple[str, str] | None, str]]
+    table_rows: int = 0
 
     @property
     def text(self) -> str:
@@ -370,7 +371,8 @@ def _collect_paper_context(pkg: Package) -> tuple[str, list[str], bool, bool, di
                 order += 1
             for tab in doc.tables:
                 raw_text = table_passage_text(tab)
-                units.append(_PaperUnit(order, 1, ex_name, [(format_table_line(ex_name, tab), (ex_name, tab.id), raw_text)]))
+                line = format_passage_line(ex_name, tab.id, raw_text)
+                units.append(_PaperUnit(order, 1, ex_name, [(line, (ex_name, tab.id), raw_text)], table_rows=len(tab.rows)))
                 order += 1
             for fig in doc.figures:
                 raw_text = figure_passage_text(fig)
@@ -391,7 +393,7 @@ def _collect_paper_context(pkg: Package) -> tuple[str, list[str], bool, bool, di
 
         # Over budget: select units by priority tier (Methods/Results first, then tables/figures, then other body, then backmatter).
         header_overhead = sum(len(h) + 2 for h in headers.values()) + 200
-        remaining = max(1000, _PAPER_BUDGET - header_overhead)
+        remaining = max(0, _PAPER_BUDGET - header_overhead)
         kept_orders: set[int] = set()
         partial_units: dict[int, tuple[str, dict[tuple[str, str], str]]] = {}
         for u in sorted(units, key=lambda item: (item.tier, item.order)):
@@ -438,7 +440,9 @@ def _collect_paper_context(pkg: Package) -> tuple[str, list[str], bool, bool, di
             if len(lines) > 1:
                 out_blocks.append("\n".join(lines))
         if omitted_count > 0:
-            out_blocks.append(f"[... {omitted_count} paper sections/items omitted to stay within the {_PAPER_BUDGET:,}-character paper budget ...]")
+            omitted_rows = sum(u.table_rows for u in units if u.order not in kept_orders)
+            detail = f" (including {omitted_rows} table rows)" if omitted_rows else ""
+            out_blocks.append(f"[... {omitted_count} paper sections/items omitted{detail} to stay within the {_PAPER_BUDGET:,}-character paper budget ...]")
         return "\n\n".join(out_blocks), sources, False, True, sent_passages
 
     # Fallback: plain-text fulltexts (md/txt). Keep the leading budget rather than head+tail so Methods/Results survive ahead of References.

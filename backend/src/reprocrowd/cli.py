@@ -1014,10 +1014,18 @@ def descriptive_show(pkg: str, as_json: bool = typer.Option(False, "--json", hel
         typer.echo(f"WARNING: STALE — {data.get('stale_reason')}", err=True)
     if not data.get("in_report"):
         typer.echo("Note: not yet included in report.html (create or regenerate the report to include it).", err=True)
+    coverage = d["coverage"]
+    inspected, omitted = len(coverage["scripts"]), len(coverage["omitted"])
+    label = "Full coverage" if coverage["complete"] else "Partial coverage"
+    typer.echo(f"{label}. {inspected} script{'s' if inspected != 1 else ''} inspected, {omitted} omitted.")
+    if not coverage["paper_complete"]:
+        typer.echo("Only excerpts of the paper were inspected. Some reported analyses may be missing.")
+    if omitted:
+        typer.echo("An analysis marked “not found” may be in an omitted script.")
     c = d["counts"]
     typer.echo(
         f"Descriptive check ({d['provenance']['profile']} / {d['provenance']['model'] or 'default'} · code quotes {d['basis']['code_quotes']}): "
-        f"{c['consistent']} consistent, {c['differs']} differs, {c['not_found_in_code']} not found, {c['unclear']} unclear; "
+        f"{c['consistent']} consistent in the material inspected, {c['differs']} differs, {c['not_found_in_code']} not found, {c['unclear']} unclear; "
         f"{len(d['code_only'])} in code only"
     )
     typer.echo(d["summary"])

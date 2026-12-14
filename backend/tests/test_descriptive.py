@@ -949,3 +949,66 @@ def test_hardened_grounding_schema_and_script_edges(client, tmp_path, monkeypatc
             raise RuntimeError("boom")
     assert (root3 / "datapackage.json").read_bytes() == before_manifest
     assert pkg3.last_saved() == before_manifest
+
+
+@pytest.mark.parametrize("oversized", [False, True])
+def test_table_coverage_and_citations_include_last_row_or_disclose_omission(client, tmp_path, monkeypatch, oversized):
+    _add_fake_profiles(monkeypatch)
+    pkg_id, root, p = _create_track_a_fixture_pkg(client, tmp_path, add_paper=False)
+    rows = [f"Analysis number {i}" for i in range(1, 13)] + ["Last row regression"]
+    if oversized:
+        rows[0] = "x" * descriptive._PAPER_BUDGET
+    body = "".join(f"<tr><td>{row}</td></tr>" for row in rows)
+    table = f"<table-wrap><label>Table 1</label><table><tbody>{body}</tbody></table></table-wrap>"
+    paper = tmp_path / "paper.jats.xml"
+    paper.write_text((FIXTURE_DIR / paper.name).read_text().replace("</body>", table + "</body>"))
+    ft = client.post(p + "/fulltexts", json={"path": str(paper)}).json()["name"]
+    ex = client.post(p + "/extractions", json={"method": "parse", "fulltext": ft}).json()["name"]
+    prompt = client.post(p + "/descriptive:preview", json={}).json()["prompt"]
+    assert ("Last row regression" in prompt) is not oversized
+    assert ("13 table rows" in prompt) is oversized
+    ctx = descriptive.build_context(Package(pkg_id, root))
+    assert len(ctx.sent_paper_text) <= descriptive._PAPER_BUDGET
+    assert any("Last row regression" in text for text in ctx.sent_passages.values()) is not oversized
+    profile = "desc-ok"
+    if not oversized:
+        passage = next(pid for (name, pid), text in ctx.sent_passages.items() if name == ex and "Last row regression" in text)
+        profile = "last-row"
+        _custom_profile(monkeypatch, profile, {
+            "summary": "Review last row.", "reported_analyses": [{
+                "title": "Regression", "paper_description": "Regression", "found_in_code": False,
+                "summary": "No corresponding code.", "dimensions": [],
+                "paper_evidence": [{"extraction": ex, "passage": passage, "quote": "Last row regression"}],
+                "code_evidence": [],
+            }], "code_only": [],
+        })
+    response = client.put(p + "/descriptive", json={"profile": profile})
+    assert response.status_code == 201, response.text
+    stored = json.loads((root / "descriptive.json").read_text())
+    assert stored["coverage"]["complete"] is not oversized
+    assert stored["coverage"]["paper_complete"] is not oversized
+    if not oversized:
+        assert stored["reported_analyses"][0]["paper_evidence"][0]["verbatim"]
+
+
+@pytest.mark.parametrize("paper_complete", [False, True])
+@pytest.mark.parametrize("omitted", [[], [{"path": "inputs/model.R", "reason": "budget"}]])
+def test_cli_descriptive_coverage_before_report(monkeypatch, paper_complete, omitted):
+    coverage = {"scripts": [{"path": "inputs/main.R"}], "omitted": omitted, "paper_complete": paper_complete,
+                "complete": paper_complete and not omitted}
+    view = {"stale": False, "in_report": False, "descriptive": {
+        "coverage": coverage, "counts": {"consistent": 1, "differs": 0, "not_found_in_code": 0, "unclear": 0},
+        "provenance": {"profile": "fake", "model": None}, "basis": {"code_quotes": "withheld"},
+        "summary": "One analysis.", "reported_analyses": [], "code_only": [],
+    }}
+    monkeypatch.setattr(cli, "call", lambda *args: view)
+    runner = CliRunner()
+    args = ["descriptive", "show", "fixture"]
+    result = runner.invoke(cli.app, args)
+    assert result.exit_code == 0
+    assert f"1 script inspected, {len(omitted)} omitted" in result.stdout
+    assert ("Partial coverage" in result.stdout) is not coverage["complete"]
+    assert ("Only excerpts" in result.stdout) is not paper_complete
+    assert ("may be in an omitted script" in result.stdout) is bool(omitted)
+    assert "consistent in the material inspected" in result.stdout
+    assert json.loads(runner.invoke(cli.app, args + ["--json"]).stdout) == view

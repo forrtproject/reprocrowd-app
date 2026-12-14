@@ -213,3 +213,25 @@ assert(stepFill(0) > 0.05 && stepFill(1e9) < 0.93 && stepFill(-50) === stepFill(
   assert(html.includes('class="spinner"'));
 }
 console.log('Model scoping, profile validation, sandbox and dependency settings, failed-write/restart rollback and comment-preserving edits passed.');
+
+// Step 7 must qualify a positive assessment even before the first report.
+const { ReportStep } = await load('src/renderer/repro/report.ts');
+for (const paper_complete of [true, false]) {
+  for (const omitted of [[], [{ path: 'inputs/model.R' }]]) {
+    const step = new ReportStep({ running: new Set() });
+    const complete = paper_complete && !omitted.length;
+    step.descriptive = { in_report: false, stale: false, descriptive: {
+      summary: 'One analysis.', counts: { consistent: 1 }, code_only: [],
+      coverage: { paper_complete, complete, scripts: [{ path: 'inputs/main.R' }], omitted },
+      basis: { code_quotes: 'withheld' }, provenance: { profile: 'fixture', generated_at: '2026-01-01' },
+    } };
+    const card = step.descriptiveCard();
+    assert(card.includes(`1 script inspected, ${omitted.length} omitted`));
+    assert.equal(card.includes('Partial coverage'), !complete);
+    assert.equal(card.includes('Only excerpts'), !paper_complete);
+    assert.equal(card.includes('may be in an omitted script'), !!omitted.length);
+    assert.equal(card.includes('ok-badge'), complete);
+    assert.equal(card.includes('Reported analyses consistent'), complete);
+    assert.equal(card.includes('Consistent in the material inspected'), !complete);
+  }
+}
