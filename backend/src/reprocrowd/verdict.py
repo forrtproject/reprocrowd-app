@@ -7,6 +7,7 @@ verified only if nothing stands in the way.
 """
 from __future__ import annotations
 
+import hashlib
 import tempfile
 from collections import Counter
 from dataclasses import dataclass, replace
@@ -24,6 +25,7 @@ from .run import RESULTS
 from .schemas.common import now
 from .schemas.comparison import CompareRow, CompareSettings
 from .schemas.curation import Target
+from .schemas.evidence import ExecutionEvidence
 from .schemas.exports import OutputResult, ReproducedOutput, ResultsSchema
 from .schemas.jobs import EntrypointRunRecord, Job, RunResult
 from .schemas.original_code import (RUNNER_SUFFIXES, Blocker, BlockerCode, ClaimStatus, ClaimVerdict, FigureAttestation, MatchBasis,
@@ -142,6 +144,7 @@ class PackageFacts:
     compat: bool = False  # a verified claim rests on a compatibility patch
     other_provenance: bool = False  # a verified claim has no usable provenance
     documented: bool = False  # a verified claim rests on an approved output-changing patch or an approved translation
+    incomplete: str | None = None
 
 
 def decide_package(f: PackageFacts) -> tuple[PackageStatus, str]:
@@ -160,6 +163,8 @@ def decide_package(f: PackageFacts) -> tuple[PackageStatus, str]:
         return "inconclusive", "There are no targets."
     if not f.has_run:
         return "inconclusive", "The authors' code has not been run."
+    if f.incomplete:
+        return "inconclusive", f.incomplete
     if f.confined is not True:
         return "inconclusive", "Unconfined execution: results are shown, but reproduction cannot be certified without an OS sandbox."
     if f.determinism != "identical":
@@ -251,8 +256,8 @@ def public_text(pkg: Package, text: str | None) -> str:
     return " ".join(out.split())[:500]
 
 
-def _attempt(pkg: Package, job: Job) -> dict[str, Any]:
-    """attempt.json of the run; ValueError if missing or mismatched."""
+def checked_attempt(pkg: Package, job: Job) -> tuple[dict[str, Any], list[OutputResult]]:
+    """The run record and published outputs, checked against the job, extraction and artifact bytes."""
     result = job.result
     if not isinstance(result, RunResult) or not result.attempt_file or not result.extraction_file:
         raise ValueError("no attempt is recorded")
@@ -262,7 +267,51 @@ def _attempt(pkg: Package, job: Job) -> dict[str, Any]:
     attempt = pkg.read_json(result.attempt_file)
     if attempt.get("job_id") != job.id:
         raise ValueError("the attempt record belongs to another job")
-    return attempt
+    runs = attempt["runs"]
+    if result.runs not in (1, 2) or job.request["runs"] != result.runs or len(runs) > result.runs or (
+            job.status == "succeeded" and len(runs) != result.runs):
+        raise ValueError("the repeat count disagrees with the job")
+    if (attempt["status"], attempt["exit_code"], attempt["applied_patches"]) != (job.status, job.exit_code, result.applied_patches):
+        raise ValueError("the attempt and job disagree about completion or repairs")
+    isolation = result.isolation.model_dump(mode="json", exclude_none=True) if result.isolation else None
+    if attempt["isolation"] != isolation or (isolation and isolation.get("confined") and any(
+            not (r["isolation"] or {}).get("confined") for r in runs)):
+        raise ValueError("the attempt and job disagree about isolation")
+    for number, repeat in enumerate(runs, 1):
+        path = f"{base}/extraction_run{number}.json"
+        entries = repeat["extractions"]
+        if repeat["run"] != number or repeat["extraction_file"] != path or len({x["target_id"] for x in entries}) != len(entries):
+            raise ValueError(f"run {number} or its target IDs are inconsistent")
+        if pkg.read_json(path) != {"run": number, "entries": entries}:
+            raise ValueError(f"the extraction record differs from run {number}")
+        _check_artifacts(pkg, base, repeat)
+    det = original_code.claim_determinism([r["extractions"] for r in runs], result.runs)
+    if det != result.claim_determinism or attempt["claim_determinism"] != (det.model_dump(mode="json", exclude_none=True) if det else None):
+        raise ValueError("the reported repeat check differs from the recorded extractions")
+    entries = runs[-1]["extractions"] if runs else []
+    if (runs[-1]["entrypoints"] if runs else []) != [e.model_dump(mode="json", exclude_none=True) for e in result.entrypoints]:
+        raise ValueError("the latest attempt and job disagree about the entrypoints")
+    if pkg.read_json(result.extraction_file) != {"run": len(runs), "entries": entries}:
+        raise ValueError("the extraction record differs from the latest attempt")
+    if attempt["results_sha256"] != result.results_sha256 or attempt["snapshot"] != result.snapshot:
+        raise ValueError("the attempt and job disagree about the inputs or results")
+    return attempt, _check_outputs(pkg, entries)
+
+
+def _check_copies(pkg: Package, spec: OriginalCodeSpec, attempt: dict[str, Any]) -> None:
+    """Reconstruct the initial workspace, including the composed approved edits and enabled translations."""
+    patched = repairs.apply_approved(pkg)
+    staged = set(original_code.staging_map(pkg, spec)) | set(original_code.ported_paths(spec, enabled_only=True))
+    hashes = {"sha256:" + hashlib.sha256(patched[p]).hexdigest() if p in patched else attempt["snapshot"][p] for p in staged}
+    mappings = {m.target_id: m for m in spec.mappings}
+    for run in attempt["runs"]:
+        for x in run["extractions"]:
+            m = mappings[x["target_id"]]
+            if (x["entrypoint"], x["artifact_relpath"], x["mapping_fingerprint"]) != (
+                    m.entrypoint, m.artifact_relpath, original_code.mapping_fingerprint(m)):
+                raise ValueError(f"the extraction of {m.target_id} disagrees with its mapping")
+            if x["ok"] and x["copied_from_workspace"] is not (x["artifact_sha256"] in hashes):
+                raise ValueError(f"the recorded copy status of {x['target_id']} disagrees with the staged files")
 
 
 def _check_ports(pkg: Package, spec: OriginalCodeSpec) -> None:
@@ -272,17 +321,34 @@ def _check_ports(pkg: Package, spec: OriginalCodeSpec) -> None:
             raise ValueError(problem[1])
 
 
-def _check_outputs(pkg: Package, job: Job, attempt: dict[str, Any]) -> list[OutputResult]:
-    """The published results are exactly the latest repeat's extractions, whose files are still as recorded."""
-    runs = attempt["runs"]
-    for x in runs[-1]["extractions"] if runs else []:
-        rel = f"jobs/{job.id}/artifacts/run{len(runs)}/{x['entrypoint']}/{x['artifact_relpath']}"
-        if x["ok"] and evidence.digest(pkg, rel) != x["artifact_sha256"]:
+def _check_artifacts(pkg: Package, base: str, repeat: dict[str, Any]) -> None:
+    recorded = {e["id"]: e for e in repeat["entrypoints"]}
+    if len(recorded) != len(repeat["entrypoints"]):
+        raise ValueError("duplicate entrypoints in a repeat")
+    hashes = {}
+    for x in repeat["extractions"]:
+        if type(x["ok"]) is not bool or not {"raw_token", "artifact_sha256", "copied_from_workspace", "error_code"} <= x.keys():
+            raise ValueError("incomplete extraction record")
+        if not x["ok"]:
+            continue
+        step, path = x["entrypoint"], x["artifact_relpath"]
+        rel = f"{base}/artifacts/run{repeat['run']}/{step}/{path}"
+        if rel not in hashes:  # several targets may come from the same table
+            hashes[rel] = evidence.digest(pkg, rel)
+        digest = hashes[rel]
+        if (not digest or digest != x["artifact_sha256"] or recorded[step]["status"] != "succeeded"
+                or digest != recorded[step]["artifacts"].get(path)):
             raise ValueError(f"the recorded output file of {x['target_id']} is missing or changed")
+        if x["figure_sha256"] is not None and (x["figure_sha256"] != digest or x["figure_source_relpath"] != path):
+            raise ValueError(f"the figure of {x['target_id']} differs from the extracted artifact")
+
+
+def _check_outputs(pkg: Package, entries: list[dict[str, Any]]) -> list[OutputResult]:
+    """The published results are exactly the latest repeat's extractions."""
+    rows = [x for x in entries if x["ok"]]
     if not pkg.path(RESULTS).is_file():
         return []
     outputs = ReproducedOutput.model_validate(pkg.read_json(RESULTS)).results
-    rows = [x for x in runs[-1]["extractions"] if x["ok"]] if runs else []
     if [o.id for o in outputs] != [x["target_id"] for x in rows]:
         raise ValueError(f"{RESULTS} doesn't hold the run's extractions")
     for o, x in zip(outputs, rows):
@@ -507,7 +573,17 @@ def evaluate(pkg: Package) -> PackageVerdict:
         return _evaluate(pkg)
 
 
-def _evaluate(pkg: Package) -> PackageVerdict:
+def _incomplete(spec: OriginalCodeSpec, job: Job, runs: list[dict[str, Any]]) -> str | None:
+    required = [e.id for e in spec.entrypoints if e.enabled and e.required]
+    for repeat in runs:
+        statuses = {e["id"]: e["status"] for e in repeat["entrypoints"]}
+        for step in required:
+            if statuses.get(step) != "succeeded":
+                return f"Required entrypoint {step} {statuses.get(step, 'did not run')} in run {repeat['run']}."
+    return None if job.status == "succeeded" else f"The run ended with status {job.status}."
+
+
+def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None) -> PackageVerdict:
     problem = _validation_problem(pkg)
     bad: list[str] = []
     frozen: ResultsSchema | None = _read(lambda: load_frozen(pkg), bad)
@@ -519,8 +595,10 @@ def _evaluate(pkg: Package) -> PackageVerdict:
     records, extractions, rows, outputs, spec_changing_patch_ids = {}, {}, {}, {}, set()
     confined: bool | None = None
     targets = frozen.results if frozen else []
+    incomplete = None
     layouts = original_code.table_layouts(spec)
-    ev = None if bad or problem else _read(lambda: evidence.get(pkg), bad)
+    if ev is None and not bad and not problem:
+        ev = _read(lambda: evidence.collect(pkg), bad)
     if bad and problem is None:
         problem = f"A file of the package can't be read: {public_text(pkg, bad[0])}."
     if problem is None and run is not None:
@@ -529,13 +607,13 @@ def _evaluate(pkg: Package) -> PackageVerdict:
         try:
             if spec is None:
                 raise ValueError(f"{original_code.FILE} is missing")
-            attempt = _attempt(pkg, run)
+            attempt, found_outputs = checked_attempt(pkg, run)
             _check_ports(pkg, spec)
-            found_outputs = _check_outputs(pkg, run, attempt)
+            _check_copies(pkg, spec, attempt)
             if attempt["applied_patches"]:
-                repairs.apply_approved(pkg)  # also against today's rules for what counts as a compatibility patch
                 spec_changing_patch_ids = {p["id"] for p in attempt["applied_patches"] if p.get("category") in _SPEC_CHANGING_PATCHES}
             runs = attempt["runs"]
+            incomplete = _incomplete(spec, run, runs)
             records = {r.id: r for r in result.entrypoints}
             extractions = {x["target_id"]: x for x in runs[-1]["extractions"]} if runs else {}
             outputs = {o.id: o for o in found_outputs}
@@ -568,7 +646,7 @@ def _evaluate(pkg: Package) -> PackageVerdict:
         different=count["different_specification"], unverifiable=count["unverifiable_blocked"], failed=count["failed_verification"],
         blocked=sum(d.tier == 2 for _, d in decided), has_run=run is not None, confined=confined, determinism=determinism,
         compat=any(v.provenance == "technical_adaptation" for v in good), other_provenance=any(v.provenance not in _VALID_PROVENANCE for v in good),
-        documented=any(v.provenance in _CORRECTED for v in good)))
+        incomplete=incomplete, documented=any(v.provenance in _CORRECTED for v in good)))
     return PackageVerdict(package_status=status, reason=reason, basis=found or VerdictBasis(created_at=now()), total_targets=len(claims),
                           disabled_targets=frozen.disabled_targets if frozen else [], counts={s: count[s] for s in STATUSES},
                           figures_pending_visual=sum(v.blocker_code == "figure_pending_visual" for v in claims),
@@ -589,7 +667,7 @@ def summary(v: PackageVerdict) -> dict[str, Any]:
             "figures_pending_visual": v.figures_pending_visual}
 
 
-def require_current(pkg: Package) -> PackageVerdict:
+def require_current(pkg: Package, ev: ExecutionEvidence) -> PackageVerdict:
     """The verdict published with the report, if the package still gives the same one; anything else is ``report_stale``."""
     def stale(why: str) -> ApiError:
         return conflict("report_stale", f"{why}; regenerate the report and archive")
@@ -602,7 +680,7 @@ def require_current(pkg: Package) -> PackageVerdict:
         raise stale(f"there is no {FILE}")
     if not same_basis(saved.basis, basis(pkg)):
         raise stale("the targets, original_code.json, the run, its results or the figure attestations changed since the report")
-    live = evaluate(pkg)
+    live = _evaluate(pkg, ev)
     if live.model_dump(exclude={"basis"}) != saved.model_dump(exclude={"basis"}):
         raise stale("the verdict is no longer the one in the report")
     return saved
