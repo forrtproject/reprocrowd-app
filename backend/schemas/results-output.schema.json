@@ -37,13 +37,13 @@
                 "items": {
                   "anyOf": [
                     {
-                      "type": "string"
-                    },
-                    {
                       "type": "number"
                     },
                     {
                       "type": "integer"
+                    },
+                    {
+                      "type": "string"
                     },
                     {
                       "type": "null"
@@ -61,6 +61,23 @@
           "default": null,
           "description": "table targets; same layout as expected",
           "title": "Table"
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "enum": [
+                "%",
+                "proportion"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "number targets reported in %: the scale of value",
+          "title": "Unit"
         },
         "file": {
           "anyOf": [

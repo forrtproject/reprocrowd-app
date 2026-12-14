@@ -4,12 +4,16 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, create_model
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, create_model, model_validator
 
+from .. import deps
 from ..schemas.common import Identifier, Model
-from ..schemas.curation import Action, ActionFields, Target, TargetFields
+from ..schemas.curation import Action, ActionFields, Comparator, Ref, Target, TargetFields, TargetType
+from ..schemas.descriptive import Descriptive
+from ..schemas.interpretation import Interpretation
 from ..schemas.jobs import Job, TodoStatus
 from ..schemas.manifest import ZenodoCreator, Resource, Role
+from ..schemas.original_code import SHA256, ClaimStatus, LineEdit, PackageStatus, PatchCategory
 
 
 class Req(Model):
@@ -80,7 +84,7 @@ class PackageCreate(Req):
 
 
 class PackageSummary(BaseModel):
-    track: Literal["recreation"] | None = None
+    track: Literal["recreation", "original_code"] | None = None
     id: str
     path: str
     title: str | None
@@ -111,6 +115,15 @@ class FulltextFromPath(Req):
     name: str | None = Field(default=None, description="resource name; default ft-<file stem>-<format>")
 
 
+class DetectDoiRequest(Req):
+    path: str = Field(description="local paper file (PDF, DOCX, Markdown) on the service's machine")
+
+
+class DetectDoiResponse(BaseModel):
+    doi: str | None = Field(default=None, description="canonical DOI if one was found in the file's metadata or inspected text")
+    source: Literal["pdf_metadata", "text"] | None = Field(default=None, description="where the DOI was found")
+
+
 class FulltextFromCandidate(Req):
     candidate: str = Field(description="id from GET …/fulltexts/candidates")
     name: str | None = None
@@ -128,6 +141,8 @@ FulltextCreate = Union[FulltextFromPath, FulltextFromCandidate, FulltextFromConv
 class ConverterView(BaseModel):
     name: str
     configured: bool
+    available: bool = Field(description="set up to run (not probed): docling, its command and the absolute paths in its command line "
+                                        "exist; grobid, a URL is set")
     output: str
     detail: str
 
@@ -272,6 +287,73 @@ class TargetView(BaseModel):
     origin: Origin
 
 
+class BlindedTarget(Model):
+    """A target without its reported value (expected, printed) or note. ``refs`` are ids; no passage text is included."""
+
+    blinded: Literal[True]
+    id: str
+    external_id: str | None = None
+    type: TargetType
+    description: str
+    comparator: Comparator | None = None
+    decimals: int | None = None
+    unit: str | None = None
+    refs: list[Ref]
+    unreferenced: bool = False
+
+
+class BlindedTargetView(BaseModel):
+    item: BlindedTarget
+    origin: Origin
+
+
+class TargetsImport(Req):
+    source_namespace: str = Field(default="", pattern=r"^[A-Za-z0-9._/-]*$", description="where the ids come from; stored as a prefix of external_id (namespace:id), so two sources may use the same ids")
+    items: list[TargetFields] = Field(min_length=1, description="targets, each with an external_id")
+
+
+class TargetsImported(BaseModel):
+    imported: int = Field(description="targets added; items imported before with the same content are not added again")
+    id_map: dict[str, str] = Field(description="external_id as sent → target id in this package")
+
+
+# ---------- original code (Track A) ----------
+
+
+class RepairCreate(Req):
+    target_file: str = Field(description="package-relative path of the author's code file")
+    edits: list[LineEdit] = Field(min_length=1)
+    category: PatchCategory
+    output_changing: bool | None = Field(default=None, description="default: false for path_portability, encoding, non_interactive and output_dir_creation, true otherwise")
+    working_dir: str = Field(default=".", description="folder of the staged workspace the script is run in")
+    target_input_resource: str | None = Field(default=None, description="path_portability: name of the input the new path points to")
+    rationale: str = Field(min_length=1)
+
+
+class RepairApproval(Req):
+    """The fingerprints as the person saw them; any drift is refused."""
+
+    expected_plan_fingerprint: str
+    expected_composed_plan_fingerprint: str
+    attested_by: str = Field(min_length=1, description="who takes responsibility for the approval")
+
+
+class PortApproval(Req):
+    """The translation and the original as the person reviewed them; any other file is refused."""
+
+    expected_port_sha256: str = Field(pattern=SHA256, description="the translation (ports/…)")
+    expected_source_sha256: str = Field(pattern=SHA256, description="the author script it translates")
+    attested_by: str = Field(min_length=1, description="who takes responsibility for the approval")
+
+
+class AttestationCreate(Req):
+    verdict: Literal["match", "mismatch"]
+    attested_by: str = Field(min_length=1, description="who compared the two figures")
+    note: str = ""
+    expected_reproduced_figure_sha256: str | None = Field(default=None, description="the reproduced figure as the person saw it; another one is refused")
+    expected_original_figure_sha256: str | None = Field(default=None, description="the original figure as the person saw it; another one is refused")
+
+
 class ActionView(BaseModel):
     item: Action
     origin: Origin
@@ -362,12 +444,67 @@ class CodegenJobCreate(Req):
 
 
 class RunJobCreate(Req):
-    """Run the master script with the template's command."""
+    """Run the package's configured reproduction."""
 
     type: Literal["run"]
+    runs: Literal[1, 2] = Field(
+        default=1,
+        description="1 (default): single run. 2: repeat and compare for determinism (extracted claims for original_code, outputs for recreation).",
+    )
+    allow_unconfined: bool = Field(default=False, description="Allow an original-code run when OS sandbox enforcement is unavailable.")
 
 
-JobCreate = Annotated[Union[CodegenJobCreate, RunJobCreate], Field(discriminator="type")]
+class InstallDepsJobCreate(Req):
+    """Install R and Python packages an original-code package needs."""
+
+    type: Literal["install_deps"]
+    r: list[str] = Field(default_factory=list, description="R package names (CRAN) or exact historical versions (CRAN Archive), e.g. car@3.1-2")
+    r_forge: list[str] = Field(default_factory=list, description="R package names from the official R-Forge source repository")
+    r_github: list[str] = Field(default_factory=list, description="R packages from GitHub, each pinned to the reviewed commit: owner/repo@<40-character commit SHA>; requires allow_github=true")
+    allow_github: bool = Field(default=False, description="Explicit opt-in to install R packages from GitHub after reviewing the repository for untrusted code")
+    python: list[str] = Field(default_factory=list, description="Python distributions (PyPI), each with at most one version condition, e.g. pandas or numpy==1.26.4")
+    scope: Literal["isolated", "global"] | None = Field(default=None, description="isolated: the package's own library; global: the user's libraries; "
+                                                                                   "default: dependency_install_scope of the service config")
+    from_discovery: bool = Field(default=False, description="also install what a scan of the inputs reports as missing")
+
+    @model_validator(mode="after")
+    def _names(self):
+        self.r, self.r_forge = deps.check_r_specs(self.r, self.r_forge)
+        self.python = deps.check_names("python", self.python)
+        self.r_github = deps.check_github_specs(self.r_github)
+        if self.r_github and not self.allow_github:
+            raise ValueError("r_github requires allow_github=true (review each GitHub repository for untrusted code before opting in)")
+        if not (self.r or self.r_forge or self.r_github or self.python or self.from_discovery):
+            raise ValueError("name at least one package, or set from_discovery")
+        return self
+
+
+class OriginalCodeAssistJobCreate(Req):
+    """Let a coding agent look for what stops the authors' code from running, and propose repairs and translations."""
+
+    type: Literal["original_code_assist"]
+    profile: str | None = Field(default=None, description="agent profile; default from the service config")
+    model: str | None = Field(default=None, description="override the profile's model")
+    allow_install: bool = Field(default=False, description="let the agent run commands to install packages and look at what is installed (the profile's "
+                                                           "exec_tools, outside the sandbox); false: it only reads and edits")
+    instructions: str = Field(default="", description="added to the agent prompt")
+
+
+class RunIsolationStatus(BaseModel):
+    platform: str
+    backend: Literal["macos_sandbox_exec", "linux_bwrap", "none"]
+    available: bool
+    active_on_platform: bool
+    enforce_sandbox: bool
+    probe_verified: bool
+    detail: str
+    residual_risks: list[str]
+    dependency_install_scope: Literal["isolated", "global"] = Field(description="where install jobs put packages by default")
+
+
+JobCreate = Annotated[Union[CodegenJobCreate, RunJobCreate, InstallDepsJobCreate, OriginalCodeAssistJobCreate], Field(discriminator="type")]
+#: Jobs that send a prompt to an agent.
+AgentJobCreate = Annotated[Union[CodegenJobCreate, OriginalCodeAssistJobCreate], Field(discriminator="type")]
 
 
 class FileEntry(BaseModel):
@@ -387,18 +524,57 @@ class SyncReport(BaseModel):
 # ---------- report and archive ----------
 
 
-class ReportRequest(Req):
-    rounding: Literal["reported"] | int = Field(default="reported", description='"reported" or a number of decimals')
-    threshold: float = Field(default=5, ge=0, description="% deviation counted as within tolerance")
-
-
 class ReportResult(BaseModel):
     matched: int = Field(description="targets with status match (same as summary.match)")
     within: int = Field(description="targets within the exploratory tolerance (same as summary.within)")
     path: str
-    comparison: str
+    comparison: str | None = Field(description="null: a blocked original-code package, which has no results to compare")
     summary: dict[str, int]
-    reproduced: str = Field(description="non-figure targets that match or are within tolerance, e.g. 12/20")
+    reproduced: str = Field(description="non-figure targets with status match, of all of them, e.g. 12/20; targets within tolerance are not counted")
+    verdict: str | None = Field(default=None, description="original code: path of verdict.json")
+    package_status: PackageStatus | None = Field(default=None, description="original code: the fail-closed verdict, independent of the comparison's settings")
+    claim_counts: dict[ClaimStatus, int] | None = Field(default=None, description="original code: targets per verdict status, not comparison counts")
+    interpretation: str | None = Field(default=None, description="path of interpretation.json if an opt-in interpretation exists and is current")
+    interpretation_stale: bool = Field(default=False, description="true when an earlier interpretation.json exists but is out of date")
+    descriptive: str | None = Field(default=None, description="path of descriptive.json if an opt-in Track A descriptive check exists and is current")
+    descriptive_stale: bool = Field(default=False, description="true when an earlier descriptive.json exists but is out of date")
+
+
+class LlmPassRequest(Req):
+    """Shared request fields for opt-in LLM reporting passes (interpretation and descriptive checks)."""
+
+    profile: str | None = Field(default=None, description="LLM profile name; default from the service config")
+    model: str | None = Field(default=None, description="override the profile's model, e.g. a model chosen from the CLI's available ones")
+    instructions: str = Field(default="", max_length=4000, description="extra instructions added to the prompt")
+
+
+class InterpretationRequest(LlmPassRequest):
+    """Parameters for the opt-in LLM-assisted interpretive reporting pass."""
+
+    prompt: str | None = Field(default=None, description="custom prompt template; placeholders $schema, $context, $instructions. Omit for the default")
+
+
+class InterpretationView(BaseModel):
+    """The stored opt-in interpretive assessment plus whether it still matches the current report."""
+
+    interpretation: Interpretation
+    stale: bool = Field(default=False, description="true if targets, results, run, verdict, or comparison settings changed since this interpretation")
+    stale_reason: str | None = None
+
+
+class DescriptiveRequest(LlmPassRequest):
+    """Parameters for the opt-in Track A descriptive reproducibility check."""
+
+    prompt: str | None = Field(default=None, description="custom prompt template; placeholders $dimensions, $schema, $context, $instructions. Omit for the default")
+
+
+class DescriptiveView(BaseModel):
+    """The stored opt-in Track A descriptive reproducibility check plus staleness and report inclusion status."""
+
+    descriptive: Descriptive
+    stale: bool = Field(default=False, description="true if paper text, author scripts, or source licence quote policy changed since this check")
+    stale_reason: str | None = None
+    in_report: bool = Field(default=False, description="true when report.html exists and currently shows this descriptive check")
 
 
 # ---------- package database ----------
@@ -466,9 +642,9 @@ class ZenodoRecord(BaseModel):
 
 class DepositOptions(Req):
     note: str = Field(default="", max_length=4000, description="shown in the record's description")
-    exclude: list[Literal["paper", "inputs"]] | None = Field(
-        default=None, description="groups of files to leave out of the upload. paper: full texts, extractions, original figures; inputs: "
-                                  "input files. Default: paper, unless OpenAlex reports an open license for it")
+    exclude: list[Literal["inputs"]] | None = Field(
+        default=None, description="input files to leave out. When omitted, inputs are left out if their licence restricts redistribution. "
+                                  "The archive determines which paper evidence can be shared")
     creators: list[ZenodoCreator] | None = Field(default=None, description="the record's creators (the person submitting). Default: [zenodo] creators")
     community: str | None = Field(default=None, description="Zenodo community to submit to; default from the config, \"\" for none")
 
@@ -500,8 +676,8 @@ class GithubAuth(Req):
 class PilotOptions(Req):
     repo: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", description="owner/name; default: [github] pilots_repo")
     note: str = Field(default="", max_length=2000, description="shown in the run's comment")
-    exclude: list[Literal["paper", "inputs"]] | None = Field(default=None, description="groups of files to leave out of the ZIP, as for Zenodo. "
-                                                                                       "Default: paper, unless OpenAlex reports an open license for it")
+    exclude: list[Literal["inputs"]] | None = Field(default=None, description="input files to leave out. When omitted, inputs "
+                                                   "are left out if their licence restricts redistribution")
     synthetic: bool = Field(default=False, description="label the issue and files as a synthetic test fixture")
 
 

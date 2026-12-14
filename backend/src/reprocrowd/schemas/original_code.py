@@ -1,0 +1,535 @@
+"""Track A (``original_code``): what is needed to run the authors' own code unchanged and to look up the reported results
+in its outputs.
+
+- original_code.json: the source bundle, entrypoints, declarative extraction mappings and declared blockers
+- repairs.json: proposed and approved patches to author code. Local only: it holds author source lines, so it is never a
+  resource and never archived. REPRODUCTION-NOTES.txt discloses the approved patches without source lines
+- attestations.json: figure comparisons made by a person after a run
+- verdict.json: the fail-closed verdict, written with the report
+- DiscoveryReport: what a static scan of the inputs found (an API response; not stored)
+"""
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime
+from decimal import Decimal
+from typing import Annotated, Any, Literal, get_args
+
+from pydantic import ConfigDict, Field, StrictBool, field_validator, model_validator
+
+from ..numbers import parse_printed
+from .common import Model
+from .manifest import CONTROL_CHARS, unsafe_parts
+
+SHA256 = r"^sha256:[0-9a-f]{64}$"
+
+ProvenanceClass = Literal["unmodified_author_code", "technical_adaptation", "code_correction", "translated", "reconstructed"]
+BlockerCode = Literal[
+    "no_author_code", "unsupported_language", "missing_runtime", "missing_dependency", "missing_input", "private_data",
+    "license_restricted", "entrypoint_failed", "inaccessible_output", "isolation_unavailable", "rds_requires_sandbox",
+    "unverified_extraction",
+]
+RunnerKind = Literal["r_script", "r_markdown", "python_script", "stata_do", "quarto", "jupyter"]
+
+#: The file types each runner can start.
+RUNNER_SUFFIXES: dict[str, tuple[str, ...]] = {
+    "r_script": (".r",), "r_markdown": (".rmd",), "python_script": (".py",), "stata_do": (".do",),
+    "quarto": (".qmd", ".rmd", ".ipynb"), "jupyter": (".ipynb",),
+}
+
+_CONTROL = re.compile(f"[{CONTROL_CHARS}]")
+_SHELL_META = re.compile(r"""[;&|<>$`"'\\(){}\[\]*?!~#^%]""")
+
+
+def safe_relative(value: str, *, allow_dot: bool = False) -> str:
+    """A /-separated path that stays inside the folder it is relative to; normalized (no empty or ``.`` parts)."""
+    parts = [p for p in value.split("/") if p not in ("", ".")]
+    if value.startswith(("/", "~", "-")) or unsafe_parts(parts) or _CONTROL.search(value):
+        raise ValueError(f"not a safe relative path: {value!r}")
+    if not parts:
+        if allow_dot:
+            return "."
+        raise ValueError("an empty path")
+    return "/".join(parts)
+
+
+# ---------- source bundle ----------
+
+
+class SourceLicenseInfo(Model):
+    declared_license: str | None = Field(default=None, description="licence the source states for the code/data, as found")
+    redistribution_allowed: Literal["yes", "no", "restricted", "unknown"] = "unknown"
+    license_source_file: str | None = Field(default=None, description="file or page the licence was read from")
+
+
+class InputDisclosure(Model):
+    kind: Literal["private_data", "redaction", "missing_input", "inaccessible_output", "shipped_intermediate"]
+    path: str | None = None
+    columns: list[str] = Field(default_factory=list)
+    detail: str
+
+
+class SourceBundle(Model):
+    """Where the authors' code and data came from. The two fingerprints are computed by the server on every save."""
+
+    source_url: str | None = None
+    repository: str | None = None
+    record_id: str | None = None
+    commit: str | None = None
+    archive_name: str | None = None
+    archive_sha256: str | None = None
+    bundle_fingerprint: str | None = Field(default=None, description="hash over path and content of every used input")
+    license_info: SourceLicenseInfo = Field(default_factory=SourceLicenseInfo)
+    disclosures: list[InputDisclosure] = Field(default_factory=list)
+
+
+# ---------- entrypoints ----------
+
+
+PORTS = "ports/"
+
+
+class EntrypointSpec(Model):
+    """A script to run: the authors' own, or (``ported_from``) a translation of one whose runtime isn't available, kept under
+    ports/. The four ``port_approved_*``/``port_*sha256`` fields are the server's: only POST …/ports/{id}:approve sets them, and
+    saving the configuration keeps them only while the translation, the original and the rationale are the approved ones."""
+
+    model_config = ConfigDict(json_schema_extra={
+        "if": {"required": ["ported_from"], "properties": {"ported_from": {"type": "string"}}},
+        "then": {"required": ["port_rationale"], "properties": {"port_rationale": {"type": "string", "pattern": r"\S"}}},
+    })
+
+    id: str = Field(pattern=r"^E\d{2,}$")
+    path: str = Field(description="the script: package-relative path of a used input, or its path in the staged workspace; ported: a file under ports/")
+    working_dir: str = Field(default=".", description="relative to the staged workspace")
+    runner: RunnerKind
+    args: list[str] = Field(default_factory=list, description="passed as separate arguments, never through a shell")
+    depends_on: list[str] = Field(default_factory=list, description="entrypoints that must run first")
+    produces_targets: list[str] = Field(default_factory=list)
+    required: bool = True
+    enabled: bool = True
+    ported_from: str | None = Field(default=None, description="ported: package-relative path of the author script that was translated")
+    port_rationale: str | None = Field(default=None, description="ported: why a translation is needed and what differs; required")
+    port_approved_by: str | None = Field(default=None, description="set by the server: who reviewed and approved the translation")
+    port_approved_at: datetime | None = Field(default=None, description="set by the server")
+    port_sha256: str | None = Field(default=None, pattern=SHA256, description="set by the server: the translation as approved")
+    port_source_sha256: str | None = Field(default=None, pattern=SHA256, description="set by the server: the original as approved")
+
+    @field_validator("path")
+    @classmethod
+    def _path(cls, v: str) -> str:
+        return safe_relative(v)
+
+    @field_validator("ported_from")
+    @classmethod
+    def _ported_from(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = safe_relative(v)
+        if not v.startswith("inputs/"):
+            raise ValueError(f"ported_from must be an author script under inputs/, not {v!r}")
+        return v
+
+    @field_validator("working_dir")
+    @classmethod
+    def _working_dir(cls, v: str) -> str:
+        return safe_relative(v, allow_dot=True)
+
+    @field_validator("args")
+    @classmethod
+    def _args(cls, v: list[str]) -> list[str]:
+        for a in v:
+            if _CONTROL.search(a) or _SHELL_META.search(a):
+                raise ValueError(f"control characters and shell metacharacters are not allowed in args: {a!r}")
+        return v
+
+    @model_validator(mode="after")
+    def _runner_matches_file(self):
+        suffixes = RUNNER_SUFFIXES[self.runner]
+        if not self.path.lower().endswith(suffixes):
+            raise ValueError(f"{self.id}: runner {self.runner} starts {', '.join(suffixes)} files, not {self.path!r}")
+        return self
+
+    @model_validator(mode="after")
+    def _ports(self):
+        if self.ported_from is None:
+            if any(v is not None for v in (self.port_rationale, self.port_approved_by, self.port_approved_at, self.port_sha256, self.port_source_sha256)):
+                raise ValueError(f"{self.id}: port_* fields need ported_from")
+            return self
+        if not self.path.startswith(PORTS):
+            raise ValueError(f"{self.id}: a ported script must be under {PORTS}, not {self.path!r}")
+        if not (self.port_rationale or "").strip():
+            raise ValueError(f"{self.id}: a ported script needs a port_rationale")
+        return self
+
+
+# ---------- extraction ----------
+
+ExtractionKind = Literal["csv_cell", "tsv_cell", "csv_table", "tsv_table", "json_pointer", "xlsx_cell", "xlsx_table", "html_table",
+                         "log_regex", "rds_path", "figure_file", "table_cells", "categorical_predicate"]
+
+
+class CellAddress(Model):
+    row: Annotated[int, Field(strict=True, ge=0)] | str
+    col: Annotated[int, Field(strict=True, ge=0)] | str
+
+
+class TableCellAddress(CellAddress):
+    parenthesized: StrictBool = False
+
+
+class DelimitedSelector(Model):
+    format: Literal["csv", "tsv"] = "csv"
+    header: StrictBool = True
+    row_labels: StrictBool = True
+
+
+class TableCellsSelector(DelimitedSelector):
+    omit_header: StrictBool = False
+    omit_row_labels: StrictBool = False
+    model_header_columns: list[Annotated[int, Field(strict=True, ge=0)]] = Field(default_factory=list)
+    cells: list[list[TableCellAddress | None]] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _layout(self):
+        if not any(cell is not None for row in self.cells for cell in row):
+            raise ValueError("map at least one source cell")
+        if self.model_header_columns and not self.omit_header:
+            raise ValueError("model_header_columns requires omit_header")
+        return self
+
+
+def predicate_number(token: str) -> Decimal:
+    text = token.strip()
+    if not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", text):
+        raise ValueError("a predicate operand must be a plain finite number")
+    return parse_printed(text).value
+
+
+class PredicateCondition(Model):
+    left: CellAddress
+    op: Literal["<", "<=", "=", ">=", ">"]
+    right: CellAddress | str = Field(description="another cell or an exact decimal string")
+
+    @field_validator("right")
+    @classmethod
+    def _valid_constant(cls, value: CellAddress | str) -> CellAddress | str:
+        if isinstance(value, str):
+            predicate_number(value)
+        return value
+
+
+class CategoricalPredicateSelector(DelimitedSelector):
+    conditions: list[PredicateCondition] = Field(min_length=1, max_length=8)
+    when_true: str
+    when_false: str
+
+    @model_validator(mode="after")
+    def _labels(self):
+        yes, no = (" ".join(label.lower().split()) for label in (self.when_true, self.when_false))
+        if not yes or not no or yes == no:
+            raise ValueError("outcome labels must be nonempty and distinct")
+        return self
+
+
+class ExtractionMapping(Model):
+    """How to extract a target from an entrypoint's output using selectors or a fixed predicate."""
+
+    model_config = ConfigDict(json_schema_extra={
+        "if": {"required": ["specification_status"], "properties": {"specification_status": {"const": "different"}}},
+        "then": {"required": ["specification_note"], "properties": {"specification_note": {"type": "string", "pattern": r"\S"}}},
+    })
+
+    target_id: str
+    entrypoint: str
+    artifact_relpath: str = Field(description="file the entrypoint writes, relative to the staged workspace")
+    kind: ExtractionKind
+    selector: dict[str, Any]
+    unit: Literal["%", "proportion"] | None = None
+    specification_status: Literal["same", "different"] = "same"
+    specification_note: str | None = Field(default=None, description="required when the specification differs from the article's")
+    uses_shipped_intermediate: bool = False
+    author: Literal["human", "llm"] = "human"
+    outputs_seen: bool = Field(default=False, description="the outputs or reported values were visible when the mapping was written")
+    confirmed_by: str | None = None
+    confirmed_at: datetime | None = None
+    target_freeze_sha256: str | None = Field(default=None, description="set by the server: the frozen targets the confirmation was given for")
+    mapping_fingerprint: str | None = Field(default=None, description="set by the server: hash of everything a confirmation covers")
+
+    @field_validator("artifact_relpath")
+    @classmethod
+    def _artifact(cls, v: str) -> str:
+        return safe_relative(v)
+
+    @field_validator("selector")
+    @classmethod
+    def _finite(cls, v: dict[str, Any]) -> dict[str, Any]:
+        json.dumps(v, allow_nan=False)  # ValueError for NaN and infinities, which aren't JSON
+        return v
+
+    @model_validator(mode="after")
+    def _selector_and_specification(self):
+        if self.kind == "table_cells":
+            TableCellsSelector.model_validate(self.selector)
+        elif self.kind == "categorical_predicate":
+            CategoricalPredicateSelector.model_validate(self.selector)
+        if self.specification_status == "different" and not (self.specification_note or "").strip():
+            raise ValueError(f"{self.target_id}: a different specification needs a specification_note")
+        return self
+
+
+class Blocker(Model):
+    code: BlockerCode
+    detail: str
+    entrypoint: str | None = None
+    target_ids: list[str] = Field(default_factory=list)
+    origin: Literal["backend", "declared"] = "declared"
+
+
+class OriginalCodeSpec(Model):
+    """original_code.json"""
+
+    schema_version: Literal["1.0"] = "1.0"
+    author_root: str = Field(default="inputs", description="package folder that becomes the root of the staged workspace")
+    staged_paths: dict[str, str] = Field(default_factory=dict, description="package-relative input path → path in the staged workspace, where the default is wrong")
+    source_bundle: SourceBundle
+    entrypoints: list[EntrypointSpec] = Field(default_factory=list)
+    quarantine_preexisting: list[str] = Field(default_factory=list, description="package-relative paths of author outputs shipped with the code; never staged")
+    mappings: list[ExtractionMapping] = Field(default_factory=list)
+    blockers: list[Blocker] = Field(default_factory=list)
+    allow_localhost: bool = False
+
+    @field_validator("author_root")
+    @classmethod
+    def _root(cls, v: str) -> str:
+        v = safe_relative(v)
+        if v != "inputs" and not v.startswith("inputs/"):
+            raise ValueError("author_root must be inputs or a folder below it")
+        return v
+
+    @field_validator("staged_paths")
+    @classmethod
+    def _staged(cls, v: dict[str, str]) -> dict[str, str]:
+        return {safe_relative(k): safe_relative(d) for k, d in v.items()}
+
+    @field_validator("quarantine_preexisting")
+    @classmethod
+    def _quarantine(cls, v: list[str]) -> list[str]:
+        return list(dict.fromkeys(safe_relative(p) for p in v))
+
+    @model_validator(mode="after")
+    def _unique(self):
+        for what, vals in (("entrypoint id", [e.id for e in self.entrypoints]), ("mapping for target", [x.target_id for x in self.mappings])):
+            dup = sorted({v for v in vals if vals.count(v) > 1})
+            if dup:
+                raise ValueError(f"duplicate {what}: {', '.join(dup)}")
+        return self
+
+
+# ---------- repairs ----------
+
+PatchCategory = Literal["path_portability", "encoding", "non_interactive", "output_dir_creation", "dependency_compat", "bugfix",
+                        "seed_added", "estimator_change", "data_filter_change", "dependency_substitution"]
+#: The only categories that may claim not to change the outputs.
+MECHANICAL: frozenset[str] = frozenset({"path_portability", "encoding", "non_interactive", "output_dir_creation"})
+
+
+class LineEdit(Model):
+    """Replaces lines ``start_line``–``end_line`` (1-based, inclusive, of the unpatched file)."""
+
+    start_line: int = Field(ge=1)
+    end_line: int = Field(ge=1)
+    expected_lines: list[str] = Field(description="the lines now there, without line ends")
+    replacement_lines: list[str]
+
+    @model_validator(mode="after")
+    def _range(self):
+        if self.end_line < self.start_line:
+            raise ValueError("end_line is before start_line")
+        if len(self.expected_lines) != self.end_line - self.start_line + 1:
+            raise ValueError("expected_lines must hold exactly the lines start_line to end_line")
+        for line in (*self.expected_lines, *self.replacement_lines):
+            if "\n" in line or "\r" in line:
+                raise ValueError("lines must not contain line breaks")
+        return self
+
+
+class RepairPatch(Model):
+    id: str = Field(pattern=r"^P\d{2,}$")
+    target_file: str = Field(description="package-relative path of the author's file; the file itself is never changed")
+    file_sha256: str = Field(pattern=SHA256)
+    bundle_fingerprint: str = Field(pattern=SHA256)
+    working_dir: str = "."
+    target_input_resource: str | None = Field(default=None, description="path_portability: name of the input the new path points to")
+    target_input_sha256: str | None = Field(default=None, pattern=SHA256)
+    edits: list[LineEdit] = Field(min_length=1)
+    category: PatchCategory
+    output_changing: bool
+    resulting_sha256: str = Field(pattern=SHA256, description="the file with this patch alone")
+    plan_fingerprint: str = Field(pattern=SHA256, description="hash of everything the approval covers")
+    composed_plan_fingerprint: str | None = Field(default=None, pattern=SHA256, description="hash of all patches to the file together (the approved ones and this one)")
+    rationale: str = Field(min_length=1)
+    status: Literal["proposed", "approved", "rejected", "superseded"] = "proposed"
+    attested_by: str | None = None
+    attested_at: datetime | None = None
+    created_at: datetime
+
+    @field_validator("target_file")
+    @classmethod
+    def _target_file(cls, v: str) -> str:
+        return safe_relative(v)
+
+    @field_validator("working_dir")
+    @classmethod
+    def _working_dir(cls, v: str) -> str:
+        return safe_relative(v, allow_dot=True)
+
+    @model_validator(mode="after")
+    def _honest_category(self):
+        if not self.output_changing and self.category not in MECHANICAL:
+            raise ValueError(f"a {self.category} patch must be marked output_changing")
+        if self.status == "approved" and (not self.attested_by or not self.attested_by.strip() or self.attested_at is None):
+            raise ValueError("an approved patch must have a non-empty attested_by and attested_at")
+        return self
+
+
+class RepairsFile(Model):
+    """repairs.json (local; never archived)"""
+
+    schema_version: Literal["1.0"] = "1.0"
+    patches: list[RepairPatch] = Field(default_factory=list)
+    last_patch: int = Field(default=0, ge=0, description="highest patch number ever issued")
+
+
+# ---------- discovery ----------
+
+
+class DiscoveryEdge(Model):
+    source_file: str
+    target_expr: str = Field(description="the path or expression as written")
+    resolved_path: str | None
+    kind: Literal["script", "data", "output"]
+    confidence: Literal["resolved", "ambiguous", "unresolved"]
+    candidates: list[str] = Field(default_factory=list)
+
+
+class RuntimeProbe(Model):
+    name: str = Field(description="Rscript, python3, pandoc, quarto, jupyter or stata")
+    available: bool
+    path: str | None = None
+
+
+class DiscoveryHazard(Model):
+    rule: str
+    severity: Literal["warning", "info"] = "warning"
+    file: str | None = None
+    line: int | None = Field(default=None, ge=1)
+    message: str
+    suggestion: str | None = None
+
+
+class DiscoveryReport(Model):
+    """Result of a static scan of the used inputs. No author code is run."""
+
+    author_root_candidates: list[str] = Field(default_factory=list, description="package folders, best first")
+    executable_entrypoints: list[EntrypointSpec] = Field(default_factory=list, description="every runnable script; those another script calls are disabled")
+    metadata_code_files: list[str] = Field(default_factory=list, description="dependency declarations, build files and support code")
+    unsupported_language_files: list[str] = Field(default_factory=list)
+    dependency_edges: list[DiscoveryEdge] = Field(default_factory=list)
+    preexisting_outputs: list[str] = Field(default_factory=list, description="author outputs shipped with the code")
+    detected_libraries: dict[str, list[str]] = Field(default_factory=lambda: {"r": [], "python": []})
+    installed_libraries: dict[str, list[str]] = Field(default_factory=lambda: {"r": [], "python": []}, description="detected libraries that are installed")
+    missing_libraries: dict[str, list[str]] = Field(default_factory=lambda: {"r": [], "python": []})
+    runtimes: list[RuntimeProbe] = Field(default_factory=list)
+    renv_lock_detected: bool = False
+    hazards: list[DiscoveryHazard] = Field(default_factory=list)
+    suggested_blockers: list[Blocker] = Field(default_factory=list)
+    bundle_fingerprint: str
+
+
+# ---------- attestations ----------
+
+
+class FigureAttestation(Model):
+    target_id: str
+    attempt_job_id: str
+    original_figure_sha256: str | None = None
+    reproduced_figure_sha256: str
+    verdict: Literal["match", "mismatch"]
+    attested_by: str
+    attested_at: datetime
+    note: str = ""
+
+
+class AttestationsFile(Model):
+    """attestations.json"""
+
+    schema_version: Literal["1.0"] = "1.0"
+    figures: list[FigureAttestation] = Field(default_factory=list)
+
+
+# ---------- verdict ----------
+
+VerdictPolicy = Literal["reprocrowd-verdict/1"]
+ClaimStatus = Literal["verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification"]
+MatchBasis = Literal["exact", "rounded", "tie", "bound_satisfied", "categorical_exact", "categorical_predicate", "figure_attested"]
+PackageStatus = Literal["reproduced_original", "reproduced_with_technical_adaptations", "reproduced_with_code_corrections", "partial_reproduction",
+                        "blocked", "failed_reproduction", "inconclusive", "stale_or_invalid"]
+
+
+class ClaimVerdict(Model):
+    target_id: str
+    external_id: str | None = None
+    type: Literal["number", "categorical", "table", "figure"]
+    status: ClaimStatus
+    reason: str
+    match_basis: MatchBasis | None = Field(default=None, description="verified claims: how the value matches the printed one")
+    bound_satisfied: bool = Field(default=False, description="the claim states a bound (p < .001), or a table contains one, and the value satisfies it")
+    provenance: ProvenanceClass | None = Field(default=None, description="from the run and patch records of the entrypoint and everything upstream of it")
+    entrypoint: str | None = None
+    artifact_relpath: str | None = None
+    artifact_sha256: str | None = None
+    copied_from_workspace: bool = False
+    blocker_code: str | None = Field(default=None, description="unverifiable claims: why, as a code")
+    observed_raw: str | None = Field(default=None, description="value from the authors' output or a label computed by a reviewed predicate")
+    deviation: float | None = Field(default=None, description="% deviation from the printed value, whatever the status")
+    figure_attestation: FigureAttestation | None = None
+
+
+class VerdictBasis(Model):
+    """What the verdict was computed from. A verdict whose basis no longer matches the package is out of date."""
+
+    policy: VerdictPolicy = "reprocrowd-verdict/1"
+    compare_policy: str = "reprocrowd-compare/4"
+    results_schema_sha256: str | None = None
+    target_set_sha256: str | None = None
+    original_code_sha256: str | None = None
+    attempt_job_id: str | None = None
+    results_sha256: str | None = None
+    attestations_sha256: str | None = None
+    created_at: datetime
+
+
+class PackageVerdict(Model):
+    """verdict.json (written with the report; also GET …/verdict). Counts of claims verified by running the authors' own code; the
+    exploratory comparison is kept apart from it, in comparison.json."""
+
+    schema_version: Literal["1.0"] = "1.0"
+    policy: VerdictPolicy = "reprocrowd-verdict/1"
+    track: Literal["original_code"] = "original_code"
+    package_status: PackageStatus
+    reason: str
+    basis: VerdictBasis
+    total_targets: int
+    disabled_targets: list[str] = Field(default_factory=list, description="targets disabled when the targets were frozen; not in the total")
+    counts: dict[ClaimStatus, Annotated[int, Field(ge=0)]] = Field(
+        min_length=len(get_args(ClaimStatus)), description="number of targets per status, all five listed",
+        json_schema_extra={"required": list(get_args(ClaimStatus))},
+    )
+    figures_pending_visual: int = 0
+    provenance_counts: dict[str, int] = Field(default_factory=dict)
+    blockers: list[Blocker] = Field(default_factory=list)
+    confined: bool | None = Field(default=None, description="every step of the run was confined by an OS sandbox; null: no run")
+    claim_determinism_status: str | None = None
+    claims: list[ClaimVerdict] = Field(default_factory=list)

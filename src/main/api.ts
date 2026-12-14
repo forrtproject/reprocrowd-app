@@ -9,16 +9,18 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import * as backend from "./backend";
+import * as docling from "./docling";
 import { changedCommands, confirmCommands, confirmToolSettings, preconfirmCommands } from "./confirm";
 import { detectLlmModels, LlmModel } from "./models";
 import { openInTerminal, searchPath, spawnDetached, splitCommand, which } from "./processes";
 import { get, post, request, ResponseType, ServiceError } from "./service";
 import { loadSettings, saveSettings, secretStorageKind, serverOf, setSecret, getSecret, userData, zenodoKey, ZenodoServer } from "./settings";
 import * as updater from "./updater";
+import type { PackageTrack, RunIsolationStatus } from "../renderer/types";
 
 /** Read-only backend endpoints any window may call. */
-const GLOBAL_GETS = new Set(["/v1/health", "/v1/templates", "/v1/llm-profiles", "/v1/agent-profiles", "/v1/zenodo"]);
-export const JATS_ONLY = "Only articles with JATS XML full text (the open-access subset of PubMed Central, or PLOS journals) are supported at this time.";
+const GLOBAL_GETS = new Set(["/v1/health", "/v1/templates", "/v1/llm-profiles", "/v1/agent-profiles", "/v1/zenodo", "/v1/run-isolation"]);
+export const JATS_ONLY = "Starting from a DOI requires JATS XML full text from Europe PMC or PLOS. If you have a copy of the paper, start from a local file instead.";
 const EDITORS = ["code", "codium", "cursor", "zed", "subl", "xdg-open"];
 const LONG = 3 * 3600_000; // LLM calls and conversions are synchronous requests bounded by the backend's own timeouts
 
@@ -151,6 +153,7 @@ const STEPS = {
   download: "Downloading the article's JATS XML",
   parse: "Converting the JATS XML into the paper's text",
   upload: "Adding the paper file to the package",
+  convert: "Converting the PDF with Docling (the first run may download models)",
   extract: "Extracting the text of the paper file",
 } as const;
 export type Step = keyof typeof STEPS;
@@ -185,11 +188,58 @@ export class Progress {
   }
 }
 
+/** Whether the backend can run Docling: the command it is configured with exists, unless that is a `docling` command
+ * on the PATH too old for its command line, used only because the app can't install its own (it would fail). */
+async function doclingAvailable(): Promise<boolean> {
+  if (docling.pathDocling()?.tooOld && !docling.status().canInstall && !backend.doclingConfiguredByUser()) return false;
+  return !!(await get<any[]>("/v1/converters")).find((c) => c.name === "docling")?.available;
+}
+
+/** Conversion failures that leave the plain-text route open; anything else (cancelled, backend down) stops. */
+const CONVERSION_FAILED = ["conversion_failed", "conversion_timeout", "integrity_check_failed", "parse_failed", "converter_not_configured"];
+
+/**
+ * A PDF full text into the paper's text. Docling, when installed, converts it first: its layout and table models keep
+ * sections and tables' rows and columns, which a PDF's text layer doesn't have. Without Docling, or if it fails, the
+ * PDF's text layer is parsed as plain text; `note` hears when Docling failed (the new-from-file dialog already says
+ * when it isn't installed).
+ */
+async function pdfText(P: string, ft: { name: string; reprocrowd?: any }, progress?: Progress, note?: (msg: string) => void): Promise<string> {
+  const parse = async (name: string) => ((await request("POST", `${P}/extractions`, { json: { method: "parse", fulltext: name }, timeout: 300_000 })).data as any).name as string;
+  if (await doclingAvailable().catch(() => false)) {
+    progress?.to("convert");
+    let converted: string | undefined;
+    try {
+      converted = await request("POST", `${P}/fulltexts`, { json: { source: ft.name, converter: "docling", name: "ft-docling" }, timeout: LONG })
+        .then((r) => (r.data as any).name as string)
+        .catch((e) => {
+          // Another window converted it meanwhile (Docling's output is the same): use that.
+          const p = (e as ServiceError).problem;
+          if (p?.code === "duplicate_fulltext" && typeof p.resource === "string") return p.resource;
+          throw e;
+        });
+      progress?.to("extract");
+      return await parse(converted);
+    } catch (e) {
+      if (!CONVERSION_FAILED.includes((e as ServiceError).problem?.code as string)) throw e;
+      // Not left in the package: opening it again would try to parse this file rather than the PDF.
+      if (converted) await request("DELETE", `${P}/fulltexts/${enc(converted)}`).catch(() => {});
+      note?.(`Docling couldn't convert the PDF (${(e as Error).message}); it was read as plain text instead, so table structure was lost. Check table values against the PDF.`);
+    }
+  }
+  progress?.to("extract");
+  const name = await parse(ft.name);
+  const empty = (ft.reprocrowd?.check?.notes as string[] | undefined)?.find((n) => n.startsWith("no text layer on page(s)"));
+  if (empty) note?.(`The PDF has no text on ${empty.replace(/^no text layer on /, "").replace(/ \(scanned\?\)$/, "")} (scanned images?), so those pages are missing from the paper's text. Docling reads scanned pages: install it from New from file and create the reproduction again.`);
+  return name;
+}
+
 /**
  * The paper's text: a full text parsed into the common document schema. Returns the extraction's name, retrieving and
  * parsing the JATS XML first if the package has no full text yet. Throws `jats_unavailable` if there is no JATS XML.
+ * A PDF is converted with Docling when it is installed (pdfText); `note` hears when Docling failed.
  */
-export async function ensureText(id: string, progress?: Progress): Promise<string> {
+export async function ensureText(id: string, progress?: Progress, note?: (msg: string) => void): Promise<string> {
   const P = `/v1/packages/${enc(id)}`;
   const [fulltexts, extractions] = await Promise.all([get<any[]>(`${P}/fulltexts`), get<any[]>(`${P}/extractions`)]);
   // An extraction already made from a full text (a local PDF/DOCX/MD, or the JATS XML): use it.
@@ -197,6 +247,19 @@ export async function ensureText(id: string, progress?: Progress): Promise<strin
   if (parsed) return parsed.name;
   // A full text present but not yet parsed: parse the most structured one (a plain PDF last).
   const ft = fulltexts.find((f) => f.reprocrowd?.flavor !== "pdf") ?? fulltexts[0];
+  if (ft?.reprocrowd?.flavor === "pdf") return pdfText(P, ft, progress, note);
+  const pdf = fulltexts.find((f) => f.name === ft?.reprocrowd?.origin?.source && f.reprocrowd?.flavor === "pdf");
+  if (pdf && ft.reprocrowd?.origin?.type === "conversion") {
+    // A conversion left from an earlier attempt that stopped before its parse: parse it, or start again from the PDF.
+    try {
+      progress?.to("extract");
+      return ((await request("POST", `${P}/extractions`, { json: { method: "parse", fulltext: ft.name }, timeout: 300_000 })).data as any).name;
+    } catch (e) {
+      if (!CONVERSION_FAILED.includes((e as ServiceError).problem?.code as string)) throw e;
+      await request("DELETE", `${P}/fulltexts/${enc(ft.name)}`).catch(() => {});
+      return pdfText(P, pdf, progress, note);
+    }
+  }
   if (ft) {
     progress?.to(ft.reprocrowd?.flavor === "jats" ? "parse" : "extract");
     return ((await request("POST", `${P}/extractions`, { json: { method: "parse", fulltext: ft.name }, timeout: 300_000 })).data as any).name;
@@ -269,7 +332,7 @@ export function makeApi(wc: WebContents) {
     } catch {
       throw new Error(`invalid package path ${sub}`);
     }
-    if (method !== "GET" && /^\/(fulltexts|extractions)\b/.test(rest)) throw new Error("The paper's text is its JATS XML, retrieved by the app.");
+    if (method !== "GET" && /^\/(fulltexts|extractions)\b/.test(rest)) throw new Error("The paper's text is managed by ReproCrowd and cannot be edited directly here.");
     return request(method, base() + sub, { json, query, responseType, timeout: method === "GET" ? 120_000 : LONG });
   }
 
@@ -315,19 +378,37 @@ export function makeApi(wc: WebContents) {
       const src = path.join(examplesDir(), id);
       if (!fs.existsSync(path.join(src, "datapackage.json"))) throw new Error(`No bundled example ${id}`);
       const all = await get<any[]>("/v1/packages");
-      const known = all.find((p) => exampleOf(p.path) === id);
+      // An updated example opens alongside the user's earlier copy, preserving any edits.
+      const meta = JSON.parse(fs.readFileSync(path.join(src, "example.json"), "utf8"));
+      const marker = meta.revision ? `${id}@${meta.revision}` : id;
+      const known = all.find((p) => exampleOf(p.path) === marker);
       if (known) return known.id as string; // already opened before
       const root = loadSettings().packagesRoot;
       let dest = path.join(root, slug(id));
       for (let i = 2; fs.existsSync(dest); i++) dest = path.join(root, `${slug(id)}-${i}`);
       // example.json only describes the example for the library; it isn't part of the package
       fs.cpSync(src, dest, { recursive: true, filter: (f) => f !== path.join(src, "example.json") });
-      fs.writeFileSync(exampleMarker(dest), id);
+      fs.writeFileSync(exampleMarker(dest), marker);
       return ((await request("POST", "/v1/packages", { json: { path: dest, adopt: true } })).data as any).id as string;
     },
     packageDeposits: async (id: string) => get<any[]>(`/v1/packages/${enc(id)}/deposits`),
     lookupDoi,
     jatsAvailability: async (doi: string) => get<any>("/v1/jats", { doi }, 60_000),
+    /** Whether a local PDF will be converted with Docling (tables keep their structure) or read as plain text, and
+     * the state of the app's own Docling install (made on request: installDocling). */
+    doclingStatus: async () => {
+      const st = docling.status(), configured = backend.doclingConfiguredByUser();
+      // A command set in the backend configuration wins over the app's install, so installing wouldn't help.
+      return { ...st, configured, canInstall: st.canInstall && !configured, oldCommand: configured ? null : st.oldCommand,
+        available: await doclingAvailable() };
+    },
+    /** Install Docling into the app's data folder (bundled Python); progress through doclingStatus. Returns at once. */
+    installDocling: async () => {
+      const p = docling.install();
+      p.catch(() => {}); // a failure during the install is in doclingStatus
+      if (!docling.status().running) await p; // one before it started (nothing to install with) is thrown here
+    },
+    cancelDoclingInstall: async () => docling.cancel(),
     zenodoRecords: async (doi: string) => get<any[]>("/v1/zenodo/records", { doi, sandbox: loadSettings().zenodo.sandbox }, 20_000),
     pilotRecords: async (doi: string) => get<any[]>("/v1/github-pilots/records", { doi, repo: loadSettings().github.repo }, 20_000),
     suggestFolder: async (name: string) => suggestFolder(name),
@@ -336,14 +417,14 @@ export function makeApi(wc: WebContents) {
       return r.canceled ? null : r.filePaths[0];
     },
     /** A package for the paper's DOI, with its JATS XML retrieved and parsed. Undone if that fails. */
-    createPackage: (opts: { doi: string; folder: string }) => track(["create", "metadata", "locate", "download", "parse"], async (p) => {
+    createPackage: (opts: { doi: string; folder: string; track?: PackageTrack }) => track(["create", "metadata", "locate", "download", "parse"], async (p) => {
       const doi = normalizeDoi(opts.doi);
       if (!doi) throw new Error("A DOI is needed: the paper's JATS XML is found through it.");
       const target = path.resolve(opts.folder);
       const existed = fs.existsSync(target);
       if (existed && fs.readdirSync(target).length) throw new Error(`${target} isn't empty; choose another folder.`);
       p.to("create");
-      const created = (await request("POST", "/v1/packages", { json: { path: target, identifier: doi }, timeout: 60_000 })).data as any;
+      const created = (await request("POST", "/v1/packages", { json: { path: target, identifier: doi, track: opts.track ?? "recreation" }, timeout: 60_000 })).data as any;
       try {
         p.to("metadata");
         await request("POST", `/v1/packages/${enc(created.id)}/metadata`, { json: {}, timeout: 60_000 });
@@ -357,27 +438,45 @@ export function makeApi(wc: WebContents) {
       }
       return { id: created.id as string };
     }),
-    /** A package from a local paper file (PDF, DOCX or Markdown), with its text parsed. No DOI or JATS needed. */
-    createPackageFromFile: (opts: { path: string; folder: string }) => track(["create", "upload", "extract"], async (p) => {
-      const target = path.resolve(opts.folder);
-      const existed = fs.existsSync(target);
-      if (existed && fs.readdirSync(target).length) throw new Error(`${target} isn't empty; choose another folder.`);
-      p.to("create");
-      const created = (await request("POST", "/v1/packages", { json: { path: target }, timeout: 60_000 })).data as any;
-      try {
-        p.to("upload");
-        const ft = ((await request("POST", `/v1/packages/${enc(created.id)}/fulltexts`, { json: { path: opts.path, name: "ft-local" }, timeout: 300_000 })).data as any).name;
-        p.to("extract");
-        await request("POST", `/v1/packages/${enc(created.id)}/extractions`, { json: { method: "parse", fulltext: ft }, timeout: 300_000 });
-        p.check();
-      } catch (e) {
-        await request("DELETE", `/v1/packages/${enc(created.id)}`).catch(() => {});
-        if (existed) for (const f of fs.readdirSync(target)) fs.rmSync(path.join(target, f), { recursive: true, force: true });
-        else fs.rmSync(target, { recursive: true, force: true });
-        throw e;
-      }
-      return { id: created.id as string };
-    }),
+    /** Detect a DOI in a local paper file (PDF metadata/opening pages, DOCX, Markdown) before creating a package. */
+    detectDoi: async (filePath: string) => post<{ doi: string | null; source: "pdf_metadata" | "text" | null }>("/v1/fulltexts:detect-doi", { path: filePath }, 15_000),
+    /** A package from a local paper file (PDF, DOCX or Markdown), with its text parsed (a PDF converted with Docling
+     * when it is installed). An optional DOI links the paper and fetches OpenAlex metadata. `notes`: what the user
+     * should know about the text or metadata, e.g. that Docling failed, so the PDF's tables came out as plain text. */
+    createPackageFromFile: (opts: { path: string; folder: string; track?: PackageTrack; doi?: string }) => {
+      const rawDoi = opts.doi?.trim() ?? "";
+      const doi = rawDoi ? normalizeDoi(rawDoi) : "";
+      if (rawDoi && !doi) return Promise.reject(new Error(`“${rawDoi}” doesn't look like a DOI (10.xxxx/…).`));
+      const steps: Step[] = doi ? ["create", "metadata", "upload", "convert", "extract"] : ["create", "upload", "convert", "extract"];
+      return track(steps, async (p) => {
+        const target = path.resolve(opts.folder);
+        const existed = fs.existsSync(target);
+        if (existed && fs.readdirSync(target).length) throw new Error(`${target} isn't empty; choose another folder.`);
+        p.to("create");
+        const created = (await request("POST", "/v1/packages", { json: { path: target, ...(doi ? { identifier: doi } : {}), track: opts.track ?? "recreation" }, timeout: 60_000 })).data as any;
+        const notes: string[] = [];
+        try {
+          if (doi) {
+            p.to("metadata");
+            try {
+              await request("POST", `/v1/packages/${enc(created.id)}/metadata`, { json: {}, timeout: 60_000 });
+            } catch (e) {
+              notes.push(`Could not fetch OpenAlex metadata for ${doi} (${(e as Error).message}). The DOI is linked and you can retry later.`);
+            }
+          }
+          p.to("upload");
+          await request("POST", `/v1/packages/${enc(created.id)}/fulltexts`, { json: { path: opts.path, name: "ft-local" }, timeout: 300_000 });
+          await ensureText(created.id, p, (msg) => notes.push(msg));
+          p.check();
+        } catch (e) {
+          await request("DELETE", `/v1/packages/${enc(created.id)}`).catch(() => {});
+          if (existed) for (const f of fs.readdirSync(target)) fs.rmSync(path.join(target, f), { recursive: true, force: true });
+          else fs.rmSync(target, { recursive: true, force: true });
+          throw e;
+        }
+        return { id: created.id as string, notes };
+      });
+    },
     /** What the window's creation or opening of a package is doing (null when there is none): for its progress bar. */
     textProgress: async () => running?.snapshot() ?? null,
     /** Cancel the window's creation of a package: it stops when the running step ends, and is undone. */
@@ -477,6 +576,12 @@ export function makeApi(wc: WebContents) {
     /** Whether a profile's command is installed; no model call. */
     commandFound: async (command: string) => !!which(String(command ?? "").trim()),
     saveProfile: (kind: Parameters<typeof backend.saveProfile>[0], name: string, profile: Parameters<typeof backend.saveProfile>[2]) => backend.saveProfile(kind, name, profile, (previous, next) => confirmCommands(win(), changedCommands(previous, next))),
+    saveSandboxEnforcement: async (enforce: boolean) => {
+      const isolation = await get<RunIsolationStatus>("/v1/run-isolation");
+      if (!isolation.active_on_platform) throw new Error(`OS sandbox enforcement is inactive on ${isolation.platform}.`);
+      return backend.saveSandboxEnforcement(enforce);
+    },
+    saveDependencyInstallScope: (scope: Parameters<typeof backend.saveDependencyInstallScope>[0]) => backend.saveDependencyInstallScope(scope),
     runningJobs: async () => get<any[]>("/v1/jobs"),
     /** `repo` as typed in Settings ("" = the default pilots repository, as Save would store it); omitted = the saved one. */
     checkGithubToken: async (repo?: string) => {
@@ -497,9 +602,9 @@ export function makeApi(wc: WebContents) {
     confirmSettings: async (patch: Parameters<typeof saveSettings>[0], backendConfig?: string) =>
       preconfirmCommands(win(), [...settingsCommands(loadSettings(), patch), ...(backendConfig === undefined ? [] : changedCommands(backend.readUserConfig(), backendConfig))]),
     saveBackendConfig: async (text: string) => {
-      await confirmCommands(win(), changedCommands(backend.readUserConfig(), text));
-      backend.writeUserConfig(text);
-      await backend.restart();
+      const previous = backend.readUserConfig();
+      await confirmCommands(win(), changedCommands(previous, text));
+      await backend.saveRawConfig(previous, text);
     },
     backendStatus: async () => backend.status(),
     backendLog: async () => backend.logTail(200),
@@ -525,7 +630,8 @@ export function makeApi(wc: WebContents) {
     connect: () => track(["open", "locate", "download", "parse", "metadata"], async (p) => {
       p.to("open");
       let s = await summary();
-      const jats = await ensureText(s.id, p);
+      const notes: string[] = [];
+      const jats = await ensureText(s.id, p, (msg) => notes.push(msg));
       let metadata_error: string | undefined;
       const doi = s.identifier?.scheme === "doi" ? s.identifier.value : "";
       if (doi && !s.metadata_fetched_at) {
@@ -537,10 +643,15 @@ export function makeApi(wc: WebContents) {
           metadata_error = (e as Error).message;
         }
       }
-      return { ...s, metadata_error, jats, example: !!exampleOf(s.path) };
+      return { ...s, metadata_error, text_notes: notes, jats, example: !!exampleOf(s.path) };
     }),
     pkg,
     pkgBytes: async (sub: string) => (await pkg("GET", sub, undefined, undefined, "bytes")).data as ArrayBuffer,
+    /** A package file's bytes with the media type the backend serves it as (e.g. image/svg+xml for a figure). */
+    pkgFile: async (sub: string) => {
+      const r = await pkg("GET", sub, undefined, undefined, "bytes");
+      return { data: r.data as ArrayBuffer, type: r.type };
+    },
     pkgText: async (sub: string) => (await pkg("GET", sub, undefined, undefined, "text")).data as string,
     service: async <T>(p: string, query?: Record<string, string>) => {
       if (!GLOBAL_GETS.has(p)) throw new Error(`not allowed: ${p}`);

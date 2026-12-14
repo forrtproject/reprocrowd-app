@@ -2,21 +2,21 @@
 // fetched incrementally (GET …/events?after=N) while the job runs.
 import { pkg } from "../api";
 import type { Job, JobEvent } from "../types";
-import { esc, nearEnd, trunc } from "../util";
+import { esc, modelLabel, nearEnd, trunc } from "../util";
 
 export class JobFollower {
   job?: Job;
   events: JobEvent[] = [];
 
-  constructor(private type: "codegen" | "run") {}
+  constructor(private type: Job["type"]) {}
 
   get running() {
     return this.job?.status === "running";
   }
 
   /** The latest job of this type (or none). */
-  async load() {
-    const jobs = await pkg.get<Job[]>("/jobs");
+  async load(jobs?: Job[]) {
+    jobs ??= await pkg.get<Job[]>("/jobs");
     const last = jobs.filter((j) => j.type === this.type).pop();
     if (last?.id !== this.job?.id) this.events = [];
     this.job = last;
@@ -30,19 +30,24 @@ export class JobFollower {
 
   /** Fetch new events and the job's status; true if anything changed. */
   async poll(): Promise<boolean> {
-    if (!this.job) return false;
-    const before = this.job.status;
+    const previous = this.job;
+    if (!previous) return false;
     const n = this.events.length;
-    this.job = await pkg.get<Job>(`/jobs/${this.job.id}`);
-    await this.more();
-    return this.events.length !== n || this.job.status !== before;
+    const job = await pkg.get<Job>(`/jobs/${previous.id}`);
+    await this.more(previous.id);
+    if (this.job !== previous) return false;
+    this.job = job;
+    return this.events.length !== n || job.status !== previous.status;
   }
 
-  private async more() {
-    if (!this.job) return;
+  private async more(id = this.job?.id) {
+    if (!id || id !== this.job?.id) return;
     const after = this.events.at(-1)?.seq ?? 0;
-    const fresh = await pkg.get<JobEvent[]>(`/jobs/${this.job.id}/events`, { after });
-    this.events.push(...fresh);
+    const fresh = await pkg.get<JobEvent[]>(`/jobs/${id}/events`, { after });
+    if (id === this.job?.id) {
+      const last = this.events.at(-1)?.seq ?? 0;
+      this.events.push(...fresh.filter((e) => e.seq > last));
+    }
   }
 
   async cancel() {
@@ -74,8 +79,9 @@ export function appendEvents(el: HTMLElement, events: JobEvent[], asText: boolea
   }
 }
 
-export const statusBadge = (j?: Job) =>
-  j ? `<span class="badge job-${j.status}">${j.status}</span>${j.exit_code != null ? ` exit ${j.exit_code}` : ""}${j.duration_ms != null ? ` · ${Math.round(j.duration_ms / 1000)} s` : ""}${j.model_used ? ` · <span title="${esc(askedFor(j.model_used, String(j.request.model ?? "")))}">${esc(j.model_used)}</span>` : ""}` : "";
-
-/** A tooltip for a reported model: what was asked for, when it differs (an alias or the CLI's default). */
-export const askedFor = (used: string, asked: string) => (used === asked ? "the model the CLI ran" : `the model the CLI ran; asked for ${asked || "the CLI's default"}`);
+export function statusBadge(j?: Job): string {
+  if (!j) return "";
+  const agent = j.type === "codegen" || j.type === "original_code_assist";
+  const model = agent && j.status !== "running" ? modelLabel(String(j.request.model ?? ""), j.model_used) : "";
+  return `<span class="badge job-${j.status}">${j.status}</span>${j.exit_code != null ? ` exit ${j.exit_code}` : ""}${j.duration_ms != null ? ` · ${Math.round(j.duration_ms / 1000)} s` : ""}${model ? ` · ${esc(model)}` : ""}`;
+}

@@ -6,20 +6,25 @@ schema can express (references resolve, inputs exist, produced targets exist, no
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass
-from typing import Any, Literal
+from functools import cached_property
+from threading import Event
+from typing import Any, Literal, Sequence
 
 from pydantic import BaseModel, ValidationError
 
-from . import llm, providers
+from . import llm, providers, recreation
 from .numbers import parse_printed
 from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
 from .extractions import Passages, Scope, check_scope, listing
 from .extractions import get as get_extraction
-from .package import Package
+from .package import Package, dump_json
 from .schemas import json_schema
+from .schemas.common import now
+from .schemas.manifest import Resource
 from .schemas.curation import (
     Action,
     ActionFields,
@@ -34,6 +39,8 @@ from .schemas.curation import (
     TargetLlmItem,
     TargetsFile,
 )
+from .schemas.exports import Paper, ResultsSchema
+from .schemas.manifest import Manifest, OtherMeta
 
 Kind = Literal["targets", "actions"]
 
@@ -76,14 +83,18 @@ class Context:
                 errors.append(f"refs: {ref.id!r} is not in {ref.extraction}")
         return errors
 
-    def input_names(self) -> set[str]:
-        return {r.name for r in self.manifest.by_kind("input")}
+    @cached_property
+    def action_inputs(self) -> dict[str, Resource]:
+        inputs = self.manifest.by_kind("input")
+        if self.manifest.reprocrowd.track == "original_code":
+            return {r.name: r for r in inputs}
+        return {r.name: r for r in inputs if recreation.selected(self.pkg, r)}
 
     def item_errors(self, spec: Spec, item: BaseModel, actions: list[Action] | None = None) -> list[str]:
         errors = self.ref_errors(item.refs)
         if spec.kind == "actions":
-            inputs = self.input_names()
-            errors += [f"inputs: no input {i!r}" for i in item.inputs if i not in inputs]
+            inputs = self.action_inputs
+            errors += [f"inputs: no available input {i!r}" for i in item.inputs if i not in inputs]
             target_ids = {t.id for t, _ in Curation(self.pkg, "targets").effective(include_disabled=True)}
             errors += [f"produces: no target {t!r}" for t in item.produces if t not in target_ids]
             if actions is not None:
@@ -92,7 +103,7 @@ class Context:
         return errors
 
 
-def find_cycle(actions: list[Action]) -> list[str] | None:
+def find_cycle(actions: Sequence[Any]) -> list[str] | None:
     deps = {a.id: [d for d in a.depends_on] for a in actions}
     state: dict[str, int] = {}
     stack: list[str] = []
@@ -191,6 +202,10 @@ class Curation:
 
     def _check(self, f, item: BaseModel, ctx: Context | None = None) -> None:
         ctx = ctx or Context(self.pkg)
+        if self.spec.kind == "targets" and item.external_id is not None:
+            other = next((t.id for t, _ in self._effective_of(f, True) if t.id != item.id and t.external_id == item.external_id), None)
+            if other:
+                raise conflict("duplicate_external_id", f"{item.id}: external_id {item.external_id!r} already belongs to {other}")
         actions = None
         if self.spec.kind == "actions":
             actions = [a for a, _ in self._effective_of(f, include_disabled=True)]
@@ -246,6 +261,12 @@ class Curation:
         if unknown:
             raise invalid("schema_invalid", f"cannot change {', '.join(sorted(unknown))}", {"editable": sorted(editable | {'disabled'})})
         changes = {k: v for k, v in patch.items() if k != "disabled"}
+        if self.spec.kind == "targets" and changes.get("type", "number") != "number":
+            # Number-only fields don't carry over to another type; explicitly sent ones are validated as usual.
+            for k in ("printed", "decimals", "comparator"):
+                changes.setdefault(k, None)
+            if changes["type"] == "figure":
+                changes.setdefault("expected", None)
         if self.spec.kind == "targets" and "expected" in changes:
             # An edited value replaces the previous printed token and derived precision.
             changes.setdefault("printed", None)
@@ -357,10 +378,10 @@ class Curation:
         return llm.render(prompt if prompt is not None else llm.load_prompt(self.spec.kind), values, required=required)
 
     def generate(self, extraction: str, scope: Scope, *, instructions: str, prompt: str | None, profile: str | None,
-                 model: str | None = None) -> LlmRun:
+                 model: str | None = None, cancel: Event | None = None) -> LlmRun:
         text = self.render_prompt(extraction, scope, instructions=instructions, prompt=prompt)
         call = llm.run(self.pkg, self.spec.kind, text, profile_name=profile, template="custom" if prompt is not None else "default",
-                       instructions=instructions, schema=self.output_schema, model=model)
+                       instructions=instructions, schema=self.output_schema, model=model, cancel=cancel)
         # The call succeeded; problems from here on are the output's fault.
         try:
             raw = llm.output_json(call)
@@ -372,18 +393,23 @@ class Curation:
         request = {"extraction": extraction, "scope": {"sections": scope.sections, "items": scope.items}}
 
         with self.pkg.locked():
+            if cancel is not None and cancel.is_set():
+                raise ApiError(409, "llm_call_cancelled", "The LLM call was cancelled.", {"call": call.id})
             f = self.load()
             ids = iter(self._next_ids(f, len(items)))  # consumed by accepted items only: no gaps
             new_id = next(ids, None)
             ctx = Context(self.pkg)
             existing_actions = [a for a, _ in self._effective_of(f, True)] if self.spec.kind == "actions" else []
+            external = {t.external_id for t, _ in self._effective_of(f, True) if t.external_id} if self.spec.kind == "targets" else set()
             key_to_id: dict[str, str] = {}
             entries, rejected = [], []
             for raw_item in items:
                 try:
-                    item = self._from_llm(raw_item, new_id, extraction, key_to_id)
+                    item = self._from_llm(raw_item, new_id, extraction, key_to_id, ctx)
                     accepted = existing_actions + [e.base for e in entries]
                     errors = ctx.item_errors(self.spec, item, accepted if self.spec.kind == "actions" else None)
+                    if self.spec.kind == "targets" and item.external_id in external:
+                        errors.append(f"external_id: {item.external_id!r} is already used by another target")
                 except ValidationError as e:
                     errors = pydantic_errors(e)
                 except ValueError as e:
@@ -392,6 +418,11 @@ class Curation:
                     rejected.append(Rejected(item=raw_item, errors=errors))
                 else:
                     entries.append(LlmEntry[self.spec.item](base=item))
+                    if self.spec.kind == "actions":
+                        # Rejected actions never get an ID, even if a later entry reuses the candidate ID.
+                        key_to_id[raw_item["key"]] = new_id
+                    elif item.external_id:
+                        external.add(item.external_id)
                     new_id = next(ids, None)
             run_no = self._mark_issued(f).last_run + 1  # numbers of deleted runs are not reused either
             # The run record travels with the package (archive, deposit): keep the answer, not the CLI's tool outputs.
@@ -401,7 +432,7 @@ class Curation:
             self._save(f)
             return run
 
-    def _from_llm(self, raw: Any, new_id: str, extraction: str, key_to_id: dict[str, str]) -> BaseModel:
+    def _from_llm(self, raw: Any, new_id: str, extraction: str, key_to_id: dict[str, str], ctx: Context) -> BaseModel:
         it = self.spec.llm_item.model_validate(raw)
         data = it.model_dump(exclude={"refs", "key"}) | {"id": new_id, "refs": [{"extraction": extraction, "id": r} for r in it.refs]}
         if self.spec.kind == "targets":
@@ -411,16 +442,13 @@ class Curation:
             if unknown:
                 raise ValueError(f"depends_on: {', '.join(unknown)} are not keys of earlier actions")
             data["depends_on"] = [key_to_id[d] for d in it.depends_on]
-            by_path = {r.path.removeprefix("inputs/"): r.name for r in Context(self.pkg).manifest.by_kind("input")}
+            by_path = {r.path.removeprefix("inputs/"): r.name for r in ctx.action_inputs.values()}
             data["inputs"] = [by_path.get(i.removeprefix("inputs/"), i) for i in it.inputs]
-        item = self.spec.item.model_validate(data)
-        if self.spec.kind == "actions":
-            key_to_id[it.key] = new_id
-        return item
+        return self.spec.item.model_validate(data)
 
     def _inputs_listing(self) -> str:
         rows = [f"- {r.name}: {r.path} [{r.reprocrowd.role}]{' — ' + r.reprocrowd.note if r.reprocrowd.note else ''}"
-                for r in Context(self.pkg).manifest.by_kind("input") if r.reprocrowd.used and r.reprocrowd.role != "code"]
+                for r in Context(self.pkg).action_inputs.values() if r.reprocrowd.used and r.reprocrowd.role != "code"]
         return "\n".join(rows) or "(no input files)"
 
     def _targets_listing(self) -> str:
@@ -433,3 +461,105 @@ def _normalize_target(d: dict[str, Any]) -> dict[str, Any]:
     if d["type"] != "number":
         d["comparator"], d["decimals"] = None, None
     return d
+
+
+# ---------- importing, freezing and blinding targets ----------
+
+
+def import_targets(pkg: Package, items: list[dict[str, Any]], source_namespace: str = "") -> dict[str, Any]:
+    """Add targets that have ids in another system, all or nothing. ``external_id`` is stored as ``namespace:id``, so two
+    sources may use the same ids. Importing the same items again changes nothing; the same id with other content, or an id
+    twice in one import, is refused. Returns how many were added and the local id of every item by its own external id."""
+    cur = Curation(pkg, "targets")
+    prefix = f"{source_namespace}:" if source_namespace else ""
+    with pkg.locked():
+        f = cur.load()
+        stored = {t.external_id: t for t, _ in cur.effective(include_disabled=True) if t.external_id}
+        ids = iter(cur._next_ids(f, len(items)))
+        ctx = Context(pkg)
+        id_map: dict[str, str] = {}
+        new: list[Target] = []
+        errors: list[str] = []
+        clashes: list[str] = []
+        for i, data in enumerate(items):
+            ext = data.get("external_id")
+            if not isinstance(ext, str) or not ext.strip():
+                errors.append(f"items.{i}: external_id is required")
+                continue
+            if ext in id_map:
+                clashes.append(f"{ext}: more than once in this import")
+                continue
+            try:
+                fields = TargetFields.model_validate(data | {"external_id": prefix + ext})
+            except ValidationError as e:
+                errors += [f"{ext}: {msg}" for msg in pydantic_errors(e)]
+                continue
+            known = stored.get(prefix + ext)
+            if known is not None:
+                if fields.model_dump() != known.model_dump(exclude={"id"}):
+                    clashes.append(f"{ext}: already imported as {known.id} with different content")
+                id_map[ext] = known.id
+                continue
+            item = Target.model_validate(fields.model_dump() | {"id": next(ids)})
+            errors += [f"{ext}: {msg}" for msg in ctx.item_errors(cur.spec, item)]
+            id_map[ext] = item.id
+            new.append(item)
+        if clashes:
+            raise conflict("duplicate_external_id", "nothing was imported: external ids are repeated or already stand for other targets", {"errors": clashes})
+        if errors:
+            raise invalid("schema_invalid", "nothing was imported: some targets are invalid", {"errors": errors})
+        if new:
+            f.manual += new
+            cur._save(f)
+    return {"imported": len(new), "id_map": id_map}
+
+
+def paper_of(m: Manifest) -> Paper:
+    meta = m.reprocrowd
+    doi = meta.identifiers.get("doi") or (meta.identifier.value if meta.identifier and meta.identifier.scheme == "doi" else None)
+    return Paper(doi=doi, title=m.title, identifier=meta.identifier, identifiers=meta.identifiers)
+
+
+def canonical_sha256(data: Any) -> str:
+    """Hash of JSON-like data, independent of key order and formatting."""
+    text = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
+
+
+def target_set_sha256(targets: list[Target]) -> str:
+    """Hash of the targets themselves; the paper's metadata is left out, so fetching it doesn't change the set."""
+    return canonical_sha256([t.model_dump(mode="json", exclude_none=True) for t in sorted(targets, key=lambda t: t.id)])
+
+
+def load_frozen(pkg: Package) -> ResultsSchema | None:
+    p = pkg.path("results_schema.json")
+    return ResultsSchema.model_validate(pkg.read_json("results_schema.json")) if p.exists() else None
+
+
+def freeze_targets(pkg: Package) -> ResultsSchema:
+    """Write the enabled targets to results_schema.json, without needing actions or a master script. In an original-code
+    package, mapping confirmations given for another set of targets are cleared."""
+    from . import jobs, original_code  # avoid import cycles
+
+    jobs.ensure_idle(pkg)
+    cur = Curation(pkg, "targets")
+    with pkg.locked():
+        everything = cur.effective(include_disabled=True)
+        targets = sorted((t for t, o in everything if not o.get("disabled")), key=lambda t: t.id)
+        frozen = ResultsSchema(paper=paper_of(pkg.load()), results=targets, target_set_sha256=target_set_sha256(targets),
+                               disabled_targets=sorted(t.id for t, o in everything if o.get("disabled")))
+        p = pkg.path("results_schema.json")
+        if not p.exists() or p.read_bytes() != dump_json(frozen):  # freezing the same targets again changes nothing
+            with pkg.edit() as m:
+                pkg.write_json(m, "results-schema", "results_schema.json", frozen, schema="results-schema", meta=OtherMeta(kind="export", added_at=now()))
+        original_code.on_freeze(pkg, frozen)
+    return frozen
+
+
+#: What a target says about the result's value, or may quote from the paper. Refs are kept: they are ids, not text.
+BLINDED_FIELDS = {"expected", "printed", "note"}
+
+
+def blinded(target: Target) -> dict[str, Any]:
+    """A target without its reported value, for mapping outputs to targets without knowing the answer."""
+    return target.model_dump(mode="json", exclude=BLINDED_FIELDS) | {"blinded": True}

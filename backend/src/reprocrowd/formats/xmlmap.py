@@ -37,8 +37,7 @@ class FloatRule:
     match: Callable[[Element], bool]
     label: tuple[str, ...]  # child elements tried in order; the first with text is the label
     caption: tuple[str, ...]  # child elements whose text forms the caption
-    rows: str | None = None  # XPath (relative to the float) of table rows
-    cells: tuple[str, ...] = ()  # cell element names within a row
+    grid: Callable[[Element], list[list[str]]] | None = None  # a table's cell texts, one list per row (see tables.py)
     default_label: str = "Figure"
 
 
@@ -146,8 +145,7 @@ def parse_with_mapping(path: Path, m: XmlMapping) -> DocumentDraft:
         label = next((t for name in rule.label for c in el if c.tag == name and (t := text_of(c))), rule.default_label)
         caption = [s for name in rule.caption for c in el if c.tag == name for s in sentences(c)]
         if rule is m.table:
-            rows = [[text_of(c) for c in row if c.tag in rule.cells] for row in el.xpath(rule.rows or "")]
-            return DraftTable(label=label, caption=caption, rows=[r for r in rows if r], boxes=m.boxes(el))
+            return DraftTable(label=label, caption=caption, rows=rule.grid(el) if rule.grid else [], boxes=m.boxes(el))
         return DraftFigure(label=label, caption=caption, boxes=m.boxes(el))
 
     def is_float(el: Element) -> bool:

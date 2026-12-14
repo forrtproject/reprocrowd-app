@@ -1,11 +1,12 @@
 # ReproCrowd CLI: design
 
-A local REST service and a thin CLI client for building computational-reproducibility packages for a
-paper, without Zotero. The workflow follows the MetaReader Zotero plugin. The service owns all file and
-LLM operations. The CLI only sends HTTP requests, so any other client can use the same API.
+A local REST service and thin CLI client for building computational-reproducibility packages for a
+paper, without Zotero. The workflow follows the ReproCrowd Zotero plugin. The service owns all file
+and LLM operations; the CLI only sends HTTP requests, so any client can use the same API.
 
-Status: phase 1 (everything up to master-script templates) is implemented and tested. Later phases are
-listed under [TODO](#todo-later-phases).
+See [contracts.md](https://github.com/forrtproject/reprocrowd-app/blob/main/docs/contracts.md) for
+newer contracts (Track A original-code verification, interpretive assessment, descriptive reproducibility, GitHub pilots,
+sandboxing, and provider protocols), and [TODO](#todo) below for remaining future items.
 
 > **Implemented in** notes (like this one) say which files implement each component. Paths are relative to
 > `src/reprocrowd/`.
@@ -16,8 +17,8 @@ listed under [TODO](#todo-later-phases).
   [Frictionless Data Package](https://datapackage.org) manifest (`datapackage.json`). The service keeps only
   a registry (package id → folder).
 - **One source of truth for schemas.** Every custom JSON structure is a Pydantic model. JSON Schemas
-  (`schemas/*.schema.json`) and the schema reference (`docs/schemas.md`) are generated from those models, and
-  a test fails if they drift. See [Schemas and validation](#schemas-and-validation).
+  (`schemas/*.schema.json`) are generated from those models, and a test fails if they drift.
+  See [Schemas and validation](#schemas-and-validation).
 - **Nothing executable comes from the caller.** LLM commands are *profiles* in the service config. Callers
   choose a profile by name and can pass prompt text, but never argv. Local paths can be restricted to
   configured roots.
@@ -97,7 +98,7 @@ flowchart TD
   H["POST …/actions · …/actions/runs<br/>[rc action …]<br/>needs: refs, inputs, the targets they produce"]
   I["PUT …/script {template, on_modified}<br/>[rc script create P --template r]<br/>needs: ≥1 enabled target and action<br/>makes: master script, results_schema.json, analysis_plan.json, README.md"]
   V["GET …/validation<br/>[rc validate P]"]
-  T["TODO: code-generation job, run, compare, report, submit"]
+  T["code-generation job, run, compare, report, interpret, archive, pilot/deposit"]
   A --> B --> C2
   A --> C1
   C1 --> D
@@ -120,7 +121,7 @@ clients) works without special cases.
 | Topic | Convention |
 |---|---|
 | Versioning | Everything under `/v1`. |
-| Documentation | OpenAPI 3.1 generated from the code: Swagger UI at `/docs`, ReDoc at `/redoc`, spec at `/openapi.json`; committed copy `docs/openapi.json` (test checks it is current). Every endpoint has a summary, tags, typed request/response models and its documented error responses. |
+| Documentation | OpenAPI 3.1 generated from the code. Swagger UI is at `/docs`, ReDoc at `/redoc`, and the spec at `/openapi.json`. Every endpoint has a summary, tags, typed request/response models and its documented error responses. |
 | Resources | Plural nouns, ids in the path: `/packages/{pkg}/targets/{id}`. Sub-resources instead of verbs: LLM runs are `…/targets/runs`, the user's overlay on an LLM entry is `…/targets/{id}/edit` (`DELETE` = restore). |
 | Methods | `POST` creates (201 + `Location`) and returns 409 if the thing exists. `PUT` replaces explicitly (metadata, extractions, script). `PATCH` is a JSON merge patch (RFC 7396; `application/merge-patch+json` or JSON). `DELETE` returns 204. |
 | Errors | RFC 9457 `application/problem+json`: `type` (`/v1/problems/<code>`, resolvable), `title`, `status`, `detail`, `instance`, plus `code`, `request_id` and problem-specific members (`errors`, `stage`, `problems`, …). Catalog at `GET /v1/problems`; a test checks every code raised in the code is catalogued. |
@@ -135,7 +136,7 @@ clients) works without special cases.
 
 > **Implemented in:** `api/app.py` (routes, middleware for request id and ETag, `get_pkg` for If-Match, `auth`,
 > exception handlers), `api/problems.py` (catalog, `Problem` model), `api/models.py` (bodies incl. generated
-> merge-patch models), `schemas/export.py` (writes `docs/openapi.json`).
+> merge-patch models), `schemas/export.py` (optional local OpenAPI export).
 
 ### Endpoints
 
@@ -230,10 +231,12 @@ is parsed without DTDs, entities or network access.
 
 | Format | Detected by | Check | Parse |
 |---|---|---|---|
-| pdf | `%PDF-` header | opens with pypdf, ≥ 1 page, not encrypted (notes: page count, missing text layer) | not parseable (reconcile input only) |
+| pdf | `%PDF-` header | opens with pypdf, ≥ 1 page, not encrypted (notes: page count, missing text layer) | text-layer fallback parser (`formats/pdf.py`); convert with Docling/GROBID for tables |
 | tei | XML root `TEI` / `teiCorpus` | well-formed, has body or abstract | `XmlMapping` (uses GROBID `<s>` and `coords` when present) |
 | jats | XML root `article` | well-formed, has body or abstract | `XmlMapping` (floats inside paragraphs are lifted out) |
 | docling | JSON `schema_name: DoclingDocument` | valid JSON with `body`, non-empty `texts` | label table |
+| docx | `.docx` ZIP / `word/document.xml` | opens with python-docx, non-empty paragraph text | sections, paragraphs (tables not extracted) |
+| md | `.md` / `.markdown` extension | non-empty UTF-8 text | heading/paragraph parser (tables not extracted) |
 
 **Converters** turn a PDF full text into TEI (GROBID service: sentence segmentation and coordinates
 requested) or Docling JSON (docling command). They are configured in the service (`[converters.grobid] url`,
@@ -291,7 +294,7 @@ Targets and actions share one generic structure (`schemas/targets.schema.json`, 
 
 `templates/<id>/template.toml` (label, language, command, master, files) plus Jinja files that share
 `templates/_macros.j2` (header, step headers) and `templates/_README.md.j2`. Templates are discovered
-automatically. Phase 1 ships `r`, `python`, `targets` (R targets) and `snakemake`.
+automatically. Built-in templates are `r`, `python`, `targets` (R targets), and `snakemake`.
 
 The script step resolves the plan: one load step per used data input, then the enabled actions in id order
 (moved after their dependencies), then the results step. It writes `results_schema.json` and
@@ -311,7 +314,8 @@ targets and LLM runs are nested. frictionless-py 5.21 also ignores the Data Pack
 property on JSON resources (we tested this). So:
 
 1. **Pydantic models are the single source of truth** (`schemas/`). `reprocrowd-schemas export` generates
-   `schemas/*.schema.json`, `docs/schemas.md` and `docs/openapi.json`, and a test checks all three are current.
+   `schemas/*.schema.json`, and a test checks the tracked schemas are current. `reprocrowd-schemas docs`
+   generates `docs/schemas.md` and `docs/openapi.json` locally on demand. ZIPs include the JSON Schemas for their contents.
 2. **`datapackage.json` is a Frictionless Data Package.** It is modelled by the same Pydantic `Manifest`;
    ReproCrowd properties live under `reprocrowd` on the package and on each resource, discriminated by
    `kind`. Each JSON resource names its schema in `jsonSchema`.
@@ -329,12 +333,11 @@ property on JSON resources (we tested this). So:
 | `targets`, `actions` | `targets.json`, `actions.json` |
 | `target-llm-output`, `action-llm-output` | what the extraction prompts must return |
 | `results-schema`, `analysis-plan` | `results_schema.json`, `analysis_plan.json` |
-| `results-output` | `outputs/results.json` (written by reproduction code; later phases) |
+| `results-output` | `outputs/results.json` (written by reproduction code) |
 
 > **Implemented in:** `schemas/__init__.py` (registry), `schemas/common.py`, `schemas/document.py`,
 > `schemas/manifest.py`, `schemas/curation.py`, `schemas/exports.py`, `schemas/export.py` (generator),
-> `validation.py`; generated `../../schemas/`, `../../docs/schemas.md`, `../../docs/openapi.json`;
-> `tests/test_schemas.py`.
+> `validation.py`, generated `backend/schemas/`, and `tests/test_schemas.py`.
 
 ## Configuration
 
@@ -435,11 +438,19 @@ ReproCrowd's own virtualenv, so `python3`/`Rscript` are the user's.
 
 ## Report, provenance and archive
 
-`PUT …/report {rounding, threshold}` writes `report.html` and `comparison.json` (schema `comparison`). The report
-(template `templates/_report.html.j2`, autoescaped) has the summary, the comparison table (tables cell by
-cell, original and reproduced figures side by side), the provenance diagram, sources with their origin, the
-LLM extractions with profile/model/effort, inputs with hashes, the plan, and every file with its SHA-256.
-Images are linked by package-relative path.
+`PUT …/report {rounding, threshold}` writes `report.html` and `comparison.json` (schema `comparison`). The
+report (template `templates/_report.html.j2` with `_report_original_code.html.j2`,
+`_report_interpretation.html.j2`, `_report_descriptive.html.j2`, `_report_macros.j2` and the inline stylesheet `_report.css`; autoescaped)
+opens with the deterministic headline (counts and the results that did not match; for Track A the verdict), then
+the opt-in interpretive assessment if there is one, then every result (tables cell by cell, original and
+reproduced figures side by side; Track A groups unchecked targets by the verdict's reason and shows the opt-in
+descriptive reproducibility check if present), how it was run, the
+plan, each cited passage of the paper once (results link to it), the provenance diagram, sources with their
+origin, the LLM extractions with profile/model/effort, and a summary of the package files with every file and
+its SHA-256 collapsed. Free text from the LLM goes through the `prose` filter (blank lines → paragraphs, `- `
+lines → lists, everything escaped). The stylesheet is inlined and nothing is loaded from the network; figures
+are linked by package-relative path, so the page shows them inside the package or its archive. It prints without
+the diagram and the bulk lists.
 
 **Provenance** is one graph (edges from what was used to what used it), used twice:
 
@@ -560,7 +571,8 @@ sequenceDiagram
 
 ## Deposits on Zenodo
 
-The successor of the package database for public submissions (the ReproCrowd app uses only this). Same
+The successor of the package database for citable public deposits (the desktop app supports both
+GitHub pilots and Zenodo deposits). Same
 preconditions and the same OpenAlex-only bibliographic metadata (`database.Prepared`).
 
 ```mermaid
@@ -596,7 +608,8 @@ sequenceDiagram
   server again is `duplicate_submission`.
 
 > **Implemented in:** `zenodo.py`, `schemas/manifest.py` (`ZenodoDeposit`), CLI `rc zenodo …`. Tested with a
-> mocked Zenodo (`tests/test_zenodo.py`); not yet against the real sandbox (needs a token).
+> mocked Zenodo (`tests/test_zenodo.py`) and against live `sandbox.zenodo.org` (token check, record search,
+> draft creation, ZIP upload, refresh, and discard).
 
 ## Uploads, directories, pagination
 

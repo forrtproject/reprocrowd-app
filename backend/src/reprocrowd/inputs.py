@@ -94,11 +94,13 @@ def _add_file(pkg: Package, filename: str, write: Callable[[Path], None], origin
 
 
 def add_directory(pkg: Package, src: Path, role: Role | None, note: str) -> list[Resource]:
-    """Every regular file below ``src`` (hidden files and folders and symlinks are skipped; zips stay packed)."""
+    """Every regular file below ``src`` (hidden files and folders and symlinks are skipped, except ``.here``,
+    which marks a project root for R's here package; zips stay packed)."""
     files = []
     for p in sorted(src.rglob("*")):
         rel = p.relative_to(src)
-        if any(part.startswith(".") for part in rel.parts) or p.is_symlink() or not p.is_file():
+        hidden = any(part.startswith(".") for part in rel.parts[:-1]) or (rel.name.startswith(".") and rel.name != ".here")
+        if hidden or p.is_symlink() or not p.is_file():
             continue
         try:
             pkg.path(f"inputs/{rel.as_posix()}")  # before anything is copied: no line breaks etc. in the names

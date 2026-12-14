@@ -1,15 +1,25 @@
 """Converters: PDF → a full-text format the parsers read. Each converter is configured in the service
 (``[converters.<name>]``) and registered in CONVERTERS; it writes its output to a given file.
 
-- grobid: POST to a GROBID service (processFulltextDocument) with sentence segmentation and coordinates → TEI
-- docling: run the docling command → Docling JSON
+- docling: run the docling command → Docling JSON. The best route for tables and the numbers in them (layout and
+  TableFormer models); the Desktop app converts local PDFs with it when the command is installed.
+- grobid: POST to a GROBID service (processFulltextDocument) with sentence segmentation and coordinates → TEI. Good
+  at headers, sections and references, weaker on tables.
+
+`configured` means the service has settings for it; `available` that it can run now: the docling command is on the
+PATH, and the absolute paths in its command line exist (arguments like --flag=/path or relative paths aren't checked) (the Desktop app points it at a Docling it installs on request, so it
+becomes available without a restart once that install is complete). A GROBID URL counts as available: whether the
+service answers shows when it is used.
 """
 from __future__ import annotations
 
 import os
+import re
+import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -18,6 +28,10 @@ import httpx
 
 from .config import expand_argv, settings
 from .errors import ApiError
+
+# The oldest Docling whose command line (default docling_argv) the converter runs: --fail-on came in 2.142, and the
+# Docling JSON parser was tested with 2.156.
+DOCLING_MIN = "2.156"
 
 # Elements GROBID should give coordinates for (used for highlighting and figure crops).
 TEI_COORDINATES = ["s", "p", "head", "figure", "formula", "biblStruct", "title", "persName"]
@@ -28,6 +42,7 @@ class Converter:
     name: str
     output: str  # file name suffix of the result, e.g. ".tei.xml"
     configured: Callable[[], bool]
+    available: Callable[[], bool]
     detail: Callable[[], str]
     run: Callable[[Path, Path], None]  # (pdf, output file)
 
@@ -46,22 +61,55 @@ def _grobid(pdf: Path, out: Path) -> None:
     out.write_bytes(r.content)
 
 
+_running: set[subprocess.Popen] = set()  # docling processes, stopped with the service (stop_all)
+_lock = threading.Lock()
+
+
+def _kill(proc: subprocess.Popen) -> None:
+    """The process and what it started (its own process group; Windows has none)."""
+    try:
+        if hasattr(os, "killpg"):
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+
+
+def stop_all() -> None:
+    """Stop running conversions: one in its own process group would outlive the service otherwise."""
+    with _lock:
+        procs = list(_running)
+    for proc in procs:
+        _kill(proc)
+
+
 def _docling(pdf: Path, out: Path) -> None:
     cfg = settings()
     with tempfile.TemporaryDirectory(prefix="rc-docling-") as tmp:
         argv = expand_argv(cfg.docling_argv, {"input": str(pdf), "outdir": tmp})
+        argv = [shutil.which(argv[0]) or argv[0], *argv[1:]]  # docling.exe on Windows
         try:
-            proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+            proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                                    start_new_session=True,
                                     env={k: v for k, v in os.environ.items() if not k.upper().startswith("REPROCROWD_")})  # not the backend's token file
         except OSError as e:
             raise ApiError(502, "conversion_failed", f"could not start docling: {e}", {"argv": argv})
+        with _lock:
+            _running.add(proc)
         try:
             stdout, stderr = proc.communicate(timeout=cfg.docling_timeout_s)
         except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
+            _kill(proc)
             proc.communicate()
             raise ApiError(504, "conversion_timeout", f"docling exceeded {cfg.docling_timeout_s} s")
+        finally:
+            with _lock:
+                _running.discard(proc)
         if proc.returncode != 0:
+            if re.search(r"No such option:\s*--fail-on\b", stderr):  # the command line's option, unknown to an old Docling
+                raise ApiError(502, "conversion_failed", f"this Docling is too old: ReproCrowd needs Docling {DOCLING_MIN} or later",
+                               {"stderr": stderr[-2000:]})
             raise ApiError(502, "conversion_failed", f"docling exited with {proc.returncode}", {"stderr": stderr[-2000:]})
         produced = sorted(Path(tmp).glob("*.json"))
         if not produced:
@@ -69,7 +117,16 @@ def _docling(pdf: Path, out: Path) -> None:
         out.write_bytes(produced[0].read_bytes())
 
 
+def _docling_available() -> bool:
+    argv = settings().docling_argv
+    if not argv or shutil.which(argv[0]) is None:
+        return False
+    return all(Path(a).exists() for a in argv[1:] if "{" not in a and Path(a).is_absolute())
+
+
 CONVERTERS: dict[str, Converter] = {
-    "grobid": Converter("grobid", ".tei.xml", lambda: bool(settings().grobid_url), lambda: settings().grobid_url, _grobid),
-    "docling": Converter("docling", ".docling.json", lambda: bool(settings().docling_argv), lambda: " ".join(settings().docling_argv), _docling),
+    "grobid": Converter("grobid", ".tei.xml", lambda: bool(settings().grobid_url), lambda: bool(settings().grobid_url),
+                        lambda: settings().grobid_url, _grobid),
+    "docling": Converter("docling", ".docling.json", lambda: bool(settings().docling_argv), _docling_available,
+                         lambda: " ".join(settings().docling_argv), _docling),
 }

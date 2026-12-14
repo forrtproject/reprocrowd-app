@@ -14,13 +14,13 @@ from typing import Any, Literal
 
 from jinja2 import Environment, PackageLoader, StrictUndefined
 
-from . import jobs
-from .curation import Curation
+from . import jobs, recreation
+from .curation import Curation, paper_of
 from .errors import ApiError, conflict, invalid
 from .extractions import Passages
 from .package import Package, atomic_write, sha256_file, slug
 from .schemas.common import now
-from .schemas.exports import AnalysisPlan, Paper, PlanStep, ResultsSchema
+from .schemas.exports import AnalysisPlan, PlanStep, ResultsSchema
 from .schemas.jobs import TodoFile, TodoLine, TodoStatus
 from .schemas.manifest import CONTROL_CHARS, OtherMeta, ScriptMeta
 
@@ -74,10 +74,14 @@ def _env() -> Environment:
 def resolve_plan(pkg: Package) -> AnalysisPlan:
     """Load steps (one per used data input) → enabled actions in order → the results step."""
     m = pkg.load()
-    data = [r for r in m.by_kind("input") if r.reprocrowd.used and r.reprocrowd.role == "data"]
+    for r in m.by_kind("input"):
+        if r.reprocrowd.used and not recreation.author_code(r) and not pkg.path(r.path).is_file():
+            raise conflict("package_invalid", f"Restore the selected input {r.path} or deselect it before creating a plan.")
+    used_inputs = [r for r in m.by_kind("input") if recreation.selected(pkg, r)]
+    data = [r for r in used_inputs if r.reprocrowd.role == "data"]
     loads = [PlanStep(id=f"L{i:02d}", kind="load", summary=f"Load {r.path}", inputs=[r.path]) for i, r in enumerate(data, 1)]
     load_of = {r.name: s.id for r, s in zip(data, loads)}
-    path_of = {r.name: r.path for r in m.by_kind("input") if r.reprocrowd.role != "code"}
+    path_of = {r.name: r.path for r in used_inputs}
     actions = _ordered([a for a, _ in Curation(pkg, "actions").effective()])
     targets = {t.id for t, _ in Curation(pkg, "targets").effective()}
     enabled = {a.id for a in actions}
@@ -120,6 +124,8 @@ def write(pkg: Package, template_id: str, on_modified: OnModified = "refuse") ->
 
     Files edited since they were generated (e.g. implemented by the agent): ``refuse`` (409), ``keep`` them and
     regenerate everything else (e.g. to update the exports after targets changed), or ``overwrite`` them."""
+    if pkg.load().reprocrowd.track == "original_code":
+        raise conflict("track_mismatch", "an original-code package runs the authors' own code; master scripts are for recreation packages")
     tpls = templates()
     tpl = tpls.get(template_id)
     if tpl is None:
@@ -131,8 +137,7 @@ def write(pkg: Package, template_id: str, on_modified: OnModified = "refuse") ->
             raise invalid("nothing_to_script", "at least one enabled target and one enabled action are needed")
         m = pkg.load()
         plan = resolve_plan(pkg)
-        paper = Paper(doi=m.reprocrowd.identifiers.get("doi") or (m.reprocrowd.identifier.value if m.reprocrowd.identifier and m.reprocrowd.identifier.scheme == "doi" else None),
-                      title=m.title, identifier=m.reprocrowd.identifier, identifiers=m.reprocrowd.identifiers)
+        paper = paper_of(m)
         dests = {f["dest"] for f in tpl.files} | {"README.md"}
 
         dests.add(AGENT_PROMPT)
@@ -156,6 +161,8 @@ def write(pkg: Package, template_id: str, on_modified: OnModified = "refuse") ->
                         r.reprocrowd = OtherMeta(kind="code", added_at=r.reprocrowd.added_at)
                     else:
                         pkg.remove(m, r.name)
+                elif r.path in kept:  # an edited shared file (README, agent prompt): now belongs to this template; its old hash
+                    r.reprocrowd = r.reprocrowd.model_copy(update={"template": tpl.id})  # keeps it marked as edited
             rendered = {f["dest"]: env.get_template(f"{tpl.id}/{f['src']}").render(ctx) for f in tpl.files}
             rendered["README.md"] = env.get_template("_README.md.j2").render(ctx)
             rendered[AGENT_PROMPT] = agent_prompt(pkg, tpl)
@@ -189,8 +196,17 @@ TODO_RE = re.compile(re.escape(TODO_MARK) + r":")
 
 
 def current_template(pkg: Package) -> Template | None:
+    """The template whose master script is registered. Shared files (README, agent prompt) kept across a template switch
+    may still name the previous template in older packages, so they don't decide; without a registered master, the
+    template is used only if all script files agree on it."""
     scripts = pkg.load().by_kind("script")
-    return templates().get(scripts[0].reprocrowd.template) if scripts else None
+    tpls = templates()
+    for r in scripts:
+        tpl = tpls.get(r.reprocrowd.template)
+        if tpl is not None and r.path == tpl.master:
+            return tpl
+    named = {r.reprocrowd.template for r in scripts}
+    return tpls.get(named.pop()) if len(named) == 1 else None
 
 
 def todo_status(pkg: Package, tpl: Template) -> TodoStatus:
@@ -207,7 +223,7 @@ def todo_status(pkg: Package, tpl: Template) -> TodoStatus:
 
 def agent_prompt(pkg: Package, tpl: Template, instructions: str = "", *, allow_exec: bool = True) -> str:
     m = pkg.load()
-    used = [r for r in m.by_kind("input") if r.reprocrowd.used and r.reprocrowd.role != "code"]
+    used = [r for r in m.by_kind("input") if recreation.selected(pkg, r)]
     by_role = {role: [r for r in used if r.reprocrowd.role == role] for role in ("data", "code", "other")}
     text = _env().get_template("_AGENT_PROMPT.md.j2").render(tpl=tpl, inputs=by_role, marker=TODO_MARK, allow_exec=allow_exec)
     if instructions.strip():

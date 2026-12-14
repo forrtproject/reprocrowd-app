@@ -14,7 +14,8 @@ What is uploaded: the package archive, or a copy of it without some groups of fi
 public and permanent:
   paper   the paper's own material (full texts, their extractions, the original figures). Only redistributable
           under an open license; by default it is left out unless OpenAlex reports a CC/public-domain license.
-  inputs  the input files (the authors' data and code). Included by default.
+  inputs  the input files (the authors' data and code). Included by default, unless the recorded licence of an original-code
+          package's source doesn't allow redistributing them: then they are always left out.
 A copy lists what was left out (with hashes) in ``excluded-files.json``, and its datapackage.json lists only the
 files it contains.
 
@@ -26,16 +27,17 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import shutil
 import tempfile
 import zipfile
 from datetime import date
 from html import escape
 from pathlib import Path
-from typing import Any, Iterable, Literal
+from typing import Any, Iterable
 
 import httpx
 
-from . import __version__, identifiers
+from . import __version__, identifiers, licensing, paper_export, verdict as verdict_rules
 from .config import settings
 from .database import Prepared, verify_archive_contents
 from .errors import ApiError, conflict, invalid, not_found
@@ -44,13 +46,7 @@ from .report import archive_path
 from .schemas.common import now
 from .schemas.manifest import Resource, ZenodoCreator, ZenodoDeposit
 
-Group = Literal["paper", "inputs"]
-GROUPS: dict[str, str] = {
-    "paper": "the paper's full texts, their extractions and the original figures",
-    "inputs": "the input files (data and code of the original study)",
-}
-#: OpenAlex license ids under which the paper's material may be redistributed as it is.
-OPEN_LICENSES = {"cc-by", "cc-by-sa", "cc-by-nc", "cc-by-nc-sa", "cc0", "public-domain"}
+GROUPS = {"inputs": "the input files (data and code of the original study)"}
 KEYWORDS = ["ReproCrowd", "computational reproducibility", "reproduction"]
 
 
@@ -125,7 +121,8 @@ def find(doi: str, sandbox: bool | None = None) -> list[dict[str, Any]]:
     url, _ = server(sandbox)
     doi = identifiers.doi(doi)
     q = f'metadata.related_identifiers.identifier:"{doi}" AND keywords:"ReproCrowd"'
-    r = _request("GET", f"{url}/api/records", params={"q": q, "size": 50, "sort": "mostrecent"}, timeout=15)
+    # Zenodo caps unauthenticated /api/records requests at size=25.
+    r = _request("GET", f"{url}/api/records", params={"q": q, "size": 25, "sort": "mostrecent"}, timeout=15)
     out = []
     for h in _body(r).get("hits", {}).get("hits", []):
         md = h.get("metadata") or {}
@@ -176,8 +173,6 @@ def _check_published_paper(pkg: Package) -> None:
 
 def _group(r: Resource) -> str | None:
     kind = r.reprocrowd.kind
-    if kind in ("fulltext", "extraction") or kind == "figure":
-        return "paper"
     if kind == "input":
         return "inputs"
     return None
@@ -248,12 +243,12 @@ def _open_archive(pkg: Package) -> zipfile.ZipFile | None:
         return None
 
 
-def contents(pkg: Package, work: dict[str, Any] | None = None) -> dict[str, Any]:
+def contents(pkg: Package, p: Prepared) -> dict[str, Any]:
     """The groups that can be left out, their files, which are left out by default, and every file of the upload
     (group null: always uploaded) with the reasons it may not belong in a public record. The contents are read from the
     archive, which is what is uploaded, for their first 2 MB; ``checked`` is false for a file that wasn't read (past
     the per-preview limit, or unreadable)."""
-    m = pkg.load()
+    m = p.archive
     groups: dict[str, dict[str, Any]] = {g: {"description": d, "resources": [], "bytes": 0} for g, d in GROUPS.items()}
     found: dict[str, bool | None] = {}
     z = _open_archive(pkg)
@@ -269,22 +264,31 @@ def contents(pkg: Package, work: dict[str, Any] | None = None) -> dict[str, Any]
             z.close()
     entry = lambda path, size, g: {"path": path, "bytes": size, "group": g, "checked": found.get(path) is not None,  # noqa: E731
                                    "flags": _name_flags(path) + ([_KEY_SECRET] if found.get(path) else [])}
-    files = [entry(MANIFEST, pkg.path(MANIFEST).stat().st_size, None)]
+    with zipfile.ZipFile(archive_path(pkg)) as z:
+        files = [entry(MANIFEST, z.getinfo(MANIFEST).file_size, None)]
     for r in sorted(m.resources, key=lambda r: r.path):
         g = _group(r)
         if g:
             groups[g]["resources"].append(r.name)
             groups[g]["bytes"] += r.bytes or 0
         files.append(entry(r.path, r.bytes, g))
-    lic = paper_license(work) if work else None
-    default = [] if lic in OPEN_LICENSES else ["paper"]
-    return {"groups": groups, "paper_license": lic, "default_exclude": [g for g in default if groups[g]["resources"]], "files": files}
+    default = ["inputs"] if licensing.redistribution_restricted(pkg) else []
+    return {"groups": groups, "paper_license": p.paper_license, "default_exclude": [g for g in default if groups[g]["resources"]], "files": files}
 
 
-def _publication_zip(pkg: Package, archive: Path, exclude: set[str], out_dir: Path) -> tuple[Path, list[Resource]]:
+def exclusions(pkg: Package, c: dict[str, Any], exclude: list[str] | None) -> list[str]:
+    """The groups to leave out: the default, or the caller's choice, which must leave out inputs that may not be redistributed."""
+    if exclude is None:
+        return c["default_exclude"]
+    if "inputs" not in exclude and licensing.redistribution_restricted(pkg):
+        raise conflict("redistribution_restricted", "the licence recorded for the authors' code and data doesn't allow redistributing them; "
+                       "leave out the inputs (exclude: inputs)")
+    return [g for g in exclude if c["groups"][g]["resources"]]
+
+
+def _publication_zip(p: Prepared, archive: Path, exclude: set[str], out_dir: Path) -> tuple[Path, list[Resource]]:
     """The archive without the excluded groups (the archive itself if nothing is left out)."""
-    m = pkg.load()
-    left_out = [r for r in m.resources if _group(r) in exclude]
+    left_out = [r for r in p.archive.resources if _group(r) in exclude]
     if not left_out:
         return archive, []
     out = out_dir / archive.name
@@ -292,15 +296,16 @@ def _publication_zip(pkg: Package, archive: Path, exclude: set[str], out_dir: Pa
     with zipfile.ZipFile(archive) as src, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         manifest = json.loads(src.read(MANIFEST))
         manifest["resources"] = [r for r in manifest.get("resources", []) if r.get("name") not in names]
-        z.writestr(MANIFEST, json.dumps(manifest, indent=2, ensure_ascii=False))
+        z.writestr(src.getinfo(MANIFEST), json.dumps(manifest, indent=2, ensure_ascii=False))
         skip = {r.path for r in left_out}
         for info in src.infolist():
             if info.filename != MANIFEST and info.filename not in skip:
-                z.writestr(info, src.read(info))
+                with src.open(info) as f, z.open(info, "w") as dest:
+                    shutil.copyfileobj(f, dest)
         listing = [{"name": r.name, "path": r.path, "kind": r.reprocrowd.kind, "group": _group(r), "bytes": r.bytes, "hash": r.hash,
                     "origin": r.reprocrowd.origin.model_dump(exclude_none=True) if getattr(r.reprocrowd, "origin", None) else None}
                    for r in left_out]
-        z.writestr("excluded-files.json", json.dumps({"note": "Files of the package that this copy leaves out; their hashes "
+        z.writestr(zipfile.ZipInfo("excluded-files.json"), json.dumps({"note": "Files of the package that this copy leaves out; their hashes "
                                                                "identify them.", "files": listing}, indent=2, ensure_ascii=False))
     return out, left_out
 
@@ -317,23 +322,36 @@ def _creators(given: list[ZenodoCreator] | None) -> list[ZenodoCreator]:
 
 def metadata(p: Prepared, creators: list[ZenodoCreator], note: str, excluded: list[str], community: str | None) -> dict[str, Any]:
     work, doi = p.work, p.doi
-    summary = p.cmp.summary
-    total = sum(row.type != "figure" for row in p.cmp.rows)
+    summary = p.cmp.summary if p.cmp else {}
+    total = sum(row.type != "figure" for row in p.cmp.rows) if p.cmp else 0
+    v = p.verdict
+    if v:
+        based = "running the authors' own code."
+        counts = "; ".join(f"{n} {k.replace('_', ' ')}" for k, n in v.counts.items() if n) or "none"
+        noun = "target" if v.total_targets == 1 else "targets"
+        label = verdict_rules.PACKAGE_LABEL.get(v.package_status, v.package_status)
+        outcome = (f"<p><b>Verdict ({escape(v.policy)}):</b> {escape(label)} (<code>{escape(v.package_status)}</code>). "
+                   f"{escape(v.reason)} Of {v.total_targets} {noun}: {escape(counts)}. Not a certificate of the study's validity.</p>")
+        holds = ("frozen targets, entrypoints (<code>original_code.json</code>), any disclosed repairs or translations "
+                 "(<code>REPRODUCTION-NOTES.txt</code>), outputs, verdict, and <code>report.html</code>.")
+    else:
+        based = "rebuilding the analysis from its published data and reported methods."
+        outcome = ""
+        holds = ("targets, analysis plan, master script, outputs, comparison, and <code>report.html</code> with target provenance.")
     authors = ", ".join(p.authors[:6]) + (" et al." if len(p.authors) > 6 else "")
     cite = f"{escape(authors)}{f' ({p.year})' if p.year else ''}. <i>{escape(work['title'])}</i>.{f' {escape(p.venue)}.' if p.venue else ''}"
     parts = [
         f"<p>A computational reproduction of {cite} <a href=\"https://doi.org/{escape(doi)}\">https://doi.org/{escape(doi)}</a>, "
-        "based on its published data and the procedures described in the text.</p>",
-        f"<p><b>Result:</b> {summary.get('match', 0)} of {total} match "
+        f"{based}</p>",
+        outcome,
+        f"<p><b>{'Exploratory comparison (separate from the verdict)' if v else 'Result'}:</b> {summary.get('match', 0)} of {total} match "
         f"({'numbers at printed precision' if p.cmp.settings.rounding == 'reported' else f'numbers rounded to {p.cmp.settings.rounding} decimals'}; text exactly); "
-        f"{summary.get('within', 0)} more within {p.cmp.settings.threshold} % (exploratory). "
+        f"{summary.get('within', 0)} more within {p.cmp.settings.threshold}% (exploratory). "
         f"Policy {p.cmp.policy}, rounding {p.cmp.rounding_mode}. "
         f"({', '.join(f'{escape(k)}: {v}' for k, v in summary.items())}).</p>" if total else "",
         f"<p><b>Master script:</b> {escape(p.template.label)} (<code>{escape(p.template.command)}</code>).</p>" if p.template else "",
         f"<p><b>Note:</b> {escape(note)}</p>" if note else "",
-        "<p>The ZIP is a Frictionless data package (<code>datapackage.json</code>) made with ReproCrowd: the targets taken "
-        "from the paper, the analysis plan, the master script and its outputs, the comparison, and <code>report.html</code> "
-        "with the provenance of every target.</p>",
+        f"<p>The ZIP is a Frictionless data package (<code>datapackage.json</code>) made with ReproCrowd: {holds}</p>",
         "<p><b>Licences:</b> Zenodo shows one licence per record; it applies to the report and analysis outputs. Each file's "
         "licence is listed in <code>licenses.json</code> and takes precedence: metadata CC0-1.0, new analysis code as listed "
         "there (MIT by default), and the article's material and the input data and code keep their original licences.</p>",
@@ -376,8 +394,10 @@ def preview(pkg: Package, exclude: list[str] | None, note: str, creators: list[Z
     """What a deposit would send, without sending anything."""
     _check_published_paper(pkg)
     p = Prepared(pkg)
-    c = contents(pkg, p.work)
-    ex = c["default_exclude"] if exclude is None else [g for g in exclude if c["groups"][g]["resources"]]
+    if note:
+        paper_export.VerbatimCheck(pkg).check("deposit note", note, next_action="Paraphrase the note and retry.")
+    c = contents(pkg, p)
+    ex = exclusions(pkg, c, exclude)
     try:
         cr = _creators(creators)
     except ApiError:
@@ -392,35 +412,59 @@ def create(pkg: Package, *, token: str | None, sandbox: bool | None, exclude: li
     _check_published_paper(pkg)
     tok = _token(token)
     creators = _creators(creators)
-    p = Prepared(pkg)
-    verify_archive_contents(pkg)
-    c = contents(pkg, p.work)
-    ex = c["default_exclude"] if exclude is None else [g for g in exclude if c["groups"][g]["resources"]]
     community = community if community is not None else settings().zenodo_community or None
-    archive_sha = p.m.reprocrowd.archive.sha256
-    for d in p.m.reprocrowd.deposits:
-        if d.server == url and d.archive_sha256 == archive_sha and sorted(d.exclude) == sorted(ex) and d.status in ("draft", "published"):
-            raise conflict("duplicate_submission", f"this archive is already on Zenodo ({d.status}, {d.url}); change the package "
-                                                   "and create the archive again for a new deposit", {"existing": d.model_dump(mode="json")})
-    md = metadata(p, creators, note, ex, community)
     with tempfile.TemporaryDirectory() as tmp:
-        zip_path, left_out = _publication_zip(pkg, archive_path(pkg), set(ex), Path(tmp))
-        sha = sha256_file(zip_path)
-        r = _request("POST", f"{url}/api/deposit/depositions", tok, json={"metadata": md})
-        dep = _body(r)
+        # checked and copied together: what is uploaded is the archive that was checked, whatever happens to the package meanwhile
+        Prepared(pkg, local_only=True)  # local refusals first, then OpenAlex (before the lock)
+        looked_up = Prepared.lookup(pkg)
+        with pkg.locked():
+            p = Prepared(pkg, looked_up)
+            verify_archive_contents(pkg)
+            if note:
+                paper_export.VerbatimCheck(pkg).check("deposit note", note, next_action="Paraphrase the note and retry.")
+            c = contents(pkg, p)
+            ex = exclusions(pkg, c, exclude)
+            archive_sha = p.m.reprocrowd.archive.sha256
+            if (str(pkg.root), archive_sha) in _creating:
+                raise conflict("duplicate_submission", "this archive is being deposited on Zenodo right now")
+            for d in p.m.reprocrowd.deposits:
+                if d.server == url and d.archive_sha256 == archive_sha and sorted(d.exclude) == sorted(ex) and d.status in ("draft", "published"):
+                    raise conflict("duplicate_submission", f"this archive is already on Zenodo ({d.status}, {d.url}); change the package "
+                                                           "and create the archive again for a new deposit", {"existing": d.model_dump(mode="json")})
+            md = metadata(p, creators, note, ex, community)
+            zip_path, left_out = _publication_zip(p, archive_path(pkg), set(ex), Path(tmp))
+            if zip_path == archive_path(pkg):
+                zip_path = Path(shutil.copy2(zip_path, Path(tmp) / zip_path.name))
+            _creating.add(key := (str(pkg.root), archive_sha))  # until the draft is recorded: a second request can't pass the check
         try:
-            bucket = (dep.get("links") or {}).get("bucket")
-            if not bucket:
-                raise ApiError(502, "zenodo_error", "Zenodo's answer has no file bucket for the new deposit")
-            with zip_path.open("rb") as f:
-                _request("PUT", f"{bucket}/{zip_path.name}", tok, content=f, headers={"Content-Type": "application/octet-stream"}, timeout=3600)
+            return _upload(pkg, url, sb, tok, md, zip_path, archive_sha, ex, left_out, community, creators, note, publish)
+        finally:
+            _creating.discard(key)
+
+
+#: (package folder, archive hash) of deposits being created
+_creating: set[tuple[str, str]] = set()
+
+
+def _upload(pkg: Package, url: str, sb: bool, tok: str, md: dict, zip_path: Path, archive_sha: str, ex: list[str], left_out: list,
+            community: str | None, creators: list[ZenodoCreator], note: str, publish: bool) -> ZenodoDeposit:
+    """Create the draft from the copy checked under the lock, and record it."""
+    sha = sha256_file(zip_path)
+    r = _request("POST", f"{url}/api/deposit/depositions", tok, json={"metadata": md})
+    dep = _body(r)
+    try:
+        bucket = (dep.get("links") or {}).get("bucket")
+        if not bucket:
+            raise ApiError(502, "zenodo_error", "Zenodo's answer has no file bucket for the new deposit")
+        with zip_path.open("rb") as f:
+            _request("PUT", f"{bucket}/{zip_path.name}", tok, content=f, headers={"Content-Type": "application/octet-stream"}, timeout=3600)
+    except ApiError:
+        # Don't leave an empty draft behind.
+        try:
+            _request("DELETE", f"{url}/api/deposit/depositions/{dep['id']}", tok, timeout=15)
         except ApiError:
-            # Don't leave an empty draft behind.
-            try:
-                _request("DELETE", f"{url}/api/deposit/depositions/{dep['id']}", tok, timeout=15)
-            except ApiError:
-                pass
-            raise
+            pass
+        raise
     page, doi = _links(url, dep)
     deposit = ZenodoDeposit(id=f"zen-{secrets.token_hex(4)}", server=url, sandbox=sb, deposition_id=int(dep["id"]), status="draft",
                             title=md["title"], doi=doi, url=page, file=zip_path.name, sha256=sha, archive_sha256=archive_sha,
@@ -482,7 +526,16 @@ def publish_deposit(pkg: Package, dep_id: str, token: str | None) -> ZenodoDepos
     if d.status != "draft":
         raise conflict("deposit_not_draft", f"the deposit is {d.status}; only drafts can be published")
     url = _server_of(d)
-    r = _request("POST", f"{url}/api/deposit/depositions/{d.deposition_id}/actions/publish", _token(token), timeout=120)
+    recorded_archive = pkg.load().reprocrowd.archive
+    if not recorded_archive or not recorded_archive.paper_access or recorded_archive.sha256 != d.archive_sha256:
+        raise conflict("archive_stale", "the draft holds an older ZIP; discard it and deposit the current ZIP")
+    looked_up = Prepared.lookup(pkg) if recorded_archive.paper_access == "open" else None
+    with pkg.locked():
+        current = pkg.load().reprocrowd.archive
+        if not current or current.sha256 != d.archive_sha256:
+            raise conflict("archive_stale", "the draft holds an older ZIP; discard it and deposit the current ZIP")
+        Prepared(pkg, looked_up, local_only=looked_up is None)
+        r = _request("POST", f"{url}/api/deposit/depositions/{d.deposition_id}/actions/publish", _token(token), timeout=120)
     dep = _body(r)
     page, doi = _links(url, {**dep, "submitted": True})
     return _update(pkg, dep_id, status="published", url=page, doi=doi or d.doi, published_at=now())

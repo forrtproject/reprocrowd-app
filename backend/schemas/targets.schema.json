@@ -16,7 +16,9 @@
           "enum": [
             "reconcile",
             "targets",
-            "actions"
+            "actions",
+            "interpretation",
+            "descriptive"
           ],
           "title": "Task",
           "type": "string"
@@ -49,7 +51,7 @@
             }
           ],
           "default": null,
-          "description": "the model the CLI reports having run, by its full name (Claude Code: claude-sonnet-5-5 for --model sonnet or its default); null if its output doesn't say (OpenCode, Codex, text)",
+          "description": "primary model identified from the CLI's modelUsage, if known",
           "title": "Model Used"
         },
         "effort": {
@@ -272,6 +274,26 @@
     },
     "Target": {
       "additionalProperties": false,
+      "else": {
+        "properties": {
+          "printed": {
+            "type": "null"
+          },
+          "comparator": {
+            "type": "null"
+          },
+          "decimals": {
+            "type": "null"
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "type": {
+            "const": "number"
+          }
+        }
+      },
       "properties": {
         "refs": {
           "items": {
@@ -402,6 +424,20 @@
           ],
           "default": null,
           "title": "Unit"
+        },
+        "external_id": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "id of this result in the source it was imported from (namespace:id)",
+          "title": "External Id"
         },
         "id": {
           "pattern": "^T\\d{3,}$",

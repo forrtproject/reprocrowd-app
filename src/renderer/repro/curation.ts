@@ -5,10 +5,9 @@
 import { ApiError, CLI_LABELS, cliModel, cliOf, modelCompatible, host, LlmModel, LlmModels, pkg } from "../api";
 import { refText } from "../doc";
 import { COMPARATORS, type Action, type CurationFile, type Document, type Item, type LlmEntry, type LlmProfile, type LlmRun, type PromptPreview, type Resource, type Target } from "../types";
-import { choose, commandLine, confirmDialog, esc, list, modal, seconds, showError, showPrompt, trunc, when } from "../util";
+import { choose, commandLine, confirmDialog, esc, list, modal, modelLabel, seconds, showError, showPrompt, trunc, when } from "../util";
 import { ACTION_PRESETS, Preset, ScopeTree, TARGET_PRESETS } from "./scope";
 import { AlignedItem, AlignedView } from "./aligned";
-import { askedFor } from "./jobs";
 import type { Step, Wizard } from "./wizard";
 
 type Kind = "targets" | "actions";
@@ -26,6 +25,8 @@ const valueOf = (e: LlmEntry<Item>) => ({ ...e.base, ...(e.edit ?? {}) }) as Ite
 export class CurationStep implements Step {
   title: string;
   private file?: CurationFile<Item>;
+  /** Every item as the backend applies it (LLM edits merged and normalized: printed precision, comparator), by id. */
+  private effective = new Map<string, Item>();
   private inputs: Resource[] = [];
   private targets: Target[] = [];
   private profiles: LlmProfile[] = [];
@@ -38,16 +39,23 @@ export class CurationStep implements Step {
   }
 
   async load() {
-    const [file, inputs, targets] = await Promise.all([
-      pkg.get<CurationFile<Item>>(`/${this.kind}`, { view: "raw" }),
+    const [, inputs, targets] = await Promise.all([
+      this.refresh(),
       this.kind === "actions" ? pkg.get<Resource[]>("/inputs") : Promise.resolve([]),
       this.kind === "actions" ? pkg.get<{ item: Target }[]>("/targets").then((v) => v.map((x) => x.item)) : Promise.resolve([]),
     ]);
-    this.file = file;
     this.inputs = inputs;
     this.targets = targets;
     this.doc = await this.w.app.loadDoc(this.w.app.jats()).catch(() => undefined);
     if (!this.profiles.length) this.profiles = await host.service<LlmProfile[]>("/v1/llm-profiles").catch(() => []);
+  }
+
+  /** The raw file (runs, entries, edit overlays) and the canonical effective items, disabled ones included. */
+  private async refresh() {
+    const P = `/${this.kind}`;
+    const [file, items] = await Promise.all([pkg.get<CurationFile<Item>>(P, { view: "raw" }), pkg.get<{ item: Item }[]>(P, { include_disabled: true })]);
+    this.file = file;
+    this.effective = new Map(items.map((x) => [x.item.id, x.item]));
   }
 
   private get state() {
@@ -69,7 +77,7 @@ export class CurationStep implements Step {
     const source = (text ? `<div class="source">“${esc(trunc(text, 240))}”</div>` : "") + (other ? `<div class="small muted">${other} reference${other > 1 ? "s" : ""} to another text</div>` : "");
     if (this.kind === "targets") {
       const t = v as Target;
-      const exp = t.type === "table" ? `<span class="muted">${(t.expected as string[][] | null)?.length ?? 0}×${(t.expected as string[][] | null)?.[0]?.length ?? 0} table</span>` : t.type === "figure" ? `<span class="muted">figure</span>` : `<input data-f="expected" value="${esc(t.printed ?? t.expected ?? "")}" size="8" ${d} />`;
+      const exp = t.type === "table" ? `<button type="button" data-act="rows" title="Edit the table's rows" ${d}>${tableSize(t)} table…</button>` : t.type === "figure" ? `<span class="muted">figure</span>` : `<input data-f="expected" value="${esc(this.fieldValue(t, "expected"))}" size="8" ${d} />`;
       const num = t.type === "number";
       return [
         `<select data-f="type" ${d}>${["number", "categorical", "table", "figure"].map((x) => `<option ${x === t.type ? "selected" : ""}>${x}</option>`).join("")}</select>`,
@@ -92,6 +100,31 @@ export class CurationStep implements Step {
     ];
   }
 
+  /** What a field's control shows for an item. */
+  private fieldValue(v: Item, field: string): string {
+    if (this.kind === "targets") {
+      const t = v as Target;
+      if (field === "expected") return Array.isArray(t.expected) ? "" : String(t.printed ?? t.expected ?? "");
+      if (field === "comparator") return t.comparator ?? "=";
+      if (field === "decimals") return t.decimals === null || t.decimals === undefined ? "" : String(t.decimals);
+      if (field === "unit") return t.unit ?? "";
+    }
+    const x = (v as unknown as Record<string, unknown>)[field];
+    return Array.isArray(x) ? x.join(", ") : String(x ?? "");
+  }
+
+  /** Show the canonical item `v` in the controls of a row or the edit dialog, after a change was saved. A field the
+   * user has typed into since (it no longer shows `before`, or for the saved field what was sent) keeps its text. */
+  private syncControls(box: HTMLElement, v: Item, before: Item, saved: { el: HTMLElement; raw: string }) {
+    box.querySelectorAll<HTMLInputElement>("[data-f]").forEach((el) => {
+      const field = el.dataset.f!;
+      const untouched = el === saved.el ? el.value.trim() === saved.raw : el.value === this.fieldValue(before, field);
+      if (el === document.activeElement && !untouched) return;
+      el.value = this.fieldValue(v, field);
+      if (field === "decimals") el.readOnly = !!(v as Target).printed;
+    });
+  }
+
   private parse(field: string, raw: string, v: Item): unknown {
     if (this.kind === "targets") {
       const t = v as Target;
@@ -107,8 +140,8 @@ export class CurationStep implements Step {
   private rows(): { manual: Row[]; runs: { run: LlmRun<Item>; rows: Row[] }[] } {
     const f = this.file!;
     return {
-      manual: f.manual.map((value) => ({ value, manual: true })),
-      runs: f.llm_runs.map((run) => ({ run, rows: run.entries.map((entry) => ({ value: valueOf(entry), manual: false, entry, run })) })),
+      manual: f.manual.map((value) => ({ value: this.effective.get(value.id) ?? value, manual: true })),
+      runs: f.llm_runs.map((run) => ({ run, rows: run.entries.map((entry) => ({ value: this.effective.get(entry.base.id) ?? valueOf(entry), manual: false, entry, run })) })),
     };
   }
 
@@ -133,8 +166,8 @@ export class CurationStep implements Step {
     const off = run.entries.filter((e) => e.disabled).length;
     const edited = run.entries.filter((e) => e.edit).length;
     const scope = run.request.scope;
-    const scopeText = !scope || (!scope.sections?.length && !scope.items?.length) ? "whole document" : [scope.sections?.length && `${scope.sections.length} sections`, scope.items?.length && `${scope.items.length} items`].filter(Boolean).join(" + ");
-    return `${esc(run.request.extraction ?? "")} (${scopeText}) · ${esc(run.call.profile)}${run.call.model_used ? ` / <span title="${esc(askedFor(run.call.model_used, run.call.model))}">${esc(run.call.model_used)}</span>` : run.call.model ? ` / ${esc(run.call.model)}` : ""} · ${esc(when(run.call.started_at))} · ${seconds(run.call.duration_ms)} · ${run.entries.length} ${NOUN[this.kind]}s${off ? `, ${off} not used` : ""}${edited ? `, ${edited} edited` : ""}${run.rejected?.length ? `, <span class="warn-inline">${run.rejected.length} rejected</span>` : ""}`;
+    const scopeText = !scope || (!scope.sections?.length && !scope.items?.length) ? "whole document" : [scope.sections?.length && `${scope.sections.length} ${scope.sections.length === 1 ? "section" : "sections"}`, scope.items?.length && `${scope.items.length} ${scope.items.length === 1 ? "item" : "items"}`].filter(Boolean).join(" + ");
+    return `${esc(run.request.extraction ?? "")} (${scopeText}) · ${esc(run.call.profile)} / ${esc(modelLabel(run.call.model, run.call.model_used))} · ${esc(when(run.call.started_at))} · ${seconds(run.call.duration_ms)} · ${run.entries.length} ${NOUN[this.kind]}${run.entries.length === 1 ? "" : "s"}${off ? `, ${off} not used` : ""}${edited ? `, ${edited} edited` : ""}${run.rejected?.length ? `, <span class="warn-inline">${run.rejected.length} rejected</span>` : ""}`;
   }
 
   draw(body: HTMLElement) {
@@ -166,7 +199,7 @@ export class CurationStep implements Step {
         <span class="spacer"></span>
         <button id="rp-add">+ Add ${NOUN[this.kind]}…</button>
         <button id="rp-llm" class="primary" ${generating || !sources.length ? "disabled" : ""}>${generating ? "Generating…" : "Generate with LLM…"}</button></div>
-      <p class="hint">${isT ? "The reported results the reproduction should recompute." : "The analysis steps described in the paper, linked to input files (step 1) and to the targets they produce (step 2). Load steps (one per data file) and the final results step are added when the master script is created."}
+      <p class="hint">${isT ? "The reported results to check against the paper." : this.w.originalCode ? "Not used by the original-code verdict: the authors' scripts are configured in step 4 and run in step 6." : "Analysis steps from the paper, linked to inputs (step 1) and targets (step 2). Load and results-writing steps are added automatically when you create the master script."}
         ${view === "reader" ? `Each ${NOUN[this.kind]} sits next to the passage it comes from. Click sentences, figures or tables to mark them, then add a ${NOUN[this.kind]} or let the LLM read just those.` : "Rows from an LLM run are grouped under it."} Your changes to LLM entries are stored on top of the LLM's version and can be restored. Unticked ${NOUN[this.kind]}s are not used.</p>
       <datalist id="rp-input-names">${this.inputs.map((i) => `<option value="${esc(i.name)}">${esc(i.path)}</option>`).join("")}</datalist>
       ${view === "reader" ? `<div class="al-host"></div>` : `<table class="tbl-list rp-items"><thead><tr><th>Use</th><th>ID</th>${this.head().map((h) => `<th>${h}</th>`).join("")}<th></th></tr></thead>
@@ -291,25 +324,62 @@ export class CurationStep implements Step {
   /** All fields of one item, saved as they change (the same editors as the table). */
   private editDialog(r: Row) {
     const id = r.value.id;
-    const head = this.head();
-    const cells = this.cells(r.value, false);
+    const grid = (v: Item) => {
+      const head = this.head();
+      const cells = this.cells(v, false);
+      return head.map((h, i) => (cells[i] ? `<span class="edit-label">${esc(h)}</span><div>${cells[i]}</div>` : "")).join("");
+    };
     const dlg = modal("dlg-edit", `<h3>${this.kind === "targets" ? "Target" : "Step"} ${esc(id)}</h3>
-      <div class="edit-grid">${head.map((h, i) => (cells[i] ? `<span class="edit-label">${esc(h)}</span><div>${cells[i]}</div>` : "")).join("")}</div>
+      <div class="edit-grid">${grid(r.value)}</div>
       <p class="hint">Changes are saved as you make them${r.manual ? "" : "; ↺ restores the LLM's version"}.</p>
       <form method="dialog"><menu><button class="primary">Done</button></menu></form>`);
-    dlg.addEventListener("change", async (ev) => {
-      const el = ev.target as HTMLInputElement;
-      if (!el.dataset.f) return;
-      const now = this.find(id);
-      if (!now) return;
+    const box = dlg.querySelector<HTMLElement>(".edit-grid")!;
+    /** Rebuild the fields (a type change adds or drops some), keeping focus on the field that had it. */
+    const redraw = (v: Item) => {
+      const focused = (document.activeElement as HTMLElement | null)?.dataset?.f;
+      box.innerHTML = grid(v);
+      if (focused) box.querySelector<HTMLElement>(`[data-f="${focused}"]`)?.focus();
+    };
+    const save = async (patch: Record<string, unknown>, before: Item, saved?: { el: HTMLElement; raw: string }) => {
       try {
-        await pkg.patch(`/${this.kind}/${encodeURIComponent(id)}`, { [el.dataset.f]: this.parse(el.dataset.f, el.value.trim(), now.value) });
-        this.file = await pkg.get<CurationFile<Item>>(`/${this.kind}`, { view: "raw" });
+        await pkg.patch(`/${this.kind}/${encodeURIComponent(id)}`, patch);
+        await this.refresh();
       } catch (e) {
         showError(`Changing ${id}`, e);
       }
+      const now = this.find(id);
+      if (!now) return;
+      if (saved) this.syncControls(box, now.value, before, saved);
+      else redraw(now.value);
+    };
+    dlg.addEventListener("change", async (ev) => {
+      const el = ev.target as HTMLInputElement;
+      const field = el.dataset.f;
+      const now = this.find(id);
+      if (!field || !now) return;
+      if (field === "type") {
+        const patch = await this.typePatch(now.value as Target, el.value);
+        return patch ? save(patch, now.value) : redraw(now.value); // cancelled: show the stored type again
+      }
+      const raw = el.value.trim();
+      await save({ [field]: this.parse(field, raw, now.value) }, now.value, { el, raw });
+    });
+    box.addEventListener("click", async (ev) => {
+      const b = (ev.target as HTMLElement).closest<HTMLButtonElement>("button[data-act=rows]");
+      const now = this.find(id);
+      if (!b || !now) return;
+      const rows = await expectedDialog("table", id, now.value as Target);
+      if (rows !== undefined) await save({ expected: rows }, now.value);
     });
     dlg.addEventListener("close", () => this.w.render());
+  }
+
+  /** A type change, with an expected value that fits the new type (asked for; none for a figure), as one patch.
+   * Undefined when the user cancels. */
+  private async typePatch(t: Target, type: string): Promise<Record<string, unknown> | undefined> {
+    if (type === t.type) return undefined;
+    const expected = await expectedDialog(type, t.id, t);
+    return expected === undefined ? undefined : { type, expected };
   }
 
   private find(id: string): Row | undefined {
@@ -325,17 +395,24 @@ export class CurationStep implements Step {
       const r = tr && this.find(tr.dataset.id!);
       if (!tr || !r) return;
       const id = r.value.id;
-      const patch = el.dataset.act === "toggle" ? { disabled: !el.checked } : el.dataset.f ? { [el.dataset.f]: this.parse(el.dataset.f, el.value.trim(), r.value) } : undefined;
+      const raw = el.value.trim();
+      let patch: Record<string, unknown> | undefined;
+      if (el.dataset.act === "toggle") patch = { disabled: !el.checked };
+      else if (el.dataset.f === "type") {
+        patch = await this.typePatch(r.value as Target, el.value);
+        if (!patch) return this.w.draw(); // cancelled: show the stored type again
+      } else if (el.dataset.f) patch = { [el.dataset.f]: this.parse(el.dataset.f, raw, r.value) };
       if (!patch) return;
       try {
         await pkg.patch(`${P}/${encodeURIComponent(id)}`, patch);
-        this.file = await pkg.get<CurationFile<Item>>(P, { view: "raw" });
+        await this.refresh();
         // Redraw only for changes that alter the row's layout; otherwise keep focus on the next field.
         if (el.dataset.act === "toggle" || el.dataset.f === "type") return this.w.draw();
         const now = this.find(id);
         if (now) {
           tr.querySelector(".rp-id")!.innerHTML = this.idCell(now);
           tr.querySelector(".rp-row-actions")!.innerHTML = this.rowActions(now);
+          this.syncControls(tr, now.value, r.value, { el, raw });
         }
       } catch (e) {
         showError(`Changing ${id}`, e);
@@ -362,6 +439,12 @@ export class CurationStep implements Step {
         if (act === "run-delete") return this.deleteRun(run, runId);
       }
       if (!id) return;
+      if (act === "rows") {
+        const r = this.find(id);
+        const rows = r && (await expectedDialog("table", id, r.value as Target));
+        if (rows !== undefined) return void this.w.busy("edit", `Changing ${id}`, () => pkg.patch(`${P}/${encodeURIComponent(id)}`, { expected: rows }));
+        return;
+      }
       if (act === "restore") return void this.w.busy("edit", `Restoring ${id}`, () => pkg.del(`${P}/${encodeURIComponent(id)}/edit`));
       if (act === "remove") return this.remove(id);
     });
@@ -398,9 +481,10 @@ export class CurationStep implements Step {
     const isT = this.kind === "targets";
     const fields = isT
       ? `<div class="form-row"><label>Type <select name="type"><option>number</option><option>categorical</option><option>table</option><option>figure</option></select></label>
-           <label>Expected <input name="expected" placeholder="as reported" /></label>
-           <label>Comparator <select name="comparator">${COMPARATORS.map((c) => `<option>${c}</option>`).join("")}</select></label>
-           <span class="hint">Precision comes from the printed number, including trailing zeroes.</span><label>Unit <input name="unit" size="6" /></label></div>
+           <label class="exp-value">Expected <input name="expected" placeholder="as reported" /></label>
+           <label class="exp-number">Comparator <select name="comparator">${COMPARATORS.map((c) => `<option>${c}</option>`).join("")}</select></label>
+           <span class="hint exp-number">Precision comes from the printed number, including trailing zeroes.</span><label>Unit <input name="unit" size="6" /></label></div>
+         <label class="exp-table" hidden>Rows <textarea name="rows" rows="5" class="mono" placeholder="${esc(TABLE_PLACEHOLDER)}"></textarea><span class="hint">${TABLE_HINT}</span></label>
          <label>Description <textarea name="description" rows="2" placeholder="self-contained: variable, model/test, subgroup" required></textarea></label>`
       : `<div class="form-row"><label>Kind <select name="kind"><option>analysis</option><option>transform</option></select></label>
            <label>Inputs <input name="inputs" list="rp-input-names" placeholder="input names, comma-separated" /></label>
@@ -415,6 +499,15 @@ export class CurationStep implements Step {
       <section class="picker"></section></div>
       <menu><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Add</button></menu></form>`);
     const form = dlg.querySelector("form")!;
+    const typeSel = form.querySelector<HTMLSelectElement>("[name=type]");
+    // The value fields that fit the chosen type: a number (with comparator), text, table rows, or none for a figure.
+    const showType = () => {
+      const type = typeSel!.value;
+      form.querySelectorAll<HTMLElement>(".exp-value").forEach((x) => (x.hidden = type === "table" || type === "figure"));
+      form.querySelectorAll<HTMLElement>(".exp-number").forEach((x) => (x.hidden = type !== "number"));
+      form.querySelector<HTMLElement>(".exp-table")!.hidden = type !== "table";
+    };
+    typeSel?.addEventListener("change", showType);
     // `picker` is filled in once the text source has loaded; the handlers below are attached before that.
     let picker: Awaited<ReturnType<CurationStep["sourcePicker"]>> | undefined;
     form.addEventListener("submit", async (e) => {
@@ -427,10 +520,16 @@ export class CurationStep implements Step {
       const body: Record<string, unknown> = { refs, unreferenced: unref || undefined, note: v("note") || undefined };
       if (isT) {
         const type = v("type");
+        let expected: unknown;
+        try {
+          expected = type === "table" ? parseTableRows((form.elements.namedItem("rows") as HTMLTextAreaElement).value) : type === "figure" ? undefined : v("expected") || undefined;
+        } catch (err) {
+          return showError(`Adding the ${NOUN[this.kind]}`, err);
+        }
         Object.assign(body, {
           type,
           description: v("description"),
-          expected: v("expected") || undefined,
+          expected,
           comparator: type === "number" && v("comparator") !== "=" ? v("comparator") : undefined,
           unit: v("unit") || undefined,
         });
@@ -460,9 +559,9 @@ export class CurationStep implements Step {
     const dlg = modal("dlg-wide", `<form method="dialog"><h3>Generate ${NOUN[this.kind]}s with an LLM</h3>
       <div class="grid2"><section class="picker"></section>
       <section>
-        <p class="hint">${isT ? "The LLM reads the marked part of the text source (nothing marked: the whole document) and returns one target per reported result, with references to the sentences, tables and figures it comes from." : "The LLM turns the marked methods text (nothing marked: the whole document) into ordered analysis steps, linked to the input files of step 2 and the targets of step 3."}</p>
+        <p class="hint">${isT ? "The LLM reads the marked part of the text source (nothing marked: the whole document) and returns one target per reported result, with references to the sentences, tables and figures it comes from." : "The LLM turns the marked methods text (nothing marked: the whole document) into ordered analysis steps, linked to the input files of step 1 and the targets of step 2."}</p>
         <label>LLM profile <select name="profile">${this.profiles.map((p) => `<option value="${esc(p.name)}" ${p.name === defaultProfile ? "selected" : ""}>${esc(p.name)}: ${esc(p.model || "default model")}${p.effort ? `, effort ${esc(p.effort)}` : ""}</option>`).join("")}</select></label>
-        <label class="model-row" hidden>Model <select name="model"><option value="">(the CLI's default)</option></select></label>
+        <label class="model-row" hidden>Model <select name="model"><option value="">(profile default)</option></select></label>
         <p class="hint model-notice"></p>
         <div class="claude-login" hidden><p class="hint"><span class="cli-name">Claude Code</span> is installed but not signed in.</p><button type="button" id="claude-login">Log in…</button><p class="hint login-msg"></p></div>
         <p class="hint">Command (configured in the backend): <code class="argv"></code></p><p class="hint availability"></p>
@@ -495,7 +594,7 @@ export class CurationStep implements Step {
         a.push(x);
         byProv.set(x.provider, a);
       }
-      modelSel.innerHTML = `<option value="">(the CLI's default)</option>${[...byProv.entries()]
+      modelSel.innerHTML = `<option value="">(profile default)</option>${[...byProv.entries()]
         .map(([p, arr]) => `<optgroup label="${esc(p)}">${arr.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}</optgroup>`)
         .join("")}`;
       modelRow.hidden = false;
@@ -566,7 +665,7 @@ function callDetails(run: LlmRun<Item>, kind: Kind) {
   modal("dlg-wide", `<h3>LLM ${esc(run.id)} · ${esc(kind)}</h3>
     <div class="kv">
       <span>Text source</span><span><code>${esc(run.request.extraction ?? "")}</code> · scope: ${esc(!scope || (!scope.sections?.length && !scope.items?.length) ? "whole document" : [...(scope.sections ?? []), ...(scope.items ?? [])].join(", "))}</span>
-      <span>Profile</span><span>${esc(c.profile)} · model ${esc(c.model_used || c.model || "default")}${c.model_used && c.model_used !== c.model ? ` (asked for ${esc(c.model || "the CLI's default")})` : ""} · effort ${esc(c.effort || "default")}</span>
+      <span>Profile</span><span>${esc(c.profile)} · ${esc(modelLabel(c.model, c.model_used))} · effort ${esc(c.effort || "default")}</span>
       <span>Command</span><code>${esc(commandLine(c.argv))}</code>
       <span>When</span><span>${esc(when(c.started_at))} · ${seconds(c.duration_ms)} · exit ${c.exit_code ?? "?"}</span>
       <span>Prompt</span><span>${c.template} template${c.instructions ? ` + instructions: ${esc(c.instructions)}` : ""}${c.output_schema ? ` · structured output (${esc(c.output_schema)})` : ""}</span>
@@ -575,4 +674,98 @@ function callDetails(run: LlmRun<Item>, kind: Kind) {
     <h4>Answer</h4><textarea class="mono big" readonly>${esc(c.output)}</textarea>
     ${run.rejected?.length ? `<h4>Rejected items</h4>${rejectedHtml(run)}` : ""}
     <form method="dialog"><menu><button class="primary">Close</button></menu></form>`);
+}
+
+const tableSize = (t: Target) => `${(t.expected as string[][] | null)?.length ?? 0}×${(t.expected as string[][] | null)?.[0]?.length ?? 0}`;
+
+const TABLE_HINT = "One row per line. Separate cells with tabs (paste from a spreadsheet), | or commas; with commas, quote a cell that contains one (\"1,234\").";
+const TABLE_PLACEHOLDER = "Model\tb\tp\nA\t0.52\t< .001";
+
+/** Table rows typed or pasted as text: one row per line (blank lines skipped, while tab-separated rows of empty cells
+ * are kept), cells split on tabs if there are any, else on unquoted |, else on commas (CSV quoting, so "1,234" stays
+ * one cell). Cells are trimmed. */
+export function parseTableRows(text: string): string[][] {
+  const raw = text.split(/\r\n?|\n/);
+  const hasTab = raw.some((l) => l.includes("\t"));
+  const lines = raw.filter((l) => l.trim() || (hasTab && l.includes("\t")));
+  const sep = hasTab ? "\t" : lines.some(hasUnquotedPipe) ? "|" : ",";
+  const rows = lines
+    .filter((l) => !(sep === "|" && /^[\s|:]*-[\s|:-]*$/.test(l))) // a Markdown header rule
+    .map((l) => (sep === "," ? csvCells(l) : (sep === "|" ? l.trim().replace(/^\|/, "").replace(/\|$/, "") : l).split(sep)).map((c) => c.trim()));
+  if (!rows.some((row) => row.some(Boolean))) throw new Error(`A table target needs at least one non-blank cell. ${TABLE_HINT}`);
+  return rows;
+}
+
+function hasUnquotedPipe(line: string): boolean {
+  let quoted = false;
+  let cellStart = true;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quoted) {
+      if (ch === '"' && line[i + 1] === '"') i++;
+      else if (ch === '"') quoted = false;
+    } else if (ch === '"' && cellStart) quoted = true;
+    else if (ch === "|") return true;
+    else if (ch === ",") cellStart = true;
+    else if (ch.trim()) cellStart = false;
+  }
+  return false;
+}
+
+function csvCells(line: string): string[] {
+  const out: string[] = [];
+  let cell = "";
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quoted) {
+      if (ch === '"' && line[i + 1] === '"') (cell += '"'), i++;
+      else if (ch === '"') quoted = false;
+      else cell += ch;
+    } else if (ch === '"' && !cell.trim()) (quoted = true), (cell = "");
+    else if (ch === ",") out.push(cell), (cell = "");
+    else cell += ch;
+  }
+  if (quoted) throw new Error("Unclosed quoted cell in table row.");
+  out.push(cell);
+  return out;
+}
+
+const csvQuote = (c: string) => (c === "" || /[,"|]/.test(c) ? `"${c.replace(/"/g, '""')}"` : c);
+
+/** Rows as editable text: tab-separated when multi-column, or CSV-quoted single-column lines so round-tripping
+ * preserves commas, pipes, quotes and empty rows. */
+export const tableText = (rows: string[][]) =>
+  rows.some((r) => r.length > 1) ? rows.map((r) => r.join("\t")).join("\n") : rows.map((r) => csvQuote(r[0] ?? "")).join("\n");
+
+/** Ask for a target's expected value in the form its type takes: the number as printed (with an operator if the paper
+ * states a bound), text, or table rows; a figure has none (null, without asking). Undefined when cancelled. */
+function expectedDialog(type: string, id: string, t: Target): Promise<unknown> {
+  if (type === "figure") return Promise.resolve(null);
+  const table = type === "table";
+  const bound = type === "number" && t.type === "number" && t.comparator && t.comparator !== "=" ? `${t.comparator} ` : "";
+  const initial = table ? (Array.isArray(t.expected) ? tableText(t.expected) : "") : Array.isArray(t.expected) ? "" : `${bound}${t.printed ?? t.expected ?? ""}`;
+  const hint = table ? TABLE_HINT : type === "number" ? "The number as printed, with its trailing zeroes (they set the precision) and an operator if the paper states a bound, e.g. < .001." : "The result as the paper states it.";
+  return new Promise((resolve) => {
+    let result: unknown;
+    const dlg = modal("dlg-confirm", `<form method="dialog"><h3>${esc(id)}: expected ${esc(type === "categorical" ? "text" : type === "table" ? "table" : "number")}</h3>
+      <p class="hint">${esc(hint)}</p>
+      ${table ? `<textarea name="v" rows="8" cols="50" class="mono" placeholder="${esc(TABLE_PLACEHOLDER)}">${esc(initial)}</textarea>` : `<input name="v" value="${esc(initial)}" size="30" />`}
+      <p class="warn-inline err"></p>
+      <menu><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Save</button></menu></form>`);
+    const form = dlg.querySelector("form")!;
+    form.addEventListener("submit", (e) => {
+      if ((e.submitter as HTMLButtonElement | null)?.value !== "ok") return;
+      const raw = (form.elements.namedItem("v") as HTMLInputElement).value;
+      try {
+        if (table) result = parseTableRows(raw);
+        else if (raw.trim()) result = raw.trim();
+        else throw new Error(type === "number" ? "Enter the number as printed." : "Enter the expected text.");
+      } catch (err) {
+        e.preventDefault();
+        form.querySelector(".err")!.textContent = (err as Error).message;
+      }
+    });
+    dlg.addEventListener("close", () => resolve(result));
+  });
 }

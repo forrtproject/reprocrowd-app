@@ -1,7 +1,7 @@
 """Comparison of reproduced results (outputs/results.json) with the targets (results_schema.json)."""
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 from datetime import datetime
 from .curation import Ref
 
@@ -10,9 +10,11 @@ from pydantic import Field
 from .common import Model
 
 Status = Literal["match", "within", "deviation", "missing", "figure", "unparsable"]
-# /3 (current): decimal reading of reproduced values; a tie matches either neighbour.
+# /4 (current): omitted numbers in tables are missing; undeclared fractions for % targets are not comparable;
+# no relative tolerance for bounds and likelihood-based criteria.
+# /3: decimal reading of reproduced values; a tie matches either neighbour.
 # /2 (recorded by earlier reports): exact binary value, half-even rounding.
-Policy = Literal["reprocrowd-compare/3", "reprocrowd-compare/2"]
+Policy = Literal["reprocrowd-compare/4", "reprocrowd-compare/3", "reprocrowd-compare/2"]
 RoundingMode = Literal["either_direction_at_ties", "half_even_exact_binary"]
 STATUS_LABEL: dict[str, str] = {
     "match": "✓ match",
@@ -25,8 +27,8 @@ STATUS_LABEL: dict[str, str] = {
 
 
 class CompareSettings(Model):
-    rounding: Literal["reported"] | int = Field(default="reported", description='"reported": round to the decimals printed in the paper; or a number of decimals (0–10)')
-    threshold: float = Field(default=5, ge=0, description="deviation in % up to which a numeric result counts as within tolerance")
+    rounding: Literal["reported"] | Annotated[int, Field(strict=True, ge=0, le=10)] = Field(default="reported", description='"reported": round to the decimals printed in the paper; or a number of decimals (0–10)')
+    threshold: float = Field(default=5, ge=0, allow_inf_nan=False, strict=True, description="deviation in % up to which a numeric result counts as within tolerance")
 
 
 class Cell(Model):
@@ -60,7 +62,7 @@ class ComparisonBasis(Model):
     results_sha256: str
     results_schema_sha256: str
     created_at: datetime
-    policy: Policy = "reprocrowd-compare/3"
+    policy: Policy = "reprocrowd-compare/4"
 
 
 class Comparison(Model):

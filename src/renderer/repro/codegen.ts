@@ -1,4 +1,4 @@
-// Step 6: code generation. Either in the user's own editor (the package folder plus AGENT_PROMPT.md), or by the
+// Step 5: code generation. Either in the user's own editor (the package folder plus AGENT_PROMPT.md), or by the
 // backend's headless coding agent as a job: its messages and tool calls stream in while it works, the package's
 // files are listed (most recently changed first) with the TODO(LLM) markers left.
 import { CLI_LABELS, cliModel, cliOf, host, pkg, modelCompatible, RESTRICTION_LABELS } from "../api";
@@ -7,6 +7,18 @@ import type { AgentProfile, FileEntry, PromptPreview, ScriptState } from "../typ
 import { commandLine, esc, modal, showError, showPrompt, sizeText, when } from "../util";
 import { appendEvents, JobFollower, statusBadge } from "./jobs";
 import type { Step, Wizard } from "./wizard";
+
+export function agentModelOptions(models: LlmModels | undefined, profile: AgentProfile | undefined) {
+  const byProvider = new Map<string, LlmModel[]>();
+  for (const model of models?.available ?? []) {
+    if (models?.disabled.includes(model.id) || !modelCompatible(model, profile?.argv)) continue;
+    const group = byProvider.get(model.provider) ?? [];
+    group.push(model);
+    byProvider.set(model.provider, group);
+  }
+  return `<option value="">(profile default)</option>${[...byProvider].map(([provider, group]) =>
+    `<optgroup label="${esc(provider)}">${group.map((model) => `<option value="${esc(model.id)}">${esc(model.name)}</option>`).join("")}</optgroup>`).join("")}`;
+}
 
 export class CodegenStep implements Step {
   title = "Code generation";
@@ -51,22 +63,22 @@ export class CodegenStep implements Step {
     <div class="cols cols-codegen">
       <section class="card col-flex">
         <h3>Implement the master script</h3>
-        ${ready ? "" : `<p class="warn">Create the master script in step 5 first.</p>`}
+        ${ready ? "" : `<p class="warn">Create the master script in step 4 first.</p>`}
         <div class="gen-row">
-          <div><b>Your own editor</b><div class="hint">Opens the package folder in your code editor. AGENT_PROMPT.md tells a coding agent there what to implement; copy it into the agent's chat.</div></div>
+          <div><b>Your own editor</b><div class="hint">External editors can read the whole folder, including author scripts. Use a data-only package for independent work outside ReproCrowd.</div></div>
           <button id="rp-editor" ${ready ? "" : "disabled"}>Open in editor</button>
           <button id="rp-copy" ${ready ? "" : "disabled"}>Copy agent prompt</button>
         </div>
         <div class="gen-row gen-agent">
-          <div><b>Headless coding agent</b><div class="hint">Runs in the package folder without interaction and implements the TODO(LLM): markers. The package is committed to git before and after.</div>
+          <div><b>Headless coding agent</b><div class="hint">Implements the script using selected data and supporting files. Author scripts and archive containers are excluded even when execution is enabled.</div>
             <div class="form-row">
               <label>Profile <select id="rp-profile" ${running ? "disabled" : ""}>${this.profiles.map((p) => `<option value="${esc(p.name)}" ${p === profile ? "selected" : ""}>${esc(p.name)}: ${esc(p.model || "default")}${p.effort ? `, ${esc(p.effort)}` : ""}</option>`).join("")}</select></label>
-              <label>Model <select id="rp-model" ${running ? "disabled" : ""}><option value="">(the CLI's default)</option></select></label>
-              <label class="inline" title="${esc(profile?.exec_tools.join(", ") ?? "")}"><input type="checkbox" id="rp-exec" ${st.allowExec ? "checked" : ""} ${running || unsupported ? "disabled" : ""} /> let it run the analysis (R, Python, Snakemake)</label>
+              <label>Model <select id="rp-model" ${running ? "disabled" : ""}><option value="">(profile default)</option></select></label>
+              <label class="inline" title="${esc(profile?.exec_tools.join(", ") ?? "")}"><input type="checkbox" id="rp-exec" ${st.allowExec ? "checked" : ""} ${running || unsupported ? "disabled" : ""} /> Allow running the analysis (R, Python, Snakemake)</label>
             </div>
-            <p class="hint">${unsupported ? "This profile cannot run editing-only: with execution allowed, the agent can edit files and run commands in the package folder. A Codex or OpenCode profile saved before no-analysis settings existed regains it when its preset is re-applied in Settings." : profile ? `Without “let it run the analysis”: ${RESTRICTION_LABELS[profile.exec_restriction] ?? profile.exec_restriction}.` : ""}${profile?.available === false ? " The executable was not found; install it or update the command in Settings." : ""}</p>
+            <p class="hint">${unsupported ? "This profile does not support editing-only mode (re-apply its preset in Settings → Backend if it is an older profile). With execution enabled, the agent can edit files and run commands." : profile ? `When unticked: ${RESTRICTION_LABELS[profile.exec_restriction] ?? profile.exec_restriction}.` : ""}${profile?.available === false ? " Executable not found; install it or update the command in Settings → Backend." : ""}</p>
             ${this.models?.needsLogin?.includes(cliOf(profile?.argv) as LlmModel["cli"]) ? `<p class="hint warn-inline">${esc(CLI_LABELS[cliOf(profile?.argv)] ?? cliOf(profile?.argv))} is installed but not signed in. <button id="rp-login" type="button">Log in…</button> <button id="rp-login-check" type="button">Check again</button></p>` : ""}
-            ${unsupported && !st.allowExec ? `<button id="rp-allow-exec" type="button">Let the agent run the analysis</button>` : ""}
+            ${unsupported && !st.allowExec ? `<button id="rp-allow-exec" type="button">Allow running the analysis</button>` : ""}
             <div class="form-row"><button id="rp-prompt" ${ready ? "" : "disabled"}>Show prompt</button></div>
             <label>Extra instructions <textarea id="rp-instr" rows="2" ${running ? "disabled" : ""} placeholder="optional">${esc(st.agentInstructions)}</textarea></label>
           </div>
@@ -74,7 +86,7 @@ export class CodegenStep implements Step {
           <button id="rp-stop" ${running ? "" : "disabled"}>Stop</button>
         </div>
         <div class="log-head"><h4>Agent activity</h4><span class="muted small">${j ? `${statusBadge(j)} · started ${esc(when(j.created_at))}` : ""}</span></div>
-        ${res ? `<p class="small">${res.todo.remaining ? `<span class="warn-inline">${res.todo.remaining} TODO(LLM) markers left</span>` : `<span class="ok">✓ all TODO(LLM) markers implemented</span>`} · ${res.changed_files.length} files changed${res.commit_after ? ` · commit <code>${esc(res.commit_after.slice(0, 10))}</code>` : ""}${res.git_note ? ` · ${esc(res.git_note)}` : ""}</p>` : ""}
+        ${res ? `<p class="small">${res.todo.remaining ? `<span class="warn-inline">${res.todo.remaining} TODO(LLM) ${res.todo.remaining === 1 ? "marker" : "markers"} left</span>` : `<span class="ok">✓ all TODO(LLM) markers implemented</span>`} · ${res.changed_files.length} ${res.changed_files.length === 1 ? "file" : "files"} changed${res.commit_after ? ` · commit <code>${esc(res.commit_after.slice(0, 10))}</code>` : ""}${res.git_note ? ` · ${esc(res.git_note)}` : ""}</p>` : ""}
         ${j?.error ? `<p class="warn">${esc(j.error)}</p>` : ""}
         ${j ? "" : `<p class="muted">No agent run yet.</p>`}
         <ul id="rp-events" class="events" ${j ? "" : "hidden"}></ul>
@@ -98,15 +110,7 @@ export class CodegenStep implements Step {
     const fillModels = () => {
       const m = this.models;
       if (!m) return;
-      const byProv = new Map<string, LlmModel[]>();
-      for (const x of m.available) if (!m.disabled.includes(x.id) && modelCompatible(x, this.profiles.find((p) => p.name === prof.value)?.argv)) {
-        const a = byProv.get(x.provider) ?? [];
-        a.push(x);
-        byProv.set(x.provider, a);
-      }
-      modelSel.innerHTML = `<option value="">(the CLI's default)</option>${[...byProv.entries()]
-        .map(([p, arr]) => `<optgroup label="${esc(p)}">${arr.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}</optgroup>`)
-        .join("")}`;
+      modelSel.innerHTML = agentModelOptions(m, this.profiles.find((p) => p.name === prof.value));
       if (st.agentModel && [...modelSel.options].some((x) => x.value === st.agentModel)) modelSel.value = st.agentModel;
       else if (st.agentModel) {
         st.agentModel = "";
@@ -141,7 +145,7 @@ export class CodegenStep implements Step {
           instructions: body.querySelector<HTMLTextAreaElement>("#rp-instr")!.value.trim(),
           model: st.agentModel ? cliModel(st.agentModel) : undefined,
         }),
-        st.allowExec,
+        st.allowExec ? "none: the agent may run the analysis" : undefined,
       ),
     );
     body.querySelector("#rp-gen")!.addEventListener("click", () => this.start());
@@ -174,7 +178,7 @@ export class CodegenStep implements Step {
       await navigator.clipboard.writeText(prompt);
       this.w.setStatus("Agent prompt copied; paste it into the coding agent in your editor.");
     } catch {
-      const dlg = modal("dlg-wide", `<h3>Agent prompt</h3><p class="hint">Copying to the clipboard failed; the prompt is selected below, press Ctrl+C.</p><textarea class="mono big" readonly>${esc(prompt)}</textarea><form method="dialog"><menu><button class="primary">Close</button></menu></form>`);
+      const dlg = modal("dlg-wide", `<h3>Agent prompt</h3><p class="hint">Could not copy automatically. The prompt is selected below: press Ctrl+C (⌘C on macOS).</p><textarea class="mono big" readonly>${esc(prompt)}</textarea><form method="dialog"><menu><button class="primary">Close</button></menu></form>`);
       dlg.querySelector("textarea")!.select();
     }
   }
@@ -219,5 +223,19 @@ export class CodegenStep implements Step {
     this.w.app.save();
     await this.w.busy("codegen-start", "Starting the coding agent", () => this.job.start(request));
     this.w.repoll();
+  }
+}
+
+export class LookupMappingsStep implements Step {
+  title = "Lookup mappings";
+
+  async load() {}
+
+  draw(body: HTMLElement) {
+    body.innerHTML = `<section class="card">
+      <h3>Lookup mappings</h3>
+      <p>In step 6, ReproCrowd runs the authors' scripts and reads each frozen target from their outputs using the mappings in <code>original_code.json</code>.</p>
+      <p class="hint">Edit mappings or run the coding assistant in step 4 (Original code), then continue to step 6.</p>
+    </section>`;
   }
 }

@@ -1,0 +1,11 @@
+local({
+  fields <- c("RC_R_SCRIPT", "RC_R_NONCE", "RC_R_SENTINEL")
+  args <- Sys.getenv(fields, unset = NA_character_)
+  if (all(is.na(args))) args <- setNames(commandArgs(trailingOnly = TRUE), fields)
+  stopifnot(!anyNA(args))
+  Sys.unsetenv(fields)
+  source(args[["RC_R_SCRIPT"]], local = new.env(parent = globalenv()), echo = FALSE, print.eval = TRUE)
+  tmp <- tempfile("rc-sentinel-", tmpdir = dirname(args[["RC_R_SENTINEL"]]))
+  base::writeLines(args[["RC_R_NONCE"]], tmp, useBytes = TRUE)
+  if (!base::file.rename(tmp, args[["RC_R_SENTINEL"]])) stop("Could not write sentinel.", call. = FALSE)
+})

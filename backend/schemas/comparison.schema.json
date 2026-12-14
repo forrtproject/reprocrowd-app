@@ -254,6 +254,8 @@
               "type": "string"
             },
             {
+              "maximum": 10,
+              "minimum": 0,
               "type": "integer"
             }
           ],
@@ -289,8 +291,9 @@
           "type": "string"
         },
         "policy": {
-          "default": "reprocrowd-compare/3",
+          "default": "reprocrowd-compare/4",
           "enum": [
+            "reprocrowd-compare/4",
             "reprocrowd-compare/3",
             "reprocrowd-compare/2"
           ],
@@ -336,6 +339,7 @@
       "anyOf": [
         {
           "enum": [
+            "reprocrowd-compare/4",
             "reprocrowd-compare/3",
             "reprocrowd-compare/2"
           ],

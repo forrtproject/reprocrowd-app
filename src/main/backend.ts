@@ -2,21 +2,23 @@
 // port with a random bearer token, and stopped when the app quits. Nothing else can use it without the token.
 //
 // Which backend runs, in order:
-//   1. Settings → Advanced → start command, if set ({host}, {port} filled in)
+//   1. Settings → Backend → Advanced: start command, if set ({host}, {port} filled in)
 //   2. the bundled Python runtime with reprocrowd installed (resources/backend, made by scripts/bundle-backend.mjs)
 //   3. in a development checkout: `uv run --project backend python -m reprocrowd serve`
 //
 // Its config (REPROCROWD_CONFIG) is written at every start from the user's part (userData/backend.toml: LLM and
 // agent profiles, OpenAlex, run limits; editable in Settings) and the app's part ([server], no package
-// database, the Zenodo choices from Settings).
+// database, the Zenodo choices from Settings, and [converters.docling] argv for the app's own Docling install unless
+// the user's part sets it).
 import { app } from "electron";
 import { ChildProcess, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import { applyProfileChange, replaceProfile, configuredProfiles, type ProfileKind, type Profile } from "./profiles";
+import { applyProfileChange, replaceDependencyInstallScope, replaceProfile, replaceSandboxEnforcement, configuredProfiles, type ProfileKind, type Profile } from "./profiles";
 import { parse, stringify } from "smol-toml";
+import * as docling from "./docling";
 import { searchPath, splitCommand, which } from "./processes";
 import { loadSettings, userData } from "./settings";
 
@@ -77,8 +79,9 @@ function stopStale() {
   }
 }
 
-export const DEFAULT_USER_CONFIG = `# ReproCrowd backend configuration (the part you can change). The app adds [server], and the Zenodo
-# choices from Settings, when it starts the backend. Saving here restarts the backend.
+export const DEFAULT_USER_CONFIG = `# ReproCrowd backend configuration (the part you can change). The app adds [server], the Zenodo
+# choices from Settings and (unless set here) [converters.docling] argv, when it starts the backend. Saving here
+# restarts the backend.
 
 [openalex]
 api_key = ""               # needed for OpenAlex cached content (PDF, GROBID TEI)
@@ -96,6 +99,8 @@ license = "cc-by-4.0"
 # Runs of the master script (the template's command, in your environment: R, Python, …).
 [run]
 timeout_s = 7200
+enforce_sandbox = true
+dependency_install_scope = "isolated"   # original code: "isolated" (a library in the package folder) or "global" (your own R and Python libraries)
 
 [llm]
 default_profile = "claude"
@@ -186,6 +191,16 @@ timeout_s = 7200
 events = "codex-json"
 `;
 
+/** Whether the user's backend configuration sets the Docling command itself ([converters.docling] argv): then the app's
+ * own install isn't used. */
+export function doclingConfiguredByUser(): boolean {
+  try {
+    return (parse(readUserConfig()) as any).converters?.docling?.argv !== undefined;
+  } catch {
+    return false;
+  }
+}
+
 export function readUserConfig(): string {
   const f = userConfigFile();
   if (!fs.existsSync(f)) {
@@ -198,7 +213,7 @@ export function readUserConfig(): string {
 }
 
 /** Check and save the user's part of the config; the caller restarts the backend. */
-export function writeUserConfig(text: string) {
+function writeUserConfig(text: string) {
   const user = parse(text) as Record<string, any>;
   for (const k of ["server", "database"]) if (k in user) throw new Error(`[${k}] is set by the app; remove it from the backend configuration.`);
   fs.writeFileSync(userConfigFile(), text, { mode: 0o600 }); // it may hold API keys (OpenAlex)
@@ -228,7 +243,7 @@ function launch(host: string, port: number): { argv: string[]; kind: BackendStat
     const uv = which("uv");
     if (uv) return { argv: [uv, "run", "--project", devProject(), "python", ...serve], kind: "development", env: {} };
   }
-  throw new Error("No ReproCrowd backend found: this build has no bundled backend, and there is no backend/ source with uv to run it. Set a start command in Settings → Advanced.");
+  throw new Error("No ReproCrowd backend found: this build has no bundled backend, and there is no backend/ source with uv to run it. Set a start command in Settings → Backend → Advanced: start command.");
 }
 
 function freePort(): Promise<number> {
@@ -256,6 +271,9 @@ function writeConfig(port: number, token: string) {
   // The OpenCode profile is the model-capable profile the "LLM models" feature relies on; keep it present even if the
   // user's config was written by an older version or edited to drop it.
   if (!profiles.opencode) profiles.opencode = { argv: ["opencode", "run", "--format", "json", "-m", "{model}", "--variant", "{effort}"], output: "opencode-json", model: "", effort: "", timeout_s: 1800 };
+  // Docling: the app's own install (made on request), unless the user configured it or has a docling command.
+  const converters = (user.converters ?? {}) as Record<string, any>;
+  const doclingArgv = converters.docling?.argv !== undefined ? undefined : docling.converterArgv();
   const agent = (user.agent ?? {}) as Record<string, any>;
   const agentProfiles = { ...((agent.profiles ?? {}) as Record<string, any>) };
   // Same for the headless coding agent: keep an OpenCode profile so the agent can use the user's OpenCode models.
@@ -265,6 +283,7 @@ function writeConfig(port: number, token: string) {
     ...user,
     llm: { ...llm, profiles },
     agent: { ...agent, profiles: agentProfiles },
+    ...(doclingArgv ? { converters: { ...converters, docling: { ...(converters.docling ?? {}), argv: doclingArgv } } } : {}),
     server: { host: "127.0.0.1", port, token, registry: path.join(userData(), "registry.json"), allowed_roots: [] },
     database: { url: "" },
     zenodo: { ...(user.zenodo ?? {}), sandbox: s.zenodo.sandbox, community: s.zenodo.community, token: "" },
@@ -424,12 +443,45 @@ export async function saveProfile(kind: ProfileKind, name: string, profile: Prof
   const previous = readUserConfig();
   const next = replaceProfile(previous, kind, name, profile);
   await confirm?.(previous, next);
-  return applyProfileChange(previous, next, {
+  return saveConfigChange(previous, next, "profile");
+}
+
+export async function saveSandboxEnforcement(enforce: boolean): Promise<string> {
+  const previous = readUserConfig();
+  const next = replaceSandboxEnforcement(previous, enforce);
+  if (previous === next) return previous;
+  return saveConfigChange(previous, next, "sandbox setting");
+}
+
+export async function saveDependencyInstallScope(scope: Parameters<typeof replaceDependencyInstallScope>[1]): Promise<string> {
+  const previous = readUserConfig();
+  const next = replaceDependencyInstallScope(previous, scope);
+  if (previous === next) return previous;
+  return saveConfigChange(previous, next, "package install location");
+}
+
+export async function saveRawConfig(previous: string, next: string): Promise<void> {
+  await saveConfigChange(previous, next, "configuration");
+}
+
+let configChangePending = false;
+async function withConfigChange<T>(previous: string, change: () => Promise<T>): Promise<T> {
+  if (configChangePending || readUserConfig() !== previous) throw new Error("The backend configuration changed. Reopen Settings and try again.");
+  configChangePending = true;
+  try {
+    return await change();
+  } finally {
+    configChangePending = false;
+  }
+}
+
+function saveConfigChange(previous: string, next: string, subject: string) {
+  return withConfigChange(previous, () => applyProfileChange(previous, next, {
     backup(text) {
       const backup = userConfigFile() + ".bak";
       if (!fs.existsSync(backup)) fs.writeFileSync(backup, text, { mode: 0o600 });
     },
     write: writeUserConfig,
     restart,
-  });
+  }, subject));
 }

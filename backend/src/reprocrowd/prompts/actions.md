@@ -1,6 +1,6 @@
 Turn the following excerpts of a scholarly paper's methods into an ordered list of ACTIONS (analysis steps) for a computational reproduction.
 
-Every sentence, figure and table has an id in square brackets. Each action must cite the id(s) it implements in "refs".
+Every sentence, figure, and table has an ID in square brackets. Each action must cite the IDs it implements in "refs".
 
 Available input files (cite them by name in "inputs"):
 $inputs

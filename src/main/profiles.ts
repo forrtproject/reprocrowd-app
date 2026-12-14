@@ -1,6 +1,6 @@
 // Pure validation/serialization for the trusted local profile editor. No IPC or process access here.
 import { isDeepStrictEqual } from "node:util";
-import { parse, stringify } from "smol-toml";
+import { parse, stringify, type TomlTable } from "smol-toml";
 
 export type ProfileKind = "llm" | "agent";
 export type Profile = {
@@ -85,17 +85,69 @@ export function configuredProfiles(text: string): Record<ProfileKind, Record<str
   return { llm: group("llm"), agent: group("agent") };
 }
 
+export function replaceSandboxEnforcement(text: string, enforce: boolean): string {
+  if (typeof enforce !== "boolean") throw new Error("Sandbox enforcement must be true or false.");
+  return replaceRunSetting(text, "enforce_sandbox", enforce, /(?:true|false)\b/, "sandbox enforcement");
+}
+
+export function replaceDependencyInstallScope(text: string, scope: "isolated" | "global"): string {
+  if (scope !== "isolated" && scope !== "global") throw new Error('Package install location must be "isolated" or "global".');
+  const stringValue = /(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*')/;
+  return replaceRunSetting(text, "dependency_install_scope", scope, stringValue, "package install location");
+}
+
+/** Change one value in place. Verify each candidate against the parsed TOML. */
+function replaceRunSetting(text: string, key: string, value: string | boolean, literal: RegExp, label: string): string {
+  const expected = parse(text);
+  const run = expected.run ?? (expected.run = Object.create(null) as TomlTable);
+  if (typeof run !== "object" || Array.isArray(run) || run instanceof Date) throw new Error("Expected a run table in backend.toml.");
+  if (run[key] === value) return text;
+  const hadKey = Object.hasOwn(run, key);
+  run[key] = value;
+  const serialized = JSON.stringify(value);
+  const matches = (candidate: string) => {
+    try { return isDeepStrictEqual(parse(candidate), expected); } catch { return false; }
+  };
+  if (hadKey) {
+    // Works for table entries, dotted keys and inline tables, including quoted keys.
+    const assignment = new RegExp(`(?:\\b${key}|"${key}"|'${key}')\\s*=\\s*(${literal.source})`, "g");
+    for (const match of text.matchAll(assignment)) {
+      const end = match.index + match[0].length;
+      const candidate = text.slice(0, end - match[1].length) + serialized + text.slice(end);
+      if (matches(candidate)) return candidate;
+    }
+  } else {
+    const eol = text.includes("\r\n") ? "\r\n" : "\n";
+    const setting = `${key} = ${serialized}`;
+    const candidates = [
+      `${text}${text && !text.endsWith("\n") ? eol : ""}${eol}[run]${eol}${setting}${eol}`,
+      `run.${setting}${eol}${text}`,
+    ];
+    for (const header of text.matchAll(/^[ \t]*\[[ \t]*(?:run|"run"|'run')[ \t]*\][^\r\n]*(?:\r?\n|$)/gm)) {
+      const end = header.index + header[0].length;
+      candidates.unshift(text.slice(0, end) + (header[0].endsWith("\n") ? "" : eol) + setting + eol + text.slice(end));
+    }
+    for (const inline of text.matchAll(/(?:\brun|"run"|'run')\s*=\s*\{/g)) {
+      const end = inline.index + inline[0].length;
+      candidates.push(text.slice(0, end) + ` ${setting}${/^\s*\}/.test(text.slice(end)) ? " " : ","}` + text.slice(end));
+    }
+    const edited = candidates.find(matches);
+    if (edited !== undefined) return edited;
+  }
+  throw new Error(`Couldn't edit ${label} in place. Set ${key} in the run table in the raw editor.`);
+}
+
 /** The local settings transaction; injected I/O keeps rollback testable without Electron. */
 export async function applyProfileChange(previous: string, next: string, io: {
   backup(text: string): void; write(text: string): void; restart(): Promise<unknown>;
-}): Promise<string> {
+}, subject = "profile"): Promise<string> {
   io.backup(previous);
   try {
     io.write(next); // inside try: a failed or partial write is rolled back too
     await io.restart();
     return next;
   } catch (e) {
-    const reason = `The profile was not saved: ${(e as Error).message}.`;
+    const reason = `The ${subject} was not saved: ${(e as Error).message}.`;
     try {
       io.write(previous);
     } catch (err) {

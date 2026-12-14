@@ -21,9 +21,10 @@ markers on GitHub) and only creates what is missing. A failure leaves a ``partia
 
 Preconditions are those of a Zenodo deposit (``database.Prepared`` + the paper's text retrieved for its DOI): the
 recorded comparison (refused when stale), a run that succeeded and an up-to-date archive. The uploaded ZIP is the
-archive, or the copy without the left-out groups, built once per run key and kept under archive/ so a retry uploads
-the same bytes. report.html, comparison.json, execution.json and licenses.json are copied out of that ZIP. A run's
-files must total under MAX_RUN, the limit the Action enforces.
+archive or its copy without the excluded inputs. Each upload snapshots it in a temporary directory. Copies reuse
+the archive's member order and timestamps, and the exclusion list has a fixed timestamp, so retries send the same
+bytes. The standalone report, comparison, execution evidence and licences (and verdict for original code) come
+from that ZIP. A run's files must total under MAX_RUN, the limit the Action enforces.
 
 The token is passed per request and never stored.
 """
@@ -45,16 +46,16 @@ from typing import Any, Iterator
 
 import httpx
 
-from . import __version__, identifiers, licensing, pilot_copy
+from . import __version__, identifiers, licensing, paper_export, pilot_copy, verdict
 from .config import settings
 from .database import Prepared, verify_archive_contents
 from .errors import ApiError, conflict, invalid
 from .package import Package, sha256_file
-from .pilot_copy import ACTION_LOGIN, DISCLAIMER, MAX_RUN, doi_tag, doi_url, RUNS_END, RUNS_START, files_mark, issue_mark, refused_mark, release_mark, run_mark, summary_line
-from .report import ARCHIVE_DIR, archive_path
+from .pilot_copy import ACTION_LOGIN, MAX_RUN, disclaimer, doi_tag, doi_url, RUNS_END, RUNS_START, files_mark, issue_mark, refused_mark, release_mark, run_mark, summary_line
+from .report import archive_path
 from .schemas.common import now
 from .schemas.manifest import GithubPilot, PilotAsset
-from .zenodo import GROUPS, _check_published_paper, _group, _publication_zip, contents
+from .zenodo import GROUPS, _check_published_paper, _publication_zip, contents, exclusions
 
 BODY_LIMIT = 65_000  # GitHub's issue/comment body limit is 65,536 characters
 ROW_LIMIT = 60
@@ -248,30 +249,34 @@ class Plan:
         return f"{self.reproduction_id}-{self.run_key}"
 
 
-def _plan(pkg: Package, repo: str | None, exclude: list[str] | None, note: str, synthetic: bool) -> Plan:
+def _plan(pkg: Package, repo: str | None, exclude: list[str] | None, note: str, synthetic: bool,
+          looked_up: tuple[str, dict] | None = None) -> Plan:
     _check_published_paper(pkg)
-    p = Prepared(pkg)  # recorded comparison (report_stale), run succeeded, archive up to date, OpenAlex record
-    c = contents(pkg, p.work)
-    ex = sorted(set(c["default_exclude"] if exclude is None else [g for g in exclude if c["groups"][g]["resources"]]))
+    p = Prepared(pkg, looked_up)  # recorded comparison (report_stale), run succeeded, archive up to date, OpenAlex record
+    c = contents(pkg, p)
+    ex = sorted(set(exclusions(pkg, c, exclude)))
     archive_sha = p.m.reprocrowd.archive.sha256
     key = hashlib.sha256(f"{archive_sha}|{','.join(ex)}".encode()).hexdigest()[:12]
-    return Plan(pkg, p, repo or settings().github_pilots_repo, ex, key, p.m.reprocrowd.reproduction_id, synthetic, note)
+    repo = repo or settings().github_pilots_repo
+    posted = next((run for run in p.m.reprocrowd.pilots if run.run_key == key and run.repo == repo and run.comment_url), None)
+    if posted:
+        note = posted.note
+    elif note:
+        paper_export.VerbatimCheck(pkg).check("pilot note", note, next_action="Paraphrase the note and retry.")
+    return Plan(pkg, p, repo, ex, key, p.m.reprocrowd.reproduction_id, synthetic, note)
 
 
 def _build_files(plan: Plan, tmp: Path) -> None:
-    """The ZIP (kept under archive/ so that a retry uploads the same bytes) and the files copied out of it."""
-    pkg, archive = plan.pkg, archive_path(plan.pkg)
-    kept = pkg.path(f"{ARCHIVE_DIR}/pilot-{plan.run_key}/{archive.name}")
-    if not kept.exists():
-        kept.parent.mkdir(parents=True, exist_ok=True)
-        built, _ = _publication_zip(pkg, archive, set(plan.exclude), tmp)
-        shutil.copyfile(built, kept.with_suffix(".part"))
-        kept.with_suffix(".part").replace(kept)
-    plan.excluded = [r.name for r in pkg.load().resources if _group(r) in plan.exclude]
-    files = [kept]
-    with zipfile.ZipFile(kept) as z:
+    """Snapshot the checked ZIP and the standalone files drawn from it."""
+    archive = archive_path(plan.pkg)
+    built, left_out = _publication_zip(plan.p, archive, set(plan.exclude), tmp)
+    if built == archive:
+        built = Path(shutil.copyfile(archive, tmp / archive.name))
+    plan.excluded = [r.name for r in left_out]
+    files = [built]
+    with zipfile.ZipFile(built) as z:
         names = set(z.namelist())
-        for inner, name in EXTRACT.items():
+        for inner, name in (EXTRACT | {verdict.FILE: verdict.FILE} if plan.p.verdict else EXTRACT).items():
             if inner in names:
                 out = tmp / name
                 out.write_bytes(z.read(inner))
@@ -326,10 +331,15 @@ def _archived_licences(path: Path | None) -> dict[str, Any]:
 
 
 def _summary(plan: Plan) -> dict[str, Any]:
-    cmp = plan.p.cmp
-    return {"run_key": plan.run_key, "match": cmp.summary.get("match", 0), "within": cmp.summary.get("within", 0),
-            "numeric": sum(r.type != "figure" for r in cmp.rows), "threshold": cmp.settings.threshold,
-            "rounding": cmp.settings.rounding, "policy": cmp.policy}
+    cmp, v = plan.p.cmp, plan.p.verdict
+    s = {"run_key": plan.run_key, "match": 0, "within": 0, "numeric": 0, "threshold": 0, "rounding": "reported", "policy": None}
+    if cmp is not None:  # a blocked original-code package has none
+        s |= {"match": cmp.summary.get("match", 0), "within": cmp.summary.get("within", 0),
+              "numeric": sum(r.type != "figure" for r in cmp.rows), "threshold": cmp.settings.threshold,
+              "rounding": cmp.settings.rounding, "policy": cmp.policy}
+    if v is not None:
+        s |= {"track": v.track, "verdict": {"policy": v.policy, "package_status": v.package_status, "total": v.total_targets, "counts": dict(v.counts)}}
+    return s
 
 
 def _pilot_json(plan: Plan) -> bytes:
@@ -338,7 +348,7 @@ def _pilot_json(plan: Plan) -> bytes:
     record = {
         "schema": "reprocrowd-pilot/1",
         "status": "pilot-unreviewed",
-        "statement": DISCLAIMER.replace("**", ""),
+        "statement": disclaimer(m.reprocrowd.track).replace("**", ""),
         "synthetic": plan.synthetic,
         "reproduction_id": plan.reproduction_id,
         "run_key": plan.run_key,
@@ -346,13 +356,28 @@ def _pilot_json(plan: Plan) -> bytes:
         "paper": {"doi": plan.p.doi},
         "track": m.reprocrowd.track,
         "comparison": {"policy": cmp.policy, "rounding_mode": cmp.rounding_mode, "settings": cmp.settings.model_dump(mode="json"),
-                       "summary": cmp.summary, "numeric_targets": _summary(plan)["numeric"]},
+                       "summary": cmp.summary, "numeric_targets": _summary(plan)["numeric"]} if cmp else None,
+        **({"verdict": verdict.summary(plan.p.verdict)} if plan.p.verdict else {}),
         "evidence": _evidence(plan),
         "archive": {"sha256": m.reprocrowd.archive.sha256, "exclude": plan.exclude, "excluded": plan.excluded},
         "assets": {a.name: f"sha256:{a.sha256}" for a in plan.files},
         "licenses": plan.licences | {"this_file": licensing.METADATA},
     }
     return (json.dumps(record, indent=2, ensure_ascii=False) + "\n").encode()
+
+
+def _results(plan: Plan) -> str:
+    """The comparison, and first, for original code, the verdict on every target."""
+    out = ""
+    if v := plan.p.verdict:
+        lines = ["| Target | Verdict | Match basis | Provenance | Why |", "|---|---|---|---|---|"]
+        lines += [f"| `{c.target_id}` | {c.status} | {c.match_basis or ''} | {c.provenance or ''} | {_cell(c.reason)} |" for c in v.claims[:ROW_LIMIT]]
+        if len(v.claims) > ROW_LIMIT:
+            lines.append(f"| … | {len(v.claims) - ROW_LIMIT} more rows in `verdict.json` | | | |")
+        out += f"<details><summary>Verdict ({len(v.claims)} targets)</summary>\n\n" + "\n".join(lines) + "\n\n</details>\n\n"
+    if plan.p.cmp:
+        out += f"<details><summary>Comparison ({len(plan.p.cmp.rows)} targets)</summary>\n\n{_comparison_table(plan)}\n\n</details>\n\n"
+    return out
 
 
 def _comparison_table(plan: Plan) -> str:
@@ -395,7 +420,7 @@ def _issue_title(plan: Plan) -> str:
 
 
 def _banner(plan: Plan) -> str:
-    return (f"> [!CAUTION]\n> {SYNTHETIC}\n\n" if plan.synthetic else "") + f"> [!WARNING]\n> {DISCLAIMER}\n"
+    return (f"> [!CAUTION]\n> {SYNTHETIC}\n\n" if plan.synthetic else "") + f"> [!WARNING]\n> {disclaimer(plan.p.m.reprocrowd.track)}\n"
 
 
 def _release_body(plan: Plan, assets: list[Asset]) -> str:
@@ -406,13 +431,13 @@ def _release_body(plan: Plan, assets: list[Asset]) -> str:
 
 def _comment_body(plan: Plan, rec: GithubPilot) -> str:
     s = _summary(plan)
+    policy = f" Policy `{s['policy']}`, rounding `{plan.p.cmp.rounding_mode}`." if plan.p.cmp else ""
     note = f"\n**Submitter's note:** {' '.join(plan.note.split())[:2000]}\n" if plan.note else ""
     return _clip(f"{run_mark(plan.reproduction_id, plan.run_key)}\n{files_mark(rec.files_repo)}\n### Run `{plan.run_key}`\n\n"
-                 f"{summary_line(s)}. Policy `{s['policy']}`, rounding `{plan.p.cmp.rounding_mode}`.\n\n{_evidence_line(plan)}{note}\n"
+                 f"{summary_line(s)}.{policy}\n\n{_evidence_line(plan)}{note}\n"
                  f"Files: [release {rec.tag}]({rec.files_url}) in {rec.files_repo}. This repository's Action checks them, copies them "
                  "into its own immutable pre-release, numbers the run and replies below.\n\n"
-                 f"{_assets_table(rec.assets)}\n\n<details><summary>Comparison ({len(plan.p.cmp.rows)} targets)</summary>\n\n"
-                 f"{_comparison_table(plan)}\n\n</details>\n\n{_licence_lines(plan)}\n\n_Status: pilot, unreviewed. Reviewers: "
+                 f"{_assets_table(rec.assets)}\n\n{_results(plan)}{_licence_lines(plan)}\n\n_Status: pilot, unreviewed. Reviewers: "
                  "reply here, or open a new issue for a separate reproduction._\n")
 
 
@@ -432,15 +457,20 @@ def _issue_body(plan: Plan) -> str:
 
 def preview(pkg: Package, repo: str | None, exclude: list[str] | None, note: str, synthetic: bool) -> dict[str, Any]:
     """What a submission would send; contacts no GitHub endpoint."""
-    plan = _plan(pkg, repo, exclude, note, synthetic)
-    plan.reproduction_id = plan.reproduction_id or "repro-(assigned on first submission)"
-    with tempfile.TemporaryDirectory() as tmp:
-        _build_files(plan, Path(tmp))  # builds the ZIP once per run key; a later preview or the submission reuses it
+    _check_published_paper(pkg)
+    Prepared(pkg, local_only=True)
+    looked_up = Prepared.lookup(pkg)
+    with pkg.locked(), tempfile.TemporaryDirectory() as tmp:
+        plan = _plan(pkg, repo, exclude, note, synthetic, looked_up)
+        plan.reproduction_id = plan.reproduction_id or "repro-(assigned on first submission)"
+        verify_archive_contents(pkg)
+        _build_files(plan, Path(tmp))
+        listing = contents(pkg, plan.p)
     existing = next((x for x in pkg.load().reprocrowd.pilots if x.run_key == plan.run_key and x.repo == plan.repo), None)
     return {"repo": plan.repo, "reproduction_id": plan.reproduction_id, "run_key": plan.run_key, "tag": plan.tag,
             "issue_title": _issue_title(plan), "summary": summary_line(_summary(plan)),
             "assets": [{"name": a.name, "bytes": a.bytes, "sha256": a.sha256} for a in plan.files] + [{"name": "pilot.json", "bytes": None, "sha256": None}],
-            "exclude": plan.exclude, "excluded": plan.excluded, "contents": contents(pkg, plan.p.work),
+            "exclude": plan.exclude, "excluded": plan.excluded, "contents": listing,
             "licenses": plan.licences, "existing": existing.model_dump(mode="json") if existing else None}
 
 
@@ -451,11 +481,15 @@ def _save(pkg: Package, rec: GithubPilot) -> GithubPilot:
 
 
 def submit(pkg: Package, *, token: str | None, repo: str | None, exclude: list[str] | None, note: str, synthetic: bool) -> GithubPilot:
-    plan = _plan(pkg, repo, exclude, note, synthetic)
-    verify_archive_contents(pkg)
     gh = GitHub(token)
     with tempfile.TemporaryDirectory() as tmp:
-        _build_files(plan, Path(tmp))  # size checks before anything is written on GitHub
+        _check_published_paper(pkg)  # local refusals first, then OpenAlex (before the lock)
+        Prepared(pkg, local_only=True)
+        looked_up = Prepared.lookup(pkg)
+        with pkg.locked():  # checked and copied out together: the files sent are those of the archive that was checked
+            plan = _plan(pkg, repo, exclude, note, synthetic, looked_up)
+            verify_archive_contents(pkg)
+            _build_files(plan, Path(tmp))  # size checks before anything is written on GitHub
         info = gh.json("GET", f"/repos/{plan.repo}")
         if info.get("private"):
             raise ApiError(403, "github_forbidden", f"{plan.repo} is private; pilots are public records, so submit them to a public repository")

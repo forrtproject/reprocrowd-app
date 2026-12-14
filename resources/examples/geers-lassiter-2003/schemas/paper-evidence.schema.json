@@ -1,0 +1,288 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/paper-evidence.schema.json",
+  "title": "PaperEvidence (evidence/paper.json (cited paper passages in the shareable archive))",
+  "$defs": {
+    "PaperPassage": {
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "quote": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "quote"
+        ]
+      },
+      "properties": {
+        "extraction": {
+          "description": "resource name of the extraction, e.g. ex-grobid",
+          "title": "Extraction",
+          "type": "string"
+        },
+        "id": {
+          "description": "sentence (sec3.p2.s1, fig1.s1), figure (fig1) or table (tab1) id in that extraction",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "sentence",
+            "figure",
+            "table"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "targets": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Targets",
+          "type": "array"
+        },
+        "pdf_page": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "page of the unique text match in the annotated PDF",
+          "title": "Pdf Page"
+        },
+        "quote": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "sentence or caption verified against the licensed PDF, with Unicode and whitespace normalized. The PDF's source licence applies.",
+          "title": "Quote"
+        }
+      },
+      "required": [
+        "extraction",
+        "id",
+        "kind",
+        "sha256",
+        "targets"
+      ],
+      "then": {
+        "properties": {
+          "pdf_page": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pdf_page"
+        ]
+      },
+      "title": "PaperPassage",
+      "type": "object"
+    },
+    "PublishedPdf": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "const": "paper/annotated.pdf",
+          "default": "paper/annotated.pdf",
+          "title": "Path",
+          "type": "string"
+        },
+        "source_url": {
+          "title": "Source Url",
+          "type": "string"
+        },
+        "source_license": {
+          "title": "Source License",
+          "type": "string"
+        },
+        "source_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Source Sha256",
+          "type": "string"
+        },
+        "source_title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Title"
+        },
+        "source_authors": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Source Authors",
+          "type": "array"
+        }
+      },
+      "required": [
+        "source_url",
+        "source_license",
+        "source_sha256"
+      ],
+      "title": "PublishedPdf",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "passages": {
+            "contains": {
+              "properties": {
+                "quote": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "quote"
+              ]
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "pdf": {
+            "properties": {
+              "source_title": {
+                "pattern": "\\S",
+                "type": "string"
+              },
+              "source_authors": {
+                "items": {
+                  "pattern": "\\S"
+                },
+                "minItems": 1
+              }
+            },
+            "required": [
+              "source_title",
+              "source_authors"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "pdf"
+        ]
+      }
+    }
+  ],
+  "description": "Cited passages and the status of the article PDF in a shareable archive.",
+  "else": {
+    "properties": {
+      "pdf": {
+        "type": "null"
+      },
+      "pdf_status": {
+        "not": {
+          "const": "annotated"
+        }
+      },
+      "passages": {
+        "items": {
+          "properties": {
+            "pdf_page": {
+              "type": "null"
+            }
+          }
+        }
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "access": {
+        "const": "open"
+      }
+    }
+  },
+  "properties": {
+    "policy": {
+      "const": "reprocrowd-paper-evidence/1",
+      "default": "reprocrowd-paper-evidence/1",
+      "title": "Policy",
+      "type": "string"
+    },
+    "access": {
+      "enum": [
+        "open",
+        "closed"
+      ],
+      "title": "Access",
+      "type": "string"
+    },
+    "pdf": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PublishedPdf"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "pdf_status": {
+      "enum": [
+        "annotated",
+        "no_licensed_pdf",
+        "pdf_unavailable"
+      ],
+      "title": "Pdf Status",
+      "type": "string"
+    },
+    "passages": {
+      "items": {
+        "$ref": "#/$defs/PaperPassage"
+      },
+      "title": "Passages",
+      "type": "array"
+    }
+  },
+  "required": [
+    "access",
+    "pdf_status",
+    "passages"
+  ],
+  "then": {
+    "properties": {
+      "pdf": {
+        "type": "object"
+      },
+      "pdf_status": {
+        "const": "annotated"
+      }
+    },
+    "required": [
+      "pdf"
+    ]
+  },
+  "type": "object"
+}

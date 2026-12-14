@@ -85,6 +85,7 @@ class FulltextMeta(Model):
     kind: Literal["fulltext"] = "fulltext"
     added_at: datetime
     flavor: Flavor
+    document_role: Literal["article", "supplement", "codebook", "preregistration", "other"] | None = Field(default=None, description="what the document is; null: not stated")
     origin: Annotated[Union[LocalOrigin, UrlOrigin, ConvertedOrigin, UploadOrigin], Field(discriminator="type")]
     check: CheckResult
 
@@ -131,19 +132,24 @@ class OtherMeta(Model):
 ResourceMeta = Annotated[Union[FulltextMeta, ExtractionMeta, InputMeta, ScriptMeta, OtherMeta], Field(discriminator="kind")]
 
 
+PackagePath = Annotated[str, Field(pattern=RESOURCE_PATH, json_schema_extra={
+    "not": {"pattern": r"^/|\\|(^|/)\.\.(/|$)|(^|/)[a-zA-Z]:|^[A-Za-z][A-Za-z0-9+.-]*://"},
+})]
+
+
 class Resource(Model):
     """One file of the package (Frictionless Data Resource)."""
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     name: str = Field(pattern=RESOURCE_NAME, description="unique id, e.g. ft-grobid, ex-grobid, in-data-csv")
-    path: str = Field(pattern=RESOURCE_PATH, description="package-relative, /-separated")
+    path: PackagePath = Field(description="package-relative, /-separated")
     type: Literal["file", "json"] = Field(description='"json" for JSON files (frictionless parses them), "file" otherwise')
     format: str
     mediatype: str
     bytes: int = Field(ge=0)
     hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
-    jsonSchema: str | None = Field(default=None, description="package-relative path of the JSON Schema the file must satisfy")
+    jsonSchema: PackagePath | None = Field(default=None, description="package-relative path of the JSON Schema the file must satisfy")
     # Packages made before the rename call it "metareader"; they load, and are saved under the new name.
     reprocrowd: ResourceMeta = Field(validation_alias=AliasChoices("reprocrowd", "metareader"))
 
@@ -161,12 +167,46 @@ class Resource(Model):
 class ArchiveInfo(Model):
     """The last ZIP of the package (PUT …/archive)."""
 
+    model_config = ConfigDict(json_schema_extra={"oneOf": [
+        {"properties": {key: {"type": "null"} for key in
+                        ("paper_access", "source_manifest_sha256", "pdf_status", "annotated_passages")}},
+        *[{
+            "required": ["paper_access", "source_manifest_sha256", "pdf_status", "annotated_passages"],
+            "properties": {
+                "paper_access": {"const": access},
+                "source_manifest_sha256": {"type": "string"},
+                "pdf_status": {"enum": statuses},
+                "annotated_passages": count,
+            },
+        } for access, statuses, count in (
+            ("open", ["annotated"], {"type": "integer"}),
+            ("closed", ["no_licensed_pdf", "pdf_unavailable"], {"const": 0}),
+        )],
+    ]})
+
     path: str = Field(description="package-relative, under archive/ (not itself a resource)")
     bytes: int
     sha256: str
     created_at: datetime
     manifest_sha256: str = Field(description="hash of the datapackage.json inside the archive")
     files: int
+    source_manifest_sha256: str | None = Field(default=None, description="hash of the working package's resource list and paper identity")
+    paper_access: Literal["open", "closed"] | None = Field(default=None, description="null for older archives that must be recreated")
+    pdf_status: Literal["annotated", "no_licensed_pdf", "pdf_unavailable"] | None = None
+    annotated_passages: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def _paper_access_status(self):
+        if self.paper_access is None:
+            if any(v is not None for v in (self.source_manifest_sha256, self.pdf_status, self.annotated_passages)):
+                raise ValueError("legacy ZIPs cannot record partial paper access information")
+        elif self.source_manifest_sha256 is None or self.annotated_passages is None:
+            raise ValueError("a shareable ZIP needs a source manifest hash and annotation count")
+        elif self.paper_access == "open" and self.pdf_status != "annotated":
+            raise ValueError("open access requires an annotated PDF")
+        elif self.paper_access == "closed" and (self.pdf_status not in ("no_licensed_pdf", "pdf_unavailable") or self.annotated_passages):
+            raise ValueError("closed access cannot include PDF annotations")
+        return self
 
 
 class Submission(Model):
@@ -206,6 +246,8 @@ class ZenodoDeposit(Model):
     file: str = Field(description="name of the uploaded ZIP")
     sha256: str = Field(description="hash of the uploaded ZIP")
     archive_sha256: str = Field(description="hash of the package archive it was made from")
+    interpretation_sha256: str | None = Field(default=None, deprecated=True, description="historical assessment hash in a legacy deposit. "
+                                               "New deposits omit the assessment and are checked against archive_sha256")
     exclude: list[Literal["paper", "inputs"]] = Field(default_factory=list, description="groups of files left out of the upload")
     excluded: list[str] = Field(default_factory=list, description="the resources that were left out")
     community: str | None = None
@@ -256,13 +298,17 @@ class GithubPilot(Model):
 
 
 class PackageMeta(Model):
-    track: Literal["recreation"] | None = Field(default=None, description="None: older package with unspecified workflow; recreation is not certified blinding")
+    track: Literal["recreation", "original_code"] | None = Field(default=None, description="None: older package with unspecified workflow; recreation is not certified blinding")
     version: Literal["1.0"] = "1.0"
     created_at: datetime
     identifier: Identifier | None = Field(default=None, description="identifier the package was created for")
     identifiers: dict[str, str] = Field(default_factory=dict, description="all identifiers known from OpenAlex (doi, openalex, pmid, pmcid)")
     metadata_fetched_at: datetime | None = None
     archive: ArchiveInfo | None = None
+    interpretation_revision: int = Field(default=0, ge=0, description="advances with every save and removal of interpretation.json: "
+                                         "a generation that started at another revision is refused")
+    descriptive_revision: int = Field(default=0, ge=0, description="advances with every save and removal of descriptive.json: "
+                                      "a generation that started at another revision is refused")
     submissions: list[Submission] = Field(default_factory=list)
     deposits: list[ZenodoDeposit] = Field(default_factory=list, description="Zenodo deposits")
     reproduction_id: str | None = Field(default=None, pattern=r"^repro-[0-9a-f]{10}$",

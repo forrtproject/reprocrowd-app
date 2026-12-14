@@ -17,6 +17,8 @@ from .segment import clean
 
 logging.getLogger("pypdf").setLevel(logging.ERROR)
 
+NO_TEXT = "no text layer on page(s)"  # a check note; the Desktop app looks for it
+
 
 def check(path: Path) -> CheckReport:
     r = CheckReport()
@@ -34,10 +36,15 @@ def check(path: Path) -> CheckReport:
             r.problems.append("PDF has no pages")
             return r
         r.notes.append(f"{n} page(s)")
-        if not (reader.pages[0].extract_text() or "").strip():
-            r.notes.append("no text layer on page 1 (scanned?)")
     except (PdfReadError, ValueError, KeyError, OSError) as e:
         r.problems.append(f"PDF cannot be read: {e}")
+        return r
+    try:  # pages a plain-text parse would lose (Docling's OCR reads them)
+        empty = [i + 1 for i, t in enumerate(page_texts(path)) if not t.strip()]
+    except Exception:  # noqa: BLE001 - PDFium may refuse what pypdf read; the parse will say so
+        empty = []
+    if empty:
+        r.notes.append(f"{NO_TEXT} {', '.join(map(str, empty))} (scanned?)")
     return r
 
 

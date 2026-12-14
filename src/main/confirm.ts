@@ -92,10 +92,10 @@ export async function confirmToolSettings(win: BrowserWindow | null, dir: string
   ];
   const opts = {
     type: "warning" as const,
-    title: "Settings for coding tools in this folder",
-    message: "This folder holds settings for AI coding tools that came with the package.",
+    title: "AI tool configuration files found",
+    message: "This folder contains configuration files for AI coding tools.",
     detail: lines.join("\n\n"),
-    buttons: ["Cancel", "Open the folder"],
+    buttons: ["Cancel", "Open folder"],
     defaultId: 1,
     cancelId: 0,
     noLink: true,

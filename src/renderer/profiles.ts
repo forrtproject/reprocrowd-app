@@ -19,11 +19,11 @@ export async function profileEditor(saved: (text: string) => void) {
     <label>Command <input name="command" required placeholder="claude" /></label>
     <p class="hint command-status" aria-live="polite"></p>
     <label>Arguments (one per line; spaces stay inside that argument)<textarea name="args" class="mono" rows="6"></textarea></label>
-    <div class="grid3"><label>Model <input name="model" list="profile-models" placeholder="(the CLI's default)" /><datalist id="profile-models"></datalist></label><label>Effort <input name="effort" /></label><label>Timeout (seconds) <input name="timeout" type="number" min="1" required /></label></div>
+    <div class="grid3"><label>Model <input name="model" list="profile-models" placeholder="(profile default)" /><datalist id="profile-models"></datalist></label><label>Effort <input name="effort" /></label><label>Timeout (seconds) <input name="timeout" type="number" min="1" required /></label></div>
     <label>Output protocol <select name="protocol"></select></label>
     <p class="hint capability"></p>
-    <details><summary>Tool, no-analysis and structured-output arguments</summary>
-      <p class="hint">"Don't run the analysis" needs either a tool list ({tools} in the arguments, editing and execution tools below) or no-analysis settings that remove the CLI's command tools. Neither is an OS sandbox. Without them, such a request is refused before launch.</p>
+    <details><summary>Tool, no-analysis, and structured-output arguments</summary>
+      <p class="hint">Unticking "Allow running the analysis" requires either a tool list (<code>{tools}</code> plus editing/execution tools below) or no-analysis settings that disable the CLI's command tools. Neither is an OS sandbox; without them, editing-only runs are refused before launch.</p>
       <label>Editing tools (one per line)<textarea name="tools" rows="2"></textarea></label>
       <label>Execution tools (one per line)<textarea name="exec" rows="2"></textarea></label>
       <label>No-analysis arguments (code generation; added when the analysis must not run; one per line)<textarea name="noexec" class="mono" rows="2"></textarea></label>
@@ -33,7 +33,7 @@ export async function profileEditor(saved: (text: string) => void) {
       <label>More environment variables for the CLI (one name per line; PREFIX_* for a group)<textarea name="envpass" class="mono" rows="2"></textarea></label>
       <p class="hint">The CLI gets only what any program needs (paths, locale, proxies) and its own and its model providers' variables. Name others it needs here, such as a gateway's settings.</p>
     </details>
-    <p class="hint">Saving restarts the backend. The form rewrites only this profile's section and keeps other settings and comments outside it; comments between this profile's keys are dropped. If the profile cannot be edited in place (for example, it is written as dotted keys, an inline table or a quoted header), the whole file is rewritten without comments. The original file is backed up once as backend.toml.bak. The advanced raw editor remains available.</p>
+    <p class="hint">Saving backs up <code>backend.toml</code> once (as <code>backend.toml.bak</code>) and restarts the backend. Only this profile's section is rewritten; comments inside it are lost, and an unusual layout (dotted keys, inline table) rewrites the whole file without comments. Use the raw TOML editor for full control.</p>
     <p class="profile-status" aria-live="polite"></p>
     <menu><button type="button" class="cancel">Cancel</button><button value="save" class="primary">Save profile</button></menu>
   </form>`);
@@ -84,18 +84,18 @@ export async function profileEditor(saved: (text: string) => void) {
     const argv = [value("command").trim(), ...lines("args")];
     const cli = cliOf(argv), label = CLI_LABELS[cli] ?? cli;
     const mode = execRestriction({ argv, model: "", effort: "", timeout_s: 1, tools: lines("tools"), exec_tools: lines("exec"), no_exec_argv: lines("noexec"), no_exec_env: env() });
-    const restriction = kind() !== "agent" ? "" : mode === "tool_allowlist" ? "No-analysis mode: partial. The tool allowlist denies other commands, but the CLI may still run commands it treats as read-only (ls, cat). Add no-analysis arguments that deny command tools (Claude Code: --disallowedTools Bash)."
-      : mode === "cli_settings" ? "No-analysis mode: the no-analysis settings remove the CLI's command tools (not an OS sandbox). The presets were checked live; the smoke test checks a changed profile."
-      : "No-analysis mode: not supported. Runs with this profile need “let it run the analysis”; the agent can then run commands in the package folder.";
+    const restriction = kind() !== "agent" ? "" : mode === "tool_allowlist" ? "No-analysis mode: partial. The tool allowlist restricts commands, but the CLI may still run read-only shell commands (e.g. ls, cat). Add no-analysis arguments to disable command tools (Claude Code: --disallowedTools Bash)."
+      : mode === "cli_settings" ? "No-analysis mode: supported via CLI settings that disable command tools (not an OS sandbox). Only the shipped presets were checked live; the smoke test checks a changed profile."
+      : "No-analysis mode: not supported. Runs with this profile require “Allow running the analysis”, letting the agent run commands in the package folder.";
     form.querySelector(".capability")!.textContent = restriction;
     const compatible = (models?.available ?? []).filter((m) => modelCompatible(m, argv));
     form.querySelector("#profile-models")!.innerHTML = compatible.map((m) => `<option value="${esc(cliModel(m.id))}">${esc(m.name)}</option>`).join("");
     const line = form.querySelector(".command-status")!;
     if (!argv[0]) { line.textContent = ""; return; }
     const found = await host.commandFound(argv[0]).catch(() => false);
-    line.textContent = !found ? `“${argv[0]}” was not found on this computer. Install ${label} and sign in once in a terminal; nothing is run while you edit.`
-      : models?.needsLogin?.includes(cli as never) ? `${label} is installed but not signed in. Sign in (e.g. “${cli} login”) before running a profile.`
-      : `${label} found${compatible.length ? `; ${compatible.length} model${compatible.length === 1 ? "" : "s"} offered for it` : ""}. Being found does not certify its login, model access or output.`;
+    line.textContent = !found ? `“${argv[0]}” was not found on PATH. Install ${label} and sign in in a terminal; nothing runs while editing.`
+      : models?.needsLogin?.includes(cli as never) ? `${label} is installed but not signed in. Sign in in a terminal before running.`
+      : `${label} found${compatible.length ? ` (${compatible.length} model${compatible.length === 1 ? "" : "s"} available)` : ""}. Being found doesn't confirm its login or model access.`;
   };
   host.llmModels().then((m) => { models = m; status(); }, () => {});
   const refresh = () => {

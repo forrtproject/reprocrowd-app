@@ -1,6 +1,7 @@
 {
+  "id": "geers-lassiter-2003",
+  "revision": 2,
+  "name": "Affective expectations · Independent recreation",
   "source": "https://osf.io/rge23/",
-  "description": "A complete reproduction: Affective Expectations and Need for Cognition. Bundled with its paper, data, analysis script, results and report.",
-  "name": "Geers & Lassiter (2003): Affective expectations",
-  "id": "geers-lassiter-2003"
+  "description": "Rebuild 44 statistics from raw survey data and the paper. Explore why 26 agree at printed precision and 18 differ."
 }

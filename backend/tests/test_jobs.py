@@ -148,14 +148,14 @@ def test_codegen_live_stream_cancel_and_timeout(client, pkg):
     assert [(r["package"], r["job"]["id"], r["job"]["status"]) for r in running] == [(pkg, job["id"], "running")]
     assert client.delete(f"{P}/jobs/{job['id']}").status_code == 202
     job = wait(client, pkg, job["id"])
-    assert job["status"] == "cancelled"
+    assert job["status"] == "cancelled" and job["model_used"] == "fake-agent-1"
     assert client.get("/v1/jobs").json() == []
     problem(client.delete(f"{P}/jobs/{job['id']}"), 409, "job_finished")
 
     job = wait(client, pkg, client.post(P + "/jobs", json={"type": "codegen", "profile": "short"}).json()["id"])
     assert job["status"] == "timeout"
     job = wait(client, pkg, client.post(P + "/jobs", json={"type": "codegen", "profile": "fail"}).json()["id"])
-    assert job["status"] == "failed" and job["exit_code"] == 2
+    assert job["status"] == "failed" and job["exit_code"] == 2 and job["model_used"] == "fake-agent-1"
     assert "agent crashed" in (Path(client.get(P).json()["path"]) / job["stderr"]).read_text()
     assert [j["status"] for j in client.get(P + "/jobs").json()] == ["cancelled", "timeout", "failed"]
 

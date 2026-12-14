@@ -21,7 +21,205 @@ if mode == "garbage":
     print("Sorry, I can't help with that.")
     sys.exit(0)
 
-if "reconciling" in prompt:
+elif "interpretive assessment" in prompt.lower():
+    tids = re.findall(r"^- \*\*(T\d+)\*\*", prompt, re.M) or ["T001"]
+    ref_match = re.search(r"\[(ex-[^:\]]+):([^\]]+)\]", prompt)
+    paper_refs = [{"extraction": ref_match.group(1), "id": ref_match.group(2)}] if ref_match else []
+    first = tids[0]
+    second = tids[1] if len(tids) > 1 else first
+    blocked = "package_status: `blocked`" in prompt or "Track A verdict status: `blocked`" in prompt
+    out = {
+        "overall_assessment": "unassessable_blocked" if blocked else "conclusions_supported_with_caveats",
+        "executive_summary": (
+            "All targets are blocked because no author code is available."
+            if blocked
+            else "Core findings largely reproduced, with one unit/scale caveat and one suspected paper typo that do not overturn the main conclusion. <script>alert(1)</script>\n\n"
+            "What needs a caveat:\n- Percent versus proportion scaling.\n- A suspected typo in the paper."
+        ),
+        "claim_assessments": [
+            {
+                "title": "Blocked claim without author code" if blocked else "Primary discrepancy assessment",
+                "target_ids": [first],
+                "reproducibility": "blocked_or_unverifiable" if blocked else "not_reproduced",
+                "category": "blocked_missing_materials" if blocked else "genuine_numerical_discrepancy",
+                "impact": "undetermined" if blocked else "qualifying",
+                "affects_headline_conclusion": not blocked,
+                "explanation": "Grounded assessment of the first target based on supplied evidence.",
+                "paper_refs": paper_refs,
+                "evidence": [{"source": "verdict" if blocked else "comparison", "locator": first, "quote": f"Observed evidence for {first}"}],
+            }
+        ],
+        "false_assurance_flags": [] if blocked else [
+            {
+                "title": "Unit/scale caveat on matching target",
+                "target_ids": [second],
+                "issue_type": "unit_or_scale",
+                "impact": "qualifying",
+                "explanation": "Matched numerically at printed precision but requires verifying percent vs proportion scaling.",
+                "paper_refs": paper_refs,
+                "evidence": [{"source": "comparison", "locator": second, "quote": f"Matched value for {second} needs unit check"}],
+            }
+        ],
+        "paper_error_candidates": [] if blocked else [
+            {
+                "title": "Suspected reporting discrepancy in prose",
+                "target_ids": [first],
+                "reported_in_paper": "Printed value contradicts CI/table",
+                "evidence_of_error": "Recomputed value matches table and CI while prose prints an inconsistent figure.",
+                "impact": "negligible",
+                "paper_refs": paper_refs,
+                "evidence": [{"source": "paper", "locator": f"{paper_refs[0]['extraction']}:{paper_refs[0]['id']}" if paper_refs else first, "quote": "Reported text excerpt"}],
+            }
+        ],
+        "scope_and_limitations": [
+            {
+                "topic": "Workflow scope",
+                "summary": "Assessment covers only files supplied in this package.",
+                "impact": "qualifying",
+                "target_ids": [first],
+                "paper_refs": paper_refs,
+                "evidence": [{"source": "evidence", "locator": "evidence/execution.json", "quote": "Recorded run scope"}],
+            }
+        ],
+    }
+    if mode == "badschema":
+        out = {"overall_assessment": "not_a_valid_enum"}
+    elif mode == "badtarget":
+        out["claim_assessments"][0]["target_ids"] = ["T999"]
+    elif mode == "badref":
+        out["claim_assessments"][0]["paper_refs"] = [{"extraction": "ex-paper-tei", "id": "sec99.p9.s9"}]
+elif "descriptive reproducibility check" in prompt.lower():
+    passages = re.findall(r"^\[(ex-[^:\]]+):([^\]]+)\]\s*(.+)$", prompt, re.M)
+    script_headers = list(re.finditer(r"^### Script: (\S+) \(([^)]+)\).*$", prompt, re.M))
+    scripts = []
+    for idx_h, hm in enumerate(script_headers):
+        start = hm.end()
+        end = script_headers[idx_h + 1].start() if idx_h + 1 < len(script_headers) else len(prompt)
+        body = prompt[start:end]
+        lines = [(int(m.group(1)), m.group(2)) for m in re.finditer(r"^L(\d+): (.*)$", body, re.M)]
+        scripts.append((hm.group(1), lines))
+
+    first_ex, first_pid, first_ptext = passages[0] if passages else (None, None, "Reported methods excerpt")
+    second_ex, second_pid, second_ptext = passages[1] if len(passages) > 1 else (first_ex, first_pid, first_ptext)
+    first_path, first_lines = scripts[0] if scripts else ("inputs/analysis.R", [(1, "x <- 1")])
+    if first_path.lower().endswith((".rmd", ".qmd")):
+        code_lines, fence = [], None
+        for ln, txt in first_lines:
+            s = txt.strip()
+            if fence is None:
+                fm = re.match(r"^(`{3,}|~{3,})\s*\{\s*\w+\b[^}]*\}\s*$", s)
+                if fm:
+                    fence = fm.group(1)
+            elif s.startswith(fence) and not s.strip(fence[0]):
+                fence = None
+            elif s:
+                code_lines.append((ln, txt))
+    else:
+        code_lines = [(ln, txt) for ln, txt in first_lines if txt.strip() and not txt.strip().startswith("# --- cell ")]
+    substantive = [(ln, txt) for ln, txt in code_lines if len(txt.strip()) >= 6] or code_lines
+    c1_ln, c1_txt = substantive[0] if substantive else (1, "x <- 1")
+    c2_ln, c2_txt = substantive[-1] if len(substantive) > 1 else (c1_ln, c1_txt)
+    long_line = next((txt.strip() for _, txt in code_lines if len(" ".join(txt.split())) >= 30), c1_txt.strip())
+
+    def _pquote(ex, pid, txt, fallback="Paper description"):
+        q = (txt.strip()[:120] if len(txt.strip()) >= 8 else fallback)
+        return {"extraction": ex, "passage": pid, "quote": q}
+
+    def _cquote(path, ln, txt):
+        return {"path": path, "line_start": ln, "line_end": ln, "quote": txt.strip()[:120] or txt[:120] or "x"}
+
+    summary_text = (
+        "Primary model differs from the paper on covariates and alpha threshold. <script>alert(1)</script>\n\n"
+        "Key findings:\n"
+        "- Region covariate is omitted from the model formula.\n"
+        "- Significance threshold is stricter than reported in the paper, and the full summary exceeds five hundred characters to ensure long prose with bullet lists is preserved without truncation: "
+        + ("details " * 45).strip()
+        + "."
+    )
+    code_does_var = "Fits the model without the region covariate."
+    if mode == "leakline":
+        summary_text = f"The script executes {long_line} directly without region."
+        code_does_var = f"Runs {long_line} rather than adjusting for region."
+    p_ev1 = _pquote(first_ex, first_pid, first_ptext)
+    c_ev1 = _cquote(first_path, c1_ln, c1_txt)
+    c_ev2 = _cquote(first_path, c2_ln, c2_txt)
+    if mode == "nonverbatim":
+        p_ev1["quote"] = "Completely paraphrased paper statement that never appears word for word"
+        c_ev1["quote"] = "completely_invented_code_call(not_in_file = TRUE)"
+
+    out = {
+        "summary": summary_text,
+        "reported_analyses": [
+            {
+                "title": "Primary regression model",
+                "paper_description": "Primary statistical model described in the methods.",
+                "found_in_code": True,
+                "summary": "Implemented in the author script with discrepancies in variables and inference threshold.",
+                "dimensions": [
+                    {
+                        "dimension": "variable",
+                        "status": "differs",
+                        "paper_says": "Includes all reported covariates.",
+                        "code_does": code_does_var,
+                        "note": "Covariate omitted in model formula.",
+                        "paper_evidence": [p_ev1],
+                        "code_evidence": [c_ev1],
+                    },
+                    {
+                        "dimension": "test",
+                        "status": "consistent",
+                        "paper_says": "Uses the reported regression family.",
+                        "code_does": "Uses the matching regression function.",
+                        "paper_evidence": [],
+                        "code_evidence": [],
+                    },
+                    {
+                        "dimension": "inference",
+                        "status": "differs",
+                        "paper_says": "Evaluates significance at alpha = .05.",
+                        "code_does": "Applies a stricter significance threshold.",
+                        "paper_evidence": [_pquote(second_ex, second_pid, second_ptext)],
+                        "code_evidence": [c_ev2],
+                    },
+                ],
+                "paper_evidence": [p_ev1],
+                "code_evidence": [c_ev1],
+            },
+            {
+                "title": "Unimplemented secondary check",
+                "paper_description": "Secondary check described in the text.",
+                "found_in_code": False,
+                "summary": "No corresponding implementation found in the supplied scripts.",
+                "dimensions": [],
+                "paper_evidence": [_pquote(second_ex, second_pid, second_ptext)],
+                "code_evidence": [],
+            },
+        ],
+        "code_only": [
+            {
+                "title": "Unreported sensitivity model",
+                "kind": "variant",
+                "dimension": "sample",
+                "description": "Additional subgroup model present in code but absent from the paper.",
+                "code_evidence": [c_ev2],
+            }
+        ],
+    }
+    if mode == "badschema":
+        out = {"summary": "", "reported_analyses": [{"title": "bad", "found_in_code": True, "code_evidence": []}]}
+    elif mode == "badref":
+        out["reported_analyses"][0]["paper_evidence"] = [{"extraction": "ex-missing", "passage": "sec99.p9.s9", "quote": "Missing passage text"}]
+    elif mode == "badpath":
+        out["reported_analyses"][0]["code_evidence"] = [{"path": "inputs/does_not_exist.R", "line_start": 1, "line_end": 1, "quote": "x <- 1"}]
+    elif mode == "badline":
+        out["reported_analyses"][0]["code_evidence"] = [{"path": first_path, "line_start": 9999, "line_end": 9999, "quote": "x <- 1"}]
+    elif mode == "crossfile" and len(scripts) >= 2:
+        # Cite a line that exists in script 2, using a quote copied from script 1 (must NOT verify as verbatim!).
+        s2_path, s2_lines = scripts[1]
+        s2_ln = s2_lines[0][0] if s2_lines else 1
+        out["reported_analyses"][0]["code_evidence"] = [{"path": s2_path, "line_start": s2_ln, "line_end": s2_ln, "quote": c1_txt.strip()[:120]}]
+        out["reported_analyses"][0]["dimensions"][0]["code_evidence"] = [{"path": s2_path, "line_start": s2_ln, "line_end": s2_ln, "quote": c1_txt.strip()[:120]}]
+elif "reconciling" in prompt:
     out = {"title": "A Test Paper", "sections": [
         {"title": "Results", "level": 1, "paragraphs": [{"sentences": ["The effect was significant, t(38) = 2.31, p = .026."]}],
          "tables": [{"label": "Table 1", "caption": ["Descriptives."], "rows": [["Group", "M"], ["A", "512.4"]]}]}]}

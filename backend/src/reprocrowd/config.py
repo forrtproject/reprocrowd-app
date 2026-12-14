@@ -95,11 +95,11 @@ def expand_argv(argv: list[str], values: dict[str, str]) -> list[str]:
 # The prompt is read from stdin (no prompt argument), so mode flags can be appended.
 CODEX_ARGV = ["codex", "exec", "--json", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--disable", "apps", "--disable", "plugins",
               "-m", "{model}", "-c", "model_reasoning_effort={effort}"]
-# Editing-only Codex: no shell, no sub-agents; reading through reprocrowd.mcp_files (read-only, confined to the package,
-# its tools approved for this server only); edits with apply_patch. {python} is the backend's own interpreter.
-# Checked with codex-cli 0.167.0: it read and edited, could not run ls or read an environment nonce.
+# Editing-only Codex has no shell or subagents. The backend interpreter runs a
+# package-local file server. Only recreation codegen opts into its script writer.
+CODEX_FILES_ARGS = 'mcp_servers.rc_files.args=["-I", "-m", "reprocrowd.mcp_files"]'
 CODEX_NO_EXEC = ["--disable", "shell_tool", "--disable", "unified_exec", "--disable", "multi_agent",
-                 "-c", "mcp_servers.rc_files.command='{python}'", "-c", 'mcp_servers.rc_files.args=["-I", "-m", "reprocrowd.mcp_files"]',
+                 "-c", "mcp_servers.rc_files.command='{python}'", "-c", CODEX_FILES_ARGS,
                  "-c", 'mcp_servers.rc_files.default_tools_approval_mode="approve"']
 # Editing-only OpenCode: every tool denied except reading and editing. --auto approves only what is not denied.
 OPENCODE_NO_EXEC = {"OPENCODE_PERMISSION": '{"*":"deny","read":"allow","edit":"allow","glob":"allow","grep":"allow","list":"allow","todowrite":"allow"}'}
@@ -175,7 +175,10 @@ class Settings(BaseModel):
     llm_profiles: dict[str, LlmProfile] = Field(default_factory=_default_profiles)
     grobid_url: str = Field(default="", description="GROBID service, e.g. http://localhost:8070; empty = not configured")
     grobid_timeout_s: int = 600
-    docling_argv: list[str] = Field(default_factory=lambda: ["docling", "--to", "json", "--output", "{outdir}", "{input}"],
+    # Placeholder images: page crops come from the PDF itself, and embedded ones make the JSON ~10x larger.
+    # --fail-on partial: a document with pages that failed is an error (Docling's default writes it without them).
+    docling_argv: list[str] = Field(default_factory=lambda: ["docling", "--to", "json", "--image-export-mode", "placeholder", "--fail-on", "partial",
+                                                             "--output", "{outdir}", "{input}"],
                                     description="{input}: the PDF, {outdir}: folder for the JSON; empty = not configured")
     docling_timeout_s: int = 1800
     database_url: str = Field(default="", description="package database, e.g. http://127.0.0.1:8765; empty = none")
@@ -194,6 +197,10 @@ class Settings(BaseModel):
                                     description="owner/name of the repository that receives pilot submissions")
     github_token: str = Field(default="", description="fallback token for local CLI use; clients usually send the user's own")
     run_timeout_s: int = Field(default=7200, description="limit for a run of the master script")
+    run_enforce_sandbox: bool = True
+    run_dependency_install_scope: Literal["isolated", "global"] = Field(
+        default="isolated", description="where install jobs of original-code packages put R and Python packages: a library in the "
+                                        "package folder (.reprocrowd/libs, never archived), or the user's own library")
     agent_default_profile: str = "claude"
     agent_profiles: dict[str, AgentProfile] = Field(default_factory=_default_agents)
 
@@ -238,8 +245,9 @@ def load_settings(path: Path | None = None) -> Settings:
         data["license_code"] = raw["licensing"]["code"]
     for k, v in raw.get("github", {}).items():  # api_url, pilots_repo, token
         data[f"github_{k}"] = v
-    if "timeout_s" in raw.get("run", {}):
-        data["run_timeout_s"] = raw["run"]["timeout_s"]
+    for k in ("timeout_s", "enforce_sandbox", "dependency_install_scope"):
+        if k in raw.get("run", {}):
+            data[f"run_{k}"] = raw["run"][k]
     agent = raw.get("agent", {})
     if "default_profile" in agent:
         data["agent_default_profile"] = agent["default_profile"]

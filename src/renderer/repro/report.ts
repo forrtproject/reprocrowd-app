@@ -1,12 +1,13 @@
-// Step 8: the report, the package archive, and the deposit on Zenodo. A deposit is uploaded as a draft (with a
+// Step 7: the report, the package archive, and the deposit on Zenodo. A deposit is uploaded as a draft (with a
 // reserved DOI) that you can look at on Zenodo; publishing registers the DOI for good and is a separate step here or
 // on Zenodo. What goes into the upload can be chosen: the paper's own material only when its license allows.
 // A GitHub pilot is the lighter, unreviewed alternative: an issue per reproduction, the files of each run in a release.
-import { ApiError, DepositPreview, host, PilotAccount, PilotPreview, PilotRecord, pkg, ZenodoAccount, ZenodoRecord } from "../api";
+import { ApiError, cliModel, DepositPreview, host, LlmModel, LlmModels, modelCompatible, PilotAccount, PilotPreview, PilotRecord, pkg, ZenodoAccount, ZenodoRecord } from "../api";
 import { settingsDialog } from "../settings";
-import type { ArchiveInfo, GithubPilot, Job, PackageSummary, ReportResult, ValidationReport, ZenodoDeposit } from "../types";
-import { confirmDialog, dataUrl, esc, modal, pilotLabel, showError, sizeText, when } from "../util";
-import { STATUS_LABEL } from "./run";
+import type { ArchiveInfo, DescriptiveView, GithubPilot, InterpretationView, Job, LlmProfile, OverallAssessment, PackageSummary, PackageVerdict, PromptPreview, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
+import { confirmDialog, dataUrl, esc, modal, modelLabel, pilotLabel, showError, showPrompt, sizeText, when } from "../util";
+import { claimCountsHtml, provenanceLabel, verdictBadge } from "./original-code";
+import { packageImage, STATUS_LABEL } from "./run";
 import type { Step, Wizard } from "./wizard";
 
 /**
@@ -20,7 +21,7 @@ async function inlineImages(html: string): Promise<string> {
     local.map(async (img) => {
       const path = img.getAttribute("src")!.split("/").map(encodeURIComponent).join("/");
       // An image that can't be read shows as its alt text, as it would in report.html itself.
-      img.src = await pkg.bytes(`/files/${path}`).then((b) => dataUrl(b, "image/png")).catch(() => "");
+      img.src = await packageImage(`/files/${path}`).then((f) => dataUrl(f.data, f.type)).catch(() => "");
     }),
   );
   return `<!doctype html>${doc.documentElement.outerHTML}`;
@@ -43,12 +44,33 @@ function localFulltexts(resources: any[]): string[] {
 }
 
 const DEPOSIT_STATUS: Record<ZenodoDeposit["status"], string> = { draft: "Draft", published: "Published", discarded: "Discarded", gone: "Deleted on Zenodo" };
-const GROUP_LABEL: Record<string, string> = { paper: "The paper's full texts, extractions and original figures", inputs: "The input files (the original data and code)" };
+const LOCAL_PAPER = {
+  zenodo: "The paper's text comes from a file on your computer. Only reproductions of published papers, started from their DOI, can be deposited on Zenodo; the report and the ZIP are yours to keep.",
+  github: "The paper's text comes from a file on your computer. Only reproductions of published papers, started from their DOI, can be submitted as GitHub pilots; the report and the ZIP are yours to keep.",
+};
+const GROUP_LABEL: Record<string, string> = { inputs: "The input files (the original data and code)" };
+const OVERALL_LABEL: Record<OverallAssessment, string> = {
+  conclusions_supported: "Conclusions supported",
+  conclusions_supported_with_caveats: "Conclusions supported with caveats",
+  conclusions_partially_supported: "Conclusions partially supported",
+  conclusions_not_supported: "Conclusions not supported",
+  unassessable_blocked: "Unassessable / blocked",
+};
 
 export class ReportStep implements Step {
   title = "Report & deposit";
   private report?: string;
   private reportResult?: ReportResult;
+  private interpretation?: InterpretationView;
+  /** interpretation.json exists but can't be read: it can still be removed or regenerated. */
+  private interpretationError?: string;
+  private descriptive?: DescriptiveView;
+  /** descriptive.json exists but can't be read: it can still be removed or regenerated. */
+  private descriptiveError?: string;
+  private llmProfiles: LlmProfile[] = [];
+  private recordedVerdict?: PackageVerdict;
+  private sourceLicense?: SourceLicenseInfo;
+  private hasRecordedComparison = false;
   private manifest?: { resources?: any[]; reprocrowd: { archive?: ArchiveInfo | null; identifiers?: Record<string, string>; reproduction_id?: string | null } };
   private validation?: ValidationReport;
   private deposits: ZenodoDeposit[] = [];
@@ -65,17 +87,23 @@ export class ReportStep implements Step {
   /** Groups left out, as chosen here (undefined: the default from the preview). */
   private exclude?: Set<string>;
   private note = "";
+  /** The pilot preview follows the choice of files (#rp-pilot waits for it); only the latest request's answer counts. */
+  private pilotSeq = 0;
+  private pilotPending = false;
 
   constructor(private w: Wizard) {}
 
   async load() {
-    const [manifest, deposits, pilots, jobs, validation, report] = await Promise.all([
+    const [manifest, deposits, pilots, jobs, validation, report, spec, interp, desc] = await Promise.all([
       pkg.get<any>("/manifest"),
       pkg.get<ZenodoDeposit[]>("/deposits"),
       pkg.get<GithubPilot[]>("/pilots").catch((e) => e as Error),
       pkg.get<Job[]>("/jobs"),
       pkg.get<ValidationReport>("/validation").catch(() => undefined),
       pkg.text("/report").catch(() => undefined),
+      this.w.originalCode ? pkg.originalCode() : undefined,
+      pkg.interpretation().catch((e) => (e instanceof ApiError && e.code === "interpretation_invalid" ? e : undefined)),
+      this.w.originalCode ? pkg.descriptive().catch((e) => (e instanceof ApiError && e.code === "descriptive_invalid" ? e : undefined)) : undefined,
     ]);
     this.manifest = manifest;
     this.deposits = deposits;
@@ -83,17 +111,41 @@ export class ReportStep implements Step {
     this.lastRun = jobs.filter((j) => j.type === "run").pop();
     this.validation = validation;
     this.report = report && (await inlineImages(report));
+    [this.interpretation, this.interpretationError] = interp instanceof ApiError ? [undefined, interp.problem?.detail ?? interp.message] : [interp, undefined];
+    [this.descriptive, this.descriptiveError] = desc instanceof ApiError ? [undefined, desc.problem?.detail ?? desc.message] : [desc, undefined];
+    if (!this.llmProfiles.length) this.llmProfiles = await host.service<LlmProfile[]>("/v1/llm-profiles").catch(() => []);
+    if (this.w.originalCode) {
+      this.sourceLicense = spec?.source_bundle.license_info;
+      this.hasRecordedComparison = !!manifest.resources?.some((r: { path: string }) => r.path === "comparison.json");
+      this.recordedVerdict = report && manifest.resources?.some((r: { path: string }) => r.path === "verdict.json")
+        ? await pkg.get<PackageVerdict>("/files/verdict.json").catch(() => undefined)
+        : undefined;
+    }
     const doi = this.doi();
+    // A preview for an earlier choice of files that is still on its way is superseded by this one.
+    const seq = ++this.pilotSeq;
+    let pilotPreview: PilotPreview | Error | undefined;
     // Account, preview and existing records are shown, but never block the step.
-    [this.account, this.preview, this.records, this.pilotAccount, this.pilotPreview, this.paperPilots] = await Promise.all([
+    [this.account, this.preview, this.records, this.pilotAccount, pilotPreview, this.paperPilots] = await Promise.all([
       host.zenodoAccount().catch(() => undefined),
       this.manifest?.reprocrowd.archive ? host.depositPreview({ note: "" }).catch((e) => e as Error) : Promise.resolve(undefined),
       doi ? host.zenodoRecords(doi).catch((e) => e as Error) : Promise.resolve([]),
       host.pilotAccount().catch(() => undefined),
-      this.manifest?.reprocrowd.archive ? host.pilotPreview({ note: "" }).catch((e) => e as Error) : Promise.resolve(undefined),
+      this.manifest?.reprocrowd.archive ? host.pilotPreview({ note: "", exclude: this.excludeList() }).catch((e) => e as Error) : Promise.resolve(undefined),
       doi ? host.pilotRecords(doi).catch((e) => e as Error) : Promise.resolve([]),
     ]);
+    if (seq === this.pilotSeq) [this.pilotPreview, this.pilotPending] = [pilotPreview, false];
     if (!this.exclude && this.preview && !(this.preview instanceof Error)) this.exclude = new Set(this.preview.exclude);
+  }
+
+  /** The pilot preview for the files chosen now: the backend checks the size limit and what may be published. */
+  private async refreshPilot() {
+    const seq = ++this.pilotSeq;
+    this.pilotPending = true;
+    const pv = await host.pilotPreview({ note: "", exclude: this.excludeList() }).catch((e) => e as Error);
+    if (seq !== this.pilotSeq) return;
+    [this.pilotPreview, this.pilotPending] = [pv, false];
+    if (this.w.steps[this.w.step] === this) this.w.draw();
   }
 
   private doi(): string {
@@ -107,13 +159,22 @@ export class ReportStep implements Step {
     const doi = this.doi();
     const a = this.account;
     const errs = this.validation?.errors ?? [];
+    const warns = this.validation?.warnings ?? [];
     const server = a?.sandbox ? "the Zenodo sandbox" : "Zenodo";
+    const original = this.w.originalCode;
+    const verdict = this.recordedVerdict;
+    const packageStatus = verdict?.package_status ?? this.reportResult?.package_status;
+    const counts = verdict?.counts ?? this.reportResult?.claim_counts;
+    const provenance = Object.entries(verdict?.provenance_counts ?? {}).filter(([, count]) => count > 0);
+    const comparison = original && verdict ? this.hasRecordedComparison : this.reportResult?.comparison != null;
     const local = localFulltexts(this.manifest?.resources ?? []);
+    const runCheck = this.lastRun ? `Last run: ${this.lastRun.status}${this.lastRun.status === "succeeded" ? "" : " (step 6)"}` :
+      original ? "The authors' scripts ran successfully (step 6)" : "The master script ran successfully (step 6)";
     const checks: [boolean, string, string?][] = [
       local.length
-        ? [false, "The paper's text comes from a file on your computer. Only reproductions of published papers, started from their DOI, can be deposited on Zenodo; the report and the ZIP are yours to keep."]
+        ? [false, LOCAL_PAPER.zenodo]
         : [!!doi, doi ? `DOI ${doi}` : "The paper has a DOI (the record links to it, and OpenAlex provides its metadata)"],
-      [this.lastRun?.status === "succeeded", this.lastRun ? `Last run: ${this.lastRun.status}${this.lastRun.status === "succeeded" ? "" : " (step 7)"}` : "The master script ran successfully (step 7)"],
+      [this.lastRun?.status === "succeeded", runCheck],
       [!!this.report, "Report created"],
       [!!archive, archive ? `ZIP created ${when(archive.created_at)}` : "ZIP created"],
       [!!a?.creator.name, a?.creator.name ? `Signed as ${a.creator.name}${a.creator.orcid ? ` (ORCID ${a.creator.orcid})` : ""}` : "Your name for the record (Settings)", "you"],
@@ -121,8 +182,15 @@ export class ReportStep implements Step {
     ];
     const pv = this.preview instanceof Error ? undefined : this.preview;
     const stale = this.preview instanceof ApiError && this.preview.code === "archive_stale";
+    // The package or its results changed after the report was made: the deposit and the pilot refuse it until both the
+    // report and then the ZIP are made again.
+    const reportStale = [this.preview, this.pilotPreview].find((p): p is ApiError => p instanceof ApiError && p.code === "report_stale");
+    // ...or one of the opt-in assessments is: regenerating the report doesn't help when the assessment itself is stale
+    const interpStale = !!reportStale && (!!this.interpretation?.stale || !!this.interpretationError);
+    const descStale = !!reportStale && (!!this.descriptive?.stale || !!this.descriptiveError);
     // The same archive with the same files left out is already on Zenodo (the backend would refuse it).
-    const exNow = [...(this.exclude ?? [])].sort().join();
+    const exclusions = new Set(this.excludeList());
+    const exNow = [...exclusions].sort().join();
     const already = archive && this.deposits.find((d) => (d.status === "draft" || d.status === "published") && d.archive_sha256 === archive.sha256 && [...d.exclude].sort().join() === exNow);
     const ready = checks.every(([ok]) => ok) && !!pv && !already && !this.w.running.has("deposit");
     const c = st.compare;
@@ -133,41 +201,57 @@ export class ReportStep implements Step {
     <div class="cols cols-report">
       <div class="col-flex">
         <section class="card">
-          <h3>Report</h3>
-          <p class="hint">The comparison (rounding ${c.rounding === "reported" ? "as reported" : `${c.rounding} decimals`}, tolerance ${c.threshold} %, as set in step 7), the provenance of every target, the sources, LLM calls, inputs, plan and every file with its hash.</p>
+          <h3>Working report</h3>
+          <p class="hint">${original ? "Builds report.html with the verification verdict, provenance, blockers, and exploratory comparison." : `Builds report.html with the comparison (rounding ${c.rounding === "reported" ? "as reported" : `${c.rounding} decimals`}, tolerance ±${c.threshold}%), target provenance, plan, and file hashes.`}</p>
           <div class="actions"><button id="rp-report" class="primary" ${this.w.running.has("report") ? "disabled" : ""}>${this.report ? "Regenerate report" : "Create report"}</button>${this.report ? `<button id="rp-report-show">Show file</button>` : ""}</div>
-          ${this.reportResult ? `<p class="ok">✓ ${this.reportResult.matched} of ${esc(this.reportResult.reproduced.split("/")[1] ?? "?")} match; ${this.reportResult.within} more within tolerance (exploratory) · ${Object.entries(this.reportResult.summary).map(([k, v]) => `${STATUS_LABEL[k as keyof typeof STATUS_LABEL] ?? k}: ${v}`).join(", ")}</p>` : ""}
+          ${interpStale ? `<p class="warn-inline">The interpretive assessment is out of date (${esc(reportStale!.message.split(";")[0])}). Regenerate or remove it, then recreate the ZIP, before depositing or submitting a pilot.</p>` : descStale ? `<p class="warn-inline">The descriptive reproducibility check is out of date (${esc(reportStale!.message.split(";")[0])}). Regenerate or remove it, then recreate the ZIP, before depositing or submitting a pilot.</p>` : reportStale ? `<p class="warn-inline">The package or its results changed since this report was generated (${esc(reportStale.message.split(";")[0])}). Regenerate the report, then recreate the ZIP, before depositing or submitting a pilot.</p>` : ""}
+          ${original && packageStatus ? `<div class="original-note">${verdictBadge(packageStatus)}
+            ${verdict?.reason ? `<p>${esc(verdict.reason)}</p>` : ""}
+            ${counts ? claimCountsHtml(counts) : ""}
+            ${provenance.length ? `<p class="small">Target provenance · ${provenance.map(([kind, count]) => `${esc(provenanceLabel(kind))} (${count})`).join(" · ")}</p>` : ""}
+            ${comparison ? "" : `<p class="hint">This report has no reproduced results to compare.${packageStatus === "blocked" && this.lastRun?.status !== "succeeded" ? " You can still create a local ZIP." : ""}</p>`}
+          </div>` : ""}
+          ${comparison && this.reportResult?.comparison != null ? `<p class="ok">✓ ${this.reportResult.matched} of ${esc(this.reportResult.reproduced.split("/")[1] ?? "?")} match; ${this.reportResult.within} more within tolerance (exploratory) · ${Object.entries(this.reportResult.summary).map(([k, v]) => `${STATUS_LABEL[k as keyof typeof STATUS_LABEL] ?? k}: ${v}`).join(", ")}</p>` : ""}
         </section>
+        ${this.interpretationCard()}
+        ${original ? this.descriptiveCard() : ""}
         <section class="card">
           <h3>Package archive</h3>
+          <p class="hint">The shareable ZIP includes hashes for cited passages. When OpenAlex confirms an eligible licence for an available PDF, the ZIP adds the annotated PDF and machine-readable quotes verified against it.</p>
           ${errs.length ? `<details class="warn" open><summary>The package doesn't validate (${errs.length} problem${errs.length > 1 ? "s" : ""}); the ZIP needs a valid package</summary><ul>${errs.slice(0, 40).map((e) => `<li><code>${esc(e.stage)}</code> ${esc(e.resource ?? "")} ${esc(e.message)}</li>`).join("")}</ul></details>` : this.validation ? `<p class="ok">✓ The package validates (manifest, file hashes, schemas, references).</p>` : ""}
-          <div class="actions"><button id="rp-zip" ${this.report && !this.w.running.has("zip") ? "" : "disabled"}>${archive ? "Recreate ZIP" : "Create ZIP"}</button>${archive ? `<button id="rp-zip-show">Show file</button>` : ""}</div>
+          ${warns.length ? `<details class="warn-soft"><summary>${warns.length} advisory warning${warns.length === 1 ? "" : "s"} (do not block archiving)</summary><ul>${warns.slice(0, 40).map((w) => `<li><code>${esc(w.stage)}</code> ${esc(w.resource ?? "")} ${esc(w.message)}</li>`).join("")}</ul></details>` : ""}
+          <div class="actions"><button id="rp-zip" ${this.report && !this.w.running.has("zip") ? "" : "disabled"}>${archive ? "Recreate ZIP" : "Create ZIP"}</button>${archive?.paper_access && !stale && !reportStale ? `<button id="rp-zip-show">Show file</button>` : ""}</div>
+          ${archive?.paper_access === "open" ? `<p class="small"><strong>Open-access package</strong> · Annotated PDF · ${archive.annotated_passages ?? 0} located passages</p>`
+            : archive?.paper_access === "closed" ? `<p class="small"><strong>Closed-access package</strong> · ${archive.pdf_status === "pdf_unavailable" ? "Licensed PDF unavailable" : "Passage hashes only"}</p>`
+            : archive ? `<p class="warn-inline small">Recreate this ZIP to apply the paper access policy before sharing.</p>` : ""}
           ${archive ? `<p class="small"><code>${esc(archive.path)}</code> · ${sizeText(archive.bytes)} · ${archive.files} files · SHA-256 <code title="${esc(archive.sha256)}">${esc(archive.sha256.slice(0, 12))}…</code></p>` : `<p class="hint">A Frictionless zipped data package: <code>datapackage.json</code> and every file it lists.</p>`}
-          ${stale ? `<p class="warn-inline small">The package changed since the ZIP was made; recreate it before depositing.</p>` : ""}
+          ${original ? this.licenseHint() : ""}
+          ${interpStale ? `<p class="warn-inline small">The interpretive assessment is out of date: regenerate or remove it, then recreate the ZIP.</p>` : descStale ? `<p class="warn-inline small">The descriptive reproducibility check is out of date: regenerate or remove it, then recreate the ZIP.</p>` : reportStale ? `<p class="warn-inline small">The report is out of date: regenerate it first, then recreate the ZIP.</p>` : stale ? `<p class="warn-inline small">The package changed since the ZIP was made; recreate it before depositing.</p>` : ""}
         </section>
         <section class="card submit-card">
           <h3>Deposit on Zenodo ${a?.sandbox ? `<span class="badge sandbox" title="sandbox.zenodo.org: for testing, DOIs aren't real">Sandbox</span>` : `<span class="badge live">zenodo.org</span>`}</h3>
           <ul class="checklist">${checks.map(([ok, label, fix]) => `<li class="${ok ? "ok" : "no"}">${ok ? "✓" : "✗"} ${esc(label)}${!ok && fix ? ` <a href="#" data-settings="${fix}">Settings…</a>` : ""}</li>`).join("")}</ul>
           ${pv ? `
           <h4>What is uploaded</h4>
-          <p class="hint">A Zenodo record is public and permanent. The ZIP always holds the targets, plan, script, outputs, comparison and report.</p>
-          <div class="groups">${groups.map(([g, info]) => `<label class="inline"><input type="checkbox" data-group="${esc(g)}" ${this.exclude?.has(g) ? "" : "checked"} /> ${esc(GROUP_LABEL[g] ?? info.description)} <span class="muted small">(${info.resources.length} file${info.resources.length === 1 ? "" : "s"}, ${sizeText(info.bytes)})</span></label>`).join("") || `<span class="muted small">Nothing optional in this package.</span>`}</div>
-          ${pv.contents.groups.paper?.resources.length ? `<p class="small ${lic && !pv.contents.default_exclude.includes("paper") ? "ok" : "warn-soft"}">${lic ? `OpenAlex reports the license <b>${esc(lic)}</b> for the paper.` : "OpenAlex reports no license for the paper."} ${pv.contents.default_exclude.includes("paper") ? "Include its material only if you may redistribute it." : "Its material may be redistributed with attribution."}</p>` : ""}
-          ${pv.contents.groups.inputs?.resources.length ? `<p class="hint">Include the input files only if their license allows redistribution (most open data repositories use CC-BY or CC0).</p>` : ""}
+          <p class="hint">A Zenodo record is public and permanent. ${original ? "The ZIP includes the targets, verdict and report, with outputs and comparison when available." : "The ZIP always holds the targets, plan, script, outputs, comparison and report."}</p>
+          <div class="groups">${groups.map(([g, info]) => `<label class="inline"><input type="checkbox" data-group="${esc(g)}" ${exclusions.has(g) ? "" : "checked"} ${g === "inputs" && this.inputsRestricted ? "disabled" : ""} /> ${esc(GROUP_LABEL[g] ?? info.description)} <span class="muted small">(${info.resources.length} file${info.resources.length === 1 ? "" : "s"}, ${sizeText(info.bytes)})</span></label>`).join("") || `<span class="muted small">Nothing optional in this package.</span>`}</div>
+          ${lic ? `<p class="small">Annotated PDF source licence · <b>${esc(lic)}</b></p>` : ""}
+          ${pv.contents.groups.inputs?.resources.length && !this.inputsRestricted ? `<p class="hint">Include inputs only if their licence permits redistribution (e.g. CC-BY or CC0).</p>` : ""}
           ${this.fileList(pv)}
           <label>Note for the record (optional) <textarea id="rp-note" rows="2" placeholder="e.g. what didn't reproduce and why">${esc(this.note)}</textarea></label>
           <div class="actions"><button id="rp-deposit" class="primary big" ${ready ? "" : "disabled"}>${this.w.running.has("deposit") ? "Uploading…" : `Upload to ${server} as a draft`}</button><button id="rp-metadata">Show metadata</button></div>
           ${already ? `<p class="hint">This ZIP is already on Zenodo (${already.status === "draft" ? "as a draft" : "published"}). A changed package (new run or report, then a new ZIP) or another choice of files makes a new deposit.</p>` : ""}
-          ` : this.preview instanceof Error && !stale && !local.length ? `<p class="hint">${esc(this.preview.message)}</p>` : ""}
+          ` : this.preview instanceof Error && !stale && !reportStale && !local.length ? `<p class="hint">${esc(this.preview.message)}</p>` : ""}
           ${this.deposits.length ? `<h4>Deposits of this package</h4><ul class="deposits">${this.deposits.map((d) => this.depositRow(d)).join("")}</ul>` : ""}
           ${others.length ? `<h4>Other ReproCrowd records for this paper</h4><ul class="small">${others.map((r) => `<li><a href="#" data-open="${esc(r.url)}">${esc(r.creators.join("; ") || "unknown")}, ${esc(r.published ?? "")}</a>${r.doi ? ` · <code>${esc(r.doi)}</code>` : ""}</li>`).join("")}</ul>` : this.records instanceof Error ? `<p class="warn-soft small">Couldn't search ${server} for other records of this paper.</p>` : ""}
         </section>
-        ${this.pilotCard(checks.slice(0, 4), exNow)}
+        ${this.pilotCard([local.length ? [false, LOCAL_PAPER.github] : checks[0], ...checks.slice(1, 4)], exNow)}
       </div>
       <iframe id="rp-preview" class="preview" sandbox="" title="Report preview"></iframe>
     </div>`;
     body.querySelector<HTMLIFrameElement>("#rp-preview")!.srcdoc = this.report ?? `<p style="font:15px 'Source Sans 3',system-ui;color:#6b7280;padding:2em">No report yet.</p>`;
     body.querySelector("#rp-report")!.addEventListener("click", async () => {
+      this.recordedVerdict = undefined;
       const r = await this.w.busy("report", "Creating the report", () => pkg.put<ReportResult>("/report", { rounding: c.rounding, threshold: c.threshold }));
       if (r) {
         this.reportResult = r.data;
@@ -175,13 +259,23 @@ export class ReportStep implements Step {
       }
     });
     body.querySelector("#rp-report-show")?.addEventListener("click", () => host.reveal("report.html"));
+    body.querySelector("#rp-interp-run")?.addEventListener("click", () => this.interpretationDialog());
+    body.querySelector("#rp-interp-show")?.addEventListener("click", () => host.reveal("interpretation.json"));
+    body.querySelector("#rp-interp-rm")?.addEventListener("click", () => this.removeInterpretation());
+    body.querySelector("#rp-desc-run")?.addEventListener("click", () => this.descriptiveDialog());
+    body.querySelector("#rp-desc-show")?.addEventListener("click", () => host.reveal("descriptive.json"));
+    body.querySelector("#rp-desc-rm")?.addEventListener("click", () => this.removeDescriptive());
     body.querySelector("#rp-zip")!.addEventListener("click", () => this.w.busy("zip", "Creating the ZIP", () => pkg.put("/archive", {})));
-    body.querySelector("#rp-zip-show")?.addEventListener("click", () => archive && host.reveal(archive.path));
+    body.querySelector("#rp-zip-show")?.addEventListener("click", () => this.w.busy("zip", "Checking the ZIP", async () => {
+      const checked = await pkg.get<ArchiveInfo>("/archive/status");
+      await host.reveal(checked.path);
+    }));
     body.querySelectorAll<HTMLInputElement>("[data-group]").forEach((cb) =>
       cb.addEventListener("change", () => {
         this.exclude ??= new Set();
         if (cb.checked) this.exclude.delete(cb.dataset.group!);
         else this.exclude.add(cb.dataset.group!);
+        void this.refreshPilot(); // marks the pilot preview pending before the redraw
         this.w.draw();
       }),
     );
@@ -198,21 +292,217 @@ export class ReportStep implements Step {
     body.querySelectorAll<HTMLElement>("[data-open]").forEach((el) =>
       el.addEventListener("click", (e) => {
         e.preventDefault();
-        host.openUrl(el.dataset.open!).catch((err) => showError("Open", err));
+        host.openUrl(el.dataset.open!).catch((err) => showError("Opening the link", err));
       }),
     );
     body.querySelectorAll<HTMLElement>("[data-open-deposit]").forEach((el) =>
       el.addEventListener("click", (e) => {
         e.preventDefault();
-        host.openDeposit(el.dataset.openDeposit!).catch((err) => showError("Open", err));
+        host.openDeposit(el.dataset.openDeposit!).catch((err) => showError("Opening the deposit", err));
       }),
     );
     body.querySelectorAll<HTMLButtonElement>("[data-dep]").forEach((b) => b.addEventListener("click", () => this.action(b.dataset.dep!, b.dataset.action as "refresh" | "publish" | "discard")));
   }
 
+  /** Opt-in LLM-assisted interpretive reporting pass: clearly separated from deterministic counts/verdicts. */
+  private interpretationCard() {
+    const view = this.interpretation;
+    const it = view?.interpretation;
+    const busy = this.w.running.has("interpretation");
+    const disabled = !this.report || busy ? "disabled" : "";
+    const counts = it
+      ? [
+          `${it.claim_assessments.length} claim assessment${it.claim_assessments.length === 1 ? "" : "s"}`,
+          it.false_assurance_flags.length ? `${it.false_assurance_flags.length} false-assurance caveat${it.false_assurance_flags.length === 1 ? "" : "s"}` : "",
+          it.paper_error_candidates.length ? `${it.paper_error_candidates.length} paper-error candidate${it.paper_error_candidates.length === 1 ? "" : "s"}` : "",
+        ].filter(Boolean).join(" · ")
+      : "";
+    return `<section class="card">
+      <h3>Interpretive assessment <span class="badge sandbox" title="Opt-in LLM-assisted assessment; never alters comparison.json or verdict.json">Opt-in · LLM-assisted</span></h3>
+      <p class="hint">Asks an LLM to explain discrepancies, flag potential false assurances, and weigh impact on the paper's conclusions. Advisory only; never modifies <code>comparison.json</code> or <code>verdict.json</code>.</p>
+      ${this.interpretationError ? `<p class="warn-inline small">${esc(this.interpretationError)}</p>` : ""}
+      ${view?.stale ? `<p class="warn-inline small">${esc(view.stale_reason ?? "The stored interpretation is out of date.")} It is hidden from <code>report.html</code> until you regenerate or remove it.</p>` : ""}
+      ${it && !view?.stale ? `<div class="original-note">
+        <span class="badge ${it.overall_assessment === "conclusions_supported" ? "ok-badge" : "warn-badge"}">${esc(OVERALL_LABEL[it.overall_assessment] ?? it.overall_assessment)}</span>
+        <p>${esc(it.executive_summary)}</p>
+        <p class="small muted">${esc(counts)} · Profile <code>${esc(it.provenance.profile)}</code> · ${esc(modelLabel(it.provenance.model, it.provenance.model_used))} · ${esc(when(it.provenance.generated_at))}</p>
+      </div>` : ""}
+      <div class="actions">
+        <button id="rp-interp-run" ${view?.stale ? `class="primary" ` : ""}${disabled}>${busy ? "Generating…" : it ? "Regenerate interpretation…" : "Generate interpretive assessment…"}</button>
+        ${it || this.interpretationError ? `<button id="rp-interp-show">Show JSON</button><button id="rp-interp-rm" ${busy ? "disabled" : ""}>Remove</button>` : ""}
+      </div>
+      ${!this.report ? `<p class="hint">Create the deterministic report first.</p>` : ""}
+    </section>`;
+  }
+
+  /** Opt-in Track A descriptive reproducibility check: compares reported methods against author scripts in inputs/. */
+  private descriptiveCard() {
+    const view = this.descriptive;
+    const d = view?.descriptive;
+    const busy = this.w.running.has("descriptive");
+    const counts = d
+      ? [
+          `${d.counts.consistent ?? 0} consistent`,
+          `${d.counts.differs ?? 0} differ${d.counts.differs === 1 ? "s" : ""}`,
+          d.counts.not_found_in_code ? `${d.counts.not_found_in_code} not found` : "",
+          d.counts.unclear ? `${d.counts.unclear} unclear` : "",
+          d.code_only.length ? `${d.code_only.length} in code only` : "",
+        ].filter(Boolean).join(" · ")
+      : "";
+    const nConsistent = d?.counts.consistent ?? 0;
+    const nDiff = (d?.counts.differs ?? 0) + (d?.counts.not_found_in_code ?? 0);
+    const nUnclear = d?.counts.unclear ?? 0;
+    const [badgeCls, badgeLabel] = !d
+      ? ["", ""]
+      : nDiff > 0 || d.code_only.length > 0
+        ? ["warn-badge", "Discrepancies or extra code noted"]
+        : nUnclear > 0
+          ? ["warn-badge", "Unclear items need review"]
+          : nConsistent > 0
+            ? ["ok-badge", "Reported analyses consistent"]
+            : ["sandbox", "No reported analyses listed"];
+    return `<section class="card">
+      <h3>Descriptive reproducibility <span class="badge sandbox" title="Opt-in Track A LLM-assisted check; never alters comparison.json, verdict.json, or interpretation.json">Opt-in · LLM-assisted</span></h3>
+      <p class="hint">Checks whether the authors' scripts in <code>inputs/</code> implement what the paper describes across the seven dimensions of Cummins, Elson &amp; DeVito (2026). Does not require running the code and never modifies <code>comparison.json</code>, <code>verdict.json</code>, or <code>interpretation.json</code>.</p>
+      ${this.descriptiveError ? `<p class="warn-inline small">${esc(this.descriptiveError)}</p>` : ""}
+      ${view?.stale ? `<p class="warn-inline small">${esc(view.stale_reason ?? "The stored descriptive check is out of date.")} It is hidden from <code>report.html</code> until you regenerate or remove it.</p>` : ""}
+      ${d && !view?.stale && !view?.in_report ? `<p class="hint">${this.report ? "Not yet included in <code>report.html</code>: regenerate the report to show this check in it." : "Create the report when ready to include this check in <code>report.html</code>."}</p>` : ""}
+      ${d && !view?.stale ? `<div class="original-note">
+        <span class="badge ${badgeCls}">${badgeLabel}</span>
+        <p>${esc(d.summary)}</p>
+        <p class="small muted">${esc(counts)} · ${d.coverage.scripts.length} script${d.coverage.scripts.length === 1 ? "" : "s"} · code quotes ${esc(d.basis.code_quotes)} · Profile <code>${esc(d.provenance.profile)}</code> · ${esc(modelLabel(d.provenance.model, d.provenance.model_used))} · ${esc(when(d.provenance.generated_at))}</p>
+      </div>` : ""}
+      <div class="actions">
+        <button id="rp-desc-run" ${view?.stale ? `class="primary" ` : ""}${busy ? "disabled" : ""}>${busy ? "Checking…" : d ? "Regenerate descriptive check…" : "Run descriptive check…"}</button>
+        ${d || this.descriptiveError ? `<button id="rp-desc-show">Show JSON</button><button id="rp-desc-rm" ${busy ? "disabled" : ""}>Remove</button>` : ""}
+      </div>
+    </section>`;
+  }
+
+  private llmPassDialog(opts: {
+    title: string;
+    description: string;
+    placeholder: string;
+    submitLabel: string;
+    promptTitle: string;
+    busyKey: string;
+    busyLabel: string;
+    preview: (req: { profile?: string; model?: string; instructions?: string }) => Promise<PromptPreview>;
+    run: (req: { profile?: string; model?: string; instructions?: string }) => Promise<unknown>;
+  }) {
+    const st = this.w.app.state;
+    const defProfile = this.llmProfiles.find((p) => p.name === st.llmProfile)?.name ?? this.llmProfiles.find((p) => p.default)?.name ?? this.llmProfiles[0]?.name ?? "";
+    const dlg = modal("dlg-wide", `<form method="dialog">
+      <h3>${esc(opts.title)}</h3>
+      <p class="hint">${opts.description}</p>
+      <div class="form-row">
+        <label>LLM profile <select name="profile">${this.llmProfiles.map((p) => `<option value="${esc(p.name)}" ${p.name === defProfile ? "selected" : ""}>${esc(p.name)}${p.available ? "" : " (CLI not found)"}</option>`).join("") || `<option value="">(default)</option>`}</select></label>
+        <label class="model-row" hidden>Model <select name="model"><option value="">(profile default)</option></select></label>
+      </div>
+      <label>Additional instructions (optional) <textarea name="instructions" rows="3" placeholder="${esc(opts.placeholder)}"></textarea></label>
+      <menu>
+        <button type="button" class="show-prompt">Show prompt</button>
+        <button value="cancel" formnovalidate>Cancel</button>
+        <button value="ok" class="primary">${esc(opts.submitLabel)}</button>
+      </menu>
+    </form>`);
+    const form = dlg.querySelector("form")!;
+    const profileSel = form.elements.namedItem("profile") as HTMLSelectElement;
+    const modelSel = form.elements.namedItem("model") as HTMLSelectElement;
+    const modelRow = form.querySelector<HTMLElement>(".model-row")!;
+    let models: LlmModels | undefined;
+    const fillModels = () => {
+      if (!models) return;
+      const argv = this.llmProfiles.find((p) => p.name === profileSel.value)?.argv;
+      const byProv = new Map<string, LlmModel[]>();
+      for (const x of models.available) {
+        if (!models.disabled.includes(x.id) && modelCompatible(x, argv)) {
+          const arr = byProv.get(x.provider) ?? [];
+          arr.push(x);
+          byProv.set(x.provider, arr);
+        }
+      }
+      modelSel.innerHTML = `<option value="">(profile default)</option>${[...byProv.entries()]
+        .map(([p, arr]) => `<optgroup label="${esc(p)}">${arr.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}</optgroup>`)
+        .join("")}`;
+      modelRow.hidden = false;
+      if (st.llmModel && [...modelSel.options].some((x) => x.value === st.llmModel)) modelSel.value = st.llmModel;
+    };
+    profileSel.addEventListener("change", fillModels);
+    host.llmModels().then((m) => { models = m; fillModels(); }).catch(() => {});
+    const req = () => ({
+      profile: profileSel.value || undefined,
+      model: modelSel.value ? cliModel(modelSel.value) : undefined,
+      instructions: (form.elements.namedItem("instructions") as HTMLTextAreaElement).value.trim(),
+    });
+    form.querySelector(".show-prompt")!.addEventListener("click", () => {
+      showPrompt(opts.promptTitle, () => opts.preview(req()));
+    });
+    form.addEventListener("submit", (e) => {
+      if ((e.submitter as HTMLButtonElement | null)?.value !== "ok") return;
+      const body = req();
+      st.llmProfile = profileSel.value;
+      st.llmModel = modelSel.value;
+      this.w.app.save();
+      void this.w.busy(opts.busyKey, opts.busyLabel, () => opts.run(body));
+    });
+  }
+
+  private interpretationDialog() {
+    this.llmPassDialog({
+      title: "Opt-in interpretive assessment",
+      description: "Sends working evidence to the selected LLM, including paper excerpts and, for recreations, the generated script and run log (never authors' outputs or run logs). Click <b>Show prompt</b> to inspect what is sent. Writes <code>interpretation.json</code> and updates the working <code>report.html</code> without modifying deterministic files; stays local and is omitted from the shareable ZIP.",
+      placeholder: "e.g. Focus on Model 3 centring or Study 2 exclusions",
+      submitLabel: "Generate",
+      promptTitle: "Prompt for interpretive assessment",
+      busyKey: "interpretation",
+      busyLabel: "Generating interpretive assessment",
+      preview: (req) => pkg.previewInterpretation(req),
+      run: (req) => pkg.runInterpretation(req),
+    });
+  }
+
+  private descriptiveDialog() {
+    const quotesIncluded = this.sourceLicense?.redistribution_allowed === "yes";
+    this.llmPassDialog({
+      title: "Opt-in descriptive reproducibility check",
+      description: `Sends the paper text and the authors' scripts in <code>inputs/</code> to the selected LLM profile (never data files or run logs). Click <b>Show prompt</b> to inspect exactly what is sent. Writes <code>descriptive.json</code> (${quotesIncluded ? "code quotes included because source redistribution is allowed" : "author code quotes withheld because source redistribution is not marked yes"}) and updates the working <code>report.html</code> if current, without modifying deterministic files; stays local and is omitted from the shareable ZIP.`,
+      placeholder: "e.g. Pay special attention to exclusion criteria and REML vs ML",
+      submitLabel: "Run check",
+      promptTitle: "Prompt for descriptive reproducibility check",
+      busyKey: "descriptive",
+      busyLabel: "Running descriptive reproducibility check",
+      preview: (req) => pkg.previewDescriptive(req),
+      run: (req) => pkg.runDescriptive(req),
+    });
+  }
+
+  private async removeInterpretation() {
+    const ok = await confirmDialog(
+      "Remove interpretive assessment",
+      "<p>Deletes <code>interpretation.json</code> and refreshes <code>report.html</code> without the interpretive section. Deterministic results stay unchanged.</p>",
+      "Remove",
+      true,
+    );
+    if (!ok) return;
+    await this.w.busy("interpretation", "Removing interpretive assessment", () => pkg.deleteInterpretation());
+  }
+
+  private async removeDescriptive() {
+    const ok = await confirmDialog(
+      "Remove descriptive reproducibility check",
+      "<p>Deletes <code>descriptive.json</code> and removes the descriptive reproducibility section from <code>report.html</code>. Deterministic results and any interpretive assessment stay unchanged.</p>",
+      "Remove",
+      true,
+    );
+    if (!ok) return;
+    await this.w.busy("descriptive", "Removing descriptive reproducibility check", () => pkg.deleteDescriptive());
+  }
+
   /** Every file the upload would hold (#91), flagged ones first and named above the list. */
   private fileList(pv: DepositPreview) {
-    const sent = (pv.contents.files ?? []).filter((f) => !f.group || !this.exclude?.has(f.group));
+    const excluded = new Set(this.excludeList());
+    const sent = (pv.contents.files ?? []).filter((f) => !f.group || !excluded.has(f.group));
     if (!sent.length) return "";
     const flagged = sent.filter((f) => f.flags.length);
     const unchecked = sent.filter((f) => !f.checked).length;
@@ -232,14 +522,14 @@ export class ReportStep implements Step {
     const checks: [boolean, string, string?][] = [...base, [!!acct?.hasToken, acct?.hasToken ? `GitHub CLI login (submits to ${acct.repo})` : "A GitHub login: run “gh auth login” (Settings)", "github"]];
     const same = archive && this.pilots.find((p) => p.repo === acct?.repo && p.archive_sha256 === archive.sha256 && [...p.exclude].sort().join() === exNow);
     const busy = this.w.running.has("pilot");
-    const ready = checks.every(([ok]) => ok) && !!pv && (!same || same.status === "partial") && !this.pilotsError && !busy;
+    const ready = checks.every(([ok]) => ok) && !!pv && !this.pilotPending && (!same || same.status === "partial") && !this.pilotsError && !busy;
     const refused = (p?: GithubPilot | false | null) => !!p && p.status === "submitted" && !!p.error?.startsWith("the pilots repository refused");
     const label = busy ? "Submitting…" : same?.status === "partial" ? "Resume the submission" : "Submit this run as a GitHub pilot";
     return `<section class="card submit-card">
       <h3>Pilot on GitHub <span class="badge sandbox" title="public, unreviewed; not a certificate">Unreviewed</span></h3>
-      <p class="hint">A public record to discuss before anything goes to Zenodo: one issue per reproduction in <code>${esc(acct?.repo ?? "")}</code>, and for each run a release with the ZIP, report, comparison, evidence, licences and their SHA-256 hashes. A numeric match is not a scientific certificate. The files left out above are left out here too.</p>
+      <p class="hint">${this.w.originalCode ? `One public issue per reproduction in <code>${esc(acct?.repo ?? "")}</code>, and an immutable release with SHA-256 hashes for each run (ZIP, verdict, report, evidence, licences, and comparison if available; the exclusions above apply).` : `One public issue per reproduction in <code>${esc(acct?.repo ?? "")}</code>, and an immutable release with SHA-256 hashes for each run (the exclusions above apply). A numeric match is not a scientific certificate.`}</p>
       <ul class="checklist">${checks.map(([ok, l, fix]) => `<li class="${ok ? "ok" : "no"}">${ok ? "✓" : "✗"} ${esc(l)}${!ok && fix ? ` <a href="#" data-settings="${fix}">Settings…</a>` : ""}</li>`).join("")}</ul>
-      ${pv ? `<p class="small">${esc(pv.summary)}. Licences: metadata ${esc(pv.licenses.metadata)}, report and outputs ${esc(pv.licenses.outputs)}, new code ${esc(pv.licenses.code)}; third-party material keeps its own (<code>licenses.json</code>).</p>` : this.pilotPreview instanceof Error ? `<p class="hint">${esc(this.pilotPreview.message)}</p>` : ""}
+      ${this.pilotPending ? `<p class="hint">Checking the files for this choice…</p>` : pv ? `<p class="small">${esc(pv.summary)}. Licences: metadata ${esc(pv.licenses.metadata)}, report and outputs ${esc(pv.licenses.outputs)}, new code ${esc(pv.licenses.code)}; third-party material keeps its own (<code>licenses.json</code>).</p>` : this.pilotPreview instanceof Error && !(this.pilotPreview instanceof ApiError && this.pilotPreview.code === "report_stale") ? `<p class="hint">${esc(this.pilotPreview.message)}</p>` : ""}
       ${this.pilotsError ? `<p class="warn-inline small">Couldn't read this package's pilot records: ${esc(this.pilotsError.message)}</p>` : ""}
       <div class="actions"><button id="rp-pilot" class="primary" ${ready ? "" : "disabled"}>${label}</button></div>
       ${same?.status === "published" ? `<p class="hint">This ZIP is pilot run v${same.version}. A new run (then report and ZIP) becomes the next version on the same issue.</p>` : ""}
@@ -303,8 +593,23 @@ export class ReportStep implements Step {
     </li>`;
   }
 
+  private get inputsRestricted() {
+    const allowed = this.sourceLicense?.redistribution_allowed;
+    return allowed === "no" || allowed === "restricted";
+  }
+
+  private licenseHint() {
+    const allowed = this.sourceLicense?.redistribution_allowed ?? "unknown";
+    const declared = this.sourceLicense?.declared_license;
+    const detail = this.inputsRestricted ? "Zenodo and GitHub pilots exclude the authors' data and code." :
+      allowed === "unknown" ? "Check the source terms before including the authors' data or code in a public record." : "";
+    return `<p class="hint">Source redistribution <span class="badge ${allowed === "yes" ? "ok-badge" : "warn-badge"}">${allowed}</span>
+      ${declared ? `<code>${esc(declared)}</code>` : ""} ${detail}</p>`;
+  }
+
   private excludeList() {
-    return this.exclude ? [...this.exclude] : undefined;
+    if (!this.exclude) return undefined;
+    return [...new Set([...this.exclude, ...(this.inputsRestricted ? ["inputs"] : [])])];
   }
 
   private async showMetadata() {

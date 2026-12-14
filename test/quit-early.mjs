@@ -28,7 +28,7 @@ for (let i = 1; i <= RUNS; i++) {
   const { ELECTRON_RUN_AS_NODE, ...env } = process.env;
   const app = await electron.launch({
     ...(exe ? { executablePath: path.resolve(exe), args: [] } : { args: [APP] }),
-    env: { ...env, REPROCROWD_USER_DATA: userData, REPROCROWD_MULTI_INSTANCE: "1", REPROCROWD_UPDATES: "off" },
+    env: { ...env, REPROCROWD_USER_DATA: userData, REPROCROWD_MULTI_INSTANCE: "1", REPROCROWD_HIDDEN: "1", REPROCROWD_UPDATES: "off" },
   });
   const win = await app.firstWindow();
   await win.waitForSelector("#settings-btn");

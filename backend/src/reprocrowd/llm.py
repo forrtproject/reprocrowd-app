@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -19,9 +20,10 @@ import time
 from importlib import resources
 from pathlib import Path
 from string import Template
+from threading import Event
 from typing import Any
 
-from . import providers
+from . import providers, sandbox, recreation
 from . import childenv
 from .config import ISOLATION_ENV, LlmProfile, expand_argv, isolate_argv, settings
 from .errors import ApiError
@@ -101,10 +103,32 @@ def _new_call_folder(pkg: Package, task: str) -> tuple[str, Path]:
             continue
 
 
+class _CallCancelled(Exception):
+    pass
+
+
+def _communicate(proc: subprocess.Popen[str], prompt: str, timeout: float, cancel: Event | None) -> tuple[str, str]:
+    if cancel is None:
+        return proc.communicate(prompt, timeout=timeout)
+    deadline = time.monotonic() + timeout
+    pending: str | None = prompt
+    while not cancel.is_set():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(proc.args, timeout)
+        try:
+            return proc.communicate(pending, timeout=min(0.2, remaining))
+        except subprocess.TimeoutExpired:
+            pending = None  # communicate retains the input and output buffers between waits
+    raise _CallCancelled
+
+
 def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, template: str, instructions: str, read_files: bool = False,
-        schema: str | None = None, model: str | None = None) -> LlmCall:
+        schema: str | None = None, model: str | None = None, cwd: Path | None = None, cancel: Event | None = None) -> LlmCall:
+    """``cwd``: where the CLI starts; default the package folder."""
     name, p, argv, structured = command(profile_name, read_files=read_files, schema=schema, model=model)
-    used_model = model if model is not None else p.model
+    requested_model = model if model is not None else p.model
+    boundary = recreation.access(pkg)
     call_id, folder = _new_call_folder(pkg, task)
     (folder / "prompt.txt").write_text(prompt, encoding="utf-8")
     started, t0 = now(), time.monotonic()
@@ -112,7 +136,8 @@ def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, templ
     def record(out: str, err: str, code: int | None) -> LlmCall:
         (folder / "stdout.txt").write_text(out, encoding="utf-8")
         (folder / "stderr.txt").write_text(err, encoding="utf-8")
-        call = LlmCall(id=call_id, task=task, profile=name, argv=argv, model=used_model, model_used=providers.model_used(out, p.output, used_model), effort=p.effort, template=template,
+        call = LlmCall(id=call_id, task=task, profile=name, argv=argv, model=requested_model,
+                       model_used=providers.model_used(out, p.output, requested_model), effort=p.effort, template=template,
                        instructions=instructions, prompt=prompt, output=out, output_format=p.output, output_schema=structured, started_at=started,
                        duration_ms=int((time.monotonic() - t0) * 1000), exit_code=code)
         atomic_write(folder / "call.json", dump_json(call))
@@ -120,23 +145,39 @@ def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, templ
 
     try:
         # PWD follows cwd: some CLIs (OpenCode) resolve relative paths from $PWD, which would otherwise be the service's folder.
-        proc = subprocess.Popen(resolve_argv(argv), cwd=pkg.root, env={**childenv.for_cli(argv, p.env_pass), **ISOLATION_ENV, "PWD": str(pkg.root)}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        start = cwd or pkg.root
+        proc = subprocess.Popen(boundary.wrap(resolve_argv(argv)), cwd=start, env={**childenv.for_cli(argv, p.env_pass), **ISOLATION_ENV, "PWD": str(start)}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, encoding="utf-8", errors="replace", start_new_session=True)
     except OSError as e:
         record("", str(e), None)
         raise ApiError(502, "llm_call_failed", f"could not start the LLM command: {e}", {"call": call_id, "argv": argv})
+    managed_windows = os.name == "nt" and cancel is not None
+    if managed_windows:
+        sandbox.assign_to_job_object(proc)
     try:
-        out, err = proc.communicate(prompt, timeout=p.timeout_s)
-    except subprocess.TimeoutExpired:
-        # Kill the whole process group (the CLI may have spawned children); on Windows there is no process group,
-        # so the process itself is killed.
-        if hasattr(os, "killpg"):
-            os.killpg(proc.pid, signal.SIGKILL)
-        else:
-            proc.kill()
-        out, err = proc.communicate()
+        out, err = _communicate(proc, prompt, p.timeout_s, cancel)
+    except (subprocess.TimeoutExpired, _CallCancelled) as e:
+        # An automated Windows call may be a command shim with descendants holding the output pipes.
+        try:
+            if managed_windows:
+                sandbox.kill_process_tree(proc, grace_s=1)
+            elif hasattr(os, "killpg"):
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+        except ProcessLookupError:
+            pass
+        try:
+            out, err = proc.communicate(timeout=2 if managed_windows else None)
+        except subprocess.TimeoutExpired as incomplete:
+            out, err = ((data or b"").decode("utf-8", errors="replace") for data in (incomplete.output, incomplete.stderr))
         record(out, err, None)
+        if isinstance(e, _CallCancelled):
+            raise ApiError(409, "llm_call_cancelled", "The LLM call was cancelled.", {"call": call_id}) from e
         raise ApiError(504, "llm_timeout", f"the LLM call exceeded {p.timeout_s} s", {"call": call_id})
+    finally:
+        if managed_windows and getattr(proc, "_reprocrowd_job", None):
+            sandbox.kill_process_tree(proc, grace_s=1)
     call = record(out, err, proc.returncode)
     if proc.returncode != 0:
         raise ApiError(502, "llm_call_failed", f"the LLM command exited with {proc.returncode}",
@@ -161,19 +202,41 @@ def output_json(call: LlmCall) -> Any:
     return found if isinstance(found, (dict, list)) else extract_json(found)
 
 
-def extract_json(text: str) -> Any:
-    """The first JSON object in the output (tolerates prose and ``` fences around it)."""
-    t = text.replace("```json", "").replace("```", "")
-    start = t.find("{")
-    if start < 0:
-        raise ValueError("the output contains no JSON object")
-    end = t.rfind("}")
-    while end > start:
+def _json_objects(chunk: str) -> list[tuple[int, int, dict[str, Any]]]:
+    """Every top-level JSON object in ``chunk``, as ``(span, start, obj)``."""
+    decoder = json.JSONDecoder()
+    found: list[tuple[int, int, dict[str, Any]]] = []
+    start = chunk.find("{")
+    while start >= 0:
         try:
-            return json.loads(t[start:end + 1])
+            obj, end = decoder.raw_decode(chunk, start)
         except json.JSONDecodeError:
-            end = t.rfind("}", start, end)
+            start = chunk.find("{", start + 1)
+            continue
+        if isinstance(obj, dict):
+            found.append((end - start, start, obj))
+            start = chunk.find("{", end)
+        else:
+            start = chunk.find("{", start + 1)
+    return found
+
+
+def extract_json(text: str) -> Any:
+    """The JSON object in the output. Tolerates prose and ``` fences around it, and braces or small placeholder
+    objects (such as ``{}``) in the prose before or after it: fenced blocks are tried first, and within either
+    pass the largest top-level JSON object wins."""
+    fenced_objs = [(span, m.start(1) + start, obj) for m in _FENCE.finditer(text) for span, start, obj in _json_objects(m.group(1))]
+    if fenced_objs:
+        return max(fenced_objs, key=lambda c: (c[0], c[1]))[2]
+    plain_objs = _json_objects(text)
+    if plain_objs:
+        return max(plain_objs, key=lambda c: (c[0], c[1]))[2]
+    if "{" not in text:
+        raise ValueError("the output contains no JSON object")
     raise ValueError("the output contains no parseable JSON object")
+
+
+_FENCE = re.compile(r"```[A-Za-z0-9_-]*[ \t]*\r?\n?(.*?)```", re.S)
 
 
 def output_invalid(call: LlmCall, stage: str, errors: list[str]) -> ApiError:

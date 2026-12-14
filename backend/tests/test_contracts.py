@@ -1,4 +1,5 @@
 """Contract regressions shared by reports, command-line clients and benchmarks."""
+import hashlib
 import json
 from pathlib import Path
 import zipfile
@@ -10,6 +11,7 @@ from test_api import mock_openalex, problem
 from test_jobs import wait, ready_package
 from test_run import SCRIPT, package_with_targets
 from test_zenodo import ME
+from reprocrowd import sandbox
 from reprocrowd.config import settings, AgentProfile, LlmProfile
 from reprocrowd.config import expand_argv, load_settings, _default_agents, _default_profiles
 from reprocrowd.providers import answer, exec_restriction, terminal_error
@@ -23,9 +25,17 @@ def run(client, pkg):
 def test_track(client, pkg, tmp_path):
     assert client.get(f"/v1/packages/{pkg}").json()["track"] == "recreation"
     path = tmp_path / "original"
-    problem(client.post("/v1/packages", json={"path": str(path), "track": "original_code"}), 422, "track_unavailable")
-    assert not path.exists()
+    r = client.post("/v1/packages", json={"path": str(path), "track": "original_code"})
+    assert r.status_code == 201 and r.json()["track"] == "original_code" and (path / "datapackage.json").is_file()
     from reprocrowd.package import Registry
+    Registry().remove(r.json()["id"])  # adopting keeps the stored track; asking for the other one is refused
+    problem(client.post("/v1/packages", json={"path": str(path), "adopt": True, "track": "recreation"}), 409, "track_mismatch")
+    again = client.post("/v1/packages", json={"path": str(path), "adopt": True, "track": "original_code"})
+    assert again.status_code == 201 and again.json()["track"] == "original_code"
+    recreation = Registry().get(pkg).root
+    Registry().remove(pkg)
+    problem(client.post("/v1/packages", json={"path": str(recreation), "adopt": True, "track": "original_code"}), 409, "track_mismatch")
+    assert client.post("/v1/packages", json={"path": str(recreation), "adopt": True}).json()["id"] == pkg
     package = Registry().get(pkg)
     raw = package.read_json("datapackage.json")
     raw["reprocrowd"].pop("track")
@@ -51,8 +61,13 @@ def test_code_context_and_noexec(client, pkg, tmp_path):
     assert "run the pipeline once" not in preview["prompt"]
     assert "Do not run the analysis" in preview["prompt"]
     assert preview["exec_restriction"] == "tool_allowlist" and preview["available"]
-    job = wait(client, pkg, client.post(p + "/jobs", json=body).json()["id"])
-    assert job["request"]["code_files_on_disk"] == ["inputs/authors.py"]
+    response = client.post(p + "/jobs", json=body)
+    if sandbox.probe_sandbox().available:
+        job = wait(client, pkg, response.json()["id"])
+        assert job["request"]["code_files_on_disk"] == ["inputs/authors.py"]
+        assert job["request"]["code_context"] == sandbox.probe_sandbox().backend
+    else:
+        problem(response, 409, "isolation_unavailable")
     settings().agent_profiles["unrestricted"] = AgentProfile(argv=["missing-agent", "--auto"], events="opencode-json")
     body["profile"] = "unrestricted"
     count = len(client.get(p + "/jobs").json())
@@ -93,8 +108,10 @@ def test_recorded_comparison_and_archived_evidence(client, pkg):
     archive = Registry().get(pkg).load().reprocrowd.archive
     with zipfile.ZipFile(root / archive.path) as z:
         archived = json.loads(z.read("evidence/execution.json"))
-        assert archived["log_path"] == "evidence/run.log" and archived["log_path"] in z.namelist()
-        assert z.read(archived["log_path"]) == (root / job["stdout"]).read_bytes()
+        assert not archived.get("log_path") and "evidence/run.log" not in z.namelist()
+        log = (root / job["stdout"]).read_bytes()
+        assert (root / "evidence/run.log").read_bytes() == log
+        assert archived["log_sha256"] == "sha256:" + hashlib.sha256(log).hexdigest()
     (root / "analysis.py").write_text(SCRIPT.replace("2.3149", "2.5"))
     assert "analysis.py" in client.get(p + "/evidence").json()["stale"]
     run(client, pkg)
@@ -303,7 +320,7 @@ def test_archive_refuses_evidence_that_no_longer_describes_scripts(client, pkg):
     problem(client.put(p + "/archive"), 409, "report_stale")
     assert client.put(p + "/report", json={}).status_code == 200
     assert json.loads((root / "evidence/execution.json").read_text())["stale"] == ["analysis.py"]
-    assert "Changed inputs/scripts: analysis.py" in (root / "report.html").read_text()
+    assert "<li>Inputs and scripts: analysis.py</li>" in (root / "report.html").read_text()
     archived = client.put(p + "/archive")
     assert archived.status_code == 201, archived.text
 
@@ -381,3 +398,39 @@ def test_numeric_expected_edit_replaces_printed_precision(client, pkg):
     r = client.patch(url + "/T001", json={"expected": 0.18})
     assert r.status_code == 200, r.text
     assert (r.json()["item"]["printed"], r.json()["item"]["decimals"]) == (None, None)
+
+
+def test_exported_archive_schema_constraints():
+    from jsonschema import Draft202012Validator
+
+    def schema(name):
+        return json.loads((Path(__file__).parents[1] / "schemas" / f"{name}.schema.json").read_text())
+
+    path = Draft202012Validator(schema("datapackage")["$defs"]["Resource"]["properties"]["path"])
+    assert path.is_valid("inputs/data.csv")
+    for unsafe in ("/file", "../file", "a/../b", "dir\\file", "D:/data", "https://example.org/data"):
+        assert not path.is_valid(unsafe)
+
+    counts = Draft202012Validator(schema("verdict")["properties"]["counts"])
+    complete = dict.fromkeys(counts.schema["required"], 0)
+    assert counts.is_valid(complete)
+    assert not counts.is_valid({"verified": 0})
+    assert not counts.is_valid(complete | {"verified": -1})
+
+    paper = Draft202012Validator(schema("paper-evidence"))
+    closed = {"access": "closed", "pdf_status": "no_licensed_pdf", "passages": []}
+    assert paper.is_valid(closed)
+    assert not paper.is_valid(closed | {"access": "open"})
+    assert not paper.is_valid(closed | {"pdf_status": "annotated"})
+    passage = {"kind": "sentence", "extraction": "ex-test", "id": "sec1.p1.s1", "sha256": "a"*64, "targets": []}
+    assert paper.is_valid(closed | {"passages": [passage]})
+    assert not paper.is_valid(closed | {"passages": [passage | {"quote": "test"}]})
+    assert not paper.is_valid(closed | {"passages": [passage | {"pdf_page": 1}]})
+
+    targets = Draft202012Validator(schema("targets"))
+    example = Path(__file__).parents[2] / "resources/examples/geers-lassiter-2003/targets.json"
+    doc = json.loads(example.read_text())
+    doc["manual"][0].update(type="categorical", expected="yes", comparator=None, decimals=None, printed=None)
+    assert targets.is_valid(doc)
+    doc["manual"][0]["printed"] = "1"
+    assert not targets.is_valid(doc)

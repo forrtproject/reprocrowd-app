@@ -1,388 +1,10 @@
 {
   "schema_version": "1.0",
   "paper": {
+    "title": "Affective expectations and need for cognition — independent recreation",
     "identifiers": {}
   },
   "results": [
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p7.s5"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Original effect size eta-squared (η²) = .04",
-      "expected": 0.04,
-      "decimals": 2,
-      "id": "T001"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p7.s5"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Original 90% CI lower bound for η²",
-      "expected": 0.005,
-      "decimals": 3,
-      "id": "T002"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p7.s5"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Original 90% CI upper bound for η²",
-      "expected": 0.1,
-      "decimals": 2,
-      "id": "T003"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p7.s5"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Replication η²",
-      "expected": 0.01,
-      "comparator": "<",
-      "decimals": 2,
-      "id": "T004"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p7.s5"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Replication 90% CI lower bound for η²",
-      "expected": 0,
-      "decimals": 0,
-      "id": "T005"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p7.s5"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Replication 90% CI upper bound for η²",
-      "expected": 0.02,
-      "decimals": 2,
-      "id": "T006"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p7.s5"
-        }
-      ],
-      "unreferenced": false,
-      "type": "categorical",
-      "description": "No evidence for a difference between groups nor moderation by NFC",
-      "expected": "no evidence",
-      "id": "T007"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p13.s6"
-        },
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p37.s3"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Original Study 1 sample size",
-      "expected": 160,
-      "id": "T008"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p37.s1"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Original F statistic for negative-expectation effect F(1,156)",
-      "expected": 12.09,
-      "decimals": 2,
-      "id": "T009"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p37.s1"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Original MSE for negative-expectation effect",
-      "expected": 3.3,
-      "decimals": 2,
-      "id": "T010"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p37.s1"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Original p-value for negative-expectation effect",
-      "expected": 0.001,
-      "decimals": 3,
-      "id": "T011"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p37.s1"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Original r² for negative-expectation effect",
-      "expected": 0.07,
-      "decimals": 2,
-      "id": "T012"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p37.s1"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Original f effect size for negative-expectation effect",
-      "expected": 0.27,
-      "decimals": 3,
-      "id": "T013"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p37.s1"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Original η² for negative-expectation effect",
-      "expected": 0.07,
-      "decimals": 2,
-      "id": "T014"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p37.s1"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Original 90% CI lower bound for negative-expectation effect",
-      "expected": 0.02,
-      "decimals": 2,
-      "id": "T015"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p37.s1"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Original 90% CI upper bound for negative-expectation effect",
-      "expected": 0.14,
-      "decimals": 2,
-      "id": "T016"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p37.s2"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Original F statistic for expectation x NFC interaction F(1,154)",
-      "expected": 6.4,
-      "decimals": 2,
-      "id": "T017"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p37.s2"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Original MSE for interaction effect",
-      "expected": 3.21,
-      "decimals": 2,
-      "id": "T018"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p37.s2"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Original p-value for interaction effect",
-      "expected": 0.01,
-      "decimals": 2,
-      "id": "T019"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p37.s2"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Original r² for interaction effect",
-      "expected": 0.04,
-      "decimals": 2,
-      "id": "T020"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p37.s2"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Original f effect size for interaction effect",
-      "expected": 0.2,
-      "decimals": 3,
-      "id": "T021"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p37.s2"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Original η² for interaction effect",
-      "expected": 0.04,
-      "decimals": 2,
-      "id": "T022"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p37.s2"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Original 90% CI lower bound for interaction effect",
-      "expected": 0.005,
-      "decimals": 3,
-      "id": "T023"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p37.s2"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Original 90% CI upper bound for interaction effect",
-      "expected": 0.1,
-      "decimals": 2,
-      "id": "T024"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p37.s4"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Participants needed for 95% power",
-      "expected": 390,
-      "id": "T025"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p37.s6"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Target sample size rounded to",
-      "expected": 400,
-      "id": "T026"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p37.s6"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Multiple of original sample size",
-      "expected": 2.5,
-      "decimals": 1,
-      "id": "T027"
-    },
     {
       "refs": [
         {
@@ -392,8 +14,10 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "252",
       "description": "Participants used in analysis",
-      "expected": 252,
+      "expected": 252.0,
+      "decimals": 0,
       "id": "T028"
     },
     {
@@ -405,6 +29,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "81.37",
       "description": "Achieved power for f = 0.2",
       "expected": 81.37,
       "decimals": 2,
@@ -415,387 +40,12 @@
       "refs": [
         {
           "extraction": "ex-local",
-          "id": "sec1.p39.s14"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Replication sample size",
-      "expected": 252,
-      "id": "T030"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p39.s15"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Detectable effect size with 95% power",
-      "expected": 0.249,
-      "decimals": 3,
-      "id": "T031"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p39.s16"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Achieved power for original f = 0.200",
-      "expected": 81.37,
-      "decimals": 2,
-      "unit": "%",
-      "id": "T032"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p39.s17"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Participants who reported age",
-      "expected": 138,
-      "id": "T033"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p39.s17"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Missing age values",
-      "expected": 114,
-      "id": "T034"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p39.s18"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Mean age",
-      "expected": 47.11,
-      "decimals": 2,
-      "id": "T035"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p39.s18"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Age standard deviation",
-      "expected": 16.48,
-      "decimals": 2,
-      "id": "T036"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p39.s18"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Age range lower bound",
-      "expected": 19,
-      "id": "T037"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p39.s18"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Age range upper bound",
-      "expected": 77,
-      "id": "T038"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p39.s19"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Male participants",
-      "expected": 76,
-      "id": "T039"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p39.s19"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Female participants",
-      "expected": 169,
-      "id": "T040"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p39.s19"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Diverse participants",
-      "expected": 4,
-      "id": "T041"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s1"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Participants not disclosing gender",
-      "expected": 2,
-      "id": "T042"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s1"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Missing gender value",
-      "expected": 1,
-      "id": "T043"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s2"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Students in sample",
-      "expected": 31,
-      "id": "T044"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s2"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Apprentices in sample",
-      "expected": 1,
-      "id": "T045"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s3"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Employed participants",
-      "expected": 153,
-      "id": "T046"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s3"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Participants in search of employment",
-      "expected": 5,
-      "id": "T047"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s3"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Retired participants",
-      "expected": 61,
-      "id": "T048"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s3"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Missing occupation value",
-      "expected": 1,
-      "id": "T049"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s5"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Original affect index internal consistency",
-      "expected": 0.93,
-      "decimals": 2,
-      "id": "T050"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s6"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Replication affect index internal consistency",
-      "expected": 0.96,
-      "decimals": 2,
-      "id": "T051"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s6"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Replication affect index 95% CI lower bound",
-      "expected": 0.95,
-      "decimals": 2,
-      "id": "T052"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s6"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Replication affect index 95% CI upper bound",
-      "expected": 0.97,
-      "decimals": 2,
-      "id": "T053"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s9"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Replication NFC internal consistency",
-      "expected": 0.85,
-      "decimals": 2,
-      "id": "T054"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s9"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Replication NFC 95% CI lower bound",
-      "expected": 0.83,
-      "decimals": 2,
-      "id": "T055"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s9"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Replication NFC 95% CI upper bound",
-      "expected": 0.88,
-      "decimals": 2,
-      "id": "T056"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s9"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "NFC scale item count",
-      "expected": 16,
-      "id": "T057"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
           "id": "sec1.p41.s11"
         }
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "3.90",
       "description": "F statistic for remembered expectation ANOVA",
       "expected": 3.9,
       "decimals": 2,
@@ -810,202 +60,11 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "0.021",
       "description": "p-value for remembered expectation ANOVA",
       "expected": 0.021,
       "decimals": 3,
       "id": "T059"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s11"
-        }
-      ],
-      "unreferenced": false,
-      "type": "categorical",
-      "description": "Significant influence of induced expectation on remembered expectations",
-      "expected": "significant",
-      "id": "T060"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s13"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Positive expectation group mean",
-      "expected": 5.21,
-      "decimals": 2,
-      "id": "T061"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s13"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Positive expectation group SD",
-      "expected": 2.0,
-      "decimals": 2,
-      "id": "T062"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s13"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Positive expectation group N",
-      "expected": 75,
-      "id": "T063"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s13"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Negative expectation group mean",
-      "expected": 4.35,
-      "decimals": 2,
-      "id": "T064"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s13"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Negative expectation group SD",
-      "expected": 1.94,
-      "decimals": 2,
-      "id": "T065"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s13"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Negative expectation group N",
-      "expected": 94,
-      "id": "T066"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s13"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Mean difference positive vs negative",
-      "expected": 0.862,
-      "decimals": 3,
-      "id": "T067"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s13"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Mean difference 95% CI lower bound",
-      "expected": 0.127,
-      "decimals": 3,
-      "id": "T068"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s13"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Mean difference 95% CI upper bound",
-      "expected": 1.597,
-      "decimals": 3,
-      "id": "T069"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p41.s13"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "p-value for Tukey positive vs negative comparison",
-      "expected": 0.017,
-      "decimals": 3,
-      "id": "T070"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p43.s1"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Control group mean",
-      "expected": 4.63,
-      "decimals": 2,
-      "id": "T071"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p43.s1"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Control group SD",
-      "expected": 2.11,
-      "decimals": 2,
-      "id": "T072"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p43.s1"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Control group N",
-      "expected": 83,
-      "id": "T073"
     },
     {
       "refs": [
@@ -1016,6 +75,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "1.86",
       "description": "Overall model F statistic",
       "expected": 1.86,
       "decimals": 2,
@@ -1030,6 +90,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "0.103",
       "description": "Overall model p-value",
       "expected": 0.103,
       "decimals": 3,
@@ -1044,114 +105,11 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "0.036",
       "description": "Overall model R-squared",
       "expected": 0.036,
       "decimals": 3,
       "id": "T076"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p48.s3"
-        }
-      ],
-      "unreferenced": false,
-      "type": "categorical",
-      "description": "Overall model test significance",
-      "expected": "not significant",
-      "id": "T077"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p48.s4"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Threshold for model effects p-values",
-      "expected": 0.143,
-      "comparator": ">",
-      "decimals": 3,
-      "id": "T078"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p48.s4"
-        }
-      ],
-      "unreferenced": false,
-      "type": "categorical",
-      "description": "None of the model effects significant",
-      "expected": "not significant",
-      "id": "T079"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p48.s5"
-        }
-      ],
-      "unreferenced": false,
-      "type": "table",
-      "description": "Table 2 Linear Regression of Affective Reaction on Expectation, NFC, and Their Interaction",
-      "expected": [
-        [
-          "Coefficient",
-          "B",
-          "SE",
-          "t",
-          "p"
-        ],
-        [
-          "Intercept",
-          "1.88",
-          "1.44",
-          "1.31",
-          ".192"
-        ],
-        [
-          "Expectation (none)",
-          "2.53",
-          "2.10",
-          "1.21",
-          ".229"
-        ],
-        [
-          "Expectation (positive)",
-          "1.36",
-          "2.04",
-          "0.67",
-          ".506"
-        ],
-        [
-          "NFC",
-          "0.42",
-          "0.29",
-          "1.47",
-          ".143"
-        ],
-        [
-          "Expectation (none) × NFC",
-          "−0.55",
-          "0.42",
-          "−1.32",
-          ".190"
-        ],
-        [
-          "Expectation (positive) × NFC",
-          "−0.13",
-          "0.41",
-          "−0.32",
-          ".750"
-        ]
-      ],
-      "id": "T080"
     },
     {
       "refs": [
@@ -1162,6 +120,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "2.30",
       "description": "Residual standard error",
       "expected": 2.3,
       "decimals": 2,
@@ -1176,6 +135,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "0.017",
       "description": "Adjusted R-squared",
       "expected": 0.017,
       "decimals": 3,
@@ -1190,6 +150,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "3.00",
       "description": "ANOVA main effect of expectation F statistic",
       "expected": 3.0,
       "decimals": 2,
@@ -1204,6 +165,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "0.051",
       "description": "ANOVA main effect of expectation p-value",
       "expected": 0.051,
       "decimals": 3,
@@ -1218,6 +180,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "0.02",
       "description": "ANOVA main effect of expectation eta-squared",
       "expected": 0.02,
       "decimals": 2,
@@ -1232,8 +195,9 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "0",
       "description": "ANOVA expectation effect 90% CI lower bound",
-      "expected": 0,
+      "expected": 0.0,
       "decimals": 0,
       "id": "T086"
     },
@@ -1246,6 +210,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "0.05",
       "description": "ANOVA expectation effect 90% CI upper bound",
       "expected": 0.05,
       "decimals": 2,
@@ -1260,6 +225,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "1.43",
       "description": "ANOVA main effect of NFC F statistic",
       "expected": 1.43,
       "decimals": 2,
@@ -1274,6 +240,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "0.233",
       "description": "ANOVA main effect of NFC p-value",
       "expected": 0.233,
       "decimals": 3,
@@ -1288,6 +255,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "0.01",
       "description": "ANOVA main effect of NFC eta-squared",
       "expected": 0.01,
       "comparator": "<",
@@ -1303,8 +271,9 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "0",
       "description": "ANOVA NFC effect 90% CI lower bound",
-      "expected": 0,
+      "expected": 0.0,
       "decimals": 0,
       "id": "T091"
     },
@@ -1317,6 +286,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "0.02",
       "description": "ANOVA NFC effect 90% CI upper bound",
       "expected": 0.02,
       "decimals": 2,
@@ -1331,6 +301,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "0.92",
       "description": "ANOVA interaction F statistic",
       "expected": 0.92,
       "decimals": 2,
@@ -1345,6 +316,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "0.398",
       "description": "ANOVA interaction p-value",
       "expected": 0.398,
       "decimals": 3,
@@ -1359,6 +331,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "0.01",
       "description": "ANOVA interaction eta-squared",
       "expected": 0.01,
       "comparator": "<",
@@ -1374,8 +347,9 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "0",
       "description": "ANOVA interaction 90% CI lower bound",
-      "expected": 0,
+      "expected": 0.0,
       "decimals": 0,
       "id": "T096"
     },
@@ -1388,23 +362,11 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "0.02",
       "description": "ANOVA interaction 90% CI upper bound",
       "expected": 0.02,
       "decimals": 2,
       "id": "T097"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p50.s2"
-        }
-      ],
-      "unreferenced": false,
-      "type": "categorical",
-      "description": "ANOVA general effects of NFC, expectation and interaction not significant",
-      "expected": "not significant",
-      "id": "T098"
     },
     {
       "refs": [
@@ -1415,6 +377,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "0.288",
       "description": "Positive expectation slope b",
       "expected": 0.288,
       "decimals": 3,
@@ -1429,6 +392,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "0.306",
       "description": "Positive expectation slope SE",
       "expected": 0.306,
       "decimals": 3,
@@ -1443,6 +407,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "0.94",
       "description": "Positive expectation slope t statistic",
       "expected": 0.94,
       "decimals": 2,
@@ -1457,6 +422,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "0.349",
       "description": "Positive expectation slope p-value",
       "expected": 0.349,
       "decimals": 3,
@@ -1471,6 +437,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "0.420",
       "description": "Negative expectation slope b",
       "expected": 0.42,
       "decimals": 3,
@@ -1485,6 +452,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "0.275",
       "description": "Negative expectation slope SE",
       "expected": 0.275,
       "decimals": 3,
@@ -1499,6 +467,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "1.53",
       "description": "Negative expectation slope t statistic",
       "expected": 1.53,
       "decimals": 2,
@@ -1513,6 +482,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "0.130",
       "description": "Negative expectation slope p-value",
       "expected": 0.13,
       "decimals": 3,
@@ -1527,6 +497,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "-0.131",
       "description": "Control group slope b",
       "expected": -0.131,
       "decimals": 3,
@@ -1541,6 +512,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "0.312",
       "description": "Control group slope SE",
       "expected": 0.312,
       "decimals": 3,
@@ -1555,6 +527,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "-0.420",
       "description": "Control group slope t statistic",
       "expected": -0.42,
       "decimals": 3,
@@ -1569,123 +542,11 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "0.675",
       "description": "Control group slope p-value",
       "expected": 0.675,
       "decimals": 3,
       "id": "T110"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p52.s2"
-        }
-      ],
-      "unreferenced": false,
-      "type": "categorical",
-      "description": "None of the slopes significantly different from zero",
-      "expected": "not significant",
-      "id": "T111"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p57.s2"
-        }
-      ],
-      "unreferenced": false,
-      "type": "table",
-      "description": "Table 3 Comparison of original and replication results with interpretations according to LeBel et al. (2019)",
-      "expected": [
-        [
-          "Test",
-          "Original Study",
-          "Replication (preregistered Tukey HSD)2",
-          "Replication (planned contrasts)2",
-          "Interpretation"
-        ],
-        [
-          "Expectation × NFC",
-          "F(1, 154) = 6.40, MSE = 3.21, p = .01, r²= .04, f = 0.200, η² = .04, 90% CI [.005, .10]”",
-          "F(2, 246) = 0.92, p = .398, η² < 0.01, 90% CI [0, 0.02]",
-          "—",
-          "No signal, inconsistent"
-        ],
-        [
-          "Slope for the positive expectation condition",
-          "b = -0.03, SE = .02, t(154) = 1.91, p = .051",
-          "b = 0.288, se = 0.306, t(73) = 0.94, p = .349",
-          "t(1, 246) = 0.969, p = .334",
-          "No signal, inconsistent1"
-        ],
-        [
-          "Slope for the negative expectation condition",
-          "b = -.008, SE = .019, t(154) = 0.42, p = .67",
-          "b = 0.420, se = 0.275, t(92) = 1.53, p = .130",
-          "t(1, 246) = 1.469, p = .143",
-          "No signal, consistent"
-        ],
-        [
-          "Slope for the no expectation condition",
-          "b = .03, SE = .02, t(154) = 1.62, p = .10",
-          "b = -0.131, se = 0.312, t(81) = -0.420, p = .675",
-          "t(1, 246) = -0.428, p = .669",
-          "No signal, consistent"
-        ]
-      ],
-      "id": "T112"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p62.s6"
-        }
-      ],
-      "unreferenced": false,
-      "type": "table",
-      "description": "Table 4 Fixed-Effects Moderator Model Testing Replication Success (Lakens, 2022) and Effect Sizes Converted to r",
-      "expected": [
-        [
-          "Coefficient",
-          "b",
-          "SE",
-          "z",
-          "p",
-          "95% CI"
-        ],
-        [
-          "Intercept",
-          "0.200",
-          "0.076",
-          "2.63",
-          ".009",
-          "[.051, .349]"
-        ],
-        [
-          "Study (replication)",
-          "−0.200",
-          "0.099",
-          "−2.02",
-          ".043",
-          "[-.394, -.006]"
-        ]
-      ],
-      "id": "T113"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p62.s4"
-        }
-      ],
-      "unreferenced": false,
-      "type": "categorical",
-      "description": "Replication effect significantly smaller than original effect",
-      "expected": "significant",
-      "id": "T114"
     },
     {
       "refs": [
@@ -1696,6 +557,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "4.09",
       "description": "Meta-analytic moderator test Q statistic",
       "expected": 4.09,
       "decimals": 2,
@@ -1710,6 +572,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "0.043",
       "description": "Meta-analytic moderator test p-value",
       "expected": 0.043,
       "decimals": 3,
@@ -1724,6 +587,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "3.00",
       "description": "Exploratory one-way ANOVA F statistic",
       "expected": 3.0,
       "decimals": 2,
@@ -1738,6 +602,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "0.052",
       "description": "Exploratory one-way ANOVA p-value",
       "expected": 0.052,
       "decimals": 3,
@@ -1752,149 +617,11 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "149",
       "description": "Participants identifying all four statements correctly",
-      "expected": 149,
+      "expected": 149.0,
+      "decimals": 0,
       "id": "T119"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p75.s1"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Percent identifying all four statements correctly",
-      "expected": 59.13,
-      "decimals": 2,
-      "unit": "%",
-      "id": "T120"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p75.s1"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Participants identifying 3 of 4 statements",
-      "expected": 77,
-      "id": "T121"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p75.s1"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Percent identifying 3 of 4 statements",
-      "expected": 30.56,
-      "decimals": 2,
-      "unit": "%",
-      "id": "T122"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p75.s1"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Participants identifying 2 of 4 statements",
-      "expected": 22,
-      "id": "T123"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p75.s1"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Percent identifying 2 of 4 statements",
-      "expected": 8.73,
-      "decimals": 2,
-      "unit": "%",
-      "id": "T124"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p75.s1"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Participants identifying 1 of 4 statements",
-      "expected": 3,
-      "id": "T125"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p75.s1"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Percent identifying 1 of 4 statements",
-      "expected": 1.19,
-      "decimals": 2,
-      "unit": "%",
-      "id": "T126"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p75.s1"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Missing value for attention check",
-      "expected": 1,
-      "id": "T127"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p75.s1"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Percent missing attention check value",
-      "expected": 0.4,
-      "decimals": 2,
-      "unit": "%",
-      "id": "T128"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p75.s2"
-        }
-      ],
-      "unreferenced": false,
-      "type": "categorical",
-      "description": "No participant got all four statements wrong",
-      "expected": "none",
-      "id": "T129"
     },
     {
       "refs": [
@@ -1905,6 +632,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "0.94",
       "description": "Attention-check restricted model F statistic",
       "expected": 0.94,
       "decimals": 2,
@@ -1919,6 +647,7 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "0.459",
       "description": "Attention-check restricted model p-value",
       "expected": 0.459,
       "decimals": 3,
@@ -1933,153 +662,11 @@
       ],
       "unreferenced": false,
       "type": "number",
+      "printed": "0.032",
       "description": "Attention-check restricted model R-squared",
       "expected": 0.032,
       "decimals": 3,
       "id": "T132"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p77.s3"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Replication sample size in discussion",
-      "expected": 252,
-      "id": "T133"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p77.s3"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Original sample size in discussion",
-      "expected": 160,
-      "id": "T134"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p77.s3"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Approximate statistical power in discussion",
-      "expected": 80,
-      "comparator": "~",
-      "unit": "%",
-      "id": "T135"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p79.s7"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Preregistered target sample size",
-      "expected": 400,
-      "id": "T136"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p79.s7"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Achieved sample size greater than 80% power",
-      "expected": 80,
-      "comparator": ">",
-      "unit": "%",
-      "id": "T137"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p84.s1"
-        }
-      ],
-      "unreferenced": false,
-      "type": "number",
-      "description": "Recommended minimum sample size",
-      "expected": 400,
-      "comparator": ">=",
-      "id": "T138"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p43.s3"
-        }
-      ],
-      "unreferenced": false,
-      "type": "figure",
-      "description": "Figure 1 Remembered expectation by induced expectation",
-      "id": "T139"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p54.s1"
-        }
-      ],
-      "unreferenced": false,
-      "type": "figure",
-      "description": "Figure 2 Regression lines predicting affect scores from need for cognition and expectation condition",
-      "id": "T140"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p65.s1"
-        }
-      ],
-      "unreferenced": false,
-      "type": "figure",
-      "description": "Figure 3 Distribution of Affect Index Scores",
-      "id": "T141"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p68.s1"
-        }
-      ],
-      "unreferenced": false,
-      "type": "figure",
-      "description": "Figure 4 Distribution of Need for Cognition Scores",
-      "id": "T142"
-    },
-    {
-      "refs": [
-        {
-          "extraction": "ex-local",
-          "id": "sec1.p72.s1"
-        }
-      ],
-      "unreferenced": false,
-      "type": "figure",
-      "description": "Figure 5 Affect scores by expectation condition",
-      "id": "T143"
     }
   ]
 }

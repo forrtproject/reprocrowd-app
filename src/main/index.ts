@@ -4,6 +4,7 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, shell, WebCon
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import * as backend from "./backend";
+import * as docling from "./docling";
 import { Api, bindPackage, makeApi } from "./api";
 import { get } from "./service";
 import { initUpdater, promptUpdate } from "./updater";
@@ -19,6 +20,9 @@ const icon = () => path.join(app.isPackaged ? process.resourcesPath : path.join(
 
 if (process.env.REPROCROWD_USER_DATA) app.setPath("userData", path.resolve(process.env.REPROCROWD_USER_DATA));
 app.setName("ReproCrowd");
+// Automated runs (test/*.mjs): windows render and can be screenshotted but never appear, and on macOS the app gets no
+// Dock icon and doesn't take focus, so tests can run while someone works.
+const hidden = !!process.env.REPROCROWD_HIDDEN;
 
 protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
 
@@ -58,13 +62,14 @@ export function createWindow(hash = "") {
       nodeIntegration: false,
       spellcheck: true,
       devTools,
+      backgroundThrottling: !hidden, // a never-shown window would otherwise pause its timers and animations
     },
   });
   // No menu bar in the window (Windows/Linux): everything it offered is in the UI. The application menu stays set,
   // so its shortcuts (reload, zoom, new window, and dev tools where they are enabled) still work; on macOS the menu
   // lives in the system bar.
   win.setMenuBarVisibility(false);
-  win.once("ready-to-show", () => win.show());
+  if (!hidden) win.once("ready-to-show", () => win.show());
   const wc = win.webContents;
   // Links leave the app for the browser; the app itself never navigates elsewhere.
   wc.setWindowOpenHandler(({ url }) => {
@@ -150,6 +155,7 @@ app.on("before-quit", async (e) => {
     }
   }
   quitting = true;
+  docling.cancel();
   await backend.stop().catch(() => {});
   app.quit();
 });
@@ -167,6 +173,7 @@ app.on("second-instance", () => {
 });
 
 app.whenReady().then(() => {
+  if (hidden) app.dock?.hide();
   serveUi();
   menu();
   initUpdater();

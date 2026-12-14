@@ -1,13 +1,12 @@
 # ReproCrowd CLI
 
-A REST service and command-line client for building computational-reproducibility packages for scholarly
-papers. It follows the workflow of the MetaReader Zotero plugin without needing Zotero.
+A local FastAPI service and `rc` CLI for building computational-reproducibility packages for
+scholarly papers (recreation and original-code tracks). It follows the workflow of the ReproCrowd
+Zotero plugin without needing Zotero, and also runs behind the ReproCrowd desktop app.
 
 - Design and status: [docs/design.md](docs/design.md)
-- Schemas of every file in a package: [docs/schemas.md](docs/schemas.md) (generated), JSON Schemas in
-  [schemas/](schemas/)
-- HTTP API: interactive docs at `/docs` (Swagger UI) and `/redoc` while the service runs;
-  [docs/openapi.json](docs/openapi.json) (generated)
+- Package file schemas in [schemas/](schemas/)
+- HTTP API docs at `/docs` (Swagger UI), `/redoc`, and `/openapi.json` while the service runs
 
 ## Quick start
 
@@ -36,17 +35,54 @@ rc action generate phacking ex-europepmc-jats --section sec5
 rc script create phacking --template r
 rc codegen phacking                              # coding agent implements the TODO(LLM): markers, live progress
 rc script status phacking                        # markers left
-rc run phacking                                  # run the master script (live log), check outputs/results.json
-rc evidence phacking --json                     # local execution evidence, changed files, source refs
+rc check phacking                                # run static code and portability checks
+rc run phacking --runs 2                         # run the master script (repeat for repeatability check)
+rc evidence phacking --json                      # local execution evidence, changed files, source refs
+rc usage phacking --json                         # requested and reported models per call, measured Codex or OpenCode tokens and totals
 rc compare phacking                              # reproduced vs. expected, per target
 rc coordinates phacking                          # what each full text locates on the PDF
-rc figures phacking                              # the original figures: as published, cropped, or their page
-rc report phacking --open                        # report.html with the provenance of every target
-rc archive phacking --download phacking.zip      # the package as a ZIP (must validate)
+rc figures phacking                              # original figures: as published, cropped, or full page
+rc report phacking --open                        # report.html with provenance of every target
+rc interpret run phacking                        # optional LLM-assisted interpretive assessment
+rc archive phacking --download phacking.zip      # shareable ZIP with passage hashes and an annotated PDF when available and licensed
+rc pilot submit phacking                         # submit a public GitHub pilot
 rc submit phacking                               # upload to the package database; confirm in the browser
 REPROCROWD_ZENODO_TOKEN=… rc zenodo deposit phacking --sandbox --creator "Doe, Jane"   # or: a draft on Zenodo
-rc validate phacking
+rc validate phacking                             # validate package integrity, schemas, and references
+
+# Track A (original-code verification)
+rc package create ~/papers/orig --id <doi> --track original_code --fetch
+rc original-code discover orig                   # inspect authors' scripts and dependencies
+rc original-code install-deps orig --from-discovery   # install missing R/Python packages
+rc original-code install-deps orig --r car@3.1-2 --r-forge carEx   # install an exact CRAN Archive version and an R-Forge package
+rc repairs list orig                             # review proposed portability/code repairs
+rc figures attest orig T005 --verdict match --by "Doe, Jane"   # record visual figure attestation
+rc verdict orig                                  # deterministic Track A verdict
+rc descriptive run orig                          # optional LLM-assisted descriptive reproducibility check (paper vs code)
 ```
+
+### Automated workflow
+
+On a package prepared as above (paper parsed, inputs added), `rc automation` runs the same steps in the service up to the
+local report, and pauses where a person is needed:
+
+```sh
+rc automation start phacking --mode review-targets   # extract targets, then stop for review (exit 3 = paused)
+rc target list phacking                              # review and edit them
+rc automation resume phacking --allow-execution      # actions, script, editing-only codegen, two runs, report.html
+rc automation status phacking                        # JSON state (null if none); exit 0 completed, 3 paused, 4 running, 1 otherwise
+rc automation cancel phacking                        # request that a running pass stop
+rc automation discard phacking                       # forget a stopped pass and keep its package files
+```
+
+`--mode full` proceeds through the workflow without a target-review pause. Analysis execution requires
+`--allow-execution` or a yes to the `rc` prompt in a terminal. Each resume needs its own consent. The workflow
+remembers the source, template and profiles, and accepts new choices on resume. Original-code packages require a
+configuration (`rc original-code …`) and an enforced, verified OS sandbox. The workflow freezes the targets, runs the
+configured author scripts twice and writes the report and verdict. Interpretation, archives and deposits stay manual.
+To use the same commands from an agent, copy or link the
+[reprocrowd skill folder](../.agents/skills/reprocrowd/) into your agent's skills folder.
+See the [workflow contract](../docs/contracts.md#automated-workflow).
 
 `rc --help` lists all commands. `REPROCROWD_URL` and `REPROCROWD_TOKEN` point the client at another service; with a service on
 another machine, `rc fulltext add … --upload` and `rc input add … --upload` send the file's content.
@@ -55,7 +91,8 @@ another machine, `rc fulltext add … --upload` and `rc input add … --upload` 
 
 ```sh
 uv run pytest                 # tests (a fake LLM CLI stands in for real profiles; OpenAlex is mocked)
-uv run reprocrowd-schemas export      # regenerate schemas/, docs/schemas.md, docs/openapi.json after model/API changes
+uv run reprocrowd-schemas export      # regenerate the tracked package JSON Schemas
+uv run reprocrowd-schemas docs        # generate local docs/schemas.md and docs/openapi.json
 ```
 
 The desktop, `rc` and benchmark/test clients share [these contracts](../docs/contracts.md).

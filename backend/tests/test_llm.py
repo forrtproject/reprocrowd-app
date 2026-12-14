@@ -89,8 +89,46 @@ def test_model_used_is_none_when_the_output_does_not_say():
     assert providers.model_used("hello", "text", "") is None
 
 
+def test_model_used_does_not_break_ties_or_guess_from_malformed_counts():
+    for other in (9, None, True, -1, "10"):
+        out = _envelope({"claude-haiku-5-5": {"outputTokens": 9}, "claude-opus-5-5": {"outputTokens": other}})
+        assert providers.model_used(out, "claude-json") is None
+        assert providers.model_used(out, "claude-json", "opus[1m]") == "claude-opus-5-5"
+    assert providers.model_used(_envelope({"bad": None}), "claude-json") is None
+
+
 def test_model_used_claude_stream_json_reads_the_session_start():
     events = [{"type": "system", "subtype": "init", "model": "claude-opus-5-5"}, {"type": "result", "subtype": "success"}]
     lines = [json.dumps(e) + "\n" for e in events]
     assert providers.model_used(iter(lines), "claude-stream-json", "opus") == "claude-opus-5-5"
     assert providers.model_used("".join(lines[1:]), "claude-stream-json", "opus") is None
+
+
+def test_extract_json_skips_braces_in_prose():
+    text = 'I used the {variable} placeholder and a set {1, 2}. Here it is:\n{"targets": [{"id": "T1"}]}\nDone {ok}.'
+    assert llm.extract_json(text) == {"targets": [{"id": "T1"}]}
+
+
+def test_extract_json_skips_placeholder_objects_in_prose():
+    assert llm.extract_json('Use {} as a placeholder; result: {"targets": [{"id": "T1"}]}') == {"targets": [{"id": "T1"}]}
+    assert llm.extract_json('{"targets": [{"id": "T1"}]}\nNote: {} means empty.') == {"targets": [{"id": "T1"}]}
+    assert llm.extract_json('```json\n{}\n```\n```json\n{"targets": [{"id": "T1"}]}\n```') == {"targets": [{"id": "T1"}]}
+    assert llm.extract_json("{}") == {}
+
+
+def test_extract_json_reads_fenced_blocks_first():
+    text = 'Use {} as the default.\n```json\n{"a": 1, "b": {"c": [1, 2]}}\n```\nThe set {x} is unused.'
+    assert llm.extract_json(text) == {"a": 1, "b": {"c": [1, 2]}}
+    assert llm.extract_json('```\n{"plain": true}\n```') == {"plain": True}
+
+
+def test_extract_json_returns_the_outer_object():
+    assert llm.extract_json('{"outer": {"inner": {"deep": 1}}, "n": 2} trailing } brace') == {"outer": {"inner": {"deep": 1}}, "n": 2}
+
+
+def test_extract_json_without_an_object_is_an_error():
+    import pytest
+
+    for text in ("no json here", "[1, 2, 3]", "{not json} and {also: not}"):
+        with pytest.raises(ValueError):
+            llm.extract_json(text)

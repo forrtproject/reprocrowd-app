@@ -1,7 +1,22 @@
 // The UI runs in a sandboxed window; every call goes to the main process (src/main/api.ts) through the preload's
 // bridge. Errors keep the backend's problem details (code, detail, extra members) so callers can react to specific
 // problems.
-import type { AcquirePreview, AcquireResult, GithubPilot, PackageSummary, ZenodoDeposit } from "./types";
+import type {
+  AcquirePreview, AcquireResult, AttestationCreate, DependencyInstallScope, DescriptiveRequest, DescriptiveView, DiscoveryReport, EntrypointSpec, FigureAttestation,
+  GithubPilot, InterpretationRequest, InterpretationView, OriginalCodeSpec, PackageSummary, PackageTrack, PackageVerdict, PortApproval, PromptPreview, RepairApproval, RepairPatch, RepairsFile, ResultsSchema, RunIsolationStatus,
+  ZenodoDeposit,
+} from "./types";
+
+/** Docling (PDF → sections and tables): usable now, and the app's own install of it (src/main/docling.ts). */
+export interface DoclingStatus {
+  /** the version of a `docling` command on the PATH that is older than minVersion, so it isn't used */
+  oldCommand: string | null;
+  minVersion: string;
+  /** the backend configuration sets the Docling command itself */
+  configured: boolean;
+  available: boolean; canInstall: boolean; installed: boolean; running: boolean;
+  stepNo: number; steps: number; step: string | null; line: string | null; elapsed: number; stepElapsed: number; error: string | null;
+}
 
 export interface Problem { status: number; code: string; title?: string; detail?: string; [k: string]: unknown }
 
@@ -26,7 +41,7 @@ interface Bridge {
 }
 const bridge = (window as unknown as { reprocrowd: Bridge }).reprocrowd;
 
-interface Reply<T> { status: number; etag: string | null; location: string | null; total: number | null; data: T }
+interface Reply<T> { status: number; etag: string | null; location: string | null; total: number | null; type?: string | null; data: T }
 
 async function call<T>(method: string, ...args: unknown[]): Promise<T> {
   const r = await bridge.call(method, args);
@@ -98,7 +113,7 @@ export interface UpdateInfo { mode: "auto" | "notify" | "off"; explain: string; 
 /** What the window's creation or opening of a package is doing: step `step` (1-based) of `steps`, for `elapsed` ms. */
 export interface TextProgress { step: number; steps: number; label: string; elapsed: number; cancelling: boolean }
 export interface JatsAvailability { doi: string; available: boolean; source: "Europe PMC" | "PLOS" | null; pmcid: string | null; url: string | null; title: string | null; reason: string | null }
-export const JATS_ONLY = "Only articles with JATS XML full text (the open-access subset of PubMed Central, or PLOS journals) are supported at this time.";
+export const JATS_ONLY = "Starting from a DOI requires JATS XML full text from Europe PMC or PLOS. If you have a copy of the paper, start from a local file instead.";
 export interface Work { doi: string; title: string | null; authors: string[]; year: number | null; venue: string | null; license: string | null; open_access: boolean | null }
 export interface ZenodoRecord { id: number | string | null; doi: string | null; title: string | null; creators: string[]; published: string | null; url: string }
 export interface ZenodoAccount { sandbox: boolean; hasToken: boolean; creator: Creator; community: string }
@@ -139,12 +154,41 @@ export const pkg = {
   patch: <T>(sub: string, body: unknown) => data(call<Reply<T>>("pkg", "PATCH", sub, body)),
   del: (sub: string) => call<Reply<null>>("pkg", "DELETE", sub),
   bytes: (sub: string) => call<ArrayBuffer>("pkgBytes", sub),
+  /** The bytes with the media type the backend serves them as (null if it sent none). */
+  file: (sub: string) => call<{ data: ArrayBuffer; type: string | null }>("pkgFile", sub),
   text: (sub: string) => call<string>("pkgText", sub),
   upload: async <T>(kind: "inputs", file: File, fields: Record<string, string | boolean | undefined> = {}) => call<T>("upload", kind, await fileArg(file), fields),
   /** Scan a full text for data/code repository links (Zenodo, GitHub, GitLab, OSF, Figshare) and fetch them as inputs. */
   acquire: (opts: { fulltext?: string; role?: string; note?: string; unpack?: boolean; repos?: string[]; selected?: string[] } = {}) => pkg.post<AcquireResult>("/acquire", opts),
   /** What an acquire would download: the files with their sizes and the total, without downloading anything. */
   acquirePreview: (opts: { fulltext?: string; repos?: string[] } = {}) => pkg.post<AcquirePreview>("/acquire:preview", opts),
+  discoverOriginalCode: () => pkg.post<DiscoveryReport>("/original-code:discover"),
+  originalCode: () => pkg.get<OriginalCodeSpec>("/original-code").catch((e) => {
+    if (e instanceof ApiError && e.code === "not_found") return undefined;
+    throw e;
+  }),
+  saveOriginalCode: (spec: OriginalCodeSpec) => data(pkg.put<OriginalCodeSpec>("/original-code", spec)),
+  approvePort: (id: string, approval: PortApproval) => pkg.post<EntrypointSpec>(`/original-code/ports/${encodeURIComponent(id)}:approve`, approval),
+  freezeTargets: () => pkg.post<ResultsSchema>("/targets:freeze"),
+  repairs: () => pkg.get<RepairsFile>("/repairs"),
+  approveRepair: (id: string, approval: RepairApproval) => pkg.post<RepairPatch>(`/repairs/${encodeURIComponent(id)}:approve`, approval),
+  rejectRepair: (id: string) => pkg.post<RepairPatch>(`/repairs/${encodeURIComponent(id)}:reject`),
+  verdict: () => pkg.get<PackageVerdict>("/verdict"),
+  attestFigure: (id: string, attestation: AttestationCreate) => data(pkg.put<FigureAttestation>(`/figures/${encodeURIComponent(id)}/attestation`, attestation)),
+  interpretation: () => pkg.get<InterpretationView>("/interpretation").catch((e) => {
+    if (e instanceof ApiError && e.code === "not_found") return undefined;
+    throw e;
+  }),
+  previewInterpretation: (req: InterpretationRequest = {}) => pkg.post<PromptPreview>("/interpretation:preview", req),
+  runInterpretation: (req: InterpretationRequest = {}) => data(pkg.put<InterpretationView>("/interpretation", req)),
+  deleteInterpretation: () => pkg.del("/interpretation"),
+  descriptive: () => pkg.get<DescriptiveView>("/descriptive").catch((e) => {
+    if (e instanceof ApiError && e.code === "not_found") return undefined;
+    throw e;
+  }),
+  previewDescriptive: (req: DescriptiveRequest = {}) => pkg.post<PromptPreview>("/descriptive:preview", req),
+  runDescriptive: (req: DescriptiveRequest = {}) => data(pkg.put<DescriptiveView>("/descriptive", req)),
+  deleteDescriptive: () => pkg.del("/descriptive"),
 };
 
 export const host = {
@@ -164,8 +208,12 @@ export const host = {
   suggestFolder: (name: string) => call<string>("suggestFolder", name),
   chooseFolder: (defaultPath?: string) => call<string | null>("chooseFolder", defaultPath),
   jatsAvailability: (doi: string) => call<JatsAvailability>("jatsAvailability", doi),
-  createPackage: (opts: { doi: string; folder: string }) => call<{ id: string }>("createPackage", opts),
-  createPackageFromFile: (opts: { path: string; folder: string }) => call<{ id: string }>("createPackageFromFile", opts),
+  createPackage: (opts: { doi: string; folder: string; track?: PackageTrack }) => call<{ id: string }>("createPackage", opts),
+  detectDoi: (filePath: string) => call<{ doi: string | null; source: "pdf_metadata" | "text" | null }>("detectDoi", filePath),
+  createPackageFromFile: (opts: { path: string; folder: string; track?: PackageTrack; doi?: string }) => call<{ id: string; notes: string[] }>("createPackageFromFile", opts),
+  doclingStatus: () => call<DoclingStatus>("doclingStatus"),
+  installDocling: () => call<void>("installDocling"),
+  cancelDoclingInstall: () => call<void>("cancelDoclingInstall"),
   textProgress: () => call<TextProgress | null>("textProgress"),
   cancelText: () => call<void>("cancelText"),
   chooseFile: () => call<string | null>("chooseFile"),
@@ -187,6 +235,9 @@ export const host = {
   verifyZenodoToken: (sandbox: boolean, token?: string) => call<{ ok: boolean; url: string; sandbox: boolean }>("verifyZenodoToken", sandbox, token),
   profileConfig: () => call<Record<"llm" | "agent", Record<string, ConfiguredProfile>>>("profileConfig"),
   saveProfile: (kind: "llm" | "agent", name: string, profile: ConfiguredProfile) => call<string>("saveProfile", kind, name, profile),
+  runIsolation: () => host.service<RunIsolationStatus>("/v1/run-isolation"),
+  saveSandboxEnforcement: (enforce: boolean) => call<string>("saveSandboxEnforcement", enforce),
+  saveDependencyInstallScope: (scope: DependencyInstallScope) => call<string>("saveDependencyInstallScope", scope),
   runningJobs: () => call<unknown[]>("runningJobs"),
   commandFound: (command: string) => call<boolean>("commandFound", command),
   checkGithubToken: (repo?: string) => call<GithubCheck>("checkGithubToken", repo),
@@ -198,7 +249,7 @@ export const host = {
   checkBackend: () => call<BackendCheck>("checkBackend"),
   // the window's package
   info: () => call<Info>("info"),
-  connect: () => call<PackageSummary & { metadata_error?: string; jats: string }>("connect"),
+  connect: () => call<PackageSummary & { metadata_error?: string; text_notes?: string[]; jats: string }>("connect"),
   service: <T>(path: string, query?: Record<string, string>) => call<T>("service", path, query),
   addFiles: <T>(kind: "inputs", directory = false) => call<T[]>("addFiles", kind, directory),
   openInEditor: () => call<string>("openInEditor"),

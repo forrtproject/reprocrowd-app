@@ -9,9 +9,11 @@ export function searchPath(): string {
   const sep = path.delimiter;
   const dirs = (process.env.PATH ?? "").split(sep).filter(Boolean);
   // Desktop launchers start apps with a minimal PATH, so add the places the templates' commands (bash, R, Python,
-  // Snakemake, git) usually live: Git for Windows and Rtools (both per-user and per-machine installs).
+  // Snakemake, git, Docling) usually live: Git for Windows and Rtools (both per-user and per-machine installs), and
+  // ~/.local/bin, where `uv tool install` and pipx put commands.
   const extra = process.platform === "win32"
     ? [
+        path.join(home, ".local", "bin"),
         path.join(home, "AppData", "Local", "Programs", "Git", "bin"),
         path.join(home, "AppData", "Local", "Programs", "Git", "cmd"),
         "C:\\Program Files\\Git\\bin", "C:\\Program Files\\Git\\cmd",

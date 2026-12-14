@@ -1,0 +1,569 @@
+{
+  "schema_version": "1",
+  "track": "recreation",
+  "run": {
+    "id": "job-20261212-154458-9d65",
+    "status": "succeeded",
+    "exit_code": 0,
+    "created_at": "2026-12-12T15:44:58.731735+00:00",
+    "finished_at": "2026-12-12T15:44:59+00:00",
+    "command": "Rscript analysis.R",
+    "template": "r",
+    "code_context": "macos_sandbox_exec"
+  },
+  "stale": [],
+  "added_since_run": [],
+  "stale_hashes": {},
+  "results_match_run": true,
+  "determinism": {
+    "runs": 2,
+    "status": "identical",
+    "run1_results_sha256": "sha256:24a1e2300ff5a7d19446b91b76f34a505612134f11864d2ba551b20aea5a660b",
+    "run2_results_sha256": "sha256:24a1e2300ff5a7d19446b91b76f34a505612134f11864d2ba551b20aea5a660b",
+    "differences": [],
+    "summary": "Two runs produced identical results and output files."
+  },
+  "isolation": {
+    "network_denied_by": "sandbox",
+    "clean_home": true,
+    "tz": "UTC",
+    "locale": "C.UTF-8",
+    "runtime_caches": [],
+    "residual_risks": []
+  },
+  "targets": [
+    {
+      "target": "T028",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p37.s8"
+        }
+      ],
+      "step": "A01",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T029",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p37.s9"
+        }
+      ],
+      "step": "A01",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T058",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p41.s11"
+        }
+      ],
+      "step": "A02",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T059",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p41.s11"
+        }
+      ],
+      "step": "A02",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T074",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p48.s3"
+        }
+      ],
+      "step": "A03",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T075",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p48.s3"
+        }
+      ],
+      "step": "A03",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T076",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p48.s3"
+        }
+      ],
+      "step": "A03",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T081",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p49.s3"
+        }
+      ],
+      "step": "A03",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T082",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p49.s4"
+        }
+      ],
+      "step": "A03",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T083",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p50.s3"
+        }
+      ],
+      "step": "A03",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T084",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p50.s3"
+        }
+      ],
+      "step": "A03",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T085",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p50.s3"
+        }
+      ],
+      "step": "A03",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T086",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p50.s3"
+        }
+      ],
+      "step": "A03",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T087",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p50.s3"
+        }
+      ],
+      "step": "A03",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T088",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p50.s3"
+        }
+      ],
+      "step": "A03",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T089",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p50.s3"
+        }
+      ],
+      "step": "A03",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T090",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p50.s3"
+        }
+      ],
+      "step": "A03",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T091",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p50.s3"
+        }
+      ],
+      "step": "A03",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T092",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p50.s3"
+        }
+      ],
+      "step": "A03",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T093",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p50.s3"
+        }
+      ],
+      "step": "A03",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T094",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p50.s3"
+        }
+      ],
+      "step": "A03",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T095",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p50.s3"
+        }
+      ],
+      "step": "A03",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T096",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p50.s3"
+        }
+      ],
+      "step": "A03",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T097",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p50.s3"
+        }
+      ],
+      "step": "A03",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T099",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p52.s2"
+        }
+      ],
+      "step": "A04",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T100",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p52.s2"
+        }
+      ],
+      "step": "A04",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T101",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p52.s2"
+        }
+      ],
+      "step": "A04",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T102",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p52.s2"
+        }
+      ],
+      "step": "A04",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T103",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p52.s2"
+        }
+      ],
+      "step": "A04",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T104",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p52.s2"
+        }
+      ],
+      "step": "A04",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T105",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p52.s2"
+        }
+      ],
+      "step": "A04",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T106",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p52.s2"
+        }
+      ],
+      "step": "A04",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T107",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p52.s2"
+        }
+      ],
+      "step": "A04",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T108",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p52.s2"
+        }
+      ],
+      "step": "A04",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T109",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p52.s2"
+        }
+      ],
+      "step": "A04",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T110",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p52.s2"
+        }
+      ],
+      "step": "A04",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T115",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p63.s4"
+        }
+      ],
+      "step": "A05",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T116",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p63.s4"
+        }
+      ],
+      "step": "A05",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T117",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p70.s2"
+        }
+      ],
+      "step": "A06",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T118",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p70.s2"
+        }
+      ],
+      "step": "A06",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T119",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p75.s1"
+        }
+      ],
+      "step": "A07",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T130",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p75.s3"
+        }
+      ],
+      "step": "A07",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T131",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p75.s3"
+        }
+      ],
+      "step": "A07",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    },
+    {
+      "target": "T132",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p75.s3"
+        }
+      ],
+      "step": "A07",
+      "step_evidence": "declared_matches_plan",
+      "level": "process"
+    }
+  ],
+  "log_path": "evidence/run.log",
+  "log_truncated": false,
+  "log_sha256": "sha256:6cde58ad4436b4cfbee50f3c1383b7b957b73314f2b923a8d8dbc1e0750ac2a8",
+  "applied_patches": [],
+  "entrypoints": []
+}

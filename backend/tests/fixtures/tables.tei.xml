@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TEI xmlns="http://www.tei-c.org/ns/1.0">
+  <teiHeader>
+    <fileDesc><titleStmt><title level="a" type="main">Spanned Tables</title></titleStmt></fileDesc>
+    <profileDesc><abstract><div><p><s>Tables with merged cells.</s></p></div></abstract></profileDesc>
+  </teiHeader>
+  <text>
+    <body>
+      <div><head n="1">Results</head>
+        <p><s>Table 1 shows two regression models.</s></p>
+        <figure type="table" xml:id="tab_0"><head>Table 1.</head><figDesc>Regression of RT.</figDesc>
+          <table>
+            <row><cell rows="2">Predictor</cell><cell cols="2">Model 1</cell><cell cols="2">Model 2</cell></row>
+            <row><cell>b</cell><cell>SE</cell><cell>b</cell><cell>SE</cell></row>
+            <row><cell rows="2">Age</cell><cell>0.25</cell><cell>0.05</cell><cell>0.22</cell><cell>0.06</cell></row>
+            <row><cell>0.30</cell><cell>0.07</cell><cell>0.28</cell><cell>0.08</cell></row>
+            <row><cell>R²</cell><cell cols="2" rows="2">.21</cell><cell cols="2">.25</cell></row>
+            <row><cell>N</cell><cell cols="2">120</cell></row>
+            <row><cell cols="-3" rows="abc">Note.</cell><cell cols="0" rows="99999999999">ragged</cell></row>
+          </table>
+        </figure>
+      </div>
+    </body>
+  </text>
+</TEI>
