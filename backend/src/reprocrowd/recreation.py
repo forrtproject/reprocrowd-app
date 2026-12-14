@@ -68,6 +68,7 @@ class Access:
             runtime.extend([Path(program), Path(program).resolve()])
         # An analysis gets a disposable home and no provider credentials. Model
         # CLIs need their own login, caches and network to deliver the request.
+        adapter_dir = None
         state = []
         if scratch is None:
             cli = Path(argv[0]).stem.lower()
@@ -79,9 +80,10 @@ class Access:
             state = [home / name for name in locations.get(cli, [])]
             runtime.extend([Path(__file__).resolve().parent, home / ".local/share/uv/python"])
             # A configured interpreter may launch a provider adapter by absolute
-            # path. Grant the adapter and its sibling Python modules, not its parent.
+            # path. Only sibling Python modules need their contents exposed.
             if len(argv) > 1 and Path(argv[1]).is_absolute() and argv[1].endswith(".py"):
                 adapter = Path(argv[1])
+                adapter_dir = adapter.parent.resolve()
                 runtime.extend(p for p in adapter.parent.glob("*.py") if p.is_file() and not p.is_symlink())
         else:
             state = [scratch.resolve()]
@@ -96,6 +98,10 @@ class Access:
             rules.append(f"(deny file-read-data (subpath {json.dumps(str(home), ensure_ascii=False)}))")
             for p in [root, *runtime, *state]:
                 rules.append(f"(allow file-read-data (subpath {json.dumps(str(p), ensure_ascii=False)}))")
+            if adapter_dir is not None:
+                # Python lists this directory to discover imports. A literal allows
+                # listing only, and the package masks below still take precedence.
+                rules.append(f"(allow file-read-data (literal {json.dumps(str(adapter_dir), ensure_ascii=False)}))")
             for p in self.hidden:
                 rules.append(f"(deny file-read* file-read-data file-write* (subpath {json.dumps(str(p), ensure_ascii=False)}))")
             for p in self.allowed:
