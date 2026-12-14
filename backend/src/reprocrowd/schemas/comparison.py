@@ -64,7 +64,7 @@ class ComparisonBasis(Model):
     results_sha256: str
     results_schema_sha256: str
     created_at: datetime
-    policy: Policy = CURRENT_POLICY
+    policy: Policy = "reprocrowd-compare/4"  # default in older files without an explicit policy
 
 
 class Comparison(Model):

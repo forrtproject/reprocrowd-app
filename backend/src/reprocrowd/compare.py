@@ -229,7 +229,7 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
 
 
 
-def check_output(raw: Any, targets: list[Target], plan=None, root: Path | None = None) -> tuple[list[str], list[str], ReproducedOutput | None]:
+def _parse_output(raw: Any, targets: list[Target], plan=None, root: Path | None = None) -> tuple[list[str], list[str], ReproducedOutput | None]:
     """Errors: the file doesn't have the required format; warnings: targets not covered, unknown ids, figure files
     that aren't non-empty files in the package folder (checked only if ``root`` is given)."""
     try:
@@ -270,9 +270,21 @@ def check_output(raw: Any, targets: list[Target], plan=None, root: Path | None =
     return errors, warnings, output
 
 
+def check_output(raw: Any, targets: list[Target], plan=None, root: Path | None = None, *,
+                 table_layouts: dict[str, TableCellsSelector] | None = None) -> tuple[list[str], list[str], ReproducedOutput | None]:
+    """Run validation shares the comparison's handling of numeric cells, including mapped layouts."""
+    result, output = _evaluate(targets, raw, CompareSettings(), root, table_layouts, plan)
+    return result.output_errors, result.output_warnings, output
+
+
 def compare(targets: list[Target], raw_output: Any, st: CompareSettings, root: Path | None = None,
-            *, table_layouts: dict[str, TableCellsSelector] | None = None) -> Comparison:
-    errors, warnings, output = check_output(raw_output, targets, root=root)
+            *, table_layouts: dict[str, TableCellsSelector] | None = None, plan=None) -> Comparison:
+    return _evaluate(targets, raw_output, st, root, table_layouts, plan)[0]
+
+
+def _evaluate(targets: list[Target], raw_output: Any, st: CompareSettings, root: Path | None,
+              table_layouts: dict[str, TableCellsSelector] | None, plan) -> tuple[Comparison, ReproducedOutput | None]:
+    errors, warnings, output = _parse_output(raw_output, targets, plan, root)
     results = output.results if output else []
     ids = [r.id for r in results]
     outs = {r.id: r for r in results if ids.count(r.id) == 1}  # duplicates are an output error, not a choice
@@ -284,4 +296,4 @@ def compare(targets: list[Target], raw_output: Any, st: CompareSettings, root: P
             errors.append(f"{r.target}: {_BOUND_NOTE}")
         summary[r.status] = summary.get(r.status, 0) + 1
     return Comparison(policy=CURRENT_POLICY, rounding_mode="either_direction_at_ties", settings=st, summary=summary, rows=rows,
-                      output_errors=errors, output_warnings=warnings)
+                      output_errors=errors, output_warnings=warnings), output

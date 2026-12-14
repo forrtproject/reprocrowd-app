@@ -22,7 +22,7 @@ from .numbers import parse_printed, reproduced_decimal, rounded_both
 from .package import Package
 from .run import RESULTS
 from .schemas.common import now
-from .schemas.comparison import CompareRow, CompareSettings
+from .schemas.comparison import CURRENT_POLICY, CompareRow, CompareSettings
 from .schemas.curation import Target
 from .schemas.exports import OutputResult, ReproducedOutput, ResultsSchema
 from .schemas.jobs import EntrypointRunRecord, Job, RunResult
@@ -307,7 +307,7 @@ def basis(pkg: Package) -> VerdictBasis:
     except ValueError:
         frozen = None
     run = evidence.latest_run(pkg)
-    return VerdictBasis(results_schema_sha256=evidence.digest(pkg, "results_schema.json"),
+    return VerdictBasis(compare_policy=CURRENT_POLICY, results_schema_sha256=evidence.digest(pkg, "results_schema.json"),
                         target_set_sha256=target_set_sha256(frozen.results) if frozen else None,
                         original_code_sha256=evidence.digest(pkg, original_code.FILE), attempt_job_id=run.id if run else None,
                         results_sha256=evidence.digest(pkg, RESULTS), attestations_sha256=evidence.digest(pkg, attestations.FILE), created_at=now())
@@ -571,7 +571,7 @@ def _evaluate(pkg: Package) -> PackageVerdict:
         blocked=sum(d.tier == 2 for _, d in decided), has_run=run is not None, confined=confined, determinism=determinism,
         compat=any(v.provenance == "technical_adaptation" for v in good), other_provenance=any(v.provenance not in _VALID_PROVENANCE for v in good),
         documented=any(v.provenance in _CORRECTED for v in good)))
-    return PackageVerdict(package_status=status, reason=reason, basis=found or VerdictBasis(created_at=now()), total_targets=len(claims),
+    return PackageVerdict(package_status=status, reason=reason, basis=found or VerdictBasis(compare_policy=CURRENT_POLICY, created_at=now()), total_targets=len(claims),
                           disabled_targets=frozen.disabled_targets if frozen else [], counts={s: count[s] for s in STATUSES},
                           figures_pending_visual=sum(v.blocker_code == "figure_pending_visual" for v in claims),
                           provenance_counts=dict(Counter(v.provenance for v in claims if v.provenance)), blockers=blockers, confined=confined,

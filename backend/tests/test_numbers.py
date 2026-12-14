@@ -341,3 +341,18 @@ def test_text_normalization_in_categories_and_table_cells(value, status):
                Target(id="T002", type="table", expected=[["yes indeed"]], **props)]
     result = compare(targets, {"results": [{"id": "T001", "value": value}, {"id": "T002", "table": [[value]]}]}, CompareSettings())
     assert result.summary == {status: 2}
+
+
+def test_run_validation_uses_the_mapped_numeric_cells():
+    from reprocrowd.compare import check_output
+    from reprocrowd.schemas.original_code import TableCellsSelector
+
+    t = Target(id="T001", type="table", expected=[["Term", "SE"], ["A", "(.05)"]],
+               description="SE", unreferenced=True, note="fixture")
+    layout = TableCellsSelector(omit_header=True, omit_row_labels=True,
+                                cells=[[{"row": 0, "col": 1, "parenthesized": True}]])
+    raw = {"results": [{"id": "T001", "table": [["<.05"]]}]}
+    assert not check_output(raw, [t])[0]  # unmapped parentheses are literal text
+    errors, _, _ = check_output(raw, [t], table_layouts={t.id: layout})
+    assert errors == compare([t], raw, CompareSettings(), table_layouts={t.id: layout}).output_errors
+    assert len(errors) == 1 and "bound or approximation" in errors[0]

@@ -329,7 +329,7 @@
           "type": "string"
         },
         "compare_policy": {
-          "default": "reprocrowd-compare/5",
+          "default": "reprocrowd-compare/4",
           "title": "Compare Policy",
           "type": "string"
         },

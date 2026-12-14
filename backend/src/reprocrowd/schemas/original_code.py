@@ -20,7 +20,6 @@ from pydantic import ConfigDict, Field, StrictBool, field_validator, model_valid
 
 from ..numbers import parse_printed
 from .common import Model
-from .comparison import CURRENT_POLICY
 from .manifest import CONTROL_CHARS, unsafe_parts
 
 SHA256 = r"^sha256:[0-9a-f]{64}$"
@@ -502,7 +501,7 @@ class VerdictBasis(Model):
     """What the verdict was computed from. A verdict whose basis no longer matches the package is out of date."""
 
     policy: VerdictPolicy = "reprocrowd-verdict/1"
-    compare_policy: str = CURRENT_POLICY
+    compare_policy: str = "reprocrowd-compare/4"
     results_schema_sha256: str | None = None
     target_set_sha256: str | None = None
     original_code_sha256: str | None = None

@@ -291,7 +291,7 @@
           "type": "string"
         },
         "policy": {
-          "default": "reprocrowd-compare/5",
+          "default": "reprocrowd-compare/4",
           "enum": [
             "reprocrowd-compare/5",
             "reprocrowd-compare/4",
