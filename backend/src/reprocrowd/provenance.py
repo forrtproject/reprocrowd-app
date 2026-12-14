@@ -96,15 +96,22 @@ class TargetNode:
 def original_code_plan(spec: OriginalCodeSpec, staged: dict[str, str]) -> AnalysisPlan:
     """The enabled entrypoints as steps of the graph. Only the script itself (a translation: and its original) is an input:
     which staged data files a script reads isn't recorded."""
-    from .original_code import resolve_script
+    from .original_code import execution_order, resolve_script
 
-    enabled = {e.id for e in spec.entrypoints if e.enabled}
-    return AnalysisPlan(steps=[
-        PlanStep(id=e.id, kind="analysis", summary=f"{e.path} ({e.runner}{', translated from ' + e.ported_from if e.ported_from else ''})",
-                 inputs=[p for p in (e.ported_from, resolve_script(staged, e)) if p],
-                 depends_on=[d for d in e.depends_on if d in enabled],
-                 produces=list(dict.fromkeys([x.target_id for x in spec.mappings if x.entrypoint == e.id] + e.produces_targets)))
-        for e in spec.entrypoints if e.enabled])
+    ordered = execution_order(spec)
+    enabled = {e.id for e in ordered}
+    mapped = {x.target_id: x.entrypoint for x in spec.mappings}
+    steps = []
+    for e in ordered:
+        summary = f"{e.path} ({e.runner}{', translated from ' + e.ported_from if e.ported_from else ''})"
+        disabled = [d for d in e.depends_on if d not in enabled]
+        if disabled:
+            summary = f"Needs {', '.join(disabled)} (disabled) — {summary}"
+        produces = [t for t, step in mapped.items() if step == e.id] + [t for t in e.produces_targets if t not in mapped]
+        steps.append(PlanStep(id=e.id, kind="analysis", summary=summary,
+                              inputs=[p for p in (e.ported_from, resolve_script(staged, e)) if p],
+                              depends_on=[d for d in e.depends_on if d in enabled], produces=list(dict.fromkeys(produces))))
+    return AnalysisPlan(steps=steps)
 
 
 def build(m: Manifest, lookup: Passages, plan: AnalysisPlan, cmp: Comparison | list[TargetNode], outputs: dict[str, str | None],
