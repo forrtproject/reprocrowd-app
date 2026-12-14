@@ -127,7 +127,7 @@ def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, templ
         schema: str | None = None, model: str | None = None, cwd: Path | None = None, cancel: Event | None = None) -> LlmCall:
     """``cwd``: where the CLI starts; default the package folder."""
     name, p, argv, structured = command(profile_name, read_files=read_files, schema=schema, model=model)
-    used_model = model if model is not None else p.model
+    requested_model = model if model is not None else p.model
     boundary = recreation.access(pkg)
     call_id, folder = _new_call_folder(pkg, task)
     (folder / "prompt.txt").write_text(prompt, encoding="utf-8")
@@ -136,7 +136,8 @@ def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, templ
     def record(out: str, err: str, code: int | None) -> LlmCall:
         (folder / "stdout.txt").write_text(out, encoding="utf-8")
         (folder / "stderr.txt").write_text(err, encoding="utf-8")
-        call = LlmCall(id=call_id, task=task, profile=name, argv=argv, model=used_model, effort=p.effort, template=template,
+        call = LlmCall(id=call_id, task=task, profile=name, argv=argv, model=requested_model,
+                       model_used=providers.model_used(out, p.output, requested_model), effort=p.effort, template=template,
                        instructions=instructions, prompt=prompt, output=out, output_format=p.output, output_schema=structured, started_at=started,
                        duration_ms=int((time.monotonic() - t0) * 1000), exit_code=code)
         atomic_write(folder / "call.json", dump_json(call))

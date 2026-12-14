@@ -130,6 +130,8 @@ def test_track_b_interpretation_lifecycle_isolation_and_archive(client, pkg, tmp
     r2 = client.put(p + "/interpretation", json={"profile": "interp-structured"})
     assert r2.status_code == 200, r2.text
     assert r2.json()["interpretation"]["provenance"]["profile"] == "interp-structured"
+    assert r2.json()["interpretation"]["provenance"]["model_used"] == "fake-1-2026"
+    assert "fake-1-2026 (requested fake-structured)" in (root / "report.html").read_text()
 
     # Whole package validates (manifest, Frictionless, JSON Schema, Pydantic model).
     val = client.get(p + "/validation").json()

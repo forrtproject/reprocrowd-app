@@ -24,7 +24,7 @@ from typing import Any, BinaryIO, Callable, Iterable, Iterator, Mapping
 from pydantic import BaseModel
 
 from .errors import ApiError, conflict, not_found
-from . import childenv, sandbox
+from . import childenv, providers, sandbox
 from .config import ISOLATION_ENV
 from .llm import resolve_argv
 from .package import Package, atomic_write, dump_json
@@ -219,6 +219,15 @@ def _watch(pkg: Package, job: Job, proc: subprocess.Popen, stdin: str, timeout_s
         out.close(), err.close()
         job.status, job.exit_code = status, code
         _finish(key, job, t0, finish)
+        if job.events_format == "claude-stream-json":
+            # Optional metadata must never prevent Track A's post-job checks or change the job outcome.
+            path = pkg.path(job.stdout)
+            try:
+                if path.is_file() and path.resolve() == path:
+                    with path.open(encoding="utf-8", errors="replace") as stream:
+                        job.model_used = providers.model_used(stream, job.events_format)
+            except (OSError, RuntimeError) as e:
+                log.warning("job %s: could not read the session model: %s", job.id, e)
     except Exception as e:  # never leave a record that says "running" for a job that ended
         log.exception("job %s: watcher failed", job.id)
         job.status = "failed" if job.status == "running" else job.status

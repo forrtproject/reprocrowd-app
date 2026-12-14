@@ -65,7 +65,7 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 {% endif %}
 
 {% set P = I.provenance %}
-<div class="ai-foot"><span>Profile {{ P.profile }} · model {{ P.model or "default" }}{% if P.effort %} · effort {{ P.effort }}{% endif %}</span><span>Policy {{ I.policy }}</span><span>Written {{ P.generated_at|shortdate }}</span><span><a href="interpretation.json">Machine-readable interpretation</a></span>{% if P.sources_consulted %}<details><summary>Sources consulted ({{ P.sources_consulted|length }})</summary><ul>{% for s in P.sources_consulted %}<li>{{ s }}</li>{% endfor %}</ul></details>{% endif %}</div>
+<div class="ai-foot"><span>Profile {{ P.profile }} · {{ P.model|model_label(P.model_used) }}{% if P.effort %} · effort {{ P.effort }}{% endif %}</span><span>Policy {{ I.policy }}</span><span>Written {{ P.generated_at|shortdate }}</span><span><a href="interpretation.json">Machine-readable interpretation</a></span>{% if P.sources_consulted %}<details><summary>Sources consulted ({{ P.sources_consulted|length }})</summary><ul>{% for s in P.sources_consulted %}<li>{{ s }}</li>{% endfor %}</ul></details>{% endif %}</div>
 </section><!--/rc:interpretation-->
 {% elif interpretation_stale %}
 <!--rc:interpretation--><section id="interpretive-assessment" class="ai stale">

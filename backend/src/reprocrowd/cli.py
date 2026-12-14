@@ -20,6 +20,8 @@ import httpx
 import typer
 import typer.core
 
+from .providers import model_label
+
 app = typer.Typer(help="Client of the ReproCrowd API. Every command is one HTTP request and prints the JSON response; "
                   "errors go to stderr with exit code 1. Start the service with `rc serve`.",
                   no_args_is_help=True, pretty_exceptions_enable=False)
@@ -477,6 +479,8 @@ def follow(pkg: str, jid: str, after: int = 0) -> dict:
 def summarize(job: dict) -> None:
     res = job.get("result") or {}
     typer.echo(f"\n{job['id']}: {job['status']} (exit {job.get('exit_code')}, {(job.get('duration_ms') or 0) / 1000:.0f} s)", err=True)
+    if job.get("type") in ("codegen", "original_code_assist"):
+        typer.echo(f"Model: {model_label(job['request'].get('model'), job.get('model_used'))}", err=True)
     if res.get("type") == "codegen":
         typer.echo(f"TODO(LLM): markers left: {res['todo']['remaining']}; changed: {', '.join(res['changed_files']) or '—'}; "
                    f"commit {res.get('commit_after') or '—'}", err=True)
@@ -583,7 +587,7 @@ def check_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="machin
 
 @app.command("usage")
 def usage_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="per-call usage and measured totals")):
-    """Count Codex and OpenCode tokens in retained package logs, including retries."""
+    """Show requested and reported models and count Codex and OpenCode tokens, including retries."""
     data = call("GET", f"/packages/{pkg}/usage")
     if json_:
         out(data)
@@ -597,7 +601,8 @@ def usage_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="per-ca
                 f"{'unknown' if cached is None else format(cached, ',')} cached, {u['output_tokens']:,} output)")
 
     for row in data["calls"]:
-        typer.echo(f"{row['id']}  {row['stage']}  {row['model'] or row['profile']}  {row['status']}  {counts(row['usage'])}")
+        model = model_label(row["model"], row.get("model_used"))
+        typer.echo(f"{row['id']}  {row['stage']}  {row['profile']}  {model}  {row['status']}  {counts(row['usage'])}")
     typer.echo(f"Measured tokens  {counts(data['totals'])}  |  {data['unmeasured']} unmeasured calls")
 
 
@@ -950,7 +955,7 @@ def interpret_show(pkg: str, as_json: bool = typer.Option(False, "--json", help=
     it = data["interpretation"]
     if data.get("stale"):
         typer.echo(f"WARNING: STALE — {data.get('stale_reason')}", err=True)
-    typer.echo(f"[{it['overall_assessment']}] (opt-in LLM-assisted · {it['provenance']['profile']} / {it['provenance']['model'] or 'default'})")
+    typer.echo(f"[{it['overall_assessment']}] (opt-in LLM-assisted · {it['provenance']['profile']} / {model_label(it['provenance']['model'], it['provenance'].get('model_used'))})")
     typer.echo(it["executive_summary"])
     if it["claim_assessments"]:
         typer.echo("\nClaim assessments:")
@@ -1024,7 +1029,7 @@ def descriptive_show(pkg: str, as_json: bool = typer.Option(False, "--json", hel
         typer.echo("An analysis marked “not found” may be in an omitted script.")
     c = d["counts"]
     typer.echo(
-        f"Descriptive check ({d['provenance']['profile']} / {d['provenance']['model'] or 'default'} · code quotes {d['basis']['code_quotes']}): "
+        f"Descriptive check ({d['provenance']['profile']} / {model_label(d['provenance']['model'], d['provenance'].get('model_used'))} · code quotes {d['basis']['code_quotes']}): "
         f"{c['consistent']} consistent in the material inspected, {c['differs']} differs, {c['not_found_in_code']} not found, {c['unclear']} unclear; "
         f"{len(d['code_only'])} in code only"
     )

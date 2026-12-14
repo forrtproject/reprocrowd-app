@@ -25,6 +25,7 @@ class Invocation(BaseModel):
     stage: str
     profile: str
     model: str
+    model_used: str | None = None
     status: str
     turns: int = 0
     usage: Tokens | None = None
@@ -123,6 +124,7 @@ def report(pkg: Package) -> UsageReport:
             calls.append(Invocation(id=path.parent.name, stage="unknown", profile="", model="", status="unreadable"))
             continue
         row = Invocation(id=path.parent.name, stage=call["task"], model=call["model"],
+                         model_used=call.get("model_used") if isinstance(call.get("model_used"), str) else None,
                          profile=call["profile"], status="exited_zero" if call.get("exit_code") == 0 else "failed")
         calls.append(_measure(row, call.get("output_format", ""), path.with_name("stdout.txt")))
     # Read records independently. Usage reporting must not modify interrupted jobs
@@ -140,7 +142,7 @@ def report(pkg: Package) -> UsageReport:
             continue
         if job.type not in ("codegen", "original_code_assist"):
             continue
-        row = Invocation(id=job.id, stage=job.type, model=model or "",
+        row = Invocation(id=job.id, stage=job.type, model=model or "", model_used=job.model_used,
                          profile=job.profile or "", status=job.status)
         calls.append(_measure(row, job.events_format, pkg.path(f"jobs/{job.id}/stdout.log")))
     measured = [row.usage for row in calls if row.usage is not None]

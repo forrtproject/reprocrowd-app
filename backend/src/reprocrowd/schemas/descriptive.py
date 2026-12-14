@@ -406,7 +406,8 @@ class DescriptiveProvenance(Model):
 
     llm_call_id: str = Field(description="id under llm-calls/ for full prompt/output audit trail (local only, never archived)")
     profile: str
-    model: str
+    model: str = Field(description="requested model, empty for the CLI default")
+    model_used: str | None = Field(default=None, description="primary model identified from the CLI's modelUsage, if known")
     effort: str
     template: Literal["default", "custom"]
     instructions: str = ""

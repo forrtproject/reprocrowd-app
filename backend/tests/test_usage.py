@@ -20,6 +20,19 @@ def test_retained_usage(client, pkg):
     assert data["totals"] == dict(input_tokens=48, cached_input_tokens=40, output_tokens=16,
                                   reasoning_output_tokens=8, cache_write_input_tokens=None, total_tokens=64)
     assert data["calls"][1]["status"] == "failed"
+    assert all(row["model_used"] is None for row in data["calls"])
+
+
+def test_usage_cli_distinguishes_requested_models(monkeypatch):
+    from typer.testing import CliRunner
+    from reprocrowd import cli
+
+    row = dict(id="test", stage="targets", profile="fixture", model="sonnet", status="exited_zero", usage=None)
+    data = dict(calls=[row, dict(row, model="", model_used="claude-opus-5-5")], totals=None, unmeasured=2)
+    monkeypatch.setattr(cli, "call", lambda *args: data)
+    result = CliRunner().invoke(cli.app, ["usage", "fixture"])
+    assert result.exit_code == 0, result.output
+    assert "requested sonnet" in result.output and "claude-opus-5-5 (requested CLI default)" in result.output
 
 
 def test_usage_does_not_invent_counts():

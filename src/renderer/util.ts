@@ -4,6 +4,11 @@ import type { PackageTrack, PromptPreview } from "./types";
 
 export const $ = <T extends HTMLElement = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector<T>(sel)!;
 export const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+/** Plain text for completed calls. A CLI can leave the actual model unknown. */
+export function modelLabel(requested: string, used?: string | null): string {
+  if (!used) return requested ? `requested ${requested}` : "CLI default (model unknown)";
+  return used === requested ? used : `${used} (requested ${requested || "CLI default"})`;
+}
 export const trackBadge = (track: PackageTrack | null) => track === "original_code"
   ? `<span class="badge track-badge original-track">original code</span>`
   : `<span class="badge track-badge">recreation</span>`;

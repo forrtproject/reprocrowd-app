@@ -952,6 +952,7 @@ def generate(
             llm_call_id=call.id,
             profile=call.profile,
             model=call.model,
+            model_used=call.model_used,
             effort=call.effort,
             template=call.template,
             instructions=instructions,

@@ -14,6 +14,7 @@ from . import descriptive, evidence, interpretation, jobs, licensing, lint, orig
 from .errors import conflict
 from .figures import listing as figure_listing
 from .package import Package, atomic_write
+from .providers import model_label
 from .run import RESULTS, comparison, frozen_targets
 from .schemas.common import now
 from . import provenance
@@ -518,7 +519,7 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
 
     for kind in ("targets", "actions"):
         for run in Curation(pkg, kind).load().llm_runs:
-            llm_runs.append({"kind": kind, "id": run.id, "model": run.call.model, "effort": run.call.effort, "profile": run.call.profile,
+            llm_runs.append({"kind": kind, "id": run.id, "model": run.call.model, "model_used": run.call.model_used, "effort": run.call.effort, "profile": run.call.profile,
                              "entries": len(run.entries), "rejected": len(run.rejected), "disabled": run.disabled})
     docs = {}
     for r in m.by_kind("extraction"):
@@ -569,13 +570,14 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
     code_checks = lint.check_package(pkg)
     validation = validate_package(pkg, code_checks=code_checks)
     env = Environment(loader=PackageLoader("reprocrowd", "templates"), undefined=StrictUndefined, autoescape=True, trim_blocks=True, lstrip_blocks=True)
-    env.filters.update(plain_reason=plain_reason, prose=prose, id_ranges=id_ranges, status_groups=status_groups, shortdate=shortdate, shorthash=shorthash, filesize=_filesize)
+    env.filters.update(model_label=model_label, plain_reason=plain_reason, prose=prose, id_ranges=id_ranges, status_groups=status_groups, shortdate=shortdate, shorthash=shorthash, filesize=_filesize)
     return env.get_template("_report.html.j2").render(
         title=_report_title(m, work, docs, pkg), identifiers=m.reprocrowd.identifiers,
         authors=", ".join(a.get("author", {}).get("display_name", "") for a in work.get("authorships", [])),
         generated_at=now().isoformat(), evidence=execution, cmp=cmp, settings=st, labels=STATUS_LABEL, targets={t.id: t for t in targets},
         plan=plan, svg=provenance.svg(graph), lineage=graph.lineage(),
         traces=traces, colors=provenance.COLORS, run=_last_run(pkg),
+        assistants=[j for j in jobs.list_jobs(pkg) if j.type == "original_code_assist"] if v is not None and not paper else [],
         inputs=m.by_kind("input"), extractions=m.by_kind("extraction"), fulltexts=m.by_kind("fulltext"), llm_runs=llm_runs,
         figures=figures, validation=validation, code_checks=code_checks, resources=sorted(inventory.resources, key=lambda r: r.path),
         interp_labels=_INTERP_LABELS, desc_labels=_DESC_LABELS, desc_dims=DIMENSION_ORDER,

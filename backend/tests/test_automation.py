@@ -113,6 +113,10 @@ def test_recreation_full_run_needs_consent_and_reaches_the_report(client, tmp_pa
     assert (s["outcome"]["report"], s["outcome"]["run_status"], s["outcome"]["matched"]) == ("report.html", "succeeded", 3)
     run = client.get(url + "/jobs/" + s["outcome"]["run_job"]).json()
     assert run["request"]["runs"] == 2 and run["result"]["determinism"]["status"] == "identical"
+    html = (root / "report.html").read_text()
+    assert "fake-agent-1 (requested CLI default)" in html and "CLI default (model unknown)" in html
+    code = client.get(url + "/evidence").json()["codegen"]
+    assert (code["model"], code["model_used"]) == ("", "fake-agent-1")
     # nothing was extracted twice, nothing deposited or archived
     assert len(runs(client, url, "targets")) == 1 and len(runs(client, url, "actions")) == 1
     assert job_types(client, url) == [("codegen", "succeeded"), ("run", "succeeded")]

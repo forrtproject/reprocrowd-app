@@ -111,6 +111,47 @@ def _message(part: Any, fallback: str) -> str:
     return str(part or fallback)[:1000]
 
 
+def model_used(out: str | Iterable[str], protocol: str, requested: str = "") -> str | None:
+    """Identify the Claude session or primary response model. Never substitute the request for missing output."""
+    if protocol == "claude-stream-json":
+        for ev in _events(out):
+            if ev.get("type") == "system" and ev.get("subtype") == "init":
+                name = ev.get("model")
+                return (name.strip() or None) if isinstance(name, str) else None
+        return None
+    if protocol != "claude-json":
+        return None
+    usage = (envelope(out if isinstance(out, str) else "".join(out)) or {}).get("modelUsage")
+    if not isinstance(usage, dict):
+        return None
+    names = [n for n, counts in usage.items() if n.strip() and isinstance(counts, dict)]
+    if len(names) == 1:
+        return names[0]
+    # A second model may handle housekeeping. Match the requested version or tier (including e.g. sonnet[1m]).
+    req = requested.strip().split("[", 1)[0]
+    if req in names:
+        return req
+    if req in ("sonnet", "opus", "haiku"):
+        matches = [n for n in names if req in n.split("-")]
+        if len(matches) == 1:
+            return matches[0]
+    # For the CLI default, use a unique output-token leader only when the counters are comparable.
+    counts = {n: usage[n].get("outputTokens") for n in names}
+    if not counts or any(type(v) is not int or v < 0 for v in counts.values()):
+        return None
+    largest = max(counts.values())
+    leaders = [n for n, v in counts.items() if v == largest]
+    return leaders[0] if len(leaders) == 1 else None
+
+
+def model_label(requested: str | None, used: str | None) -> str:
+    """Distinguish a provider-reported model from the request alone."""
+    asked = requested or "CLI default"
+    if not used:
+        return f"requested {asked}" if requested else "CLI default (model unknown)"
+    return used if used == requested else f"{used} (requested {asked})"
+
+
 def terminal_error(out: "str | Iterable[str]", protocol: str) -> str | None:
     """A failure the CLI declared in its output, which can happen at exit 0. Recoverable events don't count: failed
     tool results (the agent retries), Codex's ``error`` items (warnings) and its ``error`` events followed by a

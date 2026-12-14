@@ -3,6 +3,7 @@ what is tested is that the package doesn't depend on it behaving."""
 import json
 import os
 import sys
+import zipfile
 
 import pytest
 
@@ -25,8 +26,8 @@ def assist(confined, pkg_a, monkeypatch):
         pytest.skip("no git")
     monkeypatch.setattr(discovery, "LocalProbe", lambda libs=None: FakeProbe(missing=("stata",)))
 
-    def go(code="", expect=202, **body):
-        profile = AgentProfile(argv=[sys.executable, "-c", HEAD + code, "{tools}"], events="text", timeout_s=30)
+    def go(code="", expect=202, events="text", **body):
+        profile = AgentProfile(argv=[sys.executable, "-c", HEAD + code, "{tools}"], events=events, timeout_s=30)
         monkeypatch.setitem(settings().agent_profiles, "test", profile)
         r = confined.post(f"/v1/packages/{pkg_a.id}/jobs", json={"type": "original_code_assist", "profile": "test"} | body)
         assert r.status_code == expect, r.text
@@ -56,6 +57,29 @@ def refused(job, *texts):
 
 
 # ---------- what is sent ----------
+
+
+def test_assistant_model_is_not_an_analysis_run(confined, assist, study, pkg_a):
+    url, _ = study
+    job = assist("""print('{"type":"system","subtype":"init","model":"claude-sonnet-5-5"}')""",
+                 events="claude-stream-json", model="sonnet")
+    ok(job)
+    assert job["model_used"] == "claude-sonnet-5-5"
+    run = run_job(confined, pkg_a, url)
+    usage = confined.get(url + "/usage").json()
+    row, = usage["calls"]
+    assert (row["stage"], row["model"], row["model_used"]) == ("original_code_assist", "sonnet", "claude-sonnet-5-5")
+    assert usage["totals"] is None and usage["unmeasured"] == 1
+    report(confined, url)
+    html = pkg_a.path("report.html").read_text()
+    assert "claude-sonnet-5-5 (requested sonnet)" in html
+    assert "<dt>Run</dt><dd>Succeeded (exit 0)" in html
+    evidence = read(pkg_a, "evidence/execution.json")
+    assert evidence["run"]["id"] == run["id"] and "codegen" not in evidence
+    archive = confined.put(url + "/archive")
+    assert archive.status_code == 201, archive.text
+    with zipfile.ZipFile(pkg_a.path(archive.json()["path"])) as z:
+        assert b"claude-sonnet-5-5" not in z.read("report.html")
 
 
 def test_prompt_preview(confined, assist, study, pkg_a):

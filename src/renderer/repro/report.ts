@@ -5,7 +5,7 @@
 import { ApiError, cliModel, DepositPreview, host, LlmModel, LlmModels, modelCompatible, PilotAccount, PilotPreview, PilotRecord, pkg, ZenodoAccount, ZenodoRecord } from "../api";
 import { settingsDialog } from "../settings";
 import type { ArchiveInfo, DescriptiveView, GithubPilot, InterpretationView, Job, LlmProfile, OverallAssessment, PackageSummary, PackageVerdict, PromptPreview, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
-import { confirmDialog, dataUrl, esc, modal, pilotLabel, showError, showPrompt, sizeText, when } from "../util";
+import { confirmDialog, dataUrl, esc, modal, modelLabel, pilotLabel, showError, showPrompt, sizeText, when } from "../util";
 import { claimCountsHtml, provenanceLabel, verdictBadge } from "./original-code";
 import { packageImage, STATUS_LABEL } from "./run";
 import type { Step, Wizard } from "./wizard";
@@ -325,7 +325,7 @@ export class ReportStep implements Step {
       ${it && !view?.stale ? `<div class="original-note">
         <span class="badge ${it.overall_assessment === "conclusions_supported" ? "ok-badge" : "warn-badge"}">${esc(OVERALL_LABEL[it.overall_assessment] ?? it.overall_assessment)}</span>
         <p>${esc(it.executive_summary)}</p>
-        <p class="small muted">${esc(counts)} · Profile <code>${esc(it.provenance.profile)}</code> (${esc(it.provenance.model || "default")}) · ${esc(when(it.provenance.generated_at))}</p>
+        <p class="small muted">${esc(counts)} · Profile <code>${esc(it.provenance.profile)}</code> · ${esc(modelLabel(it.provenance.model, it.provenance.model_used))} · ${esc(when(it.provenance.generated_at))}</p>
       </div>` : ""}
       <div class="actions">
         <button id="rp-interp-run" ${view?.stale ? `class="primary" ` : ""}${disabled}>${busy ? "Generating…" : it ? "Regenerate interpretation…" : "Generate interpretive assessment…"}</button>
@@ -379,7 +379,7 @@ export class ReportStep implements Step {
           ${omitted ? "An analysis marked “not found” may be in an omitted script." : ""}
         </p>
         <p>${esc(d.summary)}</p>
-        <p class="small muted">${esc(counts)} · code quotes ${esc(d.basis.code_quotes)} · Profile <code>${esc(d.provenance.profile)}</code> (${esc(d.provenance.model || "default")}) · ${esc(when(d.provenance.generated_at))}</p>
+        <p class="small muted">${esc(counts)} · code quotes ${esc(d.basis.code_quotes)} · Profile <code>${esc(d.provenance.profile)}</code> · ${esc(modelLabel(d.provenance.model, d.provenance.model_used))} · ${esc(when(d.provenance.generated_at))}</p>
       </div>` : ""}
       <div class="actions">
         <button id="rp-desc-run" ${view?.stale ? `class="primary" ` : ""}${busy ? "disabled" : ""}>${busy ? "Checking…" : d ? "Regenerate descriptive check…" : "Run descriptive check…"}</button>

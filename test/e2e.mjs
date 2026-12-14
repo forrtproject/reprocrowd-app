@@ -361,12 +361,13 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
 
   step("an input added after the report: the report is stale; a pilot over 200 MiB passes without the inputs");
   // Incompressible (a random MiB, repeated), so the ZIP and the pilot's files really are over GitHub's 200 MiB.
-  const big = path.join(userData, "big-input.bin");
+  // Track B includes .dat in the execution evidence. Unknown extensions only invalidate the ZIP.
+  const big = path.join(userData, "big-input.dat");
   const chunk = crypto.randomBytes(1024 ** 2);
   const fd = fs.openSync(big, "w");
   for (let i = 0; i < 205; i++) fs.writeSync(fd, chunk);
   fs.closeSync(fd);
-  await call("upload", "inputs", { name: "big-input.bin", path: big });
+  await call("upload", "inputs", { name: "big-input.dat", path: big });
   fs.rmSync(big);
   await win.reload();
   await win.waitForSelector("#rp-report");

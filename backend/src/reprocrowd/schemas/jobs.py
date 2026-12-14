@@ -206,5 +206,6 @@ class Job(Model):
     stdout: str = Field(description="package-relative path of the raw stdout")
     stderr: str
     events_format: Literal["claude-stream-json", "opencode-json", "codex-json", "text"]
+    model_used: str | None = Field(default=None, description="session model reported by the agent CLI, if known")
     result: JobResult | None = None
     error: str | None = None

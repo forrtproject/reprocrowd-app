@@ -2,7 +2,7 @@
 // fetched incrementally (GET …/events?after=N) while the job runs.
 import { pkg } from "../api";
 import type { Job, JobEvent } from "../types";
-import { esc, nearEnd, trunc } from "../util";
+import { esc, modelLabel, nearEnd, trunc } from "../util";
 
 export class JobFollower {
   job?: Job;
@@ -79,5 +79,9 @@ export function appendEvents(el: HTMLElement, events: JobEvent[], asText: boolea
   }
 }
 
-export const statusBadge = (j?: Job) =>
-  j ? `<span class="badge job-${j.status}">${j.status}</span>${j.exit_code != null ? ` exit ${j.exit_code}` : ""}${j.duration_ms != null ? ` · ${Math.round(j.duration_ms / 1000)} s` : ""}` : "";
+export function statusBadge(j?: Job): string {
+  if (!j) return "";
+  const agent = j.type === "codegen" || j.type === "original_code_assist";
+  const model = agent && j.status !== "running" ? modelLabel(String(j.request.model ?? ""), j.model_used) : "";
+  return `<span class="badge job-${j.status}">${j.status}</span>${j.exit_code != null ? ` exit ${j.exit_code}` : ""}${j.duration_ms != null ? ` · ${Math.round(j.duration_ms / 1000)} s` : ""}${model ? ` · ${esc(model)}` : ""}`;
+}

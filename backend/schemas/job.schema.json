@@ -1181,6 +1181,19 @@
       "title": "Events Format",
       "type": "string"
     },
+    "model_used": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "session model reported by the agent CLI, if known",
+      "title": "Model Used"
+    },
     "result": {
       "anyOf": [
         {

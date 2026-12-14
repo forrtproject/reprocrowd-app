@@ -1058,7 +1058,8 @@ def get_comparison(pkg: Pkg, rounding: Annotated[str, Query(pattern=r"^(reported
 
 @api.get("/packages/{pkg}/usage", tags=["jobs"], response_model=usage.UsageReport,
          summary="Model token usage from retained CLI logs, including retries",
-         description="Completed Codex turns and OpenCode steps. Cached tokens are included in input, reasoning in output. "
+         description="Each invocation lists the requested model and model_used when identifiable, even without token counts. "
+                     "Counts cover completed Codex turns and OpenCode steps. Cached tokens are included in input, reasoning in output. "
                      "Missing or unsupported usage is unmeasured. Totals sum the measured calls.")
 def get_usage(pkg: Pkg):
     return usage.report(pkg)

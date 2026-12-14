@@ -249,8 +249,22 @@
           "type": "string"
         },
         "model": {
+          "description": "requested model, empty for the CLI default",
           "title": "Model",
           "type": "string"
+        },
+        "model_used": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "primary model identified from the CLI's modelUsage, if known",
+          "title": "Model Used"
         },
         "effort": {
           "title": "Effort",

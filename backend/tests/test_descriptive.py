@@ -277,6 +277,8 @@ def test_full_track_a_run_coexistence_with_interpretation_and_isolation(pkg_a, t
     r_desc = client.put(p + "/descriptive", json={"profile": "desc-structured"})
     assert r_desc.status_code == 201 and r_desc.json()["in_report"] is True, r_desc.text
     assert r_desc.json()["descriptive"]["provenance"]["profile"] == "desc-structured"
+    assert r_desc.json()["descriptive"]["provenance"]["model_used"] == "fake-1-2026"
+    assert "fake-1-2026 (requested fake-structured)" in (root / "report.html").read_text()
 
     # Deterministic files + interpretation.json are byte-identical!
     assert _sha(root / "comparison.json") == cmp_sha
@@ -1010,7 +1012,8 @@ def test_cli_descriptive_coverage_before_report(monkeypatch, paper_complete, omi
                 "complete": paper_complete and not omitted}
     view = {"stale": False, "in_report": False, "descriptive": {
         "coverage": coverage, "counts": {"consistent": 1, "differs": 0, "not_found_in_code": 0, "unclear": 0},
-        "provenance": {"profile": "fake", "model": None}, "basis": {"code_quotes": "withheld"},
+        "provenance": {"profile": "fake", "model": "sonnet", "model_used": "claude-sonnet-5-5"},
+        "basis": {"code_quotes": "withheld"},
         "summary": "One analysis.", "reported_analyses": [], "code_only": [],
     }}
     monkeypatch.setattr(cli, "call", lambda *args: view)
@@ -1023,4 +1026,5 @@ def test_cli_descriptive_coverage_before_report(monkeypatch, paper_complete, omi
     assert ("Only excerpts" in result.stdout) is not paper_complete
     assert ("may be in an omitted script" in result.stdout) is bool(omitted)
     assert "consistent in the material inspected" in result.stdout
+    assert "claude-sonnet-5-5 (requested sonnet)" in result.stdout
     assert json.loads(runner.invoke(cli.app, args + ["--json"]).stdout) == view

@@ -8,6 +8,12 @@ async function load(file) {
   return import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`);
 }
 globalThis.window = { reprocrowd: {} };
+const { statusBadge } = await load('src/renderer/repro/jobs.ts');
+const agent = { type: 'original_code_assist', status: 'succeeded', request: { model: 'sonnet' } };
+assert.match(statusBadge({ ...agent, model_used: 'claude-sonnet-5-5' }), /claude-sonnet-5-5 \(requested sonnet\)/);
+assert.match(statusBadge({ ...agent, type: 'codegen' }), /requested sonnet/);
+assert.match(statusBadge({ ...agent, model_used: '<model>', request: {} }), /&lt;model&gt; \(requested CLI default\)/);
+assert.doesNotMatch(statusBadge({ ...agent, type: 'run' }), /sonnet|model/);
 const { parseTableRows } = await load('src/renderer/repro/curation.ts');
 assert.throws(() => parseTableRows('\t\n\t'), /non-blank cell/);
 assert.deepEqual(parseTableRows('A\t1\n\t'), [['A', '1'], ['', '']]);
@@ -223,9 +229,11 @@ for (const paper_complete of [true, false]) {
     step.descriptive = { in_report: false, stale: false, descriptive: {
       summary: 'One analysis.', counts: { consistent: 1 }, code_only: [],
       coverage: { paper_complete, complete, scripts: [{ path: 'inputs/main.R' }], omitted },
-      basis: { code_quotes: 'withheld' }, provenance: { profile: 'fixture', generated_at: '2026-01-01' },
+      basis: { code_quotes: 'withheld' },
+      provenance: { profile: 'fixture', model: 'sonnet', model_used: 'claude-sonnet-5-5', generated_at: '2026-01-01' },
     } };
     const card = step.descriptiveCard();
+    assert(card.includes('claude-sonnet-5-5 (requested sonnet)'));
     assert(card.includes(`1 script inspected, ${omitted.length} omitted`));
     assert.equal(card.includes('Partial coverage'), !complete);
     assert.equal(card.includes('Only excerpts'), !paper_complete);

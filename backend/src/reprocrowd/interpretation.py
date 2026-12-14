@@ -921,7 +921,7 @@ def generate(pkg: Package, *, instructions: str = "", prompt: str | None = None,
         policy=current_basis.policy,
         basis=current_basis,
         provenance=InterpretationProvenance(
-            llm_call_id=call.id, profile=call.profile, model=call.model, effort=call.effort, template=call.template,
+            llm_call_id=call.id, profile=call.profile, model=call.model, model_used=call.model_used, effort=call.effort, template=call.template,
             instructions=instructions, generated_at=now(), duration_ms=call.duration_ms, sources_consulted=sources,
         ),
         overall_assessment=parsed.overall_assessment,

@@ -97,6 +97,8 @@ export interface LlmCall {
   profile: string;
   argv: string[];
   model: string;
+  /** Primary model inferred from Claude’s modelUsage. Unknown for ambiguous counts or unsupported formats. */
+  model_used?: string | null;
   effort: string;
   template: "default" | "custom";
   instructions: string;
@@ -239,6 +241,8 @@ export interface Job {
   exit_code?: number | null;
   stdout: string;
   stderr: string;
+  /** The model the agent CLI reports having run; null if it doesn't say. */
+  model_used?: string | null;
   result?:
     | { type: "codegen"; commit_before?: string | null; commit_after?: string | null; changed_files: string[]; todo: TodoStatus; git_note?: string | null }
     | { type: "run"; entrypoints?: { id: string; artifacts: Record<string, string> }[]; command: string; log: string; results_file: boolean; output_errors: string[]; output_warnings: string[]; commit_after?: string | null; runs?: number; determinism?: DeterminismCheck | null; claim_determinism?: DeterminismCheck | null; isolation?: RunIsolation | null; failure_hints?: FailureHint[] }
@@ -366,6 +370,7 @@ export interface Interpretation {
     llm_call_id: string;
     profile: string;
     model: string;
+    model_used?: string | null;
     effort: string;
     template: "default" | "custom";
     instructions: string;
@@ -388,7 +393,7 @@ export type CodeQuotesPolicy = "included" | "withheld";
 /** Subset of descriptive.json read by the desktop Step 7 card (full contract in backend/schemas/descriptive.schema.json). */
 export interface DescriptiveSummary {
   basis: { code_quotes: CodeQuotesPolicy };
-  provenance: { profile: string; model: string; generated_at: string };
+  provenance: { profile: string; model: string; model_used?: string | null; generated_at: string };
   coverage: { paper_complete: boolean; scripts: { path: string }[]; omitted: { path: string; reason: string }[]; complete: boolean };
   summary: string;
   counts: Record<DescriptiveRowStatus, number>;
