@@ -17,6 +17,7 @@ import hashlib
 import json
 import re
 import tempfile
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,7 @@ from .grounding import (
     atomic_package_update,
     context_digest,
     delete_opt_in,
+    excerpt,
     format_extraction_outline,
     format_passage_line,
     is_verbatim,
@@ -126,6 +128,7 @@ def basis(pkg: Package, cmp: Comparison | None = None, v: PackageVerdict | None 
         context = _context_of(pkg, cmp, v)
     run = evidence.latest_run(pkg)
     return InterpretationBasis(
+        policy="reprocrowd-interpretation/2",
         track=m.reprocrowd.track,
         results_schema_sha256=evidence.digest(pkg, "results_schema.json"),
         results_sha256=evidence.digest(pkg, RESULTS),
@@ -182,6 +185,8 @@ def staleness(pkg: Package, saved: Interpretation | None = None, *, cmp: Compari
             return False, None
         return True, "the stored interpretation is out of date (the evidence it was based on changed: paper excerpts, scripts, plan, log or execution evidence)"
     reasons: list[str] = []
+    if saved.basis.policy != current.policy:
+        reasons.append("the evidence checking policy changed")
     if saved.basis.run_job_id != current.run_job_id:
         reasons.append("a different run is now latest")
     if saved.basis.results_schema_sha256 != current.results_schema_sha256:
@@ -367,13 +372,34 @@ def _script_excerpt(pkg: Package, priority_target_ids: set[str]) -> tuple[str | 
     return f"### Master script excerpts (`{rel}`, {len(lines)} lines total)\n" + "\n".join(selected), [rel]
 
 
-def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict | None, only: str | None = None) -> str:
-    """One row per target with its comparison and verdict fields; ``only`` ("comparison" or "verdict"): the same rows with the
-    target's own fields and just that source's, as sent (for checking citations against the source they name)."""
+# Target ID, owning source, start and end within the rendered rows.
+_Field = tuple[str, str, int, int]
+
+
+def _clip_fields(fields: list[_Field], spans: list[tuple[int, int, int]], offset: int = 0) -> list[_Field]:
+    """Carry source ownership through a prompt cut. Never recover text from the omitted middle."""
+    return [(tid, owner, new + max(start + offset, lo) - lo, new + min(end + offset, hi) - lo)
+            for tid, owner, start, end in fields for lo, hi, new in spans
+            if start + offset < hi and end + offset > lo]
+
+
+def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict | None) -> tuple[str, list[_Field]]:
+    """Render once, recording the position and source of each field and cell."""
     cmp_by_id = {r.target: r for r in cmp.rows} if cmp else {}
     claim_by_id = {c.target_id: c for c in v.claims} if v else {}
-    lines: list[str] = []
-    keep = lambda owner: only is None or owner in ("target", only)  # noqa: E731
+    chunks: list[str] = []
+    fields: list[_Field] = []
+    pos = 0
+
+    def append(tid: str, owner: str, value: str, separator: str) -> None:
+        nonlocal pos
+        if chunks:
+            chunks.append(separator)
+            pos += len(separator)
+        chunks.append(value)
+        fields.append((tid, owner, pos, pos + len(value)))
+        pos += len(value)
+
     for t in targets:
         r = cmp_by_id.get(t.id)
         c = claim_by_id.get(t.id)
@@ -412,10 +438,11 @@ def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict
         if c and c.figure_attestation:
             att = c.figure_attestation
             parts.append(("verdict", f"figure_attestation={att.verdict!r} (by {att.attested_by}: {att.note!r})"))
-        lines.append(" | ".join(text for owner, text in parts if keep(owner)))
+        for i, (owner, value) in enumerate(parts):
+            append(t.id, owner, value, " | " if i else "\n")
 
         # Include non-matching table cells so the LLM sees exactly what differed inside tables.
-        if r and r.cells and keep("comparison"):
+        if r and r.cells:
             diffs = []
             headers = [cell.expected for cell in r.cells[0]] if r.cells else []
             for ri, row in enumerate(r.cells):
@@ -426,21 +453,11 @@ def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict
                         dev_s = f", dev={cell.deviation:.2f}%" if cell.deviation is not None else ""
                         diffs.append(f"    cell({row_lbl!r}, {col_lbl!r}): exp={cell.expected!r} vs rep={cell.reproduced!r} [{cell.status}{dev_s}]")
             if diffs:
-                lines.extend(diffs[:_MAX_NON_MATCHING_CELLS])
+                for diff in diffs[:_MAX_NON_MATCHING_CELLS]:
+                    append(t.id, "comparison", diff, "\n")
                 if len(diffs) > _MAX_NON_MATCHING_CELLS:
-                    lines.append(f"    ... ({len(diffs) - _MAX_NON_MATCHING_CELLS} more non-matching table cells)")
-    return "\n".join(lines) if lines else "(no frozen targets)"
-
-
-def _rows_by_target(lines: list[str]) -> list[list[str]]:
-    """Target rows with their cell lines, grouped; the first line of each group is the target's own row."""
-    groups: list[list[str]] = []
-    for line in lines:
-        if line.startswith("- **") or not groups:
-            groups.append([line])
-        else:
-            groups[-1].append(line)
-    return groups
+                    append(t.id, "comparison", f"    ... ({len(diffs) - _MAX_NON_MATCHING_CELLS} more non-matching table cells)", "\n")
+    return "".join(chunks) or "(no frozen targets)", fields
 
 
 def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None) -> tuple[str, list[str], dict[str, str]]:
@@ -456,13 +473,22 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
 
     targets = frozen_targets(pkg)
     sections: list[str] = []
-    cite: dict[str, list[list[str]]] = {}
-    whole: set[str] = set()  # sources registered from text built only for checking, not filtered by what survived the cap
+    blocks: list[tuple[str, int, int]] = []
+    offset = 0
 
-    def by(source: str, lines: list[str]) -> list[str]:
-        """Register ``lines`` (the list itself: lines appended later count too) as sent under ``source``."""
-        cite.setdefault(source, []).append(lines)
-        return lines
+    def section(heading: str, *groups: tuple[str, str]) -> None:
+        """Record positions as we append. Identical lines in another source cannot stand in for omitted evidence."""
+        nonlocal offset
+        lines = [heading] if heading else []
+        for source, block in groups:
+            if not block:
+                continue
+            start = offset + sum(len(line) + 1 for line in lines)
+            if source:
+                blocks.append((source, start, start + len(block)))
+            lines.append(block)
+        sections.append("\n".join(lines))
+        offset += len(sections[-1]) + 2
 
     # 1. Package metadata & inputs
     from .report import _report_title
@@ -477,14 +503,15 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
     ]
     if len(inputs) > _MAX_INPUT_LINES:
         inp_lines.append(f"- ... ({len(inputs) - _MAX_INPUT_LINES} more input files)")
-    meta_lines = by("evidence", [f"- Title: {_report_title(m, work if isinstance(work, dict) else {}, {}, pkg)}", f"- Identifiers: {idents}",
-                                 f"- Track: {track or 'unspecified (older package)'}"])
-    sections.append("### Package metadata\n" + "\n".join(meta_lines) + "\n### Input files\n" + ("\n".join(by("evidence", inp_lines)) if inp_lines else "(none)"))
+    meta_lines = [f"- Title: {_report_title(m, work if isinstance(work, dict) else {}, {}, pkg)}", f"- Identifiers: {idents}",
+                  f"- Track: {track or 'unspecified (older package)'}"]
+    section("### Package metadata", ("evidence", "\n".join(meta_lines)), ("", "### Input files"),
+            ("evidence", "\n".join(inp_lines)) if inp_lines else ("", "(none)"))
 
     # 2. Deterministic summaries
     det_lines: list[str] = []
+    cmp_lines: list[str] = []
     if v is not None:
-        det_lines = by("verdict", det_lines)
         det_lines.append(f"- Track A verdict status: `{v.package_status}` — {v.reason}")
         det_lines.append(f"- Verdict policy: `{v.policy}`, total frozen targets: {v.total_targets}, claim counts: {json.dumps(v.counts)}")
         if v.disabled_targets:
@@ -497,7 +524,6 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
             for b in v.blockers:
                 det_lines.append(f"  - `{b.code}` ({b.origin}, entrypoint={b.entrypoint or '—'}, targets={b.target_ids}): {b.detail}")
     if cmp is not None:
-        cmp_lines = by("comparison", [])
         cmp_lines.append(
             f"- Comparison ({cmp.policy}, rounding={cmp.settings.rounding}, threshold={cmp.settings.threshold}%): "
             f"summary={json.dumps(cmp.summary)}"
@@ -506,11 +532,10 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
             cmp_lines.append(f"- Output format errors: {cmp.output_errors}")
         if cmp.output_warnings:
             cmp_lines.append(f"- Output coverage warnings: {cmp.output_warnings}")
-        det_lines = det_lines + cmp_lines
-    sections.append("### Deterministic summary\n" + "\n".join(det_lines))
+    section("### Deterministic summary", ("verdict", "\n".join(det_lines)), ("comparison", "\n".join(cmp_lines)))
 
     # 3. Execution evidence & Track A/B metadata
-    ev_lines: list[str] = by("evidence", [])
+    ev_lines: list[str] = []
     if pkg.path("evidence/execution.json").is_file():
         sources.append("evidence/execution.json")
         ev = pkg.read_json("evidence/execution.json")
@@ -541,7 +566,7 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
             loc = f"{f.file}:{f.line}" if f.file and f.line else (f.file or "")
             ev_lines.append(f"  - [{f.rule}] ({loc}): {f.message}")
 
-    spec_lines: list[str] = by("original_code", [])
+    spec_lines: list[str] = []
     notes_lines: list[str] = []
     plan_lines: list[str] = []
     if track == "original_code":
@@ -570,22 +595,24 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
         notes_path = pkg.path(repairs.NOTES)
         if notes_path.is_file():
             sources.append(repairs.NOTES)
-            notes_lines = by("reproduction_notes", truncate_head_tail(notes_path.read_text(encoding="utf-8", errors="replace"), 4000, repairs.NOTES).splitlines())
+            notes_lines = truncate_head_tail(notes_path.read_text(encoding="utf-8", errors="replace"), 4000, repairs.NOTES).splitlines()
     else:
         plan = load_plan(pkg)
         if plan and plan.steps:
             sources.append("analysis_plan.json")
-            plan_lines = by("evidence", [
+            plan_lines = [
                 f"- {s.id} [{s.kind}]: {s.summary} (inputs={s.inputs}, produces={s.produces})"
                 + (f" note={s.note!r}" if s.note else "")
                 for s in plan.steps[:60]
-            ])
-    blocks = ev_lines + spec_lines
+            ]
+    workflow = [("evidence", "\n".join(ev_lines)), ("original_code", "\n".join(spec_lines))]
     if notes_lines:
-        blocks += [f"### Approved repairs and ported scripts (`{repairs.NOTES}`)", *notes_lines]
+        workflow += [("", f"### Approved repairs and ported scripts (`{repairs.NOTES}`)"), ("reproduction_notes", "\n".join(notes_lines))]
     if plan_lines:
-        blocks += ["### Analysis plan", *plan_lines]
-    sections.append("### Execution evidence & workflow context\n" + ("\n".join(blocks) if blocks else "(none)"))
+        workflow += [("", "### Analysis plan"), ("evidence", "\n".join(plan_lines))]
+    if not any(block for _, block in workflow):
+        workflow.append(("", "(none)"))
+    section("### Execution evidence & workflow context", *workflow)
 
     # Identify priority targets (non-matching, failed, blocked, different-spec, or carrying notes)
     priority_ids: set[str] = set()
@@ -599,16 +626,12 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
                 priority_ids.add(c.target_id)
 
     # 4. Target-by-target comparison / verdict table
-    rows = truncate_head_tail(_format_target_rows(targets, cmp, v), _TARGETS_BUDGET, "target rows").splitlines()
-    sections.append("### Targets, comparison, and verdict details\n" + "\n".join(rows))
-    # each source is checked against its own fields of the rows that were sent (the rows hold both; a quote that spans both
-    # counts as a paraphrase); for that, the rows of the targets whose row was sent are rendered again with one source's fields
-    sent_ids = {line[4:].split("**", 1)[0] for line in rows if line.startswith("- **")}
-    for source, sent in (("comparison", cmp is not None), ("verdict", v is not None)):
-        if sent:
-            whole.add(source)
-            by(source, [line for group in _rows_by_target(_format_target_rows(targets, cmp, v, only=source).splitlines())
-                        if group[0][4:].split("**", 1)[0] in sent_ids for line in group])
+    raw_rows, fields = _format_target_rows(targets, cmp, v)
+    rows, row_spans = excerpt(raw_rows, _TARGETS_BUDGET, "target rows")
+    heading = "### Targets, comparison, and verdict details\n"
+    row_offset = offset + len(heading)
+    section(heading + rows)
+    fields = _clip_fields(fields, row_spans)
 
     # 5. Track B: the generated master script. Track A sends nothing the archive wouldn't publish: not the authors' outputs
     #    (jobs/…/artifacts, which can hold participant-level data) and not the run log (it can echo their source and data);
@@ -616,8 +639,7 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
     if track != "original_code":
         script_text, script_sources = _script_excerpt(pkg, priority_ids)
         if script_text:
-            sections.append(script_text)
-            by("script", script_text.splitlines())
+            section("", ("script", script_text))
             sources.extend(script_sources)
 
     # 6. Execution log: only the archived one (Track B; evidence.write keeps Track A's out of the package)
@@ -625,25 +647,55 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
         sources.append("evidence/run.log")
         raw_log = pkg.path("evidence/run.log").read_text(encoding="utf-8", errors="replace")
         log_text = _numbered_log(pkg, raw_log, _LOG_BUDGET)
-        sections.append("### Execution log (`evidence/run.log`)\n" + log_text)
-        by("run_log", log_text.splitlines())
+        section("### Execution log (`evidence/run.log`)", ("run_log", log_text))
 
     # 7. Paper excerpts
     paper_text, paper_sources = _collect_paper_excerpts(pkg, targets, priority_ids)
     sources.extend(paper_sources)
-    sections.append("### Paper excerpts (cite using `[extraction:passage_id]`)\n" + paper_text)
-    by("paper", paper_text.splitlines())
+    section("### Paper excerpts (cite using `[extraction:passage_id]`)", ("paper", paper_text))
 
     unique_sources = list(dict.fromkeys(sources))
     full = "\n\n".join(sections)
-    text = truncate_head_tail(full, _CONTEXT_BUDGET, "context")
-    kept = set(text.splitlines()) if len(text) < len(full) else None  # cut by the overall cap: only what survived counts as sent
-    if kept is not None:  # cut by the overall cap: the rows of targets whose row was cut aren't citable either
-        alive = {line[4:].split("**", 1)[0] for line in kept if line.startswith("- **")}
-        for src in whole:
-            cite[src] = [[line for g in _rows_by_target([x for lines in cite[src] for x in lines]) if g[0][4:].split("**", 1)[0] in alive for line in g]]
-    parts = {src: "\n".join(line for lines in groups for line in lines if kept is None or src in whole or line in kept) for src, groups in cite.items()}
-    parts = {src: t for src, t in parts.items() if t.strip()}
+    text, spans = excerpt(full, _CONTEXT_BUDGET, "context")
+    parts: dict[str, str] = {}
+
+    def register(src: str, fragment: str) -> None:
+        # Whitespace alone would make disconnected passages appear contiguous.
+        if fragment.strip():
+            parts[src] = parts[src] + "\n[…]\n" + fragment if src in parts else fragment
+
+    for src, start, end in blocks:
+        for lo, hi, _ in spans:
+            left, right = max(start, lo), min(end, hi)
+            if left >= right:
+                continue
+            if left > start and full[left - 1] != "\n":
+                # A cut line may have lost its locator.
+                left = full.find("\n", left, right)
+            if 0 <= left < right:
+                register(src, full[left:right])
+    # A surviving tail without its ID cannot be attributed to a target. Keep
+    # source-specific fields separate even when both sources share one row.
+    anchored: set[str] = set()
+    rows_by_source = {src: [] for src, obj in (("comparison", cmp), ("verdict", v)) if obj is not None}
+    last_end: dict[str, int] = {}
+    for tid, owner, start, end in _clip_fields(fields, spans, row_offset):
+        field = text[start:end]
+        header = owner == "target" and field.startswith(f"- **{tid}**")
+        if header:
+            anchored.add(tid)
+        if tid in anchored:
+            for src, sent in rows_by_source.items():
+                if owner in ("target", src):
+                    if src in last_end:
+                        gap = text[last_end[src]:start]
+                        if gap not in (" | ", "\n"):
+                            gap = "\n[…]\n" if header else " […] "
+                        sent.append(gap)
+                    sent.append(field)
+                    last_end[src] = end
+    for src, sent in rows_by_source.items():
+        register(src, "".join(sent))
     return text, unique_sources, parts
 
 
@@ -774,19 +826,32 @@ def _cited_entry(e: EvidenceExcerpt, cited: str) -> str:
     its passages. A row-, line- or passage-based source whose locator names none of them points at nothing (so no quote is verbatim);
     other sources (execution evidence, notes, original_code.json) are checked as a whole."""
     lines = cited.splitlines()
+
+    def selected(indices: Iterable[int]) -> str:
+        # Adjacent lines can be quoted continuously. Skipping another line,
+        # including an omission marker, must leave a gap in the citation.
+        out = []
+        previous = -1
+        for index in indices:
+            if out and index != previous + 1:
+                out.append("[…]")
+            out.append(lines[index])
+            previous = index
+        return "\n".join(out)
+
     if e.source in ("run_log", "script") and (nums := [int(n) for n in _LINE_NO.findall(e.locator)]):
         wanted = {f"L{n}: " for n in _cited_lines(nums) or ()}
-        return "\n".join(line for line in lines if line.split(": ", 1)[0] + ": " in wanted)
+        return selected(i for i, line in enumerate(lines) if line.split(": ", 1)[0] + ": " in wanted)
     if e.source == "paper" and (refs := _PASSAGE_LOCATOR.findall(e.locator)):
-        return "\n".join(line for line in lines if any(line.startswith(f"[{ref}]") for ref in refs))
+        return selected(i for i, line in enumerate(lines) if any(line.startswith(f"[{ref}]") for ref in refs))
     if e.source in ("comparison", "verdict") and (tids := set(_TARGET_ID.findall(e.locator))):
-        out, keep = [], False
-        for line in lines:
+        indices, keep = [], False
+        for i, line in enumerate(lines):
             if line.startswith("- **"):
                 keep = line[4:].split("**", 1)[0] in tids
             if keep:
-                out.append(line)
-        return "\n".join(out)
+                indices.append(i)
+        return selected(indices)
     if e.source in ("run_log", "script", "comparison", "verdict", "paper"):
         return ""
     return cited
@@ -853,6 +918,7 @@ def generate(pkg: Package, *, instructions: str = "", prompt: str | None = None,
 
     interp = Interpretation(
         advisory_notice=ADVISORY_NOTICE,
+        policy=current_basis.policy,
         basis=current_basis,
         provenance=InterpretationProvenance(
             llm_call_id=call.id, profile=call.profile, model=call.model, effort=call.effort, template=call.template,

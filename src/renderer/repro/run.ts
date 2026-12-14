@@ -324,7 +324,7 @@ function verdictHtml(v: PackageVerdict) {
       <tbody>${v.claims.map((c) => `<tr>
         <td><b>${esc(c.target_id)}</b>${c.external_id ? `<div class="muted small">${esc(c.external_id)}</div>` : ""}</td>
         <td><b>${esc(claimLabel(c.status))}</b><div class="small">${esc(c.reason)}</div></td>
-        <td>${c.provenance ? esc(provenanceLabel(c.provenance)) : "—"}</td><td>${esc(c.match_basis?.replaceAll("_", " ") ?? "—")}</td>
+        <td>${c.provenance ? esc(provenanceLabel(c.provenance)) : "—"}</td><td>${esc(c.match_basis === "categorical_exact" ? "Text ignoring case and extra whitespace" : c.match_basis?.replaceAll("_", " ") ?? "—")}</td>
         <td>${c.artifact_relpath ? `<code>${esc(c.artifact_relpath)}</code>${c.artifact_sha256 ? `<div class="muted small mono" title="${esc(c.artifact_sha256)}">${esc(c.artifact_sha256.replace(/^sha256:/, "").slice(0, 10))}…</div>` : ""}` : "—"}</td>
       </tr>`).join("")}</tbody>
     </table></div>` : `<p class="hint">No frozen targets to verify.</p>`}

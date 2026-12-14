@@ -10,12 +10,12 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from .common import Model
 from .curation import Ref
 
-InterpretationPolicy = Literal["reprocrowd-interpretation/1"]
+InterpretationPolicy = Literal["reprocrowd-interpretation/2", "reprocrowd-interpretation/1"]
 
 ADVISORY_NOTICE = (
     "Opt-in LLM-assisted interpretive assessment grounded in cited evidence from this package. "
@@ -234,7 +234,7 @@ class ScopeNote(ScopeNoteLlm):
 class InterpretationBasis(Model):
     """Deterministic artifacts this interpretation was generated from; any drift makes the interpretation stale."""
 
-    policy: InterpretationPolicy = "reprocrowd-interpretation/1"
+    policy: InterpretationPolicy = "reprocrowd-interpretation/1"  # older files could omit this field
     track: Literal["recreation", "original_code"] | None = None
     results_schema_sha256: str | None = None
     results_sha256: str | None = None
@@ -268,7 +268,7 @@ class Interpretation(Model):
     """interpretation.json: opt-in LLM-assisted interpretive assessment layered on top of deterministic results."""
 
     schema_version: Literal["1.0"] = "1.0"
-    policy: InterpretationPolicy = "reprocrowd-interpretation/1"
+    policy: InterpretationPolicy = "reprocrowd-interpretation/1"  # older files could omit this field
     advisory_notice: str = ADVISORY_NOTICE
     basis: InterpretationBasis
     provenance: InterpretationProvenance
@@ -278,3 +278,9 @@ class Interpretation(Model):
     false_assurance_flags: list[FalseAssuranceFlag] = Field(default_factory=list)
     paper_error_candidates: list[PaperErrorCandidate] = Field(default_factory=list)
     scope_and_limitations: list[ScopeNote] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _check_policy(self):
+        if self.policy != self.basis.policy:
+            raise ValueError("policy must match basis.policy")
+        return self

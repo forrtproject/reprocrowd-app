@@ -658,7 +658,8 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool) -> Job:
                 if job.status not in {"cancelled", "interrupted", "timeout"}:
                     _publish(pkg, latest)
                 if pkg.path(RESULTS).is_file():
-                    output_errors, output_warnings, _ = check_output(pkg.read_json(RESULTS), list(targets.values()), root=pkg.root)
+                    output_errors, output_warnings, _ = check_output(pkg.read_json(RESULTS), list(targets.values()), root=pkg.root,
+                                                                     table_layouts=original_code.table_layouts(spec))
                 files.sync(pkg)
                 after = gitrepo.commit(pkg, f"Original-code run ({jid}, {job.status}, exit {job.exit_code})") if use_git else None
             except Exception:

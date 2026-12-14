@@ -83,8 +83,14 @@ def run_conformance(profile_overrides: dict | None = None, protocols: tuple[str,
                         response = client.post(p + "/jobs", json={"type": "codegen", "profile": "fixture"})
                         assert response.status_code == 202, response.text
                         deadline = time.monotonic() + 5
-                        while not lockfile.exists() and time.monotonic() < deadline: time.sleep(.025)
-                        assert lockfile.exists(), "fake did not start its descendant"
+                        while not lockfile.exists():
+                            job = client.get(p + "/jobs/" + response.json()["id"]).json()
+                            if job.get("finished_at") or time.monotonic() >= deadline:
+                                log = root / "package" / job["stderr"]
+                                detail = log.read_text(errors="replace")[-1200:] if log.is_file() else ""
+                                raise AssertionError(f"{protocol} fake did not start its descendant "
+                                                     f"({job['status']}, exit={job.get('exit_code')}): {detail}")
+                            time.sleep(.025)
                         import fcntl
                         client.delete(p + "/jobs/" + response.json()["id"])
                         job = wait(response.json()["id"])

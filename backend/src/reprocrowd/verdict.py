@@ -23,7 +23,7 @@ from .numbers import parse_printed, reproduced_decimal, rounded_both
 from .package import Package
 from .run import RESULTS
 from .schemas.common import now
-from .schemas.comparison import CompareRow, CompareSettings
+from .schemas.comparison import CURRENT_POLICY, CompareRow, CompareSettings
 from .schemas.curation import Target
 from .schemas.evidence import ExecutionEvidence
 from .schemas.exports import OutputResult, ReproducedOutput, ResultsSchema
@@ -117,7 +117,9 @@ def decide_claim(f: ClaimFacts) -> Decision:
         return Decision("verified_within_rounding", 8, "Equal at the printed precision.", basis=f.basis)
     if f.row == "match" and f.basis == "categorical_predicate":
         return Decision("verified", 8, "The reviewed predicate matches the reported category.", basis=f.basis)
-    if f.row == "match" and f.basis in ("exact", "bound_satisfied", "categorical_exact"):
+    if f.row == "match" and f.basis == "categorical_exact":
+        return Decision("verified", 8, "Text matches ignoring case and extra whitespace.", basis=f.basis)
+    if f.row == "match" and f.basis in ("exact", "bound_satisfied"):
         return Decision("verified", 8, "The stated bound is satisfied." if f.basis == "bound_satisfied" else "Equal to the printed value.", basis=f.basis)
     return blocked(3, "unverified_extraction", "The comparison has no usable basis.")
 
@@ -186,7 +188,7 @@ def decide_package(f: PackageFacts) -> tuple[PackageStatus, str]:
 
 
 def _is_bound(value: Any) -> bool:
-    """The output gives a bound or an approximation ('<.001') where a value is needed: the comparison would read its number."""
+    """The output gives a bound or an approximation ('<.001') where a value is needed."""
     try:
         return isinstance(value, str) and parse_printed(value).comparator not in (None, "=")
     except ValueError:
@@ -371,7 +373,7 @@ def basis(pkg: Package) -> VerdictBasis:
     except ValueError:
         frozen = None
     run = evidence.latest_run(pkg)
-    return VerdictBasis(results_schema_sha256=evidence.digest(pkg, "results_schema.json"),
+    return VerdictBasis(compare_policy=CURRENT_POLICY, results_schema_sha256=evidence.digest(pkg, "results_schema.json"),
                         target_set_sha256=target_set_sha256(frozen.results) if frozen else None,
                         original_code_sha256=evidence.digest(pkg, original_code.FILE), attempt_job_id=run.id if run else None,
                         results_sha256=evidence.digest(pkg, RESULTS), attestations_sha256=evidence.digest(pkg, attestations.FILE), created_at=now())
@@ -509,10 +511,10 @@ def _unverified(c: _Context, t: Target) -> tuple[str, str] | None:
     row, out = c.rows.get(t.id), c.outputs.get(t.id)
     if row is None or out is None or row.status == "missing":
         return "missing", "The output holds no value."
-    if row.status == "unparsable":
-        return "unparsable", row.note or "The output can't be compared."
     if t.type == "number" and _is_bound(out.value):
         return "bound_in_output", "The output gives a bound or an approximation, not a value."
+    if row.status == "unparsable" and t.type != "table":
+        return "unparsable", row.note or "The output can't be compared."
     return None
 
 
@@ -647,7 +649,7 @@ def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None) -> PackageVerdi
         blocked=sum(d.tier == 2 for _, d in decided), has_run=run is not None, confined=confined, determinism=determinism,
         compat=any(v.provenance == "technical_adaptation" for v in good), other_provenance=any(v.provenance not in _VALID_PROVENANCE for v in good),
         incomplete=incomplete, documented=any(v.provenance in _CORRECTED for v in good)))
-    return PackageVerdict(package_status=status, reason=reason, basis=found or VerdictBasis(created_at=now()), total_targets=len(claims),
+    return PackageVerdict(package_status=status, reason=reason, basis=found or VerdictBasis(compare_policy=CURRENT_POLICY, created_at=now()), total_targets=len(claims),
                           disabled_targets=frozen.disabled_targets if frozen else [], counts={s: count[s] for s in STATUSES},
                           figures_pending_visual=sum(v.blocker_code == "figure_pending_visual" for v in claims),
                           provenance_counts=dict(Counter(v.provenance for v in claims if v.provenance)), blockers=blockers, confined=confined,

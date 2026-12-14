@@ -105,7 +105,7 @@ def test_pre_report_never_run_track_a_and_later_report(client, tmp_path, monkeyp
     """PUT /descriptive works on a never-run Track A package without original_code.json or report.html,
     and a subsequent PUT /report automatically embeds it."""
     _add_fake_profiles(monkeypatch)
-    _, root, p = _create_track_a_fixture_pkg(client, tmp_path, "never-run")
+    pkg_id, root, p = _create_track_a_fixture_pkg(client, tmp_path, "never-run")
 
     # Absent before running
     problem(client.get(p + "/descriptive"), 404, "not_found")
@@ -126,7 +126,19 @@ def test_pre_report_never_run_track_a_and_later_report(client, tmp_path, monkeyp
     view = r.json()
     assert view["stale"] is False and view["stale_reason"] is None and view["in_report"] is False
     d = view["descriptive"]
-    assert d["policy"] == "reprocrowd-descriptive/1"
+    assert d["policy"] == d["basis"]["policy"] == "reprocrowd-descriptive/2"
+    for legacy in ({}, {"policy": "reprocrowd-descriptive/1"}):
+        raw = d.copy()
+        raw.pop("policy")
+        raw["basis"] = {k: v for k, v in d["basis"].items() if k != "policy"}
+        raw.update(legacy)
+        old = descriptive.Descriptive.model_validate(raw)
+        assert old.policy == old.basis.policy == "reprocrowd-descriptive/1"
+        stale, reason = descriptive.staleness(Package(pkg_id, root), old)
+        assert stale and "policy changed" in reason
+    for mismatch in ({"policy": old.policy}, {"basis": old.basis}):
+        with pytest.raises(ValueError, match="policy must match basis.policy"):
+            descriptive.Descriptive.model_validate(d | mismatch)
     assert d["taxonomy"] == "cummins-elson-devito-2026"
     assert d["basis"]["code_quotes"] == "withheld"
     assert d["coverage"]["complete"] is True
@@ -543,13 +555,13 @@ def test_cli_descriptive_commands(client, tmp_path, monkeypatch):
     assert r_prev.exit_code == 0 and "inputs/analysis.R" in r_prev.output
 
     r_run = runner.invoke(cli.app, ["descriptive", "run", pkg_id, "--profile", "desc-ok"])
-    assert r_run.exit_code == 0 and "reprocrowd-descriptive/1" in r_run.output
+    assert r_run.exit_code == 0 and "reprocrowd-descriptive/2" in r_run.output
 
     r_show = runner.invoke(cli.app, ["descriptive", "show", pkg_id])
     assert r_show.exit_code == 0 and "D01 (differs [variable, inference])" in r_show.output and "C01" in r_show.output
 
     r_json = runner.invoke(cli.app, ["descriptive", "show", pkg_id, "--json"])
-    assert r_json.exit_code == 0 and json.loads(r_json.output)["descriptive"]["policy"] == "reprocrowd-descriptive/1"
+    assert r_json.exit_code == 0 and json.loads(r_json.output)["descriptive"]["policy"] == "reprocrowd-descriptive/2"
 
     r_rm = runner.invoke(cli.app, ["descriptive", "rm", pkg_id])
     assert r_rm.exit_code == 0
@@ -949,3 +961,66 @@ def test_hardened_grounding_schema_and_script_edges(client, tmp_path, monkeypatc
             raise RuntimeError("boom")
     assert (root3 / "datapackage.json").read_bytes() == before_manifest
     assert pkg3.last_saved() == before_manifest
+
+
+@pytest.mark.parametrize("oversized", [False, True])
+def test_table_coverage_and_citations_include_last_row_or_disclose_omission(client, tmp_path, monkeypatch, oversized):
+    _add_fake_profiles(monkeypatch)
+    pkg_id, root, p = _create_track_a_fixture_pkg(client, tmp_path, add_paper=False)
+    rows = [f"Analysis number {i}" for i in range(1, 13)] + ["Last row regression"]
+    if oversized:
+        rows[0] = "x" * descriptive._PAPER_BUDGET
+    body = "".join(f"<tr><td>{row}</td></tr>" for row in rows)
+    table = f"<table-wrap><label>Table 1</label><table><tbody>{body}</tbody></table></table-wrap>"
+    paper = tmp_path / "paper.jats.xml"
+    paper.write_text((FIXTURE_DIR / paper.name).read_text().replace("</body>", table + "</body>"))
+    ft = client.post(p + "/fulltexts", json={"path": str(paper)}).json()["name"]
+    ex = client.post(p + "/extractions", json={"method": "parse", "fulltext": ft}).json()["name"]
+    prompt = client.post(p + "/descriptive:preview", json={}).json()["prompt"]
+    assert ("Last row regression" in prompt) is not oversized
+    assert ("13 table rows" in prompt) is oversized
+    ctx = descriptive.build_context(Package(pkg_id, root))
+    assert len(ctx.sent_paper_text) <= descriptive._PAPER_BUDGET
+    assert any("Last row regression" in text for text in ctx.sent_passages.values()) is not oversized
+    profile = "desc-ok"
+    if not oversized:
+        passage = next(pid for (name, pid), text in ctx.sent_passages.items() if name == ex and "Last row regression" in text)
+        profile = "last-row"
+        _custom_profile(monkeypatch, profile, {
+            "summary": "Review last row.", "reported_analyses": [{
+                "title": "Regression", "paper_description": "Regression", "found_in_code": False,
+                "summary": "No corresponding code.", "dimensions": [],
+                "paper_evidence": [{"extraction": ex, "passage": passage, "quote": "Last row regression"}],
+                "code_evidence": [],
+            }], "code_only": [],
+        })
+    response = client.put(p + "/descriptive", json={"profile": profile})
+    assert response.status_code == 201, response.text
+    stored = json.loads((root / "descriptive.json").read_text())
+    assert stored["coverage"]["complete"] is not oversized
+    assert stored["coverage"]["paper_complete"] is not oversized
+    if not oversized:
+        assert stored["reported_analyses"][0]["paper_evidence"][0]["verbatim"]
+
+
+@pytest.mark.parametrize("paper_complete", [False, True])
+@pytest.mark.parametrize("omitted", [[], [{"path": "inputs/model.R", "reason": "budget"}]])
+def test_cli_descriptive_coverage_before_report(monkeypatch, paper_complete, omitted):
+    coverage = {"scripts": [{"path": "inputs/main.R"}], "omitted": omitted, "paper_complete": paper_complete,
+                "complete": paper_complete and not omitted}
+    view = {"stale": False, "in_report": False, "descriptive": {
+        "coverage": coverage, "counts": {"consistent": 1, "differs": 0, "not_found_in_code": 0, "unclear": 0},
+        "provenance": {"profile": "fake", "model": None}, "basis": {"code_quotes": "withheld"},
+        "summary": "One analysis.", "reported_analyses": [], "code_only": [],
+    }}
+    monkeypatch.setattr(cli, "call", lambda *args: view)
+    runner = CliRunner()
+    args = ["descriptive", "show", "fixture"]
+    result = runner.invoke(cli.app, args)
+    assert result.exit_code == 0
+    assert f"1 script inspected, {len(omitted)} omitted" in result.stdout
+    assert ("Partial coverage" in result.stdout) is not coverage["complete"]
+    assert ("Only excerpts" in result.stdout) is not paper_complete
+    assert ("may be in an omitted script" in result.stdout) is bool(omitted)
+    assert "consistent in the material inspected" in result.stdout
+    assert json.loads(runner.invoke(cli.app, args + ["--json"]).stdout) == view

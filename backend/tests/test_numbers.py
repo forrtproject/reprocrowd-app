@@ -306,3 +306,53 @@ def test_cli_rejects_invalid_comparison_settings(monkeypatch):
             result = CliRunner().invoke(cli.app, [command, "pkg", option, value])
             assert result.exit_code == 2
             assert option in Text.from_ansi(result.output).plain
+
+
+@pytest.mark.parametrize("observed", [">.01", "<.05", "≤ .05", ">=.01", "~.05", "≈ .05"])
+def test_output_thresholds_are_not_measurements(observed):
+    props = dict(description="p", unreferenced=True, note="fixture")
+    targets = [
+        Target(id="T001", type="number", expected="<.05", **props),
+        Target(id="T002", type="table", expected=[["<.05", ".05"]], **props),
+        Target(id="T003", type="categorical", expected=observed, **props),
+    ]
+    result = compare(targets, {"results": [
+        {"id": "T001", "value": observed, "note": "From the script."},
+        {"id": "T002", "table": [[observed, "=.05"]]},
+        {"id": "T003", "value": observed},
+    ]}, CompareSettings())
+    assert result.policy == "reprocrowd-compare/5"
+    assert result.summary == {"unparsable": 2, "match": 1}
+    assert len(result.output_errors) == 2
+    assert all("bound or approximation" in error for error in result.output_errors)
+    scalar, table, category = result.rows
+    assert scalar.note.startswith("From the script.") and scalar.reproduced_text == observed
+    assert [cell.status for cell in table.cells[0]] == ["unparsable", "match"]
+    assert table.matched == 1 and category.status == "match"
+    assert row(".05", "<.05").status == "unparsable"
+    assert row("<.05", ".01").status == "match"
+    assert result.model_validate(result.model_dump() | {"policy": "reprocrowd-compare/4"}).policy.endswith("/4")
+
+
+@pytest.mark.parametrize("value,status", [("  YeS    indeed ", "match"), (" Yes instead ", "deviation")])
+def test_text_normalization_in_categories_and_table_cells(value, status):
+    props = dict(description="label", unreferenced=True, note="fixture")
+    targets = [Target(id="T001", type="categorical", expected="yes indeed", **props),
+               Target(id="T002", type="table", expected=[["yes indeed"]], **props)]
+    result = compare(targets, {"results": [{"id": "T001", "value": value}, {"id": "T002", "table": [[value]]}]}, CompareSettings())
+    assert result.summary == {status: 2}
+
+
+def test_run_validation_uses_the_mapped_numeric_cells():
+    from reprocrowd.compare import check_output
+    from reprocrowd.schemas.original_code import TableCellsSelector
+
+    t = Target(id="T001", type="table", expected=[["Term", "SE"], ["A", "(.05)"]],
+               description="SE", unreferenced=True, note="fixture")
+    layout = TableCellsSelector(omit_header=True, omit_row_labels=True,
+                                cells=[[{"row": 0, "col": 1, "parenthesized": True}]])
+    raw = {"results": [{"id": "T001", "table": [["<.05"]]}]}
+    assert not check_output(raw, [t])[0]  # unmapped parentheses are literal text
+    errors, _, _ = check_output(raw, [t], table_layouts={t.id: layout})
+    assert errors == compare([t], raw, CompareSettings(), table_layouts={t.id: layout}).output_errors
+    assert len(errors) == 1 and "bound or approximation" in errors[0]
