@@ -6,7 +6,7 @@ from decimal import Decimal
 import pytest
 from pydantic import ValidationError
 
-from reprocrowd.compare import compare_target, target_exponent, undecided
+from reprocrowd.compare import compare_target, output_interval, target_exponent, undecided
 from reprocrowd.numbers import compare_num, decide_interval
 from reprocrowd.extractor import extract
 from reprocrowd.schemas.comparison import CompareSettings
@@ -118,6 +118,10 @@ def test_a_proportion_scales_the_interval():
     strict = CompareSettings(rounding="reported", threshold=0)
     assert compare_target(t, OutputResult(id="T001", value=0.0969, unit="proportion", interval=["0.09685", "0.09695"]), strict).status == "match"
     assert compare_target(t, OutputResult(id="T001", value=0.097, unit="proportion", interval=["0.092", "0.102"]), strict).status == "unparsable"
+    # scaled exactly: 30 significant digits survive the scaling (the default context keeps 28)
+    long = OutputResult(id="T001", value="0.0970000000000000000000000000001", unit="proportion",
+                        interval=["0.0970000000000000000000000000001", "0.0970000000000000000000000000002"])
+    assert output_interval(t, long) == (Decimal("9.70000000000000000000000000001"), Decimal("9.70000000000000000000000000002"))
 
 
 @pytest.mark.parametrize("interval", [["0.27", "0.25"], ["0.2", "0.25"], ["1e-2", "0.3"], ["0.26", "x"]])

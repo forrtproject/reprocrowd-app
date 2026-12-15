@@ -205,13 +205,19 @@ def target_exponent(t: Target) -> int:
     return printed.quantum if t.decimals is None else -t.decimals
 
 
+def _as_percent(x: Decimal) -> Decimal:
+    with localcontext() as ctx:
+        ctx.prec = 200  # exact for any decimal: the default 28 digits would round a long value
+        return x * 100
+
+
 def output_interval(t: Target, out: OutputResult) -> tuple[Decimal, Decimal] | None:
     """The range a number output is known to lie in, on the target's scale; None for a value taken as written."""
     if out.interval is None:
         return None
     lo, hi = (Decimal(x) for x in out.interval)
     if (t.unit or "").strip().lower() in _PERCENT and out.unit == "proportion":
-        lo, hi = lo * 100, hi * 100
+        lo, hi = _as_percent(lo), _as_percent(hi)
     return lo, hi
 
 
@@ -293,7 +299,7 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
     percent = (t.unit or "").strip().lower() in _PERCENT
     if percent:
         if out.unit == "proportion":
-            value *= 100
+            value = _as_percent(value)
         elif out.unit is None and 0 < abs(value) <= 1:
             problem = 'could be a percentage or a proportion; set "unit" in the output'
             base["note"] = f"{out.note}; {problem}" if out.note else problem

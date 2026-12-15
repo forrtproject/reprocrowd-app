@@ -298,7 +298,8 @@ class CombinationTerm(Model):
 
 class LinearCombination(Model):
     """Σ weight × operand (or × |operand|) over cells of the mapping's one table and console values, computed exactly; ``abs``
-    takes the absolute value of the sum (|a − b|). It keeps the fewest decimals any of its operands shows."""
+    takes the absolute value of the sum (|a − b|). A cell counts as written, a console value as every value that rounds to it, so the
+    sum is the interval its operands allow."""
 
     terms: list[CombinationTerm] = Field(min_length=1, max_length=8)
     abs: StrictBool = False
@@ -340,8 +341,9 @@ class CategoricalPredicateSelector(DelimitedSelector):
 
 
 class DerivedValueSelector(DelimitedSelector):
-    """A number target computed from cells of one table and console values: Σ weight × operand (or × |operand|), exactly, with
-    the fewest decimals any of the operands shows; ``abs`` takes the absolute value of the sum."""
+    """A number target computed from cells of one table and console values: Σ weight × operand (or × |operand|), exactly; ``abs``
+    takes the absolute value of the sum. A cell counts as rounded to the decimals it shows, as a console value does, so the value
+    carries the interval its operands allow."""
 
     terms: list[CombinationTerm] = Field(min_length=1, max_length=8)
     abs: StrictBool = False
