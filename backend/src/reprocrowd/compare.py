@@ -216,7 +216,10 @@ def unit_ambiguous(t: Target, out: OutputResult) -> bool:
     magnitude up to 1, and a zero known only to a range (0.00 is ±0.005% as a percentage, ±0.5% as a proportion)."""
     if (t.unit or "").strip().lower() not in _PERCENT or out.unit is not None:
         return False
-    value = reproduced_decimal(out.value)
+    try:
+        value = reproduced_decimal(out.value)
+    except ValueError:
+        return False  # not a number at all: the comparison reports it unparsable
     return 0 < abs(value) <= 1 or (value == 0 and out.interval is not None and Decimal(out.interval[0]) != Decimal(out.interval[1]))
 
 
@@ -313,10 +316,25 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
             problem = 'could be a percentage or a proportion; set "unit" in the output'
             base["note"] = f"{out.note}; {problem}" if out.note else problem
             return CompareRow(**base, status="unparsable", reproduced_text=_fmt(out.value))
+    threshold = _threshold(t.description, st)
+    interval = output_interval(t, out)
+    ends = [compare_num(printed.value, x, t.comparator or "=", used_exponent, threshold)[0] for x in interval] if interval else []
+    within_only = False
     if problem := undecided(t, out, used_exponent):
+        if ends and all(e in ("match", "within") for e in ends) and (t.comparator or "=") in ("=", "~"):
+            ends = []  # every value it may stand for is within the tolerance, though not all round to the paper's value
+            within_only = True
+        else:
+            base["note"] = f"{base['note']}; {problem}" if base["note"] else problem
+            return CompareRow(**base, status="unparsable", reproduced_text=_fmt(out.value), precision=precision, quantum=exponent)
+    status, dev = compare_num(printed.value, value, t.comparator or "=", used_exponent, threshold)
+    if within_only:
+        status = "within"
+    if ends and status != "match" and len(set(ends) | {status}) > 1:
+        # the tolerance doesn't decide either: within for some values it may stand for, a deviation for others
+        problem = "The output's range lies partly within the tolerance and partly outside it: not comparable at the printed precision."
         base["note"] = f"{base['note']}; {problem}" if base["note"] else problem
         return CompareRow(**base, status="unparsable", reproduced_text=_fmt(out.value), precision=precision, quantum=exponent)
-    status, dev = compare_num(printed.value, value, t.comparator or "=", used_exponent, _threshold(t.description, st))
     if t.comparator in ("<", ">"):
         # A rounded display can appear to violate a bound that the raw result satisfies.
         observed = f"{_fmt(out.value)} (unrounded)"

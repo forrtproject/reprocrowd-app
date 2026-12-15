@@ -404,6 +404,10 @@ def decide_suggested_blocker(pkg: Package, index: int, *, expected_spec_sha256: 
         if not 0 <= index < len(spec.suggested_blockers):
             raise not_found("suggested_blocker", str(index))
         chosen = spec.suggested_blockers[index]
+        if accepted_by is not None:
+            from .verdict import DECLARABLE  # the codes a person may declare; others come only from the server's own checks
+            if chosen.code not in DECLARABLE:
+                raise invalid("blocker_not_declarable", f"A person can't declare {chosen.code}; dismiss the suggestion instead.")
         rest = spec.suggested_blockers[:index] + spec.suggested_blockers[index + 1:]
         blockers = list(spec.blockers)
         if accepted_by is not None and all(blocker_key(b) != blocker_key(chosen) for b in blockers):

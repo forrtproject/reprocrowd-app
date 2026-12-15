@@ -304,6 +304,8 @@ class _Operand:
     hi: Decimal
     text: str
     value: Decimal | None = None  # the printed number (None: a bound)
+    lo_open: bool = False  # a strict bound ("> 0.05") excludes its endpoint; a combination keeps none (fail-closed)
+    hi_open: bool = False
 
     @property
     def exact(self) -> bool:
@@ -318,9 +320,9 @@ def _console_operand(token: str, where: str) -> _Operand:
     except ValueError as error:
         raise _ExtractionError("invalid_predicate_operand", f"A console operand is not a number: {error}") from error
     if printed.comparator in {"<", "<="}:
-        return _Operand(-_INF, printed.value, f"{text} ({where})")
+        return _Operand(-_INF, printed.value, f"{text} ({where})", hi_open=printed.comparator == "<")
     if printed.comparator in {">", ">="}:
-        return _Operand(printed.value, _INF, f"{text} ({where})")
+        return _Operand(printed.value, _INF, f"{text} ({where})", lo_open=printed.comparator == ">")
     if printed.comparator not in (None, "="):
         raise _ExtractionError("invalid_predicate_operand", "A console operand must be a number or a printed bound (< x, > x).")
     return _Operand(*_rounded(printed), f"{text} ({where})", printed.value)
@@ -340,15 +342,20 @@ def _abs(lo: Decimal, hi: Decimal) -> tuple[Decimal, Decimal]:
     return Decimal(0), max(-lo, hi)
 
 
+def _digits(*xs: Decimal) -> int:
+    """A context precision under which sums and products of ``xs`` are exact (at least 200)."""
+    return max(200, sum(len(x.as_tuple().digits) + abs(x.adjusted()) + 2 for x in xs if x.is_finite()) * 2)
+
+
 def _combine(read: Callable[[CombinationTerm], _Operand], terms: Sequence[CombinationTerm], absolute: bool = False) -> _Operand:
     """Σ weight × operand, exactly: the interval it may lie in (a weight scales an operand's rounding too), the sum of the
     printed numbers, and the expression with every operand."""
     lo = hi = total = Decimal(0)
     parts = []
+    read_terms = [(term, read(term), predicate_number(term.weight)) for term in terms]
     with localcontext() as ctx:
-        ctx.prec = 200
-        for term in terms:
-            o, weight = read(term), predicate_number(term.weight)
+        ctx.prec = _digits(*(x for _, o, w in read_terms for x in (o.lo, o.hi, w)))
+        for term, o, weight in read_terms:
             a, b = _abs(o.lo, o.hi) if term.abs else (o.lo, o.hi)
             a, b = _scale(weight, a, b)
             lo, hi = lo + a, hi + b
@@ -367,19 +374,22 @@ def _plain(value: Decimal) -> str:
 
 def _interval(lo: Decimal, hi: Decimal) -> list[str]:
     with localcontext() as ctx:
-        ctx.prec = 200
+        ctx.prec = _digits(lo, hi)
         return [_plain(lo.normalize()), _plain(hi.normalize())]
 
 
 def _decide(op: str, left: _Operand, right: _Operand) -> bool | None:
     """The condition's truth for every value the operands may stand for, or None when the printed precision can't decide it."""
     with localcontext() as ctx:
-        ctx.prec = 200
+        ctx.prec = _digits(left.lo, left.hi, right.lo, right.hi)
         low, high = left.lo - right.hi, left.hi - right.lo  # the difference left − right
+    low_open, high_open = left.lo_open or right.hi_open, left.hi_open or right.lo_open  # an open end excludes that value
+    below = high < 0 or (high == 0 and high_open)  # every difference is negative
+    above = low > 0 or (low == 0 and low_open)  # every difference is positive
     if op == "=":
-        return True if left.exact and right.exact and left.lo == right.lo else False if high < 0 or low > 0 else None
-    holds = {"<": high < 0, "<=": high <= 0, ">": low > 0, ">=": low >= 0}[op]
-    fails = {"<": low >= 0, "<=": low > 0, ">": high <= 0, ">=": high < 0}[op]
+        return True if left.exact and right.exact and left.lo == right.lo else False if below or above else None
+    holds = {"<": below, "<=": high <= 0, ">": above, ">=": low >= 0}[op]
+    fails = {"<": low >= 0, "<=": above, ">": high <= 0, ">=": below}[op]
     return True if holds else False if fails else None
 
 

@@ -635,3 +635,41 @@ def test_a_derived_value_outside_the_float_range_fails_its_extraction(tmp_path):
     o = extract({"artifact_relpath": "big.csv", "kind": "derived_value",
                  "selector": {"terms": [{"cell": {"row": "a", "col": "v"}}, {"cell": {"row": "b", "col": "v"}}]}}, tmp_path)
     assert not o.ok and o.error_code == "invalid_predicate_operand"
+
+
+def test_a_strict_bound_operand_decides_its_own_bound(tmp_path):
+    (tmp_path / "stdout.log").write_text("p-value: < 0.05\n")
+    sel = {"conditions": [{"left": {"console": {"pattern": r"^p-value: (.+)$"}}, "op": "<", "right": "0.05"}],
+           "when_true": "significant", "when_false": "not significant"}
+    o = extract({"artifact_relpath": "stdout.log", "kind": "categorical_predicate", "selector": sel}, tmp_path)
+    assert o.ok and o.value == "significant", o.error_detail
+
+
+def test_the_tolerance_decides_an_interval_only_when_its_whole_range_agrees():
+    from reprocrowd.compare import compare_target
+    props = dict(type="number", description="Mean", unreferenced=True, note="fixture")
+    t = Target(id="T001", expected="0.263", printed="0.263", **props)
+    # 0.26 stands for 0.255-0.265: some values round to 0.263, all are within 5% of it
+    assert compare_target(t, OutputResult(id="T001", value=0.26, interval=["0.255", "0.265"]), CompareSettings(threshold=5)).status == "within"
+    # 0.25 stands for 0.245-0.255: none rounds to 0.263; only the top of the range is within 5% of it
+    row = compare_target(t, OutputResult(id="T001", value=0.25, interval=["0.245", "0.255"]), CompareSettings(threshold=5))
+    assert row.status == "unparsable" and "tolerance" in row.note
+    t = Target(id="T001", expected="5", printed="5", unit="%", **props)
+    assert compare_target(t, OutputResult(id="T001", value="n/a"), CompareSettings()).status == "unparsable"
+
+
+def test_combinations_stay_exact_beyond_200_digits(tmp_path):
+    long = "0." + "1" * 250
+    (tmp_path / "t.csv").write_text(f"term,v\na,{long}\nb,1\n")
+    o = extract({"artifact_relpath": "t.csv", "kind": "derived_value",
+                 "selector": {"terms": [{"cell": {"row": "a", "col": "v"}}, {"cell": {"row": "b", "col": "v"}}]}}, tmp_path)
+    assert o.ok and o.raw_token == "1." + "1" * 250
+
+
+def test_only_a_declarable_suggestion_can_be_accepted(confined, pkg_a, tmp_path):
+    url = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n1\n")}, entrypoints=[py()], mappings=[],
+                    targets=[target("1")])[0]
+    suggest(confined, url, {"code": "missing_runtime", "detail": "no R", "target_ids": ["T001"]})
+    sha = confined.get(url + "/original-code/mappings").json()["spec_sha256"]
+    problem(confined.post(url + "/original-code/suggested-blockers/0:accept", json={"expected_spec_sha256": sha, "accepted_by": "LW"}),
+            422, "blocker_not_declarable")
