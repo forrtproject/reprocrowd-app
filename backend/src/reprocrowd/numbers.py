@@ -144,13 +144,18 @@ def compare_num(expected: Decimal, reproduced: Decimal, comparator: str, exponen
     return "deviation", deviation
 
 
-_PRECISE = 200  # interval arithmetic: exact for any printed or derived decimal
+_PRECISE = 200  # interval arithmetic: exact for any printed or derived decimal of ordinary size
+
+
+def _exact_digits(value: Decimal, exponent: int) -> int:
+    """A context precision that keeps value ± half a unit at ``exponent`` exact, however long or large the value."""
+    return max(_PRECISE, len(value.as_tuple().digits) + abs(value.adjusted()) + abs(exponent) + 10)
 
 
 def printed_interval(value: Decimal, exponent: int) -> tuple[Decimal, Decimal]:
     """Every value a number printed at ``exponent`` may stand for: ±half a unit of its last digit, ties included."""
     with localcontext() as ctx:
-        ctx.prec = _PRECISE
+        ctx.prec = _exact_digits(value, exponent)
         half = Decimal(5).scaleb(exponent - 1)
         return value - half, value + half
 
@@ -164,7 +169,7 @@ def _accepted(expected: Decimal, comparator: str, exponent: int) -> tuple[Decima
         return expected, inf, True, True
     wanted = rounded_both(expected, exponent)
     with localcontext() as ctx:
-        ctx.prec = _PRECISE
+        ctx.prec = max(_exact_digits(w, exponent) for w in wanted)
         half = Decimal(5).scaleb(exponent - 1)
         low, high = min(wanted) - half, max(wanted) + half  # a tie rounds either way, so both ends are accepted
     if comparator == "<=":

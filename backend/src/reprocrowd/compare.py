@@ -211,6 +211,15 @@ def _as_percent(x: Decimal) -> Decimal:
         return x * 100
 
 
+def unit_ambiguous(t: Target, out: OutputResult) -> bool:
+    """A % target whose output doesn't say whether it is a percentage or a proportion, where the two readings differ: any value of
+    magnitude up to 1, and a zero known only to a range (0.00 is ±0.005% as a percentage, ±0.5% as a proportion)."""
+    if (t.unit or "").strip().lower() not in _PERCENT or out.unit is not None:
+        return False
+    value = reproduced_decimal(out.value)
+    return 0 < abs(value) <= 1 or (value == 0 and out.interval is not None and Decimal(out.interval[0]) != Decimal(out.interval[1]))
+
+
 def output_interval(t: Target, out: OutputResult) -> tuple[Decimal, Decimal] | None:
     """The range a number output is known to lie in, on the target's scale; None for a value taken as written."""
     if out.interval is None:
@@ -300,7 +309,7 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
     if percent:
         if out.unit == "proportion":
             value = _as_percent(value)
-        elif out.unit is None and 0 < abs(value) <= 1:
+        elif unit_ambiguous(t, out):
             problem = 'could be a percentage or a proportion; set "unit" in the output'
             base["note"] = f"{out.note}; {problem}" if out.note else problem
             return CompareRow(**base, status="unparsable", reproduced_text=_fmt(out.value))

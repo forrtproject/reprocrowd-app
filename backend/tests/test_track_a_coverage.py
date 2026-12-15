@@ -605,3 +605,33 @@ def test_integer_cells_of_a_derived_value_are_counts_taken_as_written(tmp_path):
     o = extract({"artifact_relpath": "n.csv", "kind": "derived_value",
                  "selector": {"terms": [{"cell": {"row": "wave1", "col": "n"}}, {"cell": {"row": "wave2", "col": "n"}}]}}, tmp_path)
     assert o.ok and o.value == 1156 and o.interval is None  # exact: compared as a point
+
+
+def test_percent_outputs_scale_exactly_and_a_missing_unit_is_not_a_precision_problem():
+    from reprocrowd.compare import compare_target, undecided
+    from reprocrowd.verdict import number_basis
+    pct = dict(type="number", description="Share", unit="%", unreferenced=True, note="fixture")
+    t = Target(id="T001", expected="9.7", printed="9.7", **pct)
+    assert number_basis(t, OutputResult(id="T001", value="0.0970000000000000000000000000001", unit="proportion")) == "rounded"
+    # 0.00 is ±0.005% as a percentage but ±0.5% as a proportion: without a unit it can't be compared
+    for printed in ("0.00", "0.1"):
+        t = Target(id="T001", expected=printed, printed=printed, **pct)
+        row = compare_target(t, OutputResult(id="T001", value=0.0, interval=["-0.005", "0.005"]), CompareSettings(threshold=0))
+        assert row.status == "unparsable" and "percentage or a proportion" in row.note
+
+
+def test_intervals_stay_exact_for_long_and_large_numbers():
+    from decimal import Decimal
+    from reprocrowd.numbers import decide_interval, printed_interval
+    value = Decimal("0." + "1" * 205)
+    lo, hi = printed_interval(value, -205)
+    assert lo < value < hi
+    lo, hi = Decimal("9" * 250 + ".99"), Decimal("9" * 250 + ".999")
+    assert decide_interval(Decimal("1e250"), "=", -2, lo, hi) is None
+
+
+def test_a_derived_value_outside_the_float_range_fails_its_extraction(tmp_path):
+    (tmp_path / "big.csv").write_text("term,v\na,1e308\nb,1e308\n")
+    o = extract({"artifact_relpath": "big.csv", "kind": "derived_value",
+                 "selector": {"terms": [{"cell": {"row": "a", "col": "v"}}, {"cell": {"row": "b", "col": "v"}}]}}, tmp_path)
+    assert not o.ok and o.error_code == "invalid_predicate_operand"

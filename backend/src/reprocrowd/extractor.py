@@ -430,6 +430,8 @@ def _compound_table(data: bytes, selector: TableCellsSelector | CategoricalPredi
         o = _combine(term_operand, selector.terms, selector.abs)
         if o.value is None:
             raise _ExtractionError("invalid_predicate_operand", "A derived value needs plain numbers, not printed bounds.")
+        if not math.isfinite(float(o.value)) or (o.value != 0 and float(o.value) == 0):
+            raise _ExtractionError("invalid_predicate_operand", "The derived value is too large or too small to record.")
         return {"value": _number(_plain(o.value)), "raw_token": _plain(o.value), "interval": None if o.exact else _interval(o.lo, o.hi),
                 "operand_values": [(_plain(o.value), o.text)]}
 

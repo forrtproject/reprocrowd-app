@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, get_args
 
 from . import attestations, evidence, original_code, repairs
-from .compare import _PERCENT, align_table, compare, target_exponent, unbracket, undecided
+from .compare import _PERCENT, _as_percent, align_table, compare, target_exponent, unbracket, undecided, unit_ambiguous
 from .curation import load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from .inputs import guess_role
@@ -212,7 +212,7 @@ def number_basis(t: Target, out: OutputResult) -> MatchBasis:
     exponent = target_exponent(t)
     value = reproduced_decimal(out.value)
     if (t.unit or "").strip().lower() in _PERCENT and out.unit == "proportion":
-        value *= 100
+        value = _as_percent(value)
     return numeric_basis(printed.value, value, t.comparator or "=", exponent)
 
 
@@ -527,6 +527,8 @@ def _unverified(c: _Context, t: Target) -> tuple[str, str] | None:
         return "missing", "The output holds no value."
     if t.type == "number" and _is_bound(out.value):
         return "bound_in_output", "The output gives a bound or an approximation, not a value."
+    if t.type == "number" and unit_ambiguous(t, out):
+        return "unparsable", row.note or "The output can't be compared."
     if t.type == "number" and (problem := undecided(t, out, target_exponent(t))):
         return "insufficient_precision", problem
     if row.status == "unparsable" and t.type != "table":
