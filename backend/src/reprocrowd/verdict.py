@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, get_args
 
 from . import attestations, evidence, original_code, repairs
-from .compare import _PERCENT, _as_percent, align_table, compare, not_produced_text, target_exponent, unbracket, undecided, unit_ambiguous
+from .compare import _PERCENT, _as_percent, align_table, coarse_outcome, compare, not_produced_text, target_exponent, unbracket, undecided, unit_ambiguous
 from .curation import load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from .inputs import guess_role
@@ -209,9 +209,12 @@ def numeric_basis(printed, value, comparator: str, exponent: int) -> MatchBasis:
 
 
 def number_basis(t: Target, out: OutputResult) -> MatchBasis:
-    """As compare.compare_target reads the two numbers."""
+    """As compare.compare_target reads the two numbers. An output that agrees only at the precision it prints (``coarse_outcome``)
+    matches within rounding, never exactly."""
     printed = parse_printed(t.printed if t.printed is not None else repr(t.expected))
     exponent = target_exponent(t)
+    if (outcome := coarse_outcome(t, out, exponent)) and outcome[0] == "within_rounding":
+        return "rounded"
     value = reproduced_decimal(out.value)
     if (t.unit or "").strip().lower() in _PERCENT and out.unit == "proportion":
         value = _as_percent(value)
@@ -598,6 +601,9 @@ def _claim(c: _Context, t: Target, invalid: str | None) -> tuple[ClaimVerdict, D
     derivation = _derivation(m, x)
     suggestion = _suggestion(c, t, entrypoints) if d.status == "unverifiable_blocked" and suggested is None else None
     reason = d.reason
+    if t.type == "number" and d.tier > 6 and out is not None and (outcome := coarse_outcome(t, out, target_exponent(t))):
+        note = f"{outcome[1][0].upper()}{outcome[1][1:]}."  # compared at the precision the output prints
+        reason = note if outcome[0] == "within_rounding" else f"{reason} {note}"
     if t.type == "table" and row is not None and row.not_produced and d.tier > 2:
         reason = f"{reason} {not_produced_text(row.not_produced, (row.total or 0) + row.not_produced).capitalize()}."
     if derivation and d.status != "unverifiable_blocked":

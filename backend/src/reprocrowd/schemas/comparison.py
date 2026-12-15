@@ -15,8 +15,8 @@ Status = Literal["match", "within", "deviation", "missing", "figure", "unparsabl
 # no relative tolerance for bounds and likelihood-based criteria.
 # /3: decimal reading of reproduced values; a tie matches either neighbour.
 # /2 (recorded by earlier reports): exact binary value, half-even rounding.
-Policy = Literal["reprocrowd-compare/6", "reprocrowd-compare/5", "reprocrowd-compare/4", "reprocrowd-compare/3", "reprocrowd-compare/2"]
-CURRENT_POLICY: Policy = "reprocrowd-compare/6"
+Policy = Literal["reprocrowd-compare/7", "reprocrowd-compare/6", "reprocrowd-compare/5", "reprocrowd-compare/4", "reprocrowd-compare/3", "reprocrowd-compare/2"]
+CURRENT_POLICY: Policy = "reprocrowd-compare/7"
 RoundingMode = Literal["either_direction_at_ties", "half_even_exact_binary"]
 STATUS_LABEL: dict[str, str] = {
     "match": "✓ match",

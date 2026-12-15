@@ -10,15 +10,16 @@ Rules (ported from the ReproCrowd Zotero plugin):
   parenthesized number such as a standard error "(0.07)" is compared as a number when the reproduced cell is
   parenthesized too (a mapped Track A layout can also mark cells whose source gives the bare number);
 - an approximate integer ending in zero ("~80") is read to the nearest 10;
-- an output known only to its printed precision (``interval``: a console print, a derived value) matches only if every value it
-  may stand for does, and deviates only if none does; otherwise it is not comparable (the verdict's insufficient_precision);
+- an output known only to its printed precision (``interval``: a console print, a derived value) matches if every value it may
+  stand for does, and deviates if none does; otherwise an equality holding the paper's value agrees at the output's precision
+  (``coarse_outcome``) and anything else is not comparable (the verdict's insufficient_precision);
 - categorical targets match on normalized text; figure targets can only be compared visually.
 """
 from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation, localcontext
 
-from .numbers import approximate_quantum, compare_num, decide_interval, parse_printed, quantum, reproduced_decimal, rounded_both
+from .numbers import accepted_range, approximate_quantum, compare_num, decide_interval, parse_printed, quantum, reproduced_decimal, rounded_both
 
 import math
 import re
@@ -238,10 +239,19 @@ def output_interval(t: Target, out: OutputResult) -> tuple[Decimal, Decimal] | N
     return lo, hi
 
 
-def undecided(t: Target, out: OutputResult, exponent: int) -> str | None:
-    """Why an output known only to its printed precision (a console print, a value derived from rounded values) can't be compared
-    at ``exponent``; None if it can. It is compared only when every value it may stand for matches the paper's value, or none does:
-    a console's 0.26 says nothing about whether 0.263 was reproduced, so it is not comparable rather than a deviation."""
+def coarse_outcome(t: Target, out: OutputResult, exponent: int) -> tuple[str, str] | None:
+    """How a number output known only to an interval (a console print, a value derived from rounded values) compares at ``exponent``
+    when its interval alone doesn't decide it; None if the output is taken as written or every value in its interval matches, or
+    none does. Otherwise (kind, note), the one rule the comparison and the verdict share:
+
+    - ``within_rounding``: an equality whose interval holds the paper's printed value agrees at the precision the output prints (a
+      console's 0.26 with a printed 0.263). It matches, as ``verified_within_rounding``, never ``exact``.
+    - ``deviation``: an equality whose interval only touches the values that round to the paper's, at a tie, differs at the
+      output's precision (0.26 with a printed 0.27: only 0.265 could be either).
+    - ``undecided``: anything else is not comparable (the comparison's ``unparsable``, the verdict's ``insufficient_precision``): a
+      bound, and an equality whose interval misses the paper's value but shares a range with the values that round to it (a
+      console's 0.265 with a printed 0.27; 2.62 to 2.74 with a printed 2.6), since some of the values it may stand for reproduce
+      the paper's and some don't."""
     interval = output_interval(t, out)
     if interval is None:
         return None
@@ -249,9 +259,24 @@ def undecided(t: Target, out: OutputResult, exponent: int) -> str | None:
     comparator = t.comparator or "="
     if decide_interval(printed.value, comparator, exponent, *interval) is not None:
         return None
-    lo, hi = (_fmt_decimal(x) for x in interval)
+    lo, hi = interval
+    span, paper = f"{_fmt_decimal(lo)} to {_fmt_decimal(hi)}", printed.token
+    if comparator in ("=", "~"):
+        if lo <= printed.value <= hi:
+            return "within_rounding", f"agrees at the precision the output prints: it may stand for any value from {span}, the paper's {paper} among them"
+        low, high, _, _ = accepted_range(printed.value, comparator, exponent)
+        if hi == low or lo == high:
+            return "deviation", (f"differs at the precision the output prints: it may stand for any value from {span}, of which only the "
+                                 f"tie {_fmt_decimal(hi if hi == low else lo)} could round to the paper's {paper}")
     some = "satisfy the bound" if comparator in ("<", "<=", ">", ">=") else "round to the paper's value"
-    return f"The output is known only to lie between {lo} and {hi}; some of these values {some} and some don't: not comparable at the printed precision."
+    return ("undecided", f"The output is known only to lie between {_fmt_decimal(lo)} and {_fmt_decimal(hi)}; some of these values {some} "
+            "and some don't: not comparable at the printed precision.")
+
+
+def undecided(t: Target, out: OutputResult, exponent: int) -> str | None:
+    """Why an output known only to an interval can't be compared at ``exponent`` (``coarse_outcome``'s ``undecided``); None if it can."""
+    outcome = coarse_outcome(t, out, exponent)
+    return outcome[1] if outcome and outcome[0] == "undecided" else None
 
 
 def _fmt_decimal(x: Decimal) -> str:
@@ -333,17 +358,24 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
     interval = output_interval(t, out)
     ends = [compare_num(printed.value, x, t.comparator or "=", used_exponent, threshold)[0] for x in interval] if interval else []
     within_only = False
-    if problem := undecided(t, out, used_exponent):
+    outcome = coarse_outcome(t, out, used_exponent)
+    if outcome and outcome[0] == "undecided":
         if ends and all(e in ("match", "within") for e in ends) and (t.comparator or "=") in ("=", "~"):
             ends = []  # every value it may stand for is within the tolerance, though not all round to the paper's value
             within_only = True
         else:
-            base["note"] = f"{base['note']}; {problem}" if base["note"] else problem
+            base["note"] = f"{base['note']}; {outcome[1]}" if base["note"] else outcome[1]
             return CompareRow(**base, status="unparsable", reproduced_text=_fmt(out.value), precision=precision, quantum=exponent)
+    elif outcome:
+        base["note"] = f"{base['note']}; {outcome[1]}" if base["note"] else outcome[1]
     status, dev = compare_num(printed.value, value, t.comparator or "=", used_exponent, threshold)
     if within_only:
         status = "within"
-    if ends and status != "match" and len(set(ends) | {status}) > 1:
+    elif outcome and outcome[0] == "within_rounding":
+        status = "match"
+    elif outcome and status == "match":  # a deviation at the output's precision; a tolerance may still call it "within"
+        status = "deviation"
+    if ends and status != "match" and {"within", "deviation"} <= set(ends) | {status}:
         # the tolerance doesn't decide either: within for some values it may stand for, a deviation for others
         problem = "The output's range lies partly within the tolerance and partly outside it: not comparable at the printed precision."
         base["note"] = f"{base['note']}; {problem}" if base["note"] else problem
