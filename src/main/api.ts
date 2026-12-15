@@ -19,7 +19,7 @@ import * as updater from "./updater";
 import type { PackageTrack, RunIsolationStatus } from "../renderer/types";
 
 /** Read-only backend endpoints any window may call. */
-const GLOBAL_GETS = new Set(["/v1/health", "/v1/templates", "/v1/llm-profiles", "/v1/agent-profiles", "/v1/zenodo", "/v1/run-isolation"]);
+const GLOBAL_GETS = new Set(["/v1/health", "/v1/templates", "/v1/llm-profiles", "/v1/agent-profiles", "/v1/zenodo", "/v1/run-isolation", "/v1/descriptive-budgets"]);
 export const JATS_ONLY = "Starting from a DOI requires JATS XML full text from Europe PMC or PLOS. If you have a copy of the paper, start from a local file instead.";
 const EDITORS = ["code", "codium", "cursor", "zed", "subl", "xdg-open"];
 const LONG = 3 * 3600_000; // LLM calls and conversions are synchronous requests bounded by the backend's own timeouts

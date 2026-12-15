@@ -408,6 +408,18 @@ class OmittedScript(Model):
     reason: str
 
 
+class DescriptiveBudgets(Model):
+    """Character budgets the prompt was built with (service config [descriptive], or the request's override)."""
+
+    paper: int = Field(ge=1, description="characters of paper text")
+    code: int = Field(ge=1, description="characters of numbered author scripts in total")
+    script: int = Field(ge=1, description="characters of one numbered author script")
+
+
+#: Budgets of checks written before they were recorded (fixed in the code then).
+LEGACY_BUDGETS = DescriptiveBudgets(paper=120_000, code=200_000, script=80_000)
+
+
 class DescriptiveCoverage(Model):
     """Which paper sources and author scripts were actually inspected vs omitted due to size or budget limits."""
 
@@ -416,6 +428,8 @@ class DescriptiveCoverage(Model):
     scripts: list[InspectedScript] = Field(default_factory=list)
     omitted: list[OmittedScript] = Field(default_factory=list)
     complete: bool = Field(description="true only when paper_complete is true and no author scripts were omitted")
+    budgets: DescriptiveBudgets | None = Field(default=None, description="character budgets used; null: written before they were "
+                                                                          "recorded, with paper 120,000, code 200,000, per script 80,000")
 
     @model_validator(mode="after")
     def _check_complete(self):

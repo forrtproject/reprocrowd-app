@@ -203,6 +203,15 @@ class Settings(BaseModel):
                                         "package folder (.reprocrowd/libs, never archived), or the user's own library")
     agent_default_profile: str = "claude"
     agent_profiles: dict[str, AgentProfile] = Field(default_factory=_default_agents)
+    descriptive_paper_budget: int = Field(
+        default=400_000, ge=1_000, le=5_000_000,
+        description="characters of paper text the descriptive check sends; over it, small documents and methods/results sections "
+                    "are kept first and the rest is excerpted. Raise it for long papers if the model's context window allows; a "
+                    "larger prompt costs more")
+    descriptive_code_budget: int = Field(default=200_000, ge=1_000, le=5_000_000, description="characters of numbered author scripts the descriptive "
+                                         "check sends in total; scripts that don't fit are omitted whole and listed")
+    descriptive_script_budget: int = Field(default=80_000, ge=1_000, le=5_000_000, description="characters of one numbered author script; a longer "
+                                           "script is omitted whole and listed")
 
     def path_allowed(self, p: Path) -> bool:
         if not self.allowed_roots:
@@ -248,6 +257,9 @@ def load_settings(path: Path | None = None) -> Settings:
     for k in ("timeout_s", "enforce_sandbox", "dependency_install_scope"):
         if k in raw.get("run", {}):
             data[f"run_{k}"] = raw["run"][k]
+    for k in ("paper_budget", "code_budget", "script_budget"):
+        if k in raw.get("descriptive", {}):
+            data[f"descriptive_{k}"] = raw["descriptive"][k]
     agent = raw.get("agent", {})
     if "default_profile" in agent:
         data["agent_default_profile"] = agent["default_profile"]

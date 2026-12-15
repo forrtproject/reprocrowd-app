@@ -37,6 +37,7 @@ from ..extractions import Scope
 from ..identifiers import parse_identifier
 from ..package import MANIFEST, Package, Registry
 from ..events import EventReader, read_events
+from ..schemas.descriptive import DescriptiveBudgets
 from ..schemas.document import Document
 from ..schemas.comparison import Comparison, CompareSettings
 from ..schemas.jobs import Job, JobEvent
@@ -1229,13 +1230,22 @@ def get_descriptive(pkg: Pkg):
     return M.DescriptiveView(descriptive=saved, stale=stale, stale_reason=reason, in_report=in_report)
 
 
+@api.get("/descriptive-budgets", tags=["service"], response_model=DescriptiveBudgets,
+         summary="Default prompt budgets of the descriptive check",
+         description="The character budgets a descriptive check uses unless the request sets `paper_budget` or `code_budget` "
+                     "(service config `[descriptive]`).")
+def descriptive_budgets():
+    return descriptive.budgets()
+
+
 @api.post("/packages/{pkg}/descriptive:preview", tags=["report"], response_model=M.PromptPreview,
           summary="Show the prompt of the opt-in Track A descriptive reproducibility check",
           description="Builds the grounded descriptive-check prompt (paper excerpts and author scripts in `inputs/`) without calling an LLM or writing files.",
           responses=errors("track_mismatch", "descriptive_inputs_missing", "unknown_profile"))
 def preview_descriptive(pkg: Pkg, body: M.DescriptiveRequest = Body(default_factory=M.DescriptiveRequest)):
     text, _, name, prof, argv, structured = descriptive.preview(
-        pkg, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model
+        pkg, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model,
+        paper_budget=body.paper_budget, code_budget=body.code_budget,
     )
     return M.PromptPreview(
         prompt=text, argv=argv, profile=name, model=prof.model if body.model is None else body.model,
@@ -1254,7 +1264,8 @@ def preview_descriptive(pkg: Pkg, body: M.DescriptiveRequest = Body(default_fact
                              "unknown_profile", "llm_call_failed", "llm_timeout", "llm_output_invalid")})
 def put_descriptive(pkg: Pkg, response: Response, body: M.DescriptiveRequest = Body(default_factory=M.DescriptiveRequest)):
     saved, first, in_report = descriptive.generate(
-        pkg, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model
+        pkg, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model,
+        paper_budget=body.paper_budget, code_budget=body.code_budget,
     )
     if first:
         created(response, f"/v1/packages/{pkg.id}/descriptive")

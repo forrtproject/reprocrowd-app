@@ -989,21 +989,31 @@ desc_cli = typer.Typer(
 app.add_typer(desc_cli, name="descriptive")
 
 
+_PAPER_BUDGET_HELP = "characters of paper text to send (default: paper_budget in the service config's descriptive table)"
+_CODE_BUDGET_HELP = "characters of author scripts to send in total (default: code_budget in the service config's descriptive table)"
+
+
 @desc_cli.command("run")
 def descriptive_run(pkg: str, profile: Optional[str] = typer.Option(None, help="LLM profile (rc profiles)"),
                     model: Optional[str] = typer.Option(None, help="override the profile's model"),
-                    instructions: str = "", prompt_file: Optional[Path] = typer.Option(None, help="custom prompt template ('-' = stdin)")):
+                    instructions: str = "", prompt_file: Optional[Path] = typer.Option(None, help="custom prompt template ('-' = stdin)"),
+                    paper_budget: Optional[int] = typer.Option(None, help=_PAPER_BUDGET_HELP),
+                    code_budget: Optional[int] = typer.Option(None, help=_CODE_BUDGET_HELP)):
     """Run or replace the Track A descriptive reproducibility check (descriptive.json) and update report.html if current."""
-    body = {"profile": profile, "model": model, "instructions": instructions, "prompt": read_text(prompt_file)}
+    body = {"profile": profile, "model": model, "instructions": instructions, "prompt": read_text(prompt_file),
+            "paper_budget": paper_budget, "code_budget": code_budget}
     out(call("PUT", f"/packages/{pkg}/descriptive", body, timeout=LLM_TIMEOUT))
 
 
 @desc_cli.command("preview")
 def descriptive_preview(pkg: str, profile: Optional[str] = typer.Option(None, help="LLM profile (rc profiles)"),
                         model: Optional[str] = typer.Option(None, help="override the profile's model"),
-                        instructions: str = "", prompt_file: Optional[Path] = typer.Option(None, help="custom prompt template ('-' = stdin)")):
+                        instructions: str = "", prompt_file: Optional[Path] = typer.Option(None, help="custom prompt template ('-' = stdin)"),
+                        paper_budget: Optional[int] = typer.Option(None, help=_PAPER_BUDGET_HELP),
+                        code_budget: Optional[int] = typer.Option(None, help=_CODE_BUDGET_HELP)):
     """Show the prompt and command for the descriptive reproducibility check without calling an LLM."""
-    body = {"profile": profile, "model": model, "instructions": instructions, "prompt": read_text(prompt_file)}
+    body = {"profile": profile, "model": model, "instructions": instructions, "prompt": read_text(prompt_file),
+            "paper_budget": paper_budget, "code_budget": code_budget}
     out(call("POST", f"/packages/{pkg}/descriptive:preview", body))
 
 
@@ -1024,7 +1034,8 @@ def descriptive_show(pkg: str, as_json: bool = typer.Option(False, "--json", hel
     label = "Full coverage" if coverage["complete"] else "Partial coverage"
     typer.echo(f"{label}. {inspected} script{'s' if inspected != 1 else ''} inspected, {omitted} omitted.")
     if not coverage["paper_complete"]:
-        typer.echo("Only excerpts of the paper were inspected. Some reported analyses may be missing.")
+        limit = f" (paper budget {coverage['budgets']['paper']:,} characters)" if coverage.get("budgets") else ""
+        typer.echo(f"Only excerpts of the paper were inspected{limit}. Some reported analyses may be missing.")
     if omitted:
         typer.echo("An analysis marked “not found” may be in an omitted script.")
     c = d["counts"]

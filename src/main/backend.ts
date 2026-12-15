@@ -102,6 +102,14 @@ timeout_s = 7200
 enforce_sandbox = true
 dependency_install_scope = "isolated"   # original code: "isolated" (a library in the package folder) or "global" (your own R and Python libraries)
 
+# Prompt budgets of the descriptive reproducibility check, in characters (step 7 can change the paper budget per run).
+# Over the paper budget, small documents (supplements) and methods/results are kept first and the rest is excerpted.
+# A full prompt at the defaults is ~175k tokens for Codex (272k window) and ~400k for Claude (1M window); lower them for smaller models.
+[descriptive]
+# paper_budget = 400000    # paper text
+# code_budget = 200000     # author scripts in total
+# script_budget = 80000    # one author script; a longer one is left out whole
+
 [llm]
 default_profile = "claude"
 
