@@ -85,6 +85,16 @@ def normalize_number(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+def approximate_quantum(token: str, comparator: str | None, exponent: int) -> int:
+    """An approximate integer ending in zero (``~80``) is read to the nearest 10, not the nearest unit.
+
+    Applies only to ``~`` with a units-place token: ``~100`` is also read to the nearest 10, ``~0`` and
+    decimals such as ``~2.60`` keep their printed precision."""
+    if comparator == "~" and exponent == 0 and re.fullmatch(r"[-+]?[0-9]*[1-9][0-9]*0", token.replace(",", "")):
+        return 1
+    return exponent
+
+
 def quantum(value: Any) -> int:
     return parse_printed(value).quantum
 

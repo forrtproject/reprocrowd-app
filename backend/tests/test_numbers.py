@@ -321,7 +321,7 @@ def test_output_thresholds_are_not_measurements(observed):
         {"id": "T002", "table": [[observed, "=.05"]]},
         {"id": "T003", "value": observed},
     ]}, CompareSettings())
-    assert result.policy == "reprocrowd-compare/5"
+    assert result.policy == "reprocrowd-compare/6"
     assert result.summary == {"unparsable": 2, "match": 1}
     assert len(result.output_errors) == 2
     assert all("bound or approximation" in error for error in result.output_errors)
@@ -356,3 +356,41 @@ def test_run_validation_uses_the_mapped_numeric_cells():
     errors, _, _ = check_output(raw, [t], table_layouts={t.id: layout})
     assert errors == compare([t], raw, CompareSettings(), table_layouts={t.id: layout}).output_errors
     assert len(errors) == 1 and "bound or approximation" in errors[0]
+
+
+@pytest.mark.parametrize("token,comparator,exponent", [("80", "~", 1), ("100", "~", 1), ("-20", "~", 1), ("1,500", "~", 1),
+                                                       ("0", "~", 0), ("85", "~", 0), ("80", None, 0), ("80", "=", 0), ("2.60", "~", -2)])
+def test_approximate_integers_ending_in_zero_round_to_tens(token, comparator, exponent):
+    from reprocrowd.numbers import approximate_quantum
+
+    assert approximate_quantum(token, comparator, parse_printed(token).quantum) == exponent
+
+
+def test_approximate_scalar_target_is_read_to_the_nearest_ten():
+    props = dict(type="number", description="Mean response time per vignette", unreferenced=True, note="fixture")
+    targets = [Target(id="T001", expected="~80", **props), Target(id="T002", expected="80", **props),
+               Target(id="T003", expected="~80", **props)]
+    result = compare(targets, {"results": [{"id": "T001", "value": 77.77}, {"id": "T002", "value": 77.77},
+                                           {"id": "T003", "value": 74.9}]}, CompareSettings(threshold=0))
+    approx, exact, far = result.rows
+    assert approx.status == "match" and approx.quantum == 1 and "nearest 10" in approx.note
+    assert exact.status == "deviation" and exact.quantum == 0
+    assert far.status == "deviation"
+
+
+def test_parenthesized_cells_compare_as_numbers_when_both_sides_are_parenthesized():
+    props = dict(type="table", description="Regression table", unreferenced=True, note="fixture")
+    t = Target(id="T001", expected=[["", "(1)", "(2)"], ["Status", "0.42***", "0.40**"], ["", "(0.07)", "(0.10)"]], **props)
+    table = [["", "(1)", "(2)"], ["Status", "0.4213***", "0.3961**"], ["", "(0.067962)", "0.10"]]
+    row = compare([t], {"results": [{"id": "T001", "table": table}]}, CompareSettings()).rows[0]
+    statuses = [[c.status for c in r] for r in row.cells]
+    assert statuses[0] == ["match", "match", "match"]  # model labels stay text, not numeric cells
+    assert statuses[2] == ["match", "match", "deviation"]  # a bare number is not read as the parenthesized value (text)
+    assert (row.matched, row.total) == (3, 3)
+    assert row.cells[2][1].printed == "0.07"
+
+
+def test_parenthesized_cell_with_a_bound_in_the_output_is_unparsable():
+    t = Target(id="T001", type="table", expected=[["Term", "SE"], ["A", "(.05)"]], description="SE", unreferenced=True, note="fixture")
+    row = compare([t], {"results": [{"id": "T001", "table": [["Term", "SE"], ["A", "(<.05)"]]}]}, CompareSettings()).rows[0]
+    assert row.cells[1][1].status == "unparsable" and row.status == "unparsable"

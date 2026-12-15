@@ -6,14 +6,17 @@ Rules (ported from the ReproCrowd Zotero plugin):
   except for bounds and likelihood-based criteria (AIC, BIC, log-likelihood), whose scale is arbitrary;
 - for a target in %, an output between -1 and 1 that doesn't declare its unit could be a proportion: not comparable;
 - table targets are compared cell by cell (numeric cells as numbers, text cells as normalized text); a
-  reproduced table may omit the header row and/or the label column, but omitted numbers are missing;
+  reproduced table may omit the header row and/or the label column, but omitted numbers are missing; a
+  parenthesized number such as a standard error "(0.07)" is compared as a number when the reproduced cell is
+  parenthesized too (a mapped Track A layout can also mark cells whose source gives the bare number);
+- an approximate integer ending in zero ("~80") is read to the nearest 10;
 - categorical targets match on normalized text; figure targets can only be compared visually.
 """
 from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
 
-from .numbers import parse_printed, reproduced_decimal, rounded_both, compare_num, quantum
+from .numbers import approximate_quantum, parse_printed, reproduced_decimal, rounded_both, compare_num, quantum
 
 import math
 import re
@@ -92,6 +95,10 @@ def _compare_table(exp: list[list[str]], rep: list[list[Any]], st: CompareSettin
     return result
 
 
+def _bracketed(text: str) -> bool:
+    return len(text) > 2 and text.startswith("(") and text.endswith(")")
+
+
 def _compare_cells(exp: list[list[str]], rep: list[list[Any]], row_off: int, col_off: int,
                    st: CompareSettings, *, parenthesized: set[tuple[int, int]] | None = None,
                    model_header_columns: Sequence[int] = ()) -> tuple[list[list[Cell]], int, int]:
@@ -106,21 +113,30 @@ def _compare_cells(exp: list[list[str]], rep: list[list[Any]], row_off: int, col
                 inner = token[1:-1]
                 if not (i < row_off and j in model_header_columns and re.fullmatch(r"[0-9]+", inner)):
                     token = inner
+            rv = None if given else (rep[i - row_off][j - col_off] if i - row_off < len(rep) and j - col_off < len(rep[i - row_off]) else None)
+            value_rv = rv
+            if not given and token == e.strip() and _bracketed(token) and isinstance(rv, str) and _bracketed(rv.strip()):
+                # Both sides print the number in parentheses (a standard error, t or z value): compare the numbers.
+                # Integer model labels such as "(1)" in the header row stay text.
+                if not (i == 0 and re.fullmatch(r"\(\s*[0-9]+\s*\)", token)):
+                    token, value_rv = token[1:-1], rv.strip()[1:-1]
             try:
                 printed = parse_printed(token)
             except (ValueError, InvalidOperation):
                 printed = None
-            rv = (e if printed is None else None) if given else (rep[i - row_off][j - col_off] if i - row_off < len(rep) and j - col_off < len(rep[i - row_off]) else None)
+            if given:
+                rv = e if printed is None else None
             deviation = None
             if printed is not None:
                 total += 1
                 try:
-                    value = reproduced_decimal(rv)
+                    value = reproduced_decimal(value_rv)
                 except ValueError:
-                    status: Status = "missing" if parse_num(rv) is None else "unparsable"
+                    status: Status = "missing" if parse_num(value_rv) is None else "unparsable"
                 else:
+                    exponent = approximate_quantum(printed.token, printed.comparator, printed.quantum)
                     status, deviation = compare_num(printed.value, value, printed.comparator or "=",
-                                                    printed.quantum if st.rounding == "reported" else -st.rounding,
+                                                    exponent if st.rounding == "reported" else -st.rounding,
                                                     _threshold(f"{row[0]} {exp[0][j] if j < len(exp[0]) else ''}", st))
                 if status == "match":
                     matched += 1
@@ -204,6 +220,10 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
         return CompareRow(**base, status="unparsable", reproduced_text=_fmt(out.value))
     printed = parse_printed(t.printed if t.printed is not None else repr(t.expected))
     exponent = printed.quantum if t.printed is not None or t.decimals is None else -t.decimals
+    if t.printed is not None and (approx := approximate_quantum(printed.token, t.comparator, exponent)) != exponent:
+        exponent = approx
+        problem = "approximate value: compared to the nearest 10"
+        base["note"] = f"{base['note']}; {problem}" if base["note"] else problem
     used_exponent = exponent if st.rounding == "reported" else -st.rounding
     percent = (t.unit or "").strip().lower() in _PERCENT
     if percent:
