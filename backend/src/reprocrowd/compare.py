@@ -28,7 +28,7 @@ from typing import Any, Sequence
 from pydantic import ValidationError
 
 from .errors import pydantic_errors
-from .schemas.comparison import CURRENT_POLICY, Cell, Comparison, CompareRow, CompareSettings, Status
+from .schemas.comparison import CURRENT_POLICY, Cell, Comparison, CompareRow, CompareSettings, Status, TableCellCounts
 from .schemas.curation import Target
 from .schemas.exports import OutputResult, ReproducedOutput
 from .schemas.original_code import TableCellsSelector
@@ -84,7 +84,8 @@ def align_table(exp: list[list[str]], rep: list[list[Any]], st: CompareSettings,
         r, c = int(layout.omit_header), int(layout.omit_row_labels)
         parenthesized = {(i + r, j + c) for i, row in enumerate(layout.cells) for j, cell in enumerate(row)
                          if cell is not None and cell.parenthesized}
-        result = _compare_cells(exp, rep, r, c, st, parenthesized=parenthesized, model_header_columns=layout.model_header_columns)
+        result = _compare_cells(exp, rep, r, c, st, parenthesized=parenthesized, model_header_columns=layout.model_header_columns,
+                                excluded=layout.excluded())
         return result, r, c
     rows = (1, 0) if len(rep) == len(exp) - 1 else (0,)
     cols = (1, 0) if rep and exp and len(rep[0]) == len(exp[0]) - 1 else (0,)
@@ -122,12 +123,16 @@ def _bracketed_number(token: str) -> bool:
 
 def _compare_cells(exp: list[list[str]], rep: list[list[Any]], row_off: int, col_off: int,
                    st: CompareSettings, *, parenthesized: set[tuple[int, int]] | None = None,
-                   model_header_columns: Sequence[int] = ()) -> tuple[list[list[Cell]], int, int]:
+                   model_header_columns: Sequence[int] = (), excluded: dict[tuple[int, int], str] | None = None) -> tuple[list[list[Cell]], int, int]:
     matched = total = 0
     cells: list[list[Cell]] = []
     for i, row in enumerate(exp):
         out_row = []
         for j, e in enumerate(row):
+            if excluded and (i, j) in excluded:
+                # The mapping declares the code doesn't produce this cell (a null slot of the layout, so no output value is hidden).
+                out_row.append(Cell(expected=e, reproduced="—", status="not_produced", reason=excluded[(i, j)]))
+                continue
             given = i < row_off or j < col_off  # omitted header / label cells are taken as given, numbers are missing
             token = e.strip()
             if parenthesized is not None and (given or (i, j) in parenthesized) and token.startswith("(") and token.endswith(")"):
@@ -255,6 +260,11 @@ def _fmt_decimal(x: Decimal) -> str:
         return format(x.normalize(), "f")
 
 
+def not_produced_text(absent: int, cells: int) -> str:
+    """'2 of 30 cells not produced by the code'."""
+    return f"{absent} of {cells} cell{'' if cells == 1 else 's'} not produced by the code"
+
+
 def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, root: Path | None = None,
                    *, table_layout: TableCellsSelector | None = None) -> CompareRow:
     if t.type == "table":
@@ -284,12 +294,15 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
         if st.rounding == "reported" and any(c.printed is not None and c.quantum != parse_printed(c.printed, c.comparator).quantum
                                              for row in cells for c in row):
             base["note"] = f"{base['note']}; {_APPROX_NOTE}" if base["note"] else _APPROX_NOTE
+        absent = flat.count("not_produced")
         if "unparsable" in flat:
             status = "unparsable"
             base["note"] = f"{out.note} {_BOUND_NOTE}" if out.note else _BOUND_NOTE
         else:
             status = "deviation" if any(s in ("deviation", "missing") for s in flat) else "within" if "within" in flat else "match"
-        return CompareRow(**base, status=status, reproduced_text=f"{matched}/{total} numeric cells match", cells=cells, matched=matched, total=total)
+        text = f"{matched}/{total} numeric cells match" + (f"; {not_produced_text(absent, total + absent)}" if absent else "")
+        return CompareRow(**base, status=status, reproduced_text=text, cells=cells, matched=matched, total=total,
+                          not_produced=absent if table_layout is not None else None)
     if out.value is None:
         return CompareRow(**base, status="missing", reproduced_text="—")
     if t.type == "categorical":
@@ -417,5 +430,15 @@ def _evaluate(targets: list[Target], raw_output: Any, st: CompareSettings, root:
         if r.type == "table" and r.status == "unparsable":
             errors.append(f"{r.target}: {_BOUND_NOTE}")
         summary[r.status] = summary.get(r.status, 0) + 1
-    return Comparison(policy=CURRENT_POLICY, rounding_mode="either_direction_at_ties", settings=st, summary=summary, rows=rows,
-                      output_errors=errors, output_warnings=warnings), output
+    return Comparison(policy=CURRENT_POLICY, rounding_mode="either_direction_at_ties", settings=st, summary=summary,
+                      table_cells=table_cell_counts(rows), rows=rows, output_errors=errors, output_warnings=warnings), output
+
+
+def table_cell_counts(rows: Sequence[CompareRow]) -> TableCellCounts | None:
+    """Numeric cells over every table target that was compared cell by cell; None without table targets."""
+    tables = [r for r in rows if r.type == "table"]
+    if not tables:
+        return None
+    compared = [r for r in tables if r.total is not None]
+    return TableCellCounts(tables=len(compared), matched=sum(r.matched or 0 for r in compared), total=sum(r.total or 0 for r in compared),
+                           not_produced=sum(r.not_produced or 0 for r in compared))

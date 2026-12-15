@@ -25,6 +25,7 @@ STATUS_LABEL: dict[str, str] = {
     "missing": "∅ missing",
     "figure": "🖼 compare visually",
     "unparsable": "? not comparable",
+    "not_produced": "— not produced by the code",
 }
 
 
@@ -33,14 +34,19 @@ class CompareSettings(Model):
     threshold: float = Field(default=5, ge=0, allow_inf_nan=False, strict=True, description="deviation in % up to which a numeric result counts as within tolerance")
 
 
+#: A table cell may also be one the mapping declares the authors' code doesn't produce (Track A): not counted, disclosed.
+CellStatus = Literal["match", "within", "deviation", "missing", "figure", "unparsable", "not_produced"]
+
+
 class Cell(Model):
     printed: str | None = None
     comparator: str | None = None
     quantum: int | None = None
     expected: str
     reproduced: str
-    status: Status
+    status: CellStatus
     deviation: float | None = Field(default=None, description="% deviation of a numeric cell")
+    reason: str | None = Field(default=None, description="not_produced cells: why the code doesn't produce it, from the mapping")
 
 
 class CompareRow(Model):
@@ -55,9 +61,19 @@ class CompareRow(Model):
     reproduced_text: str
     deviation: float | None = Field(default=None, description="% deviation (numbers)")
     cells: list[list[Cell]] | None = Field(default=None, description="table targets: cell by cell")
-    matched: int | None = None
-    total: int | None = None
+    matched: int | None = Field(default=None, description="tables: numeric cells that match")
+    total: int | None = Field(default=None, description="tables: numeric cells compared (cells the code doesn't produce are not counted)")
+    not_produced: int | None = Field(default=None, description="tables: manuscript cells the mapping declares the code doesn't produce")
     note: str | None = Field(default=None, description="the reproduction's note on this result")
+
+
+class TableCellCounts(Model):
+    """Numeric cells over every table target, next to the per-target counts in ``summary``."""
+
+    tables: int = Field(ge=0, description="table targets with cells compared")
+    matched: int = Field(ge=0, description="numeric cells that match")
+    total: int = Field(ge=0, description="numeric cells compared")
+    not_produced: int = Field(default=0, ge=0, description="manuscript cells declared not produced by the code; not in total")
 
 
 class ComparisonBasis(Model):
@@ -75,6 +91,7 @@ class Comparison(Model):
     basis: ComparisonBasis | None = None
     settings: CompareSettings
     summary: dict[str, int] = Field(description="number of targets per status")
+    table_cells: TableCellCounts | None = Field(default=None, description="numeric table cells over all table targets; null without table targets")
     rows: list[CompareRow]
     output_errors: list[str] = Field(description="outputs/results.json does not have the required format")
     output_warnings: list[str] = Field(description="targets missing from the output, unknown ids")

@@ -327,9 +327,8 @@ def test_a_suggested_blocker_changes_no_verdict_until_a_person_accepts_it(confin
     before = verdict_of(confined, url)
     s = suggest(confined, url, NOT_COMPUTED | {"origin": "declared", "accepted_by": "someone"})
     assert s["suggested_blockers"] == [NOT_COMPUTED | {"entrypoint": None, "origin": "assistant", "accepted_by": None, "accepted_at": None}]
-    # original_code.json is launch evidence: any change to it, a suggestion included, makes the run out of date
-    assert verdict_of(confined, url)["package_status"] == "stale_or_invalid"
-    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    # blockers change no run: original_code.json stays the run's launch evidence apart from them
+    assert confined.get(url + "/evidence").json()["stale"] == []
     v = verdict_of(confined, url)
     keep = lambda x: [(c["target_id"], c["status"], c["blocker_code"]) for c in x["claims"]]  # noqa: E731
     assert (v["package_status"], v["counts"], keep(v)) == (before["package_status"], before["counts"], keep(before))
@@ -347,7 +346,9 @@ def test_a_suggested_blocker_changes_no_verdict_until_a_person_accepts_it(confin
     assert r.status_code == 200, r.text
     b, = r.json()["blockers"]
     assert (b["origin"], b["accepted_by"], r.json()["suggested_blockers"]) == ("declared", "LW", [])
-    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    # accepting needs no new run, but the report made before it is out of date: the verdict uses the current blockers
+    assert confined.get(url + "/evidence").json()["stale"] == []
+    problem(confined.put(url + "/archive"), 409, "report_stale")
     v = verdict_of(confined, url)
     assert (claim(v, "T002")["status"], claim(v, "T002")["blocker_code"]) == ("unverifiable_blocked", "not_computed_by_code")
     assert claim(v)["status"] == "verified"
@@ -356,6 +357,39 @@ def test_a_suggested_blocker_changes_no_verdict_until_a_person_accepts_it(confin
     assert confined.put(url + "/original-code", json=s).json()["blockers"][0]["accepted_by"] == "LW"
     s["blockers"][0]["detail"] = "changed"
     assert confined.put(url + "/original-code", json=s).json()["blockers"][0]["accepted_by"] is None
+
+
+def test_blockers_are_not_launch_evidence_but_mappings_are(confined, pkg_a, tmp_path):
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n")}, entrypoints=[py()],
+                       mappings=[mapping(artifact_relpath="res.csv", selector={"row": 1, "col": "n"})], targets=[target("42"), target("0.08")])
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    stale = lambda: confined.get(url + "/evidence").json()["stale"]  # noqa: E731
+    s = suggest(confined, url, NOT_COMPUTED)
+    sha = confined.get(url + "/original-code/mappings").json()["spec_sha256"]
+    assert confined.post(url + "/original-code/suggested-blockers/0:dismiss", json={"expected_spec_sha256": sha}).status_code == 200
+    s = confined.get(url + "/original-code").json()
+    s["blockers"] = [NOT_COMPUTED]
+    assert confined.put(url + "/original-code", json=s).status_code == 200
+    assert stale() == [] and claim(verdict_of(confined, url), "T002")["blocker_code"] == "not_computed_by_code"
+    # a run recorded before blockers were left out holds the hash of the file's bytes: current while the bytes are
+    from reprocrowd import evidence, jobs
+    from reprocrowd.package import sha256_file
+    run = next(j for j in reversed(jobs.list_jobs(pkg_a)) if j.type == "run")
+    path = pkg_a.path(f"jobs/{run.id}.json")
+    record = json.loads(path.read_text())
+    record["result"]["snapshot"]["original_code.json"] = "sha256:" + sha256_file(pkg_a.path("original_code.json"))
+    path.write_text(json.dumps(record))
+    assert evidence.snapshot(pkg_a)["original_code.json"].startswith("launch-sha256:")
+    assert stale() == []
+    s["blockers"] = []
+    assert confined.put(url + "/original-code", json=s).status_code == 200
+    assert stale() == ["original_code.json"]  # an old record can't tell which bytes changed
+    # a mapping is launch evidence
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded" and stale() == []
+    s = confined.get(url + "/original-code").json()
+    s["mappings"].append(mapping("T002", artifact_relpath="res.csv", selector={"row": 1, "col": "n"}))
+    assert confined.put(url + "/original-code", json=s).status_code == 200
+    assert stale() == ["original_code.json"] and verdict_of(confined, url)["package_status"] == "stale_or_invalid"
 
 
 def test_suggestions_can_be_dismissed_and_follow_the_targets(confined, pkg_a, tmp_path):

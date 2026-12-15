@@ -80,6 +80,8 @@ export interface Target extends Referenced {
   comparator?: Comparator | null;
   decimals?: number | null;
   unit?: string | null;
+  /** Categorical: every answer the claim chooses among, the expected one among them. */
+  options?: string[] | null;
 }
 export interface Action extends Referenced {
   id: string;
@@ -254,7 +256,10 @@ export interface Job {
 export interface JobEvent { seq: number; kind: "start" | "text" | "tool_use" | "tool_result" | "result" | "log"; text: string; tool?: string | null; is_error?: boolean | null }
 
 export type Status = "match" | "within" | "deviation" | "missing" | "figure" | "unparsable";
-export interface Cell { expected: string; reproduced: string; status: Status; deviation?: number | null }
+/** A table cell may also be one the Track A mapping declares the authors' code doesn't produce: not counted, disclosed. */
+export type CellStatus = Status | "not_produced";
+export interface Cell { expected: string; reproduced: string; status: CellStatus; deviation?: number | null; reason?: string | null }
+export interface TableCellCounts { tables: number; matched: number; total: number; not_produced: number }
 export interface CompareRow {
   target: string;
   type: ResultType;
@@ -266,6 +271,7 @@ export interface CompareRow {
   cells?: Cell[][] | null;
   matched?: number | null;
   total?: number | null;
+  not_produced?: number | null;
   note?: string | null;
   precision?: "printed" | "explicit" | "inferred" | null;
   quantum?: number | null;
@@ -274,7 +280,7 @@ export interface CompareRow {
 export interface CompareSettings { rounding: "reported" | number; threshold: number }
 export interface ComparisonBasis { results_sha256: string; results_schema_sha256: string; created_at: string; policy: ComparePolicy }
 export type ComparePolicy = "reprocrowd-compare/6" | "reprocrowd-compare/5" | "reprocrowd-compare/4" | "reprocrowd-compare/3" | "reprocrowd-compare/2";
-export interface Comparison { policy: ComparePolicy | null; rounding_mode: "either_direction_at_ties" | "half_even_exact_binary" | null; basis?: ComparisonBasis | null; settings: CompareSettings; summary: Record<string, number>; rows: CompareRow[]; output_errors: string[]; output_warnings: string[] }
+export interface Comparison { policy: ComparePolicy | null; rounding_mode: "either_direction_at_ties" | "half_even_exact_binary" | null; basis?: ComparisonBasis | null; settings: CompareSettings; summary: Record<string, number>; table_cells?: TableCellCounts | null; rows: CompareRow[]; output_errors: string[]; output_warnings: string[] }
 
 export interface FileEntry { path: string; size: number; modified: number; resource: string | null; kind: string | null }
 export interface Issue { stage: string; resource?: string | null; message: string }
@@ -289,6 +295,11 @@ export interface ReportResult {
   verdict?: string | null;
   package_status?: PackageStatus | null;
   claim_counts?: ClaimCounts | null;
+  provisional?: string | null;
+  provisional_status?: PackageStatus | null;
+  provisional_counts?: ClaimCounts | null;
+  machine_confirmed?: number | null;
+  table_cells?: TableCellCounts | null;
   interpretation?: string | null;
   interpretation_stale?: boolean;
   descriptive?: string | null;
@@ -642,6 +653,27 @@ export interface PackageVerdict {
   confined: boolean | null;
   claim_determinism_status: string | null;
   claims: ClaimVerdict[];
+}
+/** Who stands behind a claim's preliminary status: a person, or a model's unconfirmed work. */
+export type Confirmation = "person" | "machine";
+export interface ProvisionalClaim extends ClaimVerdict { confirmation: Confirmation | null }
+/** provisional.json / GET …/verdict/provisional: preliminary, machine-confirmed; never certified. */
+export interface ProvisionalVerdict {
+  schema_version: "1.0";
+  policy: "reprocrowd-provisional/1";
+  track: "original_code";
+  package_status: PackageStatus;
+  reason: string;
+  official_status: PackageStatus;
+  basis: PackageVerdict["basis"];
+  total_targets: number;
+  counts: ClaimCounts;
+  machine_confirmed: number;
+  person_confirmed: number;
+  machine_mappings: string[];
+  machine_exclusions: string[];
+  machine_blockers: Blocker[];
+  claims: ProvisionalClaim[];
 }
 
 export interface ArchiveInfo {

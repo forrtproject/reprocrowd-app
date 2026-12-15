@@ -734,11 +734,11 @@ DOI = "10.1371/journal.pbio.1002106"
 
 @pytest.fixture
 def published(confined, tmp_path):
-    def make(redistribution="unknown", licence=None, value=1.23, expected="1.23"):
+    def make(redistribution="unknown", licence=None, value=1.23, expected="1.23", author="human"):
         pkg = Registry().create(tmp_path / "pub", None, track="original_code")
         with pkg.edit() as m:
             m.reprocrowd.identifiers = {"doi": DOI}
-        url, _ = configure(confined, pkg, tmp_path, {"a.py": writes(res__csv=f"n\n{value}\n")}, targets=[target(expected)], mappings=[cell()],
+        url, _ = configure(confined, pkg, tmp_path, {"a.py": writes(res__csv=f"n\n{value}\n")}, targets=[target(expected)], mappings=[cell(author=author)],
                            source_bundle={"license_info": {"redistribution_allowed": redistribution, "declared_license": licence}})
         run_job(confined, pkg, url, runs=2)
         report(confined, url)
@@ -811,6 +811,33 @@ def test_pilot_is_submitted_and_copied(gh, confined, published):  # noqa: F811
     assert "failed_reproduction" in pilots.find(DOI)[0]["latest_summary"]
 
 
+def test_a_machine_confirmed_run_is_submitted_labelled_as_such(gh, confined, published):  # noqa: F811
+    pkg, url = published(author="llm")
+    pv = confined.post(url + "/pilots:preview", json={}).json()
+    assert "verdict **inconclusive**" in pv["summary"] and "provisional.json" in {a["name"] for a in pv["assets"]}
+    assert "**Preliminary, machine-confirmed — not reviewed by a person:** **reproduced_original**" in pv["summary"]
+    rec = confined.post(url + "/pilots", json={"github_token": TOKEN}).json()
+    pilot = json.loads(gh.blob(FORK, rec["tag"], "pilot.json"))
+    assert (pilot["verdict"]["package_status"], pilot["provisional"]["package_status"], pilot["provisional"]["machine_confirmed"]) == (
+        "inconclusive", "reproduced_original", 1) and "not reviewed by a person" in pilot["provisional"]["statement"]
+    assert "is copied" in gh.run_action()[0]
+    notes = gh.releases[REPO][0]["body"]
+    assert "verdict **inconclusive**" in notes and "machine-confirmed — not reviewed by a person:** **reproduced_original**" in notes
+    labels = lambda: {lb["name"] for lb in gh.issues[0]["labels"]}  # noqa: E731
+    assert "machine-confirmed" in labels() and "Preliminary, machine-confirmed" in gh.issues[0]["body"]
+    # a person confirms the mapping: blockers and confirmations aside, original_code.json changed, so run again
+    shas = confined.get(url + "/original-code/mappings").json()
+    r = confined.put(url + "/original-code/mappings/T001", json={"expected_spec_sha256": shas["spec_sha256"],
+                                                                "expected_target_set_sha256": shas["target_set_sha256"], "mapping": {"reviewer": "LW"}})
+    assert r.status_code == 200, r.text
+    run_job(confined, pkg, url, runs=2)
+    assert report(confined, url)["package_status"] == "reproduced_original" and confined.put(url + "/archive").status_code == 200
+    rec = confined.post(url + "/pilots", json={"github_token": TOKEN}).json()
+    pilot = json.loads(gh.blob(FORK, rec["tag"], "pilot.json"))
+    assert "provisional" not in pilot and "Run **v2** is copied" in gh.run_action()[0]
+    assert "machine-confirmed" not in labels() and "Preliminary" not in gh.releases[REPO][-1]["body"]
+
+
 def test_pilot_of_a_run_without_results(gh, confined, tmp_path):  # noqa: F811
     """One entrypoint ran, but every target is blocked: a verdict, and no comparison."""
     pkg = Registry().create(tmp_path / "part", None, track="original_code")
@@ -837,7 +864,8 @@ def pilot_zip(track="original_code", v=None, comparison=True, extra=None):
         members["comparison.json"] = {"policy": "reprocrowd-compare/4", "settings": {"threshold": 5, "rounding": "reported"}, "summary": {"match": 1}, "rows": [{"type": "number"}]}
     if v.get("policy"):
         members["verdict.json"] = v
-    kinds = {"datapackage.json": "manifest", "original_code.json": "curation", "comparison.json": "report", "verdict.json": "report", "licenses.json": "export"}
+    kinds = {"datapackage.json": "manifest", "original_code.json": "curation", "comparison.json": "report", "verdict.json": "report", "provisional.json": "report",
+             "licenses.json": "export"}
     files = [{"path": p, "kind": kinds[p], "rights": "ours", "license": "CC-BY-4.0" if kinds[p] == "report" else "CC0-1.0"} for p in [*members, "licenses.json"]]
     members["licenses.json"] = {"policy": "reprocrowd-licensing/1", "files": files}
     buf = io.BytesIO()
@@ -845,6 +873,27 @@ def pilot_zip(track="original_code", v=None, comparison=True, extra=None):
         for name, data in members.items():
             z.writestr(name, json.dumps(data))
     return buf.getvalue()
+
+
+def test_the_action_checks_the_preliminary_verdict_against_the_official_one():
+    from reprocrowd.pilot_copy import Refused, _from_zip, summary_line
+    statuses = ("verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification")
+    official = {"package_status": "inconclusive", "counts": {s: int(s == "unverifiable_blocked") for s in statuses}, "basis": {"run": "j1"},
+                "claims": [{"target_id": "T001", "status": "unverifiable_blocked", "provenance": None}]}
+    prov = {"policy": "reprocrowd-provisional/1", "track": "original_code", "package_status": "reproduced_original", "official_status": "inconclusive",
+            "basis": {"run": "j1"}, "total_targets": 1, "counts": {s: int(s == "verified") for s in statuses}, "machine_confirmed": 1, "person_confirmed": 0,
+            "claims": [{"target_id": "T001", "status": "verified", "provenance": "unmodified_author_code", "confirmation": "machine"}]}
+    s, _ = _from_zip(pilot_zip(v=official, extra={"provisional.json": prov}))
+    assert s["provisional"]["package_status"] == "reproduced_original" and "not reviewed by a person" in summary_line(s)
+    # all confirmed by a person: nothing preliminary to say
+    person = prov | {"package_status": "inconclusive", "machine_confirmed": 0, "person_confirmed": 1, "counts": official["counts"],
+                     "claims": [official["claims"][0] | {"confirmation": "person"}]}
+    assert "provisional" not in _from_zip(pilot_zip(v=official, extra={"provisional.json": person}))[0]
+    for bad in ({"policy": "reprocrowd-provisional/9"}, {"official_status": "blocked"}, {"basis": {"run": "j2"}}, {"machine_confirmed": 0},
+                {"person_confirmed": 1}, {"package_status": "partial_reproduction"}, {"counts": official["counts"]},
+                {"claims": [prov["claims"][0] | {"target_id": "T002"}]}, {"claims": [prov["claims"][0] | {"confirmation": "model"}]}):
+        with pytest.raises(Refused, match="provisional"):
+            _from_zip(pilot_zip(v=official, extra={"provisional.json": prov | bad}))
 
 
 def test_the_action_reads_track_and_verdict_from_the_zip():

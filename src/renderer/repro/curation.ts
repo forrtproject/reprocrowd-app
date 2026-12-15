@@ -77,7 +77,8 @@ export class CurationStep implements Step {
     const source = (text ? `<div class="source">“${esc(trunc(text, 240))}”</div>` : "") + (other ? `<div class="small muted">${other} reference${other > 1 ? "s" : ""} to another text</div>` : "");
     if (this.kind === "targets") {
       const t = v as Target;
-      const exp = t.type === "table" ? `<button type="button" data-act="rows" title="Edit the table's rows" ${d}>${tableSize(t)} table…</button>` : t.type === "figure" ? `<span class="muted">figure</span>` : `<input data-f="expected" value="${esc(this.fieldValue(t, "expected"))}" size="8" ${d} />`;
+      const options = t.type === "categorical" ? `<input data-f="options" value="${esc(this.fieldValue(t, "options"))}" size="8" placeholder="possible answers" title="${esc(OPTIONS_HINT)}" ${d} />` : "";
+      const exp = t.type === "table" ? `<button type="button" data-act="rows" title="Edit the table's rows" ${d}>${tableSize(t)} table…</button>` : t.type === "figure" ? `<span class="muted">figure</span>` : `<input data-f="expected" value="${esc(this.fieldValue(t, "expected"))}" size="8" ${d} />${options}`;
       const num = t.type === "number";
       return [
         `<select data-f="type" ${d}>${["number", "categorical", "table", "figure"].map((x) => `<option ${x === t.type ? "selected" : ""}>${x}</option>`).join("")}</select>`,
@@ -108,6 +109,7 @@ export class CurationStep implements Step {
       if (field === "comparator") return t.comparator ?? "=";
       if (field === "decimals") return t.decimals === null || t.decimals === undefined ? "" : String(t.decimals);
       if (field === "unit") return t.unit ?? "";
+      if (field === "options") return (t.options ?? []).join(" | ");
     }
     const x = (v as unknown as Record<string, unknown>)[field];
     return Array.isArray(x) ? x.join(", ") : String(x ?? "");
@@ -132,9 +134,23 @@ export class CurationStep implements Step {
       if (field === "decimals") return raw === "" ? null : Math.max(0, parseInt(raw, 10) || 0);
       if (field === "comparator") return raw === "=" ? null : raw;
       if (field === "unit") return raw || null;
+      if (field === "options") return parseOptions(raw);
       return raw;
     }
     return ["inputs", "depends_on", "produces"].includes(field) ? list(raw) : raw;
+  }
+
+  /** The patch for one edited field. A categorical target's answer changes in its options too, so a reworded answer
+   * stays one of them (the backend refuses an expected value that isn't among the options). */
+  private fieldPatch(field: string, raw: string, v: Item): Record<string, unknown> {
+    const value = this.parse(field, raw, v);
+    const patch: Record<string, unknown> = { [field]: value };
+    const t = v as Target;
+    if (this.kind === "targets" && field === "expected" && t.type === "categorical" && t.options?.length && typeof value === "string") {
+      const key = (x: unknown) => String(x ?? "").toLowerCase().split(/\s+/).filter(Boolean).join(" ");
+      if (!t.options.some((o) => key(o) === key(value))) patch.options = t.options.map((o) => (key(o) === key(t.expected) ? value : o));
+    }
+    return patch;
   }
 
   private rows(): { manual: Row[]; runs: { run: LlmRun<Item>; rows: Row[] }[] } {
@@ -241,7 +257,7 @@ export class CurationStep implements Step {
         t.type === "table" ? `${(t.expected as string[][] | null)?.length ?? 0}×${(t.expected as string[][] | null)?.[0]?.length ?? 0} table`
         : t.type === "figure" ? "a figure"
         : t.expected === null || t.expected === undefined || t.expected === "" ? `<span class="warn-inline">no expected value</span>`
-        : `<b>${esc(t.comparator && t.comparator !== "=" ? `${t.comparator} ` : "")}${esc(t.printed ?? t.expected)}</b>${t.unit ? ` ${esc(t.unit)}` : ""}${t.decimals !== null && t.decimals !== undefined ? ` <span class="muted">(${t.decimals} dp)</span>` : ""}`;
+        : `<b>${esc(t.comparator && t.comparator !== "=" ? `${t.comparator} ` : "")}${esc(t.printed ?? t.expected)}</b>${t.unit ? ` ${esc(t.unit)}` : ""}${t.decimals !== null && t.decimals !== undefined ? ` <span class="muted">(${t.decimals} dp)</span>` : ""}${t.options?.length ? ` <span class="muted" title="${esc(OPTIONS_HINT)}">of ${esc(t.options.join(" | "))}</span>` : ""}`;
       detail = `<div class="al-desc">${esc(t.description)}</div><div class="small">Expected ${exp}</div>`;
     } else {
       const a = v as Action;
@@ -362,7 +378,7 @@ export class CurationStep implements Step {
         return patch ? save(patch, now.value) : redraw(now.value); // cancelled: show the stored type again
       }
       const raw = el.value.trim();
-      await save({ [field]: this.parse(field, raw, now.value) }, now.value, { el, raw });
+      await save(this.fieldPatch(field, raw, now.value), now.value, { el, raw });
     });
     box.addEventListener("click", async (ev) => {
       const b = (ev.target as HTMLElement).closest<HTMLButtonElement>("button[data-act=rows]");
@@ -401,7 +417,7 @@ export class CurationStep implements Step {
       else if (el.dataset.f === "type") {
         patch = await this.typePatch(r.value as Target, el.value);
         if (!patch) return this.w.draw(); // cancelled: show the stored type again
-      } else if (el.dataset.f) patch = { [el.dataset.f]: this.parse(el.dataset.f, raw, r.value) };
+      } else if (el.dataset.f) patch = this.fieldPatch(el.dataset.f, raw, r.value);
       if (!patch) return;
       try {
         await pkg.patch(`${P}/${encodeURIComponent(id)}`, patch);
@@ -482,6 +498,7 @@ export class CurationStep implements Step {
     const fields = isT
       ? `<div class="form-row"><label>Type <select name="type"><option>number</option><option>categorical</option><option>table</option><option>figure</option></select></label>
            <label class="exp-value">Expected <input name="expected" placeholder="as reported" /></label>
+           <label class="exp-options" hidden>Possible answers <input name="options" placeholder="favors M1 | favors M2 | no difference" title="${esc(OPTIONS_HINT)}" /></label>
            <label class="exp-number">Comparator <select name="comparator">${COMPARATORS.map((c) => `<option>${c}</option>`).join("")}</select></label>
            <span class="hint exp-number">Precision comes from the printed number, including trailing zeroes.</span><label>Unit <input name="unit" size="6" /></label></div>
          <label class="exp-table" hidden>Rows <textarea name="rows" rows="5" class="mono" placeholder="${esc(TABLE_PLACEHOLDER)}"></textarea><span class="hint">${TABLE_HINT}</span></label>
@@ -505,6 +522,7 @@ export class CurationStep implements Step {
       const type = typeSel!.value;
       form.querySelectorAll<HTMLElement>(".exp-value").forEach((x) => (x.hidden = type === "table" || type === "figure"));
       form.querySelectorAll<HTMLElement>(".exp-number").forEach((x) => (x.hidden = type !== "number"));
+      form.querySelectorAll<HTMLElement>(".exp-options").forEach((x) => (x.hidden = type !== "categorical"));
       form.querySelector<HTMLElement>(".exp-table")!.hidden = type !== "table";
     };
     typeSel?.addEventListener("change", showType);
@@ -532,6 +550,7 @@ export class CurationStep implements Step {
           expected,
           comparator: type === "number" && v("comparator") !== "=" ? v("comparator") : undefined,
           unit: v("unit") || undefined,
+          options: type === "categorical" ? parseOptions(v("options")) ?? undefined : undefined,
         });
       } else Object.assign(body, { kind: v("kind"), summary: v("summary"), inputs: list(v("inputs")), depends_on: list(v("depends_on")), produces: list(v("produces")) });
       try {
@@ -676,6 +695,12 @@ function callDetails(run: LlmRun<Item>, kind: Kind) {
     <form method="dialog"><menu><button class="primary">Close</button></menu></form>`);
 }
 
+const OPTIONS_HINT = "Categorical: every answer the claim chooses among, separated by |, the expected one among them (e.g. favors M1 | favors M2 | no difference). Track A's assistant sees them, sorted, instead of the answer, and labels its findings with them.";
+/** Possible answers typed as "a | b | c"; none for an empty field. */
+const parseOptions = (raw: string): string[] | null => {
+  const items = raw.split("|").map((x) => x.trim()).filter(Boolean);
+  return items.length ? items : null;
+};
 const tableSize = (t: Target) => `${(t.expected as string[][] | null)?.length ?? 0}×${(t.expected as string[][] | null)?.[0]?.length ?? 0}`;
 
 const TABLE_HINT = "One row per line. Separate cells with tabs (paste from a spreadsheet), | or commas; with commas, quote a cell that contains one (\"1,234\").";

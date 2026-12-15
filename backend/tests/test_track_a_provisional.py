@@ -1,0 +1,187 @@
+"""Track A: table cells the authors' code doesn't produce, cell counts, an undecidable console predicate, and the preliminary,
+machine-confirmed verdict kept apart from the official one."""
+import io
+import json
+import zipfile
+
+import pytest
+from pydantic import ValidationError
+
+from reprocrowd import original_code, pilot_copy
+from reprocrowd.compare import compare_target
+from reprocrowd.extractor import compatible
+from reprocrowd.schemas.comparison import CompareSettings
+from reprocrowd.schemas.curation import Target
+from reprocrowd.schemas.exports import OutputResult
+from reprocrowd.schemas.original_code import ExtractionMapping, TableCellsSelector
+from test_api import problem
+from test_original_code_e2e import claim, confined, py, report, verdict_of, writes  # noqa: F401
+from test_original_code_run import configure, run_job
+from test_original_code_stage1 import mapping, pkg_a, target  # noqa: F401
+
+# A regression table: the estimate comes from the script's CSV, the sample size N is printed in the paper but never written.
+PAPER = [["", "M1"], ["b", "0.53"], ["N", "120"]]
+CSV = "term,M1\nb,0.53\n"
+N_ROW = {"row": 1, "col": 0, "reason": "the script never writes the sample size"}
+
+
+def layout(**kw):
+    return {"omit_header": True, "omit_row_labels": True, "cells": [[{"row": "b", "col": "M1"}], [None]]} | kw
+
+
+def table_target(**kw):
+    return target(type="table", expected=PAPER) | kw
+
+
+# ---------- cells the code doesn't produce ----------
+
+
+@pytest.mark.parametrize(("cells", "excluded", "problem"), [
+    ([[{"row": "b", "col": "M1"}], [{"row": "b", "col": "M1"}]], [N_ROW], "mapped to a source cell"),  # a present cell can't be hidden
+    ([[{"row": "b", "col": "M1"}], [None]], [N_ROW | {"row": 2}], "outside the cells grid"),
+    ([[{"row": "b", "col": "M1"}], [None]], [N_ROW, N_ROW], "listed twice"),
+    ([[{"row": "b", "col": "M1"}], [None]], [N_ROW | {"reason": " "}], "reason"),
+])
+def test_only_a_null_slot_can_be_left_out(cells, excluded, problem):
+    with pytest.raises(ValidationError, match=problem):
+        TableCellsSelector.model_validate(layout(cells=cells, not_produced=excluded))
+
+
+def test_a_left_out_cell_must_be_printed_and_is_part_of_the_confirmation():
+    m = ExtractionMapping.model_validate(mapping(kind="table_cells", artifact_relpath="t.csv", selector=layout(not_produced=[N_ROW])))
+    t = Target.model_validate({"id": "T001", **table_target()})
+    assert compatible(t, m)
+    blank = t.model_copy(update={"expected": [["", "M1"], ["b", "0.53"], ["N", ""]]})
+    assert not compatible(blank, m)  # leaving out a cell the paper doesn't print says nothing
+    plain = m.model_copy(update={"selector": layout()})
+    assert original_code.mapping_fingerprint(plain) != original_code.mapping_fingerprint(m)
+
+
+def test_left_out_cells_are_not_counted_but_disclosed():
+    t = Target.model_validate({"id": "T001", **table_target()})
+    out = OutputResult(id="T001", table=[[0.53], [None]])
+    strict = CompareSettings(rounding="reported", threshold=0)
+    row = compare_target(t, out, strict, table_layout=TableCellsSelector.model_validate(layout()))
+    assert (row.status, row.matched, row.total) == ("deviation", 1, 2)  # the absent N is missing
+    row = compare_target(t, out, strict, table_layout=TableCellsSelector.model_validate(layout(not_produced=[N_ROW])))
+    assert (row.status, row.matched, row.total, row.not_produced) == ("match", 1, 1, 1)
+    assert row.cells[2][1].status == "not_produced" and row.cells[2][1].reason == N_ROW["reason"]
+    assert row.reproduced_text == "1/1 numeric cells match; 1 of 2 cells not produced by the code"
+
+
+def test_a_table_verifies_without_the_cells_the_code_doesnt_produce(confined, pkg_a, tmp_path):
+    m = mapping(kind="table_cells", artifact_relpath="t.csv", selector=layout(not_produced=[N_ROW]), confirmed_by="LW")
+    without = mapping("T002", kind="table_cells", artifact_relpath="t.csv", selector=layout(), confirmed_by="LW")
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(t__csv=CSV)}, entrypoints=[py()], mappings=[m, without],
+                       targets=[table_target(), table_target()])
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    v = verdict_of(confined, url)
+    assert claim(v)["status"] == "verified" and "1 of 2 cells not produced by the code" in claim(v)["reason"]
+    assert (claim(v, "T002")["status"], claim(v, "T002")["blocker_code"]) == ("unverifiable_blocked", "incomplete_table_extraction")
+    r = report(confined, url)
+    assert r["table_cells"] == {"tables": 2, "matched": 2, "total": 3, "not_produced": 1}
+    cmp = json.loads(pkg_a.path("comparison.json").read_text())
+    assert cmp["table_cells"] == r["table_cells"] and set(cmp["summary"]) <= {"match", "deviation"}  # per-target counts stay apart
+    html = pkg_a.path("report.html").read_text()
+    assert "2 of 3 numeric cells match across 2 tables; 1 cell not produced by the code" in html
+
+
+# ---------- console predicates ----------
+
+
+def test_a_console_operand_that_cant_decide_a_predicate_stays_unverifiable(confined, pkg_a, tmp_path):
+    # 0.050 stands for 0.0495 to 0.0505: "> 0.05" is undecided, whatever the decimals of the paper
+    selector = {"conditions": [{"left": {"console": {"pattern": r"^p = ([0-9.]+)$"}}, "op": ">", "right": "0.05"}],
+                "when_true": "not significant", "when_false": "significant"}
+    m = mapping(kind="categorical_predicate", artifact_relpath="stdout.log", selector=selector, confirmed_by="LW")
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": "print('p = 0.050')\n"}, entrypoints=[py()], mappings=[m],
+                       targets=[target("not significant", type="categorical")])
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    c = claim(verdict_of(confined, url))
+    assert (c["status"], c["blocker_code"]) == ("unverifiable_blocked", "insufficient_precision")
+    p = confined.get(url + "/verdict/provisional").json()  # a person's mapping: the preliminary layer changes nothing
+    assert (claim(p)["status"], claim(p)["confirmation"]) == ("unverifiable_blocked", "person")
+
+
+# ---------- the preliminary, machine-confirmed verdict ----------
+
+NOT_COMPUTED = {"code": "not_computed_by_code", "detail": "the scripts never compute it", "target_ids": ["T004"]}
+
+
+def provisional_package(confined, pkg_a, tmp_path, blocked=("T004",)):
+    code = writes(res__csv="n,m\n42,7\n", t__csv=CSV)
+    cells = [mapping(artifact_relpath="res.csv", selector={"row": 1, "col": "n"}, author="llm"),
+             mapping("T002", artifact_relpath="res.csv", selector={"row": 1, "col": "m"}, author="llm"),
+             mapping("T003", artifact_relpath="res.csv", selector={"row": 1, "col": "n"}),
+             mapping("T005", kind="table_cells", artifact_relpath="t.csv", selector=layout(not_produced=[N_ROW]), author="llm")]
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": code}, entrypoints=[py()], mappings=cells,
+                       targets=[target("42"), target("8"), target("42"), target("0.08"), table_target()], suggested_blockers=[NOT_COMPUTED | {"target_ids": list(blocked)}])
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    return url
+
+
+def test_the_preliminary_layer_counts_what_a_model_did_and_says_so(confined, pkg_a, tmp_path):
+    url = provisional_package(confined, pkg_a, tmp_path)
+    v = verdict_of(confined, url)
+    assert v["package_status"] == "partial_reproduction", (v["reason"], [(c["target_id"], c["reason"]) for c in v["claims"]])  # only T003, a person's mapping, is checked officially
+    assert [claim(v, t)["blocker_code"] for t in ("T001", "T002", "T004", "T005")] == ["unconfirmed_mapping", "unconfirmed_mapping", "no_mapping", "unconfirmed_mapping"]
+    p = confined.get(url + "/verdict/provisional").json()
+    assert (p["policy"], p["official_status"], p["package_status"]) == ("reprocrowd-provisional/1", "partial_reproduction", "failed_reproduction")
+    assert p["counts"] == {"verified": 3, "verified_within_rounding": 0, "different_specification": 0, "unverifiable_blocked": 1, "failed_verification": 1}
+    got = {c["target_id"]: (c["status"], c["confirmation"]) for c in p["claims"]}
+    assert got == {"T001": ("verified", "machine"), "T002": ("failed_verification", "machine"), "T003": ("verified", "person"),
+                   "T004": ("unverifiable_blocked", "machine"), "T005": ("verified", "machine")}
+    assert "counted as accepted" in claim(p, "T004")["reason"] and claim(p, "T004")["blocker_code"] == "not_computed_by_code"
+    assert (p["machine_confirmed"], p["person_confirmed"], p["machine_mappings"], p["machine_exclusions"]) == (4, 1, ["T001", "T002", "T005"], ["T005"])
+    assert [b["code"] for b in p["machine_blockers"]] == ["not_computed_by_code"]
+    assert p["basis"] | {"created_at": None} == v["basis"] | {"created_at": None}
+
+
+def test_a_suggested_blocker_cannot_hide_a_mapped_claim_that_fails(confined, pkg_a, tmp_path):
+    url = provisional_package(confined, pkg_a, tmp_path, blocked=("T002", "T004"))
+    p = confined.get(url + "/verdict/provisional").json()
+    assert (claim(p, "T002")["status"], claim(p, "T002")["confirmation"]) == ("failed_verification", "machine")
+    assert claim(p, "T004")["blocker_code"] == "not_computed_by_code"
+
+
+def test_the_preliminary_layer_is_archived_and_labelled(confined, pkg_a, tmp_path):
+    url = provisional_package(confined, pkg_a, tmp_path)
+    official = verdict_of(confined, url)
+    r = report(confined, url)
+    assert (r["package_status"], r["provisional_status"], r["machine_confirmed"]) == ("partial_reproduction", "failed_reproduction", 4)
+    saved = json.loads(pkg_a.path("verdict.json").read_text())
+    def statuses(v):
+        return v["package_status"], v["counts"], [(c["target_id"], c["status"], c.get("blocker_code"), c["reason"]) for c in v["claims"]]
+    assert statuses(saved) == statuses(official)
+    assert "confirmation" not in json.dumps(saved) and json.loads(pkg_a.path("provisional.json").read_text())["package_status"] == "failed_reproduction"
+    html = pkg_a.path("report.html").read_text()
+    for text in ("Preliminary — machine-confirmed", "machine-confirmed</span>", "person-confirmed</span>", "1 suggested blocker counted as accepted"):
+        assert text in html, text
+    after = verdict_of(confined, url)  # writing the report and provisional.json changes no verdict, nor its basis
+    for v in (after, official):
+        v["basis"].pop("created_at")
+    assert after == official
+    archived = confined.put(url + "/archive")
+    assert archived.status_code == 201, archived.text
+    zipped = pkg_a.path(archived.json()["path"]).read_bytes()
+    z = zipfile.ZipFile(io.BytesIO(zipped))
+    assert {"verdict.json", "provisional.json", "schemas/provisional.schema.json"} <= set(z.namelist()), z.namelist()
+    assert json.loads(z.read("provisional.json")) == json.loads(pkg_a.path("provisional.json").read_text())
+    licences = {f["path"]: f["license"] for f in json.loads(z.read("licenses.json"))["files"]}
+    assert licences["provisional.json"] == "CC-BY-4.0"
+    shared = z.read("report.html").decode()
+    for text in ("Preliminary — machine-confirmed", "not reviewed by a person", "provisional.json", "Partially reproduced"):
+        assert text in shared, text
+    # the pilots repository's Action checks it against verdict.json and labels the run
+    summary, _ = pilot_copy._from_zip(zipped)
+    assert summary["verdict"]["package_status"] == "partial_reproduction"
+    assert summary["provisional"] == {"policy": "reprocrowd-provisional/1", "package_status": "failed_reproduction", "total": 5,
+                                      "counts": {"verified": 3, "verified_within_rounding": 0, "different_specification": 0,
+                                                 "unverifiable_blocked": 1, "failed_verification": 1},
+                                      "machine_confirmed": 4, "person_confirmed": 1}
+    line = pilot_copy.summary_line(summary)
+    assert "verdict **partial_reproduction**" in line and "Preliminary, machine-confirmed — not reviewed by a person:** **failed_reproduction**" in line
+    # a provisional.json that isn't the report's is out of date: the ZIP can't be made from it
+    prov = json.loads(pkg_a.path("provisional.json").read_text())
+    pkg_a.path("provisional.json").write_text(json.dumps(prov | {"machine_confirmed": 3}))
+    problem(confined.put(url + "/archive"), 409, "report_stale")

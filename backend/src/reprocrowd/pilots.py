@@ -65,6 +65,8 @@ SYNTHETIC = ("**SYNTHETIC test fixture — not a research result.** The paper, d
              "the publication workflow.")
 EXTRACT = {"report.html": "report.html", "comparison.json": "comparison.json", "evidence/execution.json": "execution.json",
            licensing.FILE: licensing.FILE}
+#: Original code adds the verdict and, if the report has one, the preliminary machine-confirmed verdict.
+ORIGINAL_CODE_EXTRACT = {verdict.FILE: verdict.FILE, verdict.PROVISIONAL_FILE: verdict.PROVISIONAL_FILE}
 TYPES = {".zip": "application/zip", ".html": "text/html", ".json": "application/json"}
 
 
@@ -243,6 +245,7 @@ class Plan:
     files: list[Asset] = field(default_factory=list)
     excluded: list[str] = field(default_factory=list)
     licences: dict[str, Any] = field(default_factory=dict)  # from the archived licenses.json, not the current setting
+    provisional: dict[str, Any] | None = None  # the archived preliminary verdict's summary, if a claim rests on a model's work
 
     @property
     def tag(self) -> str:
@@ -276,13 +279,14 @@ def _build_files(plan: Plan, tmp: Path) -> None:
     files = [built]
     with zipfile.ZipFile(built) as z:
         names = set(z.namelist())
-        for inner, name in (EXTRACT | {verdict.FILE: verdict.FILE} if plan.p.verdict else EXTRACT).items():
+        for inner, name in (EXTRACT | ORIGINAL_CODE_EXTRACT if plan.p.verdict else EXTRACT).items():
             if inner in names:
                 out = tmp / name
                 out.write_bytes(z.read(inner))
                 files.append(out)
     plan.files = [Asset(f.name, f, sha256_file(f), f.stat().st_size) for f in files]
     plan.licences = _archived_licences(next((f for f in files if f.name == licensing.FILE), None))
+    plan.provisional = _provisional(plan)
     # the Action's limit includes pilot.json, whose size doesn't depend on the (fixed-length) reproduction ID
     pilot_bytes = len(_pilot_json(replace(plan, reproduction_id=plan.reproduction_id or "repro-0000000000")))
     total = sum(a.bytes for a in plan.files) + pilot_bytes
@@ -339,7 +343,22 @@ def _summary(plan: Plan) -> dict[str, Any]:
               "rounding": cmp.settings.rounding, "policy": cmp.policy}
     if v is not None:
         s |= {"track": v.track, "verdict": {"policy": v.policy, "package_status": v.package_status, "total": v.total_targets, "counts": dict(v.counts)}}
+        if plan.provisional:
+            s["provisional"] = plan.provisional
     return s
+
+
+def _provisional(plan: Plan) -> dict[str, Any] | None:
+    """The preliminary verdict's summary, as the pilots repository's Action will read it from the same files (the copies drawn
+    from the ZIP): None without one, or when no claim rests on a model's unconfirmed work."""
+    files = {a.name: a.path for a in plan.files}
+    if verdict.PROVISIONAL_FILE not in files or verdict.FILE not in files:
+        return None
+    try:
+        return pilot_copy.provisional_summary(json.loads(files[verdict.PROVISIONAL_FILE].read_text(encoding="utf-8")),
+                                              json.loads(files[verdict.FILE].read_text(encoding="utf-8")))
+    except (pilot_copy.Refused, OSError, ValueError) as e:
+        raise conflict("report_stale", f"the archived {verdict.PROVISIONAL_FILE} can't be submitted ({e}); regenerate the report and archive")
 
 
 def _pilot_json(plan: Plan) -> bytes:
@@ -358,6 +377,9 @@ def _pilot_json(plan: Plan) -> bytes:
         "comparison": {"policy": cmp.policy, "rounding_mode": cmp.rounding_mode, "settings": cmp.settings.model_dump(mode="json"),
                        "summary": cmp.summary, "numeric_targets": _summary(plan)["numeric"]} if cmp else None,
         **({"verdict": verdict.summary(plan.p.verdict)} if plan.p.verdict else {}),
+        **({"provisional": prov | {"statement": "Preliminary, machine-confirmed: not reviewed by a person. It counts a model's unconfirmed "
+                                                 "mappings and suggested blockers; the verdict above is the official one."}}
+           if (prov := plan.provisional) else {}),
         "evidence": _evidence(plan),
         "archive": {"sha256": m.reprocrowd.archive.sha256, "exclude": plan.exclude, "excluded": plan.excluded},
         "assets": {a.name: f"sha256:{a.sha256}" for a in plan.files},

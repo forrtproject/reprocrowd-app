@@ -704,7 +704,7 @@ def original_code_get(pkg: str):
 
 @oc.command("set")
 def original_code_set(pkg: str, json_file: Path = typer.Argument(..., help="original_code.json ('-' = stdin)")):
-    """Create or replace original_code.json. Freezes the targets, and makes earlier runs out of date."""
+    """Create or replace original_code.json. Freezes the targets, and makes earlier runs out of date (unless only blockers change)."""
     out(call("PUT", f"/packages/{pkg}/original-code", json.loads(read_text(json_file))))
 
 
@@ -929,8 +929,21 @@ def automation_discard(pkg: str):
 
 
 @app.command("verdict")
-def verdict_cmd(pkg: str, as_json: bool = typer.Option(False, "--json", help="the whole verdict")):
-    """Original code: the fail-closed verdict on the package as it is now."""
+def verdict_cmd(pkg: str, as_json: bool = typer.Option(False, "--json", help="the whole verdict"),
+                provisional: bool = typer.Option(False, "--provisional", help="the preliminary, machine-confirmed verdict instead (never certified)")):
+    """Original code: the fail-closed verdict on the package as it is now, and the preliminary machine-confirmed one next to it."""
+    if provisional:
+        p = call("GET", f"/packages/{pkg}/verdict/provisional", timeout=300)
+        if as_json:
+            out(p)
+            return
+        typer.echo(f"PRELIMINARY, machine-confirmed (not certified): {p['package_status']}: {p['reason']}")
+        typer.echo(f"official: {p['official_status']} · {p['machine_confirmed']} machine-confirmed, {p['person_confirmed']} person-confirmed claims")
+        typer.echo("  ".join(f"{k}: {n}/{p['total_targets']}" for k, n in p["counts"].items()))
+        for c in p["claims"]:
+            who = f" ({c['confirmation']}-confirmed)" if c.get("confirmation") else ""
+            typer.echo(f"{c['target_id']:6} {c['status']}{who}  {c['reason']}")
+        return
     v = call("GET", f"/packages/{pkg}/verdict", timeout=300)
     if as_json:
         out(v)
@@ -944,6 +957,10 @@ def verdict_cmd(pkg: str, as_json: bool = typer.Option(False, "--json", help="th
         typer.echo(f"blocker {b['code']} ({b['origin']}): {b['detail']}")
     for b in v.get("suggested_blockers") or []:
         typer.echo(f"suggested, not accepted: {b['code']}: {b['detail']}")
+    if any(c["blocker_code"] == "unconfirmed_mapping" for c in v["claims"]) or v.get("suggested_blockers"):
+        p = call("GET", f"/packages/{pkg}/verdict/provisional", timeout=300)
+        typer.echo(f"preliminary, machine-confirmed (not certified): {p['package_status']} · "
+                   + "  ".join(f"{k}: {n}" for k, n in p["counts"].items()) + f" · {p['machine_confirmed']} machine-confirmed (rc verdict --provisional)")
 
 
 @app.command("coordinates")

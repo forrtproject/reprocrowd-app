@@ -7,7 +7,7 @@ import { settingsDialog } from "../settings";
 import type { ArchiveInfo, DescriptiveBudgets, DescriptiveRequest, DescriptiveView, GithubPilot, InterpretationView, Job, LlmProfile, OverallAssessment, PackageSummary, PackageVerdict, PromptPreview, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
 import { confirmDialog, dataUrl, esc, modal, modelLabel, pilotLabel, showError, showPrompt, sizeText, when } from "../util";
 import { claimCountsHtml, provenanceLabel, verdictBadge } from "./original-code";
-import { packageImage, STATUS_LABEL } from "./run";
+import { packageImage, STATUS_LABEL, tableCellsText } from "./run";
 import type { Step, Wizard } from "./wizard";
 
 /**
@@ -208,10 +208,11 @@ export class ReportStep implements Step {
           ${original && packageStatus ? `<div class="original-note">${verdictBadge(packageStatus)}
             ${verdict?.reason ? `<p>${esc(verdict.reason)}</p>` : ""}
             ${counts ? claimCountsHtml(counts) : ""}
+            ${this.reportResult?.provisional_status && this.reportResult.machine_confirmed ? `<p class="small warn-inline">Preliminary — machine-confirmed (not certified; archived and submitted as such): ${verdictBadge(this.reportResult.provisional_status)} · ${this.reportResult.machine_confirmed} claim${this.reportResult.machine_confirmed === 1 ? "" : "s"} rest on a model's unconfirmed work.</p>` : ""}
             ${provenance.length ? `<p class="small">Target provenance · ${provenance.map(([kind, count]) => `${esc(provenanceLabel(kind))} (${count})`).join(" · ")}</p>` : ""}
             ${comparison ? "" : `<p class="hint">This report has no reproduced results to compare.${packageStatus === "blocked" && this.lastRun?.status !== "succeeded" ? " You can still create a local ZIP." : ""}</p>`}
           </div>` : ""}
-          ${comparison && this.reportResult?.comparison != null ? `<p class="ok">✓ ${this.reportResult.matched} of ${esc(this.reportResult.reproduced.split("/")[1] ?? "?")} match; ${this.reportResult.within} more within tolerance (exploratory) · ${Object.entries(this.reportResult.summary).map(([k, v]) => `${STATUS_LABEL[k as keyof typeof STATUS_LABEL] ?? k}: ${v}`).join(", ")}</p>` : ""}
+          ${comparison && this.reportResult?.comparison != null ? `<p class="ok">✓ ${this.reportResult.matched} of ${esc(this.reportResult.reproduced.split("/")[1] ?? "?")} match; ${this.reportResult.within} more within tolerance (exploratory) · ${Object.entries(this.reportResult.summary).map(([k, v]) => `${STATUS_LABEL[k as keyof typeof STATUS_LABEL] ?? k}: ${v}`).join(", ")}${this.reportResult.table_cells?.total ? ` · ${esc(tableCellsText(this.reportResult.table_cells))}` : ""}</p>` : ""}
         </section>
         ${this.interpretationCard()}
         ${original ? this.descriptiveCard() : ""}

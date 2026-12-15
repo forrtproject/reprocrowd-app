@@ -378,6 +378,17 @@ def test_approximate_scalar_target_is_read_to_the_nearest_ten():
     assert far.status == "deviation"
 
 
+def test_a_hedged_decimal_keeps_its_printed_precision():
+    """"~2.6" means "rounds to 2.6": no tolerance beyond the printed digit, and no note."""
+    props = dict(type="number", description="Mean rating", unreferenced=True, note="fixture")
+    targets = [Target(id="T001", expected="~2.6", **props), Target(id="T002", expected="~2.6", **props), Target(id="T003", expected="~2.6", **props)]
+    result = compare(targets, {"results": [{"id": "T001", "value": 2.64}, {"id": "T002", "value": 2.68}, {"id": "T003", "value": 2.55}]},
+                     CompareSettings(threshold=0))
+    near, far, tie = result.rows
+    assert (near.status, near.quantum, far.status, tie.status) == ("match", -1, "deviation", "match")
+    assert "nearest 10" not in (near.note or "")
+
+
 def test_parenthesized_cells_compare_as_numbers_when_both_sides_are_parenthesized():
     props = dict(type="table", description="Regression table", unreferenced=True, note="fixture")
     t = Target(id="T001", expected=[["", "(1)", "(2)"], ["Status", "0.42***", "0.40**"], ["", "(0.07)", "(0.10)"]], **props)

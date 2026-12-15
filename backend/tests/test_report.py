@@ -29,6 +29,8 @@ def test_report_and_archive(client, pkg, tmp_path):
     text = html.text
     assert "3 of 4 results match the paper" in text and "at the precision printed in the paper. Text comparisons ignore case and extra whitespace" in text and "✓ match" in text and "<svg" in text and "local file" in text
     assert "<script>alert" not in text and "&lt;script&gt;alert(1)&lt;/script&gt;" in text  # paper/LLM text is escaped
+    # Track B: the recreation agent's code assigns every result to its target, so each match is machine-confirmed
+    assert "no person has confirmed these matches" in text and 'who-machine">machine-confirmed</span>' in text and "Preliminary" not in text
 
     r = client.put(P + "/archive")
     assert r.status_code == 201, r.text

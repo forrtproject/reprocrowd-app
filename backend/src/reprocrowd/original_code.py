@@ -14,6 +14,7 @@ from .curation import Curation, canonical_sha256, find_cycle, freeze_targets, lo
 from .errors import conflict, invalid, not_found
 from .package import Package, dump_json, sha256_file
 from .schemas.common import now
+from .schemas.curation import answer_key
 from .schemas.exports import ResultsSchema
 from .schemas.jobs import DeterminismCheck, DeterminismDiff
 from .schemas.manifest import Manifest, OtherMeta, Resource
@@ -263,6 +264,22 @@ def known_targets(pkg: Package, frozen: ResultsSchema | None) -> set[str]:
     """Targets a configuration may name: the frozen ones (disabled included), or before freezing the curated ones."""
     return ({t.id for t in frozen.results} | set(frozen.disabled_targets) if frozen else
             {t.id for t, _ in Curation(pkg, "targets").effective()})
+
+
+def target_options(pkg: Package, frozen: ResultsSchema | None) -> dict[str, list[str]]:
+    """The answers each categorical target chooses among, if it lists them: the frozen ones, or before freezing the curated ones."""
+    targets = frozen.results if frozen else [t for t, _ in Curation(pkg, "targets").effective()]
+    return {t.id: t.options for t in targets if t.options}
+
+
+def option_errors(x: ExtractionMapping, options: list[str] | None) -> list[str]:
+    """A categorical predicate's labels that aren't among its target's answers."""
+    if not options or x.kind != "categorical_predicate":
+        return []
+    keys = {answer_key(o) for o in options}
+    bad = [label for label in (x.selector.get("when_true"), x.selector.get("when_false")) if answer_key(label) not in keys]
+    return [f"mapping {x.target_id}: {', '.join(repr(b) for b in bad)} isn't one of the target's answers "
+            f"({' | '.join(sorted(options, key=answer_key))})"] if bad else []
 
 
 def mapping_reference_errors(x: ExtractionMapping, entrypoints: set[str], targets: set[str]) -> list[str]:

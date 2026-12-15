@@ -36,6 +36,7 @@ from .schemas.curation import (
     Rejected,
     Target,
     TargetFields,
+    answer_key,
     TargetLlmItem,
     TargetsFile,
 )
@@ -267,6 +268,8 @@ class Curation:
                 changes.setdefault(k, None)
             if changes["type"] == "figure":
                 changes.setdefault("expected", None)
+        if self.spec.kind == "targets" and changes.get("type", "categorical") != "categorical":
+            changes.setdefault("options", None)  # only a categorical claim chooses among answers
         if self.spec.kind == "targets" and "expected" in changes:
             # An edited value replaces the previous printed token and derived precision.
             changes.setdefault("printed", None)
@@ -460,6 +463,15 @@ def _normalize_target(d: dict[str, Any]) -> dict[str, Any]:
     # TargetFields owns numeric normalization, including LLM strings and precision.
     if d["type"] != "number":
         d["comparator"], d["decimals"] = None, None
+    if d["type"] != "categorical":
+        d["options"] = None
+    elif d.get("options") is not None:
+        # A model's list that isn't a valid set of answers is dropped, not the target: the answer is what matters.
+        opts = d["options"]
+        keys = [answer_key(o) for o in opts] if isinstance(opts, list) and all(isinstance(o, str) and o.strip() for o in opts) else []
+        if not (2 <= len(keys) <= 8 and len(set(keys)) == len(keys) and answer_key(d.get("expected")) in keys
+                and all(len(o.strip()) <= 200 for o in opts)):
+            d["options"] = None
     return d
 
 
@@ -561,5 +573,9 @@ BLINDED_FIELDS = {"expected", "printed", "note"}
 
 
 def blinded(target: Target) -> dict[str, Any]:
-    """A target without its reported value, for mapping outputs to targets without knowing the answer."""
-    return target.model_dump(mode="json", exclude=BLINDED_FIELDS) | {"blinded": True}
+    """A target without its reported value, for mapping outputs to targets without knowing the answer. A categorical
+    target's options are sorted: the order they were extracted in could give the paper's answer away."""
+    out = target.model_dump(mode="json", exclude=BLINDED_FIELDS) | {"blinded": True}
+    if out.get("options"):
+        out["options"] = sorted(out["options"], key=lambda o: (answer_key(o), o))
+    return out

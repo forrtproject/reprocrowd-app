@@ -57,7 +57,8 @@
             "deviation",
             "missing",
             "figure",
-            "unparsable"
+            "unparsable",
+            "not_produced"
           ],
           "title": "Status",
           "type": "string"
@@ -74,6 +75,19 @@
           "default": null,
           "description": "% deviation of a numeric cell",
           "title": "Deviation"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "not_produced cells: why the code doesn't produce it, from the mapping",
+          "title": "Reason"
         }
       },
       "required": [
@@ -205,6 +219,7 @@
             }
           ],
           "default": null,
+          "description": "tables: numeric cells that match",
           "title": "Matched"
         },
         "total": {
@@ -217,7 +232,21 @@
             }
           ],
           "default": null,
+          "description": "tables: numeric cells compared (cells the code doesn't produce are not counted)",
           "title": "Total"
+        },
+        "not_produced": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "tables: manuscript cells the mapping declares the code doesn't produce",
+          "title": "Not Produced"
         },
         "note": {
           "anyOf": [
@@ -332,6 +361,44 @@
       ],
       "title": "Ref",
       "type": "object"
+    },
+    "TableCellCounts": {
+      "additionalProperties": false,
+      "description": "Numeric cells over every table target, next to the per-target counts in ``summary``.",
+      "properties": {
+        "tables": {
+          "description": "table targets with cells compared",
+          "minimum": 0,
+          "title": "Tables",
+          "type": "integer"
+        },
+        "matched": {
+          "description": "numeric cells that match",
+          "minimum": 0,
+          "title": "Matched",
+          "type": "integer"
+        },
+        "total": {
+          "description": "numeric cells compared",
+          "minimum": 0,
+          "title": "Total",
+          "type": "integer"
+        },
+        "not_produced": {
+          "default": 0,
+          "description": "manuscript cells declared not produced by the code; not in total",
+          "minimum": 0,
+          "title": "Not Produced",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "tables",
+        "matched",
+        "total"
+      ],
+      "title": "TableCellCounts",
+      "type": "object"
     }
   },
   "additionalProperties": false,
@@ -394,6 +461,18 @@
       "description": "number of targets per status",
       "title": "Summary",
       "type": "object"
+    },
+    "table_cells": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TableCellCounts"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "numeric table cells over all table targets; null without table targets"
     },
     "rows": {
       "items": {
