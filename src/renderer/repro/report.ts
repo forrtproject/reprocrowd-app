@@ -367,7 +367,7 @@ export class ReportStep implements Step {
             : ["sandbox", "No reported analyses listed"];
     return `<section class="card">
       <h3>Descriptive reproducibility <span class="badge sandbox" title="Opt-in Track A LLM-assisted check; never alters comparison.json, verdict.json, or interpretation.json">Opt-in · LLM-assisted</span></h3>
-      <p class="hint">Checks whether the authors' scripts in <code>inputs/</code> implement what the paper describes across the seven dimensions of Cummins, Elson &amp; DeVito (2026). Does not require running the code and never modifies <code>comparison.json</code>, <code>verdict.json</code>, or <code>interpretation.json</code>.</p>
+      <p class="hint">Checks whether the authors' scripts in <code>inputs/</code> implement what the paper reports. Uses the seven dimensions of <a href="https://doi.org/10.31222/osf.io/5439n_v1">Cummins, Elson &amp; DeVito (2026)</a> and draws on Jamie Cummins’s <a href="https://github.com/JamieCummins/codebot">CodeBot</a>. Does not require running the code and never modifies <code>comparison.json</code>, <code>verdict.json</code>, or <code>interpretation.json</code>.</p>
       ${this.descriptiveError ? `<p class="warn-inline small">${esc(this.descriptiveError)}</p>` : ""}
       ${view?.stale ? `<p class="warn-inline small">${esc(view.stale_reason ?? "The stored descriptive check is out of date.")} It is hidden from <code>report.html</code> until you regenerate or remove it.</p>` : ""}
       ${d && !view?.stale && !view?.in_report ? `<p class="hint">${this.report ? "Not yet included in <code>report.html</code>: regenerate the report to show this check in it." : "Create the report when ready to include this check in <code>report.html</code>."}</p>` : ""}

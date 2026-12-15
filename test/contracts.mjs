@@ -233,6 +233,8 @@ for (const paper_complete of [true, false]) {
       provenance: { profile: 'fixture', model: 'sonnet', model_used: 'claude-sonnet-5-5', generated_at: '2026-01-01' },
     } };
     const card = step.descriptiveCard();
+    assert(card.includes('href="https://doi.org/10.31222/osf.io/5439n_v1"'));
+    assert(card.includes('href="https://github.com/JamieCummins/codebot"'));
     assert(card.includes('claude-sonnet-5-5 (requested sonnet)'));
     assert(card.includes(`1 script inspected, ${omitted.length} omitted`));
     assert.equal(card.includes('Partial coverage'), !complete);

@@ -187,6 +187,8 @@ def test_pre_report_never_run_track_a_and_later_report(client, tmp_path, monkeyp
     assert g2["stale"] is False and g2["in_report"] is True
     html = (root / "report.html").read_text()
     assert 'id="descriptive-reproducibility"' in html
+    assert 'href="https://doi.org/10.31222/osf.io/5439n_v1">Cummins, Elson &amp; DeVito (2026)' in html
+    assert 'href="https://github.com/JamieCummins/codebot">CodeBot' in html
     assert "leaves a stated claim unresolved" in html
     assert "quote withheld (licence)" in html
     assert "<script>alert(1)</script>" not in html
