@@ -448,6 +448,7 @@ def test_the_approximate_note_appears_only_when_the_paper_s_precision_is_used():
 
 def test_approximate_values_match_at_the_nearest_ten_tie_and_in_scientific_notation():
     from reprocrowd.numbers import approximate_quantum
+    assert approximate_quantum("1" + "0" * 40, "~", 0) == 1  # beyond the default Decimal precision
     assert approximate_quantum("80e0", "~", 0) == 1 and approximate_quantum("0", "~", 0) == 0 and approximate_quantum("85", "~", 0) == 0
     props = dict(type="number", description="Mean response time", unreferenced=True, note="fixture")
     rows = compare([Target(id="T001", expected="~80", **props), Target(id="T002", expected="~80", **props)],

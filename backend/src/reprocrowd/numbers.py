@@ -97,7 +97,7 @@ def approximate_quantum(token: str, comparator: str | None, exponent: int) -> in
             value = Decimal(token.replace(",", ""))
         except InvalidOperation:
             return exponent
-        if value != 0 and value % 10 == 0:  # also "~80e0"
+        if value != 0 and value.as_tuple().digits[-1] == 0:  # also "~80e0"; no modulo, which a large value would overflow
             return 1
     return exponent
 
