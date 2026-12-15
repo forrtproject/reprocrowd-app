@@ -28,7 +28,7 @@ from .package import MANIFEST, Package, atomic_write, sha256_file
 from .providers import exec_restriction, terminal_error
 from .schemas.jobs import Job, OriginalCodeAssistResult, RunResult
 from .schemas.manifest import Manifest
-from .schemas.original_code import PORTS, ExtractionMapping, OriginalCodeSpec, RepairPatch
+from .schemas.original_code import PORTS, Blocker, ExtractionMapping, OriginalCodeSpec, RepairPatch
 from .scripts import _env
 
 #: Folders whose every file is checked, hidden and unregistered ones too, and which git holds completely.
@@ -331,6 +331,84 @@ def _mapping(x: ExtractionMapping, old: ExtractionMapping | None) -> ExtractionM
     return new
 
 
+def _suggested_blockers(new: OriginalCodeSpec, old: OriginalCodeSpec | None, b: Before) -> list[Blocker]:
+    """Blockers the agent added, to either list, as unaccepted suggestions. Accepting one is a person's decision."""
+    declared = {original_code.blocker_key(x): x for x in old.blockers} if old else {}
+    suggested: list[Blocker] = []
+    for x in [*new.suggested_blockers, *new.blockers]:
+        stored = declared.get(original_code.blocker_key(x))
+        if x.accepted_by or x.accepted_at:
+            if not (stored and (stored.accepted_by, stored.accepted_at) == (x.accepted_by, x.accepted_at)):
+                b.violations.append(f"{original_code.FILE}: the agent accepted the blocker {x.code}; only a person can. It was recorded as a suggestion")
+        if stored is None:
+            suggested.append(x)
+    return suggested
+
+
+_ITEMS = ("mappings", "blockers", "suggested_blockers")
+
+
+def _parse_spec(pkg: Package, data: bytes, old: OriginalCodeSpec | None, b: Before) -> OriginalCodeSpec | None:
+    """The agent's original_code.json, item by item: an invalid mapping or blocker, or one naming a target or entrypoint that
+    doesn't exist, is dropped (and listed in ``rejected`` with its reason) and the others are admitted. A mapping that replaced a
+    stored one and is dropped leaves the stored one in place. A file invalid outside these lists is rejected whole."""
+    F = original_code.FILE
+    try:
+        raw = json.loads(data)
+        if not isinstance(raw, dict):
+            raise ValueError("not a JSON object")
+        items = {k: raw.pop(k, []) for k in _ITEMS}
+        for k, v in items.items():
+            if not isinstance(v, list):
+                raise ValueError(f"{k} is not a list")
+        base = OriginalCodeSpec.model_validate(raw)
+    except (ValueError, ValidationError) as e:
+        b.rejected.append(f"{F}: {_problem(e)}")
+        return None
+    ids = {e.id for e in base.entrypoints}
+    targets = original_code.known_targets(pkg, curation.load_frozen(pkg))
+    stored = {x.target_id: x for x in old.mappings} if old else {}
+
+    mappings: dict[str, ExtractionMapping] = {}
+    for i, entry in enumerate(items["mappings"]):
+        label = str((entry.get("target_id") if isinstance(entry, dict) else None) or f"#{i + 1}")[:100]
+        try:
+            x = ExtractionMapping.model_validate(entry)
+            problems = original_code.mapping_reference_errors(x, ids, targets)
+            if x.target_id in mappings:
+                problems.append("a second mapping for the same target")
+        except ValidationError as e:
+            problems = [_problem(e)]
+        if problems:
+            if isinstance(entry, dict) and entry.get("confirmed_by") and getattr(stored.get(label), "confirmed_by", None) != entry["confirmed_by"]:
+                b.violations.append(f"{F}: the agent confirmed the mapping of {label}; only a person can")
+            kept = " (the stored mapping is kept)" if label in stored and label not in mappings else ""
+            b.rejected.append(f"{F}: mapping {label} dropped: {'; '.join(problems)}{kept}")
+            continue
+        mappings[x.target_id] = x
+    for target_id, x in stored.items():  # an invalid replacement leaves the stored mapping in place
+        dropped = any(isinstance(e, dict) and e.get("target_id") == target_id for e in items["mappings"])
+        if dropped and target_id not in mappings and not original_code.mapping_reference_errors(x, ids, targets):
+            mappings[target_id] = x
+
+    blockers: dict[str, list[Blocker]] = {"blockers": [], "suggested_blockers": []}
+    for key in blockers:
+        for i, entry in enumerate(items[key]):
+            label = str((entry.get("code") if isinstance(entry, dict) else None) or f"#{i + 1}")[:100]
+            try:
+                x = Blocker.model_validate(entry)
+                problems = original_code.blocker_reference_errors(x, ids, targets)
+            except ValidationError as e:
+                x, problems = None, [_problem(e)]
+            if problems:
+                if isinstance(entry, dict) and (entry.get("accepted_by") or entry.get("accepted_at")):
+                    b.violations.append(f"{F}: the agent accepted the blocker {label}; only a person can")
+                b.rejected.append(f"{F}: {key[:-1].replace('_', ' ')} {label} dropped: {'; '.join(problems)}")
+                continue
+            blockers[key].append(x)
+    return base.model_copy(update={"mappings": list(mappings.values()), **blockers})
+
+
 def _admit_spec(pkg: Package, b: Before) -> None:
     """The agent's entrypoints and mappings (and, in a package without settings, where the code is), saved through the server's
     checks: they keep the stored approvals and confirmations that still hold, and accept no new ones."""
@@ -340,11 +418,8 @@ def _admit_spec(pkg: Package, b: Before) -> None:
     old = original_code.load_spec(pkg)
     merged = old
     if data is not None and data != b.spec and not linked:
-        try:
-            new = OriginalCodeSpec.model_validate_json(data)
-        except ValidationError as e:
-            b.rejected.append(f"{original_code.FILE}: {_problem(e)}")
-        else:
+        new = _parse_spec(pkg, data, old, b)
+        if new is not None:
             stored = {e.id: e for e in old.entrypoints} if old else {}
             confirmed = {x.target_id: x for x in old.mappings} if old else {}
             for e in new.entrypoints:
@@ -356,9 +431,12 @@ def _admit_spec(pkg: Package, b: Before) -> None:
                 before = confirmed.get(x.target_id)
                 if x.confirmed_by and not admitted.confirmed_by and not (before and before.confirmed_by == x.confirmed_by):
                     b.violations.append(f"{original_code.FILE}: the agent confirmed the mapping of {x.target_id}; only a person can")
-            base = old or new.model_copy(update={"source_bundle": OriginalCodeSpec(source_bundle={}).source_bundle, "allow_localhost": False})
-            # the authors' bundle, its licence, quarantined outputs, declared blockers: the user's
-            merged = base.model_copy(update={"entrypoints": new.entrypoints, "mappings": mappings})
+            base = old or new.model_copy(update={"source_bundle": OriginalCodeSpec(source_bundle={}).source_bundle, "allow_localhost": False,
+                                                 "blockers": []})
+            # the authors' bundle, its licence, quarantined outputs, declared blockers: the user's. The agent's blockers are
+            # suggestions, which change no verdict until a person accepts them.
+            merged = base.model_copy(update={"entrypoints": new.entrypoints, "mappings": mappings,
+                                             "suggested_blockers": _suggested_blockers(new, old, b)})
     elif data is None and b.spec is not None:
         b.rejected.append(f"{original_code.FILE} was deleted")
     stale = merged is not None and any(e.port_approved_by and original_code.port_problem(pkg, e) for e in merged.entrypoints)

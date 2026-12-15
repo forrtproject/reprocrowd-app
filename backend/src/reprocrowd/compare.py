@@ -195,6 +195,27 @@ def figure_problem(root: Path, file: str) -> str | None:
     return None
 
 
+def target_exponent(t: Target) -> int:
+    """The rounding exponent the paper printed a number target at (-2: two decimals); ``~80`` is read to the nearest 10."""
+    printed = parse_printed(t.printed if t.printed is not None else repr(t.expected))
+    if t.printed is not None:
+        return approximate_quantum(printed.token, t.comparator, printed.quantum)
+    return printed.quantum if t.decimals is None else -t.decimals
+
+
+def too_coarse(t: Target, out: OutputResult, exponent: int) -> str | None:
+    """Why a value the output declares known only to fewer decimals (a console print, a value derived from rounded cells) can't
+    be compared at ``exponent``; None if it can. Such a value is not comparable rather than a deviation: 0.26 says nothing about
+    whether 0.263 was reproduced."""
+    if out.decimals is None:
+        return None
+    shown = out.decimals - (2 if (t.unit or "").strip().lower() in _PERCENT and out.unit == "proportion" else 0)
+    if -shown <= exponent:
+        return None
+    return (f"The output gives the value to {shown} decimal{'' if shown == 1 else 's'}, the paper to {-exponent}: "
+            "not comparable at the printed precision.")
+
+
 def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, root: Path | None = None,
                    *, table_layout: TableCellsSelector | None = None) -> CompareRow:
     if t.type == "table":
@@ -243,12 +264,14 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
     if parse_num(t.expected) is None:
         return CompareRow(**base, status="unparsable", reproduced_text=_fmt(out.value))
     printed = parse_printed(t.printed if t.printed is not None else repr(t.expected))
-    exponent = printed.quantum if t.printed is not None or t.decimals is None else -t.decimals
-    if t.printed is not None and (approx := approximate_quantum(printed.token, t.comparator, exponent)) != exponent:
-        exponent = approx
-        if st.rounding == "reported":
-            base["note"] = f"{base['note']}; {_APPROX_NOTE}" if base["note"] else _APPROX_NOTE
+    exponent = target_exponent(t)
+    if t.printed is not None and t.comparator == "~" and exponent != printed.quantum and st.rounding == "reported":
+        base["note"] = f"{base['note']}; {_APPROX_NOTE}" if base["note"] else _APPROX_NOTE
     used_exponent = exponent if st.rounding == "reported" else -st.rounding
+    precision = "printed" if t.printed is not None else "explicit" if t.decimals is not None else "inferred"
+    if problem := too_coarse(t, out, used_exponent):
+        base["note"] = f"{out.note}; {problem}" if out.note else problem
+        return CompareRow(**base, status="unparsable", reproduced_text=_fmt(out.value), precision=precision, quantum=exponent)
     percent = (t.unit or "").strip().lower() in _PERCENT
     if percent:
         if out.unit == "proportion":
@@ -268,8 +291,7 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
         rounded = f"{down:f}" if down == up else f"{down:f} or {up:f} (tie)"
         suffix = "" if st.rounding == "reported" else f"; rounded to {st.rounding} decimals (setting)"
         observed = f"{rounded}  ({_fmt(out.value)}){suffix}"
-    return CompareRow(**base, status=status, deviation=_finite(dev), reproduced_text=observed,
-                      precision="printed" if t.printed is not None else "explicit" if t.decimals is not None else "inferred", quantum=exponent)
+    return CompareRow(**base, status=status, deviation=_finite(dev), reproduced_text=observed, precision=precision, quantum=exponent)
 
 
 

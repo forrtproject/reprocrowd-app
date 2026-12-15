@@ -84,7 +84,7 @@ export class LookupMappingsStep implements Step {
       const m = mappings.get(t.id);
       const warning = !m ? "Unmapped" : t.incompatible ? "Incompatible output" : !enabled.has(m.entrypoint) ? "Script disabled" :
         m.uses_shipped_intermediate ? "Shipped intermediate" : m.specification_status === "different" ? "Different specification" :
-        !m.confirmed_by && (m.author === "llm" || m.outputs_seen || ["table_cells", "categorical_predicate"].includes(m.kind)) ?
+        !m.confirmed_by && (m.author === "llm" || m.outputs_seen || ["table_cells", "categorical_predicate", "derived_value"].includes(m.kind)) ?
           "Needs review" : "";
       if (!warning) ready++;
       return `<div class="map-row"><div>

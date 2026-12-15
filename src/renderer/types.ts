@@ -407,10 +407,10 @@ export interface DescriptiveView { descriptive: DescriptiveSummary; stale: boole
 export type ProvenanceClass = "unmodified_author_code" | "technical_adaptation" | "code_correction" | "translated" | "reconstructed";
 export type BlockerCode = "no_author_code" | "unsupported_language" | "missing_runtime" | "missing_dependency" | "missing_input" |
   "private_data" | "license_restricted" | "entrypoint_failed" | "inaccessible_output" | "isolation_unavailable" |
-  "rds_requires_sandbox" | "unverified_extraction";
+  "rds_requires_sandbox" | "unverified_extraction" | "not_computed_by_code";
 export type RunnerKind = "r_script" | "r_markdown" | "python_script" | "stata_do" | "quarto" | "jupyter";
 export type ExtractionKind = "csv_cell" | "tsv_cell" | "csv_table" | "tsv_table" | "json_pointer" | "xlsx_cell" |
-  "xlsx_table" | "html_table" | "log_regex" | "rds_path" | "figure_file" | "table_cells" | "categorical_predicate";
+  "xlsx_table" | "html_table" | "log_regex" | "rds_path" | "figure_file" | "table_cells" | "categorical_predicate" | "derived_value";
 
 export interface SourceLicenseInfo {
   declared_license: string | null;
@@ -477,7 +477,9 @@ export interface Blocker {
   detail: string;
   entrypoint: string | null;
   target_ids: string[];
-  origin: "backend" | "declared";
+  origin: "backend" | "declared" | "assistant";
+  accepted_by?: string | null;
+  accepted_at?: string | null;
 }
 export interface OriginalCodeSpec {
   schema_version: "1.0";
@@ -488,6 +490,7 @@ export interface OriginalCodeSpec {
   quarantine_preexisting: string[];
   mappings: ExtractionMapping[];
   blockers: Blocker[];
+  suggested_blockers?: Blocker[];
   allow_localhost: boolean;
 }
 export interface ResultsSchema {
@@ -608,6 +611,8 @@ export interface ClaimVerdict {
   blocker_code: string | null;
   observed_raw: string | null;
   deviation: number | null;
+  derivation?: string | null;
+  suggested_blocker?: BlockerCode | null;
   figure_attestation: FigureAttestation | null;
 }
 export interface PackageVerdict {
@@ -633,6 +638,7 @@ export interface PackageVerdict {
   figures_pending_visual: number;
   provenance_counts: Record<string, number>;
   blockers: Blocker[];
+  suggested_blockers?: Blocker[];
   confined: boolean | null;
   claim_determinism_status: string | null;
   claims: ClaimVerdict[];

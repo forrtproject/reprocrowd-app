@@ -27,6 +27,7 @@ const PROVENANCE_LABELS: Record<ProvenanceClass, string> = {
 };
 const BLOCKER_LABELS: Record<string, string> = {
   no_author_code: "No author code",
+  not_computed_by_code: "Not computed by the authors' code",
   unsupported_language: "Unsupported language",
   missing_runtime: "Missing runtime",
   missing_dependency: "Missing package",

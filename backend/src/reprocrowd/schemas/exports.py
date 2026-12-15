@@ -60,6 +60,9 @@ class OutputResult(Model):
     value: OutputValue = Field(default=None, description="number/categorical targets; unrounded")
     table: list[list[OutputValue]] | None = Field(default=None, description="table targets; same layout as expected")
     unit: Literal["%", "proportion"] | None = Field(default=None, description="number targets reported in %: the scale of value")
+    decimals: int | None = Field(default=None, description="number targets: the value is known only to this many decimals (negative: to tens, "
+                                 "hundreds, …), e.g. a value printed to a console or derived from rounded cells. A printed target with "
+                                 "more decimals can't be compared with it")
     file: str | None = Field(default=None, description="figure targets: package-relative image path")
     step: str | None = Field(default=None, description="plan step that produced it")
     note: str | None = None

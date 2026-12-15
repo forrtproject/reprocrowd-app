@@ -169,6 +169,9 @@ export const pkg = {
   }),
   saveOriginalCode: (spec: OriginalCodeSpec) => data(pkg.put<OriginalCodeSpec>("/original-code", spec)),
   approvePort: (id: string, approval: PortApproval) => pkg.post<EntrypointSpec>(`/original-code/ports/${encodeURIComponent(id)}:approve`, approval),
+  /** Accept (declare) or dismiss one of the assistant's suggested blockers, as reviewed in this configuration. */
+  decideSuggestedBlocker: (index: number, action: "accept" | "dismiss", body: { expected_spec_sha256: string; accepted_by?: string }) =>
+    pkg.post<OriginalCodeSpec>(`/original-code/suggested-blockers/${index}:${action}`, body),
   freezeTargets: () => pkg.post<ResultsSchema>("/targets:freeze"),
   repairs: () => pkg.get<RepairsFile>("/repairs"),
   approveRepair: (id: string, approval: RepairApproval) => pkg.post<RepairPatch>(`/repairs/${encodeURIComponent(id)}:approve`, approval),

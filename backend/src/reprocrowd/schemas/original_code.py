@@ -16,7 +16,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal, get_args
 
-from pydantic import ConfigDict, Field, StrictBool, field_validator, model_validator
+from pydantic import AliasChoices, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 from ..numbers import parse_printed
 from .common import Model
@@ -28,7 +28,7 @@ ProvenanceClass = Literal["unmodified_author_code", "technical_adaptation", "cod
 BlockerCode = Literal[
     "no_author_code", "unsupported_language", "missing_runtime", "missing_dependency", "missing_input", "private_data",
     "license_restricted", "entrypoint_failed", "inaccessible_output", "isolation_unavailable", "rds_requires_sandbox",
-    "unverified_extraction",
+    "unverified_extraction", "not_computed_by_code",
 ]
 RunnerKind = Literal["r_script", "r_markdown", "python_script", "stata_do", "quarto", "jupyter"]
 
@@ -167,7 +167,9 @@ class EntrypointSpec(Model):
 # ---------- extraction ----------
 
 ExtractionKind = Literal["csv_cell", "tsv_cell", "csv_table", "tsv_table", "json_pointer", "xlsx_cell", "xlsx_table", "html_table",
-                         "log_regex", "rds_path", "figure_file", "table_cells", "categorical_predicate"]
+                         "log_regex", "rds_path", "figure_file", "table_cells", "categorical_predicate", "derived_value"]
+#: Kinds whose result a person must confirm even when a person wrote the mapping: they combine or judge several values.
+COMPOUND_KINDS: frozenset[str] = frozenset({"table_cells", "categorical_predicate", "derived_value"})
 
 
 class CellAddress(Model):
@@ -207,21 +209,125 @@ def predicate_number(token: str) -> Decimal:
     return parse_printed(text).value
 
 
+def anchored_line_regex(pattern: str) -> str:
+    """A regex that must match a whole log line: anchored at both ends, at most 4096 characters, and valid."""
+    body = re.sub(r"^\(\?[aiLmsux]+\)", "", pattern, count=1)
+    backslashes = len(body[:-1]) - len(body[:-1].rstrip("\\"))
+    anchored_end = (body.endswith("$") and backslashes % 2 == 0) or (body.endswith(("Z", "z")) and backslashes % 2 == 1)
+    if len(pattern) > 4096 or not body.startswith(("^", r"\A")) or not anchored_end:
+        raise ValueError("a log regex must be anchored at both ends (^…$)")
+    try:
+        re.compile(pattern)
+    except re.error as error:
+        raise ValueError(f"invalid log regex: {error}") from error
+    return pattern
+
+
+class LogAnchor(Model):
+    """A line that comes before the value: unique in the log, or its ``occurrence``-th match."""
+
+    pattern: str
+    occurrence: Annotated[int, Field(strict=True, ge=1)] | None = Field(default=None, description="1-based; required if the anchor matches more than one line")
+
+    @field_validator("pattern")
+    @classmethod
+    def _pattern(cls, value: str) -> str:
+        return anchored_line_regex(value)
+
+
+class LogRegexSelector(Model):
+    """A value printed in a text log. Without ``after``, ``pattern`` must match exactly one line. With ``after``, the value is the
+    first line after the anchor that matches ``pattern`` (within ``within_lines`` lines, if given)."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    pattern: str = Field(validation_alias=AliasChoices("pattern", "regex"), description="whole-line regex with one capture group or a group named 'value'")
+    after: LogAnchor | None = None
+    within_lines: Annotated[int, Field(strict=True, ge=1)] | None = Field(default=None, description="with after: search only this many lines after the anchor")
+
+    @field_validator("pattern")
+    @classmethod
+    def _pattern(cls, value: str) -> str:
+        anchored_line_regex(value)
+        compiled = re.compile(value)
+        if "value" not in compiled.groupindex and compiled.groups != 1:
+            raise ValueError("a log regex must have one capture group or a group named 'value'")
+        return value
+
+    @model_validator(mode="after")
+    def _scope(self):
+        if self.within_lines is not None and self.after is None:
+            raise ValueError("within_lines needs an after anchor")
+        return self
+
+
+class ConsoleSelection(LogRegexSelector):
+    """A number printed to a console or log by the mapping's entrypoint, as an operand: a ``log_regex`` selection in
+    ``artifact_relpath`` (default: the step's own stdout.log). Its rounding to the printed decimals, or a printed bound such as
+    ``< 2.2e-16``, is carried into the decision."""
+
+    artifact_relpath: str = Field(default="stdout.log", description="the log the entrypoint wrote, relative to its artifacts")
+
+    @field_validator("artifact_relpath")
+    @classmethod
+    def _artifact(cls, v: str) -> str:
+        return safe_relative(v)
+
+
+class CombinationTerm(Model):
+    """One operand of a linear combination: ``weight`` × a cell of the mapping's table or a console value, or × its absolute
+    value."""
+
+    cell: CellAddress | None = None
+    console: ConsoleSelection | None = None
+    weight: str = Field(default="1", description="an exact decimal string, e.g. \"-1\" or \"2\"")
+    abs: StrictBool = False
+
+    @field_validator("weight")
+    @classmethod
+    def _weight(cls, value: str) -> str:
+        predicate_number(value)
+        return value
+
+    @model_validator(mode="after")
+    def _one_source(self):
+        if (self.cell is None) == (self.console is None):
+            raise ValueError("a term reads either a cell or a console value")
+        return self
+
+
+class LinearCombination(Model):
+    """Σ weight × operand (or × |operand|) over cells of the mapping's one table and console values, computed exactly; ``abs``
+    takes the absolute value of the sum (|a − b|). It keeps the fewest decimals any of its operands shows."""
+
+    terms: list[CombinationTerm] = Field(min_length=1, max_length=8)
+    abs: StrictBool = False
+
+
+class ConsoleOperand(Model):
+    """A predicate operand printed to a console or log: ``{"console": {"pattern": …, "after": …}}``."""
+
+    console: ConsoleSelection
+
+
+Operand = CellAddress | LinearCombination | ConsoleOperand
+
+
 class PredicateCondition(Model):
-    left: CellAddress
+    left: Operand
     op: Literal["<", "<=", "=", ">=", ">"]
-    right: CellAddress | str = Field(description="another cell or an exact decimal string")
+    right: Operand | str = Field(description="another cell, a console value, a linear combination, or an exact decimal string")
 
     @field_validator("right")
     @classmethod
-    def _valid_constant(cls, value: CellAddress | str) -> CellAddress | str:
+    def _valid_constant(cls, value: Operand | str) -> Operand | str:
         if isinstance(value, str):
             predicate_number(value)
         return value
 
 
 class CategoricalPredicateSelector(DelimitedSelector):
-    conditions: list[PredicateCondition] = Field(min_length=1, max_length=8)
+    conditions: list[PredicateCondition] = Field(min_length=1, max_length=16)
     when_true: str
     when_false: str
 
@@ -231,6 +337,30 @@ class CategoricalPredicateSelector(DelimitedSelector):
         if not yes or not no or yes == no:
             raise ValueError("outcome labels must be nonempty and distinct")
         return self
+
+
+class DerivedValueSelector(DelimitedSelector):
+    """A number target computed from cells of one table and console values: Σ weight × operand (or × |operand|), exactly, with
+    the fewest decimals any of the operands shows; ``abs`` takes the absolute value of the sum."""
+
+    terms: list[CombinationTerm] = Field(min_length=1, max_length=8)
+    abs: StrictBool = False
+
+
+def console_selections(kind: str, selector: dict[str, Any]) -> list[ConsoleSelection]:
+    """Every console value a compound mapping reads, in order. Raises ValueError for an invalid selector."""
+    if kind == "derived_value":
+        return [t.console for t in DerivedValueSelector.model_validate(selector).terms if t.console is not None]
+    if kind != "categorical_predicate":
+        return []
+    found: list[ConsoleSelection] = []
+    for c in CategoricalPredicateSelector.model_validate(selector).conditions:
+        for side in (c.left, c.right):
+            if isinstance(side, ConsoleOperand):
+                found.append(side.console)
+            elif isinstance(side, LinearCombination):
+                found += [t.console for t in side.terms if t.console is not None]
+    return found
 
 
 class ExtractionMapping(Model):
@@ -270,21 +400,47 @@ class ExtractionMapping(Model):
 
     @model_validator(mode="after")
     def _selector_and_specification(self):
-        if self.kind == "table_cells":
-            TableCellsSelector.model_validate(self.selector)
-        elif self.kind == "categorical_predicate":
-            CategoricalPredicateSelector.model_validate(self.selector)
+        if self.kind in SELECTOR_MODELS:
+            SELECTOR_MODELS[self.kind].model_validate(self.selector)
         if self.specification_status == "different" and not (self.specification_note or "").strip():
             raise ValueError(f"{self.target_id}: a different specification needs a specification_note")
         return self
 
 
+def console_artifacts(mapping: ExtractionMapping) -> list[str]:
+    """The logs a compound mapping's console operands read (none for an invalid selector, which the extraction reports)."""
+    try:
+        return sorted({x.artifact_relpath for x in console_selections(mapping.kind, mapping.selector)})
+    except ValueError:
+        return []
+
+
+SELECTOR_MODELS: dict[str, type[Model]] = {"table_cells": TableCellsSelector, "categorical_predicate": CategoricalPredicateSelector,
+                                           "derived_value": DerivedValueSelector, "log_regex": LogRegexSelector}
+
+
 class Blocker(Model):
+    """Why claims can't be checked. ``declared``: by a person; ``backend``: the server's own checks; ``assistant``: suggested by the
+    coding assistant and not yet accepted by a person (in ``suggested_blockers``, where it changes no verdict)."""
+
+    model_config = ConfigDict(json_schema_extra={
+        "if": {"required": ["code"], "properties": {"code": {"const": "not_computed_by_code"}}},
+        "then": {"required": ["target_ids"], "properties": {"target_ids": {"minItems": 1}}},
+    })
+
     code: BlockerCode
     detail: str
     entrypoint: str | None = None
     target_ids: list[str] = Field(default_factory=list)
-    origin: Literal["backend", "declared"] = "declared"
+    origin: Literal["backend", "declared", "assistant"] = "declared"
+    accepted_by: str | None = Field(default=None, description="set by the server: the person who accepted the assistant's suggestion")
+    accepted_at: datetime | None = Field(default=None, description="set by the server")
+
+    @model_validator(mode="after")
+    def _scoped(self):
+        if self.code == "not_computed_by_code" and not self.target_ids:
+            raise ValueError("a not_computed_by_code blocker must name its targets")
+        return self
 
 
 class OriginalCodeSpec(Model):
@@ -297,7 +453,8 @@ class OriginalCodeSpec(Model):
     entrypoints: list[EntrypointSpec] = Field(default_factory=list)
     quarantine_preexisting: list[str] = Field(default_factory=list, description="package-relative paths of author outputs shipped with the code; never staged")
     mappings: list[ExtractionMapping] = Field(default_factory=list)
-    blockers: list[Blocker] = Field(default_factory=list)
+    blockers: list[Blocker] = Field(default_factory=list, description="declared by a person: they stop the claims they cover at tier 2")
+    suggested_blockers: list[Blocker] = Field(default_factory=list, description="suggested by the assistant and not yet accepted: they change no claim's tier")
     allow_localhost: bool = False
 
     @field_validator("author_root")
@@ -494,6 +651,9 @@ class ClaimVerdict(Model):
     blocker_code: str | None = Field(default=None, description="unverifiable claims: why, as a code")
     observed_raw: str | None = Field(default=None, description="value from the authors' output or a label computed by a reviewed predicate")
     deviation: float | None = Field(default=None, description="% deviation from the printed value, whatever the status")
+    derivation: str | None = Field(default=None, description="derived_value claims: the arithmetic on the authors' output that gave the value")
+    suggested_blocker: BlockerCode | None = Field(default=None, description="unverifiable claims: the code of an assistant's suggested blocker "
+                                                  "that covers the claim and that no person has accepted; it changes nothing")
     figure_attestation: FigureAttestation | None = None
 
 
@@ -530,6 +690,7 @@ class PackageVerdict(Model):
     figures_pending_visual: int = 0
     provenance_counts: dict[str, int] = Field(default_factory=dict)
     blockers: list[Blocker] = Field(default_factory=list)
+    suggested_blockers: list[Blocker] = Field(default_factory=list, description="the assistant's suggestions no person has accepted; they change no claim")
     confined: bool | None = Field(default=None, description="every step of the run was confined by an OS sandbox; null: no run")
     claim_determinism_status: str | None = None
     claims: list[ClaimVerdict] = Field(default_factory=list)

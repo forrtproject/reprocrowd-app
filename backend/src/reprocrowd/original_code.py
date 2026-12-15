@@ -17,7 +17,7 @@ from .schemas.common import now
 from .schemas.exports import ResultsSchema
 from .schemas.jobs import DeterminismCheck, DeterminismDiff
 from .schemas.manifest import Manifest, OtherMeta, Resource
-from .schemas.original_code import EntrypointSpec, ExtractionMapping, OriginalCodeSpec, SourceBundle, TableCellsSelector, safe_relative
+from .schemas.original_code import Blocker, EntrypointSpec, ExtractionMapping, OriginalCodeSpec, SourceBundle, TableCellsSelector, safe_relative
 
 FILE = "original_code.json"
 RESOURCE = "original-code"
@@ -28,7 +28,7 @@ def claim_determinism(extractions: list[list[dict]], runs: int) -> DeterminismCh
         return None
     claims = []
     for entries in extractions:
-        claims.append({e["target_id"]: {key: e.get(key) for key in ("value", "table", "raw_token", "unit", "figure_sha256", "operand_values", "copied_from_workspace")}
+        claims.append({e["target_id"]: {key: e.get(key) for key in ("value", "table", "raw_token", "decimals", "unit", "figure_sha256", "operand_values", "copied_from_workspace")}
                        for e in entries if e["ok"]})
     if len(claims) < 2 or not (claims[0] or claims[1]):
         return DeterminismCheck(runs=runs, status="failed", summary="No extracted claims could be compared across two runs.")
@@ -259,6 +259,22 @@ def _write(pkg: Package, spec: OriginalCodeSpec) -> None:
         pkg.write_json(m, RESOURCE, FILE, spec, schema=RESOURCE, meta=OtherMeta(kind="curation", added_at=now()))
 
 
+def known_targets(pkg: Package, frozen: ResultsSchema | None) -> set[str]:
+    """Targets a configuration may name: the frozen ones (disabled included), or before freezing the curated ones."""
+    return ({t.id for t in frozen.results} | set(frozen.disabled_targets) if frozen else
+            {t.id for t, _ in Curation(pkg, "targets").effective()})
+
+
+def mapping_reference_errors(x: ExtractionMapping, entrypoints: set[str], targets: set[str]) -> list[str]:
+    return ([f"mapping {x.target_id}: no entrypoint {x.entrypoint!r}"] if x.entrypoint not in entrypoints else []) + (
+        [f"mapping: no target {x.target_id!r}"] if x.target_id not in targets else [])
+
+
+def blocker_reference_errors(b: Blocker, entrypoints: set[str], targets: set[str]) -> list[str]:
+    return ([f"blocker {b.code}: no entrypoint {b.entrypoint!r}"] if b.entrypoint is not None and b.entrypoint not in entrypoints else []) + [
+        f"blocker {b.code}: no target {t!r}" for t in b.target_ids if t not in targets]
+
+
 def _reference_errors(pkg: Package, spec: OriginalCodeSpec, staged: dict[str, str], targets: set[str]) -> list[str]:
     m = pkg.load()
     used = {r.path for r in used_inputs(m)}
@@ -276,14 +292,9 @@ def _reference_errors(pkg: Package, spec: OriginalCodeSpec, staged: dict[str, st
         errors += [f"{e.id}: depends_on: no entrypoint {d!r}" for d in e.depends_on if d not in ids]
         errors += [f"{e.id}: produces_targets: no target {t!r}" for t in e.produces_targets if t not in targets]
     for x in spec.mappings:
-        if x.entrypoint not in ids:
-            errors.append(f"mapping {x.target_id}: no entrypoint {x.entrypoint!r}")
-        if x.target_id not in targets:
-            errors.append(f"mapping: no target {x.target_id!r}")
-    for b in spec.blockers:
-        if b.entrypoint is not None and b.entrypoint not in ids:
-            errors.append(f"blocker {b.code}: no entrypoint {b.entrypoint!r}")
-        errors += [f"blocker {b.code}: no target {t!r}" for t in b.target_ids if t not in targets]
+        errors += mapping_reference_errors(x, ids, targets)
+    for b in [*spec.blockers, *spec.suggested_blockers]:
+        errors += blocker_reference_errors(b, ids, targets)
     if not errors and (cycle := find_cycle(spec.entrypoints)):
         errors.append(f"depends_on: cycle {' → '.join(cycle)}")
     return errors
@@ -312,13 +323,18 @@ def _complete(x: ExtractionMapping, old: ExtractionMapping | None, frozen_sha: s
 def _without_deleted_targets(spec: OriginalCodeSpec, frozen: ResultsSchema) -> OriginalCodeSpec:
     """Retain disabled targets for re-enabling. Never widen a targeted blocker to the whole package."""
     known = {t.id for t in frozen.results} | set(frozen.disabled_targets)
-    blockers = []
-    for b in spec.blockers:
-        remaining = [t for t in b.target_ids if t in known]
-        if remaining or not b.target_ids:
-            blockers.append(b.model_copy(update={"target_ids": remaining}))
+
+    def kept(blockers: list[Blocker]) -> list[Blocker]:
+        out = []
+        for b in blockers:
+            remaining = [t for t in b.target_ids if t in known]
+            if remaining or not b.target_ids:
+                out.append(b.model_copy(update={"target_ids": remaining}))
+        return out
+
     return spec.model_copy(update={
-        "blockers": blockers,
+        "blockers": kept(spec.blockers),
+        "suggested_blockers": kept(spec.suggested_blockers),
         "entrypoints": [e.model_copy(update={"produces_targets": [t for t in e.produces_targets if t in known]}) for e in spec.entrypoints],
         "mappings": [x for x in spec.mappings if x.target_id in known],
     })
@@ -351,6 +367,52 @@ def save_mapping(pkg: Package, target: str, mapping: ExtractionMapping | str | N
         return save_spec(pkg, spec.model_copy(update={"mappings": mappings}))
 
 
+def blocker_key(b: Blocker) -> tuple:
+    """What a blocker says, without who said it."""
+    return b.code, b.detail, b.entrypoint, tuple(b.target_ids)
+
+
+def _declared(b: Blocker, stored: list[Blocker]) -> Blocker:
+    """A person's blocker. It keeps a recorded acceptance only while it is the blocker that was accepted."""
+    accepted = next((o for o in stored if blocker_key(o) == blocker_key(b) and o.accepted_by and
+                     (o.accepted_by, o.accepted_at) == (b.accepted_by, b.accepted_at)), None)
+    return b.model_copy(update={"origin": "declared", "accepted_by": accepted.accepted_by if accepted else None,
+                                "accepted_at": accepted.accepted_at if accepted else None})
+
+
+def _suggestions(blockers: list[Blocker]) -> list[Blocker]:
+    """Unaccepted suggestions, once each."""
+    out: dict[tuple, Blocker] = {}
+    for b in blockers:
+        out.setdefault(blocker_key(b), b.model_copy(update={"origin": "assistant", "accepted_by": None, "accepted_at": None}))
+    return list(out.values())
+
+
+def decide_suggested_blocker(pkg: Package, index: int, *, expected_spec_sha256: str, accepted_by: str | None) -> OriginalCodeSpec:
+    """A person accepts the suggestion (it becomes a declared blocker, which stops the claims it covers) or, without
+    ``accepted_by``, dismisses it. ``index`` counts suggested_blockers from 0; the hash makes sure it is the one reviewed."""
+    from . import jobs
+
+    require_track(pkg)
+    jobs.ensure_idle(pkg)
+    if accepted_by is not None and not accepted_by.strip():
+        raise invalid("schema_invalid", "accepted_by must name who accepts the blocker")
+    with pkg.locked():
+        if file_digest(pkg, FILE) != expected_spec_sha256:
+            raise conflict("mapping_stale", "The configuration changed. Reload it and review the suggestion again.")
+        spec = get_spec(pkg)
+        if not 0 <= index < len(spec.suggested_blockers):
+            raise not_found("suggested_blocker", str(index))
+        chosen = spec.suggested_blockers[index]
+        rest = spec.suggested_blockers[:index] + spec.suggested_blockers[index + 1:]
+        blockers = list(spec.blockers)
+        if accepted_by is not None and all(blocker_key(b) != blocker_key(chosen) for b in blockers):
+            blockers.append(chosen.model_copy(update={"origin": "declared", "accepted_by": accepted_by.strip(), "accepted_at": now()}))
+        spec = spec.model_copy(update={"blockers": blockers, "suggested_blockers": rest})
+        _write(pkg, spec)
+        return spec
+
+
 def save_spec(pkg: Package, spec: OriginalCodeSpec, *, within_job: bool = False) -> OriginalCodeSpec:
     """``within_job``: called by the package's own running job (the assistant), which may not freeze the targets."""
     from . import jobs, repairs
@@ -361,8 +423,7 @@ def save_spec(pkg: Package, spec: OriginalCodeSpec, *, within_job: bool = False)
     with pkg.locked():
         staged = staging_map(pkg, spec)
         frozen = load_frozen(pkg)
-        known = ({t.id for t in frozen.results} | set(frozen.disabled_targets) if frozen else
-                 {t.id for t, _ in Curation(pkg, "targets").effective()})
+        known = known_targets(pkg, frozen)
         # before anything is written: a refused save doesn't freeze the targets either
         errors = _reference_errors(pkg, spec, staged, known)
         if errors:
@@ -378,7 +439,9 @@ def save_spec(pkg: Package, spec: OriginalCodeSpec, *, within_job: bool = False)
             "source_bundle": bundle,
             "entrypoints": [_complete_port(pkg, e, old_entrypoints.get(e.id)) for e in spec.entrypoints],
             "mappings": [_complete(x, old.get(x.target_id), frozen_sha) for x in spec.mappings],
-            "blockers": [b.model_copy(update={"origin": "declared"}) for b in spec.blockers],  # only the backend's own checks count as its own
+            # only the backend's own checks count as its own; only the server records an acceptance
+            "blockers": [_declared(b, before.blockers if before else []) for b in spec.blockers],
+            "suggested_blockers": _suggestions(spec.suggested_blockers),
         })
         _write(pkg, spec)
         if ported_paths(spec) or ported_paths(before):

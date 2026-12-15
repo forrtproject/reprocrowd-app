@@ -810,6 +810,25 @@ def approve_port(pkg: Pkg, entrypoint: str, body: M.PortApproval):
     return original_code.approve_port(pkg, entrypoint, **body.model_dump())
 
 
+@api.post("/packages/{pkg}/original-code/suggested-blockers/{index}:accept", tags=["original-code"], response_model=OriginalCodeSpec,
+          summary="Accept a blocker the assistant suggested",
+          description="Moves `suggested_blockers[index]` (counted from 0) to `blockers`, as declared by `accepted_by`. A declared blocker "
+                      "stops the claims it covers at tier 2 of the verdict. Refused with 409 `mapping_stale` if original_code.json is no "
+                      "longer the one reviewed (`expected_spec_sha256`).",
+          responses=errors("track_mismatch", "not_found", "schema_invalid", "mapping_stale", "job_running"))
+def accept_suggested_blocker(pkg: Pkg, index: int, body: M.BlockerAcceptance):
+    return original_code.decide_suggested_blocker(pkg, index, expected_spec_sha256=body.expected_spec_sha256, accepted_by=body.accepted_by)
+
+
+@api.post("/packages/{pkg}/original-code/suggested-blockers/{index}:dismiss", tags=["original-code"], response_model=OriginalCodeSpec,
+          summary="Dismiss a blocker the assistant suggested",
+          description="Removes `suggested_blockers[index]` (counted from 0). Refused with 409 `mapping_stale` if original_code.json is no "
+                      "longer the one reviewed (`expected_spec_sha256`).",
+          responses=errors("track_mismatch", "not_found", "mapping_stale", "job_running"))
+def dismiss_suggested_blocker(pkg: Pkg, index: int, body: M.BlockerDismissal):
+    return original_code.decide_suggested_blocker(pkg, index, expected_spec_sha256=body.expected_spec_sha256, accepted_by=None)
+
+
 @api.get("/packages/{pkg}/repairs", tags=["original-code"], response_model=RepairsFile, summary="Repairs of author code",
          description="Local to this machine: repairs quote the authors' code and are never archived. Open proposals carry the composed "
                      "fingerprint as it is now.",
