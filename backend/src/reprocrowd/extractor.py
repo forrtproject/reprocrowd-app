@@ -412,7 +412,9 @@ def _compound_table(data: bytes, selector: TableCellsSelector | CategoricalPredi
             x = predicate_number(token)
         except ValueError as error:
             raise _ExtractionError("invalid_predicate_operand", str(error)) from error
-        if derived:  # a derived value counts a cell as rounded to the decimals it shows; a predicate takes it as written
+        if derived and re.search(r"[.eE]", token):
+            # a derived value counts a decimal cell as rounded to the decimals it shows; an integer cell (a count) and
+            # every cell of a predicate are taken as written
             return _Operand(*_rounded(parse_printed(token)), token, x)
         return _Operand(x, x, token, x)
 

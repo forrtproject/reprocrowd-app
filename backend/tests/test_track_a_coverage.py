@@ -598,3 +598,10 @@ def test_the_cli_decides_a_suggestion_only_against_the_listed_hash(monkeypatch):
     assert runner.invoke(cli.app, ["original-code", "dismiss-blocker", "p", "3", "--spec-sha256", "sha256:" + "b" * 64]).exit_code == 0
     assert posted == [("/packages/p/original-code/suggested-blockers/0:accept", {"expected_spec_sha256": sha, "accepted_by": "LW"}),
                       ("/packages/p/original-code/suggested-blockers/3:dismiss", {"expected_spec_sha256": "sha256:" + "b" * 64})]
+
+
+def test_integer_cells_of_a_derived_value_are_counts_taken_as_written(tmp_path):
+    (tmp_path / "n.csv").write_text("term,n\nwave1,578\nwave2,578\n")
+    o = extract({"artifact_relpath": "n.csv", "kind": "derived_value",
+                 "selector": {"terms": [{"cell": {"row": "wave1", "col": "n"}}, {"cell": {"row": "wave2", "col": "n"}}]}}, tmp_path)
+    assert o.ok and o.value == 1156 and o.interval is None  # exact: compared as a point
