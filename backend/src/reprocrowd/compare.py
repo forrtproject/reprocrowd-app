@@ -270,7 +270,7 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
     used_exponent = exponent if st.rounding == "reported" else -st.rounding
     precision = "printed" if t.printed is not None else "explicit" if t.decimals is not None else "inferred"
     if problem := too_coarse(t, out, used_exponent):
-        base["note"] = f"{out.note}; {problem}" if out.note else problem
+        base["note"] = f"{base['note']}; {problem}" if base["note"] else problem
         return CompareRow(**base, status="unparsable", reproduced_text=_fmt(out.value), precision=precision, quantum=exponent)
     percent = (t.unit or "").strip().lower() in _PERCENT
     if percent:

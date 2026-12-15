@@ -19,7 +19,7 @@ import zipfile
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
-from decimal import Decimal, localcontext
+from decimal import ROUND_CEILING, Decimal, localcontext
 from functools import lru_cache
 from pathlib import Path, PureWindowsPath
 from typing import Any
@@ -280,7 +280,7 @@ _PREDICATE_OPS = {"<": operator.lt, "<=": operator.le, "=": operator.eq, ">=": o
 
 def _shown_decimals(token: str) -> int:
     """Decimals a plain number token shows: "0.26" → 2, "578" → 0, "1e+05" → -5."""
-    return -parse_printed(token.strip()).quantum
+    return -parse_printed(token.strip()).quantum  # also "1,250.50" → 2
 
 
 _INF = Decimal("Infinity")
@@ -350,7 +350,9 @@ def _combine(read: Callable[[CombinationTerm], _Operand], terms: Sequence[Combin
             total = None if total is None or o.value is None else total + weight * (abs(o.value) if term.abs else o.value)
             parts.append(f"{term.weight}×{f'|{o.text}|' if term.abs else o.text}")
             if o.decimals is not None:
-                decimals = o.decimals if decimals is None else min(decimals, o.decimals)
+                # a weight above 1 scales the rounding error too: 10 × a value shown to 2 decimals is known to about 1
+                shown = o.decimals - (int(abs(weight).log10().to_integral_value(rounding=ROUND_CEILING)) if abs(weight) > 1 else 0)
+                decimals = shown if decimals is None else min(decimals, shown)
         if absolute:
             lo, hi = _abs(lo, hi)
             total = None if total is None else abs(total)

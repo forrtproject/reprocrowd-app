@@ -204,7 +204,7 @@ class TableCellsSelector(DelimitedSelector):
 
 def predicate_number(token: str) -> Decimal:
     text = token.strip()
-    if not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", text):
+    if not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+|[1-9][0-9]{0,2}(?:,[0-9]{3})+(?:\.[0-9]*)?)(?:[eE][+-]?[0-9]+)?", text):
         raise ValueError("a predicate operand must be a plain finite number")
     return parse_printed(text).value
 

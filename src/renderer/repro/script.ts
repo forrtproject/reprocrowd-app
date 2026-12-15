@@ -405,7 +405,12 @@ export class OriginalCodeStep implements Step {
   private async decideSuggestion(index: number, action: "accept" | "dismiss") {
     const shown = this.spec?.suggested_blockers?.[index];
     if (!shown) return;
-    let reviewer: string | undefined;
+    if (this.draft !== undefined) {
+      // the decision rewrites original_code.json: a later Save of the older draft would undo it
+      await this.w.busy("original-code", "Checking configuration", async () => { throw new Error("Save or discard the unsaved configuration edits first."); });
+      return;
+    }
+    let reviewer = "";
     if (action === "accept") {
       const decision = await reviewDecision("Accept suggested blocker", blockersHtml([shown]), [["accept", "Declare blocker"]]);
       if (!decision) return;
@@ -417,7 +422,8 @@ export class OriginalCodeStep implements Step {
       const key = (b: Blocker) => JSON.stringify([b.code, b.detail, b.entrypoint, b.target_ids]);
       const current = review.spec?.suggested_blockers?.findIndex((b) => key(b) === key(shown)) ?? -1;
       if (current < 0 || !review.spec_sha256) throw new Error("The suggestion changed. Review it again.");
-      this.spec = await pkg.decideSuggestedBlocker(current, action, { expected_spec_sha256: review.spec_sha256, ...(reviewer ? { accepted_by: reviewer } : {}) });
+      const expected_spec_sha256 = review.spec_sha256;
+      this.spec = await pkg.decideSuggestedBlocker(current, action === "accept" ? { action, expected_spec_sha256, accepted_by: reviewer } : { action, expected_spec_sha256 });
     });
   }
 

@@ -428,3 +428,32 @@ def test_a_dropped_mapping_the_agent_confirmed_is_still_a_violation(confined, as
     bad = mapping(artifact_relpath="stdout.log", kind="log_regex", selector={"pattern": "^(x"}, confirmed_by="agent")
     edit = f"s = json.loads(Path('original_code.json').read_text())\ns['mappings'] = [{bad!r}]\nPath('original_code.json').write_text(json.dumps(s))"
     refused(assist(edit), "confirmed the mapping of T001")
+
+
+def test_a_weight_above_one_scales_the_rounding_error(tmp_path):
+    # 1.17 is shown to 2 decimals; ten times it is known only to about 0.05, so to 1 decimal
+    assert derived(tmp_path, terms=[term("hum", weight="10")]).decimals == 1
+    assert derived(tmp_path, terms=[term("hum", weight="0.5")]).decimals == 2
+
+
+def test_a_grouped_console_number_keeps_its_decimals(tmp_path):
+    (tmp_path / "out.log").write_text("[1] 1,250.50\n")
+    o = extract({"artifact_relpath": "out.log", "kind": "log_regex", "selector": {"pattern": r"^\[1\] ([0-9,.]+)$"}}, tmp_path)
+    assert (o.ok, o.value, o.decimals) == (True, 1250.5, 2)
+
+
+def test_the_cli_decides_a_suggestion_only_against_the_listed_hash(monkeypatch):
+    from typer.testing import CliRunner
+    from reprocrowd import cli
+    sha = "sha256:" + "a" * 64
+    review = {"spec": {"suggested_blockers": [{"code": "not_computed_by_code", "detail": "no ICC", "target_ids": ["T021"]}]}, "spec_sha256": sha}
+    posted = []
+    monkeypatch.setattr(cli, "call", lambda method, path, body=None, **kw: review if method == "GET" else posted.append((path, body)) or {})
+    runner = CliRunner()
+    listing = runner.invoke(cli.app, ["original-code", "suggested-blockers", "p"])
+    assert listing.exit_code == 0 and "[0] not_computed_by_code (T021): no ICC" in listing.stdout and sha in listing.stdout
+    assert runner.invoke(cli.app, ["original-code", "accept-blocker", "p", "0", "--by", "LW"]).exit_code != 0  # the hash is required
+    assert runner.invoke(cli.app, ["original-code", "accept-blocker", "p", "0", "--by", "LW", "--spec-sha256", sha]).exit_code == 0
+    assert runner.invoke(cli.app, ["original-code", "dismiss-blocker", "p", "3", "--spec-sha256", "sha256:" + "b" * 64]).exit_code == 0
+    assert posted == [("/packages/p/original-code/suggested-blockers/0:accept", {"expected_spec_sha256": sha, "accepted_by": "LW"}),
+                      ("/packages/p/original-code/suggested-blockers/3:dismiss", {"expected_spec_sha256": "sha256:" + "b" * 64})]

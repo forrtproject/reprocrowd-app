@@ -761,28 +761,26 @@ def original_code_suggested_blockers(pkg: str):
     typer.echo(f"{len(suggested)} suggested; original_code.json {review.get('spec_sha256')}")
 
 
-def _decide_blocker(pkg: str, index: int, spec_sha256: Optional[str], action: str, body: dict[str, Any]) -> None:
+def _decide_blocker(pkg: str, index: int, spec_sha256: str, action: str, body: dict[str, Any]) -> None:
     review = call("GET", f"/packages/{pkg}/original-code/mappings")
     suggested = (review.get("spec") or {}).get("suggested_blockers") or []
-    if spec_sha256 is None:
-        if not 0 <= index < len(suggested):
-            raise typer.BadParameter(f"there is no suggested blocker {index}", param_hint="INDEX")
+    if review.get("spec_sha256") == spec_sha256 and 0 <= index < len(suggested):
         typer.echo(f"{action}: {_blocker_line(index, suggested[index])}", err=True)
-    expected = spec_sha256 or review.get("spec_sha256")
-    out(call("POST", f"/packages/{pkg}/original-code/suggested-blockers/{index}:{action}", {"expected_spec_sha256": expected, **body}))
+    # the server refuses (409 mapping_stale) unless original_code.json is still the one listed, so an index can't shift
+    out(call("POST", f"/packages/{pkg}/original-code/suggested-blockers/{index}:{action}", {"expected_spec_sha256": spec_sha256, **body}))
 
 
 @oc.command("accept-blocker")
 def original_code_accept_blocker(pkg: str, index: int = typer.Argument(..., help="as listed by suggested-blockers, from 0"),
                                  by: str = typer.Option(..., "--by", help="who takes responsibility for declaring it"),
-                                 spec_sha256: Optional[str] = typer.Option(None, help="hash of original_code.json as reviewed; default: the current one")):
+                                 spec_sha256: str = typer.Option(..., help="hash of original_code.json as listed by suggested-blockers")):
     """Accept a blocker the assistant suggested: it becomes a declared blocker, which stops the claims it covers."""
     _decide_blocker(pkg, index, spec_sha256, "accept", {"accepted_by": by})
 
 
 @oc.command("dismiss-blocker")
 def original_code_dismiss_blocker(pkg: str, index: int = typer.Argument(..., help="as listed by suggested-blockers, from 0"),
-                                  spec_sha256: Optional[str] = typer.Option(None, help="hash of original_code.json as reviewed; default: the current one")):
+                                  spec_sha256: str = typer.Option(..., help="hash of original_code.json as listed by suggested-blockers")):
     """Dismiss a blocker the assistant suggested."""
     _decide_blocker(pkg, index, spec_sha256, "dismiss", {})
 
