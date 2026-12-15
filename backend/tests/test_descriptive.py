@@ -6,6 +6,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 from typer.testing import CliRunner
 
 from reprocrowd import cli, descriptive, report, zenodo
@@ -1198,5 +1199,5 @@ def test_descriptive_budget_settings(client, tmp_path):
     assert client.post(p + "/descriptive:preview", json={"paper_budget": 10}).status_code == 422
     too_big = tmp_path / "too-big.toml"
     too_big.write_text("[descriptive]\npaper_budget = 6000000\n")
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError, match="paper_budget|descriptive_paper_budget"):
         load_settings(too_big)
