@@ -621,7 +621,8 @@ def test_section_prioritization_under_paper_budget(client, tmp_path, monkeypatch
     prompt = pv.json()["prompt"]
     assert "Materials and Methods" in prompt and "primary logistic regression model" in prompt
     assert "Results" in prompt and "adjusted OR = 0.42" in prompt
-    assert "Background filler sentence" not in prompt
+    # the Introduction gets only the leftover budget, cut at a sentence boundary
+    assert "Background filler sentence number 59 " not in prompt and "remainder of section omitted (budget)" in prompt
     assert "Reference entry number" not in prompt
 
     # Also check coverage callout wording when ONLY the paper is excerpted (no scripts omitted): must NOT claim "uninspected script".
@@ -1111,6 +1112,18 @@ def test_small_supplement_kept_when_titled_methods_overflow(client, tmp_path):
     assert "Methods sentence number 0 " in prompt and "remainder of section omitted (budget)" in prompt
 
 
+def test_a_section_is_cut_at_a_sentence_even_when_little_budget_is_left(client, tmp_path):
+    """The last section that doesn't fit gets the leftover budget, however small, cut at a sentence boundary."""
+    _, _, p = _create_track_a_fixture_pkg(client, tmp_path, "small-rest", add_paper=False)
+    results = " ".join(f"Results sentence number {i:02d} reports one estimate of the main model." for i in range(55))
+    discussion = " ".join(f"Discussion sentence {i:02d} interprets the estimate." for i in range(60))
+    _add_jats(client, p, tmp_path / "article.jats.xml", f"<sec id='s1'><title>Results</title><p>{results}</p></sec>"
+              f"<sec id='s2'><title>Discussion</title><p>{discussion}</p></sec>")
+    prompt = client.post(p + "/descriptive:preview", json={"paper_budget": 6_000}).json()["prompt"]
+    assert "Results sentence number 54 " in prompt
+    assert "Discussion sentence 00 " in prompt and "Discussion sentence 59 " not in prompt
+
+
 def test_plain_text_fallback_keeps_small_files_whole(client, tmp_path):
     _, _, p = _create_track_a_fixture_pkg(client, tmp_path, "md-budget", add_paper=False)
     big, small = tmp_path / "paper.md", tmp_path / "supplement.md"
@@ -1164,3 +1177,7 @@ def test_descriptive_budget_settings(client, tmp_path):
     assert client.get("/v1/descriptive-budgets").json() == {"paper": 400_000, "code": 200_000, "script": 80_000}
     _, _, p = _create_track_a_fixture_pkg(client, tmp_path, "budget-limits")
     assert client.post(p + "/descriptive:preview", json={"paper_budget": 10}).status_code == 422
+    too_big = tmp_path / "too-big.toml"
+    too_big.write_text("[descriptive]\npaper_budget = 6000000\n")
+    with pytest.raises(Exception):
+        load_settings(too_big)

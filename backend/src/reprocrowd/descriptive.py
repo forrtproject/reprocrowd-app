@@ -448,7 +448,7 @@ def _collect_paper_context(pkg: Package, budget: int) -> tuple[str, list[str], b
                 break
             elif fill is None and rank(u) < 3:
                 fill = u  # the first body section that didn't fit gets whatever budget is left at the end
-        if fill is not None and remaining > 1000 and (part := _partial_unit(fill, remaining)) is not None:
+        if fill is not None and (part := _partial_unit(fill, remaining)) is not None:
             partial_units[fill.order] = part
             kept_orders.add(fill.order)
 

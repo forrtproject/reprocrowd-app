@@ -204,13 +204,13 @@ class Settings(BaseModel):
     agent_default_profile: str = "claude"
     agent_profiles: dict[str, AgentProfile] = Field(default_factory=_default_agents)
     descriptive_paper_budget: int = Field(
-        default=400_000, ge=1_000,
+        default=400_000, ge=1_000, le=5_000_000,
         description="characters of paper text the descriptive check sends; over it, small documents and methods/results sections "
                     "are kept first and the rest is excerpted. Raise it for long papers if the model's context window allows; a "
                     "larger prompt costs more")
-    descriptive_code_budget: int = Field(default=200_000, ge=1_000, description="characters of numbered author scripts the descriptive "
+    descriptive_code_budget: int = Field(default=200_000, ge=1_000, le=5_000_000, description="characters of numbered author scripts the descriptive "
                                          "check sends in total; scripts that don't fit are omitted whole and listed")
-    descriptive_script_budget: int = Field(default=80_000, ge=1_000, description="characters of one numbered author script; a longer "
+    descriptive_script_budget: int = Field(default=80_000, ge=1_000, le=5_000_000, description="characters of one numbered author script; a longer "
                                            "script is omitted whole and listed")
 
     def path_allowed(self, p: Path) -> bool:

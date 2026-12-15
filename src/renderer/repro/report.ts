@@ -399,8 +399,8 @@ export class ReportStep implements Step {
     busyLabel: string;
     preview: (req: DescriptiveRequest) => Promise<PromptPreview>;
     run: (req: DescriptiveRequest) => Promise<unknown>;
-    /** Configured default paper budget: shows a per-run paper budget field. */
-    paperBudget?: number;
+    /** Configured default budgets: show per-run paper and code budget fields. */
+    budgets?: DescriptiveBudgets;
   }) {
     const st = this.w.app.state;
     const defProfile = this.llmProfiles.find((p) => p.name === st.llmProfile)?.name ?? this.llmProfiles.find((p) => p.default)?.name ?? this.llmProfiles[0]?.name ?? "";
@@ -410,7 +410,8 @@ export class ReportStep implements Step {
       <div class="form-row">
         <label>LLM profile <select name="profile">${this.llmProfiles.map((p) => `<option value="${esc(p.name)}" ${p.name === defProfile ? "selected" : ""}>${esc(p.name)}${p.available ? "" : " (CLI not found)"}</option>`).join("") || `<option value="">(default)</option>`}</select></label>
         <label class="model-row" hidden>Model <select name="model"><option value="">(profile default)</option></select></label>
-        ${opts.paperBudget ? `<label title="How many characters of paper text are sent (default ${opts.paperBudget.toLocaleString("en")}, set in the backend configuration under [descriptive]). Over it, small documents such as supplements and the methods and results are kept first and the rest is excerpted, so coverage is partial. A larger budget makes the call longer and more expensive.">Paper budget (characters) <input name="paper_budget" type="number" min="1000" max="5000000" step="1000" value="${opts.paperBudget}" style="width:8em" /></label>` : ""}
+        ${opts.budgets ? `<label title="How many characters of paper text are sent (default ${opts.budgets.paper.toLocaleString("en")}, set in the backend configuration under [descriptive]). Over it, small documents such as supplements and the methods and results are kept first and the rest is excerpted, so coverage is partial. A larger budget makes the call longer and more expensive.">Paper budget (characters) <input name="paper_budget" type="number" min="1000" max="5000000" step="1000" value="${opts.budgets.paper}" style="width:8em" /></label>
+        <label title="How many characters of the authors' scripts are sent in total (default ${opts.budgets.code.toLocaleString("en")}, set in the backend configuration under [descriptive]). Scripts that don't fit are left out whole and listed. A larger budget makes the call longer and more expensive.">Code budget (characters) <input name="code_budget" type="number" min="1000" max="5000000" step="1000" value="${opts.budgets.code}" style="width:8em" /></label>` : ""}
       </div>
       <label>Additional instructions (optional) <textarea name="instructions" rows="3" placeholder="${esc(opts.placeholder)}"></textarea></label>
       <menu>
@@ -443,14 +444,17 @@ export class ReportStep implements Step {
     };
     profileSel.addEventListener("change", fillModels);
     host.llmModels().then((m) => { models = m; fillModels(); }).catch(() => {});
-    const budgetInput = form.elements.namedItem("paper_budget") as HTMLInputElement | null;
+    const override = (name: "paper_budget" | "code_budget", configured?: number) => {
+      const value = (form.elements.namedItem(name) as HTMLInputElement | null)?.valueAsNumber;
+      return value && Number.isFinite(value) && value !== configured ? Math.round(value) : undefined;
+    };
     const req = (): DescriptiveRequest => {
-      const budget = budgetInput?.valueAsNumber;
       return {
         profile: profileSel.value || undefined,
         model: modelSel.value ? cliModel(modelSel.value) : undefined,
         instructions: (form.elements.namedItem("instructions") as HTMLTextAreaElement).value.trim(),
-        paper_budget: budget && Number.isFinite(budget) && budget !== opts.paperBudget ? Math.round(budget) : undefined,
+        paper_budget: override("paper_budget", opts.budgets?.paper),
+        code_budget: override("code_budget", opts.budgets?.code),
       };
     };
     form.querySelector(".show-prompt")!.addEventListener("click", () => {
@@ -493,7 +497,7 @@ export class ReportStep implements Step {
       busyLabel: "Running descriptive reproducibility check",
       preview: (req) => pkg.previewDescriptive(req),
       run: (req) => pkg.runDescriptive(req),
-      paperBudget: budgets?.paper,
+      budgets,
     });
   }
 
