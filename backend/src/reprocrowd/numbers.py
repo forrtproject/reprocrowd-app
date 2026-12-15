@@ -92,8 +92,13 @@ def approximate_quantum(token: str, comparator: str | None, exponent: int) -> in
 
     Applies only to ``~`` with a units-place token: ``~100`` is also read to the nearest 10, ``~0`` and
     decimals such as ``~2.60`` keep their printed precision."""
-    if comparator == "~" and exponent == 0 and re.fullmatch(r"[-+]?[0-9]*[1-9][0-9]*0", token.replace(",", "")):
-        return 1
+    if comparator == "~" and exponent == 0:
+        try:
+            value = Decimal(token.replace(",", ""))
+        except InvalidOperation:
+            return exponent
+        if value != 0 and value % 10 == 0:  # also "~80e0"
+            return 1
     return exponent
 
 

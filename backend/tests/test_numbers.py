@@ -444,3 +444,14 @@ def test_the_approximate_note_appears_only_when_the_paper_s_precision_is_used():
     t = Target(id="T001", type="number", expected="~80", description="Mean", unreferenced=True, note="fixture")
     row = compare([t], {"results": [{"id": "T001", "value": 77.77}]}, CompareSettings(rounding=2, threshold=0)).rows[0]
     assert row.status == "deviation" and not (row.note or "").count("nearest 10")
+
+
+def test_approximate_values_match_at_the_nearest_ten_tie_and_in_scientific_notation():
+    from reprocrowd.numbers import approximate_quantum
+    assert approximate_quantum("80e0", "~", 0) == 1 and approximate_quantum("0", "~", 0) == 0 and approximate_quantum("85", "~", 0) == 0
+    props = dict(type="number", description="Mean response time", unreferenced=True, note="fixture")
+    rows = compare([Target(id="T001", expected="~80", **props), Target(id="T002", expected="~80", **props)],
+                   {"results": [{"id": "T001", "value": 75}, {"id": "T002", "value": 85}]}, CompareSettings(threshold=0)).rows
+    assert [r.status for r in rows] == ["match", "match"]
+    _, row = _table([["Metric", "Value"], ["Mean", "~80"]], [["Metric", "Value"], ["Mean", 77.77]])
+    assert row.status == "match" and row.cells[1][1].status == "match"
