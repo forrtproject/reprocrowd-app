@@ -7,7 +7,10 @@ Guidelines:
 - "categorical": checkable qualitative findings. "expected" is REQUIRED: the finding as a short string (e.g. "significant", "not significant", "positive").
 - "table": each table you are asked about becomes exactly ONE item. "expected" is the rows of cell strings exactly as printed, header row(s) included. Tables are listed one row per line, cells separated by tabs; a cell that spans several columns or rows is listed once, in the first slot it covers, and the other slots are empty. Keep every row's empty cells as "" so all rows have the same length and columns stay aligned. Cite the table id.
 - "figure": only for figures whose content can be re-plotted. "expected" is null. Cite the figure id.
-- "number": "expected" is a STRING exactly as printed, preserving trailing zeros and scientific notation ("76" with unit "%" for 76%). Use "comparator" for bounds ("p < .001" → "<" with ".001"; "approximately" → "~"). Leave "decimals" null for strings: the server derives precision from the exact printed token.
+- "number": "expected" is a STRING exactly as printed, preserving trailing zeros and scientific notation ("76" with unit "%" for 76%). Use "comparator" for bounds ("p < .001" → "<" with ".001"). Leave "decimals" null for strings: the server derives precision from the exact printed token.
+- Hedged numbers ("about", "approximately", "roughly", "around", "nearly", "almost", "~", "≈") take comparator "~", never "=" or null. "expected" is still the printed token alone, with no decimals added ("about 40 minutes" → "40", unit "minutes", comparator "~").
+- "description" names the quantity the number literally is in its sentence: what was counted, measured or estimated, and in which group or condition. Do not describe a quantity inferred from the authors' reasoning around it; a derived quantity becomes an item only where the paper states it as a number of its own.
+- Keep the paper's scale and unit. Never convert between counts, percentages and proportions, or between units: "unit" is the unit printed with the number or stated for it in the text or table ("%" only for a printed percentage).
 $instructions
 Output ONLY one JSON object, with no commentary and no code fences, that validates against this JSON Schema:
 

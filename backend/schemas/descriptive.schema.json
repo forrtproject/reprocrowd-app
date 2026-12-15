@@ -194,6 +194,37 @@
       "title": "DescriptiveBasis",
       "type": "object"
     },
+    "DescriptiveBudgets": {
+      "additionalProperties": false,
+      "description": "Character budgets the prompt was built with (service config [descriptive], or the request's override).",
+      "properties": {
+        "paper": {
+          "description": "characters of paper text",
+          "minimum": 1,
+          "title": "Paper",
+          "type": "integer"
+        },
+        "code": {
+          "description": "characters of numbered author scripts in total",
+          "minimum": 1,
+          "title": "Code",
+          "type": "integer"
+        },
+        "script": {
+          "description": "characters of one numbered author script",
+          "minimum": 1,
+          "title": "Script",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "paper",
+        "code",
+        "script"
+      ],
+      "title": "DescriptiveBudgets",
+      "type": "object"
+    },
     "DescriptiveCoverage": {
       "additionalProperties": false,
       "description": "Which paper sources and author scripts were actually inspected vs omitted due to size or budget limits.",
@@ -227,6 +258,18 @@
           "description": "true only when paper_complete is true and no author scripts were omitted",
           "title": "Complete",
           "type": "boolean"
+        },
+        "budgets": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DescriptiveBudgets"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "character budgets used; null: written before they were recorded, with paper 120,000, code 200,000, per script 80,000"
         }
       },
       "required": [

@@ -4,7 +4,7 @@
 // A GitHub pilot is the lighter, unreviewed alternative: an issue per reproduction, the files of each run in a release.
 import { ApiError, cliModel, DepositPreview, host, LlmModel, LlmModels, modelCompatible, PilotAccount, PilotPreview, PilotRecord, pkg, ZenodoAccount, ZenodoRecord } from "../api";
 import { settingsDialog } from "../settings";
-import type { ArchiveInfo, DescriptiveView, GithubPilot, InterpretationView, Job, LlmProfile, OverallAssessment, PackageSummary, PackageVerdict, PromptPreview, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
+import type { ArchiveInfo, DescriptiveBudgets, DescriptiveRequest, DescriptiveView, GithubPilot, InterpretationView, Job, LlmProfile, OverallAssessment, PackageSummary, PackageVerdict, PromptPreview, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
 import { confirmDialog, dataUrl, esc, modal, modelLabel, pilotLabel, showError, showPrompt, sizeText, when } from "../util";
 import { claimCountsHtml, provenanceLabel, verdictBadge } from "./original-code";
 import { packageImage, STATUS_LABEL } from "./run";
@@ -262,7 +262,7 @@ export class ReportStep implements Step {
     body.querySelector("#rp-interp-run")?.addEventListener("click", () => this.interpretationDialog());
     body.querySelector("#rp-interp-show")?.addEventListener("click", () => host.reveal("interpretation.json"));
     body.querySelector("#rp-interp-rm")?.addEventListener("click", () => this.removeInterpretation());
-    body.querySelector("#rp-desc-run")?.addEventListener("click", () => this.descriptiveDialog());
+    body.querySelector("#rp-desc-run")?.addEventListener("click", () => void this.descriptiveDialog());
     body.querySelector("#rp-desc-show")?.addEventListener("click", () => host.reveal("descriptive.json"));
     body.querySelector("#rp-desc-rm")?.addEventListener("click", () => this.removeDescriptive());
     body.querySelector("#rp-zip")!.addEventListener("click", () => this.w.busy("zip", "Creating the ZIP", () => pkg.put("/archive", {})));
@@ -375,7 +375,7 @@ export class ReportStep implements Step {
         ${nUnclear ? `<p class="small">“Unclear” means the evidence leaves a stated method unresolved. Each unclear dimension names the missing fact in its note.</p>` : ""}
         <p class="${d.coverage.complete ? "small muted" : "warn-inline"}">${d.coverage.complete ? "Full coverage." : "<b>Partial coverage.</b>"}
           ${inspected} script${inspected === 1 ? "" : "s"} inspected, ${omitted} omitted.
-          ${d.coverage.paper_complete ? "" : "Only excerpts of the paper were inspected. Some reported analyses may be missing."}
+          ${d.coverage.paper_complete ? "" : `Only excerpts of the paper were inspected${d.coverage.budgets ? ` (paper budget ${d.coverage.budgets.paper.toLocaleString("en")} characters)` : ""}. Some reported analyses may be missing.`}
           ${omitted ? "An analysis marked “not found” may be in an omitted script." : ""}
         </p>
         <p>${esc(d.summary)}</p>
@@ -397,8 +397,10 @@ export class ReportStep implements Step {
     promptTitle: string;
     busyKey: string;
     busyLabel: string;
-    preview: (req: { profile?: string; model?: string; instructions?: string }) => Promise<PromptPreview>;
-    run: (req: { profile?: string; model?: string; instructions?: string }) => Promise<unknown>;
+    preview: (req: DescriptiveRequest) => Promise<PromptPreview>;
+    run: (req: DescriptiveRequest) => Promise<unknown>;
+    /** Configured default paper budget: shows a per-run paper budget field. */
+    paperBudget?: number;
   }) {
     const st = this.w.app.state;
     const defProfile = this.llmProfiles.find((p) => p.name === st.llmProfile)?.name ?? this.llmProfiles.find((p) => p.default)?.name ?? this.llmProfiles[0]?.name ?? "";
@@ -408,6 +410,7 @@ export class ReportStep implements Step {
       <div class="form-row">
         <label>LLM profile <select name="profile">${this.llmProfiles.map((p) => `<option value="${esc(p.name)}" ${p.name === defProfile ? "selected" : ""}>${esc(p.name)}${p.available ? "" : " (CLI not found)"}</option>`).join("") || `<option value="">(default)</option>`}</select></label>
         <label class="model-row" hidden>Model <select name="model"><option value="">(profile default)</option></select></label>
+        ${opts.paperBudget ? `<label title="How many characters of paper text are sent (default ${opts.paperBudget.toLocaleString("en")}, set in the backend configuration under [descriptive]). Over it, small documents such as supplements and the methods and results are kept first and the rest is excerpted, so coverage is partial. A larger budget makes the call longer and more expensive.">Paper budget (characters) <input name="paper_budget" type="number" min="1000" max="5000000" step="1000" value="${opts.paperBudget}" style="width:8em" /></label>` : ""}
       </div>
       <label>Additional instructions (optional) <textarea name="instructions" rows="3" placeholder="${esc(opts.placeholder)}"></textarea></label>
       <menu>
@@ -440,11 +443,16 @@ export class ReportStep implements Step {
     };
     profileSel.addEventListener("change", fillModels);
     host.llmModels().then((m) => { models = m; fillModels(); }).catch(() => {});
-    const req = () => ({
-      profile: profileSel.value || undefined,
-      model: modelSel.value ? cliModel(modelSel.value) : undefined,
-      instructions: (form.elements.namedItem("instructions") as HTMLTextAreaElement).value.trim(),
-    });
+    const budgetInput = form.elements.namedItem("paper_budget") as HTMLInputElement | null;
+    const req = (): DescriptiveRequest => {
+      const budget = budgetInput?.valueAsNumber;
+      return {
+        profile: profileSel.value || undefined,
+        model: modelSel.value ? cliModel(modelSel.value) : undefined,
+        instructions: (form.elements.namedItem("instructions") as HTMLTextAreaElement).value.trim(),
+        paper_budget: budget && Number.isFinite(budget) && budget !== opts.paperBudget ? Math.round(budget) : undefined,
+      };
+    };
     form.querySelector(".show-prompt")!.addEventListener("click", () => {
       showPrompt(opts.promptTitle, () => opts.preview(req()));
     });
@@ -472,8 +480,9 @@ export class ReportStep implements Step {
     });
   }
 
-  private descriptiveDialog() {
+  private async descriptiveDialog() {
     const quotesIncluded = this.sourceLicense?.redistribution_allowed === "yes";
+    const budgets = await host.service<DescriptiveBudgets>("/v1/descriptive-budgets").catch(() => undefined);
     this.llmPassDialog({
       title: "Opt-in descriptive reproducibility check",
       description: `Sends the paper text and the authors' scripts in <code>inputs/</code> to the selected LLM profile (never data files or run logs). Click <b>Show prompt</b> to inspect exactly what is sent. Writes <code>descriptive.json</code> (${quotesIncluded ? "code quotes included because source redistribution is allowed" : "author code quotes withheld because source redistribution is not marked yes"}) and updates the working <code>report.html</code> if current, without modifying deterministic files; stays local and is omitted from the shareable ZIP.`,
@@ -484,6 +493,7 @@ export class ReportStep implements Step {
       busyLabel: "Running descriptive reproducibility check",
       preview: (req) => pkg.previewDescriptive(req),
       run: (req) => pkg.runDescriptive(req),
+      paperBudget: budgets?.paper,
     });
   }
 

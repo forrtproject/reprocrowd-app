@@ -616,8 +616,7 @@ def test_section_prioritization_under_paper_budget(client, tmp_path, monkeypatch
     ex = client.post(p + "/extractions", json={"method": "parse", "fulltext": ft.json()["name"]})
     assert ex.status_code == 201, ex.text
 
-    monkeypatch.setattr(descriptive, "_PAPER_BUDGET", 1_600)
-    pv = client.post(p + "/descriptive:preview", json={})
+    pv = client.post(p + "/descriptive:preview", json={"paper_budget": 1_600})
     assert pv.status_code == 200, pv.text
     prompt = pv.json()["prompt"]
     assert "Materials and Methods" in prompt and "primary logistic regression model" in prompt
@@ -635,12 +634,14 @@ def test_section_prioritization_under_paper_budget(client, tmp_path, monkeypatch
     })
     assert client.put(p + "/report", json={}).status_code == 201
     _add_fake_profiles(monkeypatch)
-    r = client.put(p + "/descriptive", json={"profile": "desc-ok"})
+    r = client.put(p + "/descriptive", json={"profile": "desc-ok", "paper_budget": 1_600})
     assert r.status_code == 201, r.text
     d = r.json()["descriptive"]
     assert d["coverage"]["paper_complete"] is False and d["coverage"]["omitted"] == [] and d["coverage"]["complete"] is False
+    assert d["coverage"]["budgets"] == {"paper": 1_600, "code": 200_000, "script": 80_000}
+    assert client.get(p + "/descriptive").json()["stale"] is False  # recomputed with the budgets it was made with
     html = (root / "report.html").read_text()
-    assert "the paper text was excerpted to fit the prompt budget" in html
+    assert "the paper text was excerpted to fit the prompt budget (1,600 characters)" in html
     assert "may reflect an uninspected script" not in html
     assert "may live in an omitted script" not in html
 
@@ -1013,7 +1014,7 @@ def test_table_coverage_and_citations_include_last_row_or_disclose_omission(clie
     pkg_id, root, p = _create_track_a_fixture_pkg(client, tmp_path, add_paper=False)
     rows = [f"Analysis number {i}" for i in range(1, 13)] + ["Last row regression"]
     if oversized:
-        rows[0] = "x" * descriptive._PAPER_BUDGET
+        rows[0] = "x" * descriptive.budgets().paper
     body = "".join(f"<tr><td>{row}</td></tr>" for row in rows)
     table = f"<table-wrap><label>Table 1</label><table><tbody>{body}</tbody></table></table-wrap>"
     paper = tmp_path / "paper.jats.xml"
@@ -1024,7 +1025,7 @@ def test_table_coverage_and_citations_include_last_row_or_disclose_omission(clie
     assert ("Last row regression" in prompt) is not oversized
     assert ("13 table rows" in prompt) is oversized
     ctx = descriptive.build_context(Package(pkg_id, root))
-    assert len(ctx.sent_paper_text) <= descriptive._PAPER_BUDGET
+    assert len(ctx.sent_paper_text) <= descriptive.budgets().paper
     assert any("Last row regression" in text for text in ctx.sent_passages.values()) is not oversized
     profile = "desc-ok"
     if not oversized:
@@ -1070,3 +1071,96 @@ def test_cli_descriptive_coverage_before_report(monkeypatch, paper_complete, omi
     assert "consistent in the material inspected" in result.stdout
     assert "claude-sonnet-5-5 (requested sonnet)" in result.stdout
     assert json.loads(runner.invoke(cli.app, args + ["--json"]).stdout) == view
+
+
+def _add_jats(client, p: str, path: Path, body: str) -> str:
+    path.write_text(f"<article><front><article-meta><title-group><article-title>{path.stem}</article-title></title-group></article-meta></front>"
+                    f"<body>{body}</body></article>", encoding="utf-8")
+    ft = client.post(p + "/fulltexts", json={"path": str(path)})
+    assert ft.status_code == 201, ft.text
+    ex = client.post(p + "/extractions", json={"method": "parse", "fulltext": ft.json()["name"]})
+    assert ex.status_code == 201, ex.text
+    return ex.json()["name"]
+
+
+def test_small_supplement_outranks_tail_of_single_section_article(client, tmp_path):
+    """An article parsed as one untitled section can't crowd out a small supplement: the cut falls on the article's end."""
+    _, _, p = _create_track_a_fixture_pkg(client, tmp_path, "supp-budget", add_paper=False)
+    sentences = " ".join(f"Article sentence number {i} describes the study design at some length." for i in range(80))
+    _add_jats(client, p, tmp_path / "article.jats.xml", f"<sec id='s1'><p>{sentences} Closing reference list entry.</p></sec>")
+    _add_jats(client, p, tmp_path / "supplement.jats.xml", "<sec id='s1'><p>Robustness check with clustered standard errors.</p></sec>")
+
+    full = client.post(p + "/descriptive:preview", json={}).json()["prompt"]
+    assert "Robustness check with clustered" in full and "Closing reference list entry" in full and "(2, complete)" in full
+
+    prompt = client.post(p + "/descriptive:preview", json={"paper_budget": 6_000}).json()["prompt"]
+    assert "excerpted to the 6,000-character budget" in prompt
+    assert "Robustness check with clustered standard errors." in prompt
+    assert "Article sentence number 0 " in prompt and "remainder of section omitted (budget)" in prompt
+    assert "Closing reference list entry" not in prompt
+
+
+def test_small_supplement_kept_when_titled_methods_overflow(client, tmp_path):
+    _, _, p = _create_track_a_fixture_pkg(client, tmp_path, "supp-methods", add_paper=False)
+    methods = " ".join(f"Methods sentence number {i} specifies the estimation procedure in detail." for i in range(80))
+    _add_jats(client, p, tmp_path / "article.jats.xml", f"<sec id='s1'><title>Methods</title><p>{methods}</p></sec>"
+              "<sec id='s2'><title>Results</title><p>The main effect was 0.42.</p></sec>")
+    _add_jats(client, p, tmp_path / "supplement.jats.xml", "<sec id='s1'><p>Robustness check with clustered standard errors.</p></sec>")
+    prompt = client.post(p + "/descriptive:preview", json={"paper_budget": 6_000}).json()["prompt"]
+    assert "Robustness check with clustered standard errors." in prompt
+    assert "Methods sentence number 0 " in prompt and "remainder of section omitted (budget)" in prompt
+
+
+def test_plain_text_fallback_keeps_small_files_whole(client, tmp_path):
+    _, _, p = _create_track_a_fixture_pkg(client, tmp_path, "md-budget", add_paper=False)
+    big, small = tmp_path / "paper.md", tmp_path / "supplement.md"
+    big.write_text("# Methods\n" + "Main text line describing the analysis.\n" * 300 + "Final reference line.\n")
+    small.write_text("# Supplement\nSensitivity analysis excluding outliers.\n")
+    for f in (big, small):
+        assert client.post(p + "/fulltexts", json={"path": str(f)}).status_code == 201
+    prompt = client.post(p + "/descriptive:preview", json={"paper_budget": 5_000}).json()["prompt"]
+    assert "Sensitivity analysis excluding outliers." in prompt and "Main text line" in prompt
+    assert "Final reference line." not in prompt and "trailing paper text omitted (budget)" in prompt
+    root = next(r for r in client.get("/v1/packages").json() if r["path"].endswith("md-budget"))
+    ctx = descriptive.build_context(Package(root["id"], Path(root["path"])), descriptive.budgets(paper=5_000))
+    assert len(ctx.sent_paper_text) <= 5_000 and ctx.coverage.paper_complete is False
+
+
+def test_code_budget_override_is_recorded_and_staleness_uses_it(client, tmp_path, monkeypatch):
+    """A check made with a non-default code budget records it and stays current; the configured default doesn't matter."""
+    _add_fake_profiles(monkeypatch)
+    pkg_id, root, p = _create_track_a_fixture_pkg(client, tmp_path, "code-budget")
+    extra = tmp_path / "zz_extra.R"
+    extra.write_text("\n".join(f"value_{i} <- {i} * 2" for i in range(100)) + "\n")
+    assert client.post(p + "/inputs", json={"path": str(extra), "role": "code"}).status_code == 201
+
+    pv = client.post(p + "/descriptive:preview", json={"code_budget": 2_500}).json()["prompt"]
+    assert "zz_extra.R (exceeds total code budget (2,500 characters))" in pv
+    r = client.put(p + "/descriptive", json={"profile": "desc-ok", "code_budget": 2_500})
+    assert r.status_code == 201, r.text
+    cov = r.json()["descriptive"]["coverage"]
+    assert cov["budgets"] == {"paper": 400_000, "code": 2_500, "script": 80_000}
+    assert [o["path"] for o in cov["omitted"]] == ["inputs/zz_extra.R"] and cov["complete"] is False
+    assert client.get(p + "/descriptive").json()["stale"] is False
+    monkeypatch.setattr(settings(), "descriptive_code_budget", 1_000)
+    assert client.get(p + "/descriptive").json()["stale"] is False
+
+    # A file written before budgets were recorded is checked against the budgets then in the code (200,000 for code).
+    saved = descriptive.load(Package(pkg_id, root))
+    legacy = saved.model_copy(update={"coverage": saved.coverage.model_copy(update={"budgets": None})})
+    stale, reason = descriptive.staleness(Package(pkg_id, root), legacy)
+    assert stale and "author scripts" in reason
+
+
+def test_descriptive_budget_settings(client, tmp_path):
+    from reprocrowd.config import load_settings
+
+    cfg = tmp_path / "budgets.toml"
+    cfg.write_text("[descriptive]\npaper_budget = 250000\ncode_budget = 150000\nscript_budget = 50000\n")
+    s = load_settings(cfg)
+    assert (s.descriptive_paper_budget, s.descriptive_code_budget, s.descriptive_script_budget) == (250_000, 150_000, 50_000)
+    d = load_settings(tmp_path / "missing.toml")
+    assert (d.descriptive_paper_budget, d.descriptive_code_budget, d.descriptive_script_budget) == (400_000, 200_000, 80_000)
+    assert client.get("/v1/descriptive-budgets").json() == {"paper": 400_000, "code": 200_000, "script": 80_000}
+    _, _, p = _create_track_a_fixture_pkg(client, tmp_path, "budget-limits")
+    assert client.post(p + "/descriptive:preview", json={"paper_budget": 10}).status_code == 422

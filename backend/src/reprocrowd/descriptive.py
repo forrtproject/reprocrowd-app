@@ -27,6 +27,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from . import discovery, evidence, jobs, licensing, llm, original_code, portability
+from .config import settings
 from .curation import canonical_sha256
 from .errors import ApiError, conflict, not_found, pydantic_errors
 from .grounding import (
@@ -58,12 +59,14 @@ from .schemas.descriptive import (
     CodeQuotesPolicy,
     Descriptive,
     DescriptiveBasis,
+    DescriptiveBudgets,
     DescriptiveCoverage,
     DescriptiveDimension,
     DescriptiveLlmOutput,
     DescriptiveProvenance,
     DimensionCheck,
     InspectedScript,
+    LEGACY_BUDGETS,
     OmittedScript,
     PaperQuote,
     PaperQuoteLlm,
@@ -109,10 +112,10 @@ _LANGUAGE_BY_SUFFIX: dict[str, str] = {
     ".f90": "fortran",
 }
 
-# Prompt budgets (characters). Whole-file script inclusion keeps not_found_in_code sound when coverage.complete is true.
-_PAPER_BUDGET = 120_000
-_CODE_BUDGET = 200_000
-_MAX_SCRIPT_CHARS = 80_000
+# Prompt budgets (characters) come from the service config ([descriptive]) or the request, and are recorded in
+# coverage.budgets. Whole-file script inclusion keeps not_found_in_code sound when coverage.complete is true.
+#: A paper document of at most this share of the paper budget (e.g. a supplement) is kept whole ahead of longer ones.
+_SMALL_DOCUMENT_SHARE = 0.1
 #: Minimum normalized line length for redacting copied author source lines when quotes are withheld.
 _REDACT_MIN_CHARS = 30
 
@@ -233,7 +236,17 @@ def _ordered_candidate_scripts(pkg: Package) -> list[str]:
     return prioritized + [p for p in sorted(candidates) if p not in prioritized]
 
 
-def _select_scripts(pkg: Package) -> tuple[list[_ScriptEntry], list[OmittedScript]]:
+def budgets(*, paper: int | None = None, code: int | None = None) -> DescriptiveBudgets:
+    """The prompt budgets for one check: the service config, with the request's overrides."""
+    cfg = settings()
+    return DescriptiveBudgets(
+        paper=paper if paper is not None else cfg.descriptive_paper_budget,
+        code=code if code is not None else cfg.descriptive_code_budget,
+        script=cfg.descriptive_script_budget,
+    )
+
+
+def _select_scripts(pkg: Package, limits: DescriptiveBudgets) -> tuple[list[_ScriptEntry], list[OmittedScript]]:
     """Select whole author scripts within size and total budgets, recording any omitted scripts with reasons."""
     ordered = _ordered_candidate_scripts(pkg)
     root = pkg.root.resolve()
@@ -247,7 +260,7 @@ def _select_scripts(pkg: Package) -> tuple[list[_ScriptEntry], list[OmittedScrip
             omitted.append(OmittedScript(path=rel, reason="missing, symbolic link, or outside package"))
             continue
         # Reject huge files before reading them into memory (notebooks with base64 outputs can be slightly larger on disk
-        # than their extracted code, so cap raw disk reads at discovery.MAX_SCRIPT and apply _MAX_SCRIPT_CHARS to rendered code).
+        # than their extracted code, so cap raw disk reads at discovery.MAX_SCRIPT and apply the per-script budget to rendered code).
         if p.stat().st_size > discovery.MAX_SCRIPT:
             omitted.append(OmittedScript(path=rel, reason=f"exceeds maximum readable file size ({discovery.MAX_SCRIPT:,} bytes)"))
             continue
@@ -281,11 +294,11 @@ def _select_scripts(pkg: Package) -> tuple[list[_ScriptEntry], list[OmittedScrip
                 code_chunk_fence_lines = frozenset(fence_set)
 
         numbered = "\n".join(f"L{i}: {line}" for i, line in enumerate(lines, 1)) if lines else "(empty file)"
-        if len(numbered) > _MAX_SCRIPT_CHARS:
-            omitted.append(OmittedScript(path=rel, reason=f"exceeds per-script budget ({_MAX_SCRIPT_CHARS:,} characters)"))
+        if len(numbered) > limits.script:
+            omitted.append(OmittedScript(path=rel, reason=f"exceeds per-script budget ({limits.script:,} characters)"))
             continue
-        if used_chars + len(numbered) > _CODE_BUDGET:
-            omitted.append(OmittedScript(path=rel, reason=f"exceeds total code budget ({_CODE_BUDGET:,} characters)"))
+        if used_chars + len(numbered) > limits.code:
+            omitted.append(OmittedScript(path=rel, reason=f"exceeds total code budget ({limits.code:,} characters)"))
             continue
 
         used_chars += len(numbered)
@@ -352,13 +365,32 @@ class _PaperUnit:
         return {key: raw for _, key, raw in self.entries if key is not None}
 
 
-def _collect_paper_context(pkg: Package) -> tuple[str, list[str], bool, bool, dict[tuple[str, str], str]]:
-    """Build methods-prioritized paper text for the descriptive prompt.
+def _partial_unit(u: _PaperUnit, room: int) -> tuple[str, dict[tuple[str, str], str]] | None:
+    """The leading whole sentence lines of ``u`` that fit in ``room`` characters, with an omission marker."""
+    marker = "[... remainder of section omitted (budget) ...]"
+    kept_lines: list[str] = []
+    kept_pmap: dict[tuple[str, str], str] = {}
+    used = len(marker) + 1
+    for line, key, raw in u.entries:
+        if used + len(line) + 1 > room:
+            break
+        kept_lines.append(line)
+        used += len(line) + 1
+        if key is not None:
+            kept_pmap[key] = raw
+    if not kept_pmap:
+        return None
+    return "\n".join([*kept_lines, marker]), kept_pmap
+
+
+def _collect_paper_context(pkg: Package, budget: int) -> tuple[str, list[str], bool, bool, dict[tuple[str, str], str]]:
+    """Build methods-prioritized paper text of at most ``budget`` characters for the descriptive prompt.
 
     Returns ``(text, paper_sources, paper_complete, has_structured_extractions, sent_passages)``.
     Raises ``descriptive_inputs_missing`` if no readable paper extraction or text fulltext exists.
     """
     m = pkg.load()
+    small_doc = int(budget * _SMALL_DOCUMENT_SHARE)
     if m.by_kind("extraction"):
         docs, sources = load_extractions(pkg, strict=True)
         if not docs:
@@ -380,47 +412,45 @@ def _collect_paper_context(pkg: Package) -> tuple[str, list[str], bool, bool, di
                 order += 1
 
         headers = {ex_name: extraction_header(ex_name, doc) for ex_name, doc in docs.items()}
-        full_blocks: list[str] = []
+        full_blocks: dict[str, str] = {}
         all_passages: dict[tuple[str, str], str] = {}
         for ex_name in docs:
             ex_units = [u for u in units if u.ex_name == ex_name]
-            full_blocks.append("\n".join([headers[ex_name], *(u.text for u in ex_units)]))
+            full_blocks[ex_name] = "\n".join([headers[ex_name], *(u.text for u in ex_units)])
             for u in ex_units:
                 all_passages.update(u.passages)
-        full_text = "\n\n".join(full_blocks)
-        if len(full_text) <= _PAPER_BUDGET:
+        full_text = "\n\n".join(full_blocks.values())
+        if len(full_text) <= budget:
             return full_text, sources, True, True, all_passages
 
-        # Over budget: select units by priority tier (Methods/Results first, then tables/figures, then other body, then backmatter).
+        # Over budget: select units by priority tier (Methods/Results first, then tables/figures, then other body, then
+        # backmatter). A small document (e.g. a supplement, often robustness and methods detail) ranks first, except its
+        # backmatter, so a long article, or one parsed as a single untitled section, can't crowd it out.
+        small = {ex_name for ex_name, block in full_blocks.items() if len(block) <= small_doc}
+
+        def rank(u: _PaperUnit) -> int:
+            return 0 if u.ex_name in small and u.tier < 3 else u.tier
+
         header_overhead = sum(len(h) + 2 for h in headers.values()) + 200
-        remaining = max(0, _PAPER_BUDGET - header_overhead)
+        remaining = max(0, budget - header_overhead)
         kept_orders: set[int] = set()
         partial_units: dict[int, tuple[str, dict[tuple[str, str], str]]] = {}
-        for u in sorted(units, key=lambda item: (item.tier, item.order)):
-            text = u.text
-            need = len(text) + 1
+        fill: _PaperUnit | None = None
+        for u in sorted(units, key=lambda item: (rank(item), item.ex_name not in small, item.order)):
+            need = len(u.text) + 1
             if need <= remaining:
                 kept_orders.add(u.order)
                 remaining -= need
-            elif remaining > 1000 and (u.tier == 0 or not kept_orders):
+            elif remaining > 1000 and (rank(u) == 0 or not kept_orders):
                 # A prioritized Methods/Results section (or the very first unit) exceeds remaining budget:
                 # keep intact sentence lines up to budget rather than dropping the whole section.
-                kept_lines: list[str] = []
-                kept_pmap: dict[tuple[str, str], str] = {}
-                used = 0
-                for line, key, raw in u.entries:
-                    if used + len(line) + 1 > remaining:
-                        break
-                    kept_lines.append(line)
-                    used += len(line) + 1
-                    if key is not None:
-                        kept_pmap[key] = raw
-                if kept_lines:
-                    kept_lines.append("[... remainder of section omitted (budget) ...]")
-                    partial_units[u.order] = ("\n".join(kept_lines), kept_pmap)
-                    kept_orders.add(u.order)
-                    remaining = 0
+                fill = u
                 break
+            elif fill is None and rank(u) < 3:
+                fill = u  # the first body section that didn't fit gets whatever budget is left at the end
+        if fill is not None and remaining > 1000 and (part := _partial_unit(fill, remaining)) is not None:
+            partial_units[fill.order] = part
+            kept_orders.add(fill.order)
 
         sent_passages: dict[tuple[str, str], str] = {}
         out_blocks: list[str] = []
@@ -442,23 +472,35 @@ def _collect_paper_context(pkg: Package) -> tuple[str, list[str], bool, bool, di
         if omitted_count > 0:
             omitted_rows = sum(u.table_rows for u in units if u.order not in kept_orders)
             detail = f" (including {omitted_rows} table rows)" if omitted_rows else ""
-            out_blocks.append(f"[... {omitted_count} paper sections/items omitted{detail} to stay within the {_PAPER_BUDGET:,}-character paper budget ...]")
+            out_blocks.append(f"[... {omitted_count} paper sections/items omitted{detail} to stay within the {budget:,}-character paper budget ...]")
         return "\n\n".join(out_blocks), sources, False, True, sent_passages
 
-    # Fallback: plain-text fulltexts (md/txt). Keep the leading budget rather than head+tail so Methods/Results survive ahead of References.
-    fulltexts = load_text_fulltexts(pkg, max_chars=_PAPER_BUDGET + 1)
+    # Fallback: plain-text fulltexts (md/txt). Small files are kept whole; longer ones keep their leading text rather than
+    # head+tail, so Methods/Results survive ahead of References.
+    fulltexts = load_text_fulltexts(pkg, max_chars=budget + 1)
     if not fulltexts:
         raise conflict("descriptive_inputs_missing", "no readable paper extraction or text fulltext in package")
     sources = [rel for rel, _ in fulltexts]
     chunks = [f"### Full text (`{rel}` — plain text fallback; set extraction=null and passage=null)\n{txt}" for rel, txt in fulltexts]
     joined = "\n\n".join(chunks)
-    complete = len(joined) <= _PAPER_BUDGET
-    if complete:
-        text = joined
-    else:
-        note = "\n\n[... trailing paper text omitted (budget) ...]"
-        text = joined[: max(0, _PAPER_BUDGET - len(note))] + note
-    return text, sources, complete, False, {}
+    if len(joined) <= budget:
+        return joined, sources, True, False, {}
+    note = "\n\n[... trailing paper text omitted (budget) ...]"
+    dropped_note = "\n\n[... further plain-text documents omitted (budget) ...]"
+    room = budget - len(dropped_note) - 2 * (len(chunks) - 1)
+    kept: dict[int, str] = {}
+    for idx in sorted(range(len(chunks)), key=lambda k: (len(chunks[k]) > small_doc, k)):
+        chunk = chunks[idx]
+        if len(chunk) <= room:
+            kept[idx] = chunk
+            room -= len(chunk)
+        elif room > len(note) + 1000:
+            kept[idx] = chunk[: room - len(note)] + note
+            room = 0
+    text = "\n\n".join(kept[k] for k in sorted(kept))
+    if len(kept) < len(chunks):
+        text += dropped_note
+    return text, sources, False, False, {}
 
 
 # ---------- basis, policy, staleness ----------
@@ -480,15 +522,21 @@ def _code_digest(included: list[_ScriptEntry], omitted: list[OmittedScript]) -> 
     )
 
 
-def basis(pkg: Package, *, included: list[_ScriptEntry] | None = None, omitted: list[OmittedScript] | None = None) -> DescriptiveBasis:
-    """Current input/policy basis for descriptive.json. Reads and hashes the paper files and used author scripts on
-    disk without rendering the prompt or checking report.recorded()."""
+def basis(
+    pkg: Package,
+    limits: DescriptiveBudgets,
+    *,
+    included: list[_ScriptEntry] | None = None,
+    omitted: list[OmittedScript] | None = None,
+) -> DescriptiveBasis:
+    """Current input/policy basis for descriptive.json under ``limits`` (which decide the script selection). Reads and
+    hashes the paper files and used author scripts on disk without rendering the prompt or checking report.recorded()."""
     original_code.require_track(pkg)
     paper_sha = _paper_digest(pkg)
     if paper_sha is None:
         raise conflict("descriptive_inputs_missing", "no readable paper extraction or text fulltext in package")
     if included is None or omitted is None:
-        included, omitted = _select_scripts(pkg)
+        included, omitted = _select_scripts(pkg, limits)
     if not included:
         detail = f" ({len(omitted)} script(s) omitted: {'; '.join(f'{o.path}: {o.reason}' for o in omitted[:3])})" if omitted else ""
         raise conflict("descriptive_inputs_missing", f"no readable author scripts found among used inputs{detail}")
@@ -526,7 +574,8 @@ def get(pkg: Package) -> Descriptive:
 
 
 def staleness(pkg: Package, saved: Descriptive | None = None) -> tuple[bool, str | None]:
-    """(is_stale, reason). Hashes paper sources and used scripts on disk; never renders the prompt or checks report.recorded()."""
+    """(is_stale, reason). Hashes paper sources and used scripts on disk under the budgets the check was made with (a
+    changed default budget doesn't make it stale); never renders the prompt or checks report.recorded()."""
     if saved is None:
         try:
             saved = load(pkg)
@@ -535,7 +584,7 @@ def staleness(pkg: Package, saved: Descriptive | None = None) -> tuple[bool, str
     if saved is None:
         return False, None
     try:
-        current = basis(pkg)
+        current = basis(pkg, saved.coverage.budgets or LEGACY_BUDGETS)
     except ApiError as e:
         return True, f"the stored descriptive check is out of date ({e.message})"
     if same_basis(saved.basis, current):
@@ -612,12 +661,14 @@ class _BuiltContext:
     script_index: dict[str, _ScriptEntry]
 
 
-def build_context(pkg: Package) -> _BuiltContext:
-    """Assemble the full grounded prompt context from paper text/extractions and author scripts."""
+def build_context(pkg: Package, limits: DescriptiveBudgets | None = None) -> _BuiltContext:
+    """Assemble the full grounded prompt context from paper text/extractions and author scripts (default budgets: the
+    service config)."""
     original_code.require_track(pkg)
-    included, omitted = _select_scripts(pkg)
-    current_basis = basis(pkg, included=included, omitted=omitted)
-    paper_text, paper_sources, paper_complete, has_structured, sent_passages = _collect_paper_context(pkg)
+    limits = limits or budgets()
+    included, omitted = _select_scripts(pkg, limits)
+    current_basis = basis(pkg, limits, included=included, omitted=omitted)
+    paper_text, paper_sources, paper_complete, has_structured, sent_passages = _collect_paper_context(pkg, limits.paper)
 
     script_blocks: list[str] = []
     for entry in included:
@@ -625,7 +676,8 @@ def build_context(pkg: Package) -> _BuiltContext:
         script_blocks.append(f"### Script: {entry.path} ({entry.language}, {len(entry.lines)} lines){note}\n{entry.rendered_text}")
 
     coverage_lines = [
-        f"- Paper sources ({len(paper_sources)}, {'complete' if paper_complete else 'excerpted to budget'}): {', '.join(paper_sources)}",
+        f"- Paper sources ({len(paper_sources)}, {'complete' if paper_complete else f'excerpted to the {limits.paper:,}-character budget'}): "
+        f"{', '.join(paper_sources)}",
         f"- Author scripts included ({len(included)}): {', '.join(s.path for s in included)}",
     ]
     if omitted:
@@ -647,6 +699,7 @@ def build_context(pkg: Package) -> _BuiltContext:
         scripts=[InspectedScript(path=s.path, sha256=s.sha256, language=s.language, lines=len(s.lines)) for s in included],
         omitted=omitted,
         complete=paper_complete and not omitted,
+        budgets=limits,
     )
     return _BuiltContext(
         text=full_text,
@@ -681,8 +734,10 @@ def preview(
     prompt: str | None = None,
     profile: str | None = None,
     model: str | None = None,
+    paper_budget: int | None = None,
+    code_budget: int | None = None,
 ) -> tuple[str, _BuiltContext, str, Any, list[str], str | None]:
-    ctx = build_context(pkg)
+    ctx = build_context(pkg, budgets(paper=paper_budget, code=code_budget))
     text = _render(ctx.text, instructions=instructions, prompt=prompt)
     name, prof, argv, structured = llm.command(profile, read_files=False, schema=LLM_OUTPUT_SCHEMA, model=model)
     return text, ctx, name, prof, argv, structured
@@ -855,6 +910,8 @@ def generate(
     prompt: str | None = None,
     profile: str | None = None,
     model: str | None = None,
+    paper_budget: int | None = None,
+    code_budget: int | None = None,
 ) -> tuple[Descriptive, bool, bool]:
     """Run the opt-in Track A descriptive reproducibility check, save descriptive.json, and update report.html if current.
 
@@ -865,7 +922,7 @@ def generate(
     original_code.require_track(pkg)
     jobs.ensure_idle(pkg)
     before = revision(pkg)
-    ctx = build_context(pkg)
+    ctx = build_context(pkg, budgets(paper=paper_budget, code=code_budget))
     prompt_text = _render(ctx.text, instructions=instructions, prompt=prompt)
 
     with tempfile.TemporaryDirectory(prefix="reprocrowd-descriptive-") as cwd:
@@ -972,7 +1029,7 @@ def generate(
         jobs.ensure_idle(pkg)
         if revision(pkg) != before:
             raise conflict("descriptive_changed", "the descriptive check was removed or replaced while this one was being generated; nothing was saved")
-        live_basis = basis(pkg)
+        live_basis = basis(pkg, ctx.coverage.budgets or budgets())
         if not same_basis(ctx.basis, live_basis):
             raise conflict("report_stale", "the paper, author scripts, or source licence changed while the descriptive check was running; try again")
         m_now = pkg.load()

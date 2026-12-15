@@ -596,6 +596,10 @@ class DescriptiveRequest(LlmPassRequest):
     """Parameters for the opt-in Track A descriptive reproducibility check."""
 
     prompt: str | None = Field(default=None, description="custom prompt template; placeholders $dimensions, $schema, $context, $instructions. Omit for the default")
+    paper_budget: int | None = Field(default=None, ge=1_000, le=5_000_000, description="characters of paper text to send; default: "
+                                     "[descriptive] paper_budget of the service config (GET /descriptive-budgets)")
+    code_budget: int | None = Field(default=None, ge=1_000, le=5_000_000, description="characters of author scripts to send in total; "
+                                    "default: [descriptive] code_budget of the service config")
 
 
 class DescriptiveView(BaseModel):

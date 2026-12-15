@@ -394,12 +394,14 @@ export type CodeQuotesPolicy = "included" | "withheld";
 export interface DescriptiveSummary {
   basis: { code_quotes: CodeQuotesPolicy };
   provenance: { profile: string; model: string; model_used?: string | null; generated_at: string };
-  coverage: { paper_complete: boolean; scripts: { path: string }[]; omitted: { path: string; reason: string }[]; complete: boolean };
+  coverage: { paper_complete: boolean; scripts: { path: string }[]; omitted: { path: string; reason: string }[]; complete: boolean; budgets?: DescriptiveBudgets | null };
   summary: string;
   counts: Record<DescriptiveRowStatus, number>;
   code_only: { id: string }[];
 }
-export type DescriptiveRequest = InterpretationRequest;
+/** Character budgets of the descriptive prompt (GET /v1/descriptive-budgets gives the configured defaults). */
+export interface DescriptiveBudgets { paper: number; code: number; script: number }
+export interface DescriptiveRequest extends InterpretationRequest { paper_budget?: number; code_budget?: number }
 export interface DescriptiveView { descriptive: DescriptiveSummary; stale: boolean; stale_reason: string | null; in_report: boolean }
 
 export type ProvenanceClass = "unmodified_author_code" | "technical_adaptation" | "code_correction" | "translated" | "reconstructed";
