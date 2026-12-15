@@ -29,6 +29,8 @@ def parse_printed(raw: Any, comparator: str | None = None) -> Printed:
         raise ValueError("not a finite printed number")
     text = repr(raw) if isinstance(raw, float) else str(raw).strip()
     text = re.sub(r"[−–—]", "-", text)
+    if re.search(r",\s", text):  # "1, 234" is a pair (degrees of freedom, an interval), never 1234
+        raise ValueError(f"not a printed number (a comma followed by a space): {raw!r}")
     text = re.sub(r"[\s%*†‡§]", "", text)
     op = re.match(r"^(<=|>=|[<>=~≤≥≈])", text)
     found = op.group() if op else None
@@ -83,6 +85,21 @@ def normalize_number(data: dict[str, Any]) -> dict[str, Any]:
     data.update(printed=parsed.token, expected=float(parsed.value), decimals=decimals,
                 comparator=None if comparator == "=" else comparator)
     return data
+
+
+def approximate_quantum(token: str, comparator: str | None, exponent: int) -> int:
+    """An approximate integer ending in zero (``~80``) is read to the nearest 10, not the nearest unit.
+
+    Applies only to ``~`` with a units-place token: ``~100`` is also read to the nearest 10, ``~0`` and
+    decimals such as ``~2.60`` keep their printed precision."""
+    if comparator == "~" and exponent == 0:
+        try:
+            value = Decimal(token.replace(",", ""))
+        except InvalidOperation:
+            return exponent
+        if value != 0 and value.as_tuple().digits[-1] == 0:  # also "~80e0"; no modulo, which a large value would overflow
+            return 1
+    return exponent
 
 
 def quantum(value: Any) -> int:

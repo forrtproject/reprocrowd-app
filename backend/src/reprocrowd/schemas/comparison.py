@@ -15,8 +15,8 @@ Status = Literal["match", "within", "deviation", "missing", "figure", "unparsabl
 # no relative tolerance for bounds and likelihood-based criteria.
 # /3: decimal reading of reproduced values; a tie matches either neighbour.
 # /2 (recorded by earlier reports): exact binary value, half-even rounding.
-Policy = Literal["reprocrowd-compare/5", "reprocrowd-compare/4", "reprocrowd-compare/3", "reprocrowd-compare/2"]
-CURRENT_POLICY: Policy = "reprocrowd-compare/5"
+Policy = Literal["reprocrowd-compare/6", "reprocrowd-compare/5", "reprocrowd-compare/4", "reprocrowd-compare/3", "reprocrowd-compare/2"]
+CURRENT_POLICY: Policy = "reprocrowd-compare/6"
 RoundingMode = Literal["either_direction_at_ties", "half_even_exact_binary"]
 STATUS_LABEL: dict[str, str] = {
     "match": "✓ match",
@@ -46,7 +46,7 @@ class Cell(Model):
 class CompareRow(Model):
     refs: list[Ref] = Field(default_factory=list)
     precision: Literal["printed", "explicit", "inferred"] | None = Field(default=None, description='where the rounding place came from: "printed" token, an "explicit" legacy decimals field, or "inferred" from an older numeric value')
-    quantum: int | None = Field(default=None, description="decimal exponent of the last printed digit (-2 for 0.17, 2 for 1.2e3)")
+    quantum: int | None = Field(default=None, description="decimal exponent the reported value is read at: its last printed digit (-2 for 0.17, 2 for 1.2e3), or 1 for an approximate integer ending in zero (~80)")
     target: str
     type: Literal["number", "categorical", "table", "figure"]
     description: str

@@ -24,10 +24,12 @@ The live comparison and the report accept `rounding` set to `reported` (default)
 
 The printed token determines the rounding quantum (the place to which a result is rounded): `.1700` → 0.0001; `1.20e-5` → 0.0000001; `1.2e3` → 100. Trailing zeroes therefore matter. Older numeric targets with `decimals` use that field; targets without either field have inferred precision and a warning. Lost trailing zeroes cannot be recovered.
 
-Policy `reprocrowd-compare/5`, mode `either_direction_at_ties`:
+Policy `reprocrowd-compare/6`, mode `either_direction_at_ties`:
 
 - Both sides are decimals: the expected side is the printed token, and a reproduced JSON number is read as the shortest decimal that round-trips its double (`2.675`, not the binary approximation 2.67499…). Any number written with at most 15 significant digits is therefore read exactly as written: this covers R's `jsonlite` with `digits = NA` (15 significant digits; its default of 4 would round, so the templates require `digits = NA`) and Python's `json`, which writes the shortest round-trip form itself. Integers are exact. Only a non-integer written with more digits than a double holds is read at double precision. A reproduced value given as a JSON string keeps its exact digits.
 - At the chosen precision a reproduced value matches if rounding it half-down or half-up gives the printed number. Exact ties therefore match either neighbour, whichever convention the authors' software used: 2.675 matches 2.67 and 2.68; 0.125 matches .12 and .13. Non-ties have one rounding (2.6749 → 2.67). The report shows a tie as `2.67 or 2.68 (tie)`.
+- Under `/6`, an approximate integer ending in zero is read to the nearest 10: `~80` matches 75 to 85, ties included (`~100` likewise, not to the nearest 100). `~0`, other integers and decimals such as `~2.60` keep their printed precision. The row notes the wider precision.
+- Under `/6`, a table cell printed in parentheses, such as a standard error `(0.07)`, is compared as a number when the reproduced cell is also in parentheses: `(0.067962)` matches. A bare reproduced number in that position stays a text comparison unless a mapped Track A layout marks the cell `parenthesized`. A parenthesized number in a header row or label column the reproduced table omits counts as a missing number. Integer labels such as `(1)`, in any row, and pairs such as degrees of freedom `(1, 234)` stay text; a printed number never contains a comma followed by a space. Earlier policies compared every parenthesized cell as text, so standard errors counted as text deviations.
 - `=` and `~` match only at the chosen precision. `<=` and `>=` compare rounded sides, accepting either tie direction (`≤ .05` matches 0.055 but not 0.0551). Strict `<` and `>` compare unrounded sides and never return `within`.
 - Replaces `reprocrowd-compare/2` (exact binary value, half-even only). Comparisons recorded under `/2` keep that policy name until their report is regenerated.
 - Under `/5`, a numeric output must supply a measured value. Bounds and approximations such as `>.01` and `≈.05` are `unparsable` for scalars and numeric table cells. The table cannot count as a match. Run validation flags both cases, so automated recreation stops before producing a report. Reported bounds, plain numeric strings, explicit equality and literal categories remain valid. Saved comparisons retain their previous policy until the report is regenerated.
@@ -165,7 +167,7 @@ The verdict checks each successful extraction’s copy flag against the hashes o
 
 ### Verdict (`reprocrowd-verdict/1`)
 
-`GET …/verdict` computes it; `PUT …/report` also writes `verdict.json`. It always compares with `reprocrowd-compare/5`, rounding as reported and tolerance 0, whatever the report's settings, and takes provenance only from the backend's run and patch records. Each claim stops at the first tier that applies:
+`GET …/verdict` computes it; `PUT …/report` also writes `verdict.json`. It always compares with `reprocrowd-compare/6`, rounding as reported and tolerance 0, whatever the report's settings, and takes provenance only from the backend's run and patch records. Each claim stops at the first tier that applies:
 
 1. the package doesn't validate, the run is stale, or its records or results were changed → `unverifiable_blocked` (`stale_or_invalid`)
 2. no entrypoint can be run, the claim's entrypoint didn't succeed, or a declared `private_data`, `license_restricted`, `missing_input` or `inaccessible_output` covers it → `unverifiable_blocked`

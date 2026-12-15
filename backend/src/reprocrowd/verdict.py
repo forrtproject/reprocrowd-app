@@ -15,11 +15,11 @@ from pathlib import Path, PurePosixPath
 from typing import Any, get_args
 
 from . import attestations, evidence, original_code, repairs
-from .compare import _PERCENT, align_table, compare
+from .compare import _PERCENT, align_table, compare, unbracket
 from .curation import load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from .inputs import guess_role
-from .numbers import parse_printed, reproduced_decimal, rounded_both
+from .numbers import approximate_quantum, parse_printed, reproduced_decimal, rounded_both
 from .package import Package
 from .run import RESULTS
 from .schemas.common import now
@@ -209,6 +209,8 @@ def number_basis(t: Target, out: OutputResult) -> MatchBasis:
     """As compare.compare_target reads the two numbers."""
     printed = parse_printed(t.printed if t.printed is not None else repr(t.expected))
     exponent = printed.quantum if t.printed is not None or t.decimals is None else -t.decimals
+    if t.printed is not None:
+        exponent = approximate_quantum(printed.token, t.comparator, exponent)
     value = reproduced_decimal(out.value)
     if (t.unit or "").strip().lower() in _PERCENT and out.unit == "proportion":
         value *= 100
@@ -231,12 +233,12 @@ def table_facts(t: Target, out: OutputResult, layout: TableCellsSelector | None 
                 continue
             if cell.status in ("missing", "unparsable"):
                 continue
-            raw = rep[i - row_off][j - col_off]
+            raw = unbracket(rep[i - row_off][j - col_off])
             if _is_bound(raw):
                 missing = True
             elif cell.status == "match":
                 p = parse_printed(cell.printed, cell.comparator)
-                numeric.append(numeric_basis(p.value, reproduced_decimal(raw), p.comparator or "=", p.quantum))
+                numeric.append(numeric_basis(p.value, reproduced_decimal(raw), p.comparator or "=", cell.quantum))
     bound = "bound_satisfied" in numeric
     if missing or not (numeric or texts or wrong):
         return "Cells of the table are missing or can't be read as values.", "missing", None, False
