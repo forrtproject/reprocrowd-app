@@ -233,6 +233,8 @@ for (const paper_complete of [true, false]) {
       provenance: { profile: 'fixture', model: 'sonnet', model_used: 'claude-sonnet-5-5', generated_at: '2026-01-01' },
     } };
     const card = step.descriptiveCard();
+    assert(card.includes('href="https://doi.org/10.31222/osf.io/5439n_v1"'));
+    assert(card.includes('href="https://github.com/JamieCummins/codebot"'));
     assert(card.includes('claude-sonnet-5-5 (requested sonnet)'));
     assert(card.includes(`1 script inspected, ${omitted.length} omitted`));
     assert.equal(card.includes('Partial coverage'), !complete);
@@ -241,5 +243,16 @@ for (const paper_complete of [true, false]) {
     assert.equal(card.includes('ok-badge'), complete);
     assert.equal(card.includes('Reported analyses consistent'), complete);
     assert.equal(card.includes('Consistent in the material inspected'), !complete);
+    assert(!card.includes('leaves a stated method unresolved'));
+    step.descriptive.descriptive.code_only = [{ id: 'C01' }];
+    const withExtra = step.descriptiveCard();
+    assert(withExtra.includes('Additional observations from the scripts (1)'));
+    assert.equal(withExtra.includes('Reported analyses consistent'), complete);
+    assert.equal(withExtra.includes('Consistent in the material inspected'), !complete);
+    step.descriptive.descriptive.counts.unclear = 1;
+    assert(step.descriptiveCard().includes('leaves a stated method unresolved'));
+    assert(step.descriptiveCard().includes('Unclear items need review'));
+    step.descriptive.descriptive.counts.differs = 1;
+    assert(step.descriptiveCard().includes('Reported analyses differ or were not found'));
   }
 }

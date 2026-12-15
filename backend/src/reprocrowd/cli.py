@@ -1030,8 +1030,7 @@ def descriptive_show(pkg: str, as_json: bool = typer.Option(False, "--json", hel
     c = d["counts"]
     typer.echo(
         f"Descriptive check ({d['provenance']['profile']} / {model_label(d['provenance']['model'], d['provenance'].get('model_used'))} · code quotes {d['basis']['code_quotes']}): "
-        f"{c['consistent']} consistent in the material inspected, {c['differs']} differs, {c['not_found_in_code']} not found, {c['unclear']} unclear; "
-        f"{len(d['code_only'])} in code only"
+        f"{c['consistent']} consistent in the material inspected, {c['differs']} differs, {c['not_found_in_code']} not found, {c['unclear']} unclear"
     )
     typer.echo(d["summary"])
     if d["reported_analyses"]:
@@ -1039,8 +1038,12 @@ def descriptive_show(pkg: str, as_json: bool = typer.Option(False, "--json", hel
         for a in d["reported_analyses"]:
             dims = f" [{', '.join(a['differing_dimensions'])}]" if a["differing_dimensions"] else ""
             typer.echo(f"  - {a['id']} ({a['status']}{dims}): {a['title']}")
+            for dim in a["dimensions"]:
+                if dim["status"] == "unclear":
+                    note = (dim.get("note") or "").strip() or "no note recorded"
+                    typer.echo(f"    Unclear ({dim['dimension']}): {note}")
     if d["code_only"]:
-        typer.echo("\nIn code only:")
+        typer.echo(f"\nAdditional observations from the scripts ({len(d['code_only'])}, excluded from reported analysis counts):")
         for item in d["code_only"]:
             dim = f", {item['dimension']}" if item.get("dimension") else ""
             typer.echo(f"  - {item['id']} ({item['kind']}{dim}): {item['title']}")

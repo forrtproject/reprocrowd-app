@@ -493,7 +493,7 @@ def basis(pkg: Package, *, included: list[_ScriptEntry] | None = None, omitted: 
         detail = f" ({len(omitted)} script(s) omitted: {'; '.join(f'{o.path}: {o.reason}' for o in omitted[:3])})" if omitted else ""
         raise conflict("descriptive_inputs_missing", f"no readable author scripts found among used inputs{detail}")
     return DescriptiveBasis(
-        policy="reprocrowd-descriptive/2",
+        policy="reprocrowd-descriptive/3",
         paper_sha256=paper_sha,
         code_sha256=_code_digest(included, omitted),
         code_quotes=code_quotes_policy(pkg),
@@ -542,7 +542,7 @@ def staleness(pkg: Package, saved: Descriptive | None = None) -> tuple[bool, str
         return False, None
     reasons: list[str] = []
     if saved.basis.policy != current.policy:
-        reasons.append("the evidence checking policy changed")
+        reasons.append("the descriptive assessment policy changed")
     if saved.basis.paper_sha256 != current.paper_sha256:
         reasons.append("paper text or extractions changed")
     if saved.basis.code_sha256 != current.code_sha256:

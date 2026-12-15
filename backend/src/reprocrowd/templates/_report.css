@@ -209,7 +209,7 @@ td.n{white-space:normal;max-width:11rem}
 .desc-counts{display:flex;flex-wrap:wrap;gap:.4rem .9rem;margin:0 0 1rem;font:.85rem/1.4 var(--sans)}
 .desc-counts .dc{background:#fff;border:1px solid var(--ai-rule);border-radius:3px;padding:.25rem .6rem;color:var(--muted)}
 .desc-counts .dc b{font-variant-numeric:tabular-nums;color:var(--ink)}
-.desc-counts .dc-consistent b{color:var(--ok)}.desc-counts .dc-differs b{color:var(--bad)}.desc-counts .dc-not_found_in_code b{color:var(--na)}.desc-counts .dc-unclear b{color:var(--warn)}.desc-counts .dc-code_only b{color:var(--spec)}
+.desc-counts .dc-consistent b{color:var(--ok)}.desc-counts .dc-differs b{color:var(--bad)}.desc-counts .dc-not_found_in_code b{color:var(--na)}.desc-counts .dc-unclear b{color:var(--warn)}
 .st-desc-consistent{color:var(--ok)}.st-desc-differs{color:var(--bad)}.st-desc-not_found_in_code{color:var(--na)}.st-desc-unclear{color:var(--warn)}
 .desc-matrix th.dm-col,.desc-matrix td.dm-cell{text-align:center;padding-left:.35rem;padding-right:.35rem;width:4.4rem}
 .tw>table.desc-matrix>tbody>tr>td:nth-child(2){width:auto;min-width:12rem}

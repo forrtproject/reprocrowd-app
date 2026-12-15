@@ -15,7 +15,7 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 <!--rc:descriptive id={{ D.provenance.llm_call_id }}--><section id="descriptive-reproducibility" class="ai">
 <p class="ai-kicker">Opt-in · LLM-assisted · advisory</p>
 <h2>{{ rm.num(ns) }}Descriptive reproducibility</h2>
-<p class="ai-label">Compares the paper's methods narrative against the authors' scripts in <code>inputs/</code> along the seven dimensions of Cummins, Elson &amp; DeVito (2026). Decision support for a human reviewer: it does not change the deterministic results (<code>comparison.json</code>, <code>verdict.json</code>) or <code>interpretation.json</code>, and is not peer review.</p>
+<p class="ai-label">ReproCrowd checks whether the authors' scripts in <code>inputs/</code> implement what the paper reports. It uses the seven dimensions of <a href="https://doi.org/10.31222/osf.io/5439n_v1">Cummins, Elson &amp; DeVito (2026)</a> and draws on Jamie Cummins’s <a href="https://github.com/JamieCummins/codebot">CodeBot</a>. This check supports human review. It does not constitute peer review or change <code>comparison.json</code>, <code>verdict.json</code> or <code>interpretation.json</code>.</p>
 
 {% if not D.coverage.complete %}
 <div class="callout"><b>Incomplete coverage:</b> {% if D.coverage.omitted %}{{ D.coverage.omitted|length }} author script{{ "s were" if D.coverage.omitted|length != 1 else " was" }} omitted due to size or budget limits{% endif %}{% if D.coverage.omitted and not D.coverage.paper_complete %}, and {% endif %}{% if not D.coverage.paper_complete %}the paper text was excerpted to fit the prompt budget{% endif %}.{% if D.coverage.omitted %} Any <i>Not found in code</i> judgement below may reflect an uninspected script.{% endif %}{% if not D.coverage.paper_complete %} Some reported analyses or method details may not have been included in the paper excerpts.{% endif %}</div>
@@ -26,14 +26,13 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 <span class="dc dc-differs"><b>{{ D.counts.get("differs", 0) }}</b> differs</span>
 <span class="dc dc-not_found_in_code"><b>{{ D.counts.get("not_found_in_code", 0) }}</b> not found in code</span>
 <span class="dc dc-unclear"><b>{{ D.counts.get("unclear", 0) }}</b> unclear</span>
-<span class="dc dc-code_only"><b>{{ D.code_only|length }}</b> in code only</span>
 </div>
 
 <div class="exec prose">{{ D.summary|prose }}</div>
 
 {% if D.reported_analyses %}
 <h3 id="desc-reported">Reported analyses <span class="count">({{ D.reported_analyses|length }})</span></h3>
-<p class="intro">Symbols: <b>✓</b> consistent, <b>≠</b> differs, <b>?</b> unclear, <b>·</b> not assessed. Click an analysis below for dimension-level details and evidence.</p>
+<p class="intro"><b>✓</b> supports the stated method, <b>≠</b> contradicts it, <b>?</b> leaves a stated claim unresolved, <b>·</b> not assessed. A contradiction takes precedence. Open an analysis to see the evidence and what would resolve any uncertainty.</p>
 <div class="tw"><table class="desc-matrix"><thead><tr><th>ID</th><th>Analysis</th><th>Status</th>{% for dim in desc_dims %}<th class="dm-col" title="{{ desc_labels.dimension_def[dim] }}">{{ desc_labels.dimension_short[dim] }}</th>{% endfor %}</tr></thead><tbody>
 {% for a in D.reported_analyses %}
 {% set by_dim = {} %}{% for dc in a.dimensions %}{% if by_dim.update({dc.dimension: dc.status}) %}{% endif %}{% endfor %}
@@ -79,8 +78,8 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 {% endif %}
 
 {% if D.code_only %}
-<h3 id="desc-code-only">In the code but not in the paper <span class="count">({{ D.code_only|length }})</span></h3>
-<p class="intro">Analyses, variants, or processing steps implemented in the authors' scripts that were not described in the paper.</p>
+<h3 id="desc-code-only">Additional observations from the scripts <span class="count">({{ D.code_only|length }})</span></h3>
+<p class="intro">The check found no description of these analyses, variants or processing steps in the paper text inspected. They do not affect the assessment of reported analyses.</p>
 {% for item in D.code_only %}<article class="finding" id="desc-{{ item.id }}">
 <h4>{{ item.id }} · {{ item.title }}</h4>
 <div class="meta"><span class="imp imp-qualifying">{{ desc_labels.code_only_kind[item.kind] }}</span>{% if item.dimension %}<span class="dim-pill">{{ desc_labels.dimension[item.dimension] }}</span>{% endif %}</div>

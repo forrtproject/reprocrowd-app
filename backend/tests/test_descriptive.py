@@ -117,6 +117,8 @@ def test_pre_report_never_run_track_a_and_later_report(client, tmp_path, monkeyp
     assert "### Script: inputs/analysis.R" in prompt
     assert "hospitalised ~ vaccinated + age_c + sex + ethnicity" in prompt
     assert "Check covariates carefully." in prompt
+    assert "Inventory the paper before matching code" in prompt
+    assert "An unstated detail alone never creates uncertainty" in prompt
     assert "interpretive assessment" not in prompt.lower()
     assert not (root / "descriptive.json").exists()
 
@@ -126,7 +128,7 @@ def test_pre_report_never_run_track_a_and_later_report(client, tmp_path, monkeyp
     view = r.json()
     assert view["stale"] is False and view["stale_reason"] is None and view["in_report"] is False
     d = view["descriptive"]
-    assert d["policy"] == d["basis"]["policy"] == "reprocrowd-descriptive/2"
+    assert d["policy"] == d["basis"]["policy"] == "reprocrowd-descriptive/3"
     for legacy in ({}, {"policy": "reprocrowd-descriptive/1"}):
         raw = d.copy()
         raw.pop("policy")
@@ -185,6 +187,12 @@ def test_pre_report_never_run_track_a_and_later_report(client, tmp_path, monkeyp
     assert g2["stale"] is False and g2["in_report"] is True
     html = (root / "report.html").read_text()
     assert 'id="descriptive-reproducibility"' in html
+    assert 'href="https://doi.org/10.31222/osf.io/5439n_v1">Cummins, Elson &amp; DeVito (2026)' in html
+    assert 'href="https://github.com/JamieCummins/codebot">CodeBot' in html
+    assert "Additional observations from the scripts" in html
+    assert "do not affect the assessment of reported analyses" in html
+    assert "dc-code_only" not in html
+    assert "leaves a stated claim unresolved" in html
     assert "quote withheld (licence)" in html
     assert "<script>alert(1)</script>" not in html
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
@@ -557,13 +565,14 @@ def test_cli_descriptive_commands(client, tmp_path, monkeypatch):
     assert r_prev.exit_code == 0 and "inputs/analysis.R" in r_prev.output
 
     r_run = runner.invoke(cli.app, ["descriptive", "run", pkg_id, "--profile", "desc-ok"])
-    assert r_run.exit_code == 0 and "reprocrowd-descriptive/2" in r_run.output
+    assert r_run.exit_code == 0 and "reprocrowd-descriptive/3" in r_run.output
 
     r_show = runner.invoke(cli.app, ["descriptive", "show", pkg_id])
     assert r_show.exit_code == 0 and "D01 (differs [variable, inference])" in r_show.output and "C01" in r_show.output
+    assert "Additional observations from the scripts (1, excluded from reported analysis counts)" in r_show.output
 
     r_json = runner.invoke(cli.app, ["descriptive", "show", pkg_id, "--json"])
-    assert r_json.exit_code == 0 and json.loads(r_json.output)["descriptive"]["policy"] == "reprocrowd-descriptive/2"
+    assert r_json.exit_code == 0 and json.loads(r_json.output)["descriptive"]["policy"] == "reprocrowd-descriptive/3"
 
     r_rm = runner.invoke(cli.app, ["descriptive", "rm", pkg_id])
     assert r_rm.exit_code == 0
@@ -691,10 +700,13 @@ def test_notebook_cross_cell_citation_rejected_and_marker_excluded(client, tmp_p
 
 
 def test_row_status_derivation_consistent_and_unclear(client, tmp_path, monkeypatch):
-    """Backend derives consistent (all dims consistent), unclear (any unclear or no dims on found_in_code=True), differs, and not_found_in_code."""
-    _, _, p = _create_track_a_fixture_pkg(client, tmp_path, "derive-status")
-    _custom_profile(monkeypatch, "derive-all", {
-        "summary": "All four row statuses.",
+    """Matched rows need a judgement, and unresolved claims need a reason and evidence on both sides."""
+    from jsonschema import Draft202012Validator
+    from reprocrowd.schemas import json_schema
+
+    _, root, p = _create_track_a_fixture_pkg(client, tmp_path, "derive-status")
+    payload = {
+        "summary": "A match and an unresolved claim.",
         "reported_analyses": [
             {
                 "title": "Consistent analysis",
@@ -716,31 +728,61 @@ def test_row_status_derivation_consistent_and_unclear(client, tmp_path, monkeypa
                 "dimensions": [
                     {"dimension": "test", "status": "consistent", "paper_says": "Logistic", "code_does": "Logistic"},
                     {
-                        "dimension": "coding", "status": "unclear", "paper_says": "Reference group unspecified", "code_does": "Uses default factor levels",
-                        "paper_evidence": [{"extraction": "ex-paper-jats", "passage": "sec1.p1.s1", "quote": "We fitted a logistic regression"}],
+                        "dimension": "sample", "status": "unclear", "paper_says": "High missingness excluded", "code_does": "Takes an existing cohort",
+                        "note": "The upstream cohort definition would show whether it applied the 20% threshold.",
+                        "paper_evidence": [{"extraction": "ex-paper-jats", "passage": "sec2.p1.s2", "quote": "more than 20% missing responses"}],
+                        "code_evidence": [{"path": "inputs/analysis.R", "line_start": 3, "line_end": 5, "quote": "function(raw_cohort)"}],
                     },
                 ],
                 "paper_evidence": [{"extraction": "ex-paper-jats", "passage": "sec1.p1.s1", "quote": "We fitted a logistic regression"}],
                 "code_evidence": [{"path": "inputs/analysis.R", "line_start": 1, "line_end": 2, "quote": "library(stats)"}],
             },
-            {
-                "title": "Unclear due to empty dims",
-                "paper_description": "Minimal mention.",
-                "found_in_code": True,
-                "summary": "No dimensions assessed.",
-                "dimensions": [],
-                "paper_evidence": [{"extraction": "ex-paper-jats", "passage": "sec1.p1.s1", "quote": "We fitted a logistic regression"}],
-                "code_evidence": [{"path": "inputs/analysis.R", "line_start": 1, "line_end": 2, "quote": "library(stats)"}],
-            },
         ],
         "code_only": [],
-    })
+    }
+    _custom_profile(monkeypatch, "derive-all", payload)
     r = client.put(p + "/descriptive", json={"profile": "derive-all"})
     assert r.status_code == 201, r.text
     d = r.json()["descriptive"]
-    assert d["counts"] == {"consistent": 1, "differs": 0, "not_found_in_code": 0, "unclear": 2}
-    assert [a["status"] for a in d["reported_analyses"]] == ["consistent", "unclear", "unclear"]
+    assert d["counts"] == {"consistent": 1, "differs": 0, "not_found_in_code": 0, "unclear": 1}
+    assert [a["status"] for a in d["reported_analyses"]] == ["consistent", "unclear"]
     assert "dimension_counts" not in d
+
+    saved = (root / "descriptive.json").read_bytes()
+    monkeypatch.setattr(cli, "call", lambda method, path: client.request(method, "/v1" + path).json())
+    shown = CliRunner().invoke(cli.app, ["descriptive", "show", "derive-status"])
+    assert shown.exit_code == 0 and "Unclear (sample): The upstream cohort definition" in shown.output
+    provider_schema = Draft202012Validator(json_schema("descriptive-llm-output"))
+    stored_schema = Draft202012Validator(json_schema("descriptive"))
+    provider_schema.validate(payload)
+    stored_schema.validate(d)
+    matched = payload["reported_analyses"][1]
+    unclear = matched["dimensions"][1]
+    for dims in ([], [unclear | {"note": None}], [unclear | {"note": " "}], [unclear | {"code_evidence": []}]):
+        invalid = payload | {"reported_analyses": [matched | {"dimensions": dims}]}
+        assert not provider_schema.is_valid(invalid)
+        _custom_profile(monkeypatch, "ambiguous", invalid)
+        err = problem(client.put(p + "/descriptive", json={"profile": "ambiguous"}), 422, "llm_output_invalid")
+        assert err["stage"] == "schema"
+        assert (root / "descriptive.json").read_bytes() == saved
+
+    # Earlier policies permitted empty assessments and paper-only uncertainty. Keep them readable but stale.
+    legacy = json.loads(saved)
+    legacy["reported_analyses"][1]["dimensions"][-1].update(note=None, code_evidence=[])
+    assert not stored_schema.is_valid(legacy)
+    with pytest.raises(ValueError, match="an unclear dimension must cite"):
+        descriptive.Descriptive.model_validate(legacy)
+    legacy["reported_analyses"][0].update(dimensions=[], status="unclear")
+    legacy["counts"].update(consistent=0, unclear=2)
+    with pytest.raises(ValueError, match="at least one dimension"):
+        descriptive.Descriptive.model_validate(legacy)
+    legacy["policy"] = legacy["basis"]["policy"] = "reprocrowd-descriptive/2"
+    stored_schema.validate(legacy)
+    (root / "descriptive.json").write_text(json.dumps(legacy))
+    old = client.get(p + "/descriptive").json()
+    assert old["stale"] and "policy changed" in old["stale_reason"] and not old["in_report"]
+    shown = CliRunner().invoke(cli.app, ["descriptive", "show", "derive-status"])
+    assert shown.exit_code == 0 and "Unclear (sample): no note recorded" in shown.output
 
     from reprocrowd.schemas.descriptive import ReportedAnalysis
 
@@ -919,7 +961,7 @@ def test_hardened_grounding_schema_and_script_edges(client, tmp_path, monkeypatc
             "paper_description": "Logistic model.",
             "found_in_code": True,
             "summary": "Summary.",
-            "dimensions": [],
+            "dimensions": [{"dimension": "test", "status": "consistent", "paper_says": "Logistic", "code_does": "Logistic"}],
             "paper_evidence": [{"extraction": "ex-paper-jats", "passage": "sec2.p1.s1", "quote": "Eligible participants were adults aged 18 years or older."}],
             "code_evidence": [{"path": "inputs/run.Rmd", "line_start": 2, "line_end": 2, "quote": "Prose line outside chunk."}],
         }],

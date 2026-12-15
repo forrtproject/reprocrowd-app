@@ -346,7 +346,6 @@ export class ReportStep implements Step {
           `${d.counts.differs ?? 0} differ${d.counts.differs === 1 ? "s" : ""}`,
           d.counts.not_found_in_code ? `${d.counts.not_found_in_code} not found` : "",
           d.counts.unclear ? `${d.counts.unclear} unclear` : "",
-          d.code_only.length ? `${d.code_only.length} in code only` : "",
         ].filter(Boolean).join(" · ")
       : "";
     const inspected = d?.coverage.scripts.length ?? 0;
@@ -356,8 +355,8 @@ export class ReportStep implements Step {
     const nUnclear = d?.counts.unclear ?? 0;
     const [badgeCls, badgeLabel] = !d
       ? ["", ""]
-      : nDiff > 0 || d.code_only.length > 0
-        ? ["warn-badge", "Discrepancies or extra code noted"]
+      : nDiff > 0
+        ? ["warn-badge", "Reported analyses differ or were not found"]
         : nUnclear > 0
           ? ["warn-badge", "Unclear items need review"]
           : nConsistent > 0
@@ -367,18 +366,20 @@ export class ReportStep implements Step {
             : ["sandbox", "No reported analyses listed"];
     return `<section class="card">
       <h3>Descriptive reproducibility <span class="badge sandbox" title="Opt-in Track A LLM-assisted check; never alters comparison.json, verdict.json, or interpretation.json">Opt-in · LLM-assisted</span></h3>
-      <p class="hint">Checks whether the authors' scripts in <code>inputs/</code> implement what the paper describes across the seven dimensions of Cummins, Elson &amp; DeVito (2026). Does not require running the code and never modifies <code>comparison.json</code>, <code>verdict.json</code>, or <code>interpretation.json</code>.</p>
+      <p class="hint">Checks whether the authors' scripts in <code>inputs/</code> implement what the paper reports. Uses the seven dimensions of <a href="https://doi.org/10.31222/osf.io/5439n_v1">Cummins, Elson &amp; DeVito (2026)</a> and draws on Jamie Cummins’s <a href="https://github.com/JamieCummins/codebot">CodeBot</a>. Does not require running the code and never modifies <code>comparison.json</code>, <code>verdict.json</code>, or <code>interpretation.json</code>.</p>
       ${this.descriptiveError ? `<p class="warn-inline small">${esc(this.descriptiveError)}</p>` : ""}
       ${view?.stale ? `<p class="warn-inline small">${esc(view.stale_reason ?? "The stored descriptive check is out of date.")} It is hidden from <code>report.html</code> until you regenerate or remove it.</p>` : ""}
       ${d && !view?.stale && !view?.in_report ? `<p class="hint">${this.report ? "Not yet included in <code>report.html</code>: regenerate the report to show this check in it." : "Create the report when ready to include this check in <code>report.html</code>."}</p>` : ""}
       ${d && !view?.stale ? `<div class="original-note">
         <span class="badge ${badgeCls}">${badgeLabel}</span>
+        ${nUnclear ? `<p class="small">“Unclear” means the evidence leaves a stated method unresolved. Each unclear dimension names the missing fact in its note.</p>` : ""}
         <p class="${d.coverage.complete ? "small muted" : "warn-inline"}">${d.coverage.complete ? "Full coverage." : "<b>Partial coverage.</b>"}
           ${inspected} script${inspected === 1 ? "" : "s"} inspected, ${omitted} omitted.
           ${d.coverage.paper_complete ? "" : "Only excerpts of the paper were inspected. Some reported analyses may be missing."}
           ${omitted ? "An analysis marked “not found” may be in an omitted script." : ""}
         </p>
         <p>${esc(d.summary)}</p>
+        ${d.code_only.length ? `<p class="small muted">Additional observations from the scripts (${d.code_only.length}) are listed separately and do not affect the assessment of reported analyses.</p>` : ""}
         <p class="small muted">${esc(counts)} · code quotes ${esc(d.basis.code_quotes)} · Profile <code>${esc(d.provenance.profile)}</code> · ${esc(modelLabel(d.provenance.model, d.provenance.model_used))} · ${esc(when(d.provenance.generated_at))}</p>
       </div>` : ""}
       <div class="actions">

@@ -128,10 +128,14 @@
             "properties": {
               "paper_evidence": {
                 "minItems": 1
+              },
+              "code_evidence": {
+                "minItems": 1
               }
             },
             "required": [
-              "paper_evidence"
+              "paper_evidence",
+              "code_evidence"
             ]
           }
         },
@@ -139,18 +143,19 @@
           "if": {
             "properties": {
               "status": {
-                "const": "differs"
+                "const": "unclear"
               }
             }
           },
           "then": {
             "properties": {
-              "code_evidence": {
-                "minItems": 1
+              "note": {
+                "pattern": "\\S",
+                "type": "string"
               }
             },
             "required": [
-              "code_evidence"
+              "note"
             ]
           }
         }
@@ -204,7 +209,7 @@
             }
           ],
           "default": null,
-          "description": "optional concise rationale for a discrepancy or ambiguity",
+          "description": "required for unclear: which missing fact would decide whether the stated claim matches?",
           "title": "Note"
         },
         "paper_evidence": {
@@ -280,6 +285,23 @@
     "ReportedAnalysisLlm": {
       "additionalProperties": false,
       "description": "One statistical analysis (or homogeneous group of analyses) reported in the paper.",
+      "else": {
+        "properties": {
+          "dimensions": {
+            "maxItems": 0
+          },
+          "code_evidence": {
+            "maxItems": 0
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "found_in_code": {
+            "const": true
+          }
+        }
+      },
       "properties": {
         "title": {
           "description": "short descriptive title of the reported analysis",
@@ -341,6 +363,20 @@
         "summary",
         "paper_evidence"
       ],
+      "then": {
+        "properties": {
+          "dimensions": {
+            "minItems": 1
+          },
+          "code_evidence": {
+            "minItems": 1
+          }
+        },
+        "required": [
+          "dimensions",
+          "code_evidence"
+        ]
+      },
       "title": "ReportedAnalysisLlm",
       "type": "object"
     }
