@@ -346,7 +346,6 @@ export class ReportStep implements Step {
           `${d.counts.differs ?? 0} differ${d.counts.differs === 1 ? "s" : ""}`,
           d.counts.not_found_in_code ? `${d.counts.not_found_in_code} not found` : "",
           d.counts.unclear ? `${d.counts.unclear} unclear` : "",
-          d.code_only.length ? `${d.code_only.length} in code only` : "",
         ].filter(Boolean).join(" · ")
       : "";
     const inspected = d?.coverage.scripts.length ?? 0;
@@ -356,8 +355,8 @@ export class ReportStep implements Step {
     const nUnclear = d?.counts.unclear ?? 0;
     const [badgeCls, badgeLabel] = !d
       ? ["", ""]
-      : nDiff > 0 || d.code_only.length > 0
-        ? ["warn-badge", "Discrepancies or extra code noted"]
+      : nDiff > 0
+        ? ["warn-badge", "Reported analyses differ or were not found"]
         : nUnclear > 0
           ? ["warn-badge", "Unclear items need review"]
           : nConsistent > 0
@@ -380,6 +379,7 @@ export class ReportStep implements Step {
           ${omitted ? "An analysis marked “not found” may be in an omitted script." : ""}
         </p>
         <p>${esc(d.summary)}</p>
+        ${d.code_only.length ? `<p class="small muted">Additional observations from the scripts (${d.code_only.length}) are listed separately and do not affect the assessment of reported analyses.</p>` : ""}
         <p class="small muted">${esc(counts)} · code quotes ${esc(d.basis.code_quotes)} · Profile <code>${esc(d.provenance.profile)}</code> · ${esc(modelLabel(d.provenance.model, d.provenance.model_used))} · ${esc(when(d.provenance.generated_at))}</p>
       </div>` : ""}
       <div class="actions">

@@ -189,6 +189,9 @@ def test_pre_report_never_run_track_a_and_later_report(client, tmp_path, monkeyp
     assert 'id="descriptive-reproducibility"' in html
     assert 'href="https://doi.org/10.31222/osf.io/5439n_v1">Cummins, Elson &amp; DeVito (2026)' in html
     assert 'href="https://github.com/JamieCummins/codebot">CodeBot' in html
+    assert "Additional observations from the scripts" in html
+    assert "do not affect the assessment of reported analyses" in html
+    assert "dc-code_only" not in html
     assert "leaves a stated claim unresolved" in html
     assert "quote withheld (licence)" in html
     assert "<script>alert(1)</script>" not in html
@@ -566,6 +569,7 @@ def test_cli_descriptive_commands(client, tmp_path, monkeypatch):
 
     r_show = runner.invoke(cli.app, ["descriptive", "show", pkg_id])
     assert r_show.exit_code == 0 and "D01 (differs [variable, inference])" in r_show.output and "C01" in r_show.output
+    assert "Additional observations from the scripts (1, excluded from reported analysis counts)" in r_show.output
 
     r_json = runner.invoke(cli.app, ["descriptive", "show", pkg_id, "--json"])
     assert r_json.exit_code == 0 and json.loads(r_json.output)["descriptive"]["policy"] == "reprocrowd-descriptive/3"

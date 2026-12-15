@@ -244,7 +244,15 @@ for (const paper_complete of [true, false]) {
     assert.equal(card.includes('Reported analyses consistent'), complete);
     assert.equal(card.includes('Consistent in the material inspected'), !complete);
     assert(!card.includes('leaves a stated method unresolved'));
+    step.descriptive.descriptive.code_only = [{ id: 'C01' }];
+    const withExtra = step.descriptiveCard();
+    assert(withExtra.includes('Additional observations from the scripts (1)'));
+    assert.equal(withExtra.includes('Reported analyses consistent'), complete);
+    assert.equal(withExtra.includes('Consistent in the material inspected'), !complete);
     step.descriptive.descriptive.counts.unclear = 1;
     assert(step.descriptiveCard().includes('leaves a stated method unresolved'));
+    assert(step.descriptiveCard().includes('Unclear items need review'));
+    step.descriptive.descriptive.counts.differs = 1;
+    assert(step.descriptiveCard().includes('Reported analyses differ or were not found'));
   }
 }

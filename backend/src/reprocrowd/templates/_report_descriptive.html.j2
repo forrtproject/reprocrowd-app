@@ -26,7 +26,6 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 <span class="dc dc-differs"><b>{{ D.counts.get("differs", 0) }}</b> differs</span>
 <span class="dc dc-not_found_in_code"><b>{{ D.counts.get("not_found_in_code", 0) }}</b> not found in code</span>
 <span class="dc dc-unclear"><b>{{ D.counts.get("unclear", 0) }}</b> unclear</span>
-<span class="dc dc-code_only"><b>{{ D.code_only|length }}</b> in code only</span>
 </div>
 
 <div class="exec prose">{{ D.summary|prose }}</div>
@@ -79,8 +78,8 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 {% endif %}
 
 {% if D.code_only %}
-<h3 id="desc-code-only">In the code only <span class="count">({{ D.code_only|length }})</span></h3>
-<p class="intro">The check found these analyses, variants or processing steps in the scripts and found no description in the paper text inspected.</p>
+<h3 id="desc-code-only">Additional observations from the scripts <span class="count">({{ D.code_only|length }})</span></h3>
+<p class="intro">The check found no description of these analyses, variants or processing steps in the paper text inspected. They do not affect the assessment of reported analyses.</p>
 {% for item in D.code_only %}<article class="finding" id="desc-{{ item.id }}">
 <h4>{{ item.id }} · {{ item.title }}</h4>
 <div class="meta"><span class="imp imp-qualifying">{{ desc_labels.code_only_kind[item.kind] }}</span>{% if item.dimension %}<span class="dim-pill">{{ desc_labels.dimension[item.dimension] }}</span>{% endif %}</div>
