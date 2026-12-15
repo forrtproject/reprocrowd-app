@@ -815,7 +815,7 @@ def approve_port(pkg: Pkg, entrypoint: str, body: M.PortApproval):
           description="Moves `suggested_blockers[index]` (counted from 0) to `blockers`, as declared by `accepted_by`. A declared blocker "
                       "stops the claims it covers at tier 2 of the verdict; only a code a person may declare can be accepted (422 `blocker_not_declarable`). Refused with 409 `mapping_stale` if original_code.json is no "
                       "longer the one reviewed (`expected_spec_sha256`).",
-          responses=errors("track_mismatch", "not_found", "schema_invalid", "mapping_stale", "job_running"))
+          responses=errors("track_mismatch", "not_found", "schema_invalid", "mapping_stale", "blocker_not_declarable", "job_running"))
 def accept_suggested_blocker(pkg: Pkg, index: int, body: M.BlockerAcceptance):
     return original_code.decide_suggested_blocker(pkg, index, expected_spec_sha256=body.expected_spec_sha256, accepted_by=body.accepted_by)
 
