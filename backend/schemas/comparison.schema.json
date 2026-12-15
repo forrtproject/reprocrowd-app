@@ -122,7 +122,7 @@
             }
           ],
           "default": null,
-          "description": "decimal exponent of the last printed digit (-2 for 0.17, 2 for 1.2e3)",
+          "description": "decimal exponent the reported value is read at: its last printed digit (-2 for 0.17, 2 for 1.2e3), or 1 for an approximate integer ending in zero (~80)",
           "title": "Quantum"
         },
         "target": {

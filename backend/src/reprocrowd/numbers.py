@@ -29,6 +29,8 @@ def parse_printed(raw: Any, comparator: str | None = None) -> Printed:
         raise ValueError("not a finite printed number")
     text = repr(raw) if isinstance(raw, float) else str(raw).strip()
     text = re.sub(r"[−–—]", "-", text)
+    if re.search(r",\s", text):  # "1, 234" is a pair (degrees of freedom, an interval), never 1234
+        raise ValueError(f"not a printed number (a comma followed by a space): {raw!r}")
     text = re.sub(r"[\s%*†‡§]", "", text)
     op = re.match(r"^(<=|>=|[<>=~≤≥≈])", text)
     found = op.group() if op else None

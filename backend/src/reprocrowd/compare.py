@@ -95,8 +95,27 @@ def _compare_table(exp: list[list[str]], rep: list[list[Any]], st: CompareSettin
     return result
 
 
+_APPROX_NOTE = "approximate value: compared to the nearest 10"
+
+
 def _bracketed(text: str) -> bool:
     return len(text) > 2 and text.startswith("(") and text.endswith(")")
+
+
+def unbracket(raw: Any) -> Any:
+    """A reproduced cell printed in parentheses, "(0.07)", without them; anything else as it is."""
+    return raw.strip()[1:-1] if isinstance(raw, str) and _bracketed(raw.strip()) else raw
+
+
+def _bracketed_number(token: str) -> bool:
+    """ "(0.07)" or "(-2.31)", a number in parentheses; never an integer label such as "(1)" or a pair such as "(1, 234)"."""
+    if not _bracketed(token) or re.fullmatch(r"\(\s*[0-9]+\s*\)", token):
+        return False
+    try:
+        parse_printed(token[1:-1])
+    except (ValueError, InvalidOperation):
+        return False
+    return True
 
 
 def _compare_cells(exp: list[list[str]], rep: list[list[Any]], row_off: int, col_off: int,
@@ -115,11 +134,13 @@ def _compare_cells(exp: list[list[str]], rep: list[list[Any]], row_off: int, col
                     token = inner
             rv = None if given else (rep[i - row_off][j - col_off] if i - row_off < len(rep) and j - col_off < len(rep[i - row_off]) else None)
             value_rv = rv
-            if not given and token == e.strip() and _bracketed(token) and isinstance(rv, str) and _bracketed(rv.strip()):
-                # Both sides print the number in parentheses (a standard error, t or z value): compare the numbers.
-                # Integer model labels such as "(1)" in the header row stay text.
-                if not (i == 0 and re.fullmatch(r"\(\s*[0-9]+\s*\)", token)):
-                    token, value_rv = token[1:-1], rv.strip()[1:-1]
+            if token != e.strip():  # unwrapped by the mapped layout: the output may print the parentheses too
+                value_rv = unbracket(rv)
+            elif _bracketed_number(token) and (given or (isinstance(rv, str) and _bracketed(rv.strip()))):
+                # Both sides print the number in parentheses (a standard error, t or z value): compare the numbers. A
+                # parenthesized number in an omitted row or column is a missing number. Integer labels such as "(1)"
+                # stay text.
+                token, value_rv = token[1:-1], unbracket(rv)
             try:
                 printed = parse_printed(token)
             except (ValueError, InvalidOperation):
@@ -127,6 +148,7 @@ def _compare_cells(exp: list[list[str]], rep: list[list[Any]], row_off: int, col
             if given:
                 rv = e if printed is None else None
             deviation = None
+            exponent = approximate_quantum(printed.token, printed.comparator, printed.quantum) if printed else None
             if printed is not None:
                 total += 1
                 try:
@@ -134,7 +156,6 @@ def _compare_cells(exp: list[list[str]], rep: list[list[Any]], row_off: int, col
                 except ValueError:
                     status: Status = "missing" if parse_num(value_rv) is None else "unparsable"
                 else:
-                    exponent = approximate_quantum(printed.token, printed.comparator, printed.quantum)
                     status, deviation = compare_num(printed.value, value, printed.comparator or "=",
                                                     exponent if st.rounding == "reported" else -st.rounding,
                                                     _threshold(f"{row[0]} {exp[0][j] if j < len(exp[0]) else ''}", st))
@@ -145,7 +166,7 @@ def _compare_cells(exp: list[list[str]], rep: list[list[Any]], row_off: int, col
                           "missing" if rv is None or not _norm(rv) else "deviation")
             out_row.append(Cell(expected=e, reproduced=_fmt(rv), status=status, deviation=_finite(deviation),
                                  printed=printed.token if printed else None, comparator=printed.comparator if printed else None,
-                                 quantum=printed.quantum if printed else None))
+                                 quantum=exponent))
         cells.append(out_row)
     return cells, matched, total
 
@@ -200,6 +221,9 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
             return CompareRow(**base, status="missing", reproduced_text="—")
         cells, matched, total = _compare_table(t.expected, out.table, st, table_layout)
         flat = [c.status for row in cells for c in row]
+        if st.rounding == "reported" and any(c.printed is not None and c.quantum != parse_printed(c.printed, c.comparator).quantum
+                                             for row in cells for c in row):
+            base["note"] = f"{base['note']}; {_APPROX_NOTE}" if base["note"] else _APPROX_NOTE
         if "unparsable" in flat:
             status = "unparsable"
             base["note"] = f"{out.note} {_BOUND_NOTE}" if out.note else _BOUND_NOTE
@@ -222,8 +246,8 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
     exponent = printed.quantum if t.printed is not None or t.decimals is None else -t.decimals
     if t.printed is not None and (approx := approximate_quantum(printed.token, t.comparator, exponent)) != exponent:
         exponent = approx
-        problem = "approximate value: compared to the nearest 10"
-        base["note"] = f"{base['note']}; {problem}" if base["note"] else problem
+        if st.rounding == "reported":
+            base["note"] = f"{base['note']}; {_APPROX_NOTE}" if base["note"] else _APPROX_NOTE
     used_exponent = exponent if st.rounding == "reported" else -st.rounding
     percent = (t.unit or "").strip().lower() in _PERCENT
     if percent:

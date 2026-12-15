@@ -46,7 +46,7 @@ class Cell(Model):
 class CompareRow(Model):
     refs: list[Ref] = Field(default_factory=list)
     precision: Literal["printed", "explicit", "inferred"] | None = Field(default=None, description='where the rounding place came from: "printed" token, an "explicit" legacy decimals field, or "inferred" from an older numeric value')
-    quantum: int | None = Field(default=None, description="decimal exponent of the last printed digit (-2 for 0.17, 2 for 1.2e3)")
+    quantum: int | None = Field(default=None, description="decimal exponent the reported value is read at: its last printed digit (-2 for 0.17, 2 for 1.2e3), or 1 for an approximate integer ending in zero (~80)")
     target: str
     type: Literal["number", "categorical", "table", "figure"]
     description: str

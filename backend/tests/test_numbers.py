@@ -394,3 +394,53 @@ def test_parenthesized_cell_with_a_bound_in_the_output_is_unparsable():
     t = Target(id="T001", type="table", expected=[["Term", "SE"], ["A", "(.05)"]], description="SE", unreferenced=True, note="fixture")
     row = compare([t], {"results": [{"id": "T001", "table": [["Term", "SE"], ["A", "(<.05)"]]}]}, CompareSettings()).rows[0]
     assert row.cells[1][1].status == "unparsable" and row.status == "unparsable"
+
+
+def _table(expected, table, st=None, layout=None):
+    from reprocrowd.compare import compare_target
+    t = Target(id="T001", type="table", expected=expected, description="Regression table", unreferenced=True, note="fixture")
+    return t, compare_target(t, OutputResult(id="T001", table=table), st or CompareSettings(), table_layout=layout)
+
+
+def test_the_verdict_reads_parenthesized_cells_and_approximate_values_like_the_comparison():
+    from reprocrowd.verdict import number_basis, table_facts
+    t, row = _table([["Term", "SE"], ["A", "(0.07)"]], [["Term", "SE"], ["A", "(0.067962)"]])
+    assert row.status == "match"
+    assert table_facts(t, OutputResult(id="T001", table=[["Term", "SE"], ["A", "(0.067962)"]]))[1:3] == ("match", "rounded")
+    props = dict(type="number", description="Mean response time", unreferenced=True, note="fixture")
+    t = Target(id="T001", expected="~80", **props)
+    assert number_basis(t, OutputResult(id="T001", value=75)) == "tie"
+    assert number_basis(t, OutputResult(id="T001", value=77.5)) == "rounded"
+    t, row = _table([["Metric", "Value"], ["Mean", "~80"]], [["Metric", "Value"], ["Mean", 75]])
+    assert row.status == "match" and row.cells[1][1].quantum == 1 and "nearest 10" in row.note
+    assert table_facts(t, OutputResult(id="T001", table=[["Metric", "Value"], ["Mean", 75]]))[2] == "tie"
+
+
+def test_parenthesized_numbers_in_an_omitted_row_or_column_are_missing():
+    _, row = _table([["(0.91)", "(0.92)"], ["(0.50)", "(0.52)"], ["(0.51)", "(0.53)"]], [["(0.50)", "(0.52)"], ["(0.51)", "(0.53)"]])
+    assert row.status == "deviation" and (row.matched, row.total) == (4, 6)
+    _, row = _table([["(0.07)", "0.42"], ["(0.10)", "0.40"]], [["0.42"], ["0.40"]])
+    assert row.status == "deviation" and (row.matched, row.total) == (2, 4)
+
+
+def test_parenthesized_pairs_and_integer_labels_stay_text():
+    with pytest.raises(ValueError):
+        parse_printed("1, 234")
+    _, row = _table([["Term", "df", "CI"], ["A", "(1, 234)", "(-2, 100)"]], [["Term", "df", "CI"], ["A", "(1234)", "(-2100)"]])
+    assert row.status == "deviation" and row.total == 0
+    _, row = _table([["", "DV: Y", "DV: Y"], ["", "(1)", "(2)"], ["X", "0.42", "0.40"], ["", "(0.07)", "(0.10)"]],
+                    [["", "DV: Y", "DV: Y"], ["", "(1.4)", "(2)"], ["X", "0.42", "0.40"], ["", "(0.07)", "(0.10)"]])
+    assert (row.matched, row.total) == (4, 4) and row.cells[1][1].status == "deviation"
+
+
+def test_a_layout_marked_parenthesized_cell_reads_an_output_that_prints_parentheses_too():
+    from reprocrowd.schemas.original_code import TableCellsSelector
+    layout = TableCellsSelector(omit_header=True, omit_row_labels=True, cells=[[{"row": 0, "col": 1, "parenthesized": True}]])
+    _, row = _table([["", "SE"], ["A", "(0.07)"]], [["(0.067962)"]], layout=layout)
+    assert row.cells[1][1].status == "match" and row.status == "match"
+
+
+def test_the_approximate_note_appears_only_when_the_paper_s_precision_is_used():
+    t = Target(id="T001", type="number", expected="~80", description="Mean", unreferenced=True, note="fixture")
+    row = compare([t], {"results": [{"id": "T001", "value": 77.77}]}, CompareSettings(rounding=2, threshold=0)).rows[0]
+    assert row.status == "deviation" and not (row.note or "").count("nearest 10")
