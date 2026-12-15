@@ -438,16 +438,18 @@ def _collect_paper_context(pkg: Package, budget: int) -> tuple[str, list[str], b
         fill: _PaperUnit | None = None
         for u in sorted(units, key=lambda item: (rank(item), item.ex_name not in small, item.order)):
             need = len(u.text) + 1
+            if fill is not None and rank(u) > rank(fill):
+                break  # lower-ranked units (e.g. references) never take budget the cut section is waiting for
             if need <= remaining:
                 kept_orders.add(u.order)
                 remaining -= need
-            elif remaining > 1000 and (rank(u) == 0 or not kept_orders):
+            elif len(u.entries) > 1 and (rank(u) == 0 or not kept_orders) and _partial_unit(u, remaining) is not None:
                 # A prioritized Methods/Results section (or the very first unit) exceeds remaining budget:
                 # keep intact sentence lines up to budget rather than dropping the whole section.
                 fill = u
                 break
-            elif fill is None and rank(u) < 3:
-                fill = u  # the first body section that didn't fit gets whatever budget is left at the end
+            elif fill is None and rank(u) < 3 and len(u.entries) > 1:
+                fill = u  # the first divisible body section that didn't fit gets whatever budget is left at the end
         if fill is not None and (part := _partial_unit(fill, remaining)) is not None:
             partial_units[fill.order] = part
             kept_orders.add(fill.order)
@@ -494,7 +496,7 @@ def _collect_paper_context(pkg: Package, budget: int) -> tuple[str, list[str], b
         if len(chunk) <= room:
             kept[idx] = chunk
             room -= len(chunk)
-        elif room > len(note) + 1000:
+        elif room > len(note) + 1:
             kept[idx] = chunk[: room - len(note)] + note
             room = 0
     text = "\n\n".join(kept[k] for k in sorted(kept))
