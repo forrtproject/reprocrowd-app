@@ -743,7 +743,7 @@ def test_row_status_derivation_consistent_and_unclear(client, tmp_path, monkeypa
     assert "dimension_counts" not in d
 
     saved = (root / "descriptive.json").read_bytes()
-    monkeypatch.setattr(cli, "call", lambda *args, **kwargs: r.json())
+    monkeypatch.setattr(cli, "call", lambda method, path: client.request(method, "/v1" + path).json())
     shown = CliRunner().invoke(cli.app, ["descriptive", "show", "derive-status"])
     assert shown.exit_code == 0 and "Unclear (sample): The upstream cohort definition" in shown.output
     provider_schema = Draft202012Validator(json_schema("descriptive-llm-output"))
@@ -775,6 +775,8 @@ def test_row_status_derivation_consistent_and_unclear(client, tmp_path, monkeypa
     (root / "descriptive.json").write_text(json.dumps(legacy))
     old = client.get(p + "/descriptive").json()
     assert old["stale"] and "policy changed" in old["stale_reason"] and not old["in_report"]
+    shown = CliRunner().invoke(cli.app, ["descriptive", "show", "derive-status"])
+    assert shown.exit_code == 0 and "Unclear (sample): no note recorded" in shown.output
 
     from reprocrowd.schemas.descriptive import ReportedAnalysis
 
