@@ -32,7 +32,7 @@ from pydantic import ConfigDict, Field, model_validator
 
 from .common import Model
 
-DescriptivePolicy = Literal["reprocrowd-descriptive/2", "reprocrowd-descriptive/1"]
+DescriptivePolicy = Literal["reprocrowd-descriptive/3", "reprocrowd-descriptive/2", "reprocrowd-descriptive/1"]
 DescriptiveTaxonomy = Literal["cummins-elson-devito-2026"]
 
 MAX_CITED_LINES = 200
@@ -196,8 +196,21 @@ class _DimensionEvidence(Model):
         return self
 
 
+# The provider always produces the current policy. On disk, gate the same rules
+# on the enclosing policy so that older assessments still validate.
+_CURRENT_DIMENSION_RULES = {"allOf": [
+    {"if": {"properties": {"status": {"enum": ["differs", "unclear"]}}},
+     "then": {"required": ["paper_evidence", "code_evidence"],
+              "properties": {"paper_evidence": {"minItems": 1}, "code_evidence": {"minItems": 1}}}},
+    {"if": {"properties": {"status": {"const": "unclear"}}},
+     "then": {"required": ["note"], "properties": {"note": {"type": "string", "pattern": r"\S"}}}},
+]}
+
+
 class DimensionCheckLlm(_DimensionEvidence):
     """Comparison of one Cummins, Elson & DeVito dimension for a reported analysis."""
+
+    model_config = ConfigDict(json_schema_extra=_CURRENT_DIMENSION_RULES)
 
     dimension: DescriptiveDimension
     paper_says: str = Field(min_length=1, max_length=400, description="plain-language summary of what the paper describes for this dimension")
@@ -206,12 +219,32 @@ class DimensionCheckLlm(_DimensionEvidence):
         max_length=400,
         description="plain-language summary of what the code implements (or omits) for this dimension, without copying raw lines of code",
     )
-    note: str | None = Field(default=None, max_length=500, description="optional concise rationale for a discrepancy or ambiguity")
+    note: str | None = Field(default=None, max_length=500, description="required for unclear: which missing fact would decide whether the stated claim matches?")
     paper_evidence: list[PaperQuoteLlm] = Field(default_factory=list)
     code_evidence: list[CodeCitationLlm] = Field(default_factory=list)
 
+
+def _check_matched_dimensions(dimensions: list[DimensionCheckLlm] | list[DimensionCheck]) -> None:
+    """Policy 3 requires a specific, evidenced reason for uncertainty on a matched analysis."""
+    if not dimensions:
+        raise ValueError("a matched analysis must assess at least one dimension")
+    for dim in dimensions:
+        if dim.status == "unclear":
+            if not dim.code_evidence:
+                raise ValueError("an unclear dimension must cite at least one code_evidence location")
+            if not (dim.note or "").strip():
+                raise ValueError("an unclear dimension must explain the unresolved fact in note")
+
+
 class ReportedAnalysisLlm(Model):
     """One statistical analysis (or homogeneous group of analyses) reported in the paper."""
+
+    model_config = ConfigDict(json_schema_extra={
+        "if": {"properties": {"found_in_code": {"const": True}}},
+        "then": {"required": ["dimensions", "code_evidence"],
+                 "properties": {"dimensions": {"minItems": 1}, "code_evidence": {"minItems": 1}}},
+        "else": {"properties": {"dimensions": {"maxItems": 0}, "code_evidence": {"maxItems": 0}}},
+    })
 
     title: str = Field(min_length=1, max_length=200, description="short descriptive title of the reported analysis")
     paper_description: str = Field(min_length=1, max_length=500, description="concise summary of the analysis as described in the paper")
@@ -239,6 +272,8 @@ class ReportedAnalysisLlm(Model):
             raise ValueError("each dimension may appear at most once per reported analysis")
         if self.found_in_code and not self.code_evidence:
             raise ValueError("reported analysis with found_in_code=true must include at least one code_evidence citation")
+        if self.found_in_code:
+            _check_matched_dimensions(self.dimensions)
         if not self.found_in_code and (self.dimensions or self.code_evidence):
             raise ValueError("reported analysis with found_in_code=false must leave dimensions and code_evidence empty")
         return self
@@ -419,6 +454,18 @@ class DescriptiveProvenance(Model):
 class Descriptive(Model):
     """descriptive.json: opt-in Track A descriptive reproducibility check (paper narrative vs authors' scripts)."""
 
+    model_config = ConfigDict(json_schema_extra={
+        "if": {"required": ["policy"], "properties": {"policy": {"const": "reprocrowd-descriptive/3"}}},
+        "then": {"properties": {"reported_analyses": {"items": {
+            "if": {"properties": {"status": {"const": "not_found_in_code"}}},
+            "then": {"properties": {"dimensions": {"maxItems": 0}, "code_evidence": {"maxItems": 0}}},
+            "else": {"required": ["dimensions", "code_evidence"], "properties": {
+                "dimensions": {"minItems": 1, "items": _CURRENT_DIMENSION_RULES},
+                "code_evidence": {"minItems": 1},
+            }},
+        }}}},
+    })
+
     schema_version: Literal["1.0"] = "1.0"
     policy: DescriptivePolicy = "reprocrowd-descriptive/1"  # older files could omit this field
     taxonomy: DescriptiveTaxonomy = "cummins-elson-devito-2026"
@@ -435,6 +482,10 @@ class Descriptive(Model):
     def _check_policies(self):
         if self.policy != self.basis.policy:
             raise ValueError("policy must match basis.policy")
+        if self.policy == "reprocrowd-descriptive/3":
+            for row in self.reported_analyses:
+                if row.code_evidence:
+                    _check_matched_dimensions(row.dimensions)
         if self.basis.code_quotes == "withheld":
             citations = [
                 *(ev for row in self.reported_analyses for ev in row.code_evidence),

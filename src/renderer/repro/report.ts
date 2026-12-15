@@ -373,6 +373,7 @@ export class ReportStep implements Step {
       ${d && !view?.stale && !view?.in_report ? `<p class="hint">${this.report ? "Not yet included in <code>report.html</code>: regenerate the report to show this check in it." : "Create the report when ready to include this check in <code>report.html</code>."}</p>` : ""}
       ${d && !view?.stale ? `<div class="original-note">
         <span class="badge ${badgeCls}">${badgeLabel}</span>
+        ${nUnclear ? `<p class="small">“Unclear” means the evidence leaves a stated method unresolved. Each unclear dimension names the missing fact in its note.</p>` : ""}
         <p class="${d.coverage.complete ? "small muted" : "warn-inline"}">${d.coverage.complete ? "Full coverage." : "<b>Partial coverage.</b>"}
           ${inspected} script${inspected === 1 ? "" : "s"} inspected, ${omitted} omitted.
           ${d.coverage.paper_complete ? "" : "Only excerpts of the paper were inspected. Some reported analyses may be missing."}

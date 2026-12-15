@@ -241,5 +241,8 @@ for (const paper_complete of [true, false]) {
     assert.equal(card.includes('ok-badge'), complete);
     assert.equal(card.includes('Reported analyses consistent'), complete);
     assert.equal(card.includes('Consistent in the material inspected'), !complete);
+    assert(!card.includes('leaves a stated method unresolved'));
+    step.descriptive.descriptive.counts.unclear = 1;
+    assert(step.descriptiveCard().includes('leaves a stated method unresolved'));
   }
 }

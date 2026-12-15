@@ -33,7 +33,7 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 
 {% if D.reported_analyses %}
 <h3 id="desc-reported">Reported analyses <span class="count">({{ D.reported_analyses|length }})</span></h3>
-<p class="intro">Symbols: <b>✓</b> consistent, <b>≠</b> differs, <b>?</b> unclear, <b>·</b> not assessed. Click an analysis below for dimension-level details and evidence.</p>
+<p class="intro"><b>✓</b> supports the stated method, <b>≠</b> contradicts it, <b>?</b> leaves a stated claim unresolved, <b>·</b> not assessed. A contradiction takes precedence. Open an analysis to see the evidence and what would resolve any uncertainty.</p>
 <div class="tw"><table class="desc-matrix"><thead><tr><th>ID</th><th>Analysis</th><th>Status</th>{% for dim in desc_dims %}<th class="dm-col" title="{{ desc_labels.dimension_def[dim] }}">{{ desc_labels.dimension_short[dim] }}</th>{% endfor %}</tr></thead><tbody>
 {% for a in D.reported_analyses %}
 {% set by_dim = {} %}{% for dc in a.dimensions %}{% if by_dim.update({dc.dimension: dc.status}) %}{% endif %}{% endfor %}
@@ -79,8 +79,8 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 {% endif %}
 
 {% if D.code_only %}
-<h3 id="desc-code-only">In the code but not in the paper <span class="count">({{ D.code_only|length }})</span></h3>
-<p class="intro">Analyses, variants, or processing steps implemented in the authors' scripts that were not described in the paper.</p>
+<h3 id="desc-code-only">In the code only <span class="count">({{ D.code_only|length }})</span></h3>
+<p class="intro">The check found these analyses, variants or processing steps in the scripts and found no description in the paper text inspected.</p>
 {% for item in D.code_only %}<article class="finding" id="desc-{{ item.id }}">
 <h4>{{ item.id }} · {{ item.title }}</h4>
 <div class="meta"><span class="imp imp-qualifying">{{ desc_labels.code_only_kind[item.kind] }}</span>{% if item.dimension %}<span class="dim-pill">{{ desc_labels.dimension[item.dimension] }}</span>{% endif %}</div>

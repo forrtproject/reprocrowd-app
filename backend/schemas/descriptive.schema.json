@@ -147,6 +147,7 @@
         "policy": {
           "default": "reprocrowd-descriptive/1",
           "enum": [
+            "reprocrowd-descriptive/3",
             "reprocrowd-descriptive/2",
             "reprocrowd-descriptive/1"
           ],
@@ -607,6 +608,16 @@
   },
   "additionalProperties": false,
   "description": "descriptive.json: opt-in Track A descriptive reproducibility check (paper narrative vs authors' scripts).",
+  "if": {
+    "properties": {
+      "policy": {
+        "const": "reprocrowd-descriptive/3"
+      }
+    },
+    "required": [
+      "policy"
+    ]
+  },
   "properties": {
     "schema_version": {
       "const": "1.0",
@@ -617,6 +628,7 @@
     "policy": {
       "default": "reprocrowd-descriptive/1",
       "enum": [
+        "reprocrowd-descriptive/3",
         "reprocrowd-descriptive/2",
         "reprocrowd-descriptive/1"
       ],
@@ -684,5 +696,94 @@
     "summary",
     "counts"
   ],
+  "then": {
+    "properties": {
+      "reported_analyses": {
+        "items": {
+          "else": {
+            "properties": {
+              "dimensions": {
+                "items": {
+                  "allOf": [
+                    {
+                      "if": {
+                        "properties": {
+                          "status": {
+                            "enum": [
+                              "differs",
+                              "unclear"
+                            ]
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "paper_evidence": {
+                            "minItems": 1
+                          },
+                          "code_evidence": {
+                            "minItems": 1
+                          }
+                        },
+                        "required": [
+                          "paper_evidence",
+                          "code_evidence"
+                        ]
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "status": {
+                            "const": "unclear"
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "note": {
+                            "pattern": "\\S",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "note"
+                        ]
+                      }
+                    }
+                  ]
+                },
+                "minItems": 1
+              },
+              "code_evidence": {
+                "minItems": 1
+              }
+            },
+            "required": [
+              "dimensions",
+              "code_evidence"
+            ]
+          },
+          "if": {
+            "properties": {
+              "status": {
+                "const": "not_found_in_code"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "dimensions": {
+                "maxItems": 0
+              },
+              "code_evidence": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      }
+    }
+  },
   "type": "object"
 }

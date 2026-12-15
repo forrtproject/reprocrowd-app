@@ -1039,6 +1039,9 @@ def descriptive_show(pkg: str, as_json: bool = typer.Option(False, "--json", hel
         for a in d["reported_analyses"]:
             dims = f" [{', '.join(a['differing_dimensions'])}]" if a["differing_dimensions"] else ""
             typer.echo(f"  - {a['id']} ({a['status']}{dims}): {a['title']}")
+            for dim in a["dimensions"]:
+                if dim["status"] == "unclear" and dim.get("note"):
+                    typer.echo(f"    Unclear ({dim['dimension']}): {dim['note']}")
     if d["code_only"]:
         typer.echo("\nIn code only:")
         for item in d["code_only"]:
