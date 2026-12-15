@@ -28,7 +28,7 @@ def claim_determinism(extractions: list[list[dict]], runs: int) -> DeterminismCh
         return None
     claims = []
     for entries in extractions:
-        claims.append({e["target_id"]: {key: e.get(key) for key in ("value", "table", "raw_token", "decimals", "unit", "figure_sha256", "operand_values", "copied_from_workspace")}
+        claims.append({e["target_id"]: {key: e.get(key) for key in ("value", "table", "raw_token", "interval", "unit", "figure_sha256", "operand_values", "copied_from_workspace")}
                        for e in entries if e["ok"]})
     if len(claims) < 2 or not (claims[0] or claims[1]):
         return DeterminismCheck(runs=runs, status="failed", summary="No extracted claims could be compared across two runs.")

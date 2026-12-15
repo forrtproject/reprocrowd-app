@@ -1,11 +1,13 @@
 """Track A coverage: console values addressed past repeated lines, values derived from cells, the precision of console prints,
 and the assistant's blockers kept as suggestions that change no verdict."""
 import json
+from decimal import Decimal
 
 import pytest
 from pydantic import ValidationError
 
-from reprocrowd.compare import compare_target
+from reprocrowd.compare import compare_target, target_exponent, undecided
+from reprocrowd.numbers import compare_num, decide_interval
 from reprocrowd.extractor import extract
 from reprocrowd.schemas.comparison import CompareSettings
 from reprocrowd.schemas.curation import Target
@@ -47,10 +49,10 @@ def test_an_anchor_picks_one_of_repeated_lines(tmp_path):
     for occurrence, value in ((1, "13131.12"), (2, "13136.12"), (3, "3617.727")):
         o = log(tmp_path, pattern=AIC, after={"pattern": POOLED, "occurrence": occurrence}, within_lines=1)
         assert (o.ok, o.raw_token) == (True, value), o
-    assert log(tmp_path, pattern=AIC, after={"pattern": POOLED, "occurrence": 1}).decimals == 2
+    assert log(tmp_path, pattern=AIC, after={"pattern": POOLED, "occurrence": 1}).interval == ["13131.115", "13131.125"]
     # a model's call is a unique anchor; the value is the first matching line after it
     o = log(tmp_path, pattern=r"^Hypothesis ([0-9.]+) .*$", after={"pattern": r"^with\.mids\(data = MI_data_ai, .*$"})
-    assert (o.raw_token, o.value, o.decimals) == ("0.4674", 0.4674, 4)
+    assert (o.raw_token, o.value, o.interval) == ("0.4674", 0.4674, ["0.46735", "0.46745"])
 
 
 @pytest.mark.parametrize(("selector", "code"), [
@@ -71,7 +73,7 @@ def test_console_selections_fail_closed(tmp_path, selector, code):
 
 def test_a_printed_bound_stays_a_bound(tmp_path):
     o = log(tmp_path, pattern=r"^Hypothesis 326\.67 +\S+ +\S+ +(< ?[0-9.e+-]+)(?: .*)?$")
-    assert (o.ok, o.value, o.decimals) == (True, "< 2.2e-16", None)
+    assert (o.ok, o.value, o.interval) == (True, "< 2.2e-16", None)
 
 
 def test_saved_selectors_load_and_are_checked():
@@ -89,26 +91,135 @@ def num(printed, **kw):
     return Target(id="T001", type="number", description="F", expected=printed, printed=printed, unreferenced=True, note="test", **kw)
 
 
-@pytest.mark.parametrize(("printed", "out", "status"), [
-    ("0.263", OutputResult(id="T001", value=0.26, decimals=2), "unparsable"),  # the console printed fewer decimals
+def printed(value, interval):
+    return OutputResult(id="T001", value=value, interval=interval)
+
+
+@pytest.mark.parametrize(("target", "out", "status"), [
+    ("0.263", printed(0.26, ["0.255", "0.265"]), "unparsable"),  # the console printed fewer decimals
     ("0.263", OutputResult(id="T001", value=0.26), "deviation"),  # a file's value is taken as written
-    ("0.26", OutputResult(id="T001", value=0.263, decimals=3), "match"),
-    ("0.27", OutputResult(id="T001", value=0.263, decimals=3), "deviation"),  # finer than printed: still compared strictly
-    ("13131", OutputResult(id="T001", value=13131.12, decimals=2), "match"),
-    ("< .001", OutputResult(id="T001", value=0.01, decimals=1), "unparsable"),
+    ("0.26", printed(0.263, ["0.2625", "0.2635"]), "match"),
+    ("0.27", printed(0.263, ["0.2625", "0.2635"]), "deviation"),  # finer than printed: still compared strictly
+    ("13131", printed(13131.12, ["13131.115", "13131.125"]), "match"),
+    ("< .001", printed(0.01, ["0.005", "0.015"]), "deviation"),  # no value it may stand for satisfies the bound
+    ("< .05", printed(0.05, ["0.045", "0.055"]), "unparsable"),  # some do, some don't
+    ("> .05", printed(0.06, ["0.055", "0.065"]), "match"),
 ])
-def test_a_value_known_to_fewer_decimals_is_not_a_deviation(printed, out, status):
-    row = compare_target(num(printed), out, CompareSettings(rounding="reported", threshold=0))
+def test_a_value_known_to_its_printed_precision_is_compared_only_when_that_decides(target, out, status):
+    row = compare_target(num(target), out, CompareSettings(rounding="reported", threshold=0))
     assert row.status == status, row
+    assert (undecided(num(target), out, target_exponent(num(target))) is not None) == (status == "unparsable")
     if status == "unparsable":
         assert "not comparable at the printed precision" in row.note
 
 
-def test_a_proportion_shifts_the_decimals():
+def test_a_proportion_scales_the_interval():
     t = num("9.7", unit="%")
     strict = CompareSettings(rounding="reported", threshold=0)
-    assert compare_target(t, OutputResult(id="T001", value=0.0969, unit="proportion", decimals=4), strict).status == "match"
-    assert compare_target(t, OutputResult(id="T001", value=0.097, unit="proportion", decimals=2), strict).status == "unparsable"
+    assert compare_target(t, OutputResult(id="T001", value=0.0969, unit="proportion", interval=["0.09685", "0.09695"]), strict).status == "match"
+    assert compare_target(t, OutputResult(id="T001", value=0.097, unit="proportion", interval=["0.092", "0.102"]), strict).status == "unparsable"
+
+
+@pytest.mark.parametrize("interval", [["0.27", "0.25"], ["0.2", "0.25"], ["1e-2", "0.3"], ["0.26", "x"]])
+def test_an_interval_must_be_two_decimals_around_the_value(interval):
+    with pytest.raises(ValidationError):
+        OutputResult(id="T001", value=0.26, interval=interval)
+    with pytest.raises(ValidationError):
+        OutputResult(id="T001", value="< 0.3", interval=["0.2", "0.3"])
+
+
+def test_a_zero_width_interval_decides_as_the_point_comparison():
+    values = [Decimal(x) for x in ("0.044", "0.045", "0.0449", "0.05", "0.0549", "0.055", "0.0551", "0.06", "-0.05", "0")]
+    for comparator in ("=", "~", "<", "<=", ">", ">="):
+        for exponent in (-2, -3):
+            for v in values:
+                status, _ = compare_num(Decimal("0.05"), v, comparator, exponent, 0)
+                assert decide_interval(Decimal("0.05"), comparator, exponent, v, v) is (status == "match"), (comparator, exponent, v)
+
+
+# ---------- rounded outputs (each reproduces a false verdict of a point comparison) ----------
+
+ROUNDED_LOG = "b = 0.14\nc = 0.14\nd = 0.02\ne = 0.02\nf = 0.009\na = 1.17\ng = 0.3\nx = 0.265\ny = 0.05\n"
+
+
+def rounded(tmp_path, *names, kind="derived_value"):
+    (tmp_path / "out.log").write_text(ROUNDED_LOG)
+    if kind == "log_regex":
+        return extract({"artifact_relpath": "out.log", "kind": kind, "selector": {"pattern": rf"^{names[0]} = (.+)$"}}, tmp_path)
+    terms = [{"console": {"pattern": rf"^{n} = (.+)$", "artifact_relpath": "out.log"}} for n in names]
+    return extract({"artifact_relpath": "out.log", "kind": kind, "selector": {"terms": terms}}, tmp_path)
+
+
+@pytest.mark.parametrize(("names", "kind", "interval", "target"), [
+    (("b", "c"), "derived_value", ["0.27", "0.29"], "0.28"),  # 0.28 by its printed terms, but it may round to 0.27 or 0.29
+    (("b", "c"), "derived_value", ["0.27", "0.29"], "0.29"),  # not a deviation either
+    (("d", "e", "f"), "derived_value", ["0.0385", "0.0595"], "< 0.05"),  # 0.049 may exceed 0.05
+    (("a", "g"), "derived_value", ["1.415", "1.525"], "1.5"),  # mixed precision: 1.17 + 0.26 = 1.43
+    (("x",), "log_regex", ["0.2645", "0.2655"], "0.27"),  # a printed tie: 0.2646 rounds to 0.26
+    (("y",), "log_regex", ["0.045", "0.055"], "< 0.05"),  # a print at the bound may lie on either side
+])
+def test_a_rounded_output_is_undecided_when_its_interval_straddles(tmp_path, names, kind, interval, target):
+    o = rounded(tmp_path, *names, kind=kind)
+    assert (o.ok, o.interval) == (True, interval), o
+    out = OutputResult(id="T001", value=o.value, interval=o.interval)
+    row = compare_target(num(target), out, CompareSettings(rounding="reported", threshold=0))
+    assert row.status == "unparsable" and "not comparable at the printed precision" in row.note, row
+    assert undecided(num(target), out, target_exponent(num(target))) is not None  # the verdict's insufficient_precision
+
+
+def test_a_rounded_output_decides_when_every_value_agrees(tmp_path):
+    strict = CompareSettings(rounding="reported", threshold=0)
+    o = rounded(tmp_path, "b", "c")
+    out = OutputResult(id="T001", value=o.value, interval=o.interval)
+    assert compare_target(num("0.3"), out, strict).status == "match"  # 0.27 to 0.29 all round to 0.3
+    assert compare_target(num("< 0.3"), out, strict).status == "match"
+    row = compare_target(num("0.35"), out, strict)
+    assert (row.status, round(row.deviation, 1)) == ("deviation", 20.0)  # none does: the deviation of the printed sum
+    assert compare_target(num("0.35"), out, CompareSettings(rounding="reported", threshold=25)).status == "within"
+    o = rounded(tmp_path, "y", kind="log_regex")
+    assert compare_target(num("< 0.04"), OutputResult(id="T001", value=o.value, interval=o.interval), strict).status == "deviation"
+
+
+@pytest.mark.parametrize(("line", "interval", "target", "status"), [
+    ("Total: 1,234.5", ["1234.45", "1234.55"], "1,234.50", "unparsable"),
+    ("Total: 1,234.5", ["1234.45", "1234.55"], "1,234.5", "match"),
+    ("Total: 1,234.5", ["1234.45", "1234.55"], "1,234", "unparsable"),  # a tie at the units
+    ("Total: −0.26", ["-0.265", "-0.255"], "-0.263", "unparsable"),
+    ("Total: 0.26*", ["0.255", "0.265"], "0.263", "unparsable"),
+    ("Total: 9.7%", ["9.65", "9.75"], "9.73", "unparsable"),
+    ("Total: = 0.26", ["0.255", "0.265"], "0.263", "unparsable"),
+    ("Total: 0.26***", ["0.255", "0.265"], "0.26", "match"),
+])
+def test_a_formatted_console_number_keeps_its_precision(tmp_path, line, interval, target, status):
+    (tmp_path / "out.log").write_text(line + "\n")
+    o = extract({"artifact_relpath": "out.log", "kind": "log_regex", "selector": {"pattern": r"^Total: (.+)$"}}, tmp_path)
+    assert (o.ok, o.interval) == (True, interval), o
+    row = compare_target(num(target), OutputResult(id="T001", value=o.value, interval=o.interval), CompareSettings(rounding="reported", threshold=0))
+    assert row.status == status, row
+
+
+def test_a_formatted_console_operand_is_a_number(tmp_path):
+    (tmp_path / "out.log").write_text("est = 0.26*\nneg = −0.26\napprox = ~0.26\np = < .001\n")
+
+    def decide(name, op, right):
+        side = {"console": {"pattern": rf"^{name} = (.+)$", "artifact_relpath": "out.log"}}
+        return extract({"artifact_relpath": "out.log", "kind": "categorical_predicate",
+                        "selector": {"conditions": [{"left": side, "op": op, "right": right}], "when_true": "yes", "when_false": "no"}}, tmp_path)
+
+    assert decide("est", ">", "0.2").value == "yes"
+    assert decide("est", ">", "0.26").error_code == "insufficient_precision"
+    assert decide("neg", "<", "-0.2").value == "yes"
+    assert decide("p", "<", "0.05").value == "yes"  # a bound stays a bound
+    assert decide("approx", ">", "0").error_code == "invalid_predicate_operand"
+
+
+def test_a_long_console_print_keeps_its_interval(tmp_path):
+    long = "1.0000000000000000000000000001"  # 29 significant digits: more than the default decimal context holds
+    (tmp_path / "out.log").write_text(f"v = {long}\n")
+    side = {"console": {"pattern": r"^v = (.+)$", "artifact_relpath": "out.log"}}
+    o = extract({"artifact_relpath": "out.log", "kind": "categorical_predicate",
+                 "selector": {"conditions": [{"left": side, "op": "=", "right": long}], "when_true": "yes", "when_false": "no"}}, tmp_path)
+    assert o.error_code == "insufficient_precision", o
 
 
 def test_a_console_print_with_fewer_decimals_is_blocked_not_failed(confined, pkg_a, tmp_path):
@@ -137,12 +248,12 @@ def derived(tmp_path, **selector):
     return extract({"artifact_relpath": "t.csv", "kind": selector.pop("kind", "derived_value"), "selector": selector}, tmp_path)
 
 
-def test_a_linear_combination_is_exact_and_keeps_the_fewest_decimals(tmp_path):
+def test_a_linear_combination_is_exact_and_keeps_the_rounding_of_its_cells(tmp_path):
     o = derived(tmp_path, terms=[term("hum"), term("status")])
-    assert (o.ok, o.value, o.raw_token, o.decimals) == (True, 1.47, "1.47", 1)
+    assert (o.ok, o.value, o.raw_token, o.interval) == (True, 1.47, "1.47", ["1.415", "1.525"])  # 0.3 is 0.25 to 0.35
     assert o.operand_values == [("1.47", "1×1.17 + 1×0.3")]
     o = derived(tmp_path, terms=[term("outcome", weight="-1"), term("bias", abs=True), term("transp")])
-    assert (o.raw_token, o.decimals, o.operand_values[0][1]) == ("2.68", 1, "-1×-1.1 + 1×|-1.05| + 1×0.53")
+    assert (o.raw_token, o.interval, o.operand_values[0][1]) == ("2.68", ["2.62", "2.74"], "-1×-1.1 + 1×|-1.05| + 1×0.53")
     assert derived(tmp_path, terms=[term("hum", "M2")]).error_code == "invalid_predicate_operand"
     assert derived(tmp_path, terms=[]).error_code == "invalid_selector"
     assert derived(tmp_path, terms=[term("hum", weight="two")]).error_code == "invalid_selector"
@@ -164,21 +275,23 @@ def test_a_predicate_can_compare_combinations(tmp_path):
 
 def test_a_derived_value_is_disclosed_and_needs_confirmation(confined, pkg_a, tmp_path):
     selector = {"terms": [term("hum"), term("status")]}
-    m = mapping(artifact_relpath="t.csv", kind="derived_value", selector=selector)
+    m = mapping(artifact_relpath="t.csv", kind="derived_value", selector={"terms": [term("hum"), term("transp")]}, confirmed_by="LW")
     url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(t__csv=TABLE)}, entrypoints=[py()],
-                       mappings=[m | {"confirmed_by": "LW"}, mapping("T002", artifact_relpath="t.csv", kind="derived_value", selector=selector),
-                                 mapping("T003", artifact_relpath="t.csv", kind="derived_value", selector=selector, confirmed_by="LW")],
-                       targets=[target("1.5", comparator="~"), target("1.5"), target("1.47")])
+                       mappings=[m, mapping("T002", artifact_relpath="t.csv", kind="derived_value", selector=selector),
+                                 mapping("T003", artifact_relpath="t.csv", kind="derived_value", selector=selector, confirmed_by="LW"),
+                                 mapping("T004", artifact_relpath="t.csv", kind="derived_value", selector=selector, confirmed_by="LW")],
+                       targets=[target("1.7"), target("1.5"), target("1.47"), target("1.5", comparator="~")])
     assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
     v = verdict_of(confined, url)
     c = claim(v)
-    assert (c["status"], c["match_basis"], c["observed_raw"]) == ("verified_within_rounding", "rounded", "1.47")
-    assert c["derivation"] == "1×1.17 + 1×0.3 = 1.47 (cells of t.csv, known to 1 decimal)" and "Derived from the authors' output" in c["reason"]
+    assert (c["status"], c["match_basis"], c["observed_raw"]) == ("verified", "exact", "1.70")  # every value from 1.69 to 1.71 rounds to 1.7
+    assert c["derivation"] == "1×1.17 + 1×0.53 = 1.70 (cells of t.csv, known to lie in [1.69, 1.71])" and "Derived from the authors' output" in c["reason"]
     assert (claim(v, "T002")["status"], claim(v, "T002")["blocker_code"]) == ("unverifiable_blocked", "unconfirmed_mapping")
-    # 0.3 may stand for 0.25 to 0.35: the sum can't be checked to two decimals
-    assert (claim(v, "T003")["status"], claim(v, "T003")["blocker_code"]) == ("unverifiable_blocked", "insufficient_precision")
+    # 0.3 may stand for 0.25 to 0.35, so the sum for 1.415 to 1.525: it can't be checked to two decimals, nor against 1.5 (1.17 + 0.26 = 1.43)
+    for t in ("T003", "T004"):
+        assert (claim(v, t)["status"], claim(v, t)["blocker_code"]) == ("unverifiable_blocked", "insufficient_precision"), claim(v, t)
     report(confined, url)
-    assert "1×1.17 + 1×0.3 = 1.47" in pkg_a.path("report.html").read_text()
+    assert "1×1.17 + 1×0.53 = 1.70" in pkg_a.path("report.html").read_text()
 
 
 def test_derived_values_are_only_for_numbers(confined, pkg_a, tmp_path):
@@ -341,7 +454,7 @@ def test_a_derived_value_can_use_console_values(tmp_path):
     (tmp_path / "out.log").write_text(LOG)
     o = extract({"artifact_relpath": "out.log", "kind": "derived_value",
                  "selector": {"terms": [{"console": console(2)["console"]}, {"console": console(1)["console"], "weight": "-1"}]}}, tmp_path)
-    assert (o.ok, o.raw_token, o.decimals) == (True, "5.00", 2)
+    assert (o.ok, o.raw_token, o.interval) == (True, "5.00", ["4.99", "5.01"])
     o = extract({"artifact_relpath": "out.log", "kind": "derived_value", "selector": {"terms": [console(pattern=HUMCP)]}}, tmp_path)
     assert o.error_code == "invalid_predicate_operand"  # a bound is no value
 
@@ -374,6 +487,30 @@ def test_a_console_operand_is_evidence_of_the_run(confined, pkg_a, tmp_path):
     log = next(pkg_a.path("jobs").glob("*/artifacts/run2/E01/stdout.log"))
     log.write_text(log.read_text().replace("13136.12", "13136.13"))
     assert verdict_of(confined, url)["package_status"] == "stale_or_invalid"
+
+
+def test_a_record_without_the_logs_its_console_operands_read_is_invalid(confined, pkg_a, tmp_path):
+    code = writes(t__csv=CSV) + "\nprint('[1] \"Pooled AIC\"')\nprint('[1] 13131.12')\nprint('[1] \"Pooled AIC\"')\nprint('[1] 13136.12')\n"
+    aic = {"conditions": [{"left": console(1, artifact_relpath=None), "op": "<", "right": console(2, artifact_relpath=None)}],
+           "when_true": "favors M1", "when_false": "not"}
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": code}, entrypoints=[py()],
+                       mappings=[mapping(artifact_relpath="t.csv", kind="categorical_predicate", selector=aic, confirmed_by="LW")],
+                       targets=[target("favors M1", type="categorical")])
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    assert claim(verdict_of(confined, url))["status"] == "verified"
+    # delete the evidence of the log from every copy of the record: the verdict must not trust a tampered log it no longer checks
+    job = next(pkg_a.path("jobs").glob("*/attempt.json")).parent
+    attempt = json.loads((job / "attempt.json").read_text())
+    for repeat in attempt["runs"]:
+        for x in repeat["extractions"]:
+            del x["operand_artifacts"]
+        (job / f"extraction_run{repeat['run']}.json").write_text(json.dumps({"run": repeat["run"], "entries": repeat["extractions"]}))
+    (job / "attempt.json").write_text(json.dumps(attempt))
+    (job / "extraction.json").write_text(json.dumps({"run": len(attempt["runs"]), "entries": attempt["runs"][-1]["extractions"]}))
+    log = job / "artifacts" / "run2" / "E01" / "stdout.log"
+    log.write_text(log.read_text().replace("13136.12", "13131.00"))
+    v = verdict_of(confined, url)
+    assert v["package_status"] == "stale_or_invalid" and "every log its console operands read" in v["reason"], v["reason"]
 
 
 # ---------- an approximate integer in the verdict ----------
@@ -430,16 +567,16 @@ def test_a_dropped_mapping_the_agent_confirmed_is_still_a_violation(confined, as
     refused(assist(edit), "confirmed the mapping of T001")
 
 
-def test_a_weight_above_one_scales_the_rounding_error(tmp_path):
-    # 1.17 is shown to 2 decimals; ten times it is known only to about 0.05, so to 1 decimal
-    assert derived(tmp_path, terms=[term("hum", weight="10")]).decimals == 1
-    assert derived(tmp_path, terms=[term("hum", weight="0.5")]).decimals == 2
+def test_a_weight_scales_the_rounding_error(tmp_path):
+    # 1.17 stands for 1.165 to 1.175; ten times it for 11.65 to 11.75
+    assert derived(tmp_path, terms=[term("hum", weight="10")]).interval == ["11.65", "11.75"]
+    assert derived(tmp_path, terms=[term("hum", weight="0.5")]).interval == ["0.5825", "0.5875"]
 
 
-def test_a_grouped_console_number_keeps_its_decimals(tmp_path):
+def test_a_grouped_console_number_keeps_its_precision(tmp_path):
     (tmp_path / "out.log").write_text("[1] 1,250.50\n")
     o = extract({"artifact_relpath": "out.log", "kind": "log_regex", "selector": {"pattern": r"^\[1\] ([0-9,.]+)$"}}, tmp_path)
-    assert (o.ok, o.value, o.decimals) == (True, 1250.5, 2)
+    assert (o.ok, o.value, o.interval) == (True, 1250.5, ["1250.495", "1250.505"])
 
 
 def test_the_cli_decides_a_suggestion_only_against_the_listed_hash(monkeypatch):

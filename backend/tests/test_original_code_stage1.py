@@ -129,17 +129,17 @@ def test_sync_restores_the_schema_results_are_checked_against(client, pkg, lefto
 
 
 def test_sync_updates_an_outdated_results_schema(client, pkg):
-    """A copy written by an older version may lack a newer field (decimals), which would make valid results fail validation."""
+    """A copy written by an older version may lack a newer field (interval), which would make valid results fail validation."""
     package = Registry().get(pkg)
     (package.root / "outputs").mkdir()
-    (package.root / "outputs" / "results.json").write_text('{"results": [{"id": "T001", "value": 0.26, "decimals": 2}]}')
+    (package.root / "outputs" / "results.json").write_text('{"results": [{"id": "T001", "value": 0.26, "interval": ["0.255", "0.265"]}]}')
     files.sync(package)
     copy = package.root / "schemas" / "results-output.schema.json"
     old = json.loads(copy.read_text())
-    del old["$defs"]["OutputResult"]["properties"]["decimals"]
+    del old["$defs"]["OutputResult"]["properties"]["interval"]
     copy.write_text(json.dumps(old))
     files.sync(package)
-    assert "decimals" in copy.read_text()
+    assert "interval" in copy.read_text()
     assert client.get(f"/v1/packages/{pkg}/validation").json()["valid"]
 
 

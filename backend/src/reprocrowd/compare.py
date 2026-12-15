@@ -10,13 +10,15 @@ Rules (ported from the ReproCrowd Zotero plugin):
   parenthesized number such as a standard error "(0.07)" is compared as a number when the reproduced cell is
   parenthesized too (a mapped Track A layout can also mark cells whose source gives the bare number);
 - an approximate integer ending in zero ("~80") is read to the nearest 10;
+- an output known only to its printed precision (``interval``: a console print, a derived value) matches only if every value it
+  may stand for does, and deviates only if none does; otherwise it is not comparable (the verdict's insufficient_precision);
 - categorical targets match on normalized text; figure targets can only be compared visually.
 """
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 
-from .numbers import approximate_quantum, parse_printed, reproduced_decimal, rounded_both, compare_num, quantum
+from .numbers import approximate_quantum, compare_num, decide_interval, parse_printed, quantum, reproduced_decimal, rounded_both
 
 import math
 import re
@@ -203,17 +205,36 @@ def target_exponent(t: Target) -> int:
     return printed.quantum if t.decimals is None else -t.decimals
 
 
-def too_coarse(t: Target, out: OutputResult, exponent: int) -> str | None:
-    """Why a value the output declares known only to fewer decimals (a console print, a value derived from rounded cells) can't
-    be compared at ``exponent``; None if it can. Such a value is not comparable rather than a deviation: 0.26 says nothing about
-    whether 0.263 was reproduced."""
-    if out.decimals is None:
+def output_interval(t: Target, out: OutputResult) -> tuple[Decimal, Decimal] | None:
+    """The range a number output is known to lie in, on the target's scale; None for a value taken as written."""
+    if out.interval is None:
         return None
-    shown = out.decimals - (2 if (t.unit or "").strip().lower() in _PERCENT and out.unit == "proportion" else 0)
-    if -shown <= exponent:
+    lo, hi = (Decimal(x) for x in out.interval)
+    if (t.unit or "").strip().lower() in _PERCENT and out.unit == "proportion":
+        lo, hi = lo * 100, hi * 100
+    return lo, hi
+
+
+def undecided(t: Target, out: OutputResult, exponent: int) -> str | None:
+    """Why an output known only to its printed precision (a console print, a value derived from rounded values) can't be compared
+    at ``exponent``; None if it can. It is compared only when every value it may stand for matches the paper's value, or none does:
+    a console's 0.26 says nothing about whether 0.263 was reproduced, so it is not comparable rather than a deviation."""
+    interval = output_interval(t, out)
+    if interval is None:
         return None
-    return (f"The output gives the value to {shown} decimal{'' if shown == 1 else 's'}, the paper to {-exponent}: "
-            "not comparable at the printed precision.")
+    printed = parse_printed(t.printed if t.printed is not None else repr(t.expected))
+    comparator = t.comparator or "="
+    if decide_interval(printed.value, comparator, exponent, *interval) is not None:
+        return None
+    lo, hi = (_fmt_decimal(x) for x in interval)
+    some = "satisfy the bound" if comparator in ("<", "<=", ">", ">=") else "round to the paper's value"
+    return f"The output is known only to lie between {lo} and {hi}; some of these values {some} and some don't: not comparable at the printed precision."
+
+
+def _fmt_decimal(x: Decimal) -> str:
+    with localcontext() as ctx:
+        ctx.prec = 200
+        return format(x.normalize(), "f")
 
 
 def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, root: Path | None = None,
@@ -269,9 +290,6 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
         base["note"] = f"{base['note']}; {_APPROX_NOTE}" if base["note"] else _APPROX_NOTE
     used_exponent = exponent if st.rounding == "reported" else -st.rounding
     precision = "printed" if t.printed is not None else "explicit" if t.decimals is not None else "inferred"
-    if problem := too_coarse(t, out, used_exponent):
-        base["note"] = f"{base['note']}; {problem}" if base["note"] else problem
-        return CompareRow(**base, status="unparsable", reproduced_text=_fmt(out.value), precision=precision, quantum=exponent)
     percent = (t.unit or "").strip().lower() in _PERCENT
     if percent:
         if out.unit == "proportion":
@@ -280,6 +298,9 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
             problem = 'could be a percentage or a proportion; set "unit" in the output'
             base["note"] = f"{out.note}; {problem}" if out.note else problem
             return CompareRow(**base, status="unparsable", reproduced_text=_fmt(out.value))
+    if problem := undecided(t, out, used_exponent):
+        base["note"] = f"{base['note']}; {problem}" if base["note"] else problem
+        return CompareRow(**base, status="unparsable", reproduced_text=_fmt(out.value), precision=precision, quantum=exponent)
     status, dev = compare_num(printed.value, value, t.comparator or "=", used_exponent, _threshold(t.description, st))
     if t.comparator in ("<", ">"):
         # A rounded display can appear to violate a bound that the raw result satisfies.
@@ -291,6 +312,8 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
         rounded = f"{down:f}" if down == up else f"{down:f} or {up:f} (tie)"
         suffix = "" if st.rounding == "reported" else f"; rounded to {st.rounding} decimals (setting)"
         observed = f"{rounded}  ({_fmt(out.value)}){suffix}"
+    if (interval := output_interval(t, out)) is not None:
+        observed += f"; known to lie in [{_fmt_decimal(interval[0])}, {_fmt_decimal(interval[1])}]"
     return CompareRow(**base, status=status, deviation=_finite(dev), reproduced_text=observed, precision=precision, quantum=exponent)
 
 

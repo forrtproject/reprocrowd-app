@@ -355,7 +355,7 @@ def _extract(folder: Path, repeat: Repeat, spec: OriginalCodeSpec, targets: dict
         entry = repeat.entrypoints.get(mapping.entrypoint)
         relative = mapping.artifact_relpath
         row = dict(target_id=mapping.target_id, entrypoint=mapping.entrypoint, artifact_relpath=relative,
-                   artifact_sha256=None, copied_from_workspace=False, ok=False, value=None, table=None, raw_token=None, decimals=None,
+                   artifact_sha256=None, copied_from_workspace=False, ok=False, value=None, table=None, raw_token=None, interval=None,
                    unit=mapping.unit, figure_sha256=None, figure_source_relpath=None, error_code=None, error_detail=None,
                    mapping_fingerprint=original_code.mapping_fingerprint(mapping), provenance=entry.provenance if entry else None)
         repeat.extractions.append(row)
@@ -383,7 +383,7 @@ def _extract(folder: Path, repeat: Repeat, spec: OriginalCodeSpec, targets: dict
         except jobs.JobStopped as e:
             row.update(error_code="extraction_interrupted", error_detail=f"The job {e.status}.")
             continue
-        row.update(ok=outcome.ok, value=outcome.value, table=outcome.table, raw_token=outcome.raw_token, decimals=outcome.decimals,
+        row.update(ok=outcome.ok, value=outcome.value, table=outcome.table, raw_token=outcome.raw_token, interval=outcome.interval,
                    error_code=outcome.error_code, error_detail=outcome.error_detail)
         if outcome.operand_values is not None:
             row["operand_values"] = outcome.operand_values
@@ -432,7 +432,7 @@ def _publish(pkg: Package, repeat: Repeat) -> None:
             if not _within(pkg.root, path.parent):
                 raise ValueError("The figure output directory traverses a link.")
             atomic_write(path, data)
-        outputs.append(OutputResult(id=target_id, value=row["value"], table=row["table"], decimals=row.get("decimals"),
+        outputs.append(OutputResult(id=target_id, value=row["value"], table=row["table"], interval=row.get("interval"),
                                     file=figure, unit=row["unit"], step=row["entrypoint"]))
     if outputs:
         atomic_write(pkg.path(RESULTS), dump_json(ReproducedOutput(results=outputs)))

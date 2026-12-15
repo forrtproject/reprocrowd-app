@@ -1,10 +1,13 @@
 """Files the script step writes for the code-generation agent, and the format the agent must produce."""
 from __future__ import annotations
 
+import re
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import ConfigDict, Field, StrictFloat, StrictInt, model_serializer, model_validator
 
+from ..numbers import reproduced_decimal
 from .common import Identifier, Model
 from .curation import Ref, Target
 
@@ -55,17 +58,36 @@ class AnalysisPlan(Model):
 OutputValue = StrictFloat | StrictInt | str | None
 
 
+_PLAIN_DECIMAL = re.compile(r"-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)")
+
+
 class OutputResult(Model):
     id: str = Field(description="target id")
     value: OutputValue = Field(default=None, description="number/categorical targets; unrounded")
     table: list[list[OutputValue]] | None = Field(default=None, description="table targets; same layout as expected")
     unit: Literal["%", "proportion"] | None = Field(default=None, description="number targets reported in %: the scale of value")
-    decimals: int | None = Field(default=None, description="number targets: the value is known only to this many decimals (negative: to tens, "
-                                 "hundreds, …), e.g. a value printed to a console or derived from rounded cells. A printed target with "
-                                 "more decimals can't be compared with it")
+    interval: tuple[str, str] | None = Field(
+        default=None, description="number targets: [low, high], decimal strings, when the value is known only to its printed precision (a "
+        "value printed to a console, or derived from rounded values): the true value lies in this closed range. It matches a printed "
+        "target only if every value in the range does, and deviates only if none does; otherwise it can't be compared")
     file: str | None = Field(default=None, description="figure targets: package-relative image path")
     step: str | None = Field(default=None, description="plan step that produced it")
     note: str | None = None
+
+    @model_validator(mode="after")
+    def _interval(self):
+        if self.interval is None:
+            return self
+        if not all(_PLAIN_DECIMAL.fullmatch(x) for x in self.interval):
+            raise ValueError("interval needs two plain decimal numbers")
+        try:
+            value = reproduced_decimal(self.value)
+        except ValueError as error:
+            raise ValueError("an interval needs a numeric value") from error
+        lo, hi = (Decimal(x) for x in self.interval)
+        if not lo <= value <= hi:
+            raise ValueError("the value must lie in its interval")
+        return self
 
 
 class ReproducedOutput(Model):

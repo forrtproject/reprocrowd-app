@@ -19,7 +19,7 @@ import zipfile
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
-from decimal import ROUND_CEILING, Decimal, localcontext
+from decimal import Decimal, localcontext
 from functools import lru_cache
 from pathlib import Path, PureWindowsPath
 from typing import Any
@@ -30,7 +30,7 @@ from pydantic import ValidationError
 from . import sandbox
 from .drivers import driver_path
 from .schemas.curation import Target
-from .numbers import parse_printed
+from .numbers import Printed, parse_printed, printed_interval
 from .schemas.original_code import (CategoricalPredicateSelector, CellAddress, CombinationTerm, ConsoleOperand, ConsoleSelection,
                                     DerivedValueSelector, ExtractionMapping, LinearCombination, LogRegexSelector, TableCellsSelector,
                                     anchored_line_regex, console_selections, predicate_number)
@@ -55,8 +55,8 @@ class ExtractionOutcome:
     operand_values: list[tuple[str, str]] | None = None
     #: other artifacts of the step that console operands read: relative path → sha256 hex
     operand_artifacts: dict[str, str] | None = None
-    #: the value is known only to this many decimals (negative: to tens, hundreds…): a console print or a derived value
-    decimals: int | None = None
+    #: [low, high] as decimal strings: the value is known only to its printed precision (a console print or a derived value)
+    interval: list[str] | None = None
     artifact_sha256: str | None = None
     error_code: str | None = None
     error_detail: str | None = None
@@ -278,9 +278,18 @@ def _delimited(data: bytes, kind: str) -> list[list[str | None]]:
 _PREDICATE_OPS = {"<": operator.lt, "<=": operator.le, "=": operator.eq, ">=": operator.ge, ">": operator.gt}
 
 
-def _shown_decimals(token: str) -> int:
-    """Decimals a plain number token shows: "0.26" → 2, "578" → 0, "1e+05" → -5."""
-    return -parse_printed(token.strip()).quantum  # also "1,250.50" → 2
+def _measured(token: str) -> Printed | None:
+    """A token read as a measured number, as the comparison reads it ("0.26", "−0.26", "1,250.50", "0.26*", "9.7%", "= 0.26");
+    None for a bound, an approximation or text."""
+    try:
+        printed = parse_printed(token)
+    except ValueError:
+        return None
+    return printed if printed.comparator in (None, "=") else None
+
+
+def _rounded(printed: Printed) -> tuple[Decimal, Decimal]:
+    return printed_interval(printed.value, printed.quantum)
 
 
 _INF = Decimal("Infinity")
@@ -295,7 +304,6 @@ class _Operand:
     hi: Decimal
     text: str
     value: Decimal | None = None  # the printed number (None: a bound)
-    decimals: int | None = None  # decimals it shows
 
     @property
     def exact(self) -> bool:
@@ -303,22 +311,19 @@ class _Operand:
 
 
 def _console_operand(token: str, where: str) -> _Operand:
+    """A console print, read as the comparison reads it: every value that rounds to it, or that satisfies the bound it prints."""
     text = token.strip()
     try:
-        x = predicate_number(text)
-    except ValueError:
-        try:
-            printed = parse_printed(text)
-        except ValueError as error:
-            raise _ExtractionError("invalid_predicate_operand", f"A console operand is not a number: {error}") from error
-        if printed.comparator in {"<", "<="}:
-            return _Operand(-_INF, printed.value, f"{text} ({where})")
-        if printed.comparator in {">", ">="}:
-            return _Operand(printed.value, _INF, f"{text} ({where})")
+        printed = parse_printed(text)
+    except ValueError as error:
+        raise _ExtractionError("invalid_predicate_operand", f"A console operand is not a number: {error}") from error
+    if printed.comparator in {"<", "<="}:
+        return _Operand(-_INF, printed.value, f"{text} ({where})")
+    if printed.comparator in {">", ">="}:
+        return _Operand(printed.value, _INF, f"{text} ({where})")
+    if printed.comparator not in (None, "="):
         raise _ExtractionError("invalid_predicate_operand", "A console operand must be a number or a printed bound (< x, > x).")
-    decimals = _shown_decimals(text)
-    half = Decimal(5).scaleb(-decimals - 1)
-    return _Operand(x - half, x + half, f"{text} ({where})", x, decimals)
+    return _Operand(*_rounded(printed), f"{text} ({where})", printed.value)
 
 
 def _scale(weight: Decimal, lo: Decimal, hi: Decimal) -> tuple[Decimal, Decimal]:
@@ -336,10 +341,10 @@ def _abs(lo: Decimal, hi: Decimal) -> tuple[Decimal, Decimal]:
 
 
 def _combine(read: Callable[[CombinationTerm], _Operand], terms: Sequence[CombinationTerm], absolute: bool = False) -> _Operand:
-    """Σ weight × operand, exactly: the interval it may lie in, the sum of the printed numbers, the expression with every
-    operand, and the fewest decimals an operand shows."""
+    """Σ weight × operand, exactly: the interval it may lie in (a weight scales an operand's rounding too), the sum of the
+    printed numbers, and the expression with every operand."""
     lo = hi = total = Decimal(0)
-    parts, decimals = [], None
+    parts = []
     with localcontext() as ctx:
         ctx.prec = 200
         for term in terms:
@@ -349,19 +354,21 @@ def _combine(read: Callable[[CombinationTerm], _Operand], terms: Sequence[Combin
             lo, hi = lo + a, hi + b
             total = None if total is None or o.value is None else total + weight * (abs(o.value) if term.abs else o.value)
             parts.append(f"{term.weight}×{f'|{o.text}|' if term.abs else o.text}")
-            if o.decimals is not None:
-                # a weight above 1 scales the rounding error too: 10 × a value shown to 2 decimals is known to about 1
-                shown = o.decimals - (int(abs(weight).log10().to_integral_value(rounding=ROUND_CEILING)) if abs(weight) > 1 else 0)
-                decimals = shown if decimals is None else min(decimals, shown)
         if absolute:
             lo, hi = _abs(lo, hi)
             total = None if total is None else abs(total)
     expression = " + ".join(parts)
-    return _Operand(lo, hi, f"|{expression}|" if absolute else expression, total, decimals)
+    return _Operand(lo, hi, f"|{expression}|" if absolute else expression, total)
 
 
 def _plain(value: Decimal) -> str:
     return format(value, "f")
+
+
+def _interval(lo: Decimal, hi: Decimal) -> list[str]:
+    with localcontext() as ctx:
+        ctx.prec = 200
+        return [_plain(lo.normalize()), _plain(hi.normalize())]
 
 
 def _decide(op: str, left: _Operand, right: _Operand) -> bool | None:
@@ -397,13 +404,17 @@ def _compound_table(data: bytes, selector: TableCellsSelector | CategoricalPredi
     if isinstance(selector, TableCellsSelector):
         return {"table": [[_number(read(cell)) if cell is not None else None for cell in row] for row in selector.cells]}
 
+    derived = isinstance(selector, DerivedValueSelector)
+
     def cell_operand(cell: CellAddress) -> _Operand:
         token = read(cell).strip()
         try:
             x = predicate_number(token)
         except ValueError as error:
             raise _ExtractionError("invalid_predicate_operand", str(error)) from error
-        return _Operand(x, x, token, x, _shown_decimals(token))
+        if derived:  # a derived value counts a cell as rounded to the decimals it shows; a predicate takes it as written
+            return _Operand(*_rounded(parse_printed(token)), token, x)
+        return _Operand(x, x, token, x)
 
     def console_operand(selection: ConsoleSelection) -> _Operand:
         if console is None:
@@ -413,17 +424,17 @@ def _compound_table(data: bytes, selector: TableCellsSelector | CategoricalPredi
     def term_operand(term: CombinationTerm) -> _Operand:
         return cell_operand(term.cell) if term.cell is not None else console_operand(term.console)
 
-    if isinstance(selector, DerivedValueSelector):
+    if derived:
         o = _combine(term_operand, selector.terms, selector.abs)
         if o.value is None:
             raise _ExtractionError("invalid_predicate_operand", "A derived value needs plain numbers, not printed bounds.")
-        return {"value": _number(_plain(o.value)), "raw_token": _plain(o.value), "decimals": o.decimals,
+        return {"value": _number(_plain(o.value)), "raw_token": _plain(o.value), "interval": None if o.exact else _interval(o.lo, o.hi),
                 "operand_values": [(_plain(o.value), o.text)]}
 
     def operand(side: CellAddress | LinearCombination | ConsoleOperand | str) -> _Operand:
         if isinstance(side, LinearCombination):
             o = _combine(term_operand, side.terms, side.abs)
-            return _Operand(o.lo, o.hi, f"{o.text} = {_show(o)}", o.decimals)
+            return _Operand(o.lo, o.hi, f"{o.text} = {_show(o)}")
         if isinstance(side, ConsoleOperand):
             return console_operand(side.console)
         if isinstance(side, CellAddress):
@@ -675,11 +686,8 @@ def _regex_worker(selector: dict, log: str) -> dict:
         raise _ExtractionError("missing_match", "The log regex did not capture a value." if spec.after is None
                                else "No line after the anchor matched the log regex.")
     result = {"value": _number(token), "raw_token": token}
-    try:
-        predicate_number(token)
-        result["decimals"] = _shown_decimals(token)
-    except ValueError:
-        pass  # not a plain number: a bound, a label or text
+    if (printed := _measured(token)) is not None:  # a printed number stands for every value that rounds to it
+        result["interval"] = _interval(*_rounded(printed))
     return result
 
 

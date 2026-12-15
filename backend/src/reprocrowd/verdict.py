@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, get_args
 
 from . import attestations, evidence, original_code, repairs
-from .compare import _PERCENT, align_table, compare, target_exponent, too_coarse, unbracket
+from .compare import _PERCENT, align_table, compare, target_exponent, unbracket, undecided
 from .curation import load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from .inputs import guess_role
@@ -313,6 +313,9 @@ def _check_copies(pkg: Package, spec: OriginalCodeSpec, attempt: dict[str, Any])
             if (x["entrypoint"], x["artifact_relpath"], x["mapping_fingerprint"]) != (
                     m.entrypoint, m.artifact_relpath, original_code.mapping_fingerprint(m)):
                 raise ValueError(f"the extraction of {m.target_id} disagrees with its mapping")
+            # every other log the console operands read is evidence, checked like the mapped file
+            if x["ok"] and set(x.get("operand_artifacts") or {}) != set(console_artifacts(m)) - {m.artifact_relpath}:
+                raise ValueError(f"the extraction of {m.target_id} doesn't record every log its console operands read")
             copied = x["artifact_sha256"] in hashes or any(d in hashes for d in (x.get("operand_artifacts") or {}).values())
             if x["ok"] and x["copied_from_workspace"] is not copied:
                 raise ValueError(f"the recorded copy status of {x['target_id']} disagrees with the staged files")
@@ -362,7 +365,7 @@ def _check_outputs(pkg: Package, entries: list[dict[str, Any]]) -> list[OutputRe
     if [o.id for o in outputs] != [x["target_id"] for x in rows]:
         raise ValueError(f"{RESULTS} doesn't hold the run's extractions")
     for o, x in zip(outputs, rows):
-        want = OutputResult(id=x["target_id"], value=x["value"], table=x["table"], decimals=x.get("decimals"), file=o.file, unit=x["unit"],
+        want = OutputResult(id=x["target_id"], value=x["value"], table=x["table"], interval=x.get("interval"), file=o.file, unit=x["unit"],
                             step=x["entrypoint"])
         if o != want or (o.file is None) != (x["figure_sha256"] is None):
             raise ValueError(f"{RESULTS}: {o.id} is not the extracted value")
@@ -524,7 +527,7 @@ def _unverified(c: _Context, t: Target) -> tuple[str, str] | None:
         return "missing", "The output holds no value."
     if t.type == "number" and _is_bound(out.value):
         return "bound_in_output", "The output gives a bound or an approximation, not a value."
-    if t.type == "number" and (problem := too_coarse(t, out, target_exponent(t))):
+    if t.type == "number" and (problem := undecided(t, out, target_exponent(t))):
         return "insufficient_precision", problem
     if row.status == "unparsable" and t.type != "table":
         return "unparsable", row.note or "The output can't be compared."
@@ -586,8 +589,7 @@ def _derivation(m, x: dict[str, Any] | None) -> str | None:
     if m is None or m.kind != "derived_value" or not x or not x["ok"] or not x.get("operand_values"):
         return None
     (total, expression), = x["operand_values"]
-    places = x.get("decimals")
-    known = f", known to {places} decimal{'' if places == 1 else 's'}" if places is not None else ""
+    known = f", known to lie in [{', '.join(x['interval'])}]" if x.get("interval") else ""
     selector = DerivedValueSelector.model_validate(m.selector)
     sources = ([f"cells of {m.artifact_relpath}"] if any(t.cell is not None for t in selector.terms) else []) + (
         [f"console output in {', '.join(logs)}"] if (logs := console_artifacts(m)) else [])
