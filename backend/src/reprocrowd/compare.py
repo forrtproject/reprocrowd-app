@@ -279,6 +279,21 @@ def undecided(t: Target, out: OutputResult, exponent: int) -> str | None:
     return outcome[1] if outcome and outcome[0] == "undecided" else None
 
 
+def _interval_tolerance(expected: Decimal, comparator: str, exponent: int, threshold: float, lo: Decimal, hi: Decimal) -> str:
+    """How many of the values in [lo, hi] lie within the relative tolerance of the paper's value, as ``compare_num`` measures it:
+    "all", "some" or "none". Only ``=`` and ``~`` with a positive tolerance have one (``_threshold`` gives AIC/BIC none). The
+    relative distance is convex, so it is largest at an end and smallest at the value nearest the paper's."""
+    if threshold <= 0 or comparator not in ("=", "~"):
+        return "none"
+
+    def distance(x: Decimal) -> float:
+        return compare_num(expected, x, comparator, exponent, threshold)[1]
+
+    if max(distance(lo), distance(hi)) <= threshold:
+        return "all"
+    return "some" if distance(min(max(expected, lo), hi)) <= threshold else "none"
+
+
 def _fmt_decimal(x: Decimal) -> str:
     with localcontext() as ctx:
         ctx.prec = 200
@@ -377,31 +392,28 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
             base["note"] = f"{out.note}; {problem}" if out.note else problem
             return CompareRow(**base, status="unparsable", reproduced_text=_fmt(out.value))
     threshold = _threshold(t.description, st)
-    interval = output_interval(t, out)
-    ends = [compare_num(printed.value, x, t.comparator or "=", used_exponent, threshold)[0] for x in interval] if interval else []
-    within_only = False
-    outcome = coarse_outcome(t, out, used_exponent)
-    if outcome and outcome[0] == "undecided":
-        if ends and all(e in ("match", "within") for e in ends) and (t.comparator or "=") in ("=", "~"):
-            ends = []  # every value it may stand for is within the tolerance, though not all round to the paper's value
-            within_only = True
-        else:
+    comparator = t.comparator or "="
+    status, dev = compare_num(printed.value, value, comparator, used_exponent, threshold)
+    if (interval := output_interval(t, out)) is not None:
+        # rounding first: every value the output may stand for matches, or it agrees at the precision the output prints
+        outcome = coarse_outcome(t, out, used_exponent)
+        if outcome and outcome[0] != "undecided":
             base["note"] = f"{base['note']}; {outcome[1]}" if base["note"] else outcome[1]
-            return CompareRow(**base, status="unparsable", reproduced_text=_fmt(out.value), precision=precision, quantum=exponent)
-    elif outcome:
-        base["note"] = f"{base['note']}; {outcome[1]}" if base["note"] else outcome[1]
-    status, dev = compare_num(printed.value, value, t.comparator or "=", used_exponent, threshold)
-    if within_only:
-        status = "within"
-    elif outcome and outcome[0] == "within_rounding":
-        status = "match"
-    elif outcome and status == "match":  # a deviation at the output's precision; a tolerance may still call it "within"
-        status = "deviation"
-    if ends and status != "match" and {"within", "deviation"} <= set(ends) | {status}:
-        # the tolerance doesn't decide either: within for some values it may stand for, a deviation for others
-        problem = "The output's range lies partly within the tolerance and partly outside it: not comparable at the printed precision."
-        base["note"] = f"{base['note']}; {problem}" if base["note"] else problem
-        return CompareRow(**base, status="unparsable", reproduced_text=_fmt(out.value), precision=precision, quantum=exponent)
+        if decide_interval(printed.value, comparator, used_exponent, *interval) or (outcome and outcome[0] == "within_rounding"):
+            status = "match"
+        else:  # then the tolerance, on every value the output may stand for, never on the one it prints
+            within = _interval_tolerance(printed.value, comparator, used_exponent, threshold, *interval)
+            if within == "all":  # though some of the values may not round to the paper's
+                status = "within"
+            elif outcome and outcome[0] == "undecided":
+                base["note"] = f"{base['note']}; {outcome[1]}" if base["note"] else outcome[1]
+                return CompareRow(**base, status="unparsable", reproduced_text=_fmt(out.value), precision=precision, quantum=exponent)
+            elif within == "some":
+                problem = "The output's range lies partly within the tolerance and partly outside it: not comparable at the printed precision."
+                base["note"] = f"{base['note']}; {problem}" if base["note"] else problem
+                return CompareRow(**base, status="unparsable", reproduced_text=_fmt(out.value), precision=precision, quantum=exponent)
+            else:
+                status = "deviation"
     if t.comparator in ("<", ">"):
         # A rounded display can appear to violate a bound that the raw result satisfies.
         observed = f"{_fmt(out.value)} (unrounded)"

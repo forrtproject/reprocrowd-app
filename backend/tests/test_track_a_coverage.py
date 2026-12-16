@@ -738,6 +738,27 @@ def test_the_tolerance_decides_an_interval_only_when_its_whole_range_agrees():
     assert compare_target(t, OutputResult(id="T001", value="n/a"), CompareSettings()).status == "unparsable"
 
 
+@pytest.mark.parametrize(("value", "threshold", "description", "status"), [
+    # 0.155-0.165 only touches the values that round to 0.17, at the tie: rounding says deviation, then the tolerance decides
+    (0.16, 5, "F", "unparsable"),  # 0.155 is 8.8% from 0.17, 0.165 is 2.9%: partly within 5%
+    (0.165, 10, "F", "within"),  # every value is within 10%, whichever the output prints
+    (0.16, 2, "F", "deviation"),  # none is within 2%
+    (0.165, 10, "AIC", "deviation"),  # a likelihood criterion gets no tolerance
+])
+def test_the_tolerance_on_an_interval_is_that_of_every_value_it_may_stand_for(value, threshold, description, status):
+    t = num("0.17")
+    t = t.model_copy(update={"description": description})
+    row = compare_target(t, OutputResult(id="T001", value=value, interval=["0.155", "0.165"]), CompareSettings(rounding="reported", threshold=threshold))
+    assert row.status == status, row
+    assert ("partly within the tolerance" in row.note) == (status == "unparsable")
+    assert "differs at the precision the output prints" in row.note
+
+
+def test_a_bound_on_an_interval_gets_no_tolerance():
+    out = OutputResult(id="T001", value=0.06, interval=["0.055", "0.065"])
+    assert compare_target(num("< 0.05"), out, CompareSettings(rounding="reported", threshold=50)).status == "deviation"
+
+
 def test_combinations_stay_exact_beyond_200_digits(tmp_path):
     long = "0." + "1" * 250
     (tmp_path / "t.csv").write_text(f"term,v\na,{long}\nb,1\n")
