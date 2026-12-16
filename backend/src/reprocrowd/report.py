@@ -512,12 +512,8 @@ def _report_title(m, work: dict[str, Any], docs: dict[str, Any], pkg: Package | 
 
 
 def _provisional_context(pkg: Package, v: PackageVerdict) -> ProvisionalVerdict | None:
-    """The recorded provisional layer, if it was computed with this verdict."""
-    try:
-        prov = ProvisionalVerdict.model_validate(pkg.read_json(verdict.PROVISIONAL_FILE)) if pkg.path(verdict.PROVISIONAL_FILE).is_file() else None
-    except ValueError:
-        return None
-    return prov if prov is not None and verdict.same_basis(prov.basis, v.basis) else None
+    """The recorded provisional layer, if the report has one; ``report_stale`` unless the package still gives it next to ``v``."""
+    return verdict.require_current_provisional(pkg, v)
 
 
 def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSettings, execution, *, plan: AnalysisPlan, rows, outputs: dict,
@@ -641,9 +637,7 @@ def write_archive(pkg: Package) -> ArchiveInfo:
         m = pkg.load()
         if not m.get("report"):
             raise conflict("report_missing", "create the report first (PUT …/report)")
-        cmp, v = recorded(pkg)
-        if v is not None:
-            verdict.require_current_provisional(pkg, v)  # archived, labelled as preliminary and machine-confirmed
+        cmp, v = recorded(pkg)  # with provisional.json, archived and labelled as preliminary and machine-confirmed
         current_interp = interpretation.require_current_if_present(pkg, cmp=cmp, v=v)
         current_desc = descriptive.require_current(pkg)
         html_on_disk = pkg.path(REPORT).read_text(encoding="utf-8")
@@ -710,12 +704,14 @@ def recorded(pkg: Package) -> tuple[Comparison | None, PackageVerdict | None]:
 
 
 def recorded_verdict(pkg: Package) -> PackageVerdict:
-    """The verdict published with the report, still the one the package gives, with the evidence published next to it."""
+    """The verdict published with the report, still the one the package gives, with the evidence and the preliminary verdict
+    (provisional.json, if the report has one) published next to it."""
     if not pkg.path("evidence/execution.json").exists():
         raise conflict("report_stale", "there is no execution evidence; regenerate the report and archive")
     with pkg.locked():
         live = evidence.collect(pkg)
         v = verdict.require_current(pkg, live)
+        verdict.require_current_provisional(pkg, v)  # published next to it, as interpretation.json and descriptive.json are checked
         live.log_path = None  # working logs are deliberately excluded from the published evidence
         live.verdict_summary = verdict.summary(v)
         published = pkg.read_json("evidence/execution.json")

@@ -269,3 +269,34 @@ def test_the_preliminary_layer_is_archived_and_labelled(confined, pkg_a, tmp_pat
     prov = json.loads(pkg_a.path("provisional.json").read_text())
     pkg_a.path("provisional.json").write_text(json.dumps(prov | {"machine_confirmed": 3}))
     problem(confined.put(url + "/archive"), 409, "report_stale")
+
+
+def test_a_provisional_json_that_isnt_the_reports_is_stale_wherever_the_report_is_used(confined, pkg_a, tmp_path):
+    from reprocrowd import database, report as report_mod
+    from reprocrowd.errors import ApiError
+
+    url = provisional_package(confined, pkg_a, tmp_path)
+    with pkg_a.edit() as m:
+        m.reprocrowd.identifiers["doi"] = "10.1234/provisional"  # submissions need one
+    report(confined, url)
+    assert confined.put(url + "/archive").status_code == 201
+    uses = {"render": report_mod.render_html, "refresh": report_mod.refresh_html, "archive": report_mod.require_archive_matches,
+            "submission": lambda p: database.Prepared(p, local_only=True)}
+    for name, use in uses.items():
+        if name != "refresh":  # it rewrites report.html, which would make the ZIP out of date
+            use(pkg_a)
+    saved = pkg_a.path("provisional.json").read_text()
+    prov = json.loads(saved)
+    # the same basis, so verdict.json and the run still look current: only the recorded preliminary verdict is wrong
+    for changed in ({"machine_confirmed": 3}, {"claims": [c | {"confirmation": "person"} for c in prov["claims"]]}):
+        pkg_a.path("provisional.json").write_text(json.dumps(prov | changed))
+        for name, use in uses.items():
+            with pytest.raises(ApiError) as e:
+                use(pkg_a)
+            assert (e.value.status, e.value.code) == (409, "report_stale"), (name, e.value.message)
+        problem(confined.get(url + "/archive"), 409, "report_stale")
+        problem(confined.get(url + "/archive/status"), 409, "report_stale")
+    pkg_a.path("provisional.json").write_text(saved)
+    for name, use in uses.items():
+        if name != "refresh":
+            use(pkg_a)
