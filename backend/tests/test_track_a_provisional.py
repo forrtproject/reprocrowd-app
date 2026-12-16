@@ -196,6 +196,15 @@ def test_a_failed_extraction_counts_nothing_of_the_models_work(confined, pkg_a, 
     assert (p["machine_confirmed"], p["machine_mappings"], p["machine_exclusions"]) == (0, [], [])
 
 
+def test_a_failed_entrypoint_counts_nothing_of_the_models_work(confined, pkg_a, tmp_path):
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": "raise SystemExit(3)\n"}, entrypoints=[py()],
+                       mappings=[mapping(artifact_relpath="res.csv", selector={"row": 1, "col": "n"}, author="llm")], targets=[target("42")])
+    run_job(confined, pkg_a, url, runs=2)
+    p = confined.get(url + "/verdict/provisional").json()
+    assert (claim(p)["status"], claim(p)["confirmation"]) == ("unverifiable_blocked", None), claim(p)
+    assert (p["machine_confirmed"], p["person_confirmed"], p["machine_mappings"]) == (0, 0, [])
+
+
 def test_a_blocker_the_backend_found_is_nobodys_confirmation():
     from reprocrowd import verdict
     from reprocrowd.schemas.jobs import EntrypointRunRecord

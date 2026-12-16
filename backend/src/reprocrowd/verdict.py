@@ -697,9 +697,8 @@ def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None) -> PackageVerdi
 
 
 def _compute(pkg: Package, ev: ExecutionEvidence | None = None, *, machine: bool = False
-             ) -> tuple[PackageVerdict, list[Counted], OriginalCodeSpec | None]:
-    """The verdict, who stands behind each claim and what of the model's work it counted, and the configuration it was computed
-    from. ``machine``: the provisional layer."""
+             ) -> tuple[PackageVerdict, list[Counted]]:
+    """The verdict, and who stands behind each claim and what of the model's work it counted. ``machine``: the provisional layer."""
     problem = _validation_problem(pkg)
     bad: list[str] = []
     frozen: ResultsSchema | None = _read(lambda: load_frozen(pkg), bad)
@@ -769,7 +768,7 @@ def _compute(pkg: Package, ev: ExecutionEvidence | None = None, *, machine: bool
                           provenance_counts=dict(Counter(v.provenance for v in claims if v.provenance)), blockers=blockers,
                           suggested_blockers=[b.model_copy(update={"detail": public_text(pkg, b.detail)}) for b in spec.suggested_blockers] if spec else [],
                           confined=confined,
-                          claim_determinism_status=determinism, claims=claims), [x for _, _, x in decided], spec
+                          claim_determinism_status=determinism, claims=claims), [x for _, _, x in decided]
 
 
 def provisional(pkg: Package, official: PackageVerdict | None = None) -> ProvisionalVerdict:
@@ -781,7 +780,7 @@ def provisional(pkg: Package, official: PackageVerdict | None = None) -> Provisi
 
 def _provisional(pkg: Package, official: PackageVerdict | None = None) -> ProvisionalVerdict:
     official = official or _evaluate(pkg)
-    v, decided, _ = _compute(pkg, machine=True)
+    v, decided = _compute(pkg, machine=True)
     confirmations = [x for x, _ in decided]
     claims = [ProvisionalClaim(**c.model_dump(), confirmation=x) for c, x in zip(v.claims, confirmations)]
     # only the model's work a claim counted: not what a stale package, a failed run or extraction, or a mapping left unused
