@@ -314,3 +314,83 @@ def test_a_provisional_json_that_isnt_the_reports_is_stale_wherever_the_report_i
     for name, use in uses.items():
         if name != "refresh":
             use(pkg_a)
+
+
+def _with_provisional(zipped: bytes, change) -> bytes:
+    """The ZIP with its provisional.json changed by ``change`` (which edits the parsed file in place)."""
+    z, out = zipfile.ZipFile(io.BytesIO(zipped)), io.BytesIO()
+    prov = json.loads(z.read("provisional.json"))
+    change(prov)
+    with zipfile.ZipFile(out, "w") as w:
+        for info in z.infolist():
+            w.writestr(info.filename, json.dumps(prov).encode() if info.filename == "provisional.json" else z.read(info))
+    return out.getvalue()
+
+
+def _claim_of(prov, tid):
+    return next(c for c in prov["claims"] if c["target_id"] == tid)
+
+
+def _forge(tid, *, status=None, counts=None, machine=0, person=0, **fields):
+    """Change one claim and keep the counts and confirmations consistent, so only the tie to verdict.json can refuse it."""
+    def change(prov):
+        c = _claim_of(prov, tid)
+        if status:
+            prov["counts"][c["status"]] -= 1
+            prov["counts"][status] += 1
+            c["status"] = status
+        c.update(fields)
+        prov["machine_confirmed"] += machine
+        prov["person_confirmed"] += person
+    return change
+
+
+def test_the_pilot_action_ties_each_preliminary_claim_to_the_official_one(confined, pkg_a, tmp_path):
+    url = provisional_package(confined, pkg_a, tmp_path)
+    report(confined, url)
+    archived = confined.put(url + "/archive")
+    assert archived.status_code == 201, archived.text
+    zipped = pkg_a.path(archived.json()["path"]).read_bytes()
+    assert pilot_copy._from_zip(zipped)[0]["provisional"]["machine_confirmed"] == 4
+    # T001, T002, T005: a model's mapping; T003: a person's; T004: unmapped, a suggested blocker counted as accepted. Each
+    # forgery keeps the counts, the status and the confirmed totals consistent, so only the official claim can refute it.
+    forgeries = {
+        "a person's claim changed": _forge("T003", status="failed_verification", reason="Did not reproduce in this environment."),
+        "a blocker turned into a match": _forge("T004", status="verified", blocker_code=None, reason="Equal to the printed value.", match_basis="exact"),
+        "a fact of the run changed": _forge("T001", observed_raw="41"),
+        "an official claim labelled machine": _forge("T003", confirmation="machine", machine=1, person=-1),
+        "a machine label dropped": _forge("T001", confirmation=None, machine=-1),
+    }
+    for name, change in forgeries.items():
+        with pytest.raises(pilot_copy.Refused, match=r"claim `T00\d` of the archived `provisional.json` differs from the official one"):
+            pilot_copy._from_zip(_with_provisional(zipped, change))
+            pytest.fail(name)
+
+
+def test_the_pilot_action_accepts_a_model_mapped_figure_awaiting_attestation(confined, pkg_a, tmp_path):
+    from test_original_code_e2e import PNG, attest
+
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": f"from pathlib import Path\nPath('fig.png').write_bytes({PNG})\n" + writes(res__csv="n\n42\n")},
+                       entrypoints=[py()], targets=[target(None, type="figure"), target("42")],
+                       mappings=[mapping(artifact_relpath="fig.png", kind="figure_file", selector={}, author="llm"),
+                                 mapping("T002", artifact_relpath="res.csv", selector={"row": 1, "col": "n"}, author="llm")])
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    for attested in (False, True):
+        if attested:
+            assert attest(confined, url).status_code == 200
+        official, p = verdict_of(confined, url), confined.get(url + "/verdict/provisional").json()
+        assert claim(official)["blocker_code"] == "unconfirmed_mapping"
+        # awaiting a person's attestation, the figure isn't the model's to decide: not labelled, though it differs officially
+        want = ("verified", "machine") if attested else ("unverifiable_blocked", None)
+        assert (claim(p)["status"], claim(p)["confirmation"]) == want, claim(p)
+        report(confined, url)
+        archived = confined.put(url + "/archive")
+        assert archived.status_code in (200, 201), archived.text
+        summary, _ = pilot_copy._from_zip(pkg_a.path(archived.json()["path"]).read_bytes())
+        assert summary["provisional"]["machine_confirmed"] == (2 if attested else 1)
+
+
+def test_the_pilot_actions_declarable_codes_are_the_apps():
+    from reprocrowd import verdict
+
+    assert set(pilot_copy.DECLARABLE) == verdict.DECLARABLE

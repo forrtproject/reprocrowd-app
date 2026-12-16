@@ -16,7 +16,9 @@ Before anything is copied:
   datapackage.json, comparison.json and licenses.json, and licenses.json follows the licence policy for every file;
 - a ZIP of an original-code package (track in its datapackage.json) also holds verdict.json, whose status follows from its
   claims; only a blocked one may lack comparison.json. A provisional.json next to it (the preliminary verdict, which counts
-  a model's unconfirmed mappings and suggested blockers) is checked the same way and against verdict.json; a run whose
+  a model's unconfirmed mappings and suggested blockers) is checked the same way and against verdict.json, claim by claim:
+  a claim may differ from the official one only where a model's unconfirmed mapping or a suggested blocker for an unmapped
+  target decided it, labelled machine (or a model-mapped figure awaits a person's attestation); a run whose
   preliminary result rests on such machine-confirmed claims carries it, labelled, in the notes, and its issue is labelled
   machine-confirmed while it is the latest run.
 A refused run gets one reply with the reason; nothing is copied. Only this Action's own replies mark a run as answered.
@@ -64,6 +66,10 @@ MACHINE_LABEL = "machine-confirmed"
 CLAIM_STATUSES = ("verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification")
 PACKAGE_STATUSES = ("reproduced_original", "reproduced_with_technical_adaptations", "reproduced_with_code_corrections", "partial_reproduction",
                     "blocked", "failed_reproduction", "inconclusive", "stale_or_invalid")
+#: Blockers a person can declare: the only suggested blockers the preliminary verdict counts as accepted.
+DECLARABLE = ("private_data", "license_restricted", "missing_input", "inaccessible_output", "not_computed_by_code")
+#: What a model's unconfirmed mapping may change in a preliminary claim: how it is decided, never the facts of the run.
+DECIDED = {"status", "reason", "match_basis", "bound_satisfied", "blocker_code", "suggested_blocker", "figure_attestation"}
 #: Provenance a verified claim may have, by what a package that holds only claims up to it may be called.
 VERBATIM, TECHNICAL, CORRECTED = ("unmodified_author_code",), ("technical_adaptation",), ("code_correction", "translated")
 MAINTAINERS = ("OWNER", "MEMBER", "COLLABORATOR")
@@ -443,8 +449,9 @@ def _verdict(v: Any) -> dict[str, Any]:
 
 def provisional_summary(p: Any, v: dict[str, Any]) -> dict[str, Any] | None:
     """The preliminary status and counts of provisional.json, refused unless they follow from its claims and it sits next to
-    this verdict.json (``v``, already checked): same basis, official status and targets. None when no claim rests on a
-    model's unconfirmed work, as the preliminary result is then the official one. Nothing else of it reaches the notes."""
+    this verdict.json (``v``, already checked): same basis, official status and targets, and each claim the official one
+    except where the preliminary layer may decide it (_as_official). None when no claim rests on a model's unconfirmed work,
+    as the preliminary result is then the official one. Nothing else of it reaches the notes."""
     claims = p.get("claims") if isinstance(p, dict) else None
     ok = (isinstance(claims, list) and p.get("policy") == PROVISIONAL_POLICY and _follows(p, v)
           and p.get("official_status") == v.get("package_status") and p.get("basis") == v.get("basis")
@@ -454,11 +461,37 @@ def provisional_summary(p: Any, v: dict[str, Any]) -> dict[str, Any] | None:
                   for who in ("machine", "person")))
     if not ok:
         raise Refused("the archived `provisional.json` has values this repository doesn't accept")
+    for i, (c, official) in enumerate(zip(claims, v["claims"])):
+        if not _as_official(c, official):
+            tid = c.get("target_id")
+            name = f"`{tid}`" if isinstance(tid, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", tid) else f"number {i + 1}"
+            raise Refused(f"claim {name} of the archived `provisional.json` differs from the official one in `verdict.json` beyond what "
+                          "a model's unconfirmed mapping or a suggested blocker may decide")
     if not p["machine_confirmed"]:
         return None
     return {"policy": PROVISIONAL_POLICY, "package_status": p["package_status"], "total": len(claims),
             "counts": {s: p["counts"][s] for s in CLAIM_STATUSES}, "machine_confirmed": p["machine_confirmed"],
             "person_confirmed": p["person_confirmed"]}
+
+
+def _as_official(c: dict[str, Any], official: dict[str, Any]) -> bool:
+    """Whether a preliminary claim may stand next to the official claim on its target. It is the official claim (but for its
+    ``confirmation``) unless the official claim stopped at
+    - a model's mapping no person confirmed (``unconfirmed_mapping``): counted, labelled machine, it may decide the claim
+      differently (DECIDED), but not the facts of the run; or, for a figure, it may leave the claim awaiting a person's
+      attestation (``figure_pending_visual``), which no one stands behind;
+    - a target without a mapping (``no_mapping``) that a suggested blocker covers: counted as accepted, labelled machine, the
+      claim is blocked by that suggestion, which must be one a person could declare."""
+    differ = {k for k in (set(c) | set(official)) - {"confirmation"} if c.get(k) != official.get(k)}
+    machine = c.get("confirmation") == "machine"
+    if official.get("status") == "unverifiable_blocked" and official.get("blocker_code") == "unconfirmed_mapping":
+        if machine:
+            return differ <= DECIDED
+        return c.get("confirmation") is None and (not differ or (
+            differ <= {"reason", "blocker_code"} and c.get("type") == "figure" and c.get("blocker_code") == "figure_pending_visual"))
+    if official.get("status") == "unverifiable_blocked" and official.get("blocker_code") == "no_mapping" and official.get("suggested_blocker") and machine:
+        return differ <= {"reason", "blocker_code", "suggested_blocker"} and c.get("blocker_code") in DECLARABLE and c.get("suggested_blocker") is None
+    return not differ and not machine
 
 
 def _version(release: dict[str, Any]) -> int | None:

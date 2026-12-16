@@ -881,19 +881,23 @@ def test_the_action_checks_the_preliminary_verdict_against_the_official_one():
     from reprocrowd.pilot_copy import Refused, _from_zip, summary_line
     statuses = ("verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification")
     official = {"package_status": "inconclusive", "counts": {s: int(s == "unverifiable_blocked") for s in statuses}, "basis": {"run": "j1"},
-                "claims": [{"target_id": "T001", "status": "unverifiable_blocked", "provenance": None}]}
+                "claims": [{"target_id": "T001", "status": "unverifiable_blocked", "blocker_code": "unconfirmed_mapping", "provenance": "unmodified_author_code"}]}
     prov = {"policy": "reprocrowd-provisional/1", "track": "original_code", "package_status": "reproduced_original", "official_status": "inconclusive",
             "basis": {"run": "j1"}, "total_targets": 1, "counts": {s: int(s == "verified") for s in statuses}, "machine_confirmed": 1, "person_confirmed": 0,
             "claims": [{"target_id": "T001", "status": "verified", "provenance": "unmodified_author_code", "confirmation": "machine"}]}
     s, _ = _from_zip(pilot_zip(v=official, extra={"provisional.json": prov}))
     assert s["provisional"]["package_status"] == "reproduced_original" and "not reviewed by a person" in summary_line(s)
     # all confirmed by a person: nothing preliminary to say
+    missing = official | {"claims": [official["claims"][0] | {"blocker_code": "missing"}]}  # a person's mapping found no value
     person = prov | {"package_status": "inconclusive", "machine_confirmed": 0, "person_confirmed": 1, "counts": official["counts"],
-                     "claims": [official["claims"][0] | {"confirmation": "person"}]}
-    assert "provisional" not in _from_zip(pilot_zip(v=official, extra={"provisional.json": person}))[0]
+                     "claims": [missing["claims"][0] | {"confirmation": "person"}]}
+    assert "provisional" not in _from_zip(pilot_zip(v=missing, extra={"provisional.json": person}))[0]
+    with pytest.raises(Refused, match="claim `T001` of the archived `provisional.json` differs"):  # a mapping no person confirmed is never a person's
+        _from_zip(pilot_zip(v=official, extra={"provisional.json": person | {"claims": [official["claims"][0] | {"confirmation": "person"}]}}))
     for bad in ({"policy": "reprocrowd-provisional/9"}, {"official_status": "blocked"}, {"basis": {"run": "j2"}}, {"machine_confirmed": 0},
                 {"person_confirmed": 1}, {"package_status": "partial_reproduction"}, {"counts": official["counts"]},
-                {"claims": [prov["claims"][0] | {"target_id": "T002"}]}, {"claims": [prov["claims"][0] | {"confirmation": "model"}]}):
+                {"claims": [prov["claims"][0] | {"target_id": "T002"}]}, {"claims": [prov["claims"][0] | {"confirmation": "model"}]},
+                {"claims": [prov["claims"][0] | {"provenance": "code_correction"}]}):  # a fact of the run, not the model's to decide
         with pytest.raises(Refused, match="provisional"):
             _from_zip(pilot_zip(v=official, extra={"provisional.json": prov | bad}))
 
