@@ -426,9 +426,11 @@ def _follows(v: dict[str, Any], run: dict[str, Any]) -> bool:
     confinement and repeatability, of the verdict.json it sits next to)."""
     claims, counts = v.get("claims"), v.get("counts")
     if not (isinstance(claims, list) and all(isinstance(c, dict) and c.get("status") in CLAIM_STATUSES for c in claims)
+            and all(isinstance(c.get("target_id"), str) and c["target_id"] for c in claims) and len({c["target_id"] for c in claims}) == len(claims)
             and isinstance(counts, dict) and set(counts) == set(CLAIM_STATUSES) and all(type(n) is int for n in counts.values())
-            and v.get("track") == "original_code" and v.get("package_status") in PACKAGE_STATUSES
-            and v.get("total_targets") == len(claims) and all(counts[s] == sum(c["status"] == s for c in claims) for s in CLAIM_STATUSES)):
+            and v.get("track") == "original_code" and v.get("package_status") in PACKAGE_STATUSES and isinstance(v.get("basis"), dict)
+            and type(v.get("total_targets")) is int and v["total_targets"] == len(claims)
+            and all(counts[s] == sum(c["status"] == s for c in claims) for s in CLAIM_STATUSES)):
         return False
     status, verified = v["package_status"], [c for c in claims if c["status"] in ("verified", "verified_within_rounding")]
     adapted = any(c.get("provenance") in TECHNICAL for c in verified)
@@ -493,7 +495,8 @@ def _as_official(c: dict[str, Any], official: dict[str, Any]) -> bool:
             return differ <= DECIDED
         return c.get("confirmation") is None and (not differ or (
             differ <= {"reason", "blocker_code"} and c.get("type") == "figure" and c.get("blocker_code") == "figure_pending_visual"))
-    if official.get("status") == "unverifiable_blocked" and official.get("blocker_code") == "no_mapping" and official.get("suggested_blocker") and machine:
+    suggested = official.get("suggested_blocker")
+    if official.get("status") == "unverifiable_blocked" and official.get("blocker_code") == "no_mapping" and isinstance(suggested, str) and suggested and machine:
         return differ <= {"reason", "blocker_code", "suggested_blocker"} and c.get("blocker_code") in DECLARABLE and c.get("suggested_blocker") is None
     return not differ and not machine
 

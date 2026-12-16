@@ -860,7 +860,8 @@ def pilot_zip(track="original_code", v=None, comparison=True, extra=None):
     statuses = ("verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification")
     v = {"policy": "reprocrowd-verdict/1", "track": "original_code", "package_status": "reproduced_original", "total_targets": 1, "confined": True,
          "claim_determinism_status": "identical", "counts": {s: int(s == "verified") for s in statuses},
-         "claims": [{"status": "verified", "provenance": "unmodified_author_code"}]} | (v or {})
+         "basis": {"run": "j1"}, "claims": [{"status": "verified", "provenance": "unmodified_author_code"}]} | (v or {})
+    v["claims"] = [c if "target_id" in c else {"target_id": f"T{i + 1:03}", **c} for i, c in enumerate(v["claims"])]  # unless a test sets it
     members = {"datapackage.json": {"reprocrowd": {"track": track}}, "original_code.json": {}, **(extra or {})}
     if comparison:
         members["comparison.json"] = {"policy": "reprocrowd-compare/4", "settings": {"threshold": 5, "rounding": "reported"}, "summary": {"match": 1}, "rows": [{"type": "number"}]}
@@ -900,6 +901,15 @@ def test_the_action_checks_the_preliminary_verdict_against_the_official_one():
                 {"claims": [prov["claims"][0] | {"provenance": "code_correction"}]}):  # a fact of the run, not the model's to decide
         with pytest.raises(Refused, match="provisional"):
             _from_zip(pilot_zip(v=official, extra={"provisional.json": prov | bad}))
+    # an unmapped target that a suggested blocker covers: blocked by it, labelled machine; the suggestion must be a code
+    unmapped = official | {"claims": [official["claims"][0] | {"blocker_code": "no_mapping", "suggested_blocker": "private_data"}]}
+    suggested = prov | {"package_status": "blocked", "counts": official["counts"], "claims": [
+        {"target_id": "T001", "status": "unverifiable_blocked", "blocker_code": "private_data", "provenance": "unmodified_author_code", "confirmation": "machine"}]}
+    assert _from_zip(pilot_zip(v=unmapped, extra={"provisional.json": suggested}))[0]["provisional"]["package_status"] == "blocked"
+    for code in (["private_data"], {"code": "private_data"}, ""):
+        odd = unmapped | {"claims": [unmapped["claims"][0] | {"suggested_blocker": code}]}
+        with pytest.raises(Refused, match="claim `T001` of the archived `provisional.json` differs"):
+            _from_zip(pilot_zip(v=odd, extra={"provisional.json": suggested}))
 
 
 def test_the_action_reads_track_and_verdict_from_the_zip():
@@ -933,7 +943,11 @@ def test_the_action_reads_track_and_verdict_from_the_zip():
                 {"v": {"package_status": "reproduced_with_technical_adaptations", "claims": [{"status": "verified", "provenance": "translated"}]}},
                 {"v": {"package_status": "reproduced_with_technical_adaptations", "claims": [{"status": "verified", "provenance": "code_correction"}]}},
                 {"v": {"package_status": "reproduced_with_code_corrections", "claims": [{"status": "verified", "provenance": "technical_adaptation"}]}}, {"v": {"claims": [{"status": "verified", "provenance": "technical_adaptation"}]}},
-                {"v": {"package_status": "failed_reproduction"}}, {"v": {"claims": []}}, {"v": {"policy": "reprocrowd-verdict/9"}}, {"v": blocked | {"package_status": "inconclusive"}, "comparison": False}):
+                {"v": {"package_status": "failed_reproduction"}}, {"v": {"claims": []}}, {"v": {"policy": "reprocrowd-verdict/9"}}, {"v": blocked | {"package_status": "inconclusive"}, "comparison": False},
+                {"v": {"total_targets": True}}, {"v": {"basis": ["j1"]}}, {"v": {"basis": None}},  # loose types
+                {"v": {"claims": [{"target_id": "", "status": "verified", "provenance": "unmodified_author_code"}]}},
+                {"v": {"claims": [{"target_id": ["T001"], "status": "verified", "provenance": "unmodified_author_code"}]}},
+                {"v": {"total_targets": 2, "counts": {s: 2 * (s == "verified") for s in claims}, "claims": [{"target_id": "T001", "status": "verified", "provenance": "unmodified_author_code"}] * 2}}):
         with pytest.raises(Refused):
             _from_zip(pilot_zip(**bad))
 
