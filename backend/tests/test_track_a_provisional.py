@@ -296,6 +296,11 @@ def test_a_provisional_json_that_isnt_the_reports_is_stale_wherever_the_report_i
             assert (e.value.status, e.value.code) == (409, "report_stale"), (name, e.value.message)
         problem(confined.get(url + "/archive"), 409, "report_stale")
         problem(confined.get(url + "/archive/status"), 409, "report_stale")
+    pkg_a.path("provisional.json").unlink()  # the report recorded one: losing it would hide the preliminary result
+    for name, use in uses.items():
+        with pytest.raises(ApiError) as e:
+            use(pkg_a)
+        assert (e.value.status, e.value.code) == (409, "report_stale"), (name, e.value.message)
     pkg_a.path("provisional.json").write_text(saved)
     for name, use in uses.items():
         if name != "refresh":

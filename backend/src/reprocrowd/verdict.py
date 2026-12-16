@@ -825,10 +825,13 @@ def summary(v: PackageVerdict) -> dict[str, Any]:
 
 def require_current_provisional(pkg: Package, official: PackageVerdict) -> ProvisionalVerdict | None:
     """The preliminary verdict recorded with the report (None if there is none, as for a report made before it existed), if
-    the package still gives the same one next to ``official``; anything else is ``report_stale``."""
-    if not pkg.path(PROVISIONAL_FILE).is_file():
-        return None
+    the package still gives the same one next to ``official``; anything else, a recorded one gone missing included, is
+    ``report_stale``."""
     stale = conflict("report_stale", f"{PROVISIONAL_FILE} isn't the preliminary verdict of the current report; regenerate the report and archive")
+    if not pkg.path(PROVISIONAL_FILE).is_file():
+        if pkg.load().get(PROVISIONAL_RESOURCE):
+            raise stale
+        return None
     try:
         saved = ProvisionalVerdict.model_validate(pkg.read_json(PROVISIONAL_FILE))
     except ValueError:
