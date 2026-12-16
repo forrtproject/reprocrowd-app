@@ -968,6 +968,8 @@ def test_the_preliminary_status_keeps_what_the_official_one_says_about_the_packa
         ([declared], [declared], "blocked", "inconclusive", ""),
         ([declared, {"status": "different_specification"}], [declared, {"status": "different_specification"}], "blocked", "blocked", ""),
         ([], [], "blocked", "blocked", ""),
+        ([unconfirmed], [unconfirmed], "blocked", "blocked", ""),  # a stop at tier 3 isn't a blocker
+        ([unconfirmed], [{"status": "unverifiable_blocked", "blocker_code": "missing", "confirmation": "machine"}], "inconclusive", "blocked", NO_TARGET_VERIFIED),
     ]
     for official, preliminary, status, preliminary_status, reason in refused:
         with pytest.raises(Refused):
@@ -998,8 +1000,10 @@ def test_a_machine_label_needs_a_claim_the_models_mapping_decided():
 def test_the_actions_package_rules_are_the_apps():
     """pilot_copy._implied mirrors verdict.decide_package for a package that ran completely, and knows its reason when no target verified."""
     import itertools
+    from typing import get_args
 
     from reprocrowd import pilot_copy, verdict
+    from reprocrowd.schemas.original_code import BlockerCode
     provenances = ("unmodified_author_code", "technical_adaptation", "code_correction", "translated", "reconstructed")
     for n in (1, 2):
         for claims in itertools.product(itertools.product(STATUSES, provenances), repeat=n):
@@ -1014,6 +1018,7 @@ def test_the_actions_package_rules_are_the_apps():
                 v = {"claims": [{"status": s, "provenance": p} for s, p in claims], "counts": {s: sum(c == s for c, _ in claims) for s in STATUSES}}
                 assert pilot_copy._implied(v, {"confined": confined, "claim_determinism_status": determinism}) == status, (claims, confined, determinism)
     assert verdict.decide_package(verdict.PackageFacts(total=1, unverifiable=1)) == ("inconclusive", pilot_copy.NO_TARGET_VERIFIED)
+    assert set(pilot_copy.BLOCKERS) == {*get_args(BlockerCode), "no_enabled_entrypoint"}
 
 
 def test_the_action_reads_track_and_verdict_from_the_zip():
@@ -1034,7 +1039,8 @@ def test_the_action_reads_track_and_verdict_from_the_zip():
         s, _ = _from_zip(pilot_zip(v={"package_status": status, "claims": [{"status": "verified", "provenance": provenance}]}))
         assert s["verdict"]["package_status"] == status and f"verdict **{status}**" in summary_line(s)
     claims = {"verified": 0, "verified_within_rounding": 0, "different_specification": 0, "unverifiable_blocked": 1, "failed_verification": 0}
-    blocked = {"package_status": "blocked", "counts": claims, "claims": [{"status": "unverifiable_blocked"}], "confined": None, "claim_determinism_status": None}
+    blocked = {"package_status": "blocked", "counts": claims, "claims": [{"status": "unverifiable_blocked", "blocker_code": "private_data"}], "confined": None,
+               "claim_determinism_status": None}
     s, _ = _from_zip(pilot_zip(v=blocked, comparison=False))
     assert s["verdict"]["package_status"] == "blocked" and "no results" in summary_line(s)
     for bad in ({"v": {"policy": None}}, {"comparison": False}, {"track": "recreation", "comparison": False}, {"v": {"confined": False}}, {"v": {"claim_determinism_status": None}},

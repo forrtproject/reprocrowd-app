@@ -74,6 +74,12 @@ POSITIVE = ("reproduced_original", "reproduced_with_technical_adaptations", "rep
 PACKAGE_STATUSES = (*POSITIVE, "blocked", "failed_reproduction", "inconclusive", "stale_or_invalid")
 #: verdict.decide_package's reason for a package that ran completely, confined and repeatably, with no verified claim.
 NO_TARGET_VERIFIED = "No target could be verified."
+#: The codes of a blocker that stops a claim at tier 2 (verdict._blocker_for: a person's declaration, the backend's finding about
+#: the code or the run, an accepted suggestion, or no runnable code): a blocked package's claims all stop at one. Some also
+#: occur at tier 3, so this is necessary, not sufficient.
+BLOCKERS = ("no_author_code", "unsupported_language", "missing_runtime", "missing_dependency", "missing_input", "private_data",
+            "license_restricted", "entrypoint_failed", "inaccessible_output", "isolation_unavailable", "rds_requires_sandbox",
+            "unverified_extraction", "not_computed_by_code", "no_enabled_entrypoint")
 #: Blockers a person can declare: the only suggested blockers the preliminary verdict counts as accepted.
 DECLARABLE = ("private_data", "license_restricted", "missing_input", "inaccessible_output", "not_computed_by_code")
 #: What a model's unconfirmed mapping may change in a preliminary claim: how it is decided, never the facts of the run.
@@ -446,7 +452,7 @@ def _follows(v: dict[str, Any], run: dict[str, Any]) -> bool:
     if status == "stale_or_invalid" or any(stale):  # a problem with the package stops every claim at tier 1, and only it does
         return status == "stale_or_invalid" and all(stale) and all(c["status"] == "unverifiable_blocked" for c in claims)
     if status == "blocked":  # a blocker on every target (or no code to run, which a submitted run can't have)
-        return bool(claims) and all(c["status"] == "unverifiable_blocked" for c in claims)
+        return bool(claims) and all(c["status"] == "unverifiable_blocked" and c.get("blocker_code") in BLOCKERS for c in claims)
     implied = _implied(v, run)
     if status == "inconclusive":  # facts verdict.json records only in its reason (no run, an incomplete run) make any package so
         return implied != "failed_reproduction"
