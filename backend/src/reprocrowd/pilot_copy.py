@@ -13,7 +13,8 @@ Before anything is copied:
 - the reproduction ID and run key agree in the issue, the comment, the tag and pilot.json;
 - the run is under MAX_RUN bytes, checked before downloading;
 - every file is listed in pilot.json and matches its SHA-256 there and GitHub's digest; the ZIP is readable and holds
-  datapackage.json, comparison.json and licenses.json, and licenses.json follows the licence policy for every file;
+  datapackage.json, comparison.json and licenses.json, and licenses.json follows the licence policy for every file; each
+  JSON file is read from the ZIP only up to MAX_JSON bytes unpacked, and one that can't be read is refused, not a crash;
 - a ZIP of an original-code package (track in its datapackage.json) also holds verdict.json, whose status follows from its
   claims; only a blocked one may lack comparison.json. A provisional.json next to it (the preliminary verdict, which counts
   a model's unconfirmed mappings and suggested blockers) is checked the same way and against verdict.json, claim by claim:
@@ -34,6 +35,7 @@ import json
 import os
 import re
 import zipfile
+import zlib
 from typing import Any, Iterable, Iterator
 
 import httpx
@@ -50,7 +52,10 @@ DOI_CHAR = r"[^\s<>\[\]()`|]"  # what pilot.json and the links accept in a DOI
 DOI_RE = re.compile(rf"^10\.\d{{4,9}}/{DOI_CHAR}+$")
 POLICY_RE = re.compile(r"^reprocrowd-compare/\d+$")
 CODE_LICENCES = {"MIT", "CC-BY-4.0"}
-MAX_JSON = 20 * 1024**2  # comparison.json and licenses.json are read from the ZIP only up to this size
+MAX_JSON = 20 * 1024**2  # JSON files are read from the ZIP only up to this size, unpacked
+#: What reading a submitted ZIP or parsing its JSON may raise: a damaged, encrypted, truncated or oddly compressed member, or
+#: JSON nested too deeply (RecursionError and NotImplementedError are RuntimeErrors). Each is a refusal, never a failed Action.
+UNREADABLE = (KeyError, ValueError, EOFError, OSError, RuntimeError, zipfile.BadZipFile, zlib.error)
 DISCLAIMER = ("**Pilot record — unreviewed, machine-run.** Made with ReproCrowd by recreating the analysis from the article and "
               "published data with analysis code written by an AI coding agent and run by the app. Every match is machine-confirmed: "
               "no person confirmed that each computed result corresponds to its target. Agreement shows that this code reproduced the reported values under the "
@@ -310,7 +315,7 @@ def _pilot(raw: bytes) -> dict[str, Any]:
     """pilot.json, refused unless it is an object whose assets map file names to digests."""
     try:
         pilot = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise Refused("`pilot.json` isn't valid JSON")
     assets = pilot.get("assets") if isinstance(pilot, dict) else None
     if not isinstance(assets, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in assets.items()):
@@ -335,10 +340,8 @@ def _check_assets(release: dict[str, Any], pilot: dict[str, Any], data: dict[str
     if len(zips) != 1:
         raise Refused("a run has exactly one ZIP")
     if data is not None:
-        try:
-            names = set(zipfile.ZipFile(io.BytesIO(data[zips[0]])).namelist())
-        except zipfile.BadZipFile:
-            raise Refused("the ZIP can't be read")
+        with _open_zip(data[zips[0]]) as z:
+            names = set(z.namelist())
         if not {"datapackage.json", "licenses.json"} <= names or not names & {"comparison.json", "verdict.json"}:
             raise Refused("the ZIP lacks `datapackage.json`, `licenses.json` or `comparison.json`")
 
@@ -352,29 +355,21 @@ def _validate(pilot: dict[str, Any]) -> None:
 def _from_zip(zipped: bytes) -> tuple[dict[str, Any], str]:
     """The comparison summary and the new code's licence, from the archived comparison.json and licenses.json (never
     from pilot.json), checked before they reach the release notes."""
-    try:
-        with zipfile.ZipFile(io.BytesIO(zipped)) as z:
-            members = set(z.namelist())
-            read = ["comparison.json", "licenses.json"]
-            original = "datapackage.json" in members and _track(z) == "original_code"
-            verdict = provisional = None
-            if original:
-                if "verdict.json" not in members or z.getinfo("verdict.json").file_size > MAX_JSON:
-                    raise Refused("the ZIP of an original-code package lacks a readable `verdict.json`")
-                raw = _json_member(z, "verdict.json")
-                verdict = _verdict(raw)
-                if "provisional.json" in members:
-                    if z.getinfo("provisional.json").file_size > MAX_JSON:
-                        raise Refused(f"`provisional.json` in the ZIP is over {MAX_JSON // 1024**2} MiB")
-                    provisional = provisional_summary(_json_member(z, "provisional.json"), raw)
-                if "comparison.json" not in members and verdict["package_status"] == "blocked":
-                    read.remove("comparison.json")
-            if any(z.getinfo(n).file_size > MAX_JSON for n in read):
-                raise Refused(f"`comparison.json` or `licenses.json` in the ZIP is over {MAX_JSON // 1024**2} MiB")
-            cmp = json.loads(z.read("comparison.json")) if "comparison.json" in read else {"summary": {}, "rows": []}
-            lic = json.loads(z.read("licenses.json"))
-    except (KeyError, ValueError, zipfile.BadZipFile):
-        raise Refused("the ZIP lacks a readable `comparison.json` or `licenses.json`")
+    with _open_zip(zipped) as z:
+        members = set(z.namelist())
+        original = "datapackage.json" in members and _track(_json_member(z, "datapackage.json")) == "original_code"
+        verdict = provisional = None
+        if original:
+            if "verdict.json" not in members:
+                raise Refused("the ZIP of an original-code package lacks a readable `verdict.json`")
+            raw = _json_member(z, "verdict.json")
+            verdict = _verdict(raw)
+            if "provisional.json" in members:
+                provisional = provisional_summary(_json_member(z, "provisional.json"), raw)
+        if "licenses.json" not in members or ("comparison.json" not in members and not (verdict and verdict["package_status"] == "blocked")):
+            raise Refused("the ZIP lacks a readable `comparison.json` or `licenses.json`")
+        cmp = _json_member(z, "comparison.json") if "comparison.json" in members else {"summary": {}, "rows": []}
+        lic = _json_member(z, "licenses.json")
     if not isinstance(cmp, dict) or not isinstance(lic, dict):
         raise Refused("`comparison.json` and `licenses.json` must be JSON objects")
     s, st, rows, files = cmp.get("summary"), cmp.get("settings") or {}, cmp.get("rows"), lic.get("files")
@@ -401,18 +396,27 @@ def _from_zip(zipped: bytes) -> tuple[dict[str, Any], str]:
     return summary, code[0] if len(code) == 1 else ("none in this package" if not code else "per file, see `licenses.json`")
 
 
-def _json_member(z: zipfile.ZipFile, name: str) -> Any:
-    """A JSON file of the ZIP, refused with its own name if it can't be read, rather than as a missing comparison."""
+def _open_zip(zipped: bytes) -> zipfile.ZipFile:
     try:
-        return json.loads(z.read(name))
-    except (KeyError, ValueError, zipfile.BadZipFile):
+        return zipfile.ZipFile(io.BytesIO(zipped))
+    except UNREADABLE:
+        raise Refused("the ZIP can't be read")
+
+
+def _json_member(z: zipfile.ZipFile, name: str) -> Any:
+    """A JSON file of the ZIP, refused with its own name if it can't be read, rather than as a missing comparison. It is read
+    only up to MAX_JSON bytes unpacked, whatever size its header gives."""
+    try:
+        with z.open(name) as f:
+            raw = f.read(MAX_JSON + 1)
+        if len(raw) > MAX_JSON:
+            raise Refused(f"`{name}` in the ZIP is over {MAX_JSON // 1024**2} MiB")
+        return json.loads(raw)
+    except UNREADABLE:
         raise Refused(f"`{name}` in the ZIP isn't readable JSON")
 
 
-def _track(z: zipfile.ZipFile) -> Any:
-    if z.getinfo("datapackage.json").file_size > MAX_JSON:
-        raise Refused(f"`datapackage.json` in the ZIP is over {MAX_JSON // 1024**2} MiB")
-    manifest = json.loads(z.read("datapackage.json"))
+def _track(manifest: Any) -> Any:
     meta = manifest.get("reprocrowd") if isinstance(manifest, dict) else None
     return meta.get("track") if isinstance(meta, dict) else None
 

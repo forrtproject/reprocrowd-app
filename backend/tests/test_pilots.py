@@ -472,7 +472,7 @@ def _tamper(gh, tag, name, data):
 
 
 @pytest.mark.parametrize("case", ["other_commenter", "files_of_another_account", "changed_file", "too_large", "claimed_by_earlier_issue",
-                                  "unexpected_pilot_json", "malformed_pilot_json", "pilot_json_not_an_object"])
+                                  "unexpected_pilot_json", "malformed_pilot_json", "pilot_json_not_an_object", "deeply_nested_pilot_json"])
 def test_the_action_refuses_and_copies_nothing(client, pkg, gh, monkeypatch, case):
     from reprocrowd import pilot_copy
     P = f"/v1/packages/{pkg}"
@@ -499,6 +499,8 @@ def test_the_action_refuses_and_copies_nothing(client, pkg, gh, monkeypatch, cas
         _tamper(gh, rec["tag"], "pilot.json", b"{not json")
     elif case == "pilot_json_not_an_object":
         _tamper(gh, rec["tag"], "pilot.json", b"[]")
+    elif case == "deeply_nested_pilot_json":  # the parser gives up (RecursionError): a reply too
+        _tamper(gh, rec["tag"], "pilot.json", b"[" * 20000 + b"]" * 20000)
     replies = gh.run_action()
     assert len(replies) == 1 and "was **not copied**" in replies[0], replies
     assert not [r for r in gh.releases[REPO] if r["tag_name"] == rec["tag"]] and gh.issues[-1]["labels"] == []
@@ -612,6 +614,65 @@ def test_the_action_checks_the_archived_comparison_and_licences():
                 {**good, "comparison__json": " " * (MAX_JSON + 1)}):  # too large to read
         with pytest.raises(Refused):
             _from_zip(_zip(**bad))
+
+
+def _damaged(zipped: bytes, name: str, how: str) -> bytes:
+    """The ZIP with one member damaged in the ways a submitter can: its bytes are left as they are and only that member breaks."""
+    raw = bytearray(zipped)
+    info = zipfile.ZipFile(io.BytesIO(zipped)).getinfo(name)
+    local = info.header_offset
+    central = next(i for i in range(len(raw)) if raw[i:i + 4] == b"PK\x01\x02" and int.from_bytes(raw[i + 42:i + 46], "little") == local)
+    if how == "encrypted":  # the encryption flag, in both headers
+        raw[local + 6] |= 1
+        raw[central + 8] |= 1
+    elif how == "unknown_method":
+        raw[local + 8:local + 10] = raw[central + 10:central + 12] = (99).to_bytes(2, "little")
+    elif how == "corrupt_deflate":
+        start = local + 30 + int.from_bytes(raw[local + 26:local + 28], "little") + int.from_bytes(raw[local + 28:local + 30], "little")
+        raw[start:start + 8] = b"\xff" * 8
+    return bytes(raw)
+
+
+def test_a_damaged_zip_is_refused_not_a_failed_action(monkeypatch):
+    """Whatever a submitter puts in the ZIP, the Action replies: it never fails on an exception it doesn't catch."""
+    from reprocrowd.pilot_copy import MAX_JSON, Refused, _from_zip
+    files = [{"path": "comparison.json", "kind": "report", "rights": "ours", "license": "CC-BY-4.0"},
+             {"path": "licenses.json", "kind": "export", "rights": "ours", "license": "CC0-1.0"},
+             {"path": "datapackage.json", "kind": "manifest", "rights": "ours", "license": "CC0-1.0"}]
+    cmp = {"policy": "reprocrowd-compare/3", "settings": {"threshold": 5, "rounding": "reported"}, "summary": {"match": 1}, "rows": [{"type": "number"}]}
+    good = {"datapackage__json": {"reprocrowd": {}}, "comparison__json": {**cmp, "padding": "x" * 5000}, "licenses__json": {"policy": "reprocrowd-licensing/1", "files": files}}
+    def deflated(**members):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for name, data in members.items():
+                z.writestr(name.replace("__", "."), data if isinstance(data, (bytes, str)) else json.dumps(data))
+        return buf.getvalue()
+    assert _from_zip(deflated(**good))[0]["match"] == 1
+    for name in ("datapackage.json", "comparison.json", "licenses.json"):
+        for how in ("encrypted", "unknown_method", "corrupt_deflate"):  # RuntimeError, NotImplementedError, zlib.error
+            with pytest.raises(Refused, match=f"`{name}` in the ZIP isn't readable JSON"):
+                _from_zip(_damaged(deflated(**good), name, how))
+        deep = "[" * 20000 + "]" * 20000  # RecursionError
+        with pytest.raises(Refused, match=f"`{name}` in the ZIP isn't readable JSON"):
+            _from_zip(deflated(**good | {name.replace(".", "__"): deep}))
+    # a member cut short (EOFError; Python 3.13 refuses most such ZIPs as overlapping before reading)
+    def truncated(self, n=-1):
+        raise EOFError
+    with monkeypatch.context() as m:
+        m.setattr(zipfile.ZipExtFile, "read", truncated)
+        with pytest.raises(Refused, match="isn't readable JSON"):
+            _from_zip(deflated(**good))
+    # read only up to MAX_JSON unpacked, whatever the header says
+    sizes, read = [], zipfile.ZipExtFile.read
+    def spy(self, n=-1):
+        sizes.append(n)
+        return read(self, n)
+    with monkeypatch.context() as m:
+        m.setattr(zipfile.ZipExtFile, "read", spy)
+        _from_zip(deflated(**good))
+    assert sizes and set(sizes) == {MAX_JSON + 1}
+    with pytest.raises(Refused, match="the ZIP can't be read"):
+        _from_zip(b"PK\x05\x06 not a ZIP")
 
 
 def test_release_notes_use_the_repository_s_own_statement(client, pkg, gh):
