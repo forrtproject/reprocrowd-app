@@ -639,7 +639,7 @@ def _damaged(zipped: bytes, name: str, how: str) -> bytes:
 
 def test_a_damaged_zip_is_refused_not_a_failed_action(monkeypatch):
     """Whatever a submitter puts in the ZIP, the Action replies: it never fails on an exception it doesn't catch."""
-    from reprocrowd.pilot_copy import MAX_JSON, Refused, _from_zip
+    from reprocrowd.pilot_copy import MAX_JSON, Refused, _from_zip, _json_member
     files = [{"path": "comparison.json", "kind": "report", "rights": "ours", "license": "CC-BY-4.0"},
              {"path": "licenses.json", "kind": "export", "rights": "ours", "license": "CC0-1.0"},
              {"path": "datapackage.json", "kind": "manifest", "rights": "ours", "license": "CC0-1.0"}]
@@ -653,13 +653,13 @@ def test_a_damaged_zip_is_refused_not_a_failed_action(monkeypatch):
         return buf.getvalue()
     assert _from_zip(deflated(**good))[0]["match"] == 1
     for name in ("datapackage.json", "comparison.json", "licenses.json"):
-        for how in ("encrypted", "unknown_method", "corrupt_deflate"):  # RuntimeError, NotImplementedError, zlib.error
-            with pytest.raises(Refused, match=f"`{name}` in the ZIP isn't readable JSON"):
+        for how in ("encrypted", "unknown_method", "corrupt_deflate"):  # RuntimeError, an unknown method, zlib.error
+            with pytest.raises(Refused, match=f"`{name}` in the ZIP isn't (readable JSON|stored or deflated)"):
                 _from_zip(_damaged(deflated(**good), name, how))
         deep = "[" * 20000 + "]" * 20000  # RecursionError
         with pytest.raises(Refused, match=f"`{name}` in the ZIP isn't readable JSON"):
             _from_zip(deflated(**good | {name.replace(".", "__"): deep}))
-    # a broken LZMA stream (lzma.LZMAError)
+    # a broken LZMA stream (lzma.LZMAError, were it read)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_LZMA) as z:
         for name, data in good.items():
@@ -668,8 +668,21 @@ def test_a_damaged_zip_is_refused_not_a_failed_action(monkeypatch):
     local = zipfile.ZipFile(io.BytesIO(bytes(raw))).getinfo("comparison.json").header_offset
     start = local + 30 + int.from_bytes(raw[local + 26:local + 28], "little") + int.from_bytes(raw[local + 28:local + 30], "little")
     raw[start + 9:start + 41] = b"\xff" * 32  # past the 4-byte ZIP header and the 5 bytes of LZMA properties
-    with pytest.raises(Refused, match="`comparison.json` in the ZIP isn't readable JSON"):
+    with pytest.raises(Refused, match="in the ZIP isn't stored or deflated"):
         _from_zip(bytes(raw))
+    # BZIP2 and LZMA aren't bounded by a capped read: 100 MiB of spaces packs into a few hundred bytes, refused unread
+    for method in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for name, data in good.items():
+                z.writestr(name.replace("__", "."), json.dumps(data))
+            z.writestr("verdict.json", b" " * (100 * 1024**2), compress_type=method)
+        def unread(self, n=-1):
+            raise AssertionError("read")
+        with monkeypatch.context() as m:
+            m.setattr(zipfile.ZipFile, "open", unread)
+            with pytest.raises(Refused, match="isn't stored or deflated"):
+                _json_member(zipfile.ZipFile(io.BytesIO(buf.getvalue())), "verdict.json")
     # a member cut short (EOFError; Python 3.13 refuses most such ZIPs as overlapping before reading)
     def truncated(self, n=-1):
         raise EOFError

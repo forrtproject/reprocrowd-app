@@ -422,8 +422,12 @@ def _open_zip(zipped: bytes) -> zipfile.ZipFile:
 
 def _json_member(z: zipfile.ZipFile, name: str) -> Any:
     """A JSON file of the ZIP, refused with its own name if it can't be read, rather than as a missing comparison. It is read
-    only up to MAX_JSON bytes unpacked, whatever size its header gives."""
+    only up to MAX_JSON bytes unpacked, whatever size its header gives, and only if stored or deflated."""
     try:
+        if z.getinfo(name).compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            # the app writes only these; for the others zipfile can't bound what one read unpacks (a few KB of BZIP2 or LZMA
+            # can unpack to gigabytes), and their decompressors raise errors of their own
+            raise Refused(f"`{name}` in the ZIP isn't stored or deflated")
         with z.open(name) as f:
             raw = f.read(MAX_JSON + 1)
         if len(raw) > MAX_JSON:
@@ -484,19 +488,23 @@ def _status_as_official(p: dict[str, Any], v: dict[str, Any]) -> bool:
     package and run, so every fact about them is shared: a validation problem, the code, the run and whether it completed,
     confinement and repeatability. Only claims the model decided differ."""
     ps, vs = p["package_status"], v["package_status"]
-    same_claims = all(_without_confirmation(c) == o for c, o in zip(p["claims"], v["claims"]))
+    same_claims = all(not _differ(c, o) for c, o in zip(p["claims"], v["claims"]))
+    # a claim the model's mapping decided is past the confirmation step, so never blocked at tier 2: nor is its package
+    may_block = not any(o.get("blocker_code") == "unconfirmed_mapping" for o in v["claims"])
     if vs in ("stale_or_invalid", "blocked", "failed_reproduction") or ps == "stale_or_invalid" or same_claims:
         return ps == vs
     if vs in POSITIVE:  # nothing but its claims decided the official status: so the claims alone decide the preliminary one
         return ps == _implied(p, v)
     if v.get("reason") == NO_TARGET_VERIFIED and not any(c["status"] in ("verified", "verified_within_rounding") for c in v["claims"]):
         # inconclusive only because no claim verified: the preliminary claims decide it (blocked if a blocker covers each)
-        return ps in (_implied(p, v), "blocked")
-    return ps not in POSITIVE  # inconclusive for a fact the claims don't show (an incomplete run): the preliminary one is too
+        return ps == _implied(p, v) or (ps == "blocked" and may_block)
+    return ps not in POSITIVE and (ps != "blocked" or may_block)  # inconclusive for a fact the claims don't show (an incomplete run): the preliminary one is too
 
 
-def _without_confirmation(c: dict[str, Any]) -> dict[str, Any]:
-    return {k: x for k, x in c.items() if k != "confirmation"}
+def _differ(c: dict[str, Any], official: dict[str, Any]) -> set[str]:
+    """The fields in which a preliminary claim differs from the official one, but for its ``confirmation``; a missing field
+    counts as null."""
+    return {k for k in (set(c) | set(official)) - {"confirmation"} if c.get(k) != official.get(k)}
 
 
 def _verdict(v: Any) -> dict[str, Any]:
@@ -543,7 +551,7 @@ def _as_official(c: dict[str, Any], official: dict[str, Any]) -> bool:
       attestation (``figure_pending_visual``), unlabelled, as no one stands behind it;
     - a target without a mapping (``no_mapping``) that a suggested blocker covers: counted as accepted, labelled machine, the
       claim is blocked by that suggestion, which must be one a person could declare."""
-    differ = {k for k in (set(c) | set(official)) - {"confirmation"} if c.get(k) != official.get(k)}
+    differ = _differ(c, official)
     machine = c.get("confirmation") == "machine"
     if official.get("status") == "unverifiable_blocked" and official.get("blocker_code") == "unconfirmed_mapping":
         if machine:  # the model's mapping decided it: past the confirmation step, so not stopped before or at it
@@ -554,7 +562,12 @@ def _as_official(c: dict[str, Any], official: dict[str, Any]) -> bool:
     suggested = official.get("suggested_blocker")
     if official.get("status") == "unverifiable_blocked" and official.get("blocker_code") == "no_mapping" and isinstance(suggested, str) and suggested and machine:
         return differ <= {"reason", "blocker_code", "suggested_blocker"} and c.get("blocker_code") in DECLARABLE and c.get("suggested_blocker") is None
-    return not differ and not machine
+    if differ or machine:
+        return False
+    # unchanged: labelled person only if a person's mapping or declaration could have decided it, never for a stop before
+    # the mapping is reached (no mapping, no run, a failed entrypoint, a figure awaiting attestation, ...)
+    code = c.get("blocker_code")
+    return c.get("confirmation") is None or c.get("status") != "unverifiable_blocked" or code in AFTER_CONFIRMATION or code in DECLARABLE
 
 
 def _version(release: dict[str, Any]) -> int | None:

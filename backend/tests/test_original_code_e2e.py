@@ -970,6 +970,11 @@ def test_the_preliminary_status_keeps_what_the_official_one_says_about_the_packa
         ([], [], "blocked", "blocked", ""),
         ([unconfirmed], [unconfirmed], "blocked", "blocked", ""),  # a stop at tier 3 isn't a blocker
         ([unconfirmed], [{"status": "unverifiable_blocked", "blocker_code": "missing", "confirmation": "machine"}], "inconclusive", "blocked", NO_TARGET_VERIFIED),
+        # unverified_extraction is also a tier-2 code, but a claim the model's mapping decided is past tier 2: never blocked
+        ([unconfirmed], [{"status": "unverifiable_blocked", "blocker_code": "unverified_extraction", "confirmation": "machine"}], "inconclusive", "blocked", NO_TARGET_VERIFIED),
+        ([unconfirmed], [{"status": "unverifiable_blocked", "blocker_code": "unverified_extraction", "confirmation": "machine"}], "inconclusive", "blocked", incomplete),
+        # the same claims but for a null field the official one leaves out: the same claims, so the same status
+        ([declared], [declared | {"suggested_blocker": None}], "inconclusive", "blocked", NO_TARGET_VERIFIED),
     ]
     for official, preliminary, status, preliminary_status, reason in refused:
         with pytest.raises(Refused):
@@ -992,6 +997,16 @@ def test_a_machine_label_needs_a_claim_the_models_mapping_decided():
         ({"status": "verified", "blocker_code": "missing", "match_basis": "exact", "confirmation": "machine"}, unconfirmed)):  # a code on a decided claim
         with pytest.raises(Refused, match="claim `T001` of the archived `provisional.json` differs"):
             _from_zip(pair(claim, official))
+    # an unchanged claim stopped before any mapping is nobody's: not a person's either
+    no_mapping = {"status": "unverifiable_blocked", "blocker_code": "no_mapping"}
+    machine_ok = {"status": "verified", "match_basis": "exact", "confirmation": "machine"}
+    for label in ("person", None):
+        pair2 = verdict_pair([unconfirmed, no_mapping], [machine_ok, no_mapping | {"confirmation": label}], "inconclusive", "partial_reproduction", NO_TARGET_VERIFIED)
+        if label is None:
+            assert _from_zip(pair2)[0]["provisional"]["machine_confirmed"] == 1
+        else:
+            with pytest.raises(Refused, match="claim `T002` of the archived `provisional.json` differs"):
+                _from_zip(pair2)
     # awaiting attestation, unlabelled, is accepted (no one stands behind it)
     unlabelled = {"type": "figure", "status": "unverifiable_blocked", "blocker_code": "figure_pending_visual"}
     assert "provisional" not in _from_zip(pair(unlabelled, figure))[0]
