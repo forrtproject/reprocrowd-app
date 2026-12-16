@@ -675,6 +675,26 @@ def test_a_damaged_zip_is_refused_not_a_failed_action(monkeypatch):
         _from_zip(b"PK\x05\x06 not a ZIP")
 
 
+def test_the_machine_label_is_found_in_any_case():
+    """GitHub label names ignore case: a label someone renamed is still the label, and removed by the name the issue gives it."""
+    from reprocrowd.pilot_copy import _machine_label
+
+    class Api:
+        def __init__(self):
+            self.calls = []
+
+        def request(self, method, url, **kw):
+            self.calls.append((method, url))
+            return SimpleNamespace(status_code=200)
+    issue = {"number": 7, "labels": [{"name": "unreviewed"}, {"name": "Machine-Confirmed"}]}
+    api = Api()
+    _machine_label(api, REPO, issue, {"version": 2})  # the latest run rests on no machine-confirmed claim
+    assert api.calls == [("DELETE", f"/repos/{REPO}/issues/7/labels/Machine-Confirmed")]
+    api = Api()
+    _machine_label(api, REPO, issue, {"version": 2, "provisional": {"machine_confirmed": 1}})
+    assert api.calls == []  # already labelled
+
+
 def test_release_notes_use_the_repository_s_own_statement(client, pkg, gh):
     P = f"/v1/packages/{pkg}"
     ready_published(client, pkg)

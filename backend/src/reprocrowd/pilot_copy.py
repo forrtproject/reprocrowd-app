@@ -620,13 +620,16 @@ def owner_issue(releases: Iterable[dict[str, Any]], rid: str) -> int | None:
 
 
 def _machine_label(api: Api, repo: str, issue: dict[str, Any], latest: dict[str, Any] | None) -> None:
-    """The issue carries MACHINE_LABEL while its latest copied run's preliminary result rests on machine-confirmed claims."""
+    """The issue carries MACHINE_LABEL while its latest copied run's preliminary result rests on machine-confirmed claims. GitHub
+    label names ignore case, so the label counts in any case and is removed by the name the issue gives it."""
     want = bool(latest and latest.get("provisional"))
-    if want == (MACHINE_LABEL in [label.get("name") for label in issue.get("labels") or []]):
+    have = [n for label in issue.get("labels") or [] if isinstance(label, dict) and isinstance(n := label.get("name"), str) and n.lower() == MACHINE_LABEL]
+    if want == bool(have):
         return
     number = issue["number"]
     if not want:
-        api.request("DELETE", f"/repos/{repo}/issues/{number}/labels/{MACHINE_LABEL}", ok=(200, 404))
+        for name in have:
+            api.request("DELETE", f"/repos/{repo}/issues/{number}/labels/{name}", ok=(200, 404))
         return
     if api.request("GET", f"/repos/{repo}/labels/{MACHINE_LABEL}", ok=(200, 404)).status_code == 404:
         color, desc = LABELS[MACHINE_LABEL]
