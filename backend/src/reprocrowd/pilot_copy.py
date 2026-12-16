@@ -33,6 +33,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import lzma
 import os
 import re
 import zipfile
@@ -55,8 +56,8 @@ POLICY_RE = re.compile(r"^reprocrowd-compare/\d+$")
 CODE_LICENCES = {"MIT", "CC-BY-4.0"}
 MAX_JSON = 20 * 1024**2  # JSON files are read from the ZIP only up to this size, unpacked
 #: What reading a submitted ZIP or parsing its JSON may raise: a damaged, encrypted, truncated or oddly compressed member, or
-#: JSON nested too deeply (RecursionError and NotImplementedError are RuntimeErrors). Each is a refusal, never a failed Action.
-UNREADABLE = (KeyError, ValueError, EOFError, OSError, RuntimeError, zipfile.BadZipFile, zlib.error)
+#: a broken LZMA stream, or JSON nested too deeply (RecursionError and NotImplementedError are RuntimeErrors). Each is a refusal, never a failed Action.
+UNREADABLE = (KeyError, ValueError, EOFError, OSError, RuntimeError, zipfile.BadZipFile, zlib.error, lzma.LZMAError)
 DISCLAIMER = ("**Pilot record — unreviewed, machine-run.** Made with ReproCrowd by recreating the analysis from the article and "
               "published data with analysis code written by an AI coding agent and run by the app. Every match is machine-confirmed: "
               "no person confirmed that each computed result corresponds to its target. Agreement shows that this code reproduced the reported values under the "

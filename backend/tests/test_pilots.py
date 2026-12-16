@@ -659,6 +659,17 @@ def test_a_damaged_zip_is_refused_not_a_failed_action(monkeypatch):
         deep = "[" * 20000 + "]" * 20000  # RecursionError
         with pytest.raises(Refused, match=f"`{name}` in the ZIP isn't readable JSON"):
             _from_zip(deflated(**good | {name.replace(".", "__"): deep}))
+    # a broken LZMA stream (lzma.LZMAError)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_LZMA) as z:
+        for name, data in good.items():
+            z.writestr(name.replace("__", "."), json.dumps(data))
+    raw = bytearray(buf.getvalue())
+    local = zipfile.ZipFile(io.BytesIO(bytes(raw))).getinfo("comparison.json").header_offset
+    start = local + 30 + int.from_bytes(raw[local + 26:local + 28], "little") + int.from_bytes(raw[local + 28:local + 30], "little")
+    raw[start + 9:start + 41] = b"\xff" * 32  # past the 4-byte ZIP header and the 5 bytes of LZMA properties
+    with pytest.raises(Refused, match="`comparison.json` in the ZIP isn't readable JSON"):
+        _from_zip(bytes(raw))
     # a member cut short (EOFError; Python 3.13 refuses most such ZIPs as overlapping before reading)
     def truncated(self, n=-1):
         raise EOFError
