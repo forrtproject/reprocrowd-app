@@ -472,7 +472,8 @@ def _tamper(gh, tag, name, data):
 
 
 @pytest.mark.parametrize("case", ["other_commenter", "files_of_another_account", "changed_file", "too_large", "claimed_by_earlier_issue",
-                                  "unexpected_pilot_json", "malformed_pilot_json", "pilot_json_not_an_object", "deeply_nested_pilot_json"])
+                                  "unexpected_pilot_json", "malformed_pilot_json", "pilot_json_not_an_object", "deeply_nested_pilot_json",
+                                  "paper_not_an_object"])
 def test_the_action_refuses_and_copies_nothing(client, pkg, gh, monkeypatch, case):
     from reprocrowd import pilot_copy
     P = f"/v1/packages/{pkg}"
@@ -499,6 +500,9 @@ def test_the_action_refuses_and_copies_nothing(client, pkg, gh, monkeypatch, cas
         _tamper(gh, rec["tag"], "pilot.json", b"{not json")
     elif case == "pilot_json_not_an_object":
         _tamper(gh, rec["tag"], "pilot.json", b"[]")
+    elif case == "paper_not_an_object":
+        pilot = json.loads(gh.blob(FORK, rec["tag"], "pilot.json"))
+        _tamper(gh, rec["tag"], "pilot.json", json.dumps(pilot | {"paper": "10.1/x"}).encode())
     elif case == "deeply_nested_pilot_json":  # the parser gives up (RecursionError): a reply too
         _tamper(gh, rec["tag"], "pilot.json", b"[" * 20000 + b"]" * 20000)
     replies = gh.run_action()

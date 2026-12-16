@@ -363,7 +363,8 @@ def _check_assets(release: dict[str, Any], pilot: dict[str, Any], data: dict[str
 
 def _validate(pilot: dict[str, Any]) -> None:
     """pilot.json is the submitter's: of its values, only the DOI and the synthetic flag reach the release notes."""
-    if not DOI_RE.match(str((pilot.get("paper") or {}).get("doi") or "")) or type(pilot.get("synthetic", False)) is not bool:
+    paper = pilot.get("paper")
+    if not isinstance(paper, dict) or not DOI_RE.match(str(paper.get("doi") or "")) or type(pilot.get("synthetic", False)) is not bool:
         raise Refused("`pilot.json` has a DOI or synthetic flag this repository doesn't accept")
 
 
