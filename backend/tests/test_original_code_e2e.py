@@ -301,11 +301,13 @@ def test_a_bound_in_the_output_verifies_nothing(confined, pkg_a, tmp_path):
 
 def test_copied_files_verify_nothing(confined, pkg_a, tmp_path):
     url, _ = configure(confined, pkg_a, tmp_path, {"a.py": "import shutil\nshutil.copy('shipped.csv', 'res.csv')\n", "shipped.csv": "n\n42\n"},
-                       targets=[target(42)], mappings=[cell()])
+                       targets=[target(42)], mappings=[cell(author="llm")])
     run_job(confined, pkg_a, url, runs=2)
     v = verdict_of(confined, url)
     assert (claim(v)["status"], claim(v)["blocker_code"], claim(v)["copied_from_workspace"]) == ("unverifiable_blocked", "copied_from_workspace", True)
     assert v["package_status"] == "inconclusive"
+    p = confined.get(url + "/verdict/provisional").json()  # the model's mapping can't count: the run didn't compute the file
+    assert (claim(p)["blocker_code"], claim(p)["confirmation"], p["machine_confirmed"], p["machine_mappings"]) == ("copied_from_workspace", None, 0, [])
 
 
 def test_copied_files_cannot_be_certified_by_editing_copy_flags(confined, pkg_a, tmp_path):

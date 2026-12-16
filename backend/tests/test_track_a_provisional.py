@@ -132,7 +132,8 @@ def test_a_console_operand_that_cant_decide_a_predicate_stays_unverifiable(confi
     c = claim(verdict_of(confined, url))
     assert (c["status"], c["blocker_code"]) == ("unverifiable_blocked", "insufficient_precision")
     p = confined.get(url + "/verdict/provisional").json()  # a person's mapping: the preliminary layer changes nothing
-    assert (claim(p)["status"], claim(p)["confirmation"]) == ("unverifiable_blocked", "person")
+    # the extraction failed before the mapping's confirmation could decide anything: nobody stands behind the claim
+    assert (claim(p)["status"], claim(p)["confirmation"], p["person_confirmed"]) == ("unverifiable_blocked", None, 0)
 
 
 # ---------- the preliminary, machine-confirmed verdict ----------
@@ -167,6 +168,49 @@ def test_the_preliminary_layer_counts_what_a_model_did_and_says_so(confined, pkg
     assert (p["machine_confirmed"], p["person_confirmed"], p["machine_mappings"], p["machine_exclusions"]) == (4, 1, ["T001", "T002", "T005"], ["T005"])
     assert [b["code"] for b in p["machine_blockers"]] == ["not_computed_by_code"]
     assert p["basis"] | {"created_at": None} == v["basis"] | {"created_at": None}
+
+
+def test_nobody_stands_behind_a_claim_that_stops_before_its_mapping_is_confirmed(confined, pkg_a, tmp_path):
+    # a model's mapping, a person's mapping, and a suggestion for a mapped target, which never counts
+    cells = [mapping(artifact_relpath="res.csv", selector={"row": 1, "col": "n"}, author="llm"),
+             mapping("T002", artifact_relpath="res.csv", selector={"row": 1, "col": "m"})]
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n,m\n42,7\n")}, entrypoints=[py()], mappings=cells,
+                       targets=[target("42"), target("7")], suggested_blockers=[NOT_COMPUTED | {"target_ids": ["T001"]}])
+    p = confined.get(url + "/verdict/provisional").json()  # not run yet
+    assert [(c["blocker_code"], c["confirmation"]) for c in p["claims"]] == [("not_run", None), ("not_run", None)]
+    assert (p["machine_confirmed"], p["person_confirmed"], p["machine_mappings"], p["machine_exclusions"], p["machine_blockers"]) == (0, 0, [], [], [])
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    p = confined.get(url + "/verdict/provisional").json()
+    assert [c["confirmation"] for c in p["claims"]] == ["machine", "person"]
+    assert (p["machine_confirmed"], p["person_confirmed"], p["machine_mappings"], p["machine_blockers"]) == (1, 1, ["T001"], [])
+
+
+def test_a_failed_extraction_counts_nothing_of_the_models_work(confined, pkg_a, tmp_path):
+    cells = [mapping(artifact_relpath="res.csv", selector={"row": 1, "col": "absent"}, author="llm"),
+             mapping("T002", kind="table_cells", artifact_relpath="gone.csv", selector=layout(not_produced=[N_ROW]), author="llm")]
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n")}, entrypoints=[py()], mappings=cells,
+                       targets=[target("42"), table_target()])
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    p = confined.get(url + "/verdict/provisional").json()
+    assert all(c["status"] == "unverifiable_blocked" and c["confirmation"] is None for c in p["claims"]), p["claims"]
+    assert (p["machine_confirmed"], p["machine_mappings"], p["machine_exclusions"]) == (0, [], [])
+
+
+def test_a_blocker_the_backend_found_is_nobodys_confirmation():
+    from reprocrowd import verdict
+    from reprocrowd.schemas.jobs import EntrypointRunRecord
+    from reprocrowd.schemas.original_code import OriginalCodeSpec
+    from test_original_code_stage1 import spec
+
+    # the run itself blocked the entrypoint with a code a person could also declare: no person declared it
+    blocked = EntrypointRunRecord(id="E01", path="a.R", staged_path="a.R", runner="r_script", status="blocked", blocker_code="missing_input")
+    declared = OriginalCodeSpec.model_validate(spec(mappings=[mapping(author="llm")], blockers=[{"code": "missing_input", "detail": "d", "target_ids": ["T001"]}]))
+    t = Target.model_validate({"id": "T001", **target()})
+    for s, records, who in ((OriginalCodeSpec.model_validate(spec(mappings=[mapping(author="llm")])), {"E01": blocked}, None),
+                            (declared, {"E01": blocked.model_copy(update={"status": "succeeded", "blocker_code": None})}, "person")):
+        c = verdict._Context(None, s, None, object(), None, records, {}, {}, {}, [], set(), {}, True)
+        v, d, (confirmation, counted) = verdict._claim(c, t, None)
+        assert (v.blocker_code, d.tier, confirmation, counted) == ("missing_input", 2, who, None)
 
 
 def test_a_suggested_blocker_cannot_hide_a_mapped_claim_that_fails(confined, pkg_a, tmp_path):

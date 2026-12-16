@@ -413,7 +413,7 @@
             }
           ],
           "default": null,
-          "description": "machine: the claim rests on a model's mapping no person confirmed (its table exclusions included) or on a blocker the assistant suggested; person: on a mapping a person wrote or confirmed, or a blocker a person declared or accepted; null: nothing to confirm yet (no mapping, a failed or invalid run, a figure awaiting a person's attestation)",
+          "description": "set only when a mapping (with its exclusions) or a blocker decided the claim. machine: a model's mapping no person confirmed or a blocker the assistant suggested; person: a mapping a person wrote or confirmed, or a blocker a person declared or accepted; null: the claim stopped before that step (a stale or invalid package, no mapping, no run, a failed or backend-blocked entrypoint, a failed extraction, a copied file, a stale or unconfirmed mapping, a figure awaiting a person's attestation)",
           "title": "Confirmation"
         }
       },
@@ -628,7 +628,7 @@
       "type": "integer"
     },
     "machine_mappings": {
-      "description": "targets whose model-written mapping no person confirmed, counted as confirmed",
+      "description": "targets whose claim a model-written mapping no person confirmed decided, counted as confirmed",
       "items": {
         "type": "string"
       },
@@ -644,7 +644,7 @@
       "type": "array"
     },
     "machine_blockers": {
-      "description": "the assistant's suggested blockers, counted as accepted",
+      "description": "the assistant's suggested blockers that decided a claim, counted as accepted; each once",
       "items": {
         "$ref": "#/$defs/Blocker"
       },

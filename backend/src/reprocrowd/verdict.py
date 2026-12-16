@@ -499,9 +499,11 @@ def _machine_mapping(c: _Context, m: ExtractionMapping | None) -> bool:
     return c.machine and m is not None and m.author == "llm" and _awaits_confirmation(m)
 
 
-def _blocker_for(c: _Context, t: Target, entrypoints: set[str]) -> tuple[str, str] | None:
+def _blocker_for(c: _Context, t: Target, entrypoints: set[str]) -> tuple[tuple[str, str], bool] | None:
+    """The tier-2 blocker that covers the claim, and whether a person declared it (not the backend's finding about the code or
+    the run, whatever its code)."""
     if c.no_code:
-        return c.no_code
+        return c.no_code, False
     if c.run is not None and c.spec is not None:
         check = sorted(entrypoints)
         if not check:
@@ -514,40 +516,47 @@ def _blocker_for(c: _Context, t: Target, entrypoints: set[str]) -> tuple[str, st
                 continue
             if rec is None or rec.status != "succeeded":
                 code = rec.blocker_code if rec and rec.blocker_code in get_args(BlockerCode) else "entrypoint_failed"
-                return code, f"{e} {'did not run' if rec is None else rec.status}" + (f" ({public_text(c.pkg, rec.error)})." if rec and rec.error else ".")
+                return (code, f"{e} {'did not run' if rec is None else rec.status}" + (f" ({public_text(c.pkg, rec.error)})." if rec and rec.error else ".")), False
     for b in c.spec.blockers if c.spec else []:
         if b.code in DECLARABLE and _declared_covers(b, t.id, _upstream(c.spec, entrypoints)):
-            return b.code, f"Declared: {b.detail}"
+            return (b.code, f"Declared: {b.detail}"), True
     return None
 
 
-def _unverified(c: _Context, t: Target) -> tuple[str, str] | None:
+def _unverified(c: _Context, t: Target) -> tuple[tuple[str, str] | None, bool]:
+    """Why the claim stops at tier 3 (None if it doesn't), and whether it got past the confirmation step: its mapping was run,
+    extracted as mapped and confirmed (or, provisionally, counted), so that the mapping decides the claim."""
     m = next((x for x in c.spec.mappings if x.target_id == t.id), None) if c.spec else None
     if c.spec is None:
-        return "not_configured", "The authors' code is not configured."
+        return ("not_configured", "The authors' code is not configured."), False
     if m is None:
-        return "no_mapping", "No extraction mapping says where this result is."
+        return ("no_mapping", "No extraction mapping says where this result is."), False
     if c.run is None:
-        return "not_run", "The authors' code has not been run."
+        return ("not_run", "The authors' code has not been run."), False
     x = c.extractions.get(t.id)
     if x is None:
-        return "artifact_missing", "The run extracted nothing for this target."
+        return ("artifact_missing", "The run extracted nothing for this target."), False
     if not x["ok"]:
         if x["error_code"] == "insufficient_precision":
-            return "insufficient_precision", "A console value is printed to too few decimals to decide a condition of the predicate."
+            return ("insufficient_precision", "A console value is printed to too few decimals to decide a condition of the predicate."), False
         # only the code: the detail, kept with the run, can quote the output
-        return x["error_code"] or "unverified_extraction", "The extraction failed; the run's extraction record says why."
+        return (x["error_code"] or "unverified_extraction", "The extraction failed; the run's extraction record says why."), False
     if x["copied_from_workspace"]:
-        return "copied_from_workspace", "The file is identical to one shipped with the code, so the run didn't compute it."
+        return ("copied_from_workspace", "The file is identical to one shipped with the code, so the run didn't compute it."), False
     fingerprint = original_code.mapping_fingerprint(m)
     if not (m.mapping_fingerprint == x["mapping_fingerprint"] == fingerprint) or m.target_freeze_sha256 != c.frozen_sha:
-        return "unverified_extraction", "The mapping is not the one the run used for these targets."
+        return ("unverified_extraction", "The mapping is not the one the run used for these targets."), False
     if _machine_mapping(c, m):
         pass  # provisional: counted as if confirmed, and labelled machine-confirmed
     elif m.kind in COMPOUND_KINDS and not (m.confirmed_by or "").strip():
-        return "unconfirmed_mapping", "A reviewer must confirm how the extracted values support this target."
+        return ("unconfirmed_mapping", "A reviewer must confirm how the extracted values support this target."), False
     elif (m.author == "llm" or m.outputs_seen) and not (m.confirmed_by or "").strip():
-        return "unconfirmed_mapping", "The mapping was written by a model or with the outputs visible, and no one has confirmed it."
+        return ("unconfirmed_mapping", "The mapping was written by a model or with the outputs visible, and no one has confirmed it."), False
+    return _unverified_value(c, t), True
+
+
+def _unverified_value(c: _Context, t: Target) -> tuple[str, str] | None:
+    """Why the confirmed mapping's value can't be compared (tier 3), if it can't."""
     row, out = c.rows.get(t.id), c.outputs.get(t.id)
     if t.type == "table" and row is not None and out is not None and row.status == "missing" and row.cells and nothing_compared(row.cells):
         return "missing", NOTHING_COMPARED
@@ -564,23 +573,31 @@ def _unverified(c: _Context, t: Target) -> tuple[str, str] | None:
     return None
 
 
-def _claim(c: _Context, t: Target, invalid: str | None) -> tuple[ClaimVerdict, Decision, Confirmation | None]:
-    """The claim's verdict, its decision, and (for the provisional layer) who stands behind it."""
+#: Who stands behind a claim's provisional status, and the model's work it counted (its mapping or suggested blocker), if any.
+Counted = tuple[Confirmation | None, ExtractionMapping | Blocker | None]
+
+
+def _claim(c: _Context, t: Target, invalid: str | None) -> tuple[ClaimVerdict, Decision, Counted]:
+    """The claim's verdict, its decision, and (for the provisional layer) who stands behind it: only a mapping, exclusion or
+    blocker that decided the claim, never one the claim stopped short of (an invalid package, a failed run or extraction, a
+    copied file, a stale or unconfirmed mapping)."""
     base: dict[str, Any] = {"target_id": t.id, "external_id": t.external_id, "type": t.type}
     if invalid:
         d = decide_claim(ClaimFacts(invalid=invalid))
-        return ClaimVerdict(**base, status=d.status, reason=d.reason, blocker_code=d.code), d, None
+        return ClaimVerdict(**base, status=d.status, reason=d.reason, blocker_code=d.code), d, (None, None)
     m = next((x for x in c.spec.mappings if x.target_id == t.id), None) if c.spec else None
     entrypoints = {m.entrypoint} if m else {e.id for e in c.spec.entrypoints if t.id in e.produces_targets} if c.spec else set()
     x, row, out = c.extractions.get(t.id), c.rows.get(t.id), c.outputs.get(t.id)
     rec = c.records.get(m.entrypoint) if m else None
     provenance = rec.provenance if rec and rec.status == "succeeded" else None
     spec_changing = bool(rec and any(pid in c.spec_changing_patch_ids for pid in rec.applied_patch_ids))
-    blocker, suggested = _blocker_for(c, t, entrypoints), None
+    found_blocker, suggested = _blocker_for(c, t, entrypoints), None
+    blocker, declared = found_blocker or (None, False)
     # a suggestion never overrides a mapping: it could hide a claim the mapping shows failing
     if blocker is None and c.machine and m is None and (suggested := _suggestion(c, t, entrypoints, declarable=True)):
         blocker = (suggested.code, f"Suggested by the assistant, counted as accepted (provisional): {public_text(c.pkg, suggested.detail)}")
-    facts = ClaimFacts(blocker=blocker, unverified=_unverified(c, t), provenance=provenance,
+    unverified, confirmed = _unverified(c, t)
+    facts = ClaimFacts(blocker=blocker, unverified=unverified, provenance=provenance,
                        spec_changing_patch=spec_changing,
                        shipped_intermediate=bool(m and m.uses_shipped_intermediate),
                        different=(m.specification_note or "no reason recorded") if m and m.specification_status == "different" else None,
@@ -617,17 +634,16 @@ def _claim(c: _Context, t: Target, invalid: str | None) -> tuple[ClaimVerdict, D
         reason = f"{reason} Derived from the authors' output: {derivation}."
     if suggestion:
         reason = f"{reason} Suggested by the assistant, not reviewed: {suggestion.code} ({public_text(c.pkg, suggestion.detail)})."
-    if d.tier == 2:
-        confirmation: Confirmation | None = "machine" if suggested else "person" if d.code in DECLARABLE else None
-    elif m is None or d.code == "figure_pending_visual":  # a figure awaits a person's attestation: not assessed
-        confirmation = None
-    else:
-        confirmation = "machine" if _machine_mapping(c, m) else None if _awaits_confirmation(m) else "person"
+    counted: Counted = (None, None)
+    if d.tier == 2:  # a blocker decided it: the assistant's suggestion, a person's declaration, or the backend's finding (nobody's)
+        counted = ("machine", suggested) if suggested else ("person", None) if declared else (None, None)
+    elif m is not None and confirmed and d.code != "figure_pending_visual":  # a figure awaits a person's attestation
+        counted = ("machine", m) if _machine_mapping(c, m) else ("person", None)
     return ClaimVerdict(**base, status=d.status, reason=reason, match_basis=d.basis, bound_satisfied=bound and d.basis is not None, provenance=provenance,
                         entrypoint=m.entrypoint if m else None, artifact_relpath=m.artifact_relpath if m else None,
                         artifact_sha256=x["artifact_sha256"] if x else None, copied_from_workspace=bool(x and x["copied_from_workspace"]),
                         blocker_code=d.code, observed_raw=observed, deviation=row.deviation if row else None, derivation=derivation,
-                        suggested_blocker=suggestion.code if suggestion else None, figure_attestation=attestation), d, confirmation
+                        suggested_blocker=suggestion.code if suggestion else None, figure_attestation=attestation), d, counted
 
 
 def _derivation(m, x: dict[str, Any] | None) -> str | None:
@@ -681,8 +697,9 @@ def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None) -> PackageVerdi
 
 
 def _compute(pkg: Package, ev: ExecutionEvidence | None = None, *, machine: bool = False
-             ) -> tuple[PackageVerdict, list[Confirmation | None], OriginalCodeSpec | None]:
-    """The verdict, who stands behind each claim, and the configuration it was computed from. ``machine``: the provisional layer."""
+             ) -> tuple[PackageVerdict, list[Counted], OriginalCodeSpec | None]:
+    """The verdict, who stands behind each claim and what of the model's work it counted, and the configuration it was computed
+    from. ``machine``: the provisional layer."""
     problem = _validation_problem(pkg)
     bad: list[str] = []
     frozen: ResultsSchema | None = _read(lambda: load_frozen(pkg), bad)
@@ -764,12 +781,16 @@ def provisional(pkg: Package, official: PackageVerdict | None = None) -> Provisi
 
 def _provisional(pkg: Package, official: PackageVerdict | None = None) -> ProvisionalVerdict:
     official = official or _evaluate(pkg)
-    v, confirmations, spec = _compute(pkg, machine=True)
+    v, decided, _ = _compute(pkg, machine=True)
+    confirmations = [x for x, _ in decided]
     claims = [ProvisionalClaim(**c.model_dump(), confirmation=x) for c, x in zip(v.claims, confirmations)]
-    targets = {c.target_id for c in claims}
-    mappings = [m for m in spec.mappings if m.target_id in targets and m.author == "llm" and _awaits_confirmation(m)] if spec else []
+    # only the model's work a claim counted: not what a stale package, a failed run or extraction, or a mapping left unused
+    mappings = [w for _, w in decided if isinstance(w, ExtractionMapping)]
     exclusions = [m.target_id for m in mappings if m.kind == "table_cells" and TableCellsSelector.model_validate(m.selector).not_produced]
-    blockers = [b.model_copy(update={"detail": public_text(pkg, b.detail)}) for b in spec.suggested_blockers if b.code in DECLARABLE] if spec else []
+    blockers: list[Blocker] = []
+    for _, w in decided:
+        if isinstance(w, Blocker) and (b := w.model_copy(update={"detail": public_text(pkg, w.detail)})) not in blockers:
+            blockers.append(b)  # once, though it covers several claims
     return ProvisionalVerdict(package_status=v.package_status, reason=v.reason, official_status=official.package_status, basis=official.basis,
                               total_targets=v.total_targets, counts=v.counts, machine_confirmed=confirmations.count("machine"),
                               person_confirmed=confirmations.count("person"), machine_mappings=[m.target_id for m in mappings],

@@ -733,9 +733,11 @@ Confirmation = Literal["person", "machine"]
 
 class ProvisionalClaim(ClaimVerdict):
     confirmation: Confirmation | None = Field(default=None, description=(
-        "machine: the claim rests on a model's mapping no person confirmed (its table exclusions included) or on a blocker the "
-        "assistant suggested; person: on a mapping a person wrote or confirmed, or a blocker a person declared or accepted; "
-        "null: nothing to confirm yet (no mapping, a failed or invalid run, a figure awaiting a person's attestation)"))
+        "set only when a mapping (with its exclusions) or a blocker decided the claim. machine: a model's mapping no person "
+        "confirmed or a blocker the assistant suggested; person: a mapping a person wrote or confirmed, or a blocker a person "
+        "declared or accepted; null: the claim stopped before that step (a stale or invalid package, no mapping, no run, a failed "
+        "or backend-blocked entrypoint, a failed extraction, a copied file, a stale or unconfirmed mapping, a figure awaiting a "
+        "person's attestation)"))
 
 
 class ProvisionalVerdict(Model):
@@ -759,7 +761,7 @@ class ProvisionalVerdict(Model):
     )
     machine_confirmed: int = Field(ge=0, description="claims whose preliminary status rests on a model's unconfirmed work")
     person_confirmed: int = Field(ge=0, description="claims whose status rests on a person's mapping, confirmation or blocker")
-    machine_mappings: list[str] = Field(default_factory=list, description="targets whose model-written mapping no person confirmed, counted as confirmed")
+    machine_mappings: list[str] = Field(default_factory=list, description="targets whose claim a model-written mapping no person confirmed decided, counted as confirmed")
     machine_exclusions: list[str] = Field(default_factory=list, description="table targets among them whose mapping leaves out cells the code doesn't produce")
-    machine_blockers: list[Blocker] = Field(default_factory=list, description="the assistant's suggested blockers, counted as accepted")
+    machine_blockers: list[Blocker] = Field(default_factory=list, description="the assistant's suggested blockers that decided a claim, counted as accepted; each once")
     claims: list[ProvisionalClaim] = Field(default_factory=list)
