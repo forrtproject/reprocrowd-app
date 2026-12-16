@@ -42,7 +42,7 @@ SCHEMAS: dict[str, tuple[type[BaseModel], str]] = {
     "repairs": (RepairsFile, "repairs.json (local only, never archived)"),
     "attestations": (AttestationsFile, "attestations.json"),
     "verdict": (PackageVerdict, "verdict.json (written with the report; also GET …/verdict)"),
-    "provisional": (ProvisionalVerdict, "provisional.json (written with the report of an original-code package, local only; also GET …/verdict/provisional)"),
+    "provisional": (ProvisionalVerdict, "provisional.json (written with the report of an original-code package; archived and submitted, labelled as machine-confirmed; also GET …/verdict/provisional)"),
     "interpretation": (Interpretation, "interpretation.json (opt-in LLM-assisted interpretive assessment)"),
     "interpretation-llm-output": (InterpretationLlmOutput, "output of the interpretive-reporting prompt"),
     "descriptive": (Descriptive, "descriptive.json (opt-in Track A descriptive reproducibility check)"),

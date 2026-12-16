@@ -149,11 +149,13 @@ def test_a_persons_predicate_must_use_the_answers_too(client, pkg_a, tmp_path, m
     # a predicate stored before its labels were checked (or its target's answers changed): package validation reports it,
     # which makes the verdict stale_or_invalid; saving it unchanged isn't refused, confirming it is
     stored = client.get(url + "/original-code").json()
-    stored["mappings"] = [predicate("T001", "M1 has lower AIC", "favors M2")]
+    stored["mappings"] = [predicate("T001", "M1 has lower AIC", "favors M2"), predicate("T002", "M1 has lower AIC", "favors M2")]
     original_code._write(pkg_a, OriginalCodeSpec.model_validate(stored))
     report = client.get(url + "/validation").json()
-    assert not report["valid"] and any(e["stage"] == "semantic" and e["resource"] == "original-code" and "isn't one of the target's answers"
-                                       in e["message"] for e in report["errors"])
+    labels = lambda issues: [e["message"].split(":")[0] for e in issues if e["stage"] == "semantic" and e["resource"] == "original-code"  # noqa: E731
+                             and "isn't one of the target's answers" in e["message"]]
+    assert not report["valid"] and labels(report["errors"]) == ["mapping T001"]
+    assert labels(report["warnings"]) == ["mapping T002"]  # a disabled target isn't in the verdict: a warning
     assert client.get(url + "/verdict").json()["package_status"] == "stale_or_invalid"
     s = client.get(url + "/original-code").json()
     assert client.put(url + "/original-code", json=s).status_code == 200

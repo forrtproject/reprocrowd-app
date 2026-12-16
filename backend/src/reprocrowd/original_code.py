@@ -298,10 +298,15 @@ def label_errors(spec: OriginalCodeSpec, options: dict[str, list[str]], before: 
     return errors
 
 
-def package_label_errors(pkg: Package) -> list[str]:
-    """Package validation: every stored predicate's labels against its target's answers."""
+def package_label_errors(pkg: Package) -> list[tuple[str, bool]]:
+    """Package validation: every stored predicate's labels against its target's answers, each with whether the target is
+    disabled (not in the verdict's total, so only a warning)."""
     spec = load_spec(pkg)
-    return label_errors(spec, target_options(pkg, load_frozen(pkg))) if spec else []
+    if spec is None:
+        return []
+    frozen = load_frozen(pkg)
+    options, disabled = target_options(pkg, frozen), set(frozen.disabled_targets) if frozen else set()
+    return [(msg, x.target_id in disabled) for x in spec.mappings for msg in option_errors(x, options.get(x.target_id))]
 
 
 def mapping_reference_errors(x: ExtractionMapping, entrypoints: set[str], targets: set[str]) -> list[str]:

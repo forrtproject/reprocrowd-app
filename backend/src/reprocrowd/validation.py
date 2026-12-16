@@ -133,8 +133,8 @@ def validate_package(pkg: Package, *, code_checks: lint.CodeCheckReport | None =
     if m.reprocrowd.track == "original_code":
         from . import original_code  # imports the verdict, which imports this module
 
-        for msg in original_code.package_label_errors(pkg):
-            err("semantic", msg, original_code.RESOURCE)
+        for msg, disabled in original_code.package_label_errors(pkg):
+            (warn if disabled else err)("semantic", msg, original_code.RESOURCE)
     for rel in untracked(pkg, m):
         warn("semantic", f"untracked file {rel} (POST /packages/{{pkg}}:sync registers it)")
     # 6. code: confidence-gated static code and portability warnings (never block validation)
