@@ -378,7 +378,14 @@ export class CurationStep implements Step {
         return patch ? save(patch, now.value) : redraw(now.value); // cancelled: show the stored type again
       }
       const raw = el.value.trim();
-      await save(this.fieldPatch(field, raw, now.value), now.value, { el, raw });
+      let patch: Record<string, unknown>;
+      try {
+        patch = this.fieldPatch(field, raw, now.value);
+      } catch (e) {
+        showError(`Changing ${id}`, e);
+        return redraw(now.value);
+      }
+      await save(patch, now.value, { el, raw });
     });
     box.addEventListener("click", async (ev) => {
       const b = (ev.target as HTMLElement).closest<HTMLButtonElement>("button[data-act=rows]");
@@ -417,7 +424,14 @@ export class CurationStep implements Step {
       else if (el.dataset.f === "type") {
         patch = await this.typePatch(r.value as Target, el.value);
         if (!patch) return this.w.draw(); // cancelled: show the stored type again
-      } else if (el.dataset.f) patch = this.fieldPatch(el.dataset.f, raw, r.value);
+      } else if (el.dataset.f) {
+        try {
+          patch = this.fieldPatch(el.dataset.f, raw, r.value);
+        } catch (e) {
+          showError(`Changing ${id}`, e);
+          return this.w.draw(); // show the stored value again
+        }
+      }
       if (!patch) return;
       try {
         await pkg.patch(`${P}/${encodeURIComponent(id)}`, patch);
@@ -539,8 +553,10 @@ export class CurationStep implements Step {
       if (isT) {
         const type = v("type");
         let expected: unknown;
+        let options: string[] | undefined;
         try {
           expected = type === "table" ? parseTableRows((form.elements.namedItem("rows") as HTMLTextAreaElement).value) : type === "figure" ? undefined : v("expected") || undefined;
+          options = type === "categorical" ? parseOptions(v("options")) ?? undefined : undefined;
         } catch (err) {
           return showError(`Adding the ${NOUN[this.kind]}`, err);
         }
@@ -550,7 +566,7 @@ export class CurationStep implements Step {
           expected,
           comparator: type === "number" && v("comparator") !== "=" ? v("comparator") : undefined,
           unit: v("unit") || undefined,
-          options: type === "categorical" ? parseOptions(v("options")) ?? undefined : undefined,
+          options,
         });
       } else Object.assign(body, { kind: v("kind"), summary: v("summary"), inputs: list(v("inputs")), depends_on: list(v("depends_on")), produces: list(v("produces")) });
       try {
@@ -695,11 +711,13 @@ function callDetails(run: LlmRun<Item>, kind: Kind) {
     <form method="dialog"><menu><button class="primary">Close</button></menu></form>`);
 }
 
-const OPTIONS_HINT = "Categorical: every answer the claim chooses among, separated by |, the expected one among them (e.g. favors M1 | favors M2 | no difference). Track A's assistant sees them, sorted, instead of the answer, and labels its findings with them.";
-/** Possible answers typed as "a | b | c"; none for an empty field. */
-const parseOptions = (raw: string): string[] | null => {
+const OPTIONS_HINT = "Categorical: 2 to 8 answers the claim chooses among, separated by |, the expected one among them (e.g. favors M1 | favors M2 | no difference). Leave empty for none. Track A's assistant sees them, sorted, instead of the answer, and labels its findings with them.";
+/** Possible answers typed as "a | b | c"; none for an empty field. Throws unless there are 2 to 8 (the backend's limit). */
+export const parseOptions = (raw: string): string[] | null => {
   const items = raw.split("|").map((x) => x.trim()).filter(Boolean);
-  return items.length ? items : null;
+  if (!items.length) return null;
+  if (items.length < 2 || items.length > 8) throw new Error(`Give 2 to 8 possible answers separated by | (${items.length} given), or leave the field empty.`);
+  return items;
 };
 const tableSize = (t: Target) => `${(t.expected as string[][] | null)?.length ?? 0}×${(t.expected as string[][] | null)?.[0]?.length ?? 0}`;
 

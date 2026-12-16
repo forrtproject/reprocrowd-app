@@ -61,7 +61,7 @@ export class RunStep implements Step {
       // Start following any active job before reading verdict and comparison, so its completion triggers a reload.
       await this.job.load();
       const [spec, isolation, verdict, provisional, originals] = await Promise.all([
-        pkg.originalCode(), host.runIsolation(), pkg.verdict(), pkg.provisionalVerdict().catch(() => undefined), pkg.get<FigureOriginal[]>("/figures"),
+        pkg.originalCode(), host.runIsolation(), pkg.verdict(), pkg.provisionalVerdict(), pkg.get<FigureOriginal[]>("/figures"),
         this.loadComparison(),
       ]);
       this.provisional = provisional;

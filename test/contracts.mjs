@@ -14,9 +14,14 @@ assert.match(statusBadge({ ...agent, model_used: 'claude-sonnet-5-5' }), /claude
 assert.match(statusBadge({ ...agent, type: 'codegen' }), /requested sonnet/);
 assert.match(statusBadge({ ...agent, model_used: '<model>', request: {} }), /&lt;model&gt; \(requested CLI default\)/);
 assert.doesNotMatch(statusBadge({ ...agent, type: 'run' }), /sonnet|model/);
-const { parseTableRows } = await load('src/renderer/repro/curation.ts');
+const { parseTableRows, parseOptions } = await load('src/renderer/repro/curation.ts');
 assert.throws(() => parseTableRows('\t\n\t'), /non-blank cell/);
 assert.deepEqual(parseTableRows('A\t1\n\t'), [['A', '1'], ['', '']]);
+// a categorical target's answers: 2 to 8, as the backend accepts; an empty field means none
+assert.deepEqual(parseOptions(' favors M1 | favors M2 |'), ['favors M1', 'favors M2']);
+assert.equal(parseOptions(' | '), null);
+assert.throws(() => parseOptions('favors M1'), /2 to 8 possible answers/);
+assert.throws(() => parseOptions('a|b|c|d|e|f|g|h|i'), /2 to 8 possible answers separated by \| \(9 given\)/);
 const { modelCompatible } = await load('src/renderer/api.ts');
 const claude = { cli: 'claude', id: 'claude/sonnet' };
 const open = { cli: 'opencode', id: 'vendor/model' };

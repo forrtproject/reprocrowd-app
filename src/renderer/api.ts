@@ -179,7 +179,10 @@ export const pkg = {
   approveRepair: (id: string, approval: RepairApproval) => pkg.post<RepairPatch>(`/repairs/${encodeURIComponent(id)}:approve`, approval),
   rejectRepair: (id: string) => pkg.post<RepairPatch>(`/repairs/${encodeURIComponent(id)}:reject`),
   verdict: () => pkg.get<PackageVerdict>("/verdict"),
-  provisionalVerdict: () => pkg.get<ProvisionalVerdict>("/verdict/provisional"),
+  provisionalVerdict: () => pkg.get<ProvisionalVerdict>("/verdict/provisional").catch((e) => {
+    if (e instanceof ApiError && e.code === "not_found") return undefined;
+    throw e;
+  }),
   attestFigure: (id: string, attestation: AttestationCreate) => data(pkg.put<FigureAttestation>(`/figures/${encodeURIComponent(id)}/attestation`, attestation)),
   interpretation: () => pkg.get<InterpretationView>("/interpretation").catch((e) => {
     if (e instanceof ApiError && e.code === "not_found") return undefined;
