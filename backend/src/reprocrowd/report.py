@@ -452,7 +452,7 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None, descr
                         "rows": {r.target: r for r in cmp.rows} if cmp else {}, "strict_tables": verdict.strict_table_text(pkg, targets, spec),
                         "ports": [e for e in spec.entrypoints if e.ported_from and e.port_approved_by] if spec else []}
             numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
-            prov = _provisional_context(pkg, v)  # in the shareable ZIP's report too, labelled as preliminary
+            prov = _provisional_context(pkg)  # in the shareable ZIP's report too, labelled as preliminary
             html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, reproduced=0, numeric=len(numeric),
                            verdict=v, provisional=prov, original=original, interpretation=interp, interpretation_stale=interp_stale, descriptive=desc,
                            descriptive_stale=desc_stale, paper=paper, exported=exported)
@@ -511,9 +511,12 @@ def _report_title(m, work: dict[str, Any], docs: dict[str, Any], pkg: Package | 
     return "(untitled)"
 
 
-def _provisional_context(pkg: Package, v: PackageVerdict) -> ProvisionalVerdict | None:
-    """The recorded provisional layer, if the report has one; ``report_stale`` unless the package still gives it next to ``v``."""
-    return verdict.require_current_provisional(pkg, v)
+def _provisional_context(pkg: Package) -> ProvisionalVerdict | None:
+    """The recorded provisional layer, if the report has one. Call it under the same lock as ``recorded``, which has already
+    refused it (``report_stale``) unless the package still gives it next to the official verdict."""
+    if not pkg.path(verdict.PROVISIONAL_FILE).is_file():
+        return None
+    return ProvisionalVerdict.model_validate(pkg.read_json(verdict.PROVISIONAL_FILE))
 
 
 def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSettings, execution, *, plan: AnalysisPlan, rows, outputs: dict,
