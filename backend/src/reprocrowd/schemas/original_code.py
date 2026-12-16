@@ -187,11 +187,22 @@ class DelimitedSelector(Model):
     row_labels: StrictBool = True
 
 
+class NotProducedCell(Model):
+    """A manuscript cell the authors' code doesn't produce (the sample size of a regression table the script never writes): a
+    null slot of ``cells``, by its zero-based position in that grid."""
+
+    row: Annotated[int, Field(strict=True, ge=0)]
+    col: Annotated[int, Field(strict=True, ge=0)]
+    reason: str = Field(min_length=1, pattern=r"\S", description="why the code doesn't produce this cell")
+
+
 class TableCellsSelector(DelimitedSelector):
     omit_header: StrictBool = False
     omit_row_labels: StrictBool = False
     model_header_columns: list[Annotated[int, Field(strict=True, ge=0)]] = Field(default_factory=list)
     cells: list[list[TableCellAddress | None]] = Field(min_length=1)
+    not_produced: list[NotProducedCell] = Field(default_factory=list, description="manuscript cells the code doesn't produce, each a "
+                                                "null slot of cells with a reason; they are left out of the count and disclosed")
 
     @model_validator(mode="after")
     def _layout(self):
@@ -199,7 +210,22 @@ class TableCellsSelector(DelimitedSelector):
             raise ValueError("map at least one source cell")
         if self.model_header_columns and not self.omit_header:
             raise ValueError("model_header_columns requires omit_header")
+        seen = set()
+        for x in self.not_produced:
+            if x.row >= len(self.cells) or x.col >= len(self.cells[x.row]):
+                raise ValueError(f"not_produced cell ({x.row}, {x.col}) is outside the cells grid")
+            if self.cells[x.row][x.col] is not None:
+                raise ValueError(f"not_produced cell ({x.row}, {x.col}) is mapped to a source cell; only a cell the code doesn't produce "
+                                 "(a null slot) can be left out")
+            if (x.row, x.col) in seen:
+                raise ValueError(f"not_produced cell ({x.row}, {x.col}) is listed twice")
+            seen.add((x.row, x.col))
         return self
+
+    def excluded(self) -> dict[tuple[int, int], str]:
+        """Manuscript position (header row and label column included) → reason, for every cell the code doesn't produce."""
+        r, c = int(self.omit_header), int(self.omit_row_labels)
+        return {(x.row + r, x.col + c): x.reason for x in self.not_produced}
 
 
 def predicate_number(token: str) -> Decimal:
@@ -696,3 +722,46 @@ class PackageVerdict(Model):
     confined: bool | None = Field(default=None, description="every step of the run was confined by an OS sandbox; null: no run")
     claim_determinism_status: str | None = None
     claims: list[ClaimVerdict] = Field(default_factory=list)
+
+
+# ---------- provisional verdict ----------
+
+ProvisionalPolicy = Literal["reprocrowd-provisional/1"]
+#: Who stands behind what a claim's provisional status rests on: a person (who wrote, confirmed or declared it) or a model.
+Confirmation = Literal["person", "machine"]
+
+
+class ProvisionalClaim(ClaimVerdict):
+    confirmation: Confirmation | None = Field(default=None, description=(
+        "set only when a mapping (with its exclusions) or a blocker decided the claim. machine: a model's mapping no person "
+        "confirmed or a blocker the assistant suggested; person: a mapping a person wrote or confirmed, or a blocker a person "
+        "declared or accepted; null: the claim stopped before that step (a stale or invalid package, no mapping, no run, a failed "
+        "or backend-blocked entrypoint, a failed extraction, a copied file, a stale or unconfirmed mapping, a figure awaiting a "
+        "person's attestation)"))
+
+
+class ProvisionalVerdict(Model):
+    """provisional.json (written with the report of an original-code package; also GET …/verdict/provisional). A preliminary result,
+    computed by the same code as verdict.json but counting what no person has confirmed: a model's mappings (with their table
+    exclusions) as if confirmed and the assistant's suggested blockers as if accepted. Never certified: it changes nothing in
+    verdict.json. The shareable ZIP, and so Zenodo deposits, pilots and the package database, carry it next to verdict.json,
+    labelled as machine-confirmed and not reviewed by a person."""
+
+    schema_version: Literal["1.0"] = "1.0"
+    policy: ProvisionalPolicy = "reprocrowd-provisional/1"
+    track: Literal["original_code"] = "original_code"
+    package_status: PackageStatus = Field(description="the preliminary status, machine-confirmed items counted")
+    reason: str
+    official_status: PackageStatus = Field(description="package_status of the official verdict on the same basis")
+    basis: VerdictBasis = Field(description="the same basis as the official verdict computed with it")
+    total_targets: int
+    counts: dict[ClaimStatus, Annotated[int, Field(ge=0)]] = Field(
+        min_length=len(get_args(ClaimStatus)), description="number of targets per preliminary status, all five listed",
+        json_schema_extra={"required": list(get_args(ClaimStatus))},
+    )
+    machine_confirmed: int = Field(ge=0, description="claims whose preliminary status rests on a model's unconfirmed work")
+    person_confirmed: int = Field(ge=0, description="claims whose status rests on a person's mapping, confirmation or blocker")
+    machine_mappings: list[str] = Field(default_factory=list, description="targets whose claim a model-written mapping no person confirmed decided, counted as confirmed")
+    machine_exclusions: list[str] = Field(default_factory=list, description="table targets among them whose mapping leaves out cells the code doesn't produce")
+    machine_blockers: list[Blocker] = Field(default_factory=list, description="the assistant's suggested blockers that decided a claim, counted as accepted; each once")
+    claims: list[ProvisionalClaim] = Field(default_factory=list)

@@ -10,6 +10,21 @@ from test_jobs import wait
 from test_run import REF, SCRIPT, package_with_targets
 
 
+def test_an_older_package_without_a_track_isnt_said_to_be_machine_confirmed(client, pkg):
+    from reprocrowd.package import Registry
+
+    root = package_with_targets(client, pkg)
+    P = f"/v1/packages/{pkg}"
+    (root / "analysis.py").write_text(SCRIPT)
+    assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
+    with Registry().get(pkg).edit() as m:
+        m.reprocrowd.track = None  # made before tracks existed: nobody recorded who wrote the code
+    assert client.put(P + "/report", json={}).status_code == 201
+    text = client.get(P + "/report").text
+    assert "Track unspecified (older package)" in text and "✓ match" in text
+    assert "no person has confirmed these matches" not in text and "recreation agent's code" not in text and 'who-machine">' not in text
+
+
 def test_report_and_archive(client, pkg, tmp_path):
     root = package_with_targets(client, pkg)
     P = f"/v1/packages/{pkg}"
@@ -29,6 +44,8 @@ def test_report_and_archive(client, pkg, tmp_path):
     text = html.text
     assert "3 of 4 results match the paper" in text and "at the precision printed in the paper. Text comparisons ignore case and extra whitespace" in text and "✓ match" in text and "<svg" in text and "local file" in text
     assert "<script>alert" not in text and "&lt;script&gt;alert(1)&lt;/script&gt;" in text  # paper/LLM text is escaped
+    # Track B: the recreation agent's code assigns every result to its target, so each match is machine-confirmed
+    assert "no person has confirmed these matches" in text and text.count('who-machine">machine-confirmed</span>') == 3 and "Preliminary" not in text
 
     r = client.put(P + "/archive")
     assert r.status_code == 201, r.text

@@ -156,6 +156,13 @@ class FakeGitHub:
                     return f
                 issue.update(body)
             return httpx.Response(200, json=issue)
+        if m := re.fullmatch(r"/issues/(\d+)/labels/(.+)", rest):
+            assert method == "DELETE" and self._can_write(who, repo)
+            issue = next(i for i in self.issues if i["number"] == int(m.group(1)))
+            if m.group(2) not in [l["name"] for l in issue["labels"]]:
+                return httpx.Response(404, json={"message": "Label does not exist"})
+            issue["labels"] = [l for l in issue["labels"] if l["name"] != m.group(2)]
+            return httpx.Response(200, json=issue["labels"])
         if m := re.fullmatch(r"/issues/(\d+)/labels", rest):
             assert self._can_write(who, repo) and set(body["labels"]) <= self.labels
             issue = next(i for i in self.issues if i["number"] == int(m.group(1)))
@@ -619,6 +626,8 @@ def test_release_notes_use_the_repository_s_own_statement(client, pkg, gh):
     assert "Run **v1** is copied" in gh.run_action()[0]
     notes = gh.releases[REPO][0]["body"]
     assert "Certified" not in notes and "Pilot record — unreviewed" in notes and "<!-- reprocrowd-pilot-issue:1 -->" in notes
+    assert "machine-run" in notes and "Every match is machine-confirmed" in notes  # Track B runs are machine-run too
+    assert "machine-confirmed" not in {lb["name"] for lb in gh.issues[0]["labels"]}
     assert "new analysis code MIT" in notes and "outputs CC-BY-4.0" in notes and "3 of 3 match" in notes
     # File sizes and digests can contain "1000" by chance. Check the actual published count.
     from reprocrowd.pilot_copy import SUMMARY_RE

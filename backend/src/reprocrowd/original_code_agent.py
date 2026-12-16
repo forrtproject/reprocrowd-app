@@ -349,8 +349,9 @@ _ITEMS = ("mappings", "blockers", "suggested_blockers")
 
 
 def _parse_spec(pkg: Package, data: bytes, old: OriginalCodeSpec | None, b: Before) -> OriginalCodeSpec | None:
-    """The agent's original_code.json, item by item: an invalid mapping or blocker, or one naming a target or entrypoint that
-    doesn't exist, is dropped (and listed in ``rejected`` with its reason) and the others are admitted. A mapping that replaced a
+    """The agent's original_code.json, item by item: an invalid mapping or blocker, one naming a target or entrypoint that
+    doesn't exist, or a categorical predicate whose labels aren't among its target's options, is dropped (and listed in
+    ``rejected`` with its reason) and the others are admitted. A mapping that replaced a
     stored one and is dropped leaves the stored one in place. A file invalid outside these lists is rejected whole."""
     F = original_code.FILE
     try:
@@ -366,7 +367,8 @@ def _parse_spec(pkg: Package, data: bytes, old: OriginalCodeSpec | None, b: Befo
         b.rejected.append(f"{F}: {_problem(e)}")
         return None
     ids = {e.id for e in base.entrypoints}
-    targets = original_code.known_targets(pkg, curation.load_frozen(pkg))
+    frozen = curation.load_frozen(pkg)
+    targets, options = original_code.known_targets(pkg, frozen), original_code.target_options(pkg, frozen)
     stored = {x.target_id: x for x in old.mappings} if old else {}
 
     mappings: dict[str, ExtractionMapping] = {}
@@ -375,6 +377,9 @@ def _parse_spec(pkg: Package, data: bytes, old: OriginalCodeSpec | None, b: Befo
         try:
             x = ExtractionMapping.model_validate(entry)
             problems = original_code.mapping_reference_errors(x, ids, targets)
+            before = stored.get(x.target_id)
+            if not (before and before.kind == x.kind and before.selector == x.selector):  # a stored predicate stays as it is
+                problems += original_code.option_errors(x, options.get(x.target_id))
             if x.target_id in mappings:
                 problems.append("a second mapping for the same target")
         except ValidationError as e:

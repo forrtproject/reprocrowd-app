@@ -153,7 +153,9 @@ def compatible(target: Target, mapping: ExtractionMapping) -> bool:
             return False
         selector = TableCellsSelector.model_validate(mapping.selector)
         expected = [row[int(selector.omit_row_labels):] for row in target.expected[int(selector.omit_header):]]
-        return any(cell.strip() for row in expected for cell in row) and list(map(len, selector.cells)) == list(map(len, expected))
+        # a cell the code doesn't produce must be one the manuscript prints: leaving out a blank cell hides nothing and says nothing
+        return (any(cell.strip() for row in expected for cell in row) and list(map(len, selector.cells)) == list(map(len, expected))
+                and all(expected[x.row][x.col].strip() for x in selector.not_produced))
     if kind in {"csv_table", "tsv_table", "xlsx_table"}:
         return target.type == "table"
     if kind == "html_table":

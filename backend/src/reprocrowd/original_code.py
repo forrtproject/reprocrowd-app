@@ -14,6 +14,7 @@ from .curation import Curation, canonical_sha256, find_cycle, freeze_targets, lo
 from .errors import conflict, invalid, not_found
 from .package import Package, dump_json, sha256_file
 from .schemas.common import now
+from .schemas.curation import answer_key
 from .schemas.exports import ResultsSchema
 from .schemas.jobs import DeterminismCheck, DeterminismDiff
 from .schemas.manifest import Manifest, OtherMeta, Resource
@@ -265,6 +266,49 @@ def known_targets(pkg: Package, frozen: ResultsSchema | None) -> set[str]:
             {t.id for t, _ in Curation(pkg, "targets").effective()})
 
 
+def target_options(pkg: Package, frozen: ResultsSchema | None) -> dict[str, list[str]]:
+    """The answers each categorical target chooses among, if it lists them: the frozen ones, or before freezing the curated
+    ones. The frozen results leave disabled targets out, which keep their mappings, so theirs come from the curation."""
+    curated = [t for t, _ in Curation(pkg, "targets").effective(include_disabled=True)]
+    targets = [*frozen.results, *(t for t in curated if t.id in set(frozen.disabled_targets))] if frozen else curated
+    return {t.id: t.options for t in targets if t.options}
+
+
+def option_errors(x: ExtractionMapping, options: list[str] | None) -> list[str]:
+    """A categorical predicate's labels that aren't among its target's answers."""
+    if not options or x.kind != "categorical_predicate":
+        return []
+    keys = {answer_key(o) for o in options}
+    bad = [label for label in (x.selector.get("when_true"), x.selector.get("when_false")) if answer_key(label) not in keys]
+    return [f"mapping {x.target_id}: {', '.join(repr(b) for b in bad)} isn't one of the target's answers "
+            f"({' | '.join(sorted(options, key=answer_key))})"] if bad else []
+
+
+def label_errors(spec: OriginalCodeSpec, options: dict[str, list[str]], before: OriginalCodeSpec | None = None) -> list[str]:
+    """Predicate labels that aren't among their target's answers. With ``before`` (a save), only for the mappings the save
+    adds, changes or confirms: a stored predicate saved unchanged is kept, as the assistant's admission keeps it, so other
+    edits aren't refused for it; package validation reports it."""
+    stored = {x.target_id: x for x in before.mappings} if before else {}
+    errors: list[str] = []
+    for x in spec.mappings:
+        old = stored.get(x.target_id)
+        if old and (old.kind, old.selector) == (x.kind, x.selector) and (not x.confirmed_by or x.confirmed_by == old.confirmed_by):
+            continue
+        errors += option_errors(x, options.get(x.target_id))
+    return errors
+
+
+def package_label_errors(pkg: Package) -> list[tuple[str, bool]]:
+    """Package validation: every stored predicate's labels against its target's answers, each with whether the target is
+    disabled (not in the verdict's total, so only a warning)."""
+    spec = load_spec(pkg)
+    if spec is None:
+        return []
+    frozen = load_frozen(pkg)
+    options, disabled = target_options(pkg, frozen), set(frozen.disabled_targets) if frozen else set()
+    return [(msg, x.target_id in disabled) for x in spec.mappings for msg in option_errors(x, options.get(x.target_id))]
+
+
 def mapping_reference_errors(x: ExtractionMapping, entrypoints: set[str], targets: set[str]) -> list[str]:
     return ([f"mapping {x.target_id}: no entrypoint {x.entrypoint!r}"] if x.entrypoint not in entrypoints else []) + (
         [f"mapping: no target {x.target_id!r}"] if x.target_id not in targets else [])
@@ -428,14 +472,14 @@ def save_spec(pkg: Package, spec: OriginalCodeSpec, *, within_job: bool = False)
         staged = staging_map(pkg, spec)
         frozen = load_frozen(pkg)
         known = known_targets(pkg, frozen)
+        before = load_spec(pkg)
         # before anything is written: a refused save doesn't freeze the targets either
-        errors = _reference_errors(pkg, spec, staged, known)
+        errors = _reference_errors(pkg, spec, staged, known) + label_errors(spec, target_options(pkg, frozen), before)
         if errors:
             raise invalid("invalid_reference", f"{FILE}: references don't resolve", {"errors": errors})
         if frozen is None and known and not within_job:
             frozen = freeze_targets(pkg)
         frozen_sha = target_set_sha256(frozen.results) if frozen else None
-        before = load_spec(pkg)
         old = {x.target_id: x for x in before.mappings} if before else {}
         old_entrypoints = {e.id: e for e in before.entrypoints} if before else {}
         bundle: SourceBundle = spec.source_bundle.model_copy(update={"bundle_fingerprint": bundle_fingerprint(pkg)})

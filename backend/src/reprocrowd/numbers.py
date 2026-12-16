@@ -160,7 +160,7 @@ def printed_interval(value: Decimal, exponent: int) -> tuple[Decimal, Decimal]:
         return value - half, value + half
 
 
-def _accepted(expected: Decimal, comparator: str, exponent: int) -> tuple[Decimal, Decimal, bool, bool]:
+def accepted_range(expected: Decimal, comparator: str, exponent: int) -> tuple[Decimal, Decimal, bool, bool]:
     """The values ``compare_num`` matches with the printed value, as (low, high, low open, high open); ends may be infinite."""
     inf = Decimal("Infinity")
     if comparator == "<":
@@ -184,7 +184,7 @@ def decide_interval(expected: Decimal, comparator: str, exponent: int, lo: Decim
 
     The values that match are those ``compare_num`` matches: for ``=`` and ``~`` those that round to the printed value at
     ``exponent`` (either way at a tie), for a bound those that satisfy it. A zero-width interval gives ``compare_num``'s answer."""
-    low, high, low_open, high_open = _accepted(expected, comparator, exponent)
+    low, high, low_open, high_open = accepted_range(expected, comparator, exponent)
 
     def inside(x: Decimal) -> bool:
         return (x > low if low_open else x >= low) and (x < high if high_open else x <= high)

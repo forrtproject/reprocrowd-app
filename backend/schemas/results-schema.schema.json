@@ -270,6 +270,26 @@
           "description": "id of this result in the source it was imported from (namespace:id)",
           "title": "External Id"
         },
+        "options": {
+          "anyOf": [
+            {
+              "items": {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 8,
+              "minItems": 2,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "categorical only: every answer the claim chooses among (2–8 short, mutually exclusive strings), the paper's own (expected) among them. Track A's assistant sees them, sorted, instead of the answer, and labels its findings with them",
+          "title": "Options"
+        },
         "id": {
           "pattern": "^T\\d{3,}$",
           "title": "Id",

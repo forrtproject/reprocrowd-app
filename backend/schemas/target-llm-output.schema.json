@@ -104,6 +104,22 @@
           "description": "leave null unless the document itself labels its results with ids",
           "title": "External Id"
         },
+        "options": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "categorical only: every answer the claim chooses among, the expected one verbatim among them",
+          "title": "Options"
+        },
         "refs": {
           "description": "ids in brackets the result comes from",
           "items": {

@@ -6,13 +6,14 @@ from decimal import Decimal
 import pytest
 from pydantic import ValidationError
 
-from reprocrowd.compare import compare_target, output_interval, target_exponent, undecided
+from reprocrowd.compare import coarse_outcome, compare_target, output_interval, target_exponent, undecided
 from reprocrowd.numbers import compare_num, decide_interval
 from reprocrowd.extractor import extract
 from reprocrowd.schemas.comparison import CompareSettings
 from reprocrowd.schemas.curation import Target
 from reprocrowd.schemas.exports import OutputResult
 from reprocrowd.schemas.original_code import Blocker, ExtractionMapping
+from reprocrowd.verdict import number_basis
 from test_api import problem
 from test_original_code_e2e import claim, confined, py, report, verdict_of, writes  # noqa: F401
 from test_original_code_run import configure, run_job
@@ -96,28 +97,52 @@ def printed(value, interval):
 
 
 @pytest.mark.parametrize(("target", "out", "status"), [
-    ("0.263", printed(0.26, ["0.255", "0.265"]), "unparsable"),  # the console printed fewer decimals
+    # the console printed fewer decimals: compared at its precision, where the paper's 0.263 is one of the values 0.26 stands for
+    ("0.263", printed(0.26, ["0.255", "0.265"]), "match"),
+    ("0.27", printed(0.26, ["0.255", "0.265"]), "deviation"),  # 0.27 isn't, though the two ranges meet at the tie 0.265
+    ("0.268", printed(0.26, ["0.255", "0.265"]), "deviation"),  # no value 0.26 stands for rounds to 0.268
+    ("0.27", printed(0.265, ["0.2645", "0.2655"]), "unparsable"),  # the paper is coarser: 0.2646 rounds to 0.26, 0.2654 to 0.27
+    ("0.3", printed(0.25, ["0.245", "0.255"]), "unparsable"),  # likewise: 0.246 rounds to 0.2, 0.254 to 0.3
+    ("2.6", printed(2.68, ["2.62", "2.74"]), "unparsable"),  # a derived 2.68: 2.62 to 2.65 rounds to 2.6, the rest doesn't
+    ("0.28", printed(0.28, ["0.27", "0.29"]), "match"),  # 0.14 + 0.14: 0.28 is among the values the sum stands for
     ("0.263", OutputResult(id="T001", value=0.26), "deviation"),  # a file's value is taken as written
     ("0.26", printed(0.263, ["0.2625", "0.2635"]), "match"),
     ("0.27", printed(0.263, ["0.2625", "0.2635"]), "deviation"),  # finer than printed: still compared strictly
     ("13131", printed(13131.12, ["13131.115", "13131.125"]), "match"),
     ("< .001", printed(0.01, ["0.005", "0.015"]), "deviation"),  # no value it may stand for satisfies the bound
-    ("< .05", printed(0.05, ["0.045", "0.055"]), "unparsable"),  # some do, some don't
+    ("< .05", printed(0.05, ["0.045", "0.055"]), "unparsable"),  # some do, some don't: a coarse value can't confirm a bound
+    (">= .05", printed(0.04, ["0.035", "0.045"]), "unparsable"),  # only the tie 0.045 rounds to 0.05
     ("> .05", printed(0.06, ["0.055", "0.065"]), "match"),
 ])
-def test_a_value_known_to_its_printed_precision_is_compared_only_when_that_decides(target, out, status):
+def test_a_value_known_to_its_printed_precision_is_compared_at_that_precision(target, out, status):
     row = compare_target(num(target), out, CompareSettings(rounding="reported", threshold=0))
     assert row.status == status, row
     assert (undecided(num(target), out, target_exponent(num(target))) is not None) == (status == "unparsable")
+    outcome = coarse_outcome(num(target), out, target_exponent(num(target))) if out.interval else None
     if status == "unparsable":
         assert "not comparable at the printed precision" in row.note
+    elif outcome:  # the interval alone didn't decide: the note says the output's precision did
+        assert outcome[0] == ("within_rounding" if status == "match" else "deviation")
+        assert ("agrees" if status == "match" else "differs") + " at the precision the output prints" in row.note
+    else:
+        assert "at the precision the output prints" not in (row.note or "")
+
+
+def test_a_match_at_the_outputs_precision_is_within_rounding_never_exact():
+    t, out = num("0.263"), printed(0.26, ["0.255", "0.265"])
+    assert number_basis(t, out) == "rounded"
+    assert number_basis(num("0.26"), out) == "exact"  # every value 0.26 stands for rounds to the paper's 0.26
+    assert coarse_outcome(t, out, -3)[1] == ("agrees at the precision the output prints: it may stand for any value from 0.255 to 0.265, "
+                                             "the paper's 0.263 among them")
 
 
 def test_a_proportion_scales_the_interval():
     t = num("9.7", unit="%")
     strict = CompareSettings(rounding="reported", threshold=0)
     assert compare_target(t, OutputResult(id="T001", value=0.0969, unit="proportion", interval=["0.09685", "0.09695"]), strict).status == "match"
-    assert compare_target(t, OutputResult(id="T001", value=0.097, unit="proportion", interval=["0.092", "0.102"]), strict).status == "unparsable"
+    assert compare_target(t, OutputResult(id="T001", value=0.097, unit="proportion", interval=["0.092", "0.102"]), strict).status == "match"
+    # 9.645% to 9.655%: finer than the paper, some of it rounds to 9.7, some to 9.6
+    assert compare_target(t, OutputResult(id="T001", value=0.0965, unit="proportion", interval=["0.09645", "0.09655"]), strict).status == "unparsable"
     # scaled exactly: 30 significant digits survive the scaling (the default context keeps 28)
     long = OutputResult(id="T001", value="0.0970000000000000000000000000001", unit="proportion",
                         interval=["0.0970000000000000000000000000001", "0.0970000000000000000000000000002"])
@@ -154,21 +179,26 @@ def rounded(tmp_path, *names, kind="derived_value"):
     return extract({"artifact_relpath": "out.log", "kind": kind, "selector": {"terms": terms}}, tmp_path)
 
 
-@pytest.mark.parametrize(("names", "kind", "interval", "target"), [
-    (("b", "c"), "derived_value", ["0.27", "0.29"], "0.28"),  # 0.28 by its printed terms, but it may round to 0.27 or 0.29
-    (("b", "c"), "derived_value", ["0.27", "0.29"], "0.29"),  # not a deviation either
-    (("d", "e", "f"), "derived_value", ["0.0385", "0.0595"], "< 0.05"),  # 0.049 may exceed 0.05
-    (("a", "g"), "derived_value", ["1.415", "1.525"], "1.5"),  # mixed precision: 1.17 + 0.26 = 1.43
-    (("x",), "log_regex", ["0.2645", "0.2655"], "0.27"),  # a printed tie: 0.2646 rounds to 0.26
-    (("y",), "log_regex", ["0.045", "0.055"], "< 0.05"),  # a print at the bound may lie on either side
+@pytest.mark.parametrize(("names", "kind", "interval", "target", "status"), [
+    # the paper's value is one the output may stand for: it agrees at the output's precision
+    (("b", "c"), "derived_value", ["0.27", "0.29"], "0.28", "match"),  # 0.28 by its printed terms, though it may round to 0.27 or 0.29
+    (("b", "c"), "derived_value", ["0.27", "0.29"], "0.29", "match"),
+    (("a", "g"), "derived_value", ["1.415", "1.525"], "1.5", "match"),  # mixed precision: 1.17 + 0.26 = 1.43 would round to 1.4
+    (("a", "g"), "derived_value", ["1.415", "1.525"], "1.53", "deviation"),  # 1.525 to 1.535 only touches it, at the tie
+    (("a", "g"), "derived_value", ["1.415", "1.525"], "1.4", "unparsable"),  # 1.415 to 1.45 rounds to 1.4: undecided, not failed
+    (("d", "e", "f"), "derived_value", ["0.0385", "0.0595"], "< 0.05", "unparsable"),  # 0.049 may exceed 0.05: a bound stays undecided
+    (("x",), "log_regex", ["0.2645", "0.2655"], "0.27", "unparsable"),  # a printed tie and a coarser paper: 0.2646 rounds to 0.26
+    (("y",), "log_regex", ["0.045", "0.055"], "< 0.05", "unparsable"),  # a print at the bound may lie on either side
 ])
-def test_a_rounded_output_is_undecided_when_its_interval_straddles(tmp_path, names, kind, interval, target):
+def test_a_rounded_output_whose_interval_straddles_is_compared_at_its_own_precision(tmp_path, names, kind, interval, target, status):
     o = rounded(tmp_path, *names, kind=kind)
     assert (o.ok, o.interval) == (True, interval), o
     out = OutputResult(id="T001", value=o.value, interval=o.interval)
     row = compare_target(num(target), out, CompareSettings(rounding="reported", threshold=0))
-    assert row.status == "unparsable" and "not comparable at the printed precision" in row.note, row
-    assert undecided(num(target), out, target_exponent(num(target))) is not None  # the verdict's insufficient_precision
+    assert row.status == status, row
+    if status == "unparsable":
+        assert "not comparable at the printed precision" in row.note, row
+    assert (undecided(num(target), out, target_exponent(num(target))) is not None) == (status == "unparsable")  # insufficient_precision
 
 
 def test_a_rounded_output_decides_when_every_value_agrees(tmp_path):
@@ -185,13 +215,15 @@ def test_a_rounded_output_decides_when_every_value_agrees(tmp_path):
 
 
 @pytest.mark.parametrize(("line", "interval", "target", "status"), [
-    ("Total: 1,234.5", ["1234.45", "1234.55"], "1,234.50", "unparsable"),
+    ("Total: 1,234.5", ["1234.45", "1234.55"], "1,234.50", "match"),  # within rounding, at the output's precision
     ("Total: 1,234.5", ["1234.45", "1234.55"], "1,234.5", "match"),
-    ("Total: 1,234.5", ["1234.45", "1234.55"], "1,234", "unparsable"),  # a tie at the units
-    ("Total: −0.26", ["-0.265", "-0.255"], "-0.263", "unparsable"),
-    ("Total: 0.26*", ["0.255", "0.265"], "0.263", "unparsable"),
-    ("Total: 9.7%", ["9.65", "9.75"], "9.73", "unparsable"),
-    ("Total: = 0.26", ["0.255", "0.265"], "0.263", "unparsable"),
+    ("Total: 1,234.5", ["1234.45", "1234.55"], "1,234", "unparsable"),  # a tie at the units, and the paper is coarser
+    ("Total: 1,234.5", ["1234.45", "1234.55"], "1,234.62", "deviation"),
+    ("Total: −0.26", ["-0.265", "-0.255"], "-0.263", "match"),
+    ("Total: −0.26", ["-0.265", "-0.255"], "0.263", "deviation"),
+    ("Total: 0.26*", ["0.255", "0.265"], "0.263", "match"),
+    ("Total: 9.7%", ["9.65", "9.75"], "9.73", "match"),
+    ("Total: = 0.26", ["0.255", "0.265"], "0.263", "match"),
     ("Total: 0.26***", ["0.255", "0.265"], "0.26", "match"),
 ])
 def test_a_formatted_console_number_keeps_its_precision(tmp_path, line, interval, target, status):
@@ -226,16 +258,25 @@ def test_a_long_console_print_keeps_its_interval(tmp_path):
     assert o.error_code == "insufficient_precision", o
 
 
-def test_a_console_print_with_fewer_decimals_is_blocked_not_failed(confined, pkg_a, tmp_path):
-    code = writes(out__log="F = 0.26\nF = 0.26\nmodel 2\nF = 0.26\n")
+def test_a_console_print_with_fewer_decimals_is_checked_at_its_own_precision(confined, pkg_a, tmp_path):
+    code = writes(out__log="F = 0.26\nF = 0.26\nmodel 2\nF = 0.26\np = 0.05\n")
     m = mapping(artifact_relpath="out.log", kind="log_regex", selector={"pattern": r"^F = ([0-9.]+)$", "after": {"pattern": "^model 2$"}})
-    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": code}, entrypoints=[py()], mappings=[m, mapping("T002", **{k: m[k] for k in ("artifact_relpath", "kind", "selector")})],
-                       targets=[target("0.263"), target("0.26")])
+    same = {k: m[k] for k in ("artifact_relpath", "kind", "selector")}
+    p = mapping("T005", artifact_relpath="out.log", kind="log_regex", selector={"pattern": r"^p = ([0-9.]+)$"})
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": code}, entrypoints=[py()],
+                       mappings=[m, mapping("T002", **same), mapping("T003", **same), mapping("T004", **same), p],
+                       targets=[target("0.263"), target("0.26"), target("0.268"), target("0.27"), target("0.05", comparator="<")])
     assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
     v = verdict_of(confined, url)
-    assert (claim(v)["status"], claim(v)["blocker_code"], claim(v)["observed_raw"]) == ("unverifiable_blocked", "insufficient_precision", "0.26")
+    c = claim(v)  # 0.263 is one of the values the console's 0.26 stands for
+    assert (c["status"], c["match_basis"], c["observed_raw"]) == ("verified_within_rounding", "rounded", "0.26")
+    assert "Agrees at the precision the output prints: it may stand for any value from 0.255 to 0.265, the paper's 0.263 among them." in c["reason"]
     assert (claim(v, "T002")["status"], claim(v, "T002")["match_basis"]) == ("verified", "exact")
-    assert v["package_status"] == "partial_reproduction" and v["counts"]["failed_verification"] == 0
+    assert claim(v, "T003")["status"] == "failed_verification"  # 0.268 rounds to 0.27
+    c = claim(v, "T004")  # 0.27 at the console's own precision
+    assert c["status"] == "failed_verification" and "Differs at the precision the output prints" in c["reason"]
+    assert (claim(v, "T005")["status"], claim(v, "T005")["blocker_code"]) == ("unverifiable_blocked", "insufficient_precision")  # 0.05 vs < 0.05
+    assert v["package_status"] == "failed_reproduction"
 
 
 # ---------- derived values ----------
@@ -291,9 +332,11 @@ def test_a_derived_value_is_disclosed_and_needs_confirmation(confined, pkg_a, tm
     assert (c["status"], c["match_basis"], c["observed_raw"]) == ("verified", "exact", "1.70")  # every value from 1.69 to 1.71 rounds to 1.7
     assert c["derivation"] == "1×1.17 + 1×0.53 = 1.70 (cells of t.csv, known to lie in [1.69, 1.71])" and "Derived from the authors' output" in c["reason"]
     assert (claim(v, "T002")["status"], claim(v, "T002")["blocker_code"]) == ("unverifiable_blocked", "unconfirmed_mapping")
-    # 0.3 may stand for 0.25 to 0.35, so the sum for 1.415 to 1.525: it can't be checked to two decimals, nor against 1.5 (1.17 + 0.26 = 1.43)
+    # 0.3 may stand for 0.25 to 0.35, so the sum for 1.415 to 1.525: the paper's 1.47 and ~1.5 are among those values
     for t in ("T003", "T004"):
-        assert (claim(v, t)["status"], claim(v, t)["blocker_code"]) == ("unverifiable_blocked", "insufficient_precision"), claim(v, t)
+        c = claim(v, t)
+        assert (c["status"], c["match_basis"]) == ("verified_within_rounding", "rounded"), c
+        assert "Agrees at the precision the output prints: it may stand for any value from 1.415 to 1.525" in c["reason"]
     report(confined, url)
     assert "1×1.17 + 1×0.53 = 1.70" in pkg_a.path("report.html").read_text()
 
@@ -327,9 +370,8 @@ def test_a_suggested_blocker_changes_no_verdict_until_a_person_accepts_it(confin
     before = verdict_of(confined, url)
     s = suggest(confined, url, NOT_COMPUTED | {"origin": "declared", "accepted_by": "someone"})
     assert s["suggested_blockers"] == [NOT_COMPUTED | {"entrypoint": None, "origin": "assistant", "accepted_by": None, "accepted_at": None}]
-    # original_code.json is launch evidence: any change to it, a suggestion included, makes the run out of date
-    assert verdict_of(confined, url)["package_status"] == "stale_or_invalid"
-    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    # blockers change no run: original_code.json stays the run's launch evidence apart from them
+    assert confined.get(url + "/evidence").json()["stale"] == []
     v = verdict_of(confined, url)
     keep = lambda x: [(c["target_id"], c["status"], c["blocker_code"]) for c in x["claims"]]  # noqa: E731
     assert (v["package_status"], v["counts"], keep(v)) == (before["package_status"], before["counts"], keep(before))
@@ -347,7 +389,9 @@ def test_a_suggested_blocker_changes_no_verdict_until_a_person_accepts_it(confin
     assert r.status_code == 200, r.text
     b, = r.json()["blockers"]
     assert (b["origin"], b["accepted_by"], r.json()["suggested_blockers"]) == ("declared", "LW", [])
-    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    # accepting needs no new run, but the report made before it is out of date: the verdict uses the current blockers
+    assert confined.get(url + "/evidence").json()["stale"] == []
+    problem(confined.put(url + "/archive"), 409, "report_stale")
     v = verdict_of(confined, url)
     assert (claim(v, "T002")["status"], claim(v, "T002")["blocker_code"]) == ("unverifiable_blocked", "not_computed_by_code")
     assert claim(v)["status"] == "verified"
@@ -356,6 +400,39 @@ def test_a_suggested_blocker_changes_no_verdict_until_a_person_accepts_it(confin
     assert confined.put(url + "/original-code", json=s).json()["blockers"][0]["accepted_by"] == "LW"
     s["blockers"][0]["detail"] = "changed"
     assert confined.put(url + "/original-code", json=s).json()["blockers"][0]["accepted_by"] is None
+
+
+def test_blockers_are_not_launch_evidence_but_mappings_are(confined, pkg_a, tmp_path):
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n")}, entrypoints=[py()],
+                       mappings=[mapping(artifact_relpath="res.csv", selector={"row": 1, "col": "n"})], targets=[target("42"), target("0.08")])
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    stale = lambda: confined.get(url + "/evidence").json()["stale"]  # noqa: E731
+    s = suggest(confined, url, NOT_COMPUTED)
+    sha = confined.get(url + "/original-code/mappings").json()["spec_sha256"]
+    assert confined.post(url + "/original-code/suggested-blockers/0:dismiss", json={"expected_spec_sha256": sha}).status_code == 200
+    s = confined.get(url + "/original-code").json()
+    s["blockers"] = [NOT_COMPUTED]
+    assert confined.put(url + "/original-code", json=s).status_code == 200
+    assert stale() == [] and claim(verdict_of(confined, url), "T002")["blocker_code"] == "not_computed_by_code"
+    # a run recorded before blockers were left out holds the hash of the file's bytes: current while the bytes are
+    from reprocrowd import evidence, jobs
+    from reprocrowd.package import sha256_file
+    run = next(j for j in reversed(jobs.list_jobs(pkg_a)) if j.type == "run")
+    path = pkg_a.path(f"jobs/{run.id}.json")
+    record = json.loads(path.read_text())
+    record["result"]["snapshot"]["original_code.json"] = "sha256:" + sha256_file(pkg_a.path("original_code.json"))
+    path.write_text(json.dumps(record))
+    assert evidence.snapshot(pkg_a)["original_code.json"].startswith("launch-sha256:")
+    assert stale() == []
+    s["blockers"] = []
+    assert confined.put(url + "/original-code", json=s).status_code == 200
+    assert stale() == ["original_code.json"]  # an old record can't tell which bytes changed
+    # a mapping is launch evidence
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded" and stale() == []
+    s = confined.get(url + "/original-code").json()
+    s["mappings"].append(mapping("T002", artifact_relpath="res.csv", selector={"row": 1, "col": "n"}))
+    assert confined.put(url + "/original-code", json=s).status_code == 200
+    assert stale() == ["original_code.json"] and verdict_of(confined, url)["package_status"] == "stale_or_invalid"
 
 
 def test_suggestions_can_be_dismissed_and_follow_the_targets(confined, pkg_a, tmp_path):
@@ -649,13 +726,37 @@ def test_the_tolerance_decides_an_interval_only_when_its_whole_range_agrees():
     from reprocrowd.compare import compare_target
     props = dict(type="number", description="Mean", unreferenced=True, note="fixture")
     t = Target(id="T001", expected="0.263", printed="0.263", **props)
-    # 0.26 stands for 0.255-0.265: some values round to 0.263, all are within 5% of it
-    assert compare_target(t, OutputResult(id="T001", value=0.26, interval=["0.255", "0.265"]), CompareSettings(threshold=5)).status == "within"
+    # 0.26 stands for 0.255-0.265, the paper's 0.263 among them: a match within rounding, before any tolerance
+    assert compare_target(t, OutputResult(id="T001", value=0.26, interval=["0.255", "0.265"]), CompareSettings(threshold=5)).status == "match"
+    # 0.265 stands for 0.2645-0.2655: some values round to the paper's 0.27, some don't, and all are within 5% of it
+    coarse = Target(id="T001", expected="0.27", printed="0.27", **props)
+    assert compare_target(coarse, OutputResult(id="T001", value=0.265, interval=["0.2645", "0.2655"]), CompareSettings(threshold=5)).status == "within"
     # 0.25 stands for 0.245-0.255: none rounds to 0.263; only the top of the range is within 5% of it
     row = compare_target(t, OutputResult(id="T001", value=0.25, interval=["0.245", "0.255"]), CompareSettings(threshold=5))
     assert row.status == "unparsable" and "tolerance" in row.note
     t = Target(id="T001", expected="5", printed="5", unit="%", **props)
     assert compare_target(t, OutputResult(id="T001", value="n/a"), CompareSettings()).status == "unparsable"
+
+
+@pytest.mark.parametrize(("value", "threshold", "description", "status"), [
+    # 0.155-0.165 only touches the values that round to 0.17, at the tie: rounding says deviation, then the tolerance decides
+    (0.16, 5, "F", "unparsable"),  # 0.155 is 8.8% from 0.17, 0.165 is 2.9%: partly within 5%
+    (0.165, 10, "F", "within"),  # every value is within 10%, whichever the output prints
+    (0.16, 2, "F", "deviation"),  # none is within 2%
+    (0.165, 10, "AIC", "deviation"),  # a likelihood criterion gets no tolerance
+])
+def test_the_tolerance_on_an_interval_is_that_of_every_value_it_may_stand_for(value, threshold, description, status):
+    t = num("0.17")
+    t = t.model_copy(update={"description": description})
+    row = compare_target(t, OutputResult(id="T001", value=value, interval=["0.155", "0.165"]), CompareSettings(rounding="reported", threshold=threshold))
+    assert row.status == status, row
+    assert ("partly within the tolerance" in row.note) == (status == "unparsable")
+    assert "differs at the precision the output prints" in row.note
+
+
+def test_a_bound_on_an_interval_gets_no_tolerance():
+    out = OutputResult(id="T001", value=0.06, interval=["0.055", "0.065"])
+    assert compare_target(num("< 0.05"), out, CompareSettings(rounding="reported", threshold=50)).status == "deviation"
 
 
 def test_combinations_stay_exact_beyond_200_digits(tmp_path):

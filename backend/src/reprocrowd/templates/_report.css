@@ -224,3 +224,10 @@ td.n{white-space:normal;max-width:11rem}
 .code-q{margin:.25rem 0 .1rem;padding:.35rem .55rem;background:#fff;border:1px solid var(--rule);border-radius:3px;font:.78rem/1.45 var(--mono);overflow-x:auto;white-space:pre-wrap;word-break:break-word;color:var(--ink)}
 .muted{color:var(--faint)}
 @media print{.desc-counts .dc{border-color:#999}.desc-detail tbody tr td:nth-child(2){width:32%}}
+
+/* preliminary, machine-confirmed layer (Track A) and who confirmed a claim */
+.prelim{margin-top:1.6rem;border:1px dashed #b98a2e;background:#fdf9ef;border-radius:4px;padding:.2rem 1.2rem .8rem}
+.prelim-kicker{font:600 .72rem/1 var(--sans);letter-spacing:.08em;text-transform:uppercase;color:#8a6413;margin:.9rem 0 .2rem}
+.who{display:inline-block;font:500 .7rem/1.2 var(--sans);padding:.1em .45em;border-radius:3px;border:1px solid currentColor;margin-left:.3em;vertical-align:.1em;white-space:nowrap}
+.who-machine{color:#8a6413;border-style:dashed}.who-person{color:#3f6a35}
+.cells td.st-not_produced{background:#f1f1f1;color:var(--muted)}

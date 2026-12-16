@@ -333,7 +333,8 @@ def metadata(p: Prepared, creators: list[ZenodoCreator], note: str, excluded: li
         outcome = (f"<p><b>Verdict ({escape(v.policy)}):</b> {escape(label)} (<code>{escape(v.package_status)}</code>). "
                    f"{escape(v.reason)} Of {v.total_targets} {noun}: {escape(counts)}. Not a certificate of the study's validity.</p>")
         holds = ("frozen targets, entrypoints (<code>original_code.json</code>), any disclosed repairs or translations "
-                 "(<code>REPRODUCTION-NOTES.txt</code>), outputs, verdict, and <code>report.html</code>.")
+                 "(<code>REPRODUCTION-NOTES.txt</code>), outputs, verdict, any preliminary verdict that counts a model's unconfirmed mappings "
+                 "(<code>provisional.json</code>, machine-confirmed and not reviewed by a person), and <code>report.html</code>.")
     else:
         based = "rebuilding the analysis from its published data and reported methods."
         outcome = ""

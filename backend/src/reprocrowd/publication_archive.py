@@ -31,6 +31,7 @@ _FACT_FIELDS = {
     "results_schema.json": {"expected", "printed", "paper"},
     "comparison.json": {"expected", "expected_text"},
     "verdict.json": {"expected", "expected_text", "reported"},
+    "provisional.json": {"expected", "expected_text", "reported"},
 }
 
 

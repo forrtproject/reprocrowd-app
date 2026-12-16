@@ -391,6 +391,7 @@ table.cells td { font-size: 11px; text-align: right; border: 1px solid var(--bor
 table.cells td.st-match { background: var(--ok-soft); } table.cells td.st-within { background: var(--caution-soft); }
 table.cells td.st-deviation, table.cells td.st-missing, table.cells td.st-unparsable { background: var(--warn-soft); }
 table.cells td small { color: var(--muted); }
+table.cells td.st-not_produced { color: var(--muted); background: var(--line-soft); }
 .tbl-compare { table-layout: fixed; overflow-wrap: break-word; } /* long values and notes wrap instead of widening the table */
 .tbl-compare .c-id { width: 4em; }
 .tbl-compare .c-reported { width: 14%; }
@@ -536,6 +537,8 @@ body.view-library .lib-header { padding-right: 96px; }
 .original-hashes { margin-bottom: 10px; }
 pre.port-review-code { padding-inline: 8px; max-height: 50vh; }
 .original-verdict { border-left: 3px solid var(--accent); }
+.prelim-box { border: 1px dashed var(--caution, #b98a2e); border-radius: 6px; padding: 4px 10px 8px; margin: 8px 0; }
+.prelim-box h4 { margin: 4px 8px 4px 0; }
 .verdict-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(85px, 1fr)); gap: 6px 12px; margin: 8px 0; }
 .verdict-counts div { display: flex; flex-direction: column; justify-content: space-between; border-top: 1px solid var(--border); padding-top: 4px; }
 .verdict-counts dt { font-size: 12px; color: var(--muted); }

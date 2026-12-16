@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, create_model, mode
 
 from .. import deps
 from ..schemas.common import Identifier, Model
+from ..schemas.comparison import TableCellCounts
 from ..schemas.curation import Action, ActionFields, Comparator, Ref, Target, TargetFields, TargetType
 from ..schemas.descriptive import Descriptive
 from ..schemas.interpretation import Interpretation
@@ -298,6 +299,7 @@ class BlindedTarget(Model):
     comparator: Comparator | None = None
     decimals: int | None = None
     unit: str | None = None
+    options: list[str] | None = Field(default=None, description="categorical: the answers the claim chooses among, sorted so that their order reveals nothing")
     refs: list[Ref]
     unreferenced: bool = False
 
@@ -577,6 +579,12 @@ class ReportResult(BaseModel):
     verdict: str | None = Field(default=None, description="original code: path of verdict.json")
     package_status: PackageStatus | None = Field(default=None, description="original code: the fail-closed verdict, independent of the comparison's settings")
     claim_counts: dict[ClaimStatus, int] | None = Field(default=None, description="original code: targets per verdict status, not comparison counts")
+    provisional: str | None = Field(default=None, description="original code: path of provisional.json, the preliminary machine-confirmed layer; archived, deposited and submitted with the report, labelled as not reviewed by a person")
+    provisional_status: PackageStatus | None = Field(default=None, description="original code: the preliminary status, counting a model's unconfirmed "
+                                                     "mappings and suggested blockers; never certified")
+    provisional_counts: dict[ClaimStatus, int] | None = Field(default=None, description="original code: targets per preliminary status")
+    machine_confirmed: int | None = Field(default=None, description="original code: claims whose preliminary status rests on a model's unconfirmed work")
+    table_cells: TableCellCounts | None = Field(default=None, description="numeric table cells over all table targets (comparison)")
     interpretation: str | None = Field(default=None, description="path of interpretation.json if an opt-in interpretation exists and is current")
     interpretation_stale: bool = Field(default=False, description="true when an earlier interpretation.json exists but is out of date")
     descriptive: str | None = Field(default=None, description="path of descriptive.json if an opt-in Track A descriptive check exists and is current")

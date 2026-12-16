@@ -28,7 +28,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ..schemas.evidence import ExecutionEvidence
 from ..schemas.exports import ResultsSchema
-from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile
+from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, ProvisionalVerdict, RepairPatch, RepairsFile
 from .. import attestations, automation, evidence, extractor, lint, providers, sandbox, usage, verdict
 from .. import __version__, acquire, converters, openalex, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
 from ..config import settings
@@ -813,7 +813,10 @@ def approve_port(pkg: Pkg, entrypoint: str, body: M.PortApproval):
 @api.post("/packages/{pkg}/original-code/suggested-blockers/{index}:accept", tags=["original-code"], response_model=OriginalCodeSpec,
           summary="Accept a blocker the assistant suggested",
           description="Moves `suggested_blockers[index]` (counted from 0) to `blockers`, as declared by `accepted_by`. A declared blocker "
-                      "stops the claims it covers at tier 2 of the verdict; only a code a person may declare can be accepted (422 `blocker_not_declarable`). Refused with 409 `mapping_stale` if original_code.json is no "
+                      "stops the claims it covers at tier 2 of the verdict; only a code a person may declare can be accepted (422 `blocker_not_declarable`). "
+                      "Blockers change no run: the latest run stays current (unless an earlier version recorded it with the hash of the "
+                      "file's bytes), but the report made before is out of date; create it again with `PUT …/report`. "
+                      "Refused with 409 `mapping_stale` if original_code.json is no "
                       "longer the one reviewed (`expected_spec_sha256`).",
           responses=errors("track_mismatch", "not_found", "schema_invalid", "mapping_stale", "blocker_not_declarable", "job_running"))
 def accept_suggested_blocker(pkg: Pkg, index: int, body: M.BlockerAcceptance):
@@ -1098,6 +1101,18 @@ def get_evidence(pkg: Pkg):
 def get_verdict(pkg: Pkg):
     original_code.require_track(pkg)
     return verdict.evaluate(pkg)
+
+
+@api.get("/packages/{pkg}/verdict/provisional", tags=["original-code"], response_model=ProvisionalVerdict,
+         summary="The preliminary, machine-confirmed verdict, next to the official one",
+         description="Policy `reprocrowd-provisional/1`: computed by the same code as the verdict, but a model's mappings no person has "
+                     "confirmed (with their table exclusions) count as confirmed and the assistant's suggested blockers as accepted. Each "
+                     "claim says whether a person or a model stands behind it (`confirmation`). Never certified: it changes nothing in "
+                     "`verdict.json`; `PUT …/report` writes it to `provisional.json`, which the shareable ZIP and submissions carry, labelled as machine-confirmed.",
+         responses=errors("track_mismatch"))
+def get_provisional_verdict(pkg: Pkg):
+    original_code.require_track(pkg)
+    return verdict.provisional(pkg)
 
 
 # ---------- figure attestations (before the figure crops: …/figures/attestations is not a crop) ----------

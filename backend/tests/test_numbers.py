@@ -321,7 +321,7 @@ def test_output_thresholds_are_not_measurements(observed):
         {"id": "T002", "table": [[observed, "=.05"]]},
         {"id": "T003", "value": observed},
     ]}, CompareSettings())
-    assert result.policy == "reprocrowd-compare/6"
+    assert result.policy == "reprocrowd-compare/7"
     assert result.summary == {"unparsable": 2, "match": 1}
     assert len(result.output_errors) == 2
     assert all("bound or approximation" in error for error in result.output_errors)
@@ -376,6 +376,17 @@ def test_approximate_scalar_target_is_read_to_the_nearest_ten():
     assert approx.status == "match" and approx.quantum == 1 and "nearest 10" in approx.note
     assert exact.status == "deviation" and exact.quantum == 0
     assert far.status == "deviation"
+
+
+def test_a_hedged_decimal_keeps_its_printed_precision():
+    """"~2.6" means "rounds to 2.6": no tolerance beyond the printed digit, and no note."""
+    props = dict(type="number", description="Mean rating", unreferenced=True, note="fixture")
+    targets = [Target(id="T001", expected="~2.6", **props), Target(id="T002", expected="~2.6", **props), Target(id="T003", expected="~2.6", **props)]
+    result = compare(targets, {"results": [{"id": "T001", "value": 2.64}, {"id": "T002", "value": 2.68}, {"id": "T003", "value": 2.55}]},
+                     CompareSettings(threshold=0))
+    near, far, tie = result.rows
+    assert (near.status, near.quantum, far.status, tie.status) == ("match", -1, "deviation", "match")
+    assert "nearest 10" not in (near.note or "")
 
 
 def test_parenthesized_cells_compare_as_numbers_when_both_sides_are_parenthesized():

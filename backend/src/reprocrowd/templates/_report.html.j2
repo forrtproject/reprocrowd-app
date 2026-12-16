@@ -8,7 +8,7 @@ Order: the deterministic headline, the opt-in interpretive assessment (if any), 
 {#- No template (a script whose template this version doesn't know): say so where the pipeline and its command are named. #}
 {% set template_known = tpl is not none %}{% if not track_a and not template_known %}{% set tpl = {"label": "template unavailable (unrecognised template)", "command": "command unknown"} %}{% endif %}
 {% if track_a %}
-{% set toc = [("summary", "Verdict", "")] + ([("interpretive-assessment", "Interpretive assessment", "ai")] if has_interp else []) + [("targets", "Verdict per target", "")] + ([("descriptive-reproducibility", "Descriptive reproducibility", "ai")] if has_desc else []) + [("code", "Code and changes", ""), ("environment", "Environment", ""), ("exploratory", "Exploratory comparison", ""), ("evidence", "Execution evidence", "")] %}
+{% set toc = [("summary", "Verdict", "")] + ([("preliminary", "Preliminary result", "")] if provisional is not none and provisional.machine_confirmed else []) + ([("interpretive-assessment", "Interpretive assessment", "ai")] if has_interp else []) + [("targets", "Verdict per target", "")] + ([("descriptive-reproducibility", "Descriptive reproducibility", "ai")] if has_desc else []) + [("code", "Code and changes", ""), ("environment", "Environment", ""), ("exploratory", "Exploratory comparison", ""), ("evidence", "Execution evidence", "")] %}
 {% else %}
 {% set toc = [("summary", "Results at a glance", "")] + ([("interpretive-assessment", "Interpretive assessment", "ai")] if has_interp else []) + [("results", "All results", ""), ("method", "How it was run", ""), ("plan", "Analysis plan", "")] %}
 {% endif %}
@@ -22,7 +22,7 @@ Order: the deterministic headline, the opt-in interpretive assessment (if any), 
 <p class="kicker">Computational reproduction report</p>
 <h1>{{ title }}</h1>
 <p class="byline">{% if authors %}<span>{{ authors }}</span>{% endif %}{% for k, v in identifiers.items() %}<span>{{ k }} {% if k == "doi" %}<a href="https://doi.org/{{ v }}">{{ v }}</a>{% else %}{{ v }}{% endif %}</span>{% endfor %}</p>
-<p class="byline"><span>{% if track_a %}Track A · authors' original code{% elif evidence.track == "recreation" %}Track B · recreation from the paper{% else %}Track unspecified (older package){% endif %}</span><span>Generated {{ generated_at|shortdate }} by ReproCrowd</span>{% if interpretation is not none %}<!--rc:interpretation--><span>Includes an LLM-assisted interpretive assessment</span><!--/rc:interpretation-->{% endif %}{% if descriptive is not none %}<!--rc:descriptive--><span>Includes an LLM-assisted descriptive reproducibility check</span><!--/rc:descriptive-->{% endif %}</p>
+<p class="byline"><span>{% if track_a %}Track A · authors' original code{% elif evidence.track == "recreation" %}Track B · recreation from the paper{% else %}Track unspecified (older package){% endif %}</span><span>Generated {{ generated_at|shortdate }} by ReproCrowd</span>{% if interpretation is not none %}<!--rc:interpretation--><span>Includes an LLM-assisted interpretive assessment</span><!--/rc:interpretation-->{% endif %}{% if descriptive is not none %}<!--rc:descriptive--><span>Includes a machine-assessed (LLM) descriptive reproducibility check</span><!--/rc:descriptive-->{% endif %}</p>
 {% if paper_export %}<p class="prose src-note">{% if paper_export.pdf %}Open-access package · <a href="{{ paper_export.pdf.path }}">Annotated paper PDF</a> ({{ paper_export.pdf.source_license }}){% else %}Closed-access package · {% if paper_export.pdf_status == "pdf_unavailable" %}The licensed PDF could not be retrieved or read.{% else %}No PDF with a confirmed redistribution licence was found.{% endif %}{% endif %}</p>{% endif %}
 <nav class="toc" aria-label="Contents"><ol>{% for a, l, c in toc %}<li{% if c %} class="{{ c }}"{% endif %}><a href="#{{ a }}">{{ l }}</a></li>{% endfor %}</ol></nav>
 </header>
@@ -37,10 +37,11 @@ Order: the deterministic headline, the opt-in interpretive assessment (if any), 
 <section id="summary"><h2>{{ rm.num(ns) }}Results at a glance</h2>
 <p class="src-note">Deterministic comparison · <code>comparison.json</code> · policy {{ cmp.policy }} · rounding mode {{ cmp.rounding_mode }}</p>
 <div class="headline"><div>
-<p class="verdict-line">{% if numeric %}{{ n_match }} of {{ numeric }} results match the paper{% else %}No results to compare automatically{% endif %}</p>
+<p class="verdict-line">{% if numeric %}{{ n_match }} of {{ numeric }} results match the paper{% if cmp.table_cells and cmp.table_cells.total %} · {{ cmp.table_cells.matched }} of {{ cmp.table_cells.total }} table cells{% endif %}{% else %}No results to compare automatically{% endif %}</p>
 <p class="prose">Numbers, text, and tables are compared automatically{% if n_fig %}; {{ n_fig }} figure{{ "s" if n_fig != 1 }} {{ "are" if n_fig != 1 else "is" }} compared visually (see <a href="#results">All results</a>){% endif %}. Numbers are compared {{ "at the precision printed in the paper" if settings.rounding == "reported" else "rounded to " ~ settings.rounding ~ " decimals" }}. Text comparisons ignore case and extra whitespace. {% if n_within %}Another {{ n_within }} {{ "is" if n_within == 1 else "are" }} within {{ settings.threshold }}% of the printed value (exploratory tolerance; does not count as a match).{% else %}Deviations above {{ settings.threshold }}% are flagged.{% endif %}</p>
 <ul class="caveats">
 {% if evidence.determinism %}<li>Determinism check ({{ evidence.determinism.runs }} runs): {{ evidence.determinism.status }}. {{ evidence.determinism.summary }}</li>{% endif %}
+{% if evidence.track == "recreation" %}<li>Machine-confirmed: the recreation agent wrote the code that computes each result and assigns it to its target; no person has confirmed these matches.</li>{% endif %}
 <li>{% if cmp.output_errors %}<span class="warn"><code>outputs/results.json</code> does not have the required format</span> (see below).{% else %}<code>outputs/results.json</code> has the required format.{% endif %}</li>
 <li>Package validation {% if validation.valid %}passed{% else %}<span class="warn">found {{ validation.errors|length }} error{{ "s" if validation.errors|length != 1 }}</span>{% endif %}{% if validation.warnings %}, with {{ validation.warnings|length }} warning{{ "s" if validation.warnings|length != 1 }}{% endif %}.</li>
 </ul>
@@ -56,8 +57,8 @@ Order: the deterministic headline, the opt-in interpretive assessment (if any), 
 {% include "_report_interpretation.html.j2" %}
 
 <section id="results"><h2>{{ rm.num(ns) }}All results</h2>
-<p class="src-note">Deterministic comparison · rounding {{ "as reported in the paper" if settings.rounding == "reported" else settings.rounding ~ " decimals" }} · deviations above {{ settings.threshold }}% flagged</p>
-{% if cmp.rows %}{{ rm.cmp_table(cmp.rows) }}{% else %}<p>There are no results to compare.</p>{% endif %}
+<p class="src-note">Deterministic comparison · rounding {{ "as reported in the paper" if settings.rounding == "reported" else settings.rounding ~ " decimals" }} · deviations above {{ settings.threshold }}% flagged{% if evidence.track == "recreation" %} · every match machine-confirmed (made by the recreation agent's code, not confirmed by a person){% endif %}</p>
+{% if cmp.rows %}{{ rm.cmp_table(cmp.rows, who="machine" if evidence.track == "recreation" else none) }}{% else %}<p>There are no results to compare.</p>{% endif %}
 </section>
 
 <section id="method" class="appendix"><h2>{{ rm.num(ns) }}How it was run</h2>

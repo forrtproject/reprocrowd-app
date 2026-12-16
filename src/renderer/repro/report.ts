@@ -4,10 +4,10 @@
 // A GitHub pilot is the lighter, unreviewed alternative: an issue per reproduction, the files of each run in a release.
 import { ApiError, cliModel, DepositPreview, host, LlmModel, LlmModels, modelCompatible, PilotAccount, PilotPreview, PilotRecord, pkg, ZenodoAccount, ZenodoRecord } from "../api";
 import { settingsDialog } from "../settings";
-import type { ArchiveInfo, DescriptiveBudgets, DescriptiveRequest, DescriptiveView, GithubPilot, InterpretationView, Job, LlmProfile, OverallAssessment, PackageSummary, PackageVerdict, PromptPreview, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
+import type { ArchiveInfo, DescriptiveBudgets, DescriptiveRequest, DescriptiveView, GithubPilot, InterpretationView, Job, LlmProfile, OverallAssessment, PackageSummary, PackageVerdict, PromptPreview, ProvisionalVerdict, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
 import { confirmDialog, dataUrl, esc, modal, modelLabel, pilotLabel, showError, showPrompt, sizeText, when } from "../util";
-import { claimCountsHtml, provenanceLabel, verdictBadge } from "./original-code";
-import { packageImage, STATUS_LABEL } from "./run";
+import { claimCountsHtml, claimsRest, provenanceLabel, verdictBadge } from "./original-code";
+import { packageImage, STATUS_LABEL, tableCellsText } from "./run";
 import type { Step, Wizard } from "./wizard";
 
 /**
@@ -69,6 +69,8 @@ export class ReportStep implements Step {
   private descriptiveError?: string;
   private llmProfiles: LlmProfile[] = [];
   private recordedVerdict?: PackageVerdict;
+  /** provisional.json as the report recorded it: what the ZIP and submissions carry. */
+  private recordedProvisional?: ProvisionalVerdict;
   private sourceLicense?: SourceLicenseInfo;
   private hasRecordedComparison = false;
   private manifest?: { resources?: any[]; reprocrowd: { archive?: ArchiveInfo | null; identifiers?: Record<string, string>; reproduction_id?: string | null } };
@@ -117,9 +119,11 @@ export class ReportStep implements Step {
     if (this.w.originalCode) {
       this.sourceLicense = spec?.source_bundle.license_info;
       this.hasRecordedComparison = !!manifest.resources?.some((r: { path: string }) => r.path === "comparison.json");
-      this.recordedVerdict = report && manifest.resources?.some((r: { path: string }) => r.path === "verdict.json")
-        ? await pkg.get<PackageVerdict>("/files/verdict.json").catch(() => undefined)
-        : undefined;
+      const recorded = (path: string) => !!report && !!manifest.resources?.some((r: { path: string }) => r.path === path);
+      [this.recordedVerdict, this.recordedProvisional] = await Promise.all([
+        recorded("verdict.json") ? pkg.get<PackageVerdict>("/files/verdict.json").catch(() => undefined) : undefined,
+        recorded("provisional.json") ? pkg.get<ProvisionalVerdict>("/files/provisional.json").catch(() => undefined) : undefined,
+      ]);
     }
     const doi = this.doi();
     // A preview for an earlier choice of files that is still on its way is superseded by this one.
@@ -165,6 +169,9 @@ export class ReportStep implements Step {
     const verdict = this.recordedVerdict;
     const packageStatus = verdict?.package_status ?? this.reportResult?.package_status;
     const counts = verdict?.counts ?? this.reportResult?.claim_counts;
+    // The preliminary layer the report recorded (provisional.json), or the one just created in this session.
+    const prelimStatus = this.recordedProvisional?.package_status ?? this.reportResult?.provisional_status;
+    const machineConfirmed = this.recordedProvisional?.machine_confirmed ?? this.reportResult?.machine_confirmed;
     const provenance = Object.entries(verdict?.provenance_counts ?? {}).filter(([, count]) => count > 0);
     const comparison = original && verdict ? this.hasRecordedComparison : this.reportResult?.comparison != null;
     const local = localFulltexts(this.manifest?.resources ?? []);
@@ -208,10 +215,11 @@ export class ReportStep implements Step {
           ${original && packageStatus ? `<div class="original-note">${verdictBadge(packageStatus)}
             ${verdict?.reason ? `<p>${esc(verdict.reason)}</p>` : ""}
             ${counts ? claimCountsHtml(counts) : ""}
+            ${prelimStatus && machineConfirmed ? `<p class="small warn-inline">Preliminary — machine-confirmed (not certified; archived and submitted as such): ${verdictBadge(prelimStatus)} · ${claimsRest(machineConfirmed)} on a model's unconfirmed work.</p>` : ""}
             ${provenance.length ? `<p class="small">Target provenance · ${provenance.map(([kind, count]) => `${esc(provenanceLabel(kind))} (${count})`).join(" · ")}</p>` : ""}
             ${comparison ? "" : `<p class="hint">This report has no reproduced results to compare.${packageStatus === "blocked" && this.lastRun?.status !== "succeeded" ? " You can still create a local ZIP." : ""}</p>`}
           </div>` : ""}
-          ${comparison && this.reportResult?.comparison != null ? `<p class="ok">✓ ${this.reportResult.matched} of ${esc(this.reportResult.reproduced.split("/")[1] ?? "?")} match; ${this.reportResult.within} more within tolerance (exploratory) · ${Object.entries(this.reportResult.summary).map(([k, v]) => `${STATUS_LABEL[k as keyof typeof STATUS_LABEL] ?? k}: ${v}`).join(", ")}</p>` : ""}
+          ${comparison && this.reportResult?.comparison != null ? `<p class="ok">✓ ${this.reportResult.matched} of ${esc(this.reportResult.reproduced.split("/")[1] ?? "?")} match; ${this.reportResult.within} more within tolerance (exploratory) · ${Object.entries(this.reportResult.summary).map(([k, v]) => `${STATUS_LABEL[k as keyof typeof STATUS_LABEL] ?? k}: ${v}`).join(", ")}${this.reportResult.table_cells?.total ? ` · ${esc(tableCellsText(this.reportResult.table_cells))}` : ""}</p>` : ""}
         </section>
         ${this.interpretationCard()}
         ${original ? this.descriptiveCard() : ""}
@@ -251,7 +259,7 @@ export class ReportStep implements Step {
     </div>`;
     body.querySelector<HTMLIFrameElement>("#rp-preview")!.srcdoc = this.report ?? `<p style="font:15px 'Source Sans 3',system-ui;color:#6b7280;padding:2em">No report yet.</p>`;
     body.querySelector("#rp-report")!.addEventListener("click", async () => {
-      this.recordedVerdict = undefined;
+      [this.recordedVerdict, this.recordedProvisional] = [undefined, undefined];
       const r = await this.w.busy("report", "Creating the report", () => pkg.put<ReportResult>("/report", { rounding: c.rounding, threshold: c.threshold }));
       if (r) {
         this.reportResult = r.data;

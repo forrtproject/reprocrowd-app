@@ -3,11 +3,11 @@
 // side with crops of the originals.
 import { ApiError, host, pkg } from "../api";
 import { sandboxControls, sandboxPlatform } from "../isolation";
-import type { CodeCheckReport, Comparison, CompareRow, CropOutcome, DeterminismCheck, FailureHint, FigureAttestation, FigureOriginal, PackageVerdict, RunIsolation, RunIsolationStatus, ScriptState, Status } from "../types";
+import type { CodeCheckReport, Comparison, CompareRow, CropOutcome, DeterminismCheck, FailureHint, FigureAttestation, FigureOriginal, PackageVerdict, ProvisionalVerdict, RunIsolation, RunIsolationStatus, ScriptState, Status } from "../types";
 import { FIGURE_HEIGHT } from "../state";
 import { blobUrl, dataUrl, esc, showError, trunc, when } from "../util";
 import { appendEvents, JobFollower, statusBadge } from "./jobs";
-import { blockersHtml, claimCountsHtml, claimLabel, infoPopup, provenanceLabel, reviewDecision, verdictBadge } from "./original-code";
+import { blockersHtml, claimCountsHtml, claimLabel, infoPopup, preliminaryText, provenanceLabel, reviewDecision, verdictBadge } from "./original-code";
 import type { Step, Wizard } from "./wizard";
 
 const IMAGE_TYPES: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml", bmp: "image/bmp", avif: "image/avif" };
@@ -31,6 +31,12 @@ export async function packageImage(sub: string): Promise<{ data: ArrayBuffer; ty
 
 export const STATUS_LABEL: Record<Status, string> = { match: "match", within: "within tolerance", deviation: "deviation", missing: "missing", figure: "compare visually", unparsable: "unparsable" };
 
+/** "176 of 190 table cells", with cells the code doesn't produce. */
+export function tableCellsText(tc?: { matched: number; total: number; not_produced: number } | null): string {
+  if (!tc?.total) return "";
+  return `${tc.matched} of ${tc.total} table cells match${tc.not_produced ? ` (${tc.not_produced} not produced by the code)` : ""}`;
+}
+
 export class RunStep implements Step {
   title = "Run & compare";
   private job = new JobFollower("run");
@@ -45,6 +51,7 @@ export class RunStep implements Step {
   private allowUnconfined = false;
   private isolation?: RunIsolationStatus;
   private verdict?: PackageVerdict;
+  private provisional?: ProvisionalVerdict;
   private hasEntrypoints = false;
 
   constructor(private w: Wizard) {}
@@ -53,10 +60,11 @@ export class RunStep implements Step {
     if (this.w.originalCode) {
       // Start following any active job before reading verdict and comparison, so its completion triggers a reload.
       await this.job.load();
-      const [spec, isolation, verdict, originals] = await Promise.all([
-        pkg.originalCode(), host.runIsolation(), pkg.verdict(), pkg.get<FigureOriginal[]>("/figures"),
+      const [spec, isolation, verdict, provisional, originals] = await Promise.all([
+        pkg.originalCode(), host.runIsolation(), pkg.verdict(), pkg.provisionalVerdict(), pkg.get<FigureOriginal[]>("/figures"),
         this.loadComparison(),
       ]);
+      this.provisional = provisional;
       this.hasEntrypoints = !!spec?.entrypoints.some((e) => e.enabled);
       this.isolation = isolation;
       this.verdict = verdict;
@@ -139,7 +147,7 @@ export class RunStep implements Step {
       ${this.codeChecks ? codeChecksHtml(this.codeChecks) : ""}
       ${j ? `<details ${running || (j.status !== "succeeded") ? "open" : ""}><summary>Run log</summary><div id="rp-log" class="log"></div></details>` : ""}
     </div>
-    ${this.verdict ? verdictHtml(this.verdict) : ""}
+    ${this.verdict ? verdictHtml(this.verdict, this.provisional) : ""}
     <div class="card" id="rp-compare" style="--fig-h:${st.figureHeight}px">
       <div class="card-head"><h3>${original ? "Exploratory comparison" : "Comparison"}</h3><span class="spacer"></span>
         ${this.cmp?.rows.some((r) => r.type === "figure") ? `<label title="Height of figures in the table">Figure size <input id="rp-figsize" type="range" min="${FIGURE_HEIGHT.min}" max="${FIGURE_HEIGHT.max}" step="20" value="${st.figureHeight}" /></label>` : ""}
@@ -307,13 +315,29 @@ async function reviewImage(path: string) {
   return { url, sha256: `sha256:${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")}` };
 }
 
-function verdictHtml(v: PackageVerdict) {
+function verdictHtml(v: PackageVerdict, p?: ProvisionalVerdict) {
+  // The preliminary layer is shown only while some claim rests on a model's unconfirmed work.
+  const prelim = p && p.machine_confirmed > 0 ? p : undefined;
+  const byTarget = new Map((p?.claims ?? []).map((c) => [c.target_id, c]));
+  const who = (id: string) => {
+    const c = byTarget.get(id);
+    if (!c?.confirmation) return "";
+    const pre = c.confirmation === "machine" && c.status !== v.claims.find((x) => x.target_id === id)?.status ? `Preliminary: ${claimLabel(c.status)}, ` : "";
+    return `<div class="small ${c.confirmation === "machine" ? "warn-inline" : "muted"}">${esc(pre)}${c.confirmation}-confirmed</div>`;
+  };
+  const prelimHtml = prelim ? `<div class="prelim-box">
+      <div class="card-head"><h4>Preliminary — machine-confirmed</h4>${verdictBadge(prelim.package_status)}</div>
+      <p class="small">${esc(preliminaryText(prelim))}</p>
+      <p>${esc(prelim.reason)}</p>
+      ${claimCountsHtml(prelim.counts)}
+    </div>` : "";
   const detLabel = v.claim_determinism_status === "identical" ? "Identical in 2 runs"
     : v.claim_determinism_status ? `Determinism check: ${v.claim_determinism_status.replaceAll("_", " ")}` : "Not yet repeated";
   return `<section class="card original-verdict">
     <div class="card-head"><h3>Verification verdict</h3>${verdictBadge(v.package_status)}<span class="spacer"></span><a href="#" id="rp-verdict-info" class="small">How verdicts work…</a></div>
     <p>${esc(v.reason)}</p>
     ${claimCountsHtml(v.counts)}
+    ${prelimHtml}
     <p class="summary">
       <span class="badge ${v.confined === true ? "ok-badge" : v.confined === false ? "warn-badge" : ""}">${v.confined === true ? "Sandboxed" : v.confined === false ? "Unconfined" : "Sandbox unverified"}</span>
       <span class="badge ${v.claim_determinism_status === "identical" ? "ok-badge" : ""}">${esc(detLabel)}</span>
@@ -324,7 +348,7 @@ function verdictHtml(v: PackageVerdict) {
       <thead><tr><th>Target</th><th>Verdict</th><th>Provenance</th><th>Match</th><th>Output</th></tr></thead>
       <tbody>${v.claims.map((c) => `<tr>
         <td><b>${esc(c.target_id)}</b>${c.external_id ? `<div class="muted small">${esc(c.external_id)}</div>` : ""}</td>
-        <td><b>${esc(claimLabel(c.status))}</b><div class="small">${esc(c.reason)}</div></td>
+        <td><b>${esc(claimLabel(c.status))}</b><div class="small">${esc(c.reason)}</div>${who(c.target_id)}</td>
         <td>${c.provenance ? esc(provenanceLabel(c.provenance)) : "—"}</td><td>${esc(c.match_basis === "categorical_exact" ? "Text ignoring case and extra whitespace" : c.match_basis?.replaceAll("_", " ") ?? "—")}</td>
         <td>${c.artifact_relpath ? `<code>${esc(c.artifact_relpath)}</code>${c.artifact_sha256 ? `<div class="muted small mono" title="${esc(c.artifact_sha256)}">${esc(c.artifact_sha256.replace(/^sha256:/, "").slice(0, 10))}…</div>` : ""}` : "—"}</td>
       </tr>`).join("")}</tbody>
@@ -373,7 +397,7 @@ function codeChecksHtml(cc: CodeCheckReport): string {
 interface FigureReview { disabled: boolean; recorded: Map<string, FigureAttestation> }
 
 export function compareHtml(cmp: Comparison, originals: FigureOriginal[] = [], review?: FigureReview): string {
-  const summary = `<p class="small">Matches follow the selected rounding. Strict &lt; and &gt; bounds use unrounded values. Exploratory tolerance (±${cmp.settings.threshold}%) is shown separately.</p><p class="summary">${Object.entries(cmp.summary).map(([k, v]) => `<span class="st st-${k}">${STATUS_LABEL[k as Status] ?? k}: ${v}</span>`).join(" ")}</p>`;
+  const summary = `<p class="small">Matches follow the selected rounding. Strict &lt; and &gt; bounds use unrounded values. Exploratory tolerance (±${cmp.settings.threshold}%) is shown separately.</p><p class="summary">${Object.entries(cmp.summary).map(([k, v]) => `<span class="st st-${k}">${STATUS_LABEL[k as Status] ?? k}: ${v}</span>`).join(" ")}${cmp.table_cells?.total ? ` <span class="muted">· ${esc(tableCellsText(cmp.table_cells))}</span>` : ""}</p>`;
   const problems = cmp.output_errors.length ? `<div class="warn"><ul>${cmp.output_errors.map((e) => `<li>${esc(e)}</li>`).join("")}</ul></div>` : "";
   const rows = cmp.rows.map((r) => rowHtml(r, originals.find((o) => o.target === r.target), review)).join("");
   return problems + summary + `<table class="tbl-list tbl-compare"><colgroup><col class="c-id" /><col /><col class="c-reported" /><col class="c-reproduced" /><col class="c-dev" /><col class="c-status" /></colgroup><thead><tr><th>ID</th><th>Result</th><th>Reported</th><th>Reproduced</th><th>Dev.</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table>`;
@@ -394,6 +418,6 @@ function rowHtml(r: CompareRow, original?: FigureOriginal, review?: FigureReview
     return main + `<tr><td></td><td colspan="5"><div class="figs"><figure><figcaption>Original${kind ? ` <span class="muted">(${kind})</span>` : ""}</figcaption><img data-src="/figures/${encodeURIComponent(r.target)}" alt="(not yet: Get original figures)" /></figure><figure><figcaption>Reproduced</figcaption>${rep}</figure></div>${actions}</td></tr>`;
   }
   if (r.cells)
-    return main + `<tr><td></td><td colspan="5"><details><summary>Cells (${r.matched ?? 0}/${r.total ?? 0})</summary><div class="tbl-wrap"><table class="cells">${r.cells.map((row) => `<tr>${row.map((c) => `<td class="st-${c.status}" title="reported ${esc(c.expected)}${c.deviation != null ? ` · dev ${c.deviation.toFixed(2)}%` : ""}">${esc(c.reproduced)}<br><small>${esc(c.expected)}</small></td>`).join("")}</tr>`).join("")}</table></div></details></td></tr>`;
+    return main + `<tr><td></td><td colspan="5"><details><summary>Cells (${r.matched ?? 0}/${r.total ?? 0}${r.not_produced ? `; ${r.not_produced} not produced by the code` : ""})</summary><div class="tbl-wrap"><table class="cells">${r.cells.map((row) => `<tr>${row.map((c) => `<td class="st-${c.status}" title="reported ${esc(c.expected)}${c.deviation != null ? ` · dev ${c.deviation.toFixed(2)}%` : ""}${c.reason ? ` · not produced by the code: ${esc(c.reason)}` : ""}">${esc(c.reproduced)}<br><small>${esc(c.expected)}</small></td>`).join("")}</tr>`).join("")}</table></div></details></td></tr>`;
   return main;
 }

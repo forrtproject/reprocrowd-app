@@ -9,11 +9,11 @@ A curated file (targets.json, actions.json) holds
 """
 from __future__ import annotations
 
-from typing import Any, Generic, Literal, TypeVar
+from typing import Annotated, Any, Generic, Literal, TypeVar
 
 from ..numbers import normalize_number
 
-from pydantic import ConfigDict, Field, StrictFloat, StrictInt, field_validator, model_validator
+from pydantic import ConfigDict, Field, StrictFloat, StrictInt, StringConstraints, field_validator, model_validator
 
 from .common import LlmCall, Model
 from .document import ref_kind
@@ -60,6 +60,13 @@ class Referenced(Model):
 TargetValue = StrictFloat | StrictInt | str | list[list[str]] | None
 TargetType = Literal["number", "categorical", "table", "figure"]
 Comparator = Literal["=", "<", "<=", ">", ">=", "~"]
+#: The answers a categorical claim chooses among: short, mutually exclusive, the paper's own among them.
+Options = Annotated[list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]], Field(min_length=2, max_length=8)]
+
+
+def answer_key(text: str) -> str:
+    """How categorical answers are compared: ignoring case and runs of whitespace, as the comparison does."""
+    return " ".join(str(text).lower().split())
 
 
 class TargetFields(Referenced):
@@ -85,6 +92,14 @@ class TargetFields(Referenced):
     decimals: int | None = Field(default=None, ge=0, description="decimals as printed")
     unit: str | None = None
     external_id: str | None = Field(default=None, min_length=1, description="id of this result in the source it was imported from (namespace:id)")
+    options: Options | None = Field(default=None, description=(
+        "categorical only: every answer the claim chooses among (2–8 short, mutually exclusive strings), the paper's own (expected) "
+        "among them. Track A's assistant sees them, sorted, instead of the answer, and labels its findings with them"))
+
+    @field_validator("options", mode="before")
+    @classmethod
+    def _no_empty_options(cls, v):
+        return None if v == [] else v
 
     @model_validator(mode="after")
     def _expected_matches_type(self):
@@ -99,6 +114,14 @@ class TargetFields(Referenced):
             raise ValueError("a figure target has no expected value")
         if t != "number" and (self.comparator or self.decimals is not None):
             raise ValueError("comparator and decimals only apply to number targets")
+        if self.options is not None:
+            keys = [answer_key(o) for o in self.options]
+            if t != "categorical":
+                raise ValueError("options only apply to categorical targets")
+            if len(set(keys)) != len(keys):
+                raise ValueError("options must differ (ignoring case and spacing)")
+            if answer_key(e) not in keys:
+                raise ValueError("expected must be one of the options")
         return self
 
 
@@ -185,6 +208,7 @@ class TargetLlmItem(_LlmItem):
     decimals: int | None = None
     unit: str | None = None
     external_id: str | None = Field(default=None, min_length=1, description="leave null unless the document itself labels its results with ids")
+    options: list[str] | None = Field(default=None, description="categorical only: every answer the claim chooses among, the expected one verbatim among them")
     refs: list[str] = Field(min_length=1, description="ids in brackets the result comes from")
 
 

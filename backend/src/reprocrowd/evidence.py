@@ -1,6 +1,8 @@
 """Live and archived evidence of what the local process actually ran."""
+import json
+
 from . import jobs, recreation
-from .curation import load_frozen
+from .curation import canonical_sha256, load_frozen
 from .errors import ApiError
 from .package import Package, sha256_file, atomic_write
 from .schemas.common import now
@@ -15,6 +17,27 @@ def digest(pkg: Package, path: str) -> str | None:
     return f"sha256:{sha256_file(p)}" if p.is_file() else None
 
 
+#: Fields of original_code.json that change no run: blockers say why claims can't be checked, and the verdict reads the
+#: current ones. Editing, accepting or dismissing them leaves the run current (the report still goes stale), unless the run
+#: was recorded with the hash of the file's bytes (before launch hashes existed): any change to the bytes makes that run stale.
+NOT_LAUNCHED = ("blockers", "suggested_blockers")
+
+
+def launch_digest(pkg: Package, path: str) -> str | None:
+    """The hash of what a run is launched from: the bytes, except for original_code.json, whose hash leaves out
+    NOT_LAUNCHED (falling back to the bytes if it can't be read as a JSON object)."""
+    h = digest(pkg, path)
+    if h is None or path != "original_code.json":
+        return h
+    try:
+        data = json.loads(pkg.path(path).read_bytes())
+        if not isinstance(data, dict):
+            return h
+        return "launch-" + canonical_sha256({k: v for k, v in data.items() if k not in NOT_LAUNCHED})
+    except ValueError:  # not JSON, or not hashable as JSON (NaN)
+        return h
+
+
 def snapshot(pkg: Package) -> dict[str, str]:
     m = pkg.load()
     if m.reprocrowd.track == "original_code":
@@ -26,7 +49,7 @@ def snapshot(pkg: Package) -> dict[str, str]:
             paths.update(ported_paths(load_spec(pkg), enabled_only=True))
         except ValueError:
             pass  # an unreadable original_code.json has another hash than the run's, and the verdict reports it
-        return {p: h for p in sorted(paths) if (h := digest(pkg, p)) is not None}
+        return {p: h for p in sorted(paths) if (h := launch_digest(pkg, p)) is not None}
     paths = {"results_schema.json", "analysis_plan.json"}
     paths |= {r.path for r in m.resources if (r.reprocrowd.kind in ("script", "code") and not r.path.startswith("inputs/") or
               r.reprocrowd.kind == "input" and recreation.selected(pkg, r)) and
@@ -71,7 +94,8 @@ def collect(pkg: Package) -> ExecutionEvidence:
         result = run.result
         if result and result.type == "run" and result.snapshot is not None:
             current = ev.launch_basis if ev.launch_basis is not None else snapshot(pkg)
-            ev.stale = [p for p, h in result.snapshot.items() if current.get(p) != h]
+            # runs recorded before NOT_LAUNCHED hold the bytes' hash of original_code.json: still current while the bytes are
+            ev.stale = [p for p, h in result.snapshot.items() if current.get(p) != h and not (p == "original_code.json" and digest(pkg, p) == h)]
             ev.added_since_run = sorted(set(current) - set(result.snapshot))
             ev.stale_hashes = {p: current.get(p) for p in sorted(set(ev.stale) | set(ev.added_since_run))}
             ev.stale_reason = None

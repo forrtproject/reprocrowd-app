@@ -14,9 +14,29 @@ assert.match(statusBadge({ ...agent, model_used: 'claude-sonnet-5-5' }), /claude
 assert.match(statusBadge({ ...agent, type: 'codegen' }), /requested sonnet/);
 assert.match(statusBadge({ ...agent, model_used: '<model>', request: {} }), /&lt;model&gt; \(requested CLI default\)/);
 assert.doesNotMatch(statusBadge({ ...agent, type: 'run' }), /sonnet|model/);
-const { parseTableRows } = await load('src/renderer/repro/curation.ts');
+// the preliminary layer's texts: a verb that agrees with one claim, and the step where each kind of item is confirmed
+const { claimsRest, preliminaryText } = await load('src/renderer/repro/original-code.ts');
+assert.equal(claimsRest(1), '1 claim rests');
+assert.equal(claimsRest(2), '2 claims rest');
+const suggested = { code: 'not_computed_by_code', origin: 'assistant', detail: 'never computed', target_ids: ['T4'] };
+assert.equal(preliminaryText({ machine_confirmed: 1, machine_mappings: [], machine_blockers: [suggested] }),
+  "Not certified. 1 claim rests on a model's work no person has confirmed (1 suggested blocker counted as accepted). " +
+  'To make it count officially, accept the suggested blocker in Original code.');
+assert.equal(preliminaryText({ machine_confirmed: 3, machine_mappings: ['T1', 'T2'], machine_blockers: [suggested] }),
+  "Not certified. 3 claims rest on a model's work no person has confirmed (2 model mappings counted as confirmed, 1 suggested blocker counted as accepted). " +
+  'To make them count officially, confirm the mappings in Lookup mappings and accept the suggested blocker in Original code.');
+assert.match(preliminaryText({ machine_confirmed: 1, machine_mappings: ['T1'], machine_blockers: [] }), /\(1 model mapping counted as confirmed\)\. To make it count officially, confirm the mapping in Lookup mappings\.$/);
+const { parseTableRows, parseOptions } = await load('src/renderer/repro/curation.ts');
 assert.throws(() => parseTableRows('\t\n\t'), /non-blank cell/);
 assert.deepEqual(parseTableRows('A\t1\n\t'), [['A', '1'], ['', '']]);
+// a categorical target's answers: 2 to 8, as the backend accepts; an empty field means none
+assert.deepEqual(parseOptions(' favors M1 | favors M2 |'), ['favors M1', 'favors M2']);
+assert.equal(parseOptions(' | '), null);
+assert.throws(() => parseOptions('favors M1'), /2 to 8 possible answers/);
+assert.throws(() => parseOptions('a|b|c|d|e|f|g|h|i'), /2 to 8 possible answers separated by \| \(9 given\)/);
+// options must differ as the backend's answer_key compares them: ignoring case and runs of whitespace
+assert.throws(() => parseOptions('Favors  M1 | favors m1 | no difference'), /must differ.*"favors m1"/);
+assert.deepEqual(parseOptions('favors M1 | favors M10'), ['favors M1', 'favors M10']);
 const { modelCompatible } = await load('src/renderer/api.ts');
 const claude = { cli: 'claude', id: 'claude/sonnet' };
 const open = { cli: 'opencode', id: 'vendor/model' };
