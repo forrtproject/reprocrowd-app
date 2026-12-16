@@ -26,7 +26,7 @@ from .run import RESULTS, _prepare_clean_env, _preserve_user_libs, _RUNTIME_CACH
 from .schemas.curation import Target
 from .schemas.exports import OutputResult, ReproducedOutput
 from .schemas.jobs import EntrypointRunRecord, Job, JobStatus, RunIsolation, RunResult
-from .schemas.original_code import EntrypointSpec, ExtractionMapping, OriginalCodeSpec, RepairPatch, safe_relative
+from .schemas.original_code import EntrypointSpec, ExtractionMapping, OriginalCodeSpec, RepairPatch, console_artifacts, safe_relative
 
 _COMMAND = "Original code"
 _MAX_ARTIFACTS = 1000
@@ -355,7 +355,7 @@ def _extract(folder: Path, repeat: Repeat, spec: OriginalCodeSpec, targets: dict
         entry = repeat.entrypoints.get(mapping.entrypoint)
         relative = mapping.artifact_relpath
         row = dict(target_id=mapping.target_id, entrypoint=mapping.entrypoint, artifact_relpath=relative,
-                   artifact_sha256=None, copied_from_workspace=False, ok=False, value=None, table=None, raw_token=None,
+                   artifact_sha256=None, copied_from_workspace=False, ok=False, value=None, table=None, raw_token=None, interval=None,
                    unit=mapping.unit, figure_sha256=None, figure_source_relpath=None, error_code=None, error_detail=None,
                    mapping_fingerprint=original_code.mapping_fingerprint(mapping), provenance=entry.provenance if entry else None)
         repeat.extractions.append(row)
@@ -369,7 +369,8 @@ def _extract(folder: Path, repeat: Repeat, spec: OriginalCodeSpec, targets: dict
         status = ctx.stop_status()
         # Bounded in-process selectors can report a completed step after a
         # later step times out. External selectors still share the job deadline.
-        if status in {"cancelled", "interrupted"} or (status == "timeout" and mapping.kind in {"rds_path", "log_regex"}):
+        console = console_artifacts(mapping)
+        if status in {"cancelled", "interrupted"} or (status == "timeout" and (mapping.kind in {"rds_path", "log_regex"} or console)):
             row.update(error_code="extraction_interrupted", error_detail=f"The job {status}.")
             continue
         if digest is None and (mapping.kind != "rds_path" or confined):
@@ -377,14 +378,19 @@ def _extract(folder: Path, repeat: Repeat, spec: OriginalCodeSpec, targets: dict
             continue
         try:
             outcome = extractor.extract(mapping, folder / entry.id, expected_sha256=digest.removeprefix("sha256:") if digest else None,
+                                        artifact_hashes={k: v.removeprefix("sha256:") for k, v in entry.artifacts.items()},
                                         confined=confined, run_process=ctx.run, read_deny=read_deny)
         except jobs.JobStopped as e:
             row.update(error_code="extraction_interrupted", error_detail=f"The job {e.status}.")
             continue
-        row.update(ok=outcome.ok, value=outcome.value, table=outcome.table, raw_token=outcome.raw_token,
+        row.update(ok=outcome.ok, value=outcome.value, table=outcome.table, raw_token=outcome.raw_token, interval=outcome.interval,
                    error_code=outcome.error_code, error_detail=outcome.error_detail)
         if outcome.operand_values is not None:
             row["operand_values"] = outcome.operand_values
+        if outcome.operand_artifacts:
+            # the other logs console operands read: checked like the mapped file, and copied from the workspace if any was
+            row["operand_artifacts"] = {k: entry.artifacts[k] for k in sorted(outcome.operand_artifacts)}
+            row["copied_from_workspace"] = row["copied_from_workspace"] or any(k in entry.copied_from_workspace for k in outcome.operand_artifacts)
         if not outcome.ok:
             continue
         target = targets[mapping.target_id]
@@ -426,7 +432,7 @@ def _publish(pkg: Package, repeat: Repeat) -> None:
             if not _within(pkg.root, path.parent):
                 raise ValueError("The figure output directory traverses a link.")
             atomic_write(path, data)
-        outputs.append(OutputResult(id=target_id, value=row["value"], table=row["table"],
+        outputs.append(OutputResult(id=target_id, value=row["value"], table=row["table"], interval=row.get("interval"),
                                     file=figure, unit=row["unit"], step=row["entrypoint"]))
     if outputs:
         atomic_write(pkg.path(RESULTS), dump_json(ReproducedOutput(results=outputs)))

@@ -82,6 +82,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "patch_requires_output_changing": (422, "The patch must be marked as changing outputs"),
     "port_unapproved": (409, "A translated script must be approved before it can run"),
     "mapping_stale": (409, "The configuration or frozen targets changed during review"),
+    "blocker_not_declarable": (422, "Only a blocker a person may declare can be accepted; dismiss this suggestion instead"),
     "port_stale": (409, "The translated script or original changed since approval"),
     "library_unusable": (409, "The package's own library folder can't be used"),
     "isolation_unavailable": (409, "The required sandbox isn't available on this machine"),

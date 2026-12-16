@@ -746,6 +746,45 @@ def original_code_approve_port(pkg: str, entrypoint: str, by: str = typer.Option
              {"attested_by": by, "expected_port_sha256": port_sha256, "expected_source_sha256": source_sha256}))
 
 
+def _blocker_line(i: int, b: dict[str, Any]) -> str:
+    scope = ", ".join(b.get("target_ids") or []) or (b.get("entrypoint") or "the whole package")
+    return f"[{i}] {b['code']} ({scope}): {b['detail']}"
+
+
+@oc.command("suggested-blockers")
+def original_code_suggested_blockers(pkg: str):
+    """The blockers the assistant suggested. They change no verdict until a person accepts them."""
+    review = call("GET", f"/packages/{pkg}/original-code/mappings")
+    suggested = (review.get("spec") or {}).get("suggested_blockers") or []
+    for i, b in enumerate(suggested):
+        typer.echo(_blocker_line(i, b))
+    typer.echo(f"{len(suggested)} suggested; original_code.json {review.get('spec_sha256')}")
+
+
+def _decide_blocker(pkg: str, index: int, spec_sha256: str, action: str, body: dict[str, Any]) -> None:
+    review = call("GET", f"/packages/{pkg}/original-code/mappings")
+    suggested = (review.get("spec") or {}).get("suggested_blockers") or []
+    if review.get("spec_sha256") == spec_sha256 and 0 <= index < len(suggested):
+        typer.echo(f"{action}: {_blocker_line(index, suggested[index])}", err=True)
+    # the server refuses (409 mapping_stale) unless original_code.json is still the one listed, so an index can't shift
+    out(call("POST", f"/packages/{pkg}/original-code/suggested-blockers/{index}:{action}", {"expected_spec_sha256": spec_sha256, **body}))
+
+
+@oc.command("accept-blocker")
+def original_code_accept_blocker(pkg: str, index: int = typer.Argument(..., help="as listed by suggested-blockers, from 0"),
+                                 by: str = typer.Option(..., "--by", help="who takes responsibility for declaring it"),
+                                 spec_sha256: str = typer.Option(..., help="hash of original_code.json as listed by suggested-blockers")):
+    """Accept a blocker the assistant suggested: it becomes a declared blocker, which stops the claims it covers."""
+    _decide_blocker(pkg, index, spec_sha256, "accept", {"accepted_by": by})
+
+
+@oc.command("dismiss-blocker")
+def original_code_dismiss_blocker(pkg: str, index: int = typer.Argument(..., help="as listed by suggested-blockers, from 0"),
+                                  spec_sha256: str = typer.Option(..., help="hash of original_code.json as listed by suggested-blockers")):
+    """Dismiss a blocker the assistant suggested."""
+    _decide_blocker(pkg, index, spec_sha256, "dismiss", {})
+
+
 rp = typer.Typer(help="Original code: repairs, applied to copies of the authors' files.", no_args_is_help=True)
 app.add_typer(rp, name="repairs")
 
@@ -903,6 +942,8 @@ def verdict_cmd(pkg: str, as_json: bool = typer.Option(False, "--json", help="th
         typer.echo(f"{c['target_id']:6} {c['status']}{basis}  {c['reason']}")
     for b in v["blockers"]:
         typer.echo(f"blocker {b['code']} ({b['origin']}): {b['detail']}")
+    for b in v.get("suggested_blockers") or []:
+        typer.echo(f"suggested, not accepted: {b['code']}: {b['detail']}")
 
 
 @app.command("coordinates")

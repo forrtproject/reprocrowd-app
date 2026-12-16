@@ -31,6 +31,7 @@ from .package import Package, atomic_write, dump_json
 from .schemas.comparison import CompareSettings
 from .schemas.common import now
 from .schemas.jobs import Job
+from .schemas.original_code import COMPOUND_KINDS
 
 log = logging.getLogger("reprocrowd.automation")
 
@@ -533,7 +534,7 @@ class _Pass:
             raise _pause("mapping_review_required", "The targets changed, so the confirmations of these mappings no longer hold; review and confirm "
                          "them again (or leave them unconfirmed, which the verdict reports), then resume.", place="original_code",
                          hint="Confirm mappings in step 5, or rc original-code set with confirmed_by; then resume.", targets=lost)
-        unconfirmed = [x.target_id for x in spec.mappings if (x.author == "llm" or x.outputs_seen or x.kind in {"table_cells", "categorical_predicate"})
+        unconfirmed = [x.target_id for x in spec.mappings if (x.author == "llm" or x.outputs_seen or x.kind in COMPOUND_KINDS)
                        and not (x.confirmed_by or "").strip()]
         if unconfirmed:
             self.state.warnings.append(f"unconfirmed mappings stay unverified in the verdict: {', '.join(unconfirmed)}")

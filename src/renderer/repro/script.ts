@@ -3,7 +3,7 @@
 // resolved plan (load steps → actions → results step), results_schema.json and the template's files.
 import { ApiError, cliModel, host, pkg, RESTRICTION_LABELS, type LlmModels } from "../api";
 import type {
-  AgentProfile, DiscoveryReport, EntrypointSpec, InstallDepsJobCreate, InstallDepsResult, Job, OriginalCodeAssistJobCreate,
+  AgentProfile, Blocker, DiscoveryReport, EntrypointSpec, InstallDepsJobCreate, InstallDepsResult, Job, OriginalCodeAssistJobCreate,
   OriginalCodeAssistResult, OriginalCodeSpec, PromptPreview, RepairPatch, ResultsSchema, ScriptState, TemplateView, ValidationReport,
 } from "../types";
 import { $, choose, commandLine, confirmDialog, esc, plural, showError, showPrompt, when } from "../util";
@@ -292,6 +292,7 @@ export class OriginalCodeStep implements Step {
         <h3>Translated scripts</h3>
         ${this.ports.length ? this.ports.map((e) => this.portHtml(e, busy)).join("") : `<p class="hint">No translations configured.</p>`}
       </section>
+      ${this.suggestedBlockersHtml(busy)}
       ${this.assistHtml(busy, updating)}`;
     this.drawJobEvents();
     this.bindAssist(body);
@@ -385,6 +386,45 @@ export class OriginalCodeStep implements Step {
     }));
     body.querySelectorAll<HTMLButtonElement>("[data-port]").forEach((b) => b.addEventListener("click", () =>
       this.w.busy("original-code", "Reviewing translation", () => this.approvePort(b.dataset.port!))));
+    body.querySelectorAll<HTMLButtonElement>("[data-suggestion]").forEach((b) => b.addEventListener("click", () =>
+      void this.decideSuggestion(Number(b.dataset.suggestion), b.dataset.action as "accept" | "dismiss")));
+  }
+
+  private suggestedBlockersHtml(busy: string) {
+    const suggested = this.spec?.suggested_blockers ?? [];
+    if (!suggested.length) return "";
+    return `<section class="card">
+      <h3>Suggested blockers</h3>
+      <p class="hint">The assistant suggests that these targets can't be checked. A suggestion changes no verdict: until you accept it, the targets stay unmapped. Accepting declares the blocker, which stops the targets it covers. Accepting or dismissing changes the configuration, so run the authors' code again afterwards.</p>
+      ${suggested.map((b, i) => `<div class="map-row"><div>${blockersHtml([b])}</div><div class="actions">
+        <button data-suggestion="${i}" data-action="accept" ${busy}>Accept…</button>
+        <button data-suggestion="${i}" data-action="dismiss" ${busy}>Dismiss</button></div></div>`).join("")}
+    </section>`;
+  }
+
+  private async decideSuggestion(index: number, action: "accept" | "dismiss") {
+    const shown = this.spec?.suggested_blockers?.[index];
+    if (!shown) return;
+    if (this.draft !== undefined) {
+      // the decision rewrites original_code.json: a later Save of the older draft would undo it
+      await this.w.busy("original-code", "Checking configuration", async () => { throw new Error("Save or discard the unsaved configuration edits first."); });
+      return;
+    }
+    let reviewer = "";
+    if (action === "accept") {
+      const decision = await reviewDecision("Accept suggested blocker", blockersHtml([shown]), [["accept", "Declare blocker"]]);
+      if (!decision) return;
+      reviewer = decision.name;
+    }
+    await this.w.busy("original-code", action === "accept" ? "Declaring blocker" : "Dismissing suggestion", async () => {
+      // Decide on the suggestion as shown: find it again in the current configuration, which the hash then pins.
+      const review = await pkg.get<{ spec: OriginalCodeSpec | null; spec_sha256: string | null }>("/original-code/mappings");
+      const key = (b: Blocker) => JSON.stringify([b.code, b.detail, b.entrypoint, b.target_ids]);
+      const current = review.spec?.suggested_blockers?.findIndex((b) => key(b) === key(shown)) ?? -1;
+      if (current < 0 || !review.spec_sha256) throw new Error("The suggestion changed. Review it again.");
+      const expected_spec_sha256 = review.spec_sha256;
+      this.spec = await pkg.decideSuggestedBlocker(current, action === "accept" ? { action, expected_spec_sha256, accepted_by: reviewer } : { action, expected_spec_sha256 });
+    });
   }
 
   private drawJobEvents() {

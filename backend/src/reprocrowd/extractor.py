@@ -19,7 +19,7 @@ import zipfile
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from functools import lru_cache
 from pathlib import Path, PureWindowsPath
 from typing import Any
@@ -30,7 +30,10 @@ from pydantic import ValidationError
 from . import sandbox
 from .drivers import driver_path
 from .schemas.curation import Target
-from .schemas.original_code import CategoricalPredicateSelector, CellAddress, ExtractionMapping, TableCellsSelector, predicate_number
+from .numbers import Printed, parse_printed, printed_interval
+from .schemas.original_code import (CategoricalPredicateSelector, CellAddress, CombinationTerm, ConsoleOperand, ConsoleSelection,
+                                    DerivedValueSelector, ExtractionMapping, LinearCombination, LogRegexSelector, TableCellsSelector,
+                                    anchored_line_regex, console_selections, predicate_number)
 
 MAX_ARTIFACT_BYTES = 32 * 1024 * 1024
 _MAX_CELLS = 1_000_000
@@ -50,6 +53,10 @@ class ExtractionOutcome:
     figure_suffix: str | None = None
     raw_token: str | None = None
     operand_values: list[tuple[str, str]] | None = None
+    #: other artifacts of the step that console operands read: relative path → sha256 hex
+    operand_artifacts: dict[str, str] | None = None
+    #: [low, high] as decimal strings: the value is known only to its printed precision (a console print or a derived value)
+    interval: list[str] | None = None
     artifact_sha256: str | None = None
     error_code: str | None = None
     error_detail: str | None = None
@@ -139,6 +146,8 @@ def compatible(target: Target, mapping: ExtractionMapping) -> bool:
         return target.type == "figure"
     if kind == "categorical_predicate":
         return target.type == "categorical"
+    if kind == "derived_value":
+        return target.type == "number"
     if kind == "table_cells":
         if target.type != "table":
             return False
@@ -269,26 +278,193 @@ def _delimited(data: bytes, kind: str) -> list[list[str | None]]:
 _PREDICATE_OPS = {"<": operator.lt, "<=": operator.le, "=": operator.eq, ">=": operator.ge, ">": operator.gt}
 
 
-def _compound_table(data: bytes, selector: TableCellsSelector | CategoricalPredicateSelector) -> dict[str, Any]:
-    grid = _delimited(data, selector.format)
-    keys = _table_keys(grid, selector.header, selector.row_labels)
+def _measured(token: str) -> Printed | None:
+    """A token read as a measured number, as the comparison reads it ("0.26", "−0.26", "1,250.50", "0.26*", "9.7%", "= 0.26");
+    None for a bound, an approximation or text."""
+    try:
+        printed = parse_printed(token)
+    except ValueError:
+        return None
+    return printed if printed.comparator in (None, "=") else None
+
+
+def _rounded(printed: Printed) -> tuple[Decimal, Decimal]:
+    return printed_interval(printed.value, printed.quantum)
+
+
+_INF = Decimal("Infinity")
+
+
+@dataclass(frozen=True)
+class _Operand:
+    """What an operand is known to be: the closed interval [lo, hi] (lo may be -∞, hi +∞). A cell is exact; a console print
+    stands for every value that rounds to it, or that satisfies the bound it prints."""
+
+    lo: Decimal
+    hi: Decimal
+    text: str
+    value: Decimal | None = None  # the printed number (None: a bound)
+    lo_open: bool = False  # a strict bound ("> 0.05") excludes its endpoint; a combination keeps none (fail-closed)
+    hi_open: bool = False
+
+    @property
+    def exact(self) -> bool:
+        return self.lo == self.hi
+
+
+def _console_operand(token: str, where: str) -> _Operand:
+    """A console print, read as the comparison reads it: every value that rounds to it, or that satisfies the bound it prints."""
+    text = token.strip()
+    try:
+        printed = parse_printed(text)
+    except ValueError as error:
+        raise _ExtractionError("invalid_predicate_operand", f"A console operand is not a number: {error}") from error
+    if printed.comparator in {"<", "<="}:
+        return _Operand(-_INF, printed.value, f"{text} ({where})", hi_open=printed.comparator == "<")
+    if printed.comparator in {">", ">="}:
+        return _Operand(printed.value, _INF, f"{text} ({where})", lo_open=printed.comparator == ">")
+    if printed.comparator not in (None, "="):
+        raise _ExtractionError("invalid_predicate_operand", "A console operand must be a number or a printed bound (< x, > x).")
+    return _Operand(*_rounded(printed), f"{text} ({where})", printed.value)
+
+
+def _scale(weight: Decimal, lo: Decimal, hi: Decimal) -> tuple[Decimal, Decimal]:
+    if weight == 0:
+        return Decimal(0), Decimal(0)
+    return (weight * lo, weight * hi) if weight > 0 else (weight * hi, weight * lo)
+
+
+def _abs(lo: Decimal, hi: Decimal) -> tuple[Decimal, Decimal]:
+    if lo >= 0:
+        return lo, hi
+    if hi <= 0:
+        return -hi, -lo
+    return Decimal(0), max(-lo, hi)
+
+
+def _digits(*xs: Decimal) -> int:
+    """A context precision under which sums and products of ``xs`` are exact (at least 200)."""
+    return max(200, sum(len(x.as_tuple().digits) + abs(x.adjusted()) + 2 for x in xs if x.is_finite()) * 2)
+
+
+def _combine(read: Callable[[CombinationTerm], _Operand], terms: Sequence[CombinationTerm], absolute: bool = False) -> _Operand:
+    """Σ weight × operand, exactly: the interval it may lie in (a weight scales an operand's rounding too), the sum of the
+    printed numbers, and the expression with every operand."""
+    lo = hi = total = Decimal(0)
+    parts = []
+    read_terms = [(term, read(term), predicate_number(term.weight)) for term in terms]
+    with localcontext() as ctx:
+        ctx.prec = _digits(*(x for _, o, w in read_terms for x in (o.lo, o.hi, w)))
+        for term, o, weight in read_terms:
+            a, b = _abs(o.lo, o.hi) if term.abs else (o.lo, o.hi)
+            a, b = _scale(weight, a, b)
+            lo, hi = lo + a, hi + b
+            total = None if total is None or o.value is None else total + weight * (abs(o.value) if term.abs else o.value)
+            parts.append(f"{term.weight}×{f'|{o.text}|' if term.abs else o.text}")
+        if absolute:
+            lo, hi = _abs(lo, hi)
+            total = None if total is None else abs(total)
+    expression = " + ".join(parts)
+    return _Operand(lo, hi, f"|{expression}|" if absolute else expression, total)
+
+
+def _plain(value: Decimal) -> str:
+    return format(value, "f")
+
+
+def _interval(lo: Decimal, hi: Decimal) -> list[str]:
+    with localcontext() as ctx:
+        ctx.prec = _digits(lo, hi)
+        return [_plain(lo.normalize()), _plain(hi.normalize())]
+
+
+def _decide(op: str, left: _Operand, right: _Operand) -> bool | None:
+    """The condition's truth for every value the operands may stand for, or None when the printed precision can't decide it."""
+    with localcontext() as ctx:
+        ctx.prec = _digits(left.lo, left.hi, right.lo, right.hi)
+        low, high = left.lo - right.hi, left.hi - right.lo  # the difference left − right
+    low_open, high_open = left.lo_open or right.hi_open, left.hi_open or right.lo_open  # an open end excludes that value
+    below = high < 0 or (high == 0 and high_open)  # every difference is negative
+    above = low > 0 or (low == 0 and low_open)  # every difference is positive
+    if op == "=":
+        return True if left.exact and right.exact and left.lo == right.lo else False if below or above else None
+    holds = {"<": below, "<=": high <= 0, ">": above, ">=": low >= 0}[op]
+    fails = {"<": low >= 0, "<=": above, ">": high <= 0, ">=": below}[op]
+    return True if holds else False if fails else None
+
+
+def _show(o: _Operand) -> str:
+    if o.exact:
+        return _plain(o.lo)
+    return f"[{_plain(o.lo.normalize()) if o.lo.is_finite() else '-∞'}, {_plain(o.hi.normalize()) if o.hi.is_finite() else '∞'}]"
+
+
+def _compound_table(data: bytes, selector: TableCellsSelector | CategoricalPredicateSelector | DerivedValueSelector,
+                    console: Callable[[ConsoleSelection], str] | None = None) -> dict[str, Any]:
+    """Cells of the mapping's CSV/TSV (parsed only if a cell is read) and, for predicates and derived values, console values."""
+    parsed: list = []
 
     def read(cell: CellAddress) -> str:
+        if not parsed:
+            grid = _delimited(data, selector.format)
+            parsed.append((grid, _table_keys(grid, selector.header, selector.row_labels)))
+        grid, keys = parsed[0]
         return _cell_token(grid, cell.row, cell.col, keys, selector.header)
 
     if isinstance(selector, TableCellsSelector):
         return {"table": [[_number(read(cell)) if cell is not None else None for cell in row] for row in selector.cells]}
 
-    operands: list[tuple[str, str]] = []
-    matches: list[bool] = []
-    for condition in selector.conditions:
-        left = read(condition.left)
-        right = read(condition.right) if isinstance(condition.right, CellAddress) else condition.right
+    derived = isinstance(selector, DerivedValueSelector)
+
+    def cell_operand(cell: CellAddress) -> _Operand:
+        token = read(cell).strip()
         try:
-            matches.append(_PREDICATE_OPS[condition.op](predicate_number(left), predicate_number(right)))
+            x = predicate_number(token)
         except ValueError as error:
             raise _ExtractionError("invalid_predicate_operand", str(error)) from error
-        operands.append((left, right))
+        if derived and re.search(r"[.eE]", token):
+            # a derived value counts a decimal cell as rounded to the decimals it shows; an integer cell (a count) and
+            # every cell of a predicate are taken as written
+            return _Operand(*_rounded(parse_printed(token)), token, x)
+        return _Operand(x, x, token, x)
+
+    def console_operand(selection: ConsoleSelection) -> _Operand:
+        if console is None:
+            raise _ExtractionError("invalid_selector", "Console operands need the step's logs.")
+        return _console_operand(console(selection), selection.artifact_relpath)
+
+    def term_operand(term: CombinationTerm) -> _Operand:
+        return cell_operand(term.cell) if term.cell is not None else console_operand(term.console)
+
+    if derived:
+        o = _combine(term_operand, selector.terms, selector.abs)
+        if o.value is None:
+            raise _ExtractionError("invalid_predicate_operand", "A derived value needs plain numbers, not printed bounds.")
+        if not math.isfinite(float(o.value)) or (o.value != 0 and float(o.value) == 0):
+            raise _ExtractionError("invalid_predicate_operand", "The derived value is too large or too small to record.")
+        return {"value": _number(_plain(o.value)), "raw_token": _plain(o.value), "interval": None if o.exact else _interval(o.lo, o.hi),
+                "operand_values": [(_plain(o.value), o.text)]}
+
+    def operand(side: CellAddress | LinearCombination | ConsoleOperand | str) -> _Operand:
+        if isinstance(side, LinearCombination):
+            o = _combine(term_operand, side.terms, side.abs)
+            return _Operand(o.lo, o.hi, f"{o.text} = {_show(o)}")
+        if isinstance(side, ConsoleOperand):
+            return console_operand(side.console)
+        if isinstance(side, CellAddress):
+            return cell_operand(side)
+        x = predicate_number(side)
+        return _Operand(x, x, side, x)
+
+    operands: list[tuple[str, str]] = []
+    matches: list[bool | None] = []
+    for condition in selector.conditions:
+        left, right = operand(condition.left), operand(condition.right)
+        matches.append(_decide(condition.op, left, right))
+        operands.append((left.text, right.text))
+    if None in matches:
+        undecided = ", ".join(str(i + 1) for i, m in enumerate(matches) if m is None)
+        raise _ExtractionError("insufficient_precision", f"The printed precision of a console operand can't decide condition {undecided}.")
     return {"value": selector.when_true if all(matches) else selector.when_false, "operand_values": operands}
 
 
@@ -488,44 +664,96 @@ def _html_grid(data: bytes, selector: Mapping) -> list[list[str | None]]:
     return [[row.get(c) for c in range(width)] for row, width in zip(grid, widths)]
 
 
-def _regex_worker(pattern: str, log: str) -> dict:
-    body = re.sub(r"^\(\?[aiLmsux]+\)", "", pattern, count=1)
-    backslashes = len(body[:-1]) - len(body[:-1].rstrip("\\"))
-    anchored_end = (body.endswith("$") and backslashes % 2 == 0) or (body.endswith(("Z", "z")) and backslashes % 2 == 1)
-    if len(pattern) > 4096 or not body.startswith(("^", r"\A")) or not anchored_end:
-        raise _ExtractionError("invalid_selector", "Log regex must be anchored at both ends.")
-    compiled = re.compile(pattern)
+def _regex_worker(selector: dict, log: str) -> dict:
+    """Runs in a child process: Python's regex engine has no deadline."""
+    try:
+        spec = LogRegexSelector.model_validate(selector)
+    except ValidationError as error:
+        raise _ExtractionError("invalid_selector", "; ".join(e["msg"] for e in error.errors())) from error
+    compiled = re.compile(spec.pattern)
     group = "value" if "value" in compiled.groupindex else 1
-    if group == 1 and compiled.groups != 1:
-        raise _ExtractionError("invalid_selector", "Log regex must have one capture group or a group named 'value'.")
+    lines = log.splitlines()
+    start, end = 0, len(lines)
+    if spec.after is not None:
+        anchor = re.compile(anchored_line_regex(spec.after.pattern))
+        hits = [i for i, line in enumerate(lines) if anchor.fullmatch(line)]
+        if not hits:
+            raise _ExtractionError("missing_match", "The anchor regex matched no line.")
+        if spec.after.occurrence is None and len(hits) > 1:
+            raise _ExtractionError("ambiguous_match", f"The anchor regex matched {len(hits)} lines; give its occurrence.")
+        occurrence = spec.after.occurrence or 1
+        if occurrence > len(hits):
+            raise _ExtractionError("missing_match", f"The anchor regex matched only {len(hits)} lines.")
+        start = hits[occurrence - 1] + 1
+        if spec.within_lines is not None:
+            end = min(end, start + spec.within_lines)
     token = _MISSING
-    for line in log.splitlines():
+    for line in lines[start:end]:
         match = compiled.fullmatch(line)
         if match:
             if token is not _MISSING:
                 raise _ExtractionError("ambiguous_match", "The log regex matched more than one line.")
             token = match[group]
+            if spec.after is not None:
+                break  # the first match after the anchor
     if token is _MISSING or token is None:
-        raise _ExtractionError("missing_match", "The log regex did not capture a value.")
-    return {"value": _number(token), "raw_token": token}
+        raise _ExtractionError("missing_match", "The log regex did not capture a value." if spec.after is None
+                               else "No line after the anchor matched the log regex.")
+    result = {"value": _number(token), "raw_token": token}
+    if (printed := _measured(token)) is not None:  # a printed number stands for every value that rounds to it
+        result["interval"] = _interval(*_rounded(printed))
+    return result
 
 
-def _log(data: bytes, pattern: Any, run_process: Callable | None) -> dict[str, Any]:
-    if not isinstance(pattern, str):
-        raise _ExtractionError("invalid_selector", "Provide a log regex pattern.")
-    # Run user-provided regex out of process: Python's regex engine has no deadline.
+def _regex_worker_many(selectors: list[dict], log: str) -> dict:
+    """Several selections from one log, in one child process; each result or its error."""
+    results = []
+    for selector in selectors:
+        try:
+            results.append(_regex_worker(selector, log))
+        except _ExtractionError as error:
+            results.append({"error_code": error.code, "error_detail": str(error)})
+        except re.error as error:
+            results.append({"error_code": "invalid_selector", "error_detail": str(error)})
+    return {"results": results}
+
+
+def _run_regex(mode: str, payload: list, run_process: Callable | None) -> dict:
+    # Run user-provided regexes out of process: Python's regex engine has no deadline.
     try:
         runner = run_process or (lambda argv, **kwargs: subprocess.run(argv, capture_output=True, **kwargs))
-        result = runner(
-            [sys.executable, "-I", "-m", "reprocrowd.extractor", "--regex"],
-            input=json.dumps([pattern, data.decode("utf-8-sig")]).encode(), timeout=5, check=True,
-        )
+        result = runner([sys.executable, "-I", "-m", "reprocrowd.extractor", mode], input=json.dumps(payload).encode(), timeout=5, check=True)
     except subprocess.TimeoutExpired as error:
         raise _ExtractionError("extraction_timeout", "The log regex exceeded its execution deadline.") from error
-    payload = json.loads(result.stdout)
+    return json.loads(result.stdout)
+
+
+def _log(data: bytes, selector: Mapping, run_process: Callable | None) -> dict[str, Any]:
+    payload = _run_regex("--regex", [dict(selector), data.decode("utf-8-sig")], run_process)
     if "error_code" in payload:
         raise _ExtractionError(payload["error_code"], payload["error_detail"])
     return payload
+
+
+def _console_values(selections: Sequence[ConsoleSelection], read: Callable[[str], bytes], run_process: Callable | None) -> dict[str, str]:
+    """The printed token of every console selection (by its key), one child process per log, all under one deadline each."""
+    by_log: dict[str, list[ConsoleSelection]] = {}
+    for selection in selections:
+        by_log.setdefault(selection.artifact_relpath, []).append(selection)
+    tokens: dict[str, str] = {}
+    for relative, group in by_log.items():
+        unique = list({_console_key(x): x for x in group}.values())
+        payload = _run_regex("--regexes", [[x.model_dump(mode="json", exclude={"artifact_relpath"}, exclude_none=True) for x in unique],
+                                           read(relative).decode("utf-8-sig")], run_process)
+        for selection, result in zip(unique, payload["results"], strict=True):
+            if "error_code" in result:
+                raise _ExtractionError(result["error_code"], f"{relative}: {result['error_detail']}")
+            tokens[_console_key(selection)] = result["raw_token"]
+    return tokens
+
+
+def _console_key(selection: ConsoleSelection) -> str:
+    return json.dumps(selection.model_dump(mode="json"), sort_keys=True)
 
 
 @lru_cache(maxsize=4)
@@ -644,6 +872,7 @@ def extract(
     *,
     max_file_size: int = MAX_ARTIFACT_BYTES,
     expected_sha256: str | None = None,
+    artifact_hashes: Mapping[str, str] | None = None,
     confined: bool = True,
     run_process: Callable | None = None,
     read_deny: Sequence[Path] = (),
@@ -652,7 +881,8 @@ def extract(
 
     The mapping declares artifact_relpath, kind and a selector object. Table
     indices are zero-based physical positions, including any label row and column.
-    RDS steps follow R's one-based indexing. Log regexes match whole lines.
+    RDS steps follow R's one-based indexing. Log regexes match whole lines. Console operands of a compound mapping may read
+    other logs of the same step; ``artifact_hashes`` (relative path → sha256 hex) then holds their verified hashes.
     """
     digest = None
     try:
@@ -671,13 +901,32 @@ def extract(
 
         if kind in {"csv_cell", "csv_table", "tsv_cell", "tsv_table"}:
             result = _table_result(_delimited(data, kind), selector, cell=kind.endswith("_cell"))
-        elif kind in {"table_cells", "categorical_predicate"}:
-            selector_model = TableCellsSelector if kind == "table_cells" else CategoricalPredicateSelector
+        elif kind in {"table_cells", "categorical_predicate", "derived_value"}:
+            selector_model = {"table_cells": TableCellsSelector, "categorical_predicate": CategoricalPredicateSelector,
+                              "derived_value": DerivedValueSelector}[kind]
             try:
                 validated = selector_model.model_validate(selector)
+                selections = console_selections(kind, dict(selector))
             except ValidationError as error:
                 raise _ExtractionError("invalid_selector", str(error)) from error
-            result = _compound_table(data, validated)
+            others: dict[str, str] = {}
+
+            def read_log(log_relative: str) -> bytes:
+                if log_relative == relative:
+                    return data
+                expected = None if artifact_hashes is None else artifact_hashes.get(log_relative)
+                if artifact_hashes is not None and expected is None:
+                    raise _ExtractionError("artifact_missing", f"No fresh log {log_relative!r} was copied for this step.")
+                _, log_data = _artifact(Path(artifacts_dir), log_relative, max_file_size)
+                others[log_relative] = hashlib.sha256(log_data).hexdigest()
+                if expected is not None and others[log_relative] != expected:
+                    raise _ExtractionError("artifact_hash_mismatch", f"The log {log_relative!r} differs from its verified inventory hash.")
+                return log_data
+
+            tokens = _console_values(selections, read_log, run_process) if selections else {}
+            result = _compound_table(data, validated, lambda x: tokens[_console_key(x)])
+            if others:
+                result["operand_artifacts"] = others
         elif kind == "json_pointer":
             result = _pointer(data, selector.get("pointer"))
         elif kind in {"xlsx_cell", "xlsx_table"}:
@@ -685,7 +934,7 @@ def extract(
         elif kind == "html_table":
             result = _table_result(_html_grid(data, selector), selector, cell=_html_cell(selector))
         elif kind == "log_regex":
-            result = _log(data, selector.get("pattern", selector.get("regex")), run_process)
+            result = _log(data, selector, run_process)
         elif kind == "rds_path":
             result = _rds(data, selector.get("path", selector.get("steps")), run_process, read_deny)
         elif kind == "figure_file":
@@ -707,7 +956,9 @@ def extract(
         return ExtractionOutcome(False, artifact_sha256=digest, error_code="invalid_artifact", error_detail=str(error))
 
 
-if __name__ == "__main__" and sys.argv[1:] == ["--regex"]:
+if __name__ == "__main__" and sys.argv[1:] == ["--regexes"]:
+    json.dump(_regex_worker_many(*json.load(sys.stdin)), sys.stdout)
+elif __name__ == "__main__" and sys.argv[1:] == ["--regex"]:
     try:
         result = _regex_worker(*json.load(sys.stdin))
     except _ExtractionError as error:

@@ -5,6 +5,17 @@
   "$defs": {
     "Blocker": {
       "additionalProperties": false,
+      "description": "Why claims can't be checked. ``declared``: by a person; ``backend``: the server's own checks; ``assistant``: suggested by the\ncoding assistant and not yet accepted by a person (in ``suggested_blockers``, where it changes no verdict).",
+      "if": {
+        "properties": {
+          "code": {
+            "const": "not_computed_by_code"
+          }
+        },
+        "required": [
+          "code"
+        ]
+      },
       "properties": {
         "code": {
           "enum": [
@@ -19,7 +30,8 @@
             "inaccessible_output",
             "isolation_unavailable",
             "rds_requires_sandbox",
-            "unverified_extraction"
+            "unverified_extraction",
+            "not_computed_by_code"
           ],
           "title": "Code",
           "type": "string"
@@ -51,16 +63,54 @@
           "default": "declared",
           "enum": [
             "backend",
-            "declared"
+            "declared",
+            "assistant"
           ],
           "title": "Origin",
           "type": "string"
+        },
+        "accepted_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "set by the server: the person who accepted the assistant's suggestion",
+          "title": "Accepted By"
+        },
+        "accepted_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "set by the server",
+          "title": "Accepted At"
         }
       },
       "required": [
         "code",
         "detail"
       ],
+      "then": {
+        "properties": {
+          "target_ids": {
+            "minItems": 1
+          }
+        },
+        "required": [
+          "target_ids"
+        ]
+      },
       "title": "Blocker",
       "type": "object"
     },
@@ -281,7 +331,8 @@
             "rds_path",
             "figure_file",
             "table_cells",
-            "categorical_predicate"
+            "categorical_predicate",
+            "derived_value"
           ],
           "title": "Kind",
           "type": "string"
@@ -664,10 +715,19 @@
       "type": "array"
     },
     "blockers": {
+      "description": "declared by a person: they stop the claims they cover at tier 2",
       "items": {
         "$ref": "#/$defs/Blocker"
       },
       "title": "Blockers",
+      "type": "array"
+    },
+    "suggested_blockers": {
+      "description": "suggested by the assistant and not yet accepted: they change no claim's tier",
+      "items": {
+        "$ref": "#/$defs/Blocker"
+      },
+      "title": "Suggested Blockers",
       "type": "array"
     },
     "allow_localhost": {

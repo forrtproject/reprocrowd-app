@@ -142,3 +142,55 @@ def compare_num(expected: Decimal, reproduced: Decimal, comparator: str, exponen
     if comparator in ("=", "~") and deviation <= threshold:
         return "within", deviation
     return "deviation", deviation
+
+
+_PRECISE = 200  # interval arithmetic: exact for any printed or derived decimal of ordinary size
+
+
+def _exact_digits(value: Decimal, exponent: int) -> int:
+    """A context precision that keeps value ± half a unit at ``exponent`` exact, however long or large the value."""
+    return max(_PRECISE, len(value.as_tuple().digits) + abs(value.adjusted()) + abs(exponent) + 10)
+
+
+def printed_interval(value: Decimal, exponent: int) -> tuple[Decimal, Decimal]:
+    """Every value a number printed at ``exponent`` may stand for: ±half a unit of its last digit, ties included."""
+    with localcontext() as ctx:
+        ctx.prec = _exact_digits(value, exponent)
+        half = Decimal(5).scaleb(exponent - 1)
+        return value - half, value + half
+
+
+def _accepted(expected: Decimal, comparator: str, exponent: int) -> tuple[Decimal, Decimal, bool, bool]:
+    """The values ``compare_num`` matches with the printed value, as (low, high, low open, high open); ends may be infinite."""
+    inf = Decimal("Infinity")
+    if comparator == "<":
+        return -inf, expected, True, True
+    if comparator == ">":
+        return expected, inf, True, True
+    wanted = rounded_both(expected, exponent)
+    with localcontext() as ctx:
+        ctx.prec = max(_exact_digits(w, exponent) for w in wanted)
+        half = Decimal(5).scaleb(exponent - 1)
+        low, high = min(wanted) - half, max(wanted) + half  # a tie rounds either way, so both ends are accepted
+    if comparator == "<=":
+        return -inf, high, True, False
+    if comparator == ">=":
+        return low, inf, False, True
+    return low, high, False, False
+
+
+def decide_interval(expected: Decimal, comparator: str, exponent: int, lo: Decimal, hi: Decimal) -> bool | None:
+    """Whether every value in [lo, hi] matches the printed value (True), none does (False), or the interval can't decide (None).
+
+    The values that match are those ``compare_num`` matches: for ``=`` and ``~`` those that round to the printed value at
+    ``exponent`` (either way at a tie), for a bound those that satisfy it. A zero-width interval gives ``compare_num``'s answer."""
+    low, high, low_open, high_open = _accepted(expected, comparator, exponent)
+
+    def inside(x: Decimal) -> bool:
+        return (x > low if low_open else x >= low) and (x < high if high_open else x <= high)
+
+    if inside(lo) and inside(hi):  # the accepted values form one interval
+        return True
+    if hi < low or (hi == low and low_open) or lo > high or (lo == high and high_open):
+        return False
+    return None

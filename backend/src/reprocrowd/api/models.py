@@ -376,6 +376,19 @@ class PortApproval(Req):
     attested_by: str = Field(min_length=1, description="who takes responsibility for the approval")
 
 
+class BlockerAcceptance(Req):
+    """Accept one of the assistant's suggested blockers, as reviewed in this configuration."""
+
+    expected_spec_sha256: str = Field(pattern=SHA256, description="the hash of original_code.json the suggestion was reviewed in")
+    accepted_by: str = Field(min_length=1, description="who takes responsibility for declaring the blocker")
+
+
+class BlockerDismissal(Req):
+    """Dismiss one of the assistant's suggested blockers, as reviewed in this configuration."""
+
+    expected_spec_sha256: str = Field(pattern=SHA256, description="the hash of original_code.json the suggestion was reviewed in")
+
+
 class AttestationCreate(Req):
     verdict: Literal["match", "mismatch"]
     attested_by: str = Field(min_length=1, description="who compared the two figures")

@@ -111,9 +111,9 @@ def sync(pkg: Package) -> dict[str, list[str]]:
             elif r.hash != f"sha256:{sha256_file(p)}":
                 pkg.refresh(m, r.name)
                 report["updated"].append(r.path)
-        if pkg.path("outputs/results.json").exists() and (not any(r.path == "outputs/results.json" for r in m.resources)
-                                                          or not pkg.path("schemas/results-output.schema.json").exists()):
-            pkg.ensure_schema(m, "results-output")  # packages made by older versions may lack the copy it is checked against
+        if pkg.path("outputs/results.json").exists():
+            # packages made by older versions may lack the copy results.json is checked against, or hold one without a newer field
+            pkg.ensure_schema(m, "results-output")
         for rel in untracked(pkg, m):
             kind = "output" if rel.startswith("outputs/") else "code"
             name = Package.free_name(m, ("out-" if kind == "output" else "code-") + slug(rel.removeprefix("outputs/"), 60))

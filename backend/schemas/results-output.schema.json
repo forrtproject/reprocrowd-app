@@ -79,6 +79,29 @@
           "description": "number targets reported in %: the scale of value",
           "title": "Unit"
         },
+        "interval": {
+          "anyOf": [
+            {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "number targets: [low, high], decimal strings, when the value is known only to its printed precision (a value printed to a console, or derived from rounded values): the true value lies in this closed range. It matches a printed target only if every value in the range does, and deviates only if none does; otherwise it can't be compared",
+          "title": "Interval"
+        },
         "file": {
           "anyOf": [
             {

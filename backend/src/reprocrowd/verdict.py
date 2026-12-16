@@ -15,11 +15,11 @@ from pathlib import Path, PurePosixPath
 from typing import Any, get_args
 
 from . import attestations, evidence, original_code, repairs
-from .compare import _PERCENT, align_table, compare, unbracket
+from .compare import _PERCENT, _as_percent, align_table, compare, target_exponent, unbracket, undecided, unit_ambiguous
 from .curation import load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from .inputs import guess_role
-from .numbers import approximate_quantum, parse_printed, reproduced_decimal, rounded_both
+from .numbers import parse_printed, reproduced_decimal, rounded_both
 from .package import Package
 from .run import RESULTS
 from .schemas.common import now
@@ -28,8 +28,9 @@ from .schemas.curation import Target
 from .schemas.evidence import ExecutionEvidence
 from .schemas.exports import OutputResult, ReproducedOutput, ResultsSchema
 from .schemas.jobs import EntrypointRunRecord, Job, RunResult
-from .schemas.original_code import (RUNNER_SUFFIXES, Blocker, BlockerCode, ClaimStatus, ClaimVerdict, FigureAttestation, MatchBasis,
-                                    OriginalCodeSpec, PackageStatus, PackageVerdict, TableCellsSelector, VerdictBasis)
+from .schemas.original_code import (COMPOUND_KINDS, RUNNER_SUFFIXES, Blocker, BlockerCode, ClaimStatus, ClaimVerdict, DerivedValueSelector,
+                                    FigureAttestation, MatchBasis, OriginalCodeSpec, PackageStatus, PackageVerdict, TableCellsSelector, VerdictBasis,
+                                    console_artifacts)
 from .validation import Issue, validate_package
 
 FILE = "verdict.json"
@@ -47,7 +48,7 @@ PACKAGE_LABEL: dict[str, str] = {
     "stale_or_invalid": "Stale or invalid"}
 NOT_REPRODUCED = "did not reproduce in this environment"
 #: Blockers a person declares because the code can't show it; the others follow from the inputs and the run.
-DECLARABLE = {"private_data", "license_restricted", "missing_input", "inaccessible_output"}
+DECLARABLE = {"private_data", "license_restricted", "missing_input", "inaccessible_output", "not_computed_by_code"}
 _STRICT = CompareSettings(rounding="reported", threshold=0)
 _VALID_PROVENANCE = {"unmodified_author_code", "technical_adaptation", "code_correction", "translated"}
 #: Approved by a person and disclosed, but not the authors' code as they wrote it.
@@ -208,12 +209,10 @@ def numeric_basis(printed, value, comparator: str, exponent: int) -> MatchBasis:
 def number_basis(t: Target, out: OutputResult) -> MatchBasis:
     """As compare.compare_target reads the two numbers."""
     printed = parse_printed(t.printed if t.printed is not None else repr(t.expected))
-    exponent = printed.quantum if t.printed is not None or t.decimals is None else -t.decimals
-    if t.printed is not None:
-        exponent = approximate_quantum(printed.token, t.comparator, exponent)
+    exponent = target_exponent(t)
     value = reproduced_decimal(out.value)
     if (t.unit or "").strip().lower() in _PERCENT and out.unit == "proportion":
-        value *= 100
+        value = _as_percent(value)
     return numeric_basis(printed.value, value, t.comparator or "=", exponent)
 
 
@@ -314,7 +313,11 @@ def _check_copies(pkg: Package, spec: OriginalCodeSpec, attempt: dict[str, Any])
             if (x["entrypoint"], x["artifact_relpath"], x["mapping_fingerprint"]) != (
                     m.entrypoint, m.artifact_relpath, original_code.mapping_fingerprint(m)):
                 raise ValueError(f"the extraction of {m.target_id} disagrees with its mapping")
-            if x["ok"] and x["copied_from_workspace"] is not (x["artifact_sha256"] in hashes):
+            # every other log the console operands read is evidence, checked like the mapped file
+            if x["ok"] and set(x.get("operand_artifacts") or {}) != set(console_artifacts(m)) - {m.artifact_relpath}:
+                raise ValueError(f"the extraction of {m.target_id} doesn't record every log its console operands read")
+            copied = x["artifact_sha256"] in hashes or any(d in hashes for d in (x.get("operand_artifacts") or {}).values())
+            if x["ok"] and x["copied_from_workspace"] is not copied:
                 raise ValueError(f"the recorded copy status of {x['target_id']} disagrees with the staged files")
 
 
@@ -345,6 +348,12 @@ def _check_artifacts(pkg: Package, base: str, repeat: dict[str, Any]) -> None:
             raise ValueError(f"the recorded output file of {x['target_id']} is missing or changed")
         if x["figure_sha256"] is not None and (x["figure_sha256"] != digest or x["figure_source_relpath"] != path):
             raise ValueError(f"the figure of {x['target_id']} differs from the extracted artifact")
+        for log, recorded_digest in (x.get("operand_artifacts") or {}).items():  # logs that console operands read
+            rel = f"{base}/artifacts/run{repeat['run']}/{step}/{log}"
+            if rel not in hashes:
+                hashes[rel] = evidence.digest(pkg, rel)
+            if not hashes[rel] or hashes[rel] != recorded_digest or hashes[rel] != recorded[step]["artifacts"].get(log):
+                raise ValueError(f"the recorded log of {x['target_id']} is missing or changed")
 
 
 def _check_outputs(pkg: Package, entries: list[dict[str, Any]]) -> list[OutputResult]:
@@ -356,7 +365,8 @@ def _check_outputs(pkg: Package, entries: list[dict[str, Any]]) -> list[OutputRe
     if [o.id for o in outputs] != [x["target_id"] for x in rows]:
         raise ValueError(f"{RESULTS} doesn't hold the run's extractions")
     for o, x in zip(outputs, rows):
-        want = OutputResult(id=x["target_id"], value=x["value"], table=x["table"], file=o.file, unit=x["unit"], step=x["entrypoint"])
+        want = OutputResult(id=x["target_id"], value=x["value"], table=x["table"], interval=x.get("interval"), file=o.file, unit=x["unit"],
+                            step=x["entrypoint"])
         if o != want or (o.file is None) != (x["figure_sha256"] is None):
             raise ValueError(f"{RESULTS}: {o.id} is not the extracted value")
         if o.file is not None:
@@ -499,6 +509,8 @@ def _unverified(c: _Context, t: Target) -> tuple[str, str] | None:
     if x is None:
         return "artifact_missing", "The run extracted nothing for this target."
     if not x["ok"]:
+        if x["error_code"] == "insufficient_precision":
+            return "insufficient_precision", "A console value is printed to too few decimals to decide a condition of the predicate."
         # only the code: the detail, kept with the run, can quote the output
         return x["error_code"] or "unverified_extraction", "The extraction failed; the run's extraction record says why."
     if x["copied_from_workspace"]:
@@ -506,8 +518,8 @@ def _unverified(c: _Context, t: Target) -> tuple[str, str] | None:
     fingerprint = original_code.mapping_fingerprint(m)
     if not (m.mapping_fingerprint == x["mapping_fingerprint"] == fingerprint) or m.target_freeze_sha256 != c.frozen_sha:
         return "unverified_extraction", "The mapping is not the one the run used for these targets."
-    if m.kind in {"table_cells", "categorical_predicate"} and not (m.confirmed_by or "").strip():
-        return "unconfirmed_mapping", "A reviewer must confirm how the extracted cells support this target."
+    if m.kind in COMPOUND_KINDS and not (m.confirmed_by or "").strip():
+        return "unconfirmed_mapping", "A reviewer must confirm how the extracted values support this target."
     if (m.author == "llm" or m.outputs_seen) and not (m.confirmed_by or "").strip():
         return "unconfirmed_mapping", "The mapping was written by a model or with the outputs visible, and no one has confirmed it."
     row, out = c.rows.get(t.id), c.outputs.get(t.id)
@@ -515,6 +527,10 @@ def _unverified(c: _Context, t: Target) -> tuple[str, str] | None:
         return "missing", "The output holds no value."
     if t.type == "number" and _is_bound(out.value):
         return "bound_in_output", "The output gives a bound or an approximation, not a value."
+    if t.type == "number" and unit_ambiguous(t, out):
+        return "unparsable", row.note or "The output can't be compared."
+    if t.type == "number" and (problem := undecided(t, out, target_exponent(t))):
+        return "insufficient_precision", problem
     if row.status == "unparsable" and t.type != "table":
         return "unparsable", row.note or "The output can't be compared."
     return None
@@ -556,10 +572,38 @@ def _claim(c: _Context, t: Target, invalid: str | None) -> tuple[ClaimVerdict, D
     observed = None
     if x and x["ok"] and t.type in ("number", "categorical"):
         observed = x["raw_token"] if x["raw_token"] is not None else str(x["value"])
-    return ClaimVerdict(**base, status=d.status, reason=d.reason, match_basis=d.basis, bound_satisfied=bound and d.basis is not None, provenance=provenance,
+    derivation = _derivation(m, x)
+    suggestion = _suggestion(c, t, entrypoints) if d.status == "unverifiable_blocked" else None
+    reason = d.reason
+    if derivation and d.status != "unverifiable_blocked":
+        reason = f"{reason} Derived from the authors' output: {derivation}."
+    if suggestion:
+        reason = f"{reason} Suggested by the assistant, not reviewed: {suggestion.code} ({public_text(c.pkg, suggestion.detail)})."
+    return ClaimVerdict(**base, status=d.status, reason=reason, match_basis=d.basis, bound_satisfied=bound and d.basis is not None, provenance=provenance,
                         entrypoint=m.entrypoint if m else None, artifact_relpath=m.artifact_relpath if m else None,
                         artifact_sha256=x["artifact_sha256"] if x else None, copied_from_workspace=bool(x and x["copied_from_workspace"]),
-                        blocker_code=d.code, observed_raw=observed, deviation=row.deviation if row else None, figure_attestation=attestation), d
+                        blocker_code=d.code, observed_raw=observed, deviation=row.deviation if row else None, derivation=derivation,
+                        suggested_blocker=suggestion.code if suggestion else None, figure_attestation=attestation), d
+
+
+def _derivation(m, x: dict[str, Any] | None) -> str | None:
+    """How a derived value was computed, from the run's own extraction record."""
+    if m is None or m.kind != "derived_value" or not x or not x["ok"] or not x.get("operand_values"):
+        return None
+    (total, expression), = x["operand_values"]
+    known = f", known to lie in [{', '.join(x['interval'])}]" if x.get("interval") else ""
+    selector = DerivedValueSelector.model_validate(m.selector)
+    sources = ([f"cells of {m.artifact_relpath}"] if any(t.cell is not None for t in selector.terms) else []) + (
+        [f"console output in {', '.join(logs)}"] if (logs := console_artifacts(m)) else [])
+    return f"{expression} = {total} ({' and '.join(sources)}{known})"
+
+
+def _suggestion(c: _Context, t: Target, entrypoints: set[str]) -> Blocker | None:
+    """An assistant's suggested blocker that covers the claim. Only disclosed: it changes no tier."""
+    for b in c.spec.suggested_blockers if c.spec else []:
+        if _declared_covers(b, t.id, _upstream(c.spec, entrypoints)):
+            return b
+    return None
 
 
 def _read(read, errors: list[str]):
@@ -654,7 +698,9 @@ def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None) -> PackageVerdi
     return PackageVerdict(package_status=status, reason=reason, basis=found or VerdictBasis(compare_policy=CURRENT_POLICY, created_at=now()), total_targets=len(claims),
                           disabled_targets=frozen.disabled_targets if frozen else [], counts={s: count[s] for s in STATUSES},
                           figures_pending_visual=sum(v.blocker_code == "figure_pending_visual" for v in claims),
-                          provenance_counts=dict(Counter(v.provenance for v in claims if v.provenance)), blockers=blockers, confined=confined,
+                          provenance_counts=dict(Counter(v.provenance for v in claims if v.provenance)), blockers=blockers,
+                          suggested_blockers=[b.model_copy(update={"detail": public_text(pkg, b.detail)}) for b in spec.suggested_blockers] if spec else [],
+                          confined=confined,
                           claim_determinism_status=determinism, claims=claims)
 
 
