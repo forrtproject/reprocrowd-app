@@ -579,7 +579,7 @@ class ReportResult(BaseModel):
     verdict: str | None = Field(default=None, description="original code: path of verdict.json")
     package_status: PackageStatus | None = Field(default=None, description="original code: the fail-closed verdict, independent of the comparison's settings")
     claim_counts: dict[ClaimStatus, int] | None = Field(default=None, description="original code: targets per verdict status, not comparison counts")
-    provisional: str | None = Field(default=None, description="original code: path of provisional.json, the preliminary machine-confirmed layer (local only)")
+    provisional: str | None = Field(default=None, description="original code: path of provisional.json, the preliminary machine-confirmed layer; archived, deposited and submitted with the report, labelled as not reviewed by a person")
     provisional_status: PackageStatus | None = Field(default=None, description="original code: the preliminary status, counting a model's unconfirmed "
                                                      "mappings and suggested blockers; never certified")
     provisional_counts: dict[ClaimStatus, int] | None = Field(default=None, description="original code: targets per preliminary status")

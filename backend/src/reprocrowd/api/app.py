@@ -814,8 +814,9 @@ def approve_port(pkg: Pkg, entrypoint: str, body: M.PortApproval):
           summary="Accept a blocker the assistant suggested",
           description="Moves `suggested_blockers[index]` (counted from 0) to `blockers`, as declared by `accepted_by`. A declared blocker "
                       "stops the claims it covers at tier 2 of the verdict; only a code a person may declare can be accepted (422 `blocker_not_declarable`). "
-                      "Blockers change no run: the latest run stays current, and the "
-                      "report is regenerated to use the blocker. Refused with 409 `mapping_stale` if original_code.json is no "
+                      "Blockers change no run: the latest run stays current (unless an earlier version recorded it with the hash of the "
+                      "file's bytes), but the report made before is out of date; create it again with `PUT …/report`. "
+                      "Refused with 409 `mapping_stale` if original_code.json is no "
                       "longer the one reviewed (`expected_spec_sha256`).",
           responses=errors("track_mismatch", "not_found", "schema_invalid", "mapping_stale", "blocker_not_declarable", "job_running"))
 def accept_suggested_blocker(pkg: Pkg, index: int, body: M.BlockerAcceptance):

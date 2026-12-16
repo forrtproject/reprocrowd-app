@@ -392,7 +392,7 @@ def _write_original_code(pkg: Package, st: CompareSettings) -> dict[str, Any]:
         plan = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec))
     rows = [provenance.TargetNode(t.id, t.description, c.status, verdict.STATUS_LABEL[c.status]) for t, c in zip(targets, v.claims)]
     original = {"spec": spec, "status_label": verdict.STATUS_LABEL, "package_label": verdict.PACKAGE_LABEL, "claims": {c.target_id: c for c in v.claims},
-                "rows": {r.target: r for r in cmp.rows} if cmp else {}, 
+                "rows": {r.target: r for r in cmp.rows} if cmp else {}, "strict_tables": verdict.strict_table_text(pkg, targets, spec),
                 "ports": [e for e in spec.entrypoints if e.ported_from and e.port_approved_by] if spec else []}
     numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
     interp, interp_stale = _interpretation_context(pkg, cmp, v)
@@ -449,7 +449,7 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None, descr
             plan = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec)) if spec else AnalysisPlan(steps=[])
             rows = [provenance.TargetNode(t.id, t.description, c.status, verdict.STATUS_LABEL[c.status]) for t, c in zip(targets, v.claims)]
             original = {"spec": spec, "status_label": verdict.STATUS_LABEL, "package_label": verdict.PACKAGE_LABEL, "claims": {c.target_id: c for c in v.claims},
-                        "rows": {r.target: r for r in cmp.rows} if cmp else {},
+                        "rows": {r.target: r for r in cmp.rows} if cmp else {}, "strict_tables": verdict.strict_table_text(pkg, targets, spec),
                         "ports": [e for e in spec.entrypoints if e.ported_from and e.port_approved_by] if spec else []}
             numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
             prov = _provisional_context(pkg, v)  # in the shareable ZIP's report too, labelled as preliminary

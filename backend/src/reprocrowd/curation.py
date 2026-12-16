@@ -436,6 +436,8 @@ class Curation:
             return run
 
     def _from_llm(self, raw: Any, new_id: str, extraction: str, key_to_id: dict[str, str], ctx: Context) -> BaseModel:
+        if self.spec.kind == "targets":
+            raw = _sanitize_options(raw)
         it = self.spec.llm_item.model_validate(raw)
         data = it.model_dump(exclude={"refs", "key"}) | {"id": new_id, "refs": [{"extraction": extraction, "id": r} for r in it.refs]}
         if self.spec.kind == "targets":
@@ -459,6 +461,16 @@ class Curation:
         return "\n".join(rows) or "(no targets defined yet)"
 
 
+def _sanitize_options(raw: Any) -> Any:
+    """A model's item with ``options`` that aren't a list of strings left out, before the item is validated: a malformed
+    list of answers (a null or a number among them) drops the list, never the target."""
+    if isinstance(raw, dict) and raw.get("options") is not None:
+        opts = raw["options"]
+        if not (isinstance(opts, list) and all(isinstance(o, str) for o in opts)):
+            return raw | {"options": None}
+    return raw
+
+
 def _normalize_target(d: dict[str, Any]) -> dict[str, Any]:
     # TargetFields owns numeric normalization, including LLM strings and precision.
     if d["type"] != "number":
@@ -467,10 +479,10 @@ def _normalize_target(d: dict[str, Any]) -> dict[str, Any]:
         d["options"] = None
     elif d.get("options") is not None:
         # A model's list that isn't a valid set of answers is dropped, not the target: the answer is what matters.
-        opts = d["options"]
-        keys = [answer_key(o) for o in opts] if isinstance(opts, list) and all(isinstance(o, str) and o.strip() for o in opts) else []
+        opts = d["options"]  # a list of strings (_sanitize_options)
+        keys = [answer_key(o) for o in opts]
         if not (2 <= len(keys) <= 8 and len(set(keys)) == len(keys) and answer_key(d.get("expected")) in keys
-                and all(len(o.strip()) <= 200 for o in opts)):
+                and all(0 < len(o.strip()) <= 200 for o in opts)):
             d["options"] = None
     return d
 

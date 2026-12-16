@@ -355,12 +355,12 @@ def _from_zip(zipped: bytes) -> tuple[dict[str, Any], str]:
             if original:
                 if "verdict.json" not in members or z.getinfo("verdict.json").file_size > MAX_JSON:
                     raise Refused("the ZIP of an original-code package lacks a readable `verdict.json`")
-                raw = json.loads(z.read("verdict.json"))
+                raw = _json_member(z, "verdict.json")
                 verdict = _verdict(raw)
                 if "provisional.json" in members:
                     if z.getinfo("provisional.json").file_size > MAX_JSON:
                         raise Refused(f"`provisional.json` in the ZIP is over {MAX_JSON // 1024**2} MiB")
-                    provisional = provisional_summary(json.loads(z.read("provisional.json")), raw)
+                    provisional = provisional_summary(_json_member(z, "provisional.json"), raw)
                 if "comparison.json" not in members and verdict["package_status"] == "blocked":
                     read.remove("comparison.json")
             if any(z.getinfo(n).file_size > MAX_JSON for n in read):
@@ -393,6 +393,14 @@ def _from_zip(zipped: bytes) -> tuple[dict[str, Any], str]:
     if provisional is not None:
         summary["provisional"] = provisional
     return summary, code[0] if len(code) == 1 else ("none in this package" if not code else "per file, see `licenses.json`")
+
+
+def _json_member(z: zipfile.ZipFile, name: str) -> Any:
+    """A JSON file of the ZIP, refused with its own name if it can't be read, rather than as a missing comparison."""
+    try:
+        return json.loads(z.read(name))
+    except (KeyError, ValueError, zipfile.BadZipFile):
+        raise Refused(f"`{name}` in the ZIP isn't readable JSON")
 
 
 def _track(z: zipfile.ZipFile) -> Any:

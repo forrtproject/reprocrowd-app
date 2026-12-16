@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, get_args
 
 from . import attestations, evidence, original_code, repairs
-from .compare import _PERCENT, _as_percent, align_table, coarse_outcome, compare, not_produced_text, target_exponent, unbracket, undecided, unit_ambiguous
+from .compare import _PERCENT, _as_percent, align_table, coarse_outcome, compare, not_produced_text, nothing_compared, target_exponent, unbracket, undecided, unit_ambiguous
 from .curation import load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from .inputs import guess_role
@@ -221,6 +221,9 @@ def number_basis(t: Target, out: OutputResult) -> MatchBasis:
     return numeric_basis(printed.value, value, t.comparator or "=", exponent)
 
 
+NOTHING_COMPARED = "Every number the table prints is marked as not produced by the code, so none was compared."
+
+
 def table_facts(t: Target, out: OutputResult, layout: TableCellsSelector | None = None) -> tuple[str | None, str, MatchBasis | None, bool]:
     """(why cells are missing, row status, basis, whether a bound is satisfied), from the raw cells in the comparison's alignment."""
     exp, rep = t.expected, out.table or []
@@ -246,6 +249,8 @@ def table_facts(t: Target, out: OutputResult, layout: TableCellsSelector | None 
                 p = parse_printed(cell.printed, cell.comparator)
                 numeric.append(numeric_basis(p.value, reproduced_decimal(raw), p.comparator or "=", cell.quantum))
     bound = "bound_satisfied" in numeric
+    if nothing_compared(cells):
+        return NOTHING_COMPARED, "missing", None, False
     if missing or not (numeric or texts or wrong):
         return "Cells of the table are missing or can't be read as values.", "missing", None, False
     if wrong:
@@ -544,6 +549,8 @@ def _unverified(c: _Context, t: Target) -> tuple[str, str] | None:
     elif (m.author == "llm" or m.outputs_seen) and not (m.confirmed_by or "").strip():
         return "unconfirmed_mapping", "The mapping was written by a model or with the outputs visible, and no one has confirmed it."
     row, out = c.rows.get(t.id), c.outputs.get(t.id)
+    if t.type == "table" and row is not None and out is not None and row.status == "missing" and row.cells and nothing_compared(row.cells):
+        return "missing", NOTHING_COMPARED
     if row is None or out is None or row.status == "missing":
         return "missing", "The output holds no value."
     if t.type == "number" and _is_bound(out.value):
@@ -768,6 +775,18 @@ def _provisional(pkg: Package, official: PackageVerdict | None = None) -> Provis
                               person_confirmed=confirmations.count("person"), machine_mappings=[m.target_id for m in mappings],
                               machine_exclusions=exclusions, machine_blockers=blockers,
                               claims=claims)
+
+
+def strict_table_text(pkg: Package, targets: list[Target], spec: OriginalCodeSpec | None) -> dict[str, str]:
+    """Each table target's cell tally as the verdict compares it (reported rounding, no tolerance), for the report's Observed
+    column; the exploratory comparison's own tally depends on the report's settings. Empty without results."""
+    if not any(t.type == "table" for t in targets) or not pkg.path(RESULTS).is_file():
+        return {}
+    try:
+        rows = compare(targets, pkg.read_json(RESULTS), _STRICT, root=pkg.root, table_layouts=original_code.table_layouts(spec)).rows
+    except (OSError, ValueError):
+        return {}
+    return {r.target: r.reproduced_text for r in rows if r.type == "table"}
 
 
 # ---------- the recorded verdict ----------

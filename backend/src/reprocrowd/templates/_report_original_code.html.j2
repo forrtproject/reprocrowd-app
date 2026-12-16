@@ -46,9 +46,9 @@ part "summary" (the verdict, before the interpretive assessment) and part "body"
 {% if P %}{% set pc = P.claims|selectattr("confirmation", "equalto", "machine")|list %}<h3>Preliminary, machine-confirmed ({{ pc|length }})</h3>
 <p class="src-note">Not checked officially until a person confirms them; shown with their <a href="#preliminary">preliminary</a> status. Their official status is listed under “Not checked” below.</p>
 <div class="tw"><table class="prelim-table"><thead><tr><th>ID</th><th>Result</th><th class="n">Reported</th><th class="n">Observed</th><th>Preliminary</th></tr></thead><tbody>
-{% for c in pc %}{% set t = targets[c.target_id] %}{% set r = original.rows.get(c.target_id) %}
+{% for c in pc %}{% set t = targets[c.target_id] %}
 <tr><td class="id"><a href="#target-{{ t.id }}">{{ t.id }}</a>{% if c.external_id %}<span class="raw">{{ c.external_id }}</span>{% endif %}</td><td>{{ t.description }}</td>
-<td class="n">{{ reported(t) }}</td><td class="n">{{ c.observed_raw or (r.reproduced_text if r and t.type == "table" else "") }}</td>
+<td class="n">{{ reported(t) }}</td><td class="n">{{ c.observed_raw or original.strict_tables.get(c.target_id, "") }}</td>
 <td><span class="st st-{{ c.status }}">{{ original.status_label[c.status] }}</span> {{ who(c.confirmation) }}<span class="why">{% if c.status == "unverifiable_blocked" and "counted as accepted" in c.reason %}{{ words(c.blocker_code)|capitalize }}: a blocker the assistant suggested, counted as accepted (see Suggested blockers).{% else %}{{ c.reason|plain_reason }}{% endif %}</span></td></tr>
 {% endfor %}</tbody></table></div>{% endif %}
 {% for heading, cs in [("Checked against the authors' output", checked_claims), ("Figures", figure_claims)] if cs %}<h3>{{ heading }} ({{ cs|length }})</h3>
@@ -56,7 +56,7 @@ part "summary" (the verdict, before the interpretive assessment) and part "body"
 {% for c in cs %}{% set t = targets[c.target_id] %}
 <tr id="target-{{ t.id }}"><td class="id">{{ t.id }}{% if c.external_id %}<span class="raw">{{ c.external_id }}</span>{% endif %}</td>
 <td>{{ t.description }}{{ rm.trace(t.id, "Entrypoints") }}</td>
-{% set r = original.rows.get(c.target_id) %}<td class="n">{{ reported(t) }}</td><td class="n">{{ c.observed_raw or (r.reproduced_text if r and t.type == "table" else "") }}</td><td class="n hide-sm">{{ "%.2f%%"|format(c.deviation) if c.deviation is not none else "" }}</td>
+<td class="n">{{ reported(t) }}</td><td class="n">{{ c.observed_raw or original.strict_tables.get(c.target_id, "") }}</td><td class="n hide-sm">{{ "%.2f%%"|format(c.deviation) if c.deviation is not none else "" }}</td>
 <td><span class="st st-{{ c.status }}">{{ original.status_label[c.status] }}</span> {{ who(conf[c.target_id].confirmation if c.target_id in conf else none) }}<span class="why">{{ c.reason|plain_reason }}</span>{% if c.match_basis or c.provenance %}<span class="why">{% if c.match_basis %}Match basis: {{ "text ignoring case and extra whitespace" if c.match_basis == "categorical_exact" else words(c.match_basis) }}{% if c.bound_satisfied and c.match_basis != "bound_satisfied" %} (with bounds){% endif %}{% endif %}{{ " · " if c.match_basis and c.provenance }}{% if c.provenance %}{{ words(c.provenance) }}{% endif %}</span>{% endif %}</td>
 <td class="hide-sm">{% if c.entrypoint %}<code>{{ c.entrypoint }}</code> · <code>{{ c.artifact_relpath }}</code>{% endif %}{% if c.artifact_sha256 %}<span class="raw hash" title="{{ c.artifact_sha256 }}">{{ c.artifact_sha256|shorthash }}…</span>{% endif %}{% if c.copied_from_workspace %}<span class="why warn">copied from the workspace</span>{% endif %}</td></tr>
 {% if t.id in figures %}{% set f = figures[t.id] %}{% set cap %}{% if c.figure_attestation %}: {{ c.figure_attestation.verdict }}, attested by {{ c.figure_attestation.attested_by }} on {{ c.figure_attestation.attested_at|shortdate }}{% if c.figure_attestation.note %} ({{ c.figure_attestation.note }}){% endif %}{% endif %}{% endset %}

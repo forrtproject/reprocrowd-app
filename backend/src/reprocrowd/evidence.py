@@ -18,7 +18,8 @@ def digest(pkg: Package, path: str) -> str | None:
 
 
 #: Fields of original_code.json that change no run: blockers say why claims can't be checked, and the verdict reads the
-#: current ones. Editing, accepting or dismissing them leaves the run current (the report still goes stale).
+#: current ones. Editing, accepting or dismissing them leaves the run current (the report still goes stale), unless the run
+#: was recorded with the hash of the file's bytes (before launch hashes existed): any change to the bytes makes that run stale.
 NOT_LAUNCHED = ("blockers", "suggested_blockers")
 
 

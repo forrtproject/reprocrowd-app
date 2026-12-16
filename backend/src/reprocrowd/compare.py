@@ -285,6 +285,26 @@ def _fmt_decimal(x: Decimal) -> str:
         return format(x.normalize(), "f")
 
 
+def prints_number(text: str) -> bool:
+    """Whether a manuscript cell prints a number, as the cell comparison reads it ("0.52", "(0.07)", "< .001")."""
+    token = str(text).strip()
+    if _bracketed_number(token):
+        return True
+    try:
+        parse_printed(token)
+    except (ValueError, InvalidOperation):
+        return False
+    return True
+
+
+def nothing_compared(cells: list[list[Cell]]) -> bool:
+    """The table prints numbers, and every one of them is marked as not produced by the code: no number was compared, so
+    matching labels and headers alone can't make the table match."""
+    flat = [c for row in cells for c in row]
+    return (not any(c.printed is not None and c.status != "not_produced" for c in flat)
+            and any(c.status == "not_produced" and prints_number(c.expected) for c in flat))
+
+
 def not_produced_text(absent: int, cells: int) -> str:
     """'2 of 30 cells not produced by the code'."""
     return f"{absent} of {cells} cell{'' if cells == 1 else 's'} not produced by the code"
@@ -320,7 +340,9 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
                                              for row in cells for c in row):
             base["note"] = f"{base['note']}; {_APPROX_NOTE}" if base["note"] else _APPROX_NOTE
         absent = flat.count("not_produced")
-        if "unparsable" in flat:
+        if nothing_compared(cells):
+            status = "missing"
+        elif "unparsable" in flat:
             status = "unparsable"
             base["note"] = f"{out.note} {_BOUND_NOTE}" if out.note else _BOUND_NOTE
         else:

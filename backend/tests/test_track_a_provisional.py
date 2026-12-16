@@ -86,6 +86,38 @@ def test_a_table_verifies_without_the_cells_the_code_doesnt_produce(confined, pk
     assert "2 of 3 numeric cells match across 2 tables; 1 cell not produced by the code" in html
 
 
+def test_a_tables_observed_cell_shows_the_verdicts_strict_tally(confined, pkg_a, tmp_path):
+    # 0.534 prints as 0.53 at the paper's precision (the verdict), but not at 3 decimals (the report's exploratory setting)
+    m = mapping(kind="table_cells", artifact_relpath="t.csv", selector=layout(not_produced=[N_ROW]), confirmed_by="LW")
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(t__csv="term,M1\nb,0.534\n")}, entrypoints=[py()], mappings=[m],
+                       targets=[table_target()])
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    assert claim(verdict_of(confined, url))["status"] == "verified_within_rounding"
+    report(confined, url, rounding=3, threshold=5)
+    html = pkg_a.path("report.html").read_text()
+    row = html[html.index('<tr id="target-T001">'):]
+    row = row[:row.index("</tr>")]
+    assert "1/1 numeric cells match; 1 of 2 cells not produced by the code" in row and "0/1" not in row
+    assert "0/1 numeric cells match" in html  # the exploratory comparison keeps its own tally, in its own section
+
+
+def test_a_table_whose_numbers_are_all_left_out_compares_nothing(confined, pkg_a, tmp_path):
+    # only the row label "b" is mapped; both numbers (and the label N) are marked as not produced, so no number is compared
+    labels_only = layout(omit_row_labels=False, row_labels=False, cells=[[{"row": 1, "col": "term"}, None], [None, None]],
+                         not_produced=[N_ROW | {"row": 0, "col": 1}, N_ROW | {"col": 0}, N_ROW | {"col": 1}])
+    t = Target.model_validate({"id": "T001", **table_target()})
+    row = compare_target(t, OutputResult(id="T001", table=[["b", None], [None, None]]), CompareSettings(rounding="reported", threshold=0),
+                         table_layout=TableCellsSelector.model_validate(labels_only))
+    assert (row.status, row.matched, row.total, row.not_produced) == ("missing", 0, 0, 3)
+    m = mapping(kind="table_cells", artifact_relpath="t.csv", selector=labels_only, confirmed_by="LW")
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(t__csv=CSV)}, entrypoints=[py()], mappings=[m], targets=[table_target()])
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    for v in (verdict_of(confined, url), confined.get(url + "/verdict/provisional").json()):
+        c = claim(v)
+        assert (c["status"], c["blocker_code"]) == ("unverifiable_blocked", "missing") and "none was compared" in c["reason"], c
+        assert v["package_status"] != "reproduced_original"
+
+
 # ---------- console predicates ----------
 
 
@@ -181,6 +213,14 @@ def test_the_preliminary_layer_is_archived_and_labelled(confined, pkg_a, tmp_pat
                                       "machine_confirmed": 4, "person_confirmed": 1}
     line = pilot_copy.summary_line(summary)
     assert "verdict **partial_reproduction**" in line and "Preliminary, machine-confirmed — not reviewed by a person:** **failed_reproduction**" in line
+    # a malformed provisional.json or verdict.json is refused by its own name, not as a missing comparison
+    for name in ("provisional.json", "verdict.json"):
+        broken = io.BytesIO()
+        with zipfile.ZipFile(broken, "w") as out:
+            for info in z.infolist():
+                out.writestr(info.filename, b"{not json" if info.filename == name else z.read(info))
+        with pytest.raises(pilot_copy.Refused, match=f"`{name}` in the ZIP isn't readable JSON"):
+            pilot_copy._from_zip(broken.getvalue())
     # a provisional.json that isn't the report's is out of date: the ZIP can't be made from it
     prov = json.loads(pkg_a.path("provisional.json").read_text())
     pkg_a.path("provisional.json").write_text(json.dumps(prov | {"machine_confirmed": 3}))
