@@ -670,7 +670,7 @@ def test_a_damaged_zip_is_refused_not_a_failed_action(monkeypatch):
     raw[start + 9:start + 41] = b"\xff" * 32  # past the 4-byte ZIP header and the 5 bytes of LZMA properties
     with pytest.raises(Refused, match="in the ZIP isn't stored or deflated"):
         _from_zip(bytes(raw))
-    # BZIP2 and LZMA aren't bounded by a capped read: 100 MiB of spaces packs into a few hundred bytes, refused unread
+    # BZIP2 and LZMA aren't bounded by a capped read: 100 MiB of spaces packs into about 240 bytes (BZIP2) or 15 KB (LZMA), refused unread
     for method in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
