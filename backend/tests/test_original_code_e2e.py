@@ -975,6 +975,26 @@ def test_the_preliminary_status_keeps_what_the_official_one_says_about_the_packa
             pytest.fail(f"{status} -> {preliminary_status}: {preliminary}")
 
 
+def test_a_machine_label_needs_a_claim_the_models_mapping_decided():
+    from reprocrowd.pilot_copy import NO_TARGET_VERIFIED, Refused, _from_zip
+    unconfirmed = {"status": "unverifiable_blocked", "blocker_code": "unconfirmed_mapping"}
+    def pair(claim, official=unconfirmed):
+        return verdict_pair([official], [claim], "inconclusive", "reproduced_original" if claim["status"] == "verified" else "inconclusive", NO_TARGET_VERIFIED)
+    # counted, the mapping found no value to compare: it decided the claim, which keeps its label
+    assert _from_zip(pair({"status": "unverifiable_blocked", "blocker_code": "missing", "confirmation": "machine"}))[0]["provisional"]["machine_confirmed"] == 1
+    figure = unconfirmed | {"type": "figure"}
+    for claim, official in (
+        ({**unconfirmed, "confirmation": "machine"}, unconfirmed),  # still awaiting a person's confirmation
+        ({"type": "figure", "status": "unverifiable_blocked", "blocker_code": "figure_pending_visual", "confirmation": "machine"}, figure),  # awaiting attestation
+        ({"status": "unverifiable_blocked", "blocker_code": "no_mapping", "confirmation": "machine"}, unconfirmed),  # stopped before the mapping
+        ({"status": "verified", "blocker_code": "missing", "match_basis": "exact", "confirmation": "machine"}, unconfirmed)):  # a code on a decided claim
+        with pytest.raises(Refused, match="claim `T001` of the archived `provisional.json` differs"):
+            _from_zip(pair(claim, official))
+    # awaiting attestation, unlabelled, is accepted (no one stands behind it)
+    unlabelled = {"type": "figure", "status": "unverifiable_blocked", "blocker_code": "figure_pending_visual"}
+    assert "provisional" not in _from_zip(pair(unlabelled, figure))[0]
+
+
 def test_the_actions_package_rules_are_the_apps():
     """pilot_copy._implied mirrors verdict.decide_package for a package that ran completely, and knows its reason when no target verified."""
     import itertools

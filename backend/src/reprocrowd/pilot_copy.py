@@ -78,6 +78,12 @@ NO_TARGET_VERIFIED = "No target could be verified."
 DECLARABLE = ("private_data", "license_restricted", "missing_input", "inaccessible_output", "not_computed_by_code")
 #: What a model's unconfirmed mapping may change in a preliminary claim: how it is decided, never the facts of the run.
 DECIDED = {"status", "reason", "match_basis", "bound_satisfied", "blocker_code", "suggested_blocker", "figure_attestation"}
+#: Where a claim stops once the run's value was extracted by the mapping a person confirmed (or, provisionally, counted) but
+#: can't be compared: verdict._unverified_value, the table check of verdict._claim and decide_claim's later tier-3 rules.
+#: Every other code of a blocked claim (unconfirmed_mapping, figure_pending_visual, and the stops before the mapping is
+#: reached) means the mapping didn't decide it.
+AFTER_CONFIRMATION = ("missing", "bound_in_output", "unparsable", "insufficient_precision", "incomplete_table_extraction", "provenance_unknown",
+                      "unverified_extraction")
 #: Provenance a verified claim may have, by what a package that holds only claims up to it may be called.
 VERBATIM, TECHNICAL, CORRECTED = ("unmodified_author_code",), ("technical_adaptation",), ("code_correction", "translated")
 MAINTAINERS = ("OWNER", "MEMBER", "COLLABORATOR")
@@ -524,15 +530,17 @@ def _as_official(c: dict[str, Any], official: dict[str, Any]) -> bool:
     """Whether a preliminary claim may stand next to the official claim on its target. It is the official claim (but for its
     ``confirmation``) unless the official claim stopped at
     - a model's mapping no person confirmed (``unconfirmed_mapping``): counted, labelled machine, it may decide the claim
-      differently (DECIDED), but not the facts of the run; or, for a figure, it may leave the claim awaiting a person's
-      attestation (``figure_pending_visual``), which no one stands behind;
+      differently (DECIDED), but not the facts of the run, and a claim it decided either has a status of its own or stops
+      at a value that can't be compared (AFTER_CONFIRMATION); or, for a figure, it may leave the claim awaiting a person's
+      attestation (``figure_pending_visual``), unlabelled, as no one stands behind it;
     - a target without a mapping (``no_mapping``) that a suggested blocker covers: counted as accepted, labelled machine, the
       claim is blocked by that suggestion, which must be one a person could declare."""
     differ = {k for k in (set(c) | set(official)) - {"confirmation"} if c.get(k) != official.get(k)}
     machine = c.get("confirmation") == "machine"
     if official.get("status") == "unverifiable_blocked" and official.get("blocker_code") == "unconfirmed_mapping":
-        if machine:
-            return differ <= DECIDED
+        if machine:  # the model's mapping decided it: past the confirmation step, so not stopped before or at it
+            code = c.get("blocker_code")
+            return differ <= DECIDED and (code in AFTER_CONFIRMATION if c.get("status") == "unverifiable_blocked" else code is None)
         return c.get("confirmation") is None and (not differ or (
             differ <= {"reason", "blocker_code"} and c.get("type") == "figure" and c.get("blocker_code") == "figure_pending_visual"))
     suggested = official.get("suggested_blocker")
