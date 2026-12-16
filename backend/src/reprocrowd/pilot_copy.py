@@ -17,8 +17,9 @@ Before anything is copied:
   JSON file is read from the ZIP only up to MAX_JSON bytes unpacked, and one that can't be read is refused, not a crash;
 - a ZIP of an original-code package (track in its datapackage.json) also holds verdict.json, whose status follows from its
   claims; only a blocked one may lack comparison.json. A provisional.json next to it (the preliminary verdict, which counts
-  a model's unconfirmed mappings and suggested blockers) is checked the same way and against verdict.json, claim by claim:
-  a claim may differ from the official one only where a model's unconfirmed mapping or a suggested blocker for an unmapped
+  a model's unconfirmed mappings and suggested blockers) is checked the same way and against verdict.json: its status may
+  differ only as the claims do, never past a fact about the package that kept the official one from a positive status; a
+  claim may differ from the official one only where a model's unconfirmed mapping or a suggested blocker for an unmapped
   target decided it, labelled machine (or a model-mapped figure awaits a person's attestation); a run whose
   preliminary result rests on such machine-confirmed claims carries it, labelled, in the notes, and its issue is labelled
   machine-confirmed while it is the latest run.
@@ -69,8 +70,10 @@ VERDICT_POLICY = "reprocrowd-verdict/1"
 PROVISIONAL_POLICY = "reprocrowd-provisional/1"
 MACHINE_LABEL = "machine-confirmed"
 CLAIM_STATUSES = ("verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification")
-PACKAGE_STATUSES = ("reproduced_original", "reproduced_with_technical_adaptations", "reproduced_with_code_corrections", "partial_reproduction",
-                    "blocked", "failed_reproduction", "inconclusive", "stale_or_invalid")
+POSITIVE = ("reproduced_original", "reproduced_with_technical_adaptations", "reproduced_with_code_corrections", "partial_reproduction")
+PACKAGE_STATUSES = (*POSITIVE, "blocked", "failed_reproduction", "inconclusive", "stale_or_invalid")
+#: verdict.decide_package's reason for a package that ran completely, confined and repeatably, with no verified claim.
+NO_TARGET_VERIFIED = "No target could be verified."
 #: Blockers a person can declare: the only suggested blockers the preliminary verdict counts as accepted.
 DECLARABLE = ("private_data", "license_restricted", "missing_input", "inaccessible_output", "not_computed_by_code")
 #: What a model's unconfirmed mapping may change in a preliminary claim: how it is decided, never the facts of the run.
@@ -432,17 +435,54 @@ def _follows(v: dict[str, Any], run: dict[str, Any]) -> bool:
             and type(v.get("total_targets")) is int and v["total_targets"] == len(claims)
             and all(counts[s] == sum(c["status"] == s for c in claims) for s in CLAIM_STATUSES)):
         return False
-    status, verified = v["package_status"], [c for c in claims if c["status"] in ("verified", "verified_within_rounding")]
-    adapted = any(c.get("provenance") in TECHNICAL for c in verified)
-    corrected = any(c.get("provenance") in CORRECTED for c in verified)
-    positive = (verified and run.get("confined") is True and run.get("claim_determinism_status") == "identical" and not counts["failed_verification"]
-                and all(c.get("provenance") in VERBATIM + TECHNICAL + CORRECTED for c in verified))
-    every = len(verified) == len(claims)
-    return bool({"reproduced_original": positive and every and not adapted and not corrected,
-                 "reproduced_with_technical_adaptations": positive and every and adapted and not corrected,
-                 "reproduced_with_code_corrections": positive and every and corrected,
-                 "partial_reproduction": positive and not every, "failed_reproduction": counts["failed_verification"] > 0}.get(
-                     status, not verified and not counts["failed_verification"] if status in ("blocked", "stale_or_invalid") else not counts["failed_verification"]))
+    status = v["package_status"]
+    stale = [c.get("blocker_code") == "stale_or_invalid" for c in claims]
+    if status == "stale_or_invalid" or any(stale):  # a problem with the package stops every claim at tier 1, and only it does
+        return status == "stale_or_invalid" and all(stale) and all(c["status"] == "unverifiable_blocked" for c in claims)
+    if status == "blocked":  # a blocker on every target (or no code to run, which a submitted run can't have)
+        return bool(claims) and all(c["status"] == "unverifiable_blocked" for c in claims)
+    implied = _implied(v, run)
+    if status == "inconclusive":  # facts verdict.json records only in its reason (no run, an incomplete run) make any package so
+        return implied != "failed_reproduction"
+    return status == implied
+
+
+def _implied(v: dict[str, Any], run: dict[str, Any]) -> str:
+    """The status verdict.decide_package gives a package that ran (completely) on these claims, from its rule on failed claims
+    on, with the confinement and repeatability of ``run``: what the claims imply when no fact verdict.json records only in its
+    reason decides it."""
+    claims = v["claims"]
+    verified = [c for c in claims if c["status"] in ("verified", "verified_within_rounding")]
+    if v["counts"]["failed_verification"]:
+        return "failed_reproduction"
+    if not (verified and run.get("confined") is True and run.get("claim_determinism_status") == "identical"
+            and all(c.get("provenance") in VERBATIM + TECHNICAL + CORRECTED for c in verified)):
+        return "inconclusive"
+    if len(verified) < len(claims):
+        return "partial_reproduction"
+    if any(c.get("provenance") in CORRECTED for c in verified):
+        return "reproduced_with_code_corrections"
+    return "reproduced_with_technical_adaptations" if any(c.get("provenance") in TECHNICAL for c in verified) else "reproduced_original"
+
+
+def _status_as_official(p: dict[str, Any], v: dict[str, Any]) -> bool:
+    """Whether the preliminary status differs from the official one only as their claims do. Both are computed on the same
+    package and run, so every fact about them is shared: a validation problem, the code, the run and whether it completed,
+    confinement and repeatability. Only claims the model decided differ."""
+    ps, vs = p["package_status"], v["package_status"]
+    same_claims = all(_without_confirmation(c) == o for c, o in zip(p["claims"], v["claims"]))
+    if vs in ("stale_or_invalid", "blocked", "failed_reproduction") or ps == "stale_or_invalid" or same_claims:
+        return ps == vs
+    if vs in POSITIVE:  # nothing but its claims decided the official status: so the claims alone decide the preliminary one
+        return ps == _implied(p, v)
+    if v.get("reason") == NO_TARGET_VERIFIED and not any(c["status"] in ("verified", "verified_within_rounding") for c in v["claims"]):
+        # inconclusive only because no claim verified: the preliminary claims decide it (blocked if a blocker covers each)
+        return ps in (_implied(p, v), "blocked")
+    return ps not in POSITIVE  # inconclusive for a fact the claims don't show (an incomplete run): the preliminary one is too
+
+
+def _without_confirmation(c: dict[str, Any]) -> dict[str, Any]:
+    return {k: x for k, x in c.items() if k != "confirmation"}
 
 
 def _verdict(v: Any) -> dict[str, Any]:
@@ -461,7 +501,7 @@ def provisional_summary(p: Any, v: dict[str, Any]) -> dict[str, Any] | None:
     claims = p.get("claims") if isinstance(p, dict) else None
     ok = (isinstance(claims, list) and p.get("policy") == PROVISIONAL_POLICY and _follows(p, v)
           and p.get("official_status") == v.get("package_status") and p.get("basis") == v.get("basis")
-          and [c.get("target_id") for c in claims] == [c.get("target_id") for c in v["claims"]]
+          and [c.get("target_id") for c in claims] == [c.get("target_id") for c in v["claims"]] and _status_as_official(p, v)
           and all(c.get("confirmation") in ("person", "machine", None) for c in claims)
           and all(type(p.get(f"{who}_confirmed")) is int and p[f"{who}_confirmed"] == sum(c.get("confirmation") == who for c in claims)
                   for who in ("machine", "person")))

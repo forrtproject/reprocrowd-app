@@ -881,7 +881,8 @@ def pilot_zip(track="original_code", v=None, comparison=True, extra=None):
 def test_the_action_checks_the_preliminary_verdict_against_the_official_one():
     from reprocrowd.pilot_copy import Refused, _from_zip, summary_line
     statuses = ("verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification")
-    official = {"package_status": "inconclusive", "counts": {s: int(s == "unverifiable_blocked") for s in statuses}, "basis": {"run": "j1"},
+    official = {"package_status": "inconclusive", "reason": "No target could be verified.", "counts": {s: int(s == "unverifiable_blocked") for s in statuses},
+                "basis": {"run": "j1"},
                 "claims": [{"target_id": "T001", "status": "unverifiable_blocked", "blocker_code": "unconfirmed_mapping", "provenance": "unmodified_author_code"}]}
     prov = {"policy": "reprocrowd-provisional/1", "track": "original_code", "package_status": "reproduced_original", "official_status": "inconclusive",
             "basis": {"run": "j1"}, "total_targets": 1, "counts": {s: int(s == "verified") for s in statuses}, "machine_confirmed": 1, "person_confirmed": 0,
@@ -910,6 +911,89 @@ def test_the_action_checks_the_preliminary_verdict_against_the_official_one():
         odd = unmapped | {"claims": [unmapped["claims"][0] | {"suggested_blocker": code}]}
         with pytest.raises(Refused, match="claim `T001` of the archived `provisional.json` differs"):
             _from_zip(pilot_zip(v=odd, extra={"provisional.json": suggested}))
+
+
+STATUSES = ("verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification")
+
+
+def verdict_pair(official, preliminary, status, preliminary_status, reason=""):
+    """A ZIP with this verdict.json and provisional.json, their counts and totals following from their claims (T001, T002, …)."""
+    def numbered(claims):
+        return [{"target_id": f"T{i + 1:03}", "provenance": "unmodified_author_code"} | c for i, c in enumerate(claims)]
+    official, preliminary = numbered(official), numbered(preliminary)
+    def counts(claims):
+        return {s: sum(c["status"] == s for c in claims) for s in STATUSES}
+    v = {"package_status": status, "reason": reason, "total_targets": len(official), "counts": counts(official), "claims": official}
+    p = {"policy": "reprocrowd-provisional/1", "track": "original_code", "package_status": preliminary_status, "official_status": status,
+         "basis": {"run": "j1"}, "total_targets": len(preliminary), "counts": counts(preliminary), "claims": preliminary,
+         "machine_confirmed": sum(c.get("confirmation") == "machine" for c in preliminary),
+         "person_confirmed": sum(c.get("confirmation") == "person" for c in preliminary)}
+    return pilot_zip(v=v, extra={"provisional.json": p})
+
+
+def test_the_preliminary_status_keeps_what_the_official_one_says_about_the_package():
+    """Both verdicts are computed on the same package and run: a fact about them that kept the official verdict from a positive
+    status (a problem with the package, an incomplete run) holds for the preliminary one too. Only the claims differ."""
+    from reprocrowd.pilot_copy import NO_TARGET_VERIFIED, Refused, _from_zip
+    ok, person = {"status": "verified", "match_basis": "exact"}, {"status": "verified", "match_basis": "exact", "confirmation": "person"}
+    unconfirmed = {"status": "unverifiable_blocked", "blocker_code": "unconfirmed_mapping"}
+    machine_ok = ok | {"confirmation": "machine"}
+    machine_failed = {"status": "failed_verification", "confirmation": "machine"}
+    stale = {"status": "unverifiable_blocked", "blocker_code": "stale_or_invalid"}
+    declared = {"status": "unverifiable_blocked", "blocker_code": "private_data"}
+    incomplete = "Required entrypoint a did not run in run 2."
+    accepted = [  # (official claims, preliminary claims, official status, preliminary status, official reason)
+        ([ok, unconfirmed], [person, machine_ok], "partial_reproduction", "reproduced_original", ""),
+        ([ok, unconfirmed], [person, machine_failed], "partial_reproduction", "failed_reproduction", ""),
+        ([unconfirmed], [machine_ok], "inconclusive", "reproduced_original", NO_TARGET_VERIFIED),
+        ([unconfirmed, unconfirmed], [machine_ok, unconfirmed], "inconclusive", "partial_reproduction", NO_TARGET_VERIFIED),
+        ([ok, unconfirmed], [person, machine_ok], "inconclusive", "inconclusive", incomplete),  # the run is incomplete: still
+        ([unconfirmed], [machine_ok], "inconclusive", "inconclusive", incomplete),
+        ([unconfirmed], [machine_failed], "inconclusive", "failed_reproduction", incomplete),  # a failed claim comes first
+    ]
+    for official, preliminary, status, preliminary_status, reason in accepted:
+        assert _from_zip(verdict_pair(official, preliminary, status, preliminary_status, reason))[0]["provisional"]["package_status"] == preliminary_status
+    refused = [
+        # a required entrypoint failed: the official claims would be partial, so the package is inconclusive for a fact
+        # verdict.json doesn't record as a claim, and the preliminary verdict can't step past it
+        ([ok, unconfirmed], [person, machine_ok], "inconclusive", "reproduced_original", incomplete),
+        ([ok, unconfirmed], [person, machine_ok], "inconclusive", "partial_reproduction", incomplete),
+        ([unconfirmed], [machine_ok], "inconclusive", "reproduced_original", incomplete),  # no claim verified officially, either
+        ([ok, unconfirmed], [person, unconfirmed], "inconclusive", "partial_reproduction", incomplete),  # the same claims, another status
+        ([ok, unconfirmed], [person, machine_ok], "partial_reproduction", "inconclusive", ""),  # nothing else stops it
+        ([ok, unconfirmed], [person, machine_ok], "partial_reproduction", "partial_reproduction", ""),  # every claim verified
+        ([unconfirmed], [machine_ok], "stale_or_invalid", "reproduced_original", ""),  # stale stays stale ...
+        ([stale], [stale], "stale_or_invalid", "inconclusive", ""),
+        ([stale], [stale], "inconclusive", "inconclusive", ""),  # ... and only a stale package stops a claim at tier 1
+        ([declared], [declared], "blocked", "inconclusive", ""),
+        ([declared, {"status": "different_specification"}], [declared, {"status": "different_specification"}], "blocked", "blocked", ""),
+        ([], [], "blocked", "blocked", ""),
+    ]
+    for official, preliminary, status, preliminary_status, reason in refused:
+        with pytest.raises(Refused):
+            _from_zip(verdict_pair(official, preliminary, status, preliminary_status, reason))
+            pytest.fail(f"{status} -> {preliminary_status}: {preliminary}")
+
+
+def test_the_actions_package_rules_are_the_apps():
+    """pilot_copy._implied mirrors verdict.decide_package for a package that ran completely, and knows its reason when no target verified."""
+    import itertools
+
+    from reprocrowd import pilot_copy, verdict
+    provenances = ("unmodified_author_code", "technical_adaptation", "code_correction", "translated", "reconstructed")
+    for n in (1, 2):
+        for claims in itertools.product(itertools.product(STATUSES, provenances), repeat=n):
+            for confined, determinism in itertools.product((True, False), ("identical", "different")):
+                good = [p for s, p in claims if s in ("verified", "verified_within_rounding")]
+                status, _ = verdict.decide_package(verdict.PackageFacts(
+                    total=n, verified=sum(s == "verified" for s, _ in claims), rounded=sum(s == "verified_within_rounding" for s, _ in claims),
+                    different=sum(s == "different_specification" for s, _ in claims), unverifiable=sum(s == "unverifiable_blocked" for s, _ in claims),
+                    failed=sum(s == "failed_verification" for s, _ in claims), confined=confined, determinism=determinism,
+                    compat="technical_adaptation" in good, other_provenance=any(p == "reconstructed" for p in good),
+                    documented=any(p in ("code_correction", "translated") for p in good)))
+                v = {"claims": [{"status": s, "provenance": p} for s, p in claims], "counts": {s: sum(c == s for c, _ in claims) for s in STATUSES}}
+                assert pilot_copy._implied(v, {"confined": confined, "claim_determinism_status": determinism}) == status, (claims, confined, determinism)
+    assert verdict.decide_package(verdict.PackageFacts(total=1, unverifiable=1)) == ("inconclusive", pilot_copy.NO_TARGET_VERIFIED)
 
 
 def test_the_action_reads_track_and_verdict_from_the_zip():
