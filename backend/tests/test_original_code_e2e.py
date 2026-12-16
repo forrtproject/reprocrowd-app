@@ -860,7 +860,8 @@ def pilot_zip(track="original_code", v=None, comparison=True, extra=None):
     statuses = ("verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification")
     v = {"policy": "reprocrowd-verdict/1", "track": "original_code", "package_status": "reproduced_original", "total_targets": 1, "confined": True,
          "claim_determinism_status": "identical", "counts": {s: int(s == "verified") for s in statuses},
-         "claims": [{"status": "verified", "provenance": "unmodified_author_code"}]} | (v or {})
+         "basis": {"run": "j1"}, "claims": [{"status": "verified", "provenance": "unmodified_author_code"}]} | (v or {})
+    v["claims"] = [c if "target_id" in c else {"target_id": f"T{i + 1:03}", **c} for i, c in enumerate(v["claims"])]  # unless a test sets it
     members = {"datapackage.json": {"reprocrowd": {"track": track}}, "original_code.json": {}, **(extra or {})}
     if comparison:
         members["comparison.json"] = {"policy": "reprocrowd-compare/4", "settings": {"threshold": 5, "rounding": "reported"}, "summary": {"match": 1}, "rows": [{"type": "number"}]}
@@ -880,7 +881,8 @@ def pilot_zip(track="original_code", v=None, comparison=True, extra=None):
 def test_the_action_checks_the_preliminary_verdict_against_the_official_one():
     from reprocrowd.pilot_copy import Refused, _from_zip, summary_line
     statuses = ("verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification")
-    official = {"package_status": "inconclusive", "counts": {s: int(s == "unverifiable_blocked") for s in statuses}, "basis": {"run": "j1"},
+    official = {"package_status": "inconclusive", "reason": "No target could be verified.", "counts": {s: int(s == "unverifiable_blocked") for s in statuses},
+                "basis": {"run": "j1"},
                 "claims": [{"target_id": "T001", "status": "unverifiable_blocked", "blocker_code": "unconfirmed_mapping", "provenance": "unmodified_author_code"}]}
     prov = {"policy": "reprocrowd-provisional/1", "track": "original_code", "package_status": "reproduced_original", "official_status": "inconclusive",
             "basis": {"run": "j1"}, "total_targets": 1, "counts": {s: int(s == "verified") for s in statuses}, "machine_confirmed": 1, "person_confirmed": 0,
@@ -900,6 +902,138 @@ def test_the_action_checks_the_preliminary_verdict_against_the_official_one():
                 {"claims": [prov["claims"][0] | {"provenance": "code_correction"}]}):  # a fact of the run, not the model's to decide
         with pytest.raises(Refused, match="provisional"):
             _from_zip(pilot_zip(v=official, extra={"provisional.json": prov | bad}))
+    # an unmapped target that a suggested blocker covers: blocked by it, labelled machine; the suggestion must be a code
+    unmapped = official | {"claims": [official["claims"][0] | {"blocker_code": "no_mapping", "suggested_blocker": "private_data"}]}
+    suggested = prov | {"package_status": "blocked", "counts": official["counts"], "claims": [
+        {"target_id": "T001", "status": "unverifiable_blocked", "blocker_code": "private_data", "provenance": "unmodified_author_code", "confirmation": "machine"}]}
+    assert _from_zip(pilot_zip(v=unmapped, extra={"provisional.json": suggested}))[0]["provisional"]["package_status"] == "blocked"
+    for code in (["private_data"], {"code": "private_data"}, ""):
+        odd = unmapped | {"claims": [unmapped["claims"][0] | {"suggested_blocker": code}]}
+        with pytest.raises(Refused, match="claim `T001` of the archived `provisional.json` differs"):
+            _from_zip(pilot_zip(v=odd, extra={"provisional.json": suggested}))
+
+
+STATUSES = ("verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification")
+
+
+def verdict_pair(official, preliminary, status, preliminary_status, reason=""):
+    """A ZIP with this verdict.json and provisional.json, their counts and totals following from their claims (T001, T002, …)."""
+    def numbered(claims):
+        return [{"target_id": f"T{i + 1:03}", "provenance": "unmodified_author_code"} | c for i, c in enumerate(claims)]
+    official, preliminary = numbered(official), numbered(preliminary)
+    def counts(claims):
+        return {s: sum(c["status"] == s for c in claims) for s in STATUSES}
+    v = {"package_status": status, "reason": reason, "total_targets": len(official), "counts": counts(official), "claims": official}
+    p = {"policy": "reprocrowd-provisional/1", "track": "original_code", "package_status": preliminary_status, "official_status": status,
+         "basis": {"run": "j1"}, "total_targets": len(preliminary), "counts": counts(preliminary), "claims": preliminary,
+         "machine_confirmed": sum(c.get("confirmation") == "machine" for c in preliminary),
+         "person_confirmed": sum(c.get("confirmation") == "person" for c in preliminary)}
+    return pilot_zip(v=v, extra={"provisional.json": p})
+
+
+def test_the_preliminary_status_keeps_what_the_official_one_says_about_the_package():
+    """Both verdicts are computed on the same package and run: a fact about them that kept the official verdict from a positive
+    status (a problem with the package, an incomplete run) holds for the preliminary one too. Only the claims differ."""
+    from reprocrowd.pilot_copy import NO_TARGET_VERIFIED, Refused, _from_zip
+    ok, person = {"status": "verified", "match_basis": "exact"}, {"status": "verified", "match_basis": "exact", "confirmation": "person"}
+    unconfirmed = {"status": "unverifiable_blocked", "blocker_code": "unconfirmed_mapping"}
+    machine_ok = ok | {"confirmation": "machine"}
+    machine_failed = {"status": "failed_verification", "confirmation": "machine"}
+    stale = {"status": "unverifiable_blocked", "blocker_code": "stale_or_invalid"}
+    declared = {"status": "unverifiable_blocked", "blocker_code": "private_data"}
+    incomplete = "Required entrypoint a did not run in run 2."
+    accepted = [  # (official claims, preliminary claims, official status, preliminary status, official reason)
+        ([ok, unconfirmed], [person, machine_ok], "partial_reproduction", "reproduced_original", ""),
+        ([ok, unconfirmed], [person, machine_failed], "partial_reproduction", "failed_reproduction", ""),
+        ([unconfirmed], [machine_ok], "inconclusive", "reproduced_original", NO_TARGET_VERIFIED),
+        ([unconfirmed, unconfirmed], [machine_ok, unconfirmed], "inconclusive", "partial_reproduction", NO_TARGET_VERIFIED),
+        ([ok, unconfirmed], [person, machine_ok], "inconclusive", "inconclusive", incomplete),  # the run is incomplete: still
+        ([unconfirmed], [machine_ok], "inconclusive", "inconclusive", incomplete),
+        ([unconfirmed], [machine_failed], "inconclusive", "failed_reproduction", incomplete),  # a failed claim comes first
+    ]
+    for official, preliminary, status, preliminary_status, reason in accepted:
+        assert _from_zip(verdict_pair(official, preliminary, status, preliminary_status, reason))[0]["provisional"]["package_status"] == preliminary_status
+    refused = [
+        # a required entrypoint failed: the official claims would be partial, so the package is inconclusive for a fact
+        # verdict.json doesn't record as a claim, and the preliminary verdict can't step past it
+        ([ok, unconfirmed], [person, machine_ok], "inconclusive", "reproduced_original", incomplete),
+        ([ok, unconfirmed], [person, machine_ok], "inconclusive", "partial_reproduction", incomplete),
+        ([unconfirmed], [machine_ok], "inconclusive", "reproduced_original", incomplete),  # no claim verified officially, either
+        ([ok, unconfirmed], [person, unconfirmed], "inconclusive", "partial_reproduction", incomplete),  # the same claims, another status
+        ([ok, unconfirmed], [person, machine_ok], "partial_reproduction", "inconclusive", ""),  # nothing else stops it
+        ([ok, unconfirmed], [person, machine_ok], "partial_reproduction", "partial_reproduction", ""),  # every claim verified
+        ([unconfirmed], [machine_ok], "stale_or_invalid", "reproduced_original", ""),  # stale stays stale ...
+        ([stale], [stale], "stale_or_invalid", "inconclusive", ""),
+        ([stale], [stale], "inconclusive", "inconclusive", ""),  # ... and only a stale package stops a claim at tier 1
+        ([declared], [declared], "blocked", "inconclusive", ""),
+        ([declared, {"status": "different_specification"}], [declared, {"status": "different_specification"}], "blocked", "blocked", ""),
+        ([], [], "blocked", "blocked", ""),
+        ([unconfirmed], [unconfirmed], "blocked", "blocked", ""),  # a stop at tier 3 isn't a blocker
+        ([unconfirmed], [{"status": "unverifiable_blocked", "blocker_code": "missing", "confirmation": "machine"}], "inconclusive", "blocked", NO_TARGET_VERIFIED),
+        # unverified_extraction is also a tier-2 code, but a claim the model's mapping decided is past tier 2: never blocked
+        ([unconfirmed], [{"status": "unverifiable_blocked", "blocker_code": "unverified_extraction", "confirmation": "machine"}], "inconclusive", "blocked", NO_TARGET_VERIFIED),
+        ([unconfirmed], [{"status": "unverifiable_blocked", "blocker_code": "unverified_extraction", "confirmation": "machine"}], "inconclusive", "blocked", incomplete),
+        # the same claims but for a null field the official one leaves out: the same claims, so the same status
+        ([declared], [declared | {"suggested_blocker": None}], "inconclusive", "blocked", NO_TARGET_VERIFIED),
+    ]
+    for official, preliminary, status, preliminary_status, reason in refused:
+        with pytest.raises(Refused):
+            _from_zip(verdict_pair(official, preliminary, status, preliminary_status, reason))
+            pytest.fail(f"{status} -> {preliminary_status}: {preliminary}")
+
+
+def test_a_machine_label_needs_a_claim_the_models_mapping_decided():
+    from reprocrowd.pilot_copy import NO_TARGET_VERIFIED, Refused, _from_zip
+    unconfirmed = {"status": "unverifiable_blocked", "blocker_code": "unconfirmed_mapping"}
+    def pair(claim, official=unconfirmed):
+        return verdict_pair([official], [claim], "inconclusive", "reproduced_original" if claim["status"] == "verified" else "inconclusive", NO_TARGET_VERIFIED)
+    # counted, the mapping found no value to compare: it decided the claim, which keeps its label
+    assert _from_zip(pair({"status": "unverifiable_blocked", "blocker_code": "missing", "confirmation": "machine"}))[0]["provisional"]["machine_confirmed"] == 1
+    figure = unconfirmed | {"type": "figure"}
+    for claim, official in (
+        ({**unconfirmed, "confirmation": "machine"}, unconfirmed),  # still awaiting a person's confirmation
+        ({"type": "figure", "status": "unverifiable_blocked", "blocker_code": "figure_pending_visual", "confirmation": "machine"}, figure),  # awaiting attestation
+        ({"status": "unverifiable_blocked", "blocker_code": "no_mapping", "confirmation": "machine"}, unconfirmed),  # stopped before the mapping
+        ({"status": "verified", "blocker_code": "missing", "match_basis": "exact", "confirmation": "machine"}, unconfirmed)):  # a code on a decided claim
+        with pytest.raises(Refused, match="claim `T001` of the archived `provisional.json` differs"):
+            _from_zip(pair(claim, official))
+    # an unchanged claim stopped before any mapping is nobody's: not a person's either
+    no_mapping = {"status": "unverifiable_blocked", "blocker_code": "no_mapping"}
+    machine_ok = {"status": "verified", "match_basis": "exact", "confirmation": "machine"}
+    for label in ("person", None):
+        pair2 = verdict_pair([unconfirmed, no_mapping], [machine_ok, no_mapping | {"confirmation": label}], "inconclusive", "partial_reproduction", NO_TARGET_VERIFIED)
+        if label is None:
+            assert _from_zip(pair2)[0]["provisional"]["machine_confirmed"] == 1
+        else:
+            with pytest.raises(Refused, match="claim `T002` of the archived `provisional.json` differs"):
+                _from_zip(pair2)
+    # awaiting attestation, unlabelled, is accepted (no one stands behind it)
+    unlabelled = {"type": "figure", "status": "unverifiable_blocked", "blocker_code": "figure_pending_visual"}
+    assert "provisional" not in _from_zip(pair(unlabelled, figure))[0]
+
+
+def test_the_actions_package_rules_are_the_apps():
+    """pilot_copy._implied mirrors verdict.decide_package for a package that ran completely, and knows its reason when no target verified."""
+    import itertools
+    from typing import get_args
+
+    from reprocrowd import pilot_copy, verdict
+    from reprocrowd.schemas.original_code import BlockerCode
+    provenances = ("unmodified_author_code", "technical_adaptation", "code_correction", "translated", "reconstructed")
+    for n in (1, 2):
+        for claims in itertools.product(itertools.product(STATUSES, provenances), repeat=n):
+            for confined, determinism in itertools.product((True, False), ("identical", "different")):
+                good = [p for s, p in claims if s in ("verified", "verified_within_rounding")]
+                status, _ = verdict.decide_package(verdict.PackageFacts(
+                    total=n, verified=sum(s == "verified" for s, _ in claims), rounded=sum(s == "verified_within_rounding" for s, _ in claims),
+                    different=sum(s == "different_specification" for s, _ in claims), unverifiable=sum(s == "unverifiable_blocked" for s, _ in claims),
+                    failed=sum(s == "failed_verification" for s, _ in claims), confined=confined, determinism=determinism,
+                    compat="technical_adaptation" in good, other_provenance=any(p == "reconstructed" for p in good),
+                    documented=any(p in ("code_correction", "translated") for p in good)))
+                v = {"claims": [{"status": s, "provenance": p} for s, p in claims], "counts": {s: sum(c == s for c, _ in claims) for s in STATUSES}}
+                assert pilot_copy._implied(v, {"confined": confined, "claim_determinism_status": determinism}) == status, (claims, confined, determinism)
+    assert verdict.decide_package(verdict.PackageFacts(total=1, unverifiable=1)) == ("inconclusive", pilot_copy.NO_TARGET_VERIFIED)
+    assert set(pilot_copy.BLOCKERS) == {*get_args(BlockerCode), "no_enabled_entrypoint"}
 
 
 def test_the_action_reads_track_and_verdict_from_the_zip():
@@ -920,7 +1054,8 @@ def test_the_action_reads_track_and_verdict_from_the_zip():
         s, _ = _from_zip(pilot_zip(v={"package_status": status, "claims": [{"status": "verified", "provenance": provenance}]}))
         assert s["verdict"]["package_status"] == status and f"verdict **{status}**" in summary_line(s)
     claims = {"verified": 0, "verified_within_rounding": 0, "different_specification": 0, "unverifiable_blocked": 1, "failed_verification": 0}
-    blocked = {"package_status": "blocked", "counts": claims, "claims": [{"status": "unverifiable_blocked"}], "confined": None, "claim_determinism_status": None}
+    blocked = {"package_status": "blocked", "counts": claims, "claims": [{"status": "unverifiable_blocked", "blocker_code": "private_data"}], "confined": None,
+               "claim_determinism_status": None}
     s, _ = _from_zip(pilot_zip(v=blocked, comparison=False))
     assert s["verdict"]["package_status"] == "blocked" and "no results" in summary_line(s)
     for bad in ({"v": {"policy": None}}, {"comparison": False}, {"track": "recreation", "comparison": False}, {"v": {"confined": False}}, {"v": {"claim_determinism_status": None}},
@@ -933,7 +1068,11 @@ def test_the_action_reads_track_and_verdict_from_the_zip():
                 {"v": {"package_status": "reproduced_with_technical_adaptations", "claims": [{"status": "verified", "provenance": "translated"}]}},
                 {"v": {"package_status": "reproduced_with_technical_adaptations", "claims": [{"status": "verified", "provenance": "code_correction"}]}},
                 {"v": {"package_status": "reproduced_with_code_corrections", "claims": [{"status": "verified", "provenance": "technical_adaptation"}]}}, {"v": {"claims": [{"status": "verified", "provenance": "technical_adaptation"}]}},
-                {"v": {"package_status": "failed_reproduction"}}, {"v": {"claims": []}}, {"v": {"policy": "reprocrowd-verdict/9"}}, {"v": blocked | {"package_status": "inconclusive"}, "comparison": False}):
+                {"v": {"package_status": "failed_reproduction"}}, {"v": {"claims": []}}, {"v": {"policy": "reprocrowd-verdict/9"}}, {"v": blocked | {"package_status": "inconclusive"}, "comparison": False},
+                {"v": {"total_targets": True}}, {"v": {"basis": ["j1"]}}, {"v": {"basis": None}},  # loose types
+                {"v": {"claims": [{"target_id": "", "status": "verified", "provenance": "unmodified_author_code"}]}},
+                {"v": {"claims": [{"target_id": ["T001"], "status": "verified", "provenance": "unmodified_author_code"}]}},
+                {"v": {"total_targets": 2, "counts": {s: 2 * (s == "verified") for s in claims}, "claims": [{"target_id": "T001", "status": "verified", "provenance": "unmodified_author_code"}] * 2}}):
         with pytest.raises(Refused):
             _from_zip(pilot_zip(**bad))
 
