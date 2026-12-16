@@ -245,7 +245,7 @@
             }
           ],
           "default": null,
-          "description": "tables: manuscript cells the mapping declares the code doesn't produce",
+          "description": "tables: manuscript cells that print a number and that the mapping declares the code doesn't produce; not in total",
           "title": "Not Produced"
         },
         "note": {
@@ -387,7 +387,7 @@
         },
         "not_produced": {
           "default": 0,
-          "description": "manuscript cells declared not produced by the code; not in total",
+          "description": "manuscript cells that print a number, declared not produced by the code; not in total",
           "minimum": 0,
           "title": "Not Produced",
           "type": "integer"

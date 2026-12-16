@@ -63,7 +63,7 @@ class CompareRow(Model):
     cells: list[list[Cell]] | None = Field(default=None, description="table targets: cell by cell")
     matched: int | None = Field(default=None, description="tables: numeric cells that match")
     total: int | None = Field(default=None, description="tables: numeric cells compared (cells the code doesn't produce are not counted)")
-    not_produced: int | None = Field(default=None, description="tables: manuscript cells the mapping declares the code doesn't produce")
+    not_produced: int | None = Field(default=None, description="tables: manuscript cells that print a number and that the mapping declares the code doesn't produce; not in total")
     note: str | None = Field(default=None, description="the reproduction's note on this result")
 
 
@@ -73,7 +73,7 @@ class TableCellCounts(Model):
     tables: int = Field(ge=0, description="table targets with cells compared")
     matched: int = Field(ge=0, description="numeric cells that match")
     total: int = Field(ge=0, description="numeric cells compared")
-    not_produced: int = Field(default=0, ge=0, description="manuscript cells declared not produced by the code; not in total")
+    not_produced: int = Field(default=0, ge=0, description="manuscript cells that print a number, declared not produced by the code; not in total")
 
 
 class ComparisonBasis(Model):

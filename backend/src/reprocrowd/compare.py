@@ -354,7 +354,8 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
         if st.rounding == "reported" and any(c.printed is not None and c.quantum != parse_printed(c.printed, c.comparator).quantum
                                              for row in cells for c in row):
             base["note"] = f"{base['note']}; {_APPROX_NOTE}" if base["note"] else _APPROX_NOTE
-        absent = flat.count("not_produced")
+        # only cells that print a number, as only those count towards the total: a left-out label is neither
+        absent = sum(c.status == "not_produced" and prints_number(c.expected) for row in cells for c in row)
         if nothing_compared(cells):
             status = "missing"
         elif "unparsable" in flat:

@@ -108,14 +108,18 @@ def test_a_table_whose_numbers_are_all_left_out_compares_nothing(confined, pkg_a
     t = Target.model_validate({"id": "T001", **table_target()})
     row = compare_target(t, OutputResult(id="T001", table=[["b", None], [None, None]]), CompareSettings(rounding="reported", threshold=0),
                          table_layout=TableCellsSelector.model_validate(labels_only))
-    assert (row.status, row.matched, row.total, row.not_produced) == ("missing", 0, 0, 3)
+    # the label N is left out too, but only the two numbers count, as only numbers count towards the total
+    assert (row.status, row.matched, row.total, row.not_produced) == ("missing", 0, 0, 2)
+    assert row.reproduced_text == "0/0 numeric cells match; 2 of 2 cells not produced by the code"
     m = mapping(kind="table_cells", artifact_relpath="t.csv", selector=labels_only, confirmed_by="LW")
     url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(t__csv=CSV)}, entrypoints=[py()], mappings=[m], targets=[table_target()])
     assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
     for v in (verdict_of(confined, url), confined.get(url + "/verdict/provisional").json()):
         c = claim(v)
         assert (c["status"], c["blocker_code"]) == ("unverifiable_blocked", "missing") and "none was compared" in c["reason"], c
+        assert "2 of 2 cells not produced by the code" in c["reason"], c["reason"]
         assert v["package_status"] != "reproduced_original"
+    assert report(confined, url)["table_cells"] == {"tables": 1, "matched": 0, "total": 0, "not_produced": 2}
 
 
 # ---------- console predicates ----------
