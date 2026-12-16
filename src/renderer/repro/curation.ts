@@ -712,11 +712,16 @@ function callDetails(run: LlmRun<Item>, kind: Kind) {
 }
 
 const OPTIONS_HINT = "Categorical: 2 to 8 answers the claim chooses among, separated by |, the expected one among them (e.g. favors M1 | favors M2 | no difference). Leave empty for none. Track A's assistant sees them, sorted, instead of the answer, and labels its findings with them.";
-/** Possible answers typed as "a | b | c"; none for an empty field. Throws unless there are 2 to 8 (the backend's limit). */
+/** How the backend compares categorical answers (answer_key): ignoring case and runs of whitespace. */
+const answerKey = (text: string) => text.toLowerCase().split(/\s+/).filter(Boolean).join(" ");
+/** Possible answers typed as "a | b | c"; none for an empty field. Throws unless there are 2 to 8 that differ (the backend's rules). */
 export const parseOptions = (raw: string): string[] | null => {
   const items = raw.split("|").map((x) => x.trim()).filter(Boolean);
   if (!items.length) return null;
   if (items.length < 2 || items.length > 8) throw new Error(`Give 2 to 8 possible answers separated by | (${items.length} given), or leave the field empty.`);
+  const keys = items.map(answerKey);
+  const repeated = keys.find((k, i) => keys.indexOf(k) !== i);
+  if (repeated !== undefined) throw new Error(`The possible answers must differ, ignoring case and spacing ("${repeated}" is given twice).`);
   return items;
 };
 const tableSize = (t: Target) => `${(t.expected as string[][] | null)?.length ?? 0}×${(t.expected as string[][] | null)?.[0]?.length ?? 0}`;

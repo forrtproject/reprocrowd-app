@@ -22,6 +22,9 @@ assert.deepEqual(parseOptions(' favors M1 | favors M2 |'), ['favors M1', 'favors
 assert.equal(parseOptions(' | '), null);
 assert.throws(() => parseOptions('favors M1'), /2 to 8 possible answers/);
 assert.throws(() => parseOptions('a|b|c|d|e|f|g|h|i'), /2 to 8 possible answers separated by \| \(9 given\)/);
+// options must differ as the backend's answer_key compares them: ignoring case and runs of whitespace
+assert.throws(() => parseOptions('Favors  M1 | favors m1 | no difference'), /must differ.*"favors m1"/);
+assert.deepEqual(parseOptions('favors M1 | favors M10'), ['favors M1', 'favors M10']);
 const { modelCompatible } = await load('src/renderer/api.ts');
 const claude = { cli: 'claude', id: 'claude/sonnet' };
 const open = { cli: 'opencode', id: 'vendor/model' };
