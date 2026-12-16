@@ -14,6 +14,18 @@ assert.match(statusBadge({ ...agent, model_used: 'claude-sonnet-5-5' }), /claude
 assert.match(statusBadge({ ...agent, type: 'codegen' }), /requested sonnet/);
 assert.match(statusBadge({ ...agent, model_used: '<model>', request: {} }), /&lt;model&gt; \(requested CLI default\)/);
 assert.doesNotMatch(statusBadge({ ...agent, type: 'run' }), /sonnet|model/);
+// the preliminary layer's texts: a verb that agrees with one claim, and the step where each kind of item is confirmed
+const { claimsRest, preliminaryText } = await load('src/renderer/repro/original-code.ts');
+assert.equal(claimsRest(1), '1 claim rests');
+assert.equal(claimsRest(2), '2 claims rest');
+const suggested = { code: 'not_computed_by_code', origin: 'assistant', detail: 'never computed', target_ids: ['T4'] };
+assert.equal(preliminaryText({ machine_confirmed: 1, machine_mappings: [], machine_blockers: [suggested] }),
+  "Not certified. 1 claim rests on a model's work no person has confirmed (1 suggested blocker counted as accepted). " +
+  'To make it count officially, accept the suggested blocker in Original code.');
+assert.equal(preliminaryText({ machine_confirmed: 3, machine_mappings: ['T1', 'T2'], machine_blockers: [suggested] }),
+  "Not certified. 3 claims rest on a model's work no person has confirmed (2 model mappings counted as confirmed, 1 suggested blocker counted as accepted). " +
+  'To make them count officially, confirm the mappings in Lookup mappings and accept the suggested blocker in Original code.');
+assert.match(preliminaryText({ machine_confirmed: 1, machine_mappings: ['T1'], machine_blockers: [] }), /\(1 model mapping counted as confirmed\)\. To make it count officially, confirm the mapping in Lookup mappings\.$/);
 const { parseTableRows, parseOptions } = await load('src/renderer/repro/curation.ts');
 assert.throws(() => parseTableRows('\t\n\t'), /non-blank cell/);
 assert.deepEqual(parseTableRows('A\t1\n\t'), [['A', '1'], ['', '']]);

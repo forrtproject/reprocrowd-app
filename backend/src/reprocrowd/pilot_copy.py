@@ -144,7 +144,7 @@ def summary_line(s: dict[str, Any]) -> str:
         line += (f". **Preliminary, machine-confirmed — not reviewed by a person:** **{p['package_status']}**: "
                  f"{pc['verified'] + pc['verified_within_rounding']} verified, {pc['failed_verification']} failed, "
                  f"{pc['different_specification']} of a different specification, {pc['unverifiable_blocked']} unverifiable or blocked; "
-                 f"{p['machine_confirmed']} of {p['total']} rest on a model's unconfirmed mappings or suggested blockers (`{p['policy']}`)")
+                 f"{p['machine_confirmed']} of {p['total']} rest{'s' if p['machine_confirmed'] == 1 else ''} on a model's unconfirmed mappings or suggested blockers (`{p['policy']}`)")
     return f"{line}. Exploratory comparison, not part of the verdict: {_comparison_line(s) if s.get('policy') else 'none, there are no results'}"
 
 

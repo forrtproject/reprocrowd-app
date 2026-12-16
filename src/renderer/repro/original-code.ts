@@ -1,4 +1,4 @@
-import type { Blocker, ClaimCounts, ClaimStatus, PackageStatus, ProvenanceClass } from "../types";
+import type { Blocker, ClaimCounts, ClaimStatus, PackageStatus, ProvenanceClass, ProvisionalVerdict } from "../types";
 import { esc, modal } from "../util";
 
 const CLAIM_LABELS: Record<ClaimStatus, string> = {
@@ -69,6 +69,25 @@ export function infoPopup(title: string, bodyHtml: string) {
     ${bodyHtml}
     <menu><button value="close" class="primary">Close</button></menu>
   </form>`);
+}
+
+/** "1 claim rests" or "3 claims rest": the subject and verb of the preliminary texts. */
+export const claimsRest = (n: number) => `${n} claim${n === 1 ? " rests" : "s rest"}`;
+
+/** The preliminary layer in plain text: what it counted, and where a person confirms each kind of item (a model's mappings in
+ * Lookup mappings, the assistant's suggested blockers in Original code). */
+export function preliminaryText(p: Pick<ProvisionalVerdict, "machine_confirmed" | "machine_mappings" | "machine_blockers">): string {
+  const maps = p.machine_mappings.length, blocks = p.machine_blockers.length;
+  const counted = [
+    ...(maps ? [`${maps} model mapping${maps === 1 ? "" : "s"} counted as confirmed`] : []),
+    ...(blocks ? [`${blocks} suggested blocker${blocks === 1 ? "" : "s"} counted as accepted`] : []),
+  ].join(", ");
+  const steps = [
+    ...(maps ? [`confirm the mapping${maps === 1 ? "" : "s"} in Lookup mappings`] : []),
+    ...(blocks ? [`accept the suggested blocker${blocks === 1 ? "" : "s"} in Original code`] : []),
+  ].join(" and ");
+  return `Not certified. ${claimsRest(p.machine_confirmed)} on a model's work no person has confirmed${counted ? ` (${counted})` : ""}.` +
+    (steps ? ` To make ${p.machine_confirmed === 1 ? "it" : "them"} count officially, ${steps}.` : "");
 }
 
 export function claimCountsHtml(counts: ClaimCounts) {

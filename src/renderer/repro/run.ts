@@ -7,7 +7,7 @@ import type { CodeCheckReport, Comparison, CompareRow, CropOutcome, DeterminismC
 import { FIGURE_HEIGHT } from "../state";
 import { blobUrl, dataUrl, esc, showError, trunc, when } from "../util";
 import { appendEvents, JobFollower, statusBadge } from "./jobs";
-import { blockersHtml, claimCountsHtml, claimLabel, infoPopup, provenanceLabel, reviewDecision, verdictBadge } from "./original-code";
+import { blockersHtml, claimCountsHtml, claimLabel, infoPopup, preliminaryText, provenanceLabel, reviewDecision, verdictBadge } from "./original-code";
 import type { Step, Wizard } from "./wizard";
 
 const IMAGE_TYPES: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml", bmp: "image/bmp", avif: "image/avif" };
@@ -327,7 +327,7 @@ function verdictHtml(v: PackageVerdict, p?: ProvisionalVerdict) {
   };
   const prelimHtml = prelim ? `<div class="prelim-box">
       <div class="card-head"><h4>Preliminary — machine-confirmed</h4>${verdictBadge(prelim.package_status)}</div>
-      <p class="small">Not certified. Counts ${prelim.machine_confirmed} claim${prelim.machine_confirmed === 1 ? "" : "s"} that rest on a model's work no person has confirmed${prelim.machine_mappings.length ? ` (${prelim.machine_mappings.length} model mapping${prelim.machine_mappings.length === 1 ? "" : "s"})` : ""}${prelim.machine_blockers.length ? `, with ${prelim.machine_blockers.length} suggested blocker${prelim.machine_blockers.length === 1 ? "" : "s"} counted as accepted` : ""}. Confirm them in Lookup mappings to make them count officially.</p>
+      <p class="small">${esc(preliminaryText(prelim))}</p>
       <p>${esc(prelim.reason)}</p>
       ${claimCountsHtml(prelim.counts)}
     </div>` : "";

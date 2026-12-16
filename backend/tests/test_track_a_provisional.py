@@ -244,7 +244,8 @@ def test_the_preliminary_layer_is_archived_and_labelled(confined, pkg_a, tmp_pat
     assert statuses(saved) == statuses(official)
     assert "confirmation" not in json.dumps(saved) and json.loads(pkg_a.path("provisional.json").read_text())["package_status"] == "failed_reproduction"
     html = pkg_a.path("report.html").read_text()
-    for text in ("Preliminary — machine-confirmed", "machine-confirmed</span>", "person-confirmed</span>", "1 suggested blocker counted as accepted"):
+    for text in ("Preliminary — machine-confirmed", "machine-confirmed</span>", "person-confirmed</span>", "1 suggested blocker counted as accepted",
+                 "4 of 5 claims rest on a model's work", "1 rests on a person's mapping"):
         assert text in html, text
     after = verdict_of(confined, url)  # writing the report and provisional.json changes no verdict, nor its basis
     for v in (after, official):
@@ -270,6 +271,9 @@ def test_the_preliminary_layer_is_archived_and_labelled(confined, pkg_a, tmp_pat
                                       "machine_confirmed": 4, "person_confirmed": 1}
     line = pilot_copy.summary_line(summary)
     assert "verdict **partial_reproduction**" in line and "Preliminary, machine-confirmed — not reviewed by a person:** **failed_reproduction**" in line
+    assert "4 of 5 rest on a model's unconfirmed" in line
+    one = summary | {"provisional": summary["provisional"] | {"machine_confirmed": 1}}
+    assert "1 of 5 rests on a model's unconfirmed" in pilot_copy.summary_line(one)
     # a malformed provisional.json or verdict.json is refused by its own name, not as a missing comparison
     for name in ("provisional.json", "verdict.json"):
         broken = io.BytesIO()

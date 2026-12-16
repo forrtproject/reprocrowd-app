@@ -6,7 +6,7 @@ import { ApiError, cliModel, DepositPreview, host, LlmModel, LlmModels, modelCom
 import { settingsDialog } from "../settings";
 import type { ArchiveInfo, DescriptiveBudgets, DescriptiveRequest, DescriptiveView, GithubPilot, InterpretationView, Job, LlmProfile, OverallAssessment, PackageSummary, PackageVerdict, PromptPreview, ProvisionalVerdict, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
 import { confirmDialog, dataUrl, esc, modal, modelLabel, pilotLabel, showError, showPrompt, sizeText, when } from "../util";
-import { claimCountsHtml, provenanceLabel, verdictBadge } from "./original-code";
+import { claimCountsHtml, claimsRest, provenanceLabel, verdictBadge } from "./original-code";
 import { packageImage, STATUS_LABEL, tableCellsText } from "./run";
 import type { Step, Wizard } from "./wizard";
 
@@ -215,7 +215,7 @@ export class ReportStep implements Step {
           ${original && packageStatus ? `<div class="original-note">${verdictBadge(packageStatus)}
             ${verdict?.reason ? `<p>${esc(verdict.reason)}</p>` : ""}
             ${counts ? claimCountsHtml(counts) : ""}
-            ${prelimStatus && machineConfirmed ? `<p class="small warn-inline">Preliminary — machine-confirmed (not certified; archived and submitted as such): ${verdictBadge(prelimStatus)} · ${machineConfirmed} claim${machineConfirmed === 1 ? "" : "s"} rest on a model's unconfirmed work.</p>` : ""}
+            ${prelimStatus && machineConfirmed ? `<p class="small warn-inline">Preliminary — machine-confirmed (not certified; archived and submitted as such): ${verdictBadge(prelimStatus)} · ${claimsRest(machineConfirmed)} on a model's unconfirmed work.</p>` : ""}
             ${provenance.length ? `<p class="small">Target provenance · ${provenance.map(([kind, count]) => `${esc(provenanceLabel(kind))} (${count})`).join(" · ")}</p>` : ""}
             ${comparison ? "" : `<p class="hint">This report has no reproduced results to compare.${packageStatus === "blocked" && this.lastRun?.status !== "succeeded" ? " You can still create a local ZIP." : ""}</p>`}
           </div>` : ""}
