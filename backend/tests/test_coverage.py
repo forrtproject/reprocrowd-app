@@ -84,14 +84,14 @@ def test_a_perfect_subset_says_what_was_left_out_and_why(client, pkg):
     n = len(ids) - 1
     assert result["summary"] == {"match": n}  # the subset matches perfectly
     html = (root / "report.html").read_text()
-    assert f"{n} of {n} selected results match the paper" in html
+    assert f"{n} of {n} selected results compared automatically match the paper" in html
     assert scope_line(html).startswith(f"Scope: {n} selected results · 1 more extracted result was left out")
     assert 'href="#what-was-not-checked">What was not checked</a>' in scope_line(html)
     s = section(html)
     assert 'id="left-out-T002"' in s and "Reason: a robustness check, outside the main claims" in s and "p value" in s
     assert "Selected but not checked (0)" in s and "None: every selected result was checked." in s
     assert "whether it did is not known" in s  # selecting everything extracted cannot show that extraction was complete
-    assert "<b>run1</b>: shown 1 section of <code>ex-paper-tei</code>; not shown: " in s  # the run's scope, with what it was not shown
+    assert "<b>run1</b>: shown 1 section of <code>ex-paper-tei</code>; not shown (sections: not in full): " in s  # the run's scope, with what it was not shown
     anchors_resolve(html)
 
     frozen = json.loads((root / "results_schema.json").read_text())
@@ -281,3 +281,18 @@ def test_long_titles_are_shortened_so_the_record_never_quotes_the_paper(client, 
     titles = [w for t in frozen["selection"]["left_out"] for w in t["where"]] + [x["title"] for r in frozen["selection"]["extraction_runs"] for x in r["not_shown"] or []]
     assert titles and all(len(t.split()) <= 9 for t in titles), titles
     assert client.put(f"/v1/packages/{pkg}/archive").status_code == 201
+
+
+def test_the_cli_sends_a_reason_only_with_a_disable(monkeypatch):
+    from typer.testing import CliRunner
+    from reprocrowd import cli
+
+    sent = []
+    monkeypatch.setattr(cli, "call", lambda method, path, body=None, **kw: sent.append((method, path, body)) or {})
+    runner = CliRunner()
+    assert runner.invoke(cli.app, ["target", "edit", "p", "T005", "--disable", "--reason", "a robustness check"]).exit_code == 0
+    assert runner.invoke(cli.app, ["target", "runs", "p", "run1", "--disable", "--reason", "wrong section"]).exit_code == 0
+    assert sent == [("PATCH", "/packages/p/targets/T005", {"disabled": True, "disabled_reason": "a robustness check"}),
+                    ("PATCH", "/packages/p/targets/runs/run1", {"disabled": True, "disabled_reason": "wrong section"})]
+    assert runner.invoke(cli.app, ["target", "runs", "p", "--reason", "x"]).exit_code != 0  # not silently dropped
+    assert len(sent) == 2

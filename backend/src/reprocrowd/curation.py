@@ -597,8 +597,9 @@ def _not_shown(pkg: Package, extraction: str, scope: Scope) -> list[PassageRef] 
         _, shown = listing_with_ids(doc, scope)
     except (ApiError, ValueError, OSError):
         return None
+    # a section of which only some sentences were marked counts as not shown: the rest of it was not
     out = [PassageRef(id=sec.id, title=_title(sec.title)) for sec in doc.sections
-           if sec.id not in scope.sections and not any(s.id in shown for p in sec.paragraphs for s in p.sentences)]
+           if sec.id not in scope.sections and not all(s.id in shown for p in sec.paragraphs for s in p.sentences)]
     return out + [PassageRef(id=f.id, title=_title(f.label)) for f in [*doc.figures, *doc.tables] if f.id not in shown]
 
 
@@ -610,6 +611,7 @@ def target_selection(pkg: Package) -> TargetSelection:
 
     def where(refs: list[Ref]) -> list[str]:
         out: list[str] = []
+        seen: set[str] = set()
         for ref in refs:
             doc = passages.doc(ref.extraction)
             if doc is None:
@@ -617,7 +619,8 @@ def target_selection(pkg: Package) -> TargetSelection:
             head = ref.id.split(".")[0]
             title = (next((x.label for x in [*doc.figures, *doc.tables] if x.id == head), None)
                      or next((x.title for x in doc.sections if x.id == head), None))
-            if title and _title(title) not in out:
+            if title and title not in seen:
+                seen.add(title)
                 out.append(_title(title))
         return out
 
@@ -651,7 +654,10 @@ def freeze_targets(pkg: Package) -> ResultsSchema:
         targets = sorted((t for t, o in everything if not o.get("disabled")), key=lambda t: t.id)
         frozen = ResultsSchema(paper=paper_of(pkg.load()), results=targets, target_set_sha256=target_set_sha256(targets),
                                disabled_targets=sorted(t.id for t, o in everything if o.get("disabled")), selection=target_selection(pkg))
-        before = load_frozen(pkg)
+        try:
+            before = load_frozen(pkg)
+        except (OSError, ValueError):  # unreadable or not a valid results schema: rewritten below
+            before = None
         same = ("paper", "results", "target_set_sha256", "disabled_targets")
         if before is not None and all(getattr(before, k) == getattr(frozen, k) for k in same):
             # The same targets and exclusions: the file stays as it is, so a run and a verdict made from it stay current, also

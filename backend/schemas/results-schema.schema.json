@@ -49,7 +49,7 @@
             }
           ],
           "default": null,
-          "description": "sections, figures and tables of the extraction the run was not shown; null: not known (the extraction can no longer be read)",
+          "description": "sections (not shown in full), figures and tables of the extraction the run was not shown; null: not known (the extraction can no longer be read)",
           "title": "Not Shown"
         },
         "left_out": {
@@ -125,7 +125,7 @@
           "type": "array"
         },
         "where": {
-          "description": "titles of the sections, figures or tables its refs are in, as the extraction gave them",
+          "description": "titles of the sections, figures or tables its refs are in, cut to their first eight words",
           "items": {
             "type": "string"
           },
