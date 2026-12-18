@@ -29,11 +29,14 @@ This builds the app with a bundled Python backend and installs it to the Linux a
 
 For AI-assisted steps, install and sign in to at least one supported CLI:
 [Claude Code](https://claude.com/claude-code) (`claude auth login`),
-[Codex CLI](https://developers.openai.com/codex) (`codex login`), or
-[OpenCode](https://opencode.ai) (`opencode auth login`). ReproCrowd reuses that login and never
-asks for API keys. Claude Code and Codex use your subscription unless `ANTHROPIC_API_KEY`,
-`OPENAI_API_KEY`, or `CODEX_API_KEY` is exported in the launch environment (which bills the API key);
-API-key providers in OpenCode are billed per use. To run analyses, install the runtimes the paper
+[Codex CLI](https://developers.openai.com/codex) (`codex login`),
+[OpenCode](https://opencode.ai) (`opencode auth login`), or Antigravity's CLI (`agy login`).
+ReproCrowd reuses that login and never asks for API keys. Claude Code and Codex use your
+subscription unless `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `CODEX_API_KEY` is exported in the
+launch environment (which bills the API key); API-key providers in OpenCode are billed per use.
+Antigravity keeps its sign-in in the system keyring, which the recreation (Track B) sandbox on Linux
+and macOS doesn't expose: there it runs only with `GEMINI_API_KEY` set (billed per use), so pick
+another CLI for those steps or use Antigravity for original-code (Track A) reproductions. To run analyses, install the runtimes the paper
 requires (R, Python, Stata, etc.).
 
 ### Choosing an AI tool
@@ -43,7 +46,7 @@ requires (R, Python, Stata, etc.).
    model); yellow when CLIs are installed but none is usable yet (not signed in, sign-in
    not confirmed, no profile runs it), or when the backend couldn't list its profiles;
    red when none is installed. It opens a dialog listing each CLI's state, with a
-   button that opens Claude Code's or Codex's login. T3 Code is listed when installed,
+   button that opens Claude Code's, Codex's or Antigravity's login. T3 Code is listed when installed,
    for its model list only: ReproCrowd has no preset for it, and its steps don't support it.
 2. Open a CLI's row (▸) to see the profiles that run it: model, effort, and whether it
    is the default for **text parsing** (extracting targets and analysis steps) or **code
@@ -56,14 +59,14 @@ requires (R, Python, Stata, etc.).
    model IDs in the profiles instead. OpenCode offers its free models and the providers you signed in to.
 3. **+ Add profile** (or **Edit…**) opens the profile form. Pick the operation (code
    generation or extraction), choose a preset (**Claude Code**, **Codex CLI**,
-   **OpenCode** or another plain-text CLI) and save. **All profiles…** in the dialog opens
+   **OpenCode**, **Antigravity** or another plain-text CLI) and save. **All profiles…** in the dialog opens
    the same form for any profile. Saving restarts the backend and rolls back automatically
    if startup fails; no model is called while editing.
 4. Inside a reproduction, pick a profile and model in steps 2–3 (extraction), step 4/5 (coding agent), and
    step 7 (optional interpretive assessment and Track A descriptive reproducibility check). **Show prompt** previews the exact command and prompt
    without running it. Unticking **Allow running the analysis** lets the agent read and edit files
    but not run code (Claude Code: `--disallowedTools Bash`; OpenCode: a permission setting; Codex:
-   no shell, read-only file tools). None of these is an OS sandbox; see
+   no shell, read-only file tools; Antigravity: a deny rule for commands). None of these is an OS sandbox; see
    [contracts](docs/contracts.md#providers-small-profiles-one-process-contract).
 
 ### Linux notes
