@@ -202,14 +202,16 @@ def test_only_an_unmodified_example_may_stay_registered_beside_an_unconfined_run
             recreation.access(package)
         assert refused.value.code == "isolation_unavailable"
         assert [(x["path"], x["reason"]) for x in refused.value.details["projects"]] == [(str(root), reason)]
-        assert refused.value.details["blocking_projects"][0].endswith(f"{root} {reason}")  # listed in the desktop's pop-up
+        assert refused.value.details["blocking_projects"][0].endswith(f"{root} — {reason}")  # listed in the desktop's pop-up
         assert "Remove" in refused.value.message and "Open a package folder" in refused.value.message
 
     _, root = _example(tmp_path / "second")
     could = "could hold the authors' code (only an unmodified bundled example may stay registered)"
     for change in (lambda: (root / "notes.txt").write_text("x"),                     # a file added anywhere
                    lambda: (root / "jobs" / "x.log").write_text("x") if (root / "jobs").is_dir() else (root / "x").write_text("x"),
-                   lambda: (root / "analysis.R").write_text("changed")):            # a shipped file changed
+                   lambda: (root / "analysis.R").write_text("changed"),            # a shipped file changed
+                   lambda: (root / "analysis.R").write_bytes(bytes(len((root / "analysis.R").read_bytes()))),  # same size
+                   lambda: os.link(root / "analysis.R", tmp_path / f"link-{id(root)}")):  # a second hard link
         change()
         refused_for(root, could)
         shutil_rm(root)
@@ -272,9 +274,9 @@ def test_an_ordinary_or_nested_or_unreadable_project_blocks_an_unconfined_run(cl
     monkeypatch.setenv("REPROCROWD_EXAMPLES", str(EXAMPLES))
     package = Registry().get(pkg)
     nested = Registry().create(root / "notes", None)
-    with pytest.raises(ApiError) as refused:
+    with pytest.raises(ApiError) as refused:  # not liftable by removing it from the list: its files stay in reach
         recreation.access(package)
-    assert [(x["path"], x["reason"]) for x in refused.value.details["projects"]] == [(str(nested.root), "is nested with this project")]
+    assert refused.value.code == "package_invalid"
     Registry().remove(nested.id)
     plain = Registry().create(tmp_path / "data-only", None, track="recreation")  # even a fresh, data-only project
     with pytest.raises(ApiError) as refused:

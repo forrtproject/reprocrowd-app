@@ -183,7 +183,8 @@ print("analysis ran")
     assert.equal(unknown.job?.status, "succeeded", `the confined run: ${JSON.stringify(unknown, null, 2)}`);
   } else {
     assert.equal(unknown.problem?.code, "isolation_unavailable", `an unconfined run beside that project is refused: ${JSON.stringify(unknown)}`);
-    assert.match(unknown.problem?.detail ?? "", /Other registered projects/, "refused because of the other project, not something else");
+    assert.match(unknown.problem?.detail ?? "", /every other project in ReproCrowd's list/, "refused because of the other project, not something else");
+    assert.equal(unknown.problem?.blocking_projects?.length, 1, `the pop-up lists that copy: ${JSON.stringify(unknown.problem)}`);
     assert.deepEqual(unknown.problem?.projects?.map((p) => p.path), [previous.path], `the refusal names that copy: ${JSON.stringify(unknown.problem)}`);
   }
   await win.reload();

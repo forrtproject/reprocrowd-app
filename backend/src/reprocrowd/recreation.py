@@ -16,6 +16,7 @@ import shutil
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from . import gitrepo, sandbox
 from .errors import conflict
@@ -204,17 +205,32 @@ def _tree(root: Path, *, single_links: bool) -> tuple[set[str], dict[str, os.sta
         return None
 
 
+_OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+
+
+def _still(f: Any, expected: os.stat_result) -> bool:
+    """The opened file is the plain, single-linked file the walk saw."""
+    st = os.fstat(f.fileno())
+    return (stat.S_ISREG(st.st_mode) and st.st_nlink == 1
+            and (st.st_dev, st.st_ino, st.st_size) == (expected.st_dev, expected.st_ino, expected.st_size))
+
+
+def _read_small(path: Path, expected: os.stat_result) -> str | None:
+    with os.fdopen(os.open(path, _OPEN_FLAGS), "rb") as f:
+        if not _still(f, expected):
+            return None
+        return f.read(257).decode("utf-8", errors="replace").strip()
+
+
 def _same_file(ours: Path, expected: os.stat_result, theirs: Path) -> bool:
     """ours (opened without following a link, and still the file the walk saw) has theirs's bytes."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-    with os.fdopen(os.open(ours, flags), "rb") as f:
-        st = os.fstat(f.fileno())
-        if (st.st_dev, st.st_ino, st.st_size) != (expected.st_dev, expected.st_ino, expected.st_size) or st.st_nlink != 1:
+    with os.fdopen(os.open(ours, _OPEN_FLAGS), "rb") as f:
+        if not _still(f, expected):
             return False
         digest = hashlib.sha256()
         for chunk in iter(lambda: f.read(1 << 20), b""):
             digest.update(chunk)
-    return f"{digest.hexdigest()}" == sha256_file(theirs)
+    return digest.hexdigest() == sha256_file(theirs)
 
 
 def _unmodified_example(other: Package) -> bool:
@@ -227,7 +243,9 @@ def _unmodified_example(other: Package) -> bool:
     ours = _tree(other.root, single_links=True)
     if ours is None or EXAMPLE_MARKER not in ours[1] or ours[1][EXAMPLE_MARKER].st_size > 256:
         return False
-    label = (other.root / EXAMPLE_MARKER).read_text(encoding="utf-8").strip()
+    label = _read_small(other.root / EXAMPLE_MARKER, ours[1][EXAMPLE_MARKER])
+    if label is None:
+        return False
     name, _, revision = label.partition("@")
     if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", name):  # as the desktop app names examples: no drive, no path
         return False
@@ -255,8 +273,6 @@ def _blocks_unconfined(other: Package, current: Path) -> str | None:
         root = other.root.resolve()
         if root == current or not root.is_dir():
             return None
-        if root.is_relative_to(current) or current.is_relative_to(root):
-            return "is nested with this project"
         if _unmodified_example(other):
             return None
     except Exception:  # unreadable: assume the worst
@@ -306,6 +322,10 @@ def access(pkg: Package) -> Access:
         return Access(cap.backend, allowed, hidden)
     # Without a filesystem mask, never infer safe contents from archive member names.
     excluded = excluded or _holds_more_than_selected_inputs(pkg, folder, visible)
+    for other in Registry().list():  # as with a sandbox: removing it from the list wouldn't move its files out of reach
+        path = other.root.resolve()
+        if path != root and (path.is_relative_to(root) or root.is_relative_to(path)):
+            raise conflict("package_invalid", "Keep nested packages in separate folders before running Track B.")
     if siblings:
         raise conflict("isolation_unavailable", "Track B in a paper folder needs an OS sandbox, which this system doesn't have: "
                        "the paper folder's other track holds the authors' code. Removing projects from ReproCrowd's list doesn't "
@@ -327,7 +347,7 @@ def access(pkg: Package) -> Access:
             "Remove on each, or run rc package rm with its id. Removing doesn't move or hide their files: the folders stay on "
             "disk where this run could still read them, so keep the authors' code out of its reach. Add a project back later "
             "with Open a package folder…. Unmodified bundled examples may stay.",
-            {"blocking_projects": [f"{label(other)}: {other.root} {why}" for other, why in blocking],
+            {"blocking_projects": [f"{label(other)}: {other.root} — {why}" for other, why in blocking],
              "projects": [{"id": other.id, "path": str(other.root), "reason": why} for other, why in blocking]})
     if excluded:
         raise conflict("isolation_unavailable", "Track B cannot isolate excluded files on this system. "
