@@ -97,7 +97,7 @@ def validate_package(pkg: Package, *, code_checks: lint.CodeCheckReport | None =
             err("jsonschema", f"{'/'.join(map(str, e.absolute_path)) or '(root)'}: {e.message}", r.name)
         if model := model_of.get(r.jsonSchema):
             try:
-                model.model_validate(data)
+                model.model_validate(data, context={"stored": True})  # as saved: checks that apply only to new saves are skipped
             except ValidationError as e:
                 for msg in pydantic_errors(e):
                     err("model", msg, r.name)

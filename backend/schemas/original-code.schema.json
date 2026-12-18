@@ -497,6 +497,7 @@
             }
           ],
           "default": null,
+          "description": "relative to the authors' bundle; never absolute",
           "title": "Path"
         },
         "columns": {

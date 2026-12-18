@@ -13,7 +13,7 @@ from typing import Annotated, Any, Generic, Literal, TypeVar
 
 from ..numbers import normalize_number
 
-from pydantic import ConfigDict, Field, StrictFloat, StrictInt, StringConstraints, field_validator, model_validator
+from pydantic import ConfigDict, Field, StrictInt, StringConstraints, field_validator, model_validator
 
 from .common import LlmCall, Model
 from .document import ref_kind
@@ -57,7 +57,8 @@ class Referenced(Model):
 # ---------- targets ----------
 
 # A JSON boolean must not turn into 0 or 1, including in the first pass over LLM output.
-TargetValue = StrictFloat | StrictInt | str | list[list[str]] | None
+#: NaN and infinities are refused: they are not JSON, and no comparison can match them.
+TargetValue = Annotated[float, Field(strict=True, allow_inf_nan=False)] | StrictInt | str | list[list[str]] | None
 TargetType = Literal["number", "categorical", "table", "figure"]
 Comparator = Literal["=", "<", "<=", ">", ">=", "~"]
 #: The answers a categorical claim chooses among: short, mutually exclusive, the paper's own among them.
