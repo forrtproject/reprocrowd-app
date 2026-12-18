@@ -517,7 +517,7 @@ export class ReportStep implements Step {
     const budgets = await host.service<DescriptiveBudgets>("/v1/descriptive-budgets").catch(() => undefined);
     this.llmPassDialog({
       title: "Opt-in descriptive reproducibility check",
-      description: `Sends the paper text and the authors' scripts in <code>inputs/</code> to the selected LLM profile (never data files or run logs). Click <b>Show prompt</b> to inspect exactly what is sent. Writes <code>descriptive.json</code> (${quotesIncluded ? "code quotes included because source redistribution is allowed" : "author code quotes withheld because source redistribution is not marked yes"}) and updates the working <code>report.html</code> if current, without modifying deterministic files; stays local and is omitted from the shareable ZIP.`,
+      description: `Sends the paper text and the authors' scripts in <code>inputs/</code> to the selected LLM profile (never data files or run logs). Click <b>Show prompt</b> to inspect exactly what is sent. Writes <code>descriptive.json</code> (${quotesIncluded ? "code quotes included because source redistribution is allowed" : "author code quotes withheld because source redistribution is not marked yes"}) and updates the working <code>report.html</code> if current, without modifying deterministic files. The shareable ZIP includes it, labelled as advisory, without the paper quotes.`,
       placeholder: "e.g. Pay special attention to exclusion criteria and REML vs ML",
       submitLabel: "Run check",
       promptTitle: "Prompt for descriptive reproducibility check",

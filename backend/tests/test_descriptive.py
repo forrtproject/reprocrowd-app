@@ -322,15 +322,22 @@ def test_full_track_a_run_coexistence_with_interpretation_and_isolation(pkg_a, t
     assert rep2.status_code == 200 and rep2.json()["descriptive"] == "descriptive.json" and rep2.json()["descriptive_stale"] is False
     assert client.get(p + "/descriptive").json()["in_report"] is True
 
-    # Shareable archive leaves out local-only descriptive.json and omits the descriptive section from archived report.html,
-    # while keeping the working descriptive.json and working report.html (and recording CC-BY-4.0 in working licenses.json).
+    # The shareable archive keeps the current descriptive.json and its report section, labelled advisory, without the paper's
+    # words: each paper citation keeps its passage, its quote is null; the working copies keep the quotes (CC-BY-4.0 in licenses.json).
     arc = client.put(p + "/archive", json={})
     assert arc.status_code == 201, arc.text
+    working = json.loads((root / "descriptive.json").read_text())
     with zipfile.ZipFile(root / arc.json()["path"]) as z:
-        assert "descriptive.json" not in z.namelist()
-        assert b"LLM-assisted descriptive reproducibility check" not in z.read("report.html")
-        assert b'id="descriptive-reproducibility"' not in z.read("report.html")
-    assert (root / "descriptive.json").is_file()
+        shared = json.loads(z.read("descriptive.json"))
+        html = z.read("report.html").decode()
+        assert "schemas/descriptive.schema.json" in z.namelist() or any(n.endswith("descriptive.schema.json") for n in z.namelist())
+    quotes = lambda d: [q for a in d["reported_analyses"] for q in a["paper_evidence"] + [q for dc in a["dimensions"] for q in dc["paper_evidence"]]]  # noqa: E731
+    assert quotes(working) and all(q["quote"] for q in quotes(working))
+    assert [(q["extraction"], q["passage"]) for q in quotes(shared)] == [(q["extraction"], q["passage"]) for q in quotes(working)]
+    assert all(q.get("quote") is None for q in quotes(shared))  # left out
+    assert shared["counts"] == working["counts"] and shared["reported_analyses"][0]["code_evidence"] == working["reported_analyses"][0]["code_evidence"]
+    assert 'id="descriptive-reproducibility"' in html and "quote left out of the shareable copy" in html
+    assert not any(q["quote"] in html for q in quotes(working))
     working_lic = json.loads((root / "licenses.json").read_text())
     assert "opt-in assessments" in working_lic["rules"]["quotes"]
     desc_lic = next(f for f in working_lic["files"] if f["path"] == "descriptive.json")

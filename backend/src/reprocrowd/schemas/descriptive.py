@@ -309,7 +309,9 @@ class PaperQuote(Model):
 
     extraction: str | None = None
     passage: str | None = None
-    quote: str = Field(min_length=1, max_length=500)
+    quote: str | None = Field(default=None, min_length=1, max_length=500,
+                              description="the paper's words; null in the shareable ZIP's copy, which doesn't redistribute the paper's text "
+                                          "(extraction and passage still locate it)")
     verbatim: bool = Field(description="true if every part of quote matched the cited passage word for word (ignoring case, spacing, quote/dash style)")
 
 

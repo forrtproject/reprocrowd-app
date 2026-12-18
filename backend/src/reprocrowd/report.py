@@ -452,7 +452,9 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None, descr
         if paper:
             execution = execution.model_copy(update={"log_path": None})
         if v is not None:
-            desc, desc_stale = (None, None) if paper else ((descriptive_check, None) if descriptive_check is not None else _descriptive_context(pkg))
+            desc, desc_stale = (descriptive_check, None) if descriptive_check is not None else _descriptive_context(pkg)
+            if paper:  # the shareable ZIP's report: the current check only, without the paper's words, as the ZIP's descriptive.json
+                desc, desc_stale = (descriptive.for_export(desc) if desc is not None else None), None
             try:
                 spec = original_code.load_spec(pkg)
             except ValueError as e:
