@@ -23,6 +23,8 @@ Before anything is copied:
   target decided it, labelled machine (or a model-mapped figure awaits a person's attestation); a run whose
   preliminary result rests on such machine-confirmed claims carries it, labelled, in the notes, and its issue is labelled
   machine-confirmed while it is the latest run.
+The release notes describe how the run was made only from the ZIP: its recorded track (a missing one stays unknown) and, for
+other tracks than original code, what its execution evidence records about the code (``code_origin``), never who wrote it.
 A refused run gets one reply with the reason; nothing is copied. Only this Action's own replies mark a run as answered.
 
 Source: backend/src/reprocrowd/pilot_copy.py in forrtproject/reprocrowd-app, where it is tested. The pilots repository
@@ -58,11 +60,9 @@ MAX_JSON = 20 * 1024**2  # JSON files are read from the ZIP only up to this size
 #: What reading a submitted ZIP or parsing its JSON may raise: a damaged, encrypted, truncated or oddly compressed member, or
 #: a broken LZMA stream, or JSON nested too deeply (RecursionError and NotImplementedError are RuntimeErrors). Each is a refusal, never a failed Action.
 UNREADABLE = (KeyError, ValueError, EOFError, OSError, RuntimeError, zipfile.BadZipFile, zlib.error, lzma.LZMAError)
-DISCLAIMER = ("**Pilot record — unreviewed, machine-run.** Made with ReproCrowd by recreating the analysis from the article and "
-              "published data with analysis code written by an AI coding agent and run by the app. Every match is machine-confirmed: "
-              "no person confirmed that each computed result corresponds to its target. Agreement shows that this code reproduced the reported values under the "
-              "recorded comparison settings. It is not peer review, a certificate of the study's validity, or an endorsement. Author "
-              "code was excluded from agent context, which is not verified blinding.")
+#: What the archived execution evidence (evidence/execution.json, ``code_origin``) may say about the code a run ran; never who
+#: wrote each line. A ZIP without a known value (one made before it was recorded) is described as not recorded.
+CODE_ORIGINS = ("authors_code", "coding_agent_job", "not_recorded")
 ORIGINAL_CODE_DISCLAIMER = (
     "**Pilot record — unreviewed.** Made with ReproCrowd by running the authors' own code on their published data. "
     "The verdict records which reported results reproduced in one environment, disclosing any approved repairs, "
@@ -162,8 +162,27 @@ def _reply_mark(tag: str, outcome: str) -> str:
     return f"<!-- reprocrowd-pilot-{outcome}:{tag} -->"
 
 
-def disclaimer(track: str | None) -> str:
-    return ORIGINAL_CODE_DISCLAIMER if track == "original_code" else DISCLAIMER
+def disclaimer(track: str | None, code_origin: str | None = None) -> str:
+    """The public description of how a run was made, from its recorded track and execution evidence only: a track that wasn't
+    recorded stays unknown, and a code-generation job is told apart from authorship and from the automatic comparison."""
+    if track == "original_code":
+        return ORIGINAL_CODE_DISCLAIMER
+    agent = code_origin == "coding_agent_job"
+    method = ("by recreating the analysis from the article and published data" if track == "recreation" else
+              "from a package that doesn't record whether its analysis recreates the study or runs the authors' code")
+    code = ("An AI coding agent's job worked on the analysis code before the app ran it; the record doesn't show who wrote each line."
+            if agent else "The record doesn't show who wrote the analysis code that the app ran (by hand, outside the app, or before such records were kept).")
+    blinding = " Author code was excluded from the agent's context, which is not verified blinding." if agent and track == "recreation" else ""
+    return (f"**Pilot record — unreviewed, machine-run.** Made with ReproCrowd {method}. {code} Every match is machine-confirmed: the "
+            "app compared the submitted values with their targets, and no person confirmed that each value belongs to the right target. "
+            "Agreement shows that this code reproduced the reported values under the recorded comparison settings. It is not peer review, "
+            f"a certificate of the study's validity, or an endorsement.{blinding}")
+
+
+def code_origin_of(evidence: Any) -> str | None:
+    """``code_origin`` of archived execution evidence, if it is one of CODE_ORIGINS; anything else (older evidence) counts as unknown."""
+    origin = evidence.get("code_origin") if isinstance(evidence, dict) else None
+    return origin if origin in CODE_ORIGINS else None
 
 
 def summary_line(s: dict[str, Any]) -> str:
@@ -394,7 +413,8 @@ def _from_zip(zipped: bytes) -> tuple[dict[str, Any], str]:
     from pilot.json), checked before they reach the release notes."""
     with _open_zip(zipped) as z:
         members = set(z.namelist())
-        original = "datapackage.json" in members and _track(_json_member(z, "datapackage.json")) == "original_code"
+        track = _track(_json_member(z, "datapackage.json")) if "datapackage.json" in members else None
+        original = track == "original_code"
         verdict = provisional = None
         if original:
             if "verdict.json" not in members:
@@ -406,6 +426,7 @@ def _from_zip(zipped: bytes) -> tuple[dict[str, Any], str]:
         if "licenses.json" not in members or ("comparison.json" not in members and not (verdict and verdict["package_status"] == "blocked")):
             raise Refused("the ZIP lacks a readable `comparison.json` or `licenses.json`")
         cmp = _json_member(z, "comparison.json") if "comparison.json" in members else {"summary": {}, "rows": []}
+        origin = None if original or "evidence/execution.json" not in members else code_origin_of(_json_member(z, "evidence/execution.json"))
         lic = _json_member(z, "licenses.json")
     if not isinstance(cmp, dict) or not isinstance(lic, dict):
         raise Refused("`comparison.json` and `licenses.json` must be JSON objects")
@@ -428,6 +449,8 @@ def _from_zip(zipped: bytes) -> tuple[dict[str, Any], str]:
                "threshold": st.get("threshold", 0), "rounding": rounding, "policy": cmp.get("policy")}
     if verdict is not None:
         summary |= {"track": "original_code", "verdict": verdict}
+    else:  # any other track counts as not recorded
+        summary |= {"track": "recreation" if track == "recreation" else None, "code_origin": origin or "not_recorded"}
     if provisional is not None:
         summary["provisional"] = provisional
     return summary, code[0] if len(code) == 1 else ("none in this package" if not code else "per file, see `licenses.json`")
@@ -618,7 +641,7 @@ def _policy_licence(f: dict[str, Any], code: list[str], generated: dict[str, str
 def _release_body(pilot: dict[str, Any], s: dict[str, Any], code: str, author: str, issue: int, files: list[tuple[str, int, str]]) -> str:
     synthetic = "> [!CAUTION]\n> **SYNTHETIC test fixture — not a research result.**\n\n" if pilot.get("synthetic") else ""
     rows = "\n".join(f"| `{n}` | {size} | `{sha}` |" for n, size, sha in files)
-    return (f"{synthetic}> [!WARNING]\n> {disclaimer(s.get('track'))}\n\n"
+    return (f"{synthetic}> [!WARNING]\n> {disclaimer(s.get('track'), s.get('code_origin'))}\n\n"
             f"**Run v{s['version']}** of reproduction `{pilot['reproduction_id']}` (run key `{pilot['run_key']}`) of "
             f"{doi_url(pilot['paper']['doi'])}, submitted by [{author}](https://github.com/{author}) in #{issue}.\n\n"
             f"{_summary_text(s)}\n\n| File | Bytes | SHA-256 |\n|---|---:|---|\n{rows}\n\n"

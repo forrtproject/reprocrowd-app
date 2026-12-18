@@ -1,5 +1,6 @@
 """Live and archived evidence of what the local process actually ran."""
 import json
+from typing import Any
 
 from . import jobs, recreation
 from .curation import canonical_sha256, load_frozen
@@ -76,6 +77,16 @@ def get(pkg: Package) -> ExecutionEvidence:
         return ev
 
 
+def codegen_before(history: list, run) -> Any:
+    """The code-generation job the latest run can rest on: the last that succeeded and finished before the run started. A later
+    job, or one that failed, says nothing about the code that ran; a successful one says only that an agent's job ran on the code
+    first, not who wrote each line."""
+    if run is None:
+        return None
+    return next((j for j in reversed(history) if j.type == "codegen" and j.status == "succeeded" and j.finished_at is not None
+                 and j.finished_at <= run.created_at), None)
+
+
 def collect(pkg: Package) -> ExecutionEvidence:
     """Process facts used to compute a verdict, independent of any saved verdict."""
     from .run import frozen_targets, load_plan, RESULTS
@@ -112,12 +123,15 @@ def collect(pkg: Package) -> ExecutionEvidence:
                                "no snapshot (older run)")
         # A log edited after the run no longer matches its recorded hash; it is not offered as the run's log.
         ev.log_path = run.stdout if pkg.path(run.stdout).is_file() and (ev.log_sha256 is None or digest(pkg, run.stdout) == ev.log_sha256) else None
-    cg = next((j for j in reversed(history) if j.type == "codegen"), None)
+    cg = codegen_before(history, run)
     if cg:
-        ev.codegen = {"profile": cg.profile, "model": cg.request.get("model"), "model_used": cg.model_used, "allow_exec": cg.request.get("allow_exec"),
+        ev.codegen = {"id": cg.id, "status": cg.status, "finished_at": cg.finished_at.isoformat() if cg.finished_at else None,
+                      "changed_files": cg.result.changed_files if cg.result and cg.result.type == "codegen" else [],
+                      "profile": cg.profile, "model": cg.request.get("model"), "model_used": cg.model_used, "allow_exec": cg.request.get("allow_exec"),
                       "exec_restriction": cg.request.get("exec_restriction", "unknown"),
                       "code_context": cg.request.get("code_context", "unknown"),
                       "code_files_on_disk": cg.request.get("code_files_on_disk", [])}
+    ev.code_origin = "authors_code" if ev.track == "original_code" else "coding_agent_job" if cg else "not_recorded"
     if ev.track == "original_code":
         _original_code(pkg, ev, run)
         return ev

@@ -304,9 +304,14 @@ def _evidence(plan: Plan) -> dict[str, Any]:
     except (OSError, ValueError):
         ev = None
     if not isinstance(ev, dict):
-        return {"recorded": False}
+        return {"recorded": False, "code_origin": "not_recorded"}
     return {"recorded": True, "stale": ev.get("stale"), "added_since_run": ev.get("added_since_run") or [],
-            "results_match_run": ev.get("results_match_run")}
+            "results_match_run": ev.get("results_match_run"), "code_origin": pilot_copy.code_origin_of(ev) or "not_recorded"}
+
+
+def _statement(plan: Plan) -> str:
+    """How the run was made, from the archived track and execution evidence, as the pilots repository's Action will say it."""
+    return disclaimer(plan.p.m.reprocrowd.track, _evidence(plan)["code_origin"])
 
 
 def _evidence_line(plan: Plan) -> str:
@@ -367,7 +372,7 @@ def _pilot_json(plan: Plan) -> bytes:
     record = {
         "schema": "reprocrowd-pilot/1",
         "status": "pilot-unreviewed",
-        "statement": disclaimer(m.reprocrowd.track).replace("**", ""),
+        "statement": _statement(plan).replace("**", ""),
         "synthetic": plan.synthetic,
         "reproduction_id": plan.reproduction_id,
         "run_key": plan.run_key,
@@ -442,7 +447,7 @@ def _issue_title(plan: Plan) -> str:
 
 
 def _banner(plan: Plan) -> str:
-    return (f"> [!CAUTION]\n> {SYNTHETIC}\n\n" if plan.synthetic else "") + f"> [!WARNING]\n> {disclaimer(plan.p.m.reprocrowd.track)}\n"
+    return (f"> [!CAUTION]\n> {SYNTHETIC}\n\n" if plan.synthetic else "") + f"> [!WARNING]\n> {_statement(plan)}\n"
 
 
 def _release_body(plan: Plan, assets: list[Asset]) -> str:

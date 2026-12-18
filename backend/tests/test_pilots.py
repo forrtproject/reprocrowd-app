@@ -604,7 +604,8 @@ def test_the_action_checks_the_archived_comparison_and_licences():
              {"path": "analysis.py", "kind": "script", "rights": "ours", "license": "MIT"}]
     lic = {"policy": "reprocrowd-licensing/1", "files": files}
     good = {"comparison__json": cmp, "licenses__json": lic, "analysis__py": "print(1)", "excluded-files__json": []}
-    assert _from_zip(_zip(**good)) == ({"match": 1, "within": 0, "numeric": 1, "threshold": 5, "rounding": "reported", "policy": "reprocrowd-compare/3"}, "MIT")
+    assert _from_zip(_zip(**good)) == ({"match": 1, "within": 0, "numeric": 1, "threshold": 5, "rounding": "reported", "policy": "reprocrowd-compare/3",
+                                    "track": None, "code_origin": "not_recorded"}, "MIT")
     output_cc0 = {**lic, "files": [{**files[0], "license": "CC0-1.0"}, *files[1:]]}
     ours_as_third_party = {**lic, "files": [{**files[0], "rights": "third-party", "license": None}, *files[1:]]}
     relabelled = {**lic, "files": [{**files[0], "kind": "figure", "rights": "third-party", "license": None}, *files[1:]]}

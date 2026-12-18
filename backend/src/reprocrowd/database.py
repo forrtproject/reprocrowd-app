@@ -126,10 +126,23 @@ class Prepared:
         from .scripts import current_template
 
         self.m, self.doi, self.work = m, doi, work
+        self.code_origin = _code_origin(path)
         self.template = current_template(pkg)
         self.authors = [a["author"].get("display_name", "") for a in work.get("authorships") or [] if a.get("author")]
         self.year = work.get("publication_year") if isinstance(work.get("publication_year"), int) else None
         self.venue = ((work.get("primary_location") or {}).get("source") or {}).get("display_name")
+
+
+def _code_origin(path: Path) -> str:
+    """What the archived execution evidence records about the code that ran (pilot_copy.CODE_ORIGINS), read as the pilots
+    repository's Action reads it: from the ZIP, and not recorded when it says nothing usable."""
+    from .pilot_copy import code_origin_of
+
+    try:
+        with zipfile.ZipFile(path) as z:
+            return code_origin_of(json.loads(z.read("evidence/execution.json"))) or "not_recorded"
+    except (KeyError, OSError, ValueError, zipfile.BadZipFile):
+        return "not_recorded"
 
 
 def submit(pkg: Package, note: str = "", token: str | None = None) -> Submission:

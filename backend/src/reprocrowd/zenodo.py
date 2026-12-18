@@ -336,7 +336,12 @@ def metadata(p: Prepared, creators: list[ZenodoCreator], note: str, excluded: li
                  "(<code>REPRODUCTION-NOTES.txt</code>), outputs, verdict, any preliminary verdict that counts a model's unconfirmed mappings "
                  "(<code>provisional.json</code>, machine-confirmed and not reviewed by a person), and <code>report.html</code>.")
     else:
-        based = "rebuilding the analysis from its published data and reported methods."
+        agent = p.code_origin == "coding_agent_job"
+        based = ("rebuilding the analysis from its published data and reported methods." if p.m.reprocrowd.track == "recreation" else
+                 "running analysis code on its published data. The package doesn't record whether the code recreates the analysis or is "
+                 "the authors' own.")
+        based += (" An AI coding agent's job worked on the analysis code before it was run; the record doesn't show who wrote each line."
+                  if agent else " The record doesn't show who wrote the analysis code (by hand, outside the app, or before such records were kept).")
         outcome = ""
         holds = ("targets, analysis plan, master script, outputs, comparison, and <code>report.html</code> with target provenance.")
     authors = ", ".join(p.authors[:6]) + (" et al." if len(p.authors) > 6 else "")

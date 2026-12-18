@@ -337,6 +337,12 @@ def write_report(pkg: Package, st: CompareSettings) -> dict[str, Any]:
         return _write_recreation(pkg, st)
 
 
+def _codegen(pkg: Package, execution) -> Any:
+    """The code-generation job the evidence names (the last that succeeded before the run), never simply the latest."""
+    cid = (execution.codegen or {}).get("id")
+    return next((j for j in jobs.list_jobs(pkg) if j.type == "codegen" and j.id == cid), None) if cid else None
+
+
 def _write_recreation(pkg: Package, st: CompareSettings) -> dict[str, Any]:
     tpl = current_template(pkg)
     cmp = comparison(pkg, st)  # raises script_missing / results_missing
@@ -346,10 +352,10 @@ def _write_recreation(pkg: Package, st: CompareSettings) -> dict[str, Any]:
     raw_out = pkg.read_json(RESULTS)
     raw_out = raw_out if isinstance(raw_out, dict) else {}
     outputs = {r.get("id"): r.get("step") for r in raw_out.get("results", []) if isinstance(r, dict)}
-    codegen = [j for j in jobs.list_jobs(pkg) if j.type == "codegen"]
+    codegen = _codegen(pkg, execution)
     numeric = [r for r in cmp.rows if r.type != "figure"]
     interp, interp_stale = _interpretation_context(pkg, cmp, None)
-    html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=cmp, outputs=outputs, tpl=tpl, codegen=codegen[-1] if codegen else None,
+    html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=cmp, outputs=outputs, tpl=tpl, codegen=codegen,
                    reproduced=sum(r.status in ("match", "within") for r in numeric), numeric=len(numeric), verdict=None, original=None,
                    interpretation=interp, interpretation_stale=interp_stale, descriptive=None, descriptive_stale=None)
     with pkg.edit() as m:
@@ -462,9 +468,9 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None, descr
             raw_out = pkg.read_json(RESULTS)
             raw_out = raw_out if isinstance(raw_out, dict) else {}
             outputs = {r.get("id"): r.get("step") for r in raw_out.get("results", []) if isinstance(r, dict)}
-            codegen = [j for j in jobs.list_jobs(pkg) if j.type == "codegen"]
+            codegen = _codegen(pkg, execution)
             numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
-            html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=cmp, outputs=outputs, tpl=tpl, codegen=codegen[-1] if codegen else None,
+            html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=cmp, outputs=outputs, tpl=tpl, codegen=codegen,
                            reproduced=sum(r.status in ("match", "within") for r in numeric), numeric=len(numeric), verdict=None, original=None,
                            interpretation=interp, interpretation_stale=interp_stale, descriptive=None, descriptive_stale=None, paper=paper, exported=exported)
         return html
