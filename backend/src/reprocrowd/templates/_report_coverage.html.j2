@@ -45,9 +45,9 @@ recorded files, so the shareable report states the scope at the time of the chec
 <h3>Selected but not checked ({{ c.unchecked_count }})</h3>
 {% if not c.unchecked %}<p>None: every selected result was checked.</p>
 {% elif c.track_a %}
-<p>Each result is listed with its details under <a href="#not-checked">Could not be checked</a> or with the figures.</p>
+<p>Each result is listed with its details under Results{% if blocked_groups %}, in <a href="#not-checked">Could not be checked</a> or with the figures{% endif %}.</p>
 {% if c.awaiting_person %}<h4>Awaiting a person ({{ c.awaiting_person|map(attribute="items")|map("length")|sum }})</h4>
-<p class="src-note">The computation could decide these once a person confirms a mapping, compares a figure or reviews a suggested blocker.</p>
+<p>The computation can decide these once a person confirms a mapping, compares a figure or reviews a suggested blocker.</p>
 {{ summary(c.awaiting_person) }}{% endif %}
 {% if c.not_computed %}<h4>Could not be computed ({{ c.not_computed|map(attribute="items")|map("length")|sum }})</h4>
 {{ summary(c.not_computed) }}{% endif %}
