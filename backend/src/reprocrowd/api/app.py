@@ -1448,7 +1448,7 @@ def delete_descriptive(pkg: Pkg):
 @api.put("/packages/{pkg}/archive", tags=["report"], response_model=ArchiveInfo, summary="Create or replace the ZIP of the package",
          description="Builds the shareable Frictionless ZIP from a validated working package and current report. Includes paper "
                      "passage hashes and, when the exact PDF source licence permits it, an annotated PDF.",
-         responses={201: {"model": ArchiveInfo, "description": "created"}, **errors("package_invalid", "report_missing", "report_stale",
+         responses={201: {"model": ArchiveInfo, "description": "created"}, **errors("package_invalid", "report_missing", "report_stale", "extraction_changed",
                      "descriptive_invalid", "job_running", "verbatim_overlap", "paper_scan_failed")})
 def put_archive(pkg: Pkg, response: Response):
     first = pkg.load().reprocrowd.archive is None

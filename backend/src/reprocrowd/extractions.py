@@ -37,6 +37,23 @@ def users(pkg: Package, name: str) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+def replaced_after_freezing(pkg: Package) -> list[str]:
+    """Cited extractions written after the targets or the plan that cite them were frozen: their passage ids may now point at
+    other text. Packages from before extractions were protected (#172) can be in this state; they can't be shared."""
+    m = pkg.load()
+    out: list[str] = []
+    for rel, key in (("results_schema.json", "results"), ("analysis_plan.json", "steps")):
+        frozen = next((r for r in m.resources if r.path == rel), None)
+        if frozen is None or not pkg.path(rel).is_file():
+            continue
+        data = pkg.read_json(rel)
+        cited = {ref.get("extraction") for item in (data.get(key) if isinstance(data, dict) else None) or [] if isinstance(item, dict)
+                 for ref in item.get("refs") or [] if isinstance(ref, dict)}
+        out += [n for n in sorted(c for c in cited if isinstance(c, str))
+                if (r := m.get(n)) is not None and r.reprocrowd.kind == "extraction" and r.reprocrowd.added_at > frozen.reprocrowd.added_at]
+    return list(dict.fromkeys(out))
+
+
 def _store(pkg: Package, name: str, doc: Document, meta: ExtractionMeta, replace: bool) -> Resource:
     with pkg.edit() as m:
         existing = m.get(name)
@@ -46,7 +63,10 @@ def _store(pkg: Package, name: str, doc: Document, meta: ExtractionMeta, replace
             raise conflict("name_taken", f"{name} is not an extraction")
         # Refs are passage ids: replacing the text under them would move every citation to other words. Checked here, under
         # the same lock as the write, so a reference added while a reconcile call ran counts too. The same text is no change.
-        if existing and pkg.path(existing.path).read_bytes() != dump_json(doc) and (used := users(pkg, name)):
+        same = existing is not None and pkg.path(existing.path).read_bytes() == dump_json(doc)
+        if same:
+            return existing  # nothing changes, not even when it was written (see replaced_after_freezing)
+        if existing and (used := users(pkg, name)):
             raise conflict("in_use", f"{name} is cited by {', '.join(used[:20])}; its text can't be replaced. Create a new extraction "
                            "instead, or remove the references first", {"used_by": used})
         rel = existing.path if existing else pkg.free_path(f"extractions/{name}.json")
