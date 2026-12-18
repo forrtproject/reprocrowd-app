@@ -356,7 +356,8 @@ class DoiCheck(Model):
     title_found: bool
     authors_found: int = Field(ge=0)
     authors_checked: int = Field(ge=0, description="family names of up to the first ten authors")
-    fulltexts: list[str] = Field(description="the local full texts checked")
+    fulltexts: list[str] = Field(description="the local full texts checked: those marked as the article (document_role) when any "
+                                             "are, else all of them")
 
 
 class PaperSource(Model):
