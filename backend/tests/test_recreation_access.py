@@ -168,64 +168,86 @@ def _unconfined(monkeypatch):
     monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "test"))
 
 
-def _example(tmp_path):
+EXAMPLES = __import__("pathlib").Path(__file__).resolve().parents[2] / "resources/examples"
+
+
+def _example(tmp_path, name="geers-lassiter-2003"):
+    """A bundled example as the desktop app opens it: copied without example.json, with the marker naming it."""
     import shutil
-    from pathlib import Path
 
     from reprocrowd.package import Registry
 
-    source = Path(__file__).resolve().parents[2] / "resources/examples/geers-lassiter-2003"
-    root = shutil.copytree(source, tmp_path / "example", ignore=shutil.ignore_patterns("example.json"))
+    meta = json.loads((EXAMPLES / name / "example.json").read_text())
+    root = shutil.copytree(EXAMPLES / name, tmp_path / name, ignore=shutil.ignore_patterns("example.json"))
+    (root / ".reprocrowd-example").write_text(f"{name}@{meta['revision']}" if meta.get("revision") else name)
     return Registry().create(root, None, adopt=True), root
 
 
-def test_a_registered_example_doesnt_block_an_unconfined_run(client, pkg, monkeypatch, tmp_path):
-    """#115/#126: without an OS sandbox, a project holding only the selected data of its own Track B run (the bundled
-    example) exposes nothing more than this run may see, so it no longer blocks; one holding anything else does."""
+def test_only_an_unmodified_example_may_stay_registered_beside_an_unconfined_run(client, pkg, monkeypatch, tmp_path):
+    """#115/#126: without an OS sandbox every registered project is readable and could hold the authors' code. A bundled
+    example exactly as shipped (checked file by file against the app's copy) is the one exception."""
     from reprocrowd import recreation
     from reprocrowd.package import Registry
 
     ready_package(client, pkg)
-    _example(tmp_path)
     _unconfined(monkeypatch)
+    monkeypatch.setenv("REPROCROWD_EXAMPLES", str(EXAMPLES))
     package = Registry().get(pkg)
+    _example(tmp_path)
+    _example(tmp_path, "gummy-bears")
     assert recreation.access(package).backend == "data_only"
+
+    def refused_for(root, reason):
+        with pytest.raises(ApiError) as refused:
+            recreation.access(package)
+        assert refused.value.code == "isolation_unavailable" and str(root) in refused.value.message
+        assert refused.value.details["projects"] == [{"path": str(root), "reason": reason}]
+
     _, root = _example(tmp_path / "second")
-    (root / "inputs/analysis.R").write_text("original analysis")  # an author script, even unregistered
-    with pytest.raises(ApiError) as refused:
-        recreation.access(package)
-    assert refused.value.code == "isolation_unavailable" and str(root) in refused.value.message
-    assert refused.value.details["projects"][0]["reason"].startswith("holds inputs Track B wouldn't use")
-    (root / "inputs/analysis.R").unlink()
-    (root / "original.R").write_text("original analysis")  # beside the inputs
-    with pytest.raises(ApiError) as refused:
-        recreation.access(package)
-    assert refused.value.details["projects"][0]["reason"] == "holds files ReproCrowd doesn't track"
-    (root / "original.R").unlink()
-    assert recreation.access(package).backend == "data_only"
-    (root / "archive").mkdir(exist_ok=True)
-    (root / "archive/old.zip").write_bytes(b"PK")
+    could = "could hold the authors' code (only an unmodified bundled example may stay registered)"
+    for change in (lambda: (root / "notes.txt").write_text("x"),                     # a file added anywhere
+                   lambda: (root / "jobs" / "x.log").write_text("x") if (root / "jobs").is_dir() else (root / "x").write_text("x"),
+                   lambda: (root / "analysis.R").write_text("changed")):            # a shipped file changed
+        change()
+        refused_for(root, could)
+        shutil_rm(root)
+        _, root = _example(tmp_path / "again" / str(id(change)))
+    (root / ".reprocrowd-example").write_text("gummy-bears")  # the marker names another example
+    refused_for(root, could)
+    shutil_rm(root)
+    monkeypatch.delenv("REPROCROWD_EXAMPLES")  # nothing to compare with: no exception
     with pytest.raises(ApiError):
         recreation.access(package)
 
 
-def test_a_nested_or_unreadable_project_blocks_an_unconfined_run(client, pkg, monkeypatch, tmp_path):
+def shutil_rm(root):
+    import shutil
+
+    from reprocrowd.package import Registry
+
+    for other in Registry().list():
+        if other.root.resolve() == root.resolve():
+            Registry().remove(other.id)
+    shutil.rmtree(root)
+
+
+def test_an_ordinary_or_nested_or_unreadable_project_blocks_an_unconfined_run(client, pkg, monkeypatch, tmp_path):
     from reprocrowd import recreation
     from reprocrowd.package import Registry
 
     root = ready_package(client, pkg)
     _unconfined(monkeypatch)
+    monkeypatch.setenv("REPROCROWD_EXAMPLES", str(EXAMPLES))
     package = Registry().get(pkg)
     nested = Registry().create(root / "notes", None)
     with pytest.raises(ApiError) as refused:
         recreation.access(package)
     assert refused.value.details["projects"] == [{"path": str(nested.root), "reason": "is nested with this project"}]
     Registry().remove(nested.id)
-    _, other = _example(tmp_path)
-    (other / "datapackage.json").write_text("{")
+    plain = Registry().create(tmp_path / "data-only", None, track="recreation")  # even a fresh, data-only project
     with pytest.raises(ApiError) as refused:
         recreation.access(package)
-    assert refused.value.details["projects"][0]["reason"] == "can't be checked"
+    assert refused.value.details["projects"][0]["path"] == str(plain.root)
 
 
 def test_bundled_example_contains_only_independent_inputs(client, tmp_path):

@@ -7,16 +7,18 @@ can grant access to scripts or the containers from which they were unpacked.
 from __future__ import annotations
 
 import json
+import os
+import stat
 import sys
 import shutil
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import files, gitrepo, sandbox
+from . import gitrepo, sandbox
 from .errors import conflict
 from .inputs import DATA_EXT, guess_role
-from .package import Package, Registry
+from .package import Package, Registry, sha256_file
 from .schemas.manifest import Resource
 
 # Unknown file types, including archive containers, stay outside the grant.
@@ -160,29 +162,61 @@ def _holds_more_than_selected_inputs(pkg: Package, folder: Path, visible: set[Pa
     return (pkg.root / ".git").exists() and not gitrepo.only_current_inputs(pkg, visible)
 
 
+EXAMPLE_MARKER = ".reprocrowd-example"
+
+
+def _files(root: Path, *, single_links: bool = True) -> dict[str, Path] | None:
+    """Every file under root by relative path, or None if anything in it is a link or not a plain file or folder (or, with
+    single_links, a file with another hard link)."""
+    if root.is_symlink() or not root.is_dir():
+        return None
+    out: dict[str, Path] = {}
+    for folder, dirs, names in os.walk(root, followlinks=False):
+        for name in dirs + names:
+            p = Path(folder) / name
+            st = p.lstat()
+            if stat.S_ISLNK(st.st_mode) or (name in names and (not stat.S_ISREG(st.st_mode) or (single_links and st.st_nlink != 1))):
+                return None
+        out.update({(Path(folder) / n).relative_to(root).as_posix(): Path(folder) / n for n in names})
+    return out
+
+
+def _unmodified_example(other: Package) -> bool:
+    """A bundled example exactly as the app copied it: every file byte for byte the shipped one, nothing added, no links.
+    The desktop app says where the shipped examples are (REPROCROWD_EXAMPLES); without that nothing counts as one."""
+    shipped = os.environ.get("REPROCROWD_EXAMPLES")
+    marker = other.root / EXAMPLE_MARKER
+    if not shipped or not marker.is_file() or marker.is_symlink():
+        return False
+    label = marker.read_text(encoding="utf-8").strip()
+    name, _, revision = label.partition("@")
+    source = Path(shipped) / name
+    if not name or name.startswith(".") or "/" in name or "\\" in name or source.parent != Path(shipped):
+        return False
+    theirs, ours = _files(source, single_links=False), _files(other.root)
+    if theirs is None or ours is None:
+        return False
+    meta = theirs.pop("example.json", None)
+    if meta is None or str(json.loads(meta.read_text(encoding="utf-8")).get("revision") or "") != revision:  # as the app writes it
+        return False
+    ours.pop(EXAMPLE_MARKER, None)
+    return set(ours) == set(theirs) and all(sha256_file(ours[k]) == sha256_file(theirs[k]) for k in theirs)
+
+
 def _blocks_unconfined(other: Package, current: Path) -> str | None:
-    """Why another registered project keeps an unconfined Track B run from starting, or None if it holds nothing more than
-    the selected data a Track B run of its own could use (the same test this project passes)."""
+    """Why another registered project keeps an unconfined Track B run from starting: any project could hold the authors'
+    code (in its inputs, scripts, logs or history), except a bundled example exactly as shipped."""
     try:
         root = other.root.resolve()
+        if root == current or not root.is_dir():
+            return None
         if root.is_relative_to(current) or current.is_relative_to(root):
             return "is nested with this project"
-        m = other.load()
-        if m.reprocrowd.track == "original_code":
-            return "holds authors' code (Track A)"
-        if _paper_siblings(root):
-            return "is part of a paper folder"
-        folder = root / "inputs"
-        visible = {other.path(r.path) for r in m.by_kind("input") if selected(other, r)}
-        if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
-            return "has an unusual inputs folder"
-        if _holds_more_than_selected_inputs(other, folder, visible):
-            return "holds inputs Track B wouldn't use, archived material or earlier input versions"
-        if files.untracked(other, m):  # an author script dropped beside the inputs, say
-            return "holds files ReproCrowd doesn't track"
+        if _unmodified_example(other):
+            return None
     except Exception:  # unreadable: assume the worst
         return "can't be checked"
-    return None
+    return "could hold the authors' code (only an unmodified bundled example may stay registered)"
 
 
 def access(pkg: Package) -> Access:
@@ -229,10 +263,9 @@ def access(pkg: Package) -> Access:
     excluded = excluded or _holds_more_than_selected_inputs(pkg, folder, visible)
     if siblings:
         raise conflict("isolation_unavailable", "The other track of this paper folder cannot be isolated. Enable the OS sandbox.")
-    # Another registered project is readable too. One holding only the selected data of its own Track B (an example, say)
-    # exposes nothing a Track B run may not see; any other one stops the run.
-    blocking = [(other, why) for other in Registry().list()
-                if other.root.resolve() != root and other.root.is_dir() and (why := _blocks_unconfined(other, root))]
+    # Another registered project is readable too, and could hold the authors' code. Only a bundled example exactly as
+    # shipped (public, and checked file by file) may stay registered.
+    blocking = [(other, why) for other in Registry().list() if (why := _blocks_unconfined(other, root))]
     if blocking:
         names = "; ".join(f"{other.root} {why}" for other, why in blocking[:5])
         raise conflict("isolation_unavailable", f"Other registered projects cannot be isolated without an OS sandbox: {names}. "

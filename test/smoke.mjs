@@ -3,8 +3,8 @@
 //   2. a reproduction is created from a local Markdown paper, which the backend parses (the only registered project)
 //   3. targets and a plan are added and a small Python analysis runs as a job (bash + python3, as for users)
 //   4. a bundled example opens (the packaged resources are found and the backend adopts the copy); beside it the analysis
-//      runs again on every platform (an example holds only its own selected data). Beside a project holding a file
-//      ReproCrowd doesn't track it runs only where an OS sandbox hides that project, and is refused where none can (Windows)
+//      runs again on every platform (an unmodified example is the one project that may stay registered without an OS
+//      sandbox). Beside an edited copy it runs only where an OS sandbox hides that copy, and is refused where none can (Windows)
 //   5. every workflow step renders; the report and the ZIP are built
 //   6. quitting leaves no backend behind; no page errors throughout
 // Nothing goes over the network; test/e2e.mjs covers DOI lookups, Zenodo and GitHub. Screenshots go to test-output/,
@@ -161,7 +161,7 @@ print("analysis ran")
   assert.ok(process.platform !== "win32" || !isolation.available, "Windows never reports an OS sandbox");
   assert.ok(process.platform !== "darwin" || isolation.available, `macOS has its OS sandbox: ${JSON.stringify(isolation)}`);
   console.log(`  OS sandbox: ${isolation.available ? isolation.backend : "none"}`);
-  // The example holds only the selected data of its own Track B run: it exposes nothing this run may not see.
+  // An unmodified bundled example (checked file by file against the app's copy) may stay registered even without a sandbox.
   const beside = await runJob();
   assert.equal(beside.job?.status, "succeeded", `the run beside the example: ${JSON.stringify(beside, null, 2)}`);
 
@@ -175,16 +175,16 @@ print("analysis ran")
   assert.equal(await call("openExample", examples[0].id), upgraded);
   assert.equal(fs.readFileSync(edit, "utf8"), "preserve");
 
-  step("beside a project with a file ReproCrowd doesn't track, Track B runs only under an OS sandbox");
-  // The earlier copy now holds local-note.txt, which no manifest describes (it could be the authors' code). Where no OS
-  // sandbox can hide that project (Windows), the run must be refused, naming it.
+  step("beside an edited project, Track B runs only under an OS sandbox");
+  // The earlier copy now holds local-note.txt: it is no longer the shipped example and could hold anything, the authors'
+  // code included. Where no OS sandbox can hide it (Windows), the run must be refused, naming that copy and only it.
   const unknown = await runJob();
   if (isolation.available) {
     assert.equal(unknown.job?.status, "succeeded", `the confined run: ${JSON.stringify(unknown, null, 2)}`);
   } else {
     assert.equal(unknown.problem?.code, "isolation_unavailable", `an unconfined run beside that project is refused: ${JSON.stringify(unknown)}`);
     assert.match(unknown.problem?.detail ?? "", /Other registered projects/, "refused because of the other project, not something else");
-    assert.ok((unknown.problem?.detail ?? "").includes(previous.path), `the refusal names the project: ${unknown.problem?.detail}`);
+    assert.deepEqual(unknown.problem?.details?.projects?.map((p) => p.path), [previous.path], `the refusal names that copy: ${JSON.stringify(unknown.problem)}`);
   }
   await win.reload();
   await win.waitForSelector("#route button");
