@@ -38,12 +38,27 @@ requires (R, Python, Stata, etc.).
 
 ### Choosing an AI tool
 
-1. Start the app. The start page lists detected models per CLI, lets you disable models you do not
-   want to use, and prompts you to sign in if Claude Code or Codex is installed but logged out.
-2. Open **⚙ Settings → Backend → Coding and extraction profiles…** to add or edit a preset
-   (**Claude Code**, **Codex CLI**, **OpenCode**, or a custom plain-text CLI). Saving restarts the
-   backend and rolls back automatically if startup fails; no model is called while editing.
-3. Inside a reproduction, pick a profile and model in steps 2–3 (extraction), step 4/5 (coding agent), and
+1. Start the app. The **LLM** button next to Settings shows a light: green when a CLI
+   is installed, signed in and run by a profile (OpenCode must also list at least one
+   model); yellow when CLIs are installed but none is usable yet (not signed in, sign-in
+   not confirmed, no profile runs it), or when the backend couldn't list its profiles;
+   red when none is installed. It opens a dialog listing each CLI's state, with a
+   button that opens Claude Code's or Codex's login. T3 Code is listed when installed,
+   for its model list only: no profile can run it.
+2. Open a CLI's row (▸) to see the profiles that run it: model, effort, and whether it
+   is the default for **text parsing** (extracting targets and analysis steps) or **code
+   generation**; tick a box to change the default. Out of the box there are two Claude
+   Code profiles, `claude-opus` (Opus 5.5) and `claude-sonnet` (Sonnet 5.5), both at
+   high effort: Sonnet parses text, Opus generates code. Claude Code's models are
+   offered by version (Opus 5.5, Sonnet 5.5, Haiku 5.5, …), not as "opus"/"sonnet", so a
+   run says which version it asked for; Fable models need usage credits on top of a
+   subscription. OpenCode offers its free models and the providers you signed in to.
+3. **+ Add profile** (or **Edit…**) opens the profile form. Pick the operation (code
+   generation or extraction), choose a preset (**Claude Code**, **Codex CLI**,
+   **OpenCode** or another plain-text CLI) and save. **All profiles…** in the dialog opens
+   the same form for any profile. Saving restarts the backend and rolls back automatically
+   if startup fails; no model is called while editing.
+4. Inside a reproduction, pick a profile and model in steps 2–3 (extraction), step 4/5 (coding agent), and
    step 7 (optional interpretive assessment and Track A descriptive reproducibility check). **Show prompt** previews the exact command and prompt
    without running it. Unticking **Allow running the analysis** lets the agent read and edit files
    but not run code (Claude Code: `--disallowedTools Bash`; OpenCode: a permission setting; Codex:
@@ -132,8 +147,9 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
   GitHub pilots repository, packages folder, code editor, execution sandbox and package-install
   scope, and backend configuration (profiles, GROBID/Docling, OpenAlex key).
 
-LLM calls and coding agents run the commands configured in Settings → Backend → **Coding and
-extraction profiles…** (Claude Code by default). Selecting a model never switches profiles silently.
+LLM calls and coding agents run the commands configured as profiles (Claude Code by default). The
+**LLM** button lists them under each CLI, where **+ Add profile** and **Edit…** change them without
+writing TOML. Selecting a model never switches profiles silently.
 Master scripts and original code run using your installed R, Python, or Stata runtimes.
 
 See [docs/contracts.md](docs/contracts.md) for printed-precision comparison, recreation versus

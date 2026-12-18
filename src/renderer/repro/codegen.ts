@@ -11,7 +11,7 @@ import type { Step, Wizard } from "./wizard";
 export function agentModelOptions(models: LlmModels | undefined, profile: AgentProfile | undefined) {
   const byProvider = new Map<string, LlmModel[]>();
   for (const model of models?.available ?? []) {
-    if (models?.disabled.includes(model.id) || !modelCompatible(model, profile?.argv)) continue;
+    if (!modelCompatible(model, profile?.argv)) continue;
     const group = byProvider.get(model.provider) ?? [];
     group.push(model);
     byProvider.set(model.provider, group);
@@ -76,7 +76,7 @@ export class CodegenStep implements Step {
               <label>Model <select id="rp-model" ${running ? "disabled" : ""}><option value="">(profile default)</option></select></label>
               <label class="inline" title="${esc(profile?.exec_tools.join(", ") ?? "")}"><input type="checkbox" id="rp-exec" ${st.allowExec ? "checked" : ""} ${running || unsupported ? "disabled" : ""} /> Allow running the analysis (R, Python, Snakemake)</label>
             </div>
-            <p class="hint">${unsupported ? "This profile does not support editing-only mode (re-apply its preset in Settings → Backend if it is an older profile). With execution enabled, the agent can edit files and run commands." : profile ? `When unticked: ${RESTRICTION_LABELS[profile.exec_restriction] ?? profile.exec_restriction}.` : ""}${profile?.available === false ? " Executable not found; install it or update the command in Settings → Backend." : ""}</p>
+            <p class="hint">${unsupported ? "This profile does not support editing-only mode; if it is an older profile, re-apply its preset (LLM button, then Edit… in the CLI's row). With execution enabled, the agent can edit files and run commands." : profile ? `When unticked: ${RESTRICTION_LABELS[profile.exec_restriction] ?? profile.exec_restriction}.` : ""}${profile?.available === false ? " Executable not found; install it or update the command (LLM button, then Edit… in the CLI's row)." : ""}</p>
             ${this.models?.needsLogin?.includes(cliOf(profile?.argv) as LlmModel["cli"]) ? `<p class="hint warn-inline">${esc(CLI_LABELS[cliOf(profile?.argv)] ?? cliOf(profile?.argv))} is installed but not signed in. <button id="rp-login" type="button">Log in…</button> <button id="rp-login-check" type="button">Check again</button></p>` : ""}
             ${unsupported && !st.allowExec ? `<button id="rp-allow-exec" type="button">Allow running the analysis</button>` : ""}
             <div class="form-row"><button id="rp-prompt" ${ready ? "" : "disabled"}>Show prompt</button></div>
@@ -114,7 +114,7 @@ export class CodegenStep implements Step {
       if (st.agentModel && [...modelSel.options].some((x) => x.value === st.agentModel)) modelSel.value = st.agentModel;
       else if (st.agentModel) {
         st.agentModel = "";
-        this.w.setStatus("The saved model was cleared: it is turned off on the start page or not offered for this profile's CLI.");
+        this.w.setStatus("The saved model was cleared: this profile's CLI doesn't offer it.");
       }
     };
     fillModels();

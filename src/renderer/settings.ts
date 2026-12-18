@@ -1,6 +1,5 @@
 // Settings: you as the creator of Zenodo records, the Zenodo server and token, where packages go, the code editor,
 // the app's backend (status, output, its configuration: LLM and agent profiles, OpenAlex), and updates.
-import { profileEditor } from "./profiles";
 import { Config, host, UpdateStatus } from "./api";
 import { sandboxControls, sandboxPlatform } from "./isolation";
 import { infoPopup } from "./repro/original-code";
@@ -11,8 +10,14 @@ const ZENODO = { zenodo: "https://zenodo.org", sandbox: "https://sandbox.zenodo.
 const tokenPage = (server: keyof typeof ZENODO) => `${ZENODO[server]}/account/settings/applications/tokens/new/`;
 const ORCID = /^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$/;
 
-export async function settingsDialog(onSaved: (changed: boolean) => void, focus?: "zenodo" | "backend" | "github") {
+/** Fired on window when the dialog closes after the backend's configuration was saved (it may define other profiles),
+ * whichever way Settings was opened and however it was closed: the package view reloads, the start page rechecks. */
+export const BACKEND_CONFIG_SAVED = "reprocrowd-backend-config-saved";
+
+/** onSaved(reconnect): Save was pressed; reconnect when the backend command changed. */
+export async function settingsDialog(onSaved: (reconnect: boolean) => void, focus?: "zenodo" | "backend" | "github") {
   let cfg: Config;
+  let configSaved = false;
   // Reading the settings asks the system keyring and the backend; if that takes a moment, say so.
   let waiting: HTMLDialogElement | undefined;
   const slow = setTimeout(() => {
@@ -67,8 +72,9 @@ export async function settingsDialog(onSaved: (changed: boolean) => void, focus?
     </fieldset>
     <fieldset id="set-backend"><legend>Backend</legend>
       <p class="backend-line small"></p>
-      <div class="actions"><button type="button" id="be-restart">Restart</button><button type="button" id="be-log">Show output</button><button type="button" id="be-profiles">Coding and extraction profiles…</button></div>
+      <div class="actions"><button type="button" id="be-restart">Restart</button><button type="button" id="be-log">Show output</button></div>
       <pre class="log" id="be-log-text" hidden></pre>
+      <p class="hint">Coding CLIs, their models and the coding and extraction profiles: the <b>LLM</b> button in the header.</p>
       <div class="sandbox-setting">
         <label class="inline"><input type="checkbox" id="be-enforce-sandbox" aria-describedby="be-isolation" disabled /> Enforce OS sandbox for original-code runs</label>
         <p id="be-isolation" class="hint" aria-live="polite">Checking sandbox status…</p>
@@ -170,18 +176,6 @@ export async function settingsDialog(onSaved: (changed: boolean) => void, focus?
   q("#root-choose").addEventListener("click", async () => {
     const dir = await host.chooseFolder(q<HTMLInputElement>("[name=root]").value);
     if (dir) q<HTMLInputElement>("[name=root]").value = dir;
-  });
-
-  q("#be-profiles").addEventListener("click", async () => {
-    // The profile editor saves from the file on disk; unsaved edits in the raw editor would be overwritten.
-    if (q<HTMLTextAreaElement>("[name=becfg]").value !== cfg.backendConfig
-      && !(await confirmDialog("Discard unsaved configuration edits?", "<p>The raw backend configuration has unsaved changes. Saving a profile replaces them with the file on disk.</p>", "Discard and continue"))) return;
-    profileEditor((text) => {
-      cfg.backendConfig = text;
-      q<HTMLTextAreaElement>("[name=becfg]").value = text;
-      void showBackend();
-      onSaved(true);
-    });
   });
 
   // ---------- backend ----------
@@ -330,6 +324,7 @@ export async function settingsDialog(onSaved: (changed: boolean) => void, focus?
     try {
       await host.saveBackendConfig(q<HTMLTextAreaElement>("[name=becfg]").value);
       cfg.backendConfig = q<HTMLTextAreaElement>("[name=becfg]").value;
+      configSaved = true;
     } catch (err) {
       showError("Saving the backend configuration", err);
     }
@@ -402,9 +397,10 @@ export async function settingsDialog(onSaved: (changed: boolean) => void, focus?
   });
   upd.install.addEventListener("click", () => host.installUpdate().catch((err) => showError("Installing the update", err)));
   upd.page.addEventListener("click", () => updUrl && host.openUrl(updUrl).catch((err) => showError("Opening the release page", err)));
-  dlg.addEventListener("close", () => window.clearTimeout(updPoll));
   dlg.addEventListener("close", () => {
+    window.clearTimeout(updPoll);
     if (isolationChanged && dlg.returnValue !== "save") onSaved(false);
+    if (configSaved) window.dispatchEvent(new Event(BACKEND_CONFIG_SAVED));
   });
 
   if (focus) dlg.querySelector(`#set-${focus === "zenodo" ? "you" : focus}`)?.scrollIntoView();
@@ -429,7 +425,10 @@ export async function settingsDialog(onSaved: (changed: boolean) => void, focus?
       // New commands are confirmed for the whole save first: declining changes nothing.
       await host.confirmSettings(commands, becfg !== cfg.backendConfig ? becfg : undefined);
       if (token) await host.setZenodoToken(server(), token);
-      if (becfg !== cfg.backendConfig) await host.saveBackendConfig(becfg);
+      if (becfg !== cfg.backendConfig) {
+        await host.saveBackendConfig(becfg);
+        configSaved = true;
+      }
       await host.setConfig({
         packagesRoot: q<HTMLInputElement>("[name=root]").value.trim(),
         ...commands,

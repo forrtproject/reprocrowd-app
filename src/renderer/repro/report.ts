@@ -438,7 +438,7 @@ export class ReportStep implements Step {
       const argv = this.llmProfiles.find((p) => p.name === profileSel.value)?.argv;
       const byProv = new Map<string, LlmModel[]>();
       for (const x of models.available) {
-        if (!models.disabled.includes(x.id) && modelCompatible(x, argv)) {
+        if (modelCompatible(x, argv)) {
           const arr = byProv.get(x.provider) ?? [];
           arr.push(x);
           byProv.set(x.provider, arr);
