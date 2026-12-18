@@ -134,8 +134,8 @@ class Prepared:
 
 
 def _code_origin(path: Path) -> str:
-    """What the archived execution evidence records about the code that ran (pilot_copy.CODE_ORIGINS), read as the pilots
-    repository's Action reads it: from the ZIP, and not recorded when it says nothing usable."""
+    """What the archived execution evidence in the ZIP records about the code that ran (pilot_copy.CODE_ORIGINS); not recorded
+    when it says nothing usable or can't be read."""
     from .pilot_copy import code_origin_of
 
     try:

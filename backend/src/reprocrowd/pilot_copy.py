@@ -426,7 +426,12 @@ def _from_zip(zipped: bytes) -> tuple[dict[str, Any], str]:
         if "licenses.json" not in members or ("comparison.json" not in members and not (verdict and verdict["package_status"] == "blocked")):
             raise Refused("the ZIP lacks a readable `comparison.json` or `licenses.json`")
         cmp = _json_member(z, "comparison.json") if "comparison.json" in members else {"summary": {}, "rows": []}
-        origin = None if original or "evidence/execution.json" not in members else code_origin_of(_json_member(z, "evidence/execution.json"))
+        origin = None
+        if not original and "evidence/execution.json" in members:
+            try:
+                origin = code_origin_of(_json_member(z, "evidence/execution.json"))
+            except Refused:  # optional evidence: an unreadable one counts as not recorded, and the run is still copied
+                origin = None
         lic = _json_member(z, "licenses.json")
     if not isinstance(cmp, dict) or not isinstance(lic, dict):
         raise Refused("`comparison.json` and `licenses.json` must be JSON objects")

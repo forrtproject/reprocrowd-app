@@ -341,6 +341,7 @@ def metadata(p: Prepared, creators: list[ZenodoCreator], note: str, excluded: li
                  "running analysis code on its published data. The package doesn't record whether the code recreates the analysis or is "
                  "the authors' own.")
         based += (" An AI coding agent's job worked on the analysis code before it was run; the record doesn't show who wrote each line."
+                  + (" Author code was excluded from the agent's context, which is not verified blinding." if p.m.reprocrowd.track == "recreation" else "")
                   if agent else " The record doesn't show who wrote the analysis code (by hand, outside the app, or before such records were kept).")
         outcome = ""
         holds = ("targets, analysis plan, master script, outputs, comparison, and <code>report.html</code> with target provenance.")

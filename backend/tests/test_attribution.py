@@ -70,6 +70,7 @@ def _member_zip(track, ev):
     ("recreation", {"code_origin": "written by a person"}, ("recreation", "not_recorded")),
     (None, {"code_origin": "coding_agent_job"}, (None, "coding_agent_job")),
     ("something else", {}, (None, "not_recorded")),
+    ("recreation", "{not json", ("recreation", "not_recorded")),  # optional evidence: unreadable counts as unknown, the run is still copied
 ])
 def test_the_action_reads_the_method_from_the_zip(track, ev, expected):
     s, _ = pilot_copy._from_zip(_member_zip(track, ev))
@@ -142,6 +143,7 @@ def test_preview_report_release_and_deposit_say_the_same(client, pkg, gh, varian
     assert meta["summary"].get("track") == (None if variant == "no_track" else "recreation")
     if variant == "agent":
         assert all(AGENT in t for t in public), public
+        assert all("not verified blinding" in t for t in (statement, description)), (statement, description)
         assert "A code-generation job (job-20200101-000000-c0de) succeeded before this run" in html
     else:
         assert not any(AGENT in t or "written by an AI" in t for t in public), public
