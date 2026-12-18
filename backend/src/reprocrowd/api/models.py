@@ -13,8 +13,9 @@ from ..schemas.comparison import TableCellCounts
 from ..schemas.curation import Action, ActionFields, Comparator, Ref, Target, TargetFields, TargetType
 from ..schemas.descriptive import Descriptive
 from ..schemas.interpretation import Interpretation
+from ..schemas.manifest import DocumentRole
 from ..schemas.jobs import Job, TodoStatus
-from ..schemas.manifest import ZenodoCreator, Resource, Role
+from ..schemas.manifest import DoiCheck, PaperSharing, PaperSource, Resource, Role, Submitter, ZenodoCreator
 from ..schemas.original_code import SHA256, ClaimStatus, ExtractionMapping, LineEdit, OriginalCodeSpec, PackageStatus, PatchCategory
 
 
@@ -122,6 +123,8 @@ class MetadataSummary(BaseModel):
 class FulltextFromPath(Req):
     path: str = Field(description="local file (pdf, TEI/JATS XML, Docling JSON) on the service's machine")
     name: str | None = Field(default=None, description="resource name; default ft-<file stem>-<format>")
+    document_role: DocumentRole | None = Field(default=None, description="what the document is (the main article, a supplement, ...); "
+                                                                         "null: not stated")
 
 
 class DetectDoiRequest(Req):
@@ -136,12 +139,14 @@ class DetectDoiResponse(BaseModel):
 class FulltextFromCandidate(Req):
     candidate: str = Field(description="id from GET …/fulltexts/candidates")
     name: str | None = None
+    document_role: DocumentRole | None = Field(default=None, description="what the document is; null: not stated")
 
 
 class FulltextFromConversion(Req):
     source: str = Field(description="PDF full text to convert")
     converter: str = Field(description="converter name from GET /converters (grobid → TEI, docling → Docling JSON)")
     name: str | None = None
+    document_role: DocumentRole | None = Field(default=None, description="what the document is; default: the source's role")
 
 
 FulltextCreate = Union[FulltextFromPath, FulltextFromCandidate, FulltextFromConversion]
@@ -203,6 +208,14 @@ class FulltextUploadForm(Req):
     """multipart/form-data fields of an upload (the file is the `file` part)."""
 
     name: str | None = None
+    document_role: DocumentRole | None = Field(default=None, description="what the document is; null: not stated")
+
+
+class FulltextPatch(Req):
+    """JSON merge patch (RFC 7396)."""
+
+    document_role: DocumentRole | None = Field(default=None, description="what the document is (article, supplement, codebook, "
+                                                                         "preregistration, other); null clears it")
 
 
 class InputUploadForm(Req):
@@ -755,8 +768,49 @@ class DepositCreate(DepositOptions, ZenodoAuth):
                                                      "Default: leave a draft to look at on Zenodo first")
 
 
+class PaperSharingStatus(BaseModel):
+    required: bool = Field(description="the paper's text came from a local file, so publishing needs a declaration")
+    fulltexts: list[str] = Field(description="the local full texts")
+    doi: str | None
+    metadata: bool = Field(description="the OpenAlex record of the DOI has been fetched (the check needs it)")
+    check: DoiCheck | None = Field(description="the file compared with the DOI's record, now")
+    declaration: PaperSharing | None
+    current: bool = Field(description="the declaration is for the current full texts and DOI")
+    stale_reason: str | None = None
+
+
+class PaperSharingDeclare(Req):
+    results_permission: bool = Field(description="I have permission to share this reproduction's results (must be true)")
+    mismatch_confirmed: bool = Field(default=False, description="the file is the DOI's paper although the check found a mismatch")
+    source: PaperSource | None = Field(default=None, description="only for a paper without a DOI: what it is and which version the file is")
+    version: str | None = Field(default=None, max_length=200, description="only for a paper with a DOI (required then): which version "
+                                                                          "of the paper the file is, e.g. accepted manuscript")
+
+
+class WorkSearch(Req):
+    title: str = Field(min_length=1, max_length=1000, description="sent to OpenAlex")
+    year: int | None = Field(default=None, ge=1000, le=9999, description="sent to OpenAlex as a filter")
+    author: str | None = Field(default=None, max_length=300, description="not sent: only ranks the results")
+
+
+class WorkCandidate(BaseModel):
+    doi: str
+    title: str | None
+    year: int | None
+    authors: list[str]
+    venue: str | None
+    score: float = Field(description="how well the title (and author) agree, 0–1.2")
+
+
+class DepositPublish(ZenodoAuth):
+    submitter: ZenodoCreator | None = Field(default=None, description="the person taking responsibility for publishing (name and ORCID iD); "
+                                           "becomes the record's first creator. Default: the draft's first creator")
+
+
 class DepositPreview(BaseModel):
     metadata: dict[str, Any] = Field(description="the Zenodo metadata that would be sent")
+    submitter: Submitter | None = Field(default=None, description="the responsible submitter (the first creator), if their ORCID iD is valid")
+    submitter_problem: str | None = Field(default=None, description="why the deposit can be uploaded as a draft but not published yet")
     contents: dict[str, Any] = Field(description="groups of files that can be left out, the paper's license and the default; files: every "
                                                 "file of the package {path, bytes, group (null: always uploaded), flags: reasons it may not "
                                                 "belong in a public record, e.g. a hidden file or what looks like a key in its first 2 MB, checked: false when its "

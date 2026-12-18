@@ -107,8 +107,9 @@ def test_fulltexts(client, pkg, tmp_path):
     jats = labels["Europe PMC JATS (PMC4359000)"]["id"]
     problem(client.post(f"/v1/packages/{pkg}/fulltexts", json={"candidate": jats}), 409, "duplicate_fulltext")
     client.delete(f"/v1/packages/{pkg}/fulltexts/ft-paper-jats")
-    r = client.post(f"/v1/packages/{pkg}/fulltexts", json={"candidate": jats})
+    r = client.post(f"/v1/packages/{pkg}/fulltexts", json={"candidate": jats, "document_role": "article"})
     assert r.status_code == 201 and r.json()["reprocrowd"]["origin"]["type"] == "url"
+    assert r.json()["reprocrowd"]["document_role"] == "article"
     assert client.get(f"/v1/packages/{pkg}/fulltexts/{r.json()['name']}/content").content.startswith(b"<?xml")
 
 

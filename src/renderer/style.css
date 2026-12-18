@@ -514,6 +514,7 @@ body.view-library .lib-header { padding-right: 96px; }
 .deposit.published { border-color: var(--ok); }
 .backend-problem pre.log { max-height: 240px; }
 .submit-card .groups label { flex-direction: row; align-items: baseline; gap: 6px; }
+.paper-sharing label.inline { flex-direction: row; align-items: baseline; gap: 6px; margin: 4px 0; }
 #route { scrollbar-width: none; }
 #route::-webkit-scrollbar { display: none; }
 
@@ -565,13 +566,19 @@ pre.port-review-code { padding-inline: 8px; max-height: 50vh; }
 .al-side { position: relative; min-width: 0; }
 .al-cards { position: relative; }
 .al-cards > .al-card { position: absolute; left: 0; right: 0; }
-.al-card { background: var(--panel); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 10px; padding: 6px 10px 7px; box-shadow: var(--shadow); font-size: 13px; cursor: pointer; transition: box-shadow .15s, border-color .15s; }
+.al-card { scroll-margin: calc(var(--al-nav-top, 0px) + 44px) 0 calc(var(--al-bar-h, 0px) + 16px); background: var(--panel); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 10px; padding: 6px 10px 7px; box-shadow: var(--shadow); font-size: 13px; cursor: pointer; transition: box-shadow .15s, border-color .15s; }
 .al-card.manual { border-left-color: var(--ink-soft); }
 .al-card.off { opacity: .55; border-left-color: var(--border); }
 .al-card.hot { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow); opacity: 1; }
 .al-card-head { display: flex; gap: 6px; align-items: center; }
 .al-card-head button { padding: 0 7px; font-size: 12px; }
 .al-desc { margin: 3px 0 2px; line-height: 1.35; color: var(--ink); }
+.al-nav { position: sticky; top: var(--al-nav-top, 0px); z-index: 3; display: flex; align-items: center; gap: 6px; margin: 0 0 10px; padding: 4px 0; background: var(--panel); }
+.al-nav button { padding: 1px 9px; font-size: 12px; }
+.al-pos { flex: 1; text-align: center; }
+.al-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.al-card.current { border-color: var(--accent); border-left-width: 5px; box-shadow: 0 0 0 2px var(--accent-soft), var(--shadow); opacity: 1; z-index: 2; }
+.al-lines path.current { stroke: var(--accent); stroke-width: 2.5; }
 .al-unlinked { margin-bottom: 18px; display: flex; flex-direction: column; gap: 6px; }
 .al-unlinked h4 { margin: 0; font-size: 12.5px; color: var(--muted); font-weight: 600; }
 .al-text .sent, .al-text figure[data-hid] { cursor: pointer; border-radius: 3px; }

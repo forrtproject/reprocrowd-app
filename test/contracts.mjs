@@ -37,6 +37,22 @@ assert.throws(() => parseOptions('a|b|c|d|e|f|g|h|i'), /2 to 8 possible answers 
 // options must differ as the backend's answer_key compares them: ignoring case and runs of whitespace
 assert.throws(() => parseOptions('Favors  M1 | favors m1 | no difference'), /must differ.*"favors m1"/);
 assert.deepEqual(parseOptions('favors M1 | favors M10'), ['favors M1', 'favors M10']);
+
+// Reader view: the active card stays level with its passage; the cards before it stack upward, not pushing it down.
+{
+  const { cardTops } = await load('src/renderer/repro/aligned.ts');
+  const many = [0, 1, 2, 3].map(() => ({ anchor: 300, height: 50 })); // four comments on one sentence
+  assert.deepEqual(cardTops(many, 0), [300, 358, 416, 474]); // no active card: pushed down, as before
+  assert.deepEqual(cardTops(many, 0, 3), [126, 184, 242, 300]); // the last one active: level with its sentence
+  assert.deepEqual(cardTops(many, 0, 1), [242, 300, 358, 416]);
+  // too little room above: the stacked cards stop at the top and only then push the active card down
+  assert.deepEqual(cardTops([{ anchor: 10, height: 50 }, { anchor: 20, height: 50 }], 0, 1), [0, 58]);
+  // cards come in reading order, whose passages may sit out of order on screen: still stacked, none overlapping
+  const inverted = [{ anchor: 200, height: 50 }, { anchor: 100, height: 50 }];
+  assert.deepEqual(cardTops(inverted, 0), [200, 258]);
+  assert.deepEqual(cardTops(inverted, 0, 1), [42, 100]); // the second active: level with its passage, the first above it
+  console.log('Reader card layout passed.');
+}
 const { modelCompatible } = await load('src/renderer/api.ts');
 const claude = { cli: 'claude', id: 'claude/sonnet' };
 const open = { cli: 'opencode', id: 'vendor/model' };
@@ -333,4 +349,13 @@ for (const sandbox of [true, false]) {
   step.draw(body);
   assert.doesNotMatch(body.innerHTML, /Other creator/);
   assert.match(body.innerHTML, /This ZIP is already/);
+}
+// ORCID iDs: the renderer checks the check digit as the backend does (#184)
+{
+  const { orcidProblem, orcidCanonical } = await load('src/renderer/util.ts');
+  assert.equal(orcidProblem('0000-0002-1825-0097'), null);
+  assert.equal(orcidProblem('https://orcid.org/0000-0002-1694-233x'), null);
+  assert.equal(orcidCanonical('https://orcid.org/0000-0002-1694-233x'), '0000-0002-1694-233X');
+  assert.match(orcidProblem('0000-0002-1825-0098'), /check digit/);
+  assert.match(orcidProblem('1234'), /isn't an ORCID iD/);
 }

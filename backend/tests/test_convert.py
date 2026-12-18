@@ -69,3 +69,62 @@ def test_converter_not_configured(client, pkg):
     settings().grobid_url = ""
     client.post(f"/v1/packages/{pkg}/fulltexts", json={"path": str(FIXTURES / "paper.pdf")})
     problem(client.post(f"/v1/packages/{pkg}/fulltexts", json={"source": "ft-paper-pdf", "converter": "grobid"}), 409, "converter_not_configured")
+
+
+@respx.mock
+def test_document_role(client, pkg):
+    """#130: a full text says what it is (article, supplement, ...) when added, uploaded or converted, and can be changed
+    later; a conversion is the same document, so it inherits the role and follows changes."""
+    P = f"/v1/packages/{pkg}"
+    respx.post("http://grobid.test/api/processFulltextDocument").mock(
+        return_value=httpx.Response(200, content=(FIXTURES / "paper.tei.xml").read_bytes()))
+    role = lambda name: client.get(f"{P}/fulltexts/{name}").json()["reprocrowd"]["document_role"]  # noqa: E731
+
+    pdf = client.post(P + "/fulltexts", json={"path": str(FIXTURES / "paper.pdf"), "document_role": "article"}).json()
+    assert pdf["reprocrowd"]["document_role"] == "article"
+    with open(FIXTURES / "paper.jats.xml", "rb") as f:
+        up = client.post(P + "/fulltexts", data={"document_role": "supplement"}, files={"file": ("supp.jats.xml", f)})
+    assert up.status_code == 201 and up.json()["reprocrowd"]["document_role"] == "supplement"
+    docling = client.post(P + "/fulltexts", json={"path": str(FIXTURES / "paper.docling.json")}).json()
+    assert docling["reprocrowd"]["document_role"] is None
+    problem(client.post(P + "/fulltexts", json={"path": str(FIXTURES / "paper.tei.xml"), "document_role": "appendix"}), 422, "request_invalid")
+
+    tei = client.post(P + "/fulltexts", json={"source": pdf["name"], "converter": "grobid"}).json()
+    assert tei["reprocrowd"]["document_role"] == "article"
+
+    r = client.patch(f"{P}/fulltexts/{pdf['name']}", json={"document_role": "preregistration"})
+    assert r.status_code == 200 and r.json()["reprocrowd"]["document_role"] == "preregistration"
+    assert role(tei["name"]) == "preregistration" and role(up.json()["name"]) == "supplement"
+    assert client.patch(f"{P}/fulltexts/{pdf['name']}", json={}).json()["reprocrowd"]["document_role"] == "preregistration"
+    assert client.patch(f"{P}/fulltexts/{pdf['name']}", json={"document_role": None}, headers={
+        "Content-Type": "application/merge-patch+json"}).json()["reprocrowd"]["document_role"] is None
+    assert role(tei["name"]) is None
+    # a conversion given a role of its own keeps it when its source's role changes
+    client.delete(f"{P}/fulltexts/{tei['name']}")
+    own = client.post(P + "/fulltexts", json={"source": pdf["name"], "converter": "grobid", "document_role": "other"}).json()
+    assert own["reprocrowd"]["document_role"] == "other"
+    client.patch(f"{P}/fulltexts/{pdf['name']}", json={"document_role": "article"})
+    assert role(own["name"]) == "other"
+    problem(client.patch(f"{P}/fulltexts/{own['name']}", json={"document_role": "codebook", "extra": 1}), 422, "request_invalid")
+    problem(client.patch(f"{P}/fulltexts/ft-nope", json={"document_role": "other"}), 404, "not_found")
+
+
+def test_cli_document_role(monkeypatch, tmp_path):
+    """rc passes --role as document_role, and `rc fulltext role ... none` clears it."""
+    from typer.testing import CliRunner
+
+    from reprocrowd import cli
+
+    sent = []
+    monkeypatch.setattr(cli, "call", lambda method, path, body=None, **kw: sent.append((method, path, body, "upload" in kw)) or {})
+    f = tmp_path / "s1.pdf"
+    f.write_bytes(b"%PDF")
+    runner = CliRunner()
+    for args in (["fulltext", "add", "p", str(f), "--role", "supplement"], ["fulltext", "add", "p", str(f), "--upload", "--role", "codebook"],
+                 ["fulltext", "fetch", "p", "c-1", "--role", "article"], ["fulltext", "convert", "p", "ft-s1-pdf", "--converter", "grobid"],
+                 ["fulltext", "convert", "p", "ft-s1-pdf", "--converter", "grobid", "--role", "other"],
+                 ["fulltext", "role", "p", "ft-s1-pdf", "preregistration"], ["fulltext", "role", "p", "ft-s1-pdf", "none"]):
+        assert runner.invoke(cli.app, args).exit_code == 0, args
+    assert [(m, b["document_role"], up) for m, _, b, up in sent] == [
+        ("POST", "supplement", False), ("POST", "codebook", True), ("POST", "article", False), ("POST", None, False), ("POST", "other", False),
+        ("PATCH", "preregistration", False), ("PATCH", None, False)]
