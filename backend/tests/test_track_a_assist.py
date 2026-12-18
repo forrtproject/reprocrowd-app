@@ -381,6 +381,80 @@ def test_an_agent_cant_confirm_a_mapping(confined, assist, study, pkg_a):
     assert (x["author"], x["outputs_seen"]) == ("llm", True)
 
 
+@pytest.fixture
+def reviewed(confined, pkg_a, tmp_path):
+    """Two mappings a person has confirmed."""
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n"), "b.py": writes(res__csv="n\n42\n")},
+                       entrypoints=[py()], mappings=[cell(), cell("T002")], targets=[target(42), target(7)])
+    for t in ("T001", "T002"):
+        shas = confined.get(url + "/original-code/mappings").json()
+        r = confined.put(f"{url}/original-code/mappings/{t}", json={"expected_spec_sha256": shas["spec_sha256"],
+                                                                   "expected_target_set_sha256": shas["target_set_sha256"], "mapping": {"reviewer": "LW"}})
+        assert r.status_code == 200, r.text
+    mappings = confined.get(url + "/original-code").json()["mappings"]
+    assert [x["confirmed_by"] for x in mappings] == ["LW", "LW"]
+    return url, mappings
+
+
+EDIT = "s = json.loads(Path('original_code.json').read_text())\n{}\nPath('original_code.json').write_text(json.dumps(s))\n"
+LEFT_OUT = {"omitted": "del s['mappings']", "empty": "s['mappings'] = []", "partial": "s['mappings'] = s['mappings'][1:]",
+            "invalid": "s['mappings'] = ['text', {'target_id': 'T001'}, {'target_id': ['T002']}]", "not a list": "s['mappings'] = 'none'"}
+
+
+@pytest.mark.parametrize("exit_code", [0, 22])
+@pytest.mark.parametrize("how", LEFT_OUT)
+def test_reviewed_mappings_the_agent_leaves_out_are_kept(confined, assist, reviewed, how, exit_code):
+    """The agent changes an entrypoint and leaves out, empties or garbles the mappings, then succeeds or fails: the reviewed mappings stay."""
+    url, before = reviewed
+    job = assist(EDIT.format("s['entrypoints'][0]['required'] = False\n" + LEFT_OUT[how]) + (f"sys.exit({exit_code})" if exit_code else ""))
+    assert job["status"] == ("failed" if exit_code else "succeeded") and job["result"]["violations"] == [], job
+    s = confined.get(url + "/original-code").json()
+    assert s["mappings"] == before
+    rejected = "\n".join(job["result"]["rejected"])
+    if how == "not a list":  # a file invalid outside its lists is rejected whole
+        assert s["entrypoints"][0]["required"] is True and "mappings is not a list" in rejected
+        return
+    assert s["entrypoints"][0]["required"] is False
+    assert "mapping T001 left out (the stored mapping is kept" in rejected or "mapping T001 dropped" in rejected and "the stored mapping is kept" in rejected
+    assert ("mapping T002" in rejected) == (how != "partial"), rejected
+
+
+def test_a_changed_mapping_needs_a_new_confirmation(confined, assist, reviewed):
+    url, before = reviewed
+    job = assist(EDIT.format("s['mappings'] = [s['mappings'][1] | {'selector': {'row': 1, 'col': 'n '}}]"))
+    ok(job)
+    first, second = confined.get(url + "/original-code").json()["mappings"]
+    assert first == before[0] and (second["author"], second["confirmed_by"], second["selector"]) == ("llm", None, {"row": 1, "col": "n "})
+
+
+def test_the_entrypoint_a_reviewed_mapping_reads_is_kept(confined, assist, reviewed):
+    url, before = reviewed
+    # removed, with the mappings left out
+    res = ok(assist(EDIT.format("s['entrypoints'] = []\ndel s['mappings']")))
+    s = confined.get(url + "/original-code").json()
+    assert [e["path"] for e in s["entrypoints"]] == ["a.py"] and s["mappings"] == before
+    assert "original_code.json: entrypoint E01 removed (the stored entrypoint is kept: the mapping of T001 reads it)" in res["rejected"]
+    # made to run another script, with the mappings unchanged; other changes to it are admitted
+    res = ok(assist(EDIT.format("s['entrypoints'][0].update(path='b.py', required=False)")))
+    s = confined.get(url + "/original-code").json()
+    assert (s["entrypoints"][0]["path"], s["entrypoints"][0]["required"]) == ("a.py", True) and s["mappings"] == before
+    assert any("entrypoint E01 changed (the stored entrypoint is kept" in r for r in res["rejected"])
+    # a changed mapping reads what the agent defines
+    res = ok(assist(EDIT.format("s['entrypoints'][0]['path'] = 'b.py'\nfor x in s['mappings']: x['selector'] = {'row': 1, 'col': 'n '}")))
+    s = confined.get(url + "/original-code").json()
+    assert s["entrypoints"][0]["path"] == "b.py" and [x["confirmed_by"] for x in s["mappings"]] == [None, None] and res["rejected"] == []
+
+
+def test_the_entrypoint_of_an_unconfirmed_mapping_can_change(confined, assist, study, pkg_a):
+    """Translating a script in place under a mapping nobody has confirmed is the assistant's job."""
+    url, _ = study
+    before = confined.get(url + "/original-code").json()["mappings"]
+    assert before[0]["confirmed_by"] is None
+    res = ok(assist(EDIT.format("s['entrypoints'][0].update(path='inputs/proj/b.R', runner='r_script')")))
+    s = confined.get(url + "/original-code").json()
+    assert (s["entrypoints"][0]["path"], s["mappings"], res["rejected"]) == ("inputs/proj/b.R", before, [])
+
+
 def test_cancelled_agents_are_checked_too(confined, assist, study, pkg_a, monkeypatch):
     url, _ = study
     before = input_bytes(pkg_a)
