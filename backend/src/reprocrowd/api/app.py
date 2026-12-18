@@ -648,10 +648,11 @@ def delete_inputs(pkg: Pkg, body: M.InputsDelete):
 @api.post("/packages/{pkg}/acquire", tags=["inputs"], response_model=M.AcquireResult, summary="Fetch data & code from the manuscript",
           description="Scans a full text for links to data/code repositories (Zenodo, OSF, GitHub, GitLab, Figshare) and downloads "
                       "the files as inputs, so users don't have to upload anything by hand (metacheck-style). "
-                      "`selected` restricts the download to those file keys (`repo:id:path`); use `…/acquire:preview` first to see sizes.",
+                      "`selected` restricts the download to those file keys (`repo:source:path`) and `commits` pins git links to the "
+                      "commits the preview showed; use `…/acquire:preview` first to see sizes.",
           responses=errors("no_fulltext", "acquire_failed", "acquire_not_found", "acquire_too_large"))
 def acquire_inputs(pkg: Pkg, body: M.AcquireCreate):
-    return acquire.acquire(pkg, body.fulltext, body.role, body.note, body.unpack, body.repos, body.selected)
+    return acquire.acquire(pkg, body.fulltext, body.role, body.note, body.unpack, body.repos, body.selected, body.commits)
 
 
 @api.post("/packages/{pkg}/acquire:preview", tags=["inputs"], response_model=M.AcquirePreview, summary="Preview data & code fetching",
