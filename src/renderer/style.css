@@ -638,6 +638,7 @@ pre.port-review-code { padding-inline: 8px; max-height: 50vh; }
 .lib-dates { display: inline-flex; gap: 4px; align-items: center; }
 .lib-dates input[type=date] { width: auto; }
 .lib-count { margin: -.4rem 0 .6rem; }
+.lib-count:empty { margin: 0; }
 .pkg-status .badge.stage { text-transform: none; letter-spacing: 0; font-size: 11.5px; }
 .badge.st-running { background: var(--caution-soft); color: var(--caution); }
 .badge.st-failed { background: var(--warn-soft); color: var(--warn); }

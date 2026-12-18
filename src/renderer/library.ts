@@ -394,7 +394,7 @@ async function render() {
     bindExamples(body);
     return;
   }
-  body.innerHTML = `<h2 class="section-title">Your reproductions</h2>${libToolbar(libPrefs())}<div id="lib-cards"></div>${examplesHtml(examples)}`;
+  body.innerHTML = `<h2 class="section-title">Your reproductions</h2>${libToolbar(libPrefs())}<p class="small muted lib-count" id="lib-count" role="status"></p><div id="lib-cards"></div>${examplesHtml(examples)}`;
   bindExamples(body);
   const wrap = $("#lib-cards", body);
   // Deposits are fetched once per list load; sorting/filtering only redraws the cards.
@@ -416,8 +416,10 @@ async function render() {
 function renderCards(wrap: HTMLElement, all: LibraryEntry[], deposits: Map<string, ZenodoDeposit[]>) {
   const prefs = libPrefs();
   const list = sortLib(filterLib(all, prefs), prefs.sort);
-  const shown = list.length === all.length ? "" : `<p class="small muted lib-count" role="status">${list.length} of ${all.length} reproductions shown</p>`;
-  wrap.innerHTML = list.length ? `${shown}<div class="cards">${list.map(card).join("")}</div>` : `<p class="muted" role="status">No reproductions match your filter (${all.length} saved).</p>`;
+  // One live region that stays in place, so a changed count is announced.
+  const count = wrap.parentElement!.querySelector<HTMLElement>("#lib-count")!;
+  count.textContent = !list.length ? `No reproductions match your filter (${all.length} saved).` : list.length === all.length ? "" : `${list.length} of ${all.length} reproductions shown`;
+  wrap.innerHTML = list.length ? `<div class="cards">${list.map(card).join("")}</div>` : "";
   wrap.querySelectorAll<HTMLElement>("[data-dep-for]").forEach((el) => {
     const ds = deposits.get(el.dataset.depFor!);
     if (ds) el.innerHTML = depositLine(ds);
