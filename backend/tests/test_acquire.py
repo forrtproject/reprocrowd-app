@@ -1103,7 +1103,8 @@ def test_warning_threshold_setting(tmp_path):
     cfg.write_text("[downloads]\nwarn_download_mb = 0\n")  # 0: no warning
     assert load_settings(cfg).warn_download_mb == 0
     cfg.write_text("[downloads]\nwarn_download_mb = -1\n")
-    with pytest.raises(Exception):
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError, match="warn_download_mb"):
         load_settings(cfg)
 
 
