@@ -148,3 +148,13 @@ def test_an_unreadable_frozen_file_still_protects_its_extraction(client, pkg, tm
     (root / "results_schema.json").write_text("{not json")
     e = problem(client.put(P + "/extractions/ex-paper-tei", json={"method": "parse", "fulltext": "ft-changed-tei"}), 409, "in_use")
     assert e["used_by"] == ["results_schema.json (unreadable)", "analysis_plan.json (unreadable)"]
+
+
+def test_an_unused_extraction_with_a_broken_file_can_be_deleted(client, pkg):
+    P = f"/v1/packages/{pkg}"
+    client.post(P + "/fulltexts", json={"path": str(FIXTURES / "paper.tei.xml")})
+    assert client.post(P + "/extractions", json={"method": "parse", "fulltext": "ft-paper-tei"}).status_code == 201
+    root = Path(client.get(P).json()["path"])
+    (root / "extractions" / "ex-paper-tei.json").write_text("{broken")
+    assert client.delete(P + "/extractions/ex-paper-tei").status_code == 204
+    problem(client.delete(P + "/extractions/ex-paper-tei"), 404, "not_found")
