@@ -156,6 +156,7 @@ class LlmEntry(Model, Generic[T]):
     base: T = Field(description="the item as extracted from the LLM output (never changed)")
     edit: dict[str, Any] | None = Field(default=None, description="user changes: fields of the item that override base")
     disabled: bool = False
+    disabled_reason: str | None = Field(default=None, max_length=500, description="why the entry was left out (optional; cleared when it is used again)")
 
 
 class Rejected(Model):
@@ -166,6 +167,7 @@ class Rejected(Model):
 class LlmRun(Model, Generic[T]):
     id: str = Field(pattern=r"^run\d+$")
     disabled: bool = Field(default=False, description="true: none of the run's entries are effective")
+    disabled_reason: str | None = Field(default=None, max_length=500, description="why the whole run was left out (optional; cleared when it is used again)")
     request: dict[str, Any] = Field(description="what was asked: extraction, scope, …")
     call: LlmCall
     entries: list[LlmEntry[T]]
