@@ -107,10 +107,18 @@ def _work(pkg: Package) -> dict[str, Any] | None:
     return pkg.read_json(PATH) if pkg.load().get(RESOURCE) else None
 
 
+def _checked(pkg: Package, names: list[str]) -> list[str]:
+    """The local full texts the DOI check reads: those marked as the article when any are (a supplement or codebook may
+    name another DOI, such as a dataset's), else all of them (#234)."""
+    m = pkg.load()
+    return [n for n in names if m.get(n).reprocrowd.document_role == "article"] or names
+
+
 def check(pkg: Package) -> DoiCheck | None:
-    """Compare the local full texts with the OpenAlex record of the package's DOI (None: no DOI or no record yet)."""
+    """Compare the local full texts with the OpenAlex record of the package's DOI (None: no DOI or no record yet). Only the
+    texts marked as the article are read when any are; the declaration still covers every local full text."""
     doi, work = package_doi(pkg), _work(pkg)
-    names = local_fulltexts(pkg)
+    names = _checked(pkg, local_fulltexts(pkg))
     if not doi or not work or not names:
         return None
     m = pkg.load()

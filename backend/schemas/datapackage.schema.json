@@ -291,7 +291,7 @@
           "type": "integer"
         },
         "fulltexts": {
-          "description": "the local full texts checked",
+          "description": "the local full texts checked: those marked as the article (document_role) when any are, else all of them",
           "items": {
             "type": "string"
           },

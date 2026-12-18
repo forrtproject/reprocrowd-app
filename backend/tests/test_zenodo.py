@@ -339,6 +339,19 @@ def test_doi_check_finds_the_paper(client, tmp_path):
     assert client.post(f"/v1/packages/{both}/metadata", json={}).status_code == 201
     c = client.get(f"/v1/packages/{both}/paper-sharing").json()["check"]
     assert c["status"] == "match" and c["doi_in_file"] == "same"
+    # #234: a local supplement naming a dataset's DOI doesn't make the article a mismatch once the article is marked
+    supp = tmp_path / "c" / "supplement.md"
+    supp.write_text("# Supplement\n\nData: https://doi.org/10.5555/dataset.9\n", encoding="utf-8")
+    plain = _local_package(client, tmp_path / "d", f"# {WORK['title']}\n\nMegan L. Head, Luke Holman\n", doi)
+    assert client.post(f"/v1/packages/{plain}/metadata", json={}).status_code == 201
+    s = client.post(f"/v1/packages/{plain}/fulltexts", json={"path": str(supp), "document_role": "supplement"}).json()
+    c = client.get(f"/v1/packages/{plain}/paper-sharing").json()["check"]
+    assert c["status"] == "mismatch" and c["other_doi"] == "10.5555/dataset.9"  # no role marked: every local text is read
+    article = next(n for n in c["fulltexts"] if n != s["name"])
+    client.patch(f"/v1/packages/{plain}/fulltexts/{article}", json={"document_role": "article"})
+    st = client.get(f"/v1/packages/{plain}/paper-sharing").json()
+    assert (st["check"]["status"], st["check"]["fulltexts"]) == ("match", [article])
+    assert sorted(st["fulltexts"]) == sorted([article, s["name"]])  # the declaration still covers both
     assert "names the DOI 10.5555/another.1" in problem(client.put(f"/v1/packages/{other}/paper-sharing", json={"results_permission": True}),
                                                        409, "paper_doi_mismatch")["detail"]
 
