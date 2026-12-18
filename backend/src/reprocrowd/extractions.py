@@ -178,6 +178,12 @@ def mentions(text: str, kind: str | None) -> list[str]:
 
 def listing(doc: Document, scope: Scope | None = None, with_tables: bool = True) -> str:
     """Readable text with every referenceable id in brackets."""
+    return listing_with_ids(doc, scope, with_tables)[0]
+
+
+def listing_with_ids(doc: Document, scope: Scope | None = None, with_tables: bool = True) -> tuple[str, set[str]]:
+    """The listing and the ids it shows: the passages a model given this text can cite, including the figures and
+    tables added because the scoped text mentions them, and their captions."""
     scope = scope or Scope()
     want_sec = set(scope.sections)
     want = set(scope.items)
@@ -198,6 +204,7 @@ def listing(doc: Document, scope: Scope | None = None, with_tables: bool = True)
         return in_scope(item_id) or item_id.split(".")[0] in mentioned
 
     lines: list[str] = [f"# {doc.title}"] if doc.title else []
+    ids: set[str] = set()
     for sec in doc.sections:
         sents = [s for p in sec.paragraphs for s in p.sentences if shown(s.id)]
         if not sents and not (whole or sec.id in want_sec):
@@ -207,12 +214,15 @@ def listing(doc: Document, scope: Scope | None = None, with_tables: bool = True)
             ps = [s for s in p.sentences if shown(s.id)]
             if ps:
                 lines.append("\n" + "\n".join(f"[{s.id}] {s.text}" for s in ps))
+                ids.update(s.id for s in ps)
     floats = [f for f in [*doc.figures, *doc.tables] if shown(f.id) or any(shown(c.id) for c in f.caption)]
     if floats:
         lines.append("\n## Figures and tables")
     for f in floats:
         caption = " ".join(f"[{c.id}] {c.text}" for c in f.caption)
         lines.append(f"\n[{f.id}] {f.label}{f' (in {f.section})' if f.section else ''}: {caption}")
+        ids.add(f.id)
+        ids.update(c.id for c in f.caption)
         if with_tables and ref_kind(f.id) == "table":
             lines.extend("\t".join(row) for row in f.rows)
-    return "\n".join(lines).strip("\n") + "\n"  # not strip(): a table's last row may end in empty cells
+    return "\n".join(lines).strip("\n") + "\n", ids  # not strip(): a table's last row may end in empty cells
