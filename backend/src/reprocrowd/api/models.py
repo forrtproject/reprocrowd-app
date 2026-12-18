@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal, Optional, Union
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, create_model, model_validator
 
 from .. import deps
+from ..activity import PackageActivity
 from ..schemas.common import Identifier, Model
 from ..schemas.comparison import TableCellCounts
 from ..schemas.curation import Action, ActionFields, Comparator, Ref, Target, TargetFields, TargetType
@@ -100,6 +101,7 @@ class PackageSummary(BaseModel):
     identifiers: dict[str, str]
     metadata_fetched_at: datetime | None
     resources: dict[str, int] = Field(description="number of resources per kind")
+    activity: PackageActivity | None = Field(default=None, description="where the package stands (last run, comparison, verdict, report, deposit); in the package list only")
 
 
 class MetadataRequest(Req):

@@ -8,6 +8,7 @@ import type { ArchiveInfo, DescriptiveBudgets, DescriptiveRequest, DescriptiveVi
 import { confirmDialog, dataUrl, esc, modal, modelLabel, pilotLabel, showError, showPrompt, sizeText, when } from "../util";
 import { claimCountsHtml, claimsRest, machineCaveat, provenanceLabel, verdictBadge, verdictLabel } from "./original-code";
 import { packageImage, STATUS_LABEL, tableCellsText } from "./run";
+import { scriptFreeReport } from "./report-preview";
 import type { Step, Wizard } from "./wizard";
 
 /**
@@ -30,6 +31,7 @@ async function inlineImages(html: string): Promise<string> {
       img.src = await packageImage(`/files/${path}`).then((f) => dataUrl(f.data, f.type)).catch(() => "");
     }),
   );
+  scriptFreeReport(doc);
   return `<!doctype html>${doc.documentElement.outerHTML}`;
 }
 
@@ -265,7 +267,7 @@ export class ReportStep implements Step {
         </section>
         ${this.pilotCard([local.length ? [false, LOCAL_PAPER.github] : checks[0], ...checks.slice(1, 4)], exNow)}
       </div>
-      <iframe id="rp-preview" class="preview" sandbox="" title="Report preview"></iframe>
+      <iframe id="rp-preview" class="preview" sandbox="allow-popups" title="Report preview"></iframe>
     </div>`;
     body.querySelector<HTMLIFrameElement>("#rp-preview")!.srcdoc = this.report ?? `<p style="font:15px 'Source Sans 3',system-ui;color:#6b7280;padding:2em">No report yet.</p>`;
     body.querySelector("#rp-report")!.addEventListener("click", async () => {
