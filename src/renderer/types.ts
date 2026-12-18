@@ -338,6 +338,76 @@ export interface ReportResult {
   interpretation_stale?: boolean;
   descriptive?: string | null;
   descriptive_stale?: boolean;
+  /** Recreation: the first attempt and the informed revisions (attempts.json). */
+  attempts?: AttemptsSummary | null;
+}
+
+// ---------- Track B attempts (attempts.json) ----------
+
+export type BlindingStatus = "blinded" | "partial" | "unverified" | "not_blinded" | "not_recorded";
+export type RevisionBasis = "ambiguity" | "departure" | "correction";
+
+export interface RevisionChange {
+  basis: RevisionBasis;
+  targets: string[];
+  note: string;
+  refs?: Ref[];
+}
+
+export interface Blinding {
+  status: BlindingStatus;
+  summary: string;
+  file_mask: string | null;
+  withheld_files: string[];
+  redacted_values: string[];
+  short_values_visible: string[];
+  leaks: { where: string; target: string; value: string }[];
+  limits: string[];
+}
+
+export interface AttemptBrief {
+  number: number;
+  kind: "first" | "revision";
+  blinding_status: BlindingStatus;
+  run_status: "succeeded" | "run_failed" | "outputs_invalid" | "no_run" | null;
+  matched: number | null;
+  within: number | null;
+  total: number | null;
+  frozen: boolean;
+  rationale: string | null;
+  changes: RevisionChange[];
+  repeat_runs: number;
+  edited_outside_agent: boolean | null;
+}
+
+export interface TargetChange {
+  target: string;
+  description: string;
+  first: string | null;
+  latest: string | null;
+  change: "gained" | "lost" | "unchanged" | "added" | "removed";
+  changed_in: number | null;
+  lost_in: number[];
+}
+
+export interface AttemptsSummary {
+  headline: string;
+  first: AttemptBrief | null;
+  latest: AttemptBrief | null;
+  revisions: number;
+  attempts: AttemptBrief[];
+  scope_changed: boolean;
+  added: string[];
+  removed: string[];
+  changes: TargetChange[];
+  rationale_missing: number[];
+  stage: "first" | "revision";
+}
+
+export interface AttemptsView {
+  record: { recorded_from_start: boolean; attempts: { number: number; kind: string; frozen: boolean; runs: { job: string }[]; agent_jobs: { job: string; blinding: Blinding }[] }[] } | null;
+  summary: AttemptsSummary | null;
+  stage: "first" | "revision";
 }
 
 export type OverallAssessment =

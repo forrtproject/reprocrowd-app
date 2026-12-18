@@ -11,7 +11,7 @@ Order: the deterministic headline, then the opt-in interpretive assessment (if a
 {% if track_a %}
 {% set toc = [("summary", "Verdict", "")] + ([("interpretive-assessment", "Interpretive assessment", "ai")] if has_interp else []) + [("targets", "Results", "")] + ([("descriptive-reproducibility", "Descriptive reproducibility", "ai")] if has_desc else []) + [("code", "Code and changes", ""), ("environment", "Environment", ""), ("exploratory", "Exploratory comparison", ""), ("evidence", "Execution evidence", "")] %}
 {% else %}
-{% set toc = [("summary", "Results at a glance", "")] + ([("interpretive-assessment", "Interpretive assessment", "ai")] if has_interp else []) + [("results", "All results", ""), ("method", "How it was run", ""), ("plan", "Analysis plan", "")] %}
+{% set toc = [("summary", "Results at a glance", "")] + ([("interpretive-assessment", "Interpretive assessment", "ai")] if has_interp else []) + ([("attempts", "First attempt and revisions", "")] if attempts else []) + [("results", "All results", ""), ("method", "How it was run", ""), ("plan", "Analysis plan", "")] %}
 {% endif %}
 {% set toc = toc + ([("passages", "Source passages", "")] if passage_list else []) + [("provenance", "Provenance", ""), ("files", "Sources and files", "")] %}
 <!doctype html>
@@ -42,6 +42,7 @@ Order: the deterministic headline, then the opt-in interpretive assessment (if a
 <p class="prose">Numbers, text, and tables are compared automatically{% if n_fig %}; {{ n_fig }} figure{{ "s" if n_fig != 1 }} {{ "are" if n_fig != 1 else "is" }} compared visually (see <a href="#results">All results</a>){% endif %}. Numbers are compared {{ "at the precision printed in the paper" if settings.rounding == "reported" else "rounded to " ~ settings.rounding ~ " decimals" }}. Text comparisons ignore case and extra whitespace. {% if n_within %}Another {{ n_within }} {{ "is" if n_within == 1 else "are" }} within {{ settings.threshold }}% of the printed value (exploratory tolerance; does not count as a match).{% else %}Deviations above {{ settings.threshold }}% are flagged.{% endif %}</p>
 <ul class="caveats">
 {% if evidence.determinism %}<li>Determinism check ({{ evidence.determinism.runs }} runs): {{ evidence.determinism.status }}. {{ evidence.determinism.summary }}</li>{% endif %}
+{% if attempts %}<li>{{ attempts.headline }} <a href="#attempts">See the attempts.</a></li>{% endif %}
 {% if evidence.track == "recreation" %}<li>Machine-confirmed means the app compared the submitted values with their targets. It records no human confirmation that each value belongs to the right target.</li>{% endif %}
 <li>{% if cmp.output_errors %}<span class="warn"><code>outputs/results.json</code> does not have the required format</span> (see below).{% else %}<code>outputs/results.json</code> has the required format.{% endif %}</li>
 <li>Package validation {% if validation.valid %}passed{% else %}<span class="warn">found {{ validation.errors|length }} error{{ "s" if validation.errors|length != 1 }}</span>{% endif %}{% if validation.warnings %}, with {{ validation.warnings|length }} warning{{ "s" if validation.warnings|length != 1 }}{% endif %}.</li>
@@ -55,6 +56,7 @@ Order: the deterministic headline, then the opt-in interpretive assessment (if a
 {% elif cmp.rows and not n_fig %}<p>Every result matches.</p>{% elif numeric %}<p>Every result that is compared automatically matches; the figures are compared visually.</p>{% endif %}
 </section>
 {% include "_report_interpretation.html.j2" %}
+{% include "_report_attempts.html.j2" %}
 <section id="results"><h2>{{ rm.num(ns) }}All results</h2>
 <p class="src-note">Deterministic comparison · rounding {{ "as reported in the paper" if settings.rounding == "reported" else settings.rounding ~ " decimals" }} · deviations above {{ settings.threshold }}% flagged{% if evidence.track == "recreation" %} · matches are machine-confirmed{% endif %}</p>
 {% if cmp.rows %}{{ rm.cmp_table(cmp.rows, who="machine" if evidence.track == "recreation" else none) }}{% else %}<p>There are no results to compare.</p>{% endif %}
