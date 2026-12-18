@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from reprocrowd.compare import INTERVAL_NOTE, compare
+from reprocrowd.compare import INTERVAL_NOTE, compare, declared_intervals
 from reprocrowd.schemas.comparison import CompareSettings
 from reprocrowd.schemas.curation import Target
 
@@ -34,6 +34,7 @@ def test_a_malformed_declared_interval_keeps_the_value():
     for interval in (["a", "b"], "wide", [1]):
         c = compare(ONE, {"results": [{"id": "T001", "value": 1, "interval": interval}]}, CompareSettings())
         assert c.output_errors == [f"results[0] (T001): {INTERVAL_NOTE}"] and c.rows[0].status == "match"
+    assert [declared_intervals(raw) for raw in ({"results": 1}, {"results": True}, [], CLAIMED)] == [[], [], [], ["T001"]]
 
 
 @pytest.mark.parametrize("st", [CompareSettings(), CompareSettings(threshold=0)])
@@ -74,7 +75,7 @@ def _report(client, P):
 
 
 def test_recreation_interval_through_run_report_and_reload(client, pkg):
-    from reprocrowd import report
+    from reprocrowd import evidence, report
     from reprocrowd.errors import ApiError
     from reprocrowd.package import Registry
 
@@ -124,6 +125,13 @@ def test_recreation_interval_through_run_report_and_reload(client, pkg):
     with pytest.raises(ApiError) as e:
         report.recorded_comparison(pkg2)
     assert e.value.code == "report_stale" and "interval" in e.value.message
+    # without a declared interval, the earlier policy scored the recreation the same way and the report stands
+    results = json.loads(pkg2.path("outputs/results.json").read_text())
+    results["results"] = [{k: v for k, v in r.items() if k != "interval"} for r in results["results"]]
+    pkg2.path("outputs/results.json").write_text(json.dumps(results))
+    saved["basis"]["results_sha256"] = evidence.digest(pkg2, "outputs/results.json")
+    pkg2.path("comparison.json").write_text(json.dumps(saved))
+    report.recorded_comparison(pkg2)
 
 
 @pytest.mark.parametrize("bad_runs", [(1,), (2,)])

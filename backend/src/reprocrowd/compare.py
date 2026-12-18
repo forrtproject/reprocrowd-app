@@ -450,7 +450,7 @@ INTERVAL_NOTE = ("\"interval\" is set only by the app, for a value Track A reads
 def declared_intervals(raw: Any) -> list[str]:
     """Ids of the results in a raw outputs/results.json that declare an ``interval``."""
     rows = raw.get("results") if isinstance(raw, dict) else None
-    return [str(r.get("id")) for r in rows or [] if isinstance(r, dict) and r.get("interval") is not None]
+    return [str(r.get("id")) for r in rows if isinstance(r, dict) and r.get("interval") is not None] if isinstance(rows, list) else []
 
 
 def _parse_output(raw: Any, targets: list[Target], plan=None, root: Path | None = None,
