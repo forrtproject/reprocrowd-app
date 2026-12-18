@@ -10,9 +10,10 @@ plain <- function(x) {
   if (isS4(x) || !typeof(x) %in% c("NULL", "list", "logical", "integer", "double", "character"))
     reject("invalid_artifact", "RDS contains an unsupported R object.")
   classes <- attr(x, "class", exact = TRUE)
-  if (typeof(x) == "integer" && is.character(classes) && "factor" %in% classes) {  # is.integer() is FALSE for a factor
+  if (!isS4(classes) && is.character(classes)) attributes(classes) <- NULL  # no method dispatch on the class vector itself
+  if (typeof(x) == "integer" && !isS4(classes) && is.character(classes) && "factor" %in% classes) {  # is.integer() is FALSE for a factor
     levels <- attr(x, "levels", exact = TRUE)
-    if (!is.character(levels)) reject("invalid_artifact", "RDS contains a malformed factor.")
+    if (isS4(levels) || !is.character(levels)) reject("invalid_artifact", "RDS contains a malformed factor.")
     # A class or other attribute on the labels would change what indexing them does.
     attributes(levels) <- NULL
     codes <- x
