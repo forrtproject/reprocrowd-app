@@ -115,8 +115,9 @@ dependency_install_scope = "isolated"   # original code: "isolated" (a library i
 # Text parsing (extracting targets and analysis steps): the profile picked unless a step chooses another.
 default_profile = "claude-sonnet"
 
-# {model} and {effort} are substituted; the prompt is sent on stdin, in the package folder. Every profile names its
-# model and effort: a run never falls back on a CLI's own defaults, so each call records what it asked for.
+# {model} and {effort} are substituted; the prompt is sent on stdin, in the package folder. Every run names both (the
+# profile's, or a model picked for the run); a profile without them can't run, since no run falls back on a CLI's own
+# defaults, so each call records what it asked for.
 # Each CLI gets only the environment any program needs plus its own and its model providers' variables;
 # env_pass = ["MY_GATEWAY_*"] in a profile passes on more.
 [llm.profiles.claude-opus]

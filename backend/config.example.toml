@@ -97,7 +97,7 @@ effort = "low"
 timeout_s = 600
 
 # OpenCode (https://opencode.ai), with the models you have there. The prompt goes to stdin; output =
-# "opencode-json" reads its `run --format json` event stream. its models depend on your providers: set one
+# "opencode-json" reads its `run --format json` event stream. Its models depend on your providers: set one
 # and its variant (effort) here; a run can also pick a model in the "Generate with LLM" dialog.
 [llm.profiles.opencode]
 argv = ["opencode", "run", "--format", "json", "-m", "{model}", "--variant", "{effort}"]

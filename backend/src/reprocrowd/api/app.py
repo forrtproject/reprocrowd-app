@@ -33,7 +33,7 @@ from ..schemas.exports import ResultsSchema
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, ProvisionalVerdict, RepairPatch, RepairsFile
 from .. import attempts, attestations, automation, evidence, extractor, lint, providers, sandbox, usage, verdict
 from .. import __version__, acquire, papers, converters, openalex, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
-from ..config import resolve_model, settings
+from ..config import resolve_effort, resolve_model, settings
 from ..activity import activity as package_activity
 from ..errors import ApiError, conflict, not_found
 from ..extractions import Scope
@@ -592,7 +592,7 @@ EXTRACTION_ERRORS = errors("not_found", "not_parseable", "parse_failed", "extrac
 
 def _llm_preview(prompt: str, profile: str | None, *, read_files: bool = False, schema: str, model: str | None = None) -> M.PromptPreview:
     name, p, argv, structured = llm.command(profile, read_files=read_files, schema=schema, model=model)
-    return M.PromptPreview(prompt=prompt, argv=argv, profile=name, model=resolve_model(name, p, model), effort=p.effort, output_schema=structured, **providers.preview(p, argv))
+    return M.PromptPreview(prompt=prompt, argv=argv, profile=name, model=resolve_model(name, p, model), effort=resolve_effort(name, p), output_schema=structured, **providers.preview(p, argv))
 
 
 def _make_extraction(pkg: Package, body, name: str | None, replace: bool) -> Resource:
@@ -1048,7 +1048,7 @@ def preview_job(pkg: Pkg, body: Annotated[M.AgentJobCreate, Body()]):
         p = original_code_agent.plan(pkg, **body.model_dump(exclude={"type"}))
     else:
         p = codegen.plan(pkg, profile=body.profile, allow_exec=body.allow_exec, instructions=body.instructions, model=body.model, blind=body.blind)
-    return M.PromptPreview(prompt=p.prompt, argv=p.argv, profile=p.name, model=resolve_model(p.name, p.profile, body.model), effort=p.profile.effort, env=p.env,
+    return M.PromptPreview(prompt=p.prompt, argv=p.argv, profile=p.name, model=resolve_model(p.name, p.profile, body.model), effort=resolve_effort(p.name, p.profile), env=p.env,
                            **providers.preview(p.profile, p.argv))
 
 
@@ -1354,7 +1354,7 @@ def preview_interpretation(pkg: Pkg, body: M.InterpretationRequest = Body(defaul
     )
     return M.PromptPreview(
         prompt=text, argv=argv, profile=name, model=resolve_model(name, prof, body.model),
-        effort=prof.effort, output_schema=structured, **providers.preview(prof, argv)
+        effort=resolve_effort(name, prof), output_schema=structured, **providers.preview(prof, argv)
     )
 
 
@@ -1413,7 +1413,7 @@ def preview_descriptive(pkg: Pkg, body: M.DescriptiveRequest = Body(default_fact
     )
     return M.PromptPreview(
         prompt=text, argv=argv, profile=name, model=resolve_model(name, prof, body.model),
-        effort=prof.effort, output_schema=structured, **providers.preview(prof, argv)
+        effort=resolve_effort(name, prof), output_schema=structured, **providers.preview(prof, argv)
     )
 
 

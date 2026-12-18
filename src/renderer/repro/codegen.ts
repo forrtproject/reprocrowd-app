@@ -83,7 +83,7 @@ export class CodegenStep implements Step {
         <div class="gen-row gen-agent">
           <div><b>Headless coding agent</b><div class="hint">Implements the script using selected data and supporting files. Author scripts and archive containers are excluded even when execution is enabled.</div>
             <div class="form-row">
-              <label>Profile <select id="rp-profile" ${running ? "disabled" : ""}>${this.profiles.map((p) => `<option value="${esc(p.name)}" ${p === profile ? "selected" : ""}>${esc(p.name)}: ${esc(p.model || "no model")}${p.effort ? `, ${esc(p.effort)}` : ""}</option>`).join("")}</select></label>
+              <label>Profile <select id="rp-profile" ${running ? "disabled" : ""}>${this.profiles.map((p) => `<option value="${esc(p.name)}" ${p === profile ? "selected" : ""}>${esc(p.name)}: ${esc(p.model || "no model")}${p.effort ? `, ${esc(p.effort)}` : ", no effort"}</option>`).join("")}</select></label>
               <label>Model <select id="rp-model" ${running ? "disabled" : ""}>${profileModelOption(profile?.model)}</select></label>
               <label class="inline" title="${esc(profile?.exec_tools.join(", ") ?? "")}"><input type="checkbox" id="rp-exec" ${st.allowExec ? "checked" : ""} ${running || unsupported ? "disabled" : ""} /> Allow running the analysis (R, Python, Snakemake)</label>
             </div>

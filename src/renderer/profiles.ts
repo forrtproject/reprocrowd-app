@@ -131,16 +131,16 @@ export async function profileEditor(saved: (text: string) => void, start: Editor
     if ((e.submitter as HTMLButtonElement)?.value !== "save") return;
     e.preventDefault();
     const button = e.submitter as HTMLButtonElement;
-    // A new profile under an existing name would replace that profile.
-    if (current !== value("name") && existing(value("name"))
-      && !(await confirmDialog("Replace the profile?", `<p>A profile named “${esc(value("name"))}” exists already. Saving replaces it.</p>`, "Replace it"))) return;
     // Model and effort reach the CLI only through {model} and {effort}; without them the CLI would pick its own defaults
-    // (the backend refuses that).
+    // (the backend refuses that). Checked before asking about replacing a profile, so a confirmed save isn't then refused.
     const missing = ["{model}", "{effort}"].filter((p) => ![value("command"), ...lines("args")].some((a) => a.includes(p)));
     if (missing.length) {
       dlg.querySelector(".profile-status")!.textContent = `Add the CLI's flag${missing.length > 1 ? "s" : ""} with ${missing.join(" and ")} to the arguments (e.g. --model and {model} on two lines): runs never use a CLI's default model or effort.`;
       return;
     }
+    // A new profile under an existing name would replace that profile.
+    if (current !== value("name") && existing(value("name"))
+      && !(await confirmDialog("Replace the profile?", `<p>A profile named “${esc(value("name"))}” exists already. Saving replaces it.</p>`, "Replace it"))) return;
     button.disabled = true;
     try {
       // A backend that is down has no jobs to interrupt; the form must still be able to repair its profiles.

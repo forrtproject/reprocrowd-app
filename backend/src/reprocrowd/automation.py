@@ -502,7 +502,7 @@ class _Pass:
                 raise _pause(e.code, e.message, place="settings", hint="Choose an agent profile that can run editing-only (Claude Code, Codex or "
                              "OpenCode presets), or implement the script yourself (step 5) and resume.")
             if e.code in ("model_missing", "model_not_passed", "effort_missing", "effort_not_passed"):
-                raise _pause(e.code, e.message, place="settings", hint="Set the agent profile's model and effort level, then resume.")
+                raise _pause(e.code, e.message, place="settings", hint="Set the agent profile's model and effort level and make its arguments pass {model} and {effort}, then resume.")
             raise
         left = scripts.todo_status(self.pkg, tpl).remaining
         if job.status != "succeeded":
