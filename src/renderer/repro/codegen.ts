@@ -95,7 +95,7 @@ export class CodegenStep implements Step {
             <div class="form-row"><button id="rp-prompt" ${ready ? "" : "disabled"}>Show prompt</button></div>
             <label>Extra instructions <textarea id="rp-instr" rows="2" ${running ? "disabled" : ""} placeholder="optional">${esc(st.agentInstructions)}</textarea></label>
           </div>
-          <button id="rp-gen" class="primary" ${running || !ready || (unsupported && !st.allowExec) ? "disabled" : ""}>${running ? "Working…" : "Run agent…"}</button>
+          <button id="rp-gen" class="primary llm-action" ${running ? `aria-busy="true"` : ""} ${running || !ready || (unsupported && !st.allowExec) ? "disabled" : ""}>${running ? "Working…" : "Run agent…"}</button>
           <button id="rp-stop" ${running ? "" : "disabled"}>Stop</button>
         </div>
         <div class="log-head"><h4>Agent activity</h4><span class="muted small">${j ? `${statusBadge(j)} · started ${esc(when(j.created_at))}` : ""}</span></div>

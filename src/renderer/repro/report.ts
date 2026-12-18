@@ -344,7 +344,7 @@ export class ReportStep implements Step {
         <p class="small muted">${esc(counts)} · Profile <code>${esc(it.provenance.profile)}</code> · ${esc(modelLabel(it.provenance.model, it.provenance.model_used))} · ${esc(when(it.provenance.generated_at))}</p>
       </div>` : ""}
       <div class="actions">
-        <button id="rp-interp-run" ${view?.stale ? `class="primary" ` : ""}${disabled}>${busy ? "Generating…" : it ? "Regenerate interpretation…" : "Generate interpretive assessment…"}</button>
+        <button id="rp-interp-run" class="llm-action${view?.stale ? " primary" : ""}" ${busy ? `aria-busy="true"` : ""} ${disabled}>${busy ? "Generating…" : it ? "Regenerate interpretation…" : "Generate interpretive assessment…"}</button>
         ${it ? `<button id="rp-interp-prompt" title="The prompt saved with this assessment, including any custom instructions">View prompt used</button>` : ""}
         ${it || this.interpretationError ? `<button id="rp-interp-show">Show JSON</button><button id="rp-interp-rm" ${busy ? "disabled" : ""}>Remove</button>` : ""}
       </div>
@@ -401,7 +401,7 @@ export class ReportStep implements Step {
         <p class="small muted">${esc(counts)} · code quotes ${esc(d.basis.code_quotes)} · Profile <code>${esc(d.provenance.profile)}</code> · ${esc(modelLabel(d.provenance.model, d.provenance.model_used))} · ${esc(when(d.provenance.generated_at))}</p>
       </div>` : ""}
       <div class="actions">
-        <button id="rp-desc-run" ${view?.stale ? `class="primary" ` : ""}${busy ? "disabled" : ""}>${busy ? "Checking…" : d ? "Regenerate descriptive check…" : "Run descriptive check…"}</button>
+        <button id="rp-desc-run" class="llm-action${view?.stale ? " primary" : ""}" ${busy ? `aria-busy="true" disabled` : ""}>${busy ? "Checking…" : d ? "Regenerate descriptive check…" : "Run descriptive check…"}</button>
         ${d || this.descriptiveError ? `<button id="rp-desc-show">Show JSON</button><button id="rp-desc-rm" ${busy ? "disabled" : ""}>Remove</button>` : ""}
       </div>
     </section>`;

@@ -231,6 +231,24 @@ for (const env of [{}, { OPENCODE_PERMISSION: '{"*":"deny"}' }]) {
 // A profile written as an inline table cannot be spliced; the whole file is rewritten, still correctly.
 const inline = '# lost\n[llm.profiles]\nother = { argv = ["other"], output = "text" }\n';
 assert.deepEqual({ ...parse(replaceProfile(inline, 'llm', 'other', profile)).llm.profiles.other }, profile);
+
+// The route's step states come from the package's records; what isn't recorded shows no state.
+{
+  const { stepStates } = await load('src/renderer/repro/step-states.ts');
+  const job = (type, status) => ({ type, status });
+  const fresh = stepStates({ originalCode: false, resources: [], jobs: [], targets: 0, actions: 0 });
+  assert.deepEqual(fresh, ['todo', 'todo', 'todo', 'todo', 'todo', 'todo', 'todo']);
+  const ran = stepStates({ originalCode: false, resources: [{ path: 'inputs/a.csv', kind: 'input' }, { path: 'run.py', kind: 'script' }, { path: 'report.html', kind: 'report' }],
+    jobs: [job('codegen', 'failed'), job('codegen', 'succeeded'), job('run', 'timeout')], targets: 3, actions: 2 });
+  assert.deepEqual(ran, ['done', 'done', 'done', 'done', 'done', 'stopped', 'done']); // the latest job of each kind counts
+  // code written by hand: no codegen job, but a run, so no state rather than "not started"
+  assert.equal(stepStates({ originalCode: false, resources: [], jobs: [job('run', 'running')], targets: 1, actions: 1 })[4], undefined);
+  // original code: no analysis plan or code generation states; unreadable targets show none
+  const oc = stepStates({ originalCode: true, resources: [], jobs: [job('original_code_assist', 'failed')], targets: undefined });
+  assert.deepEqual([oc[1], oc[2], oc[3], oc[4]], [undefined, undefined, 'failed', undefined]);
+  console.log('Workflow step states passed.');
+}
+
 // The package progress bar never moves backward: not within a step, across steps, or when a step is put in.
 const { advanceProgress, stepFill, progressHtml } = await load('src/renderer/progress.ts');
 assert(stepFill(0) > 0.05 && stepFill(1e9) < 0.93 && stepFill(-50) === stepFill(0));
