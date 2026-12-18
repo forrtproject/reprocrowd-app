@@ -146,6 +146,7 @@ def test_a_reason_is_kept_only_while_the_target_is_left_out_and_never_for_a_manu
     assert r.status_code == 200 and r.json()["disabled_reason"] == "wrong section"
     assert client.get(f"{P}/targets/T002").json()["origin"]["disabled_reason"] == "wrong section"  # the run's reason
     assert client.patch(f"{P}/targets/runs/run1", json={"disabled": False}).json()["disabled_reason"] is None
+    problem(client.patch(f"{P}/targets/runs/run1", json={"disabled": False, "disabled_reason": "x"}), 422, "reason_without_disable")
     manual = client.post(P + "/targets", json={"type": "number", "description": "x", "expected": 1, "unreferenced": True, "note": "n"}).json()
     problem(client.patch(f"{P}/targets/{manual['id']}", json={"disabled_reason": "x"}), 409, "manual_item")
 
@@ -314,15 +315,21 @@ def test_a_suggestion_counts_as_awaiting_a_person_only_where_it_would_decide():
     claim = lambda tid, code: NS(target_id=tid, status="unverifiable_blocked", blocker_code=code, suggested_blocker="private_data")
     c = coverage.build(frozen, None, NS(claims=[claim("T001", "no_mapping"), claim("T002", "entrypoint_failed")]))
     assert [g.key for g in c.awaiting_person] == ["suggested_blocker"] and [g.key for g in c.not_computed] == ["entrypoint_failed"]
+    undeclarable = NS(target_id="T003", status="unverifiable_blocked", blocker_code="no_mapping", suggested_blocker="missing_dependency")
+    c = coverage.build(frozen, None, NS(claims=[undeclarable]))  # a person can't accept it: the claim stays unmapped
+    assert c.awaiting_person == [] and [g.key for g in c.not_computed] == ["no_mapping"]
 
 
 def test_table_cells_count_as_the_comparison_counts_them():
     from types import SimpleNamespace as NS
     from reprocrowd import coverage
 
-    label = NS(status="not_produced", reason="a label"), NS(status="match", reason=None)
+    label = NS(status="not_produced", reason="a label", expected="Model"), NS(status="match", reason=None, expected="1.2")
     row = NS(target="T001", description="t", status="match", cells=[list(label)], not_produced=0)
     assert coverage._cells(NS(rows=[row])) == []  # only a label is not produced: no printed number left out
+    number = NS(status="not_produced", reason="not printed by the script", expected="0.45")
+    row = NS(target="T002", description="t", status="match", cells=[[label[0], number]], not_produced=1)
+    assert coverage._cells(NS(rows=[row]))[0]["reasons"] == ["not printed by the script"]  # the label's reason is not a number's
 
 
 def test_long_titles_are_shortened_so_the_record_never_quotes_the_paper(client, pkg, tmp_path):

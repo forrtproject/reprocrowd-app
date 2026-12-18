@@ -465,7 +465,7 @@ class RunCreate(Req):
 
 class RunPatch(Req):
     disabled: bool
-    disabled_reason: str | None = Field(default=None, max_length=500, description="why the run is left out (optional); ignored when it is used again")
+    disabled_reason: str | None = Field(default=None, max_length=500, description="why the run is left out (optional; only with disabled: true)")
 
 
 def _patch_model(name: str, fields: type[BaseModel]) -> type[BaseModel]:

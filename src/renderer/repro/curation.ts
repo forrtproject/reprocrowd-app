@@ -862,7 +862,7 @@ function expectedDialog(type: string, id: string, t: Target): Promise<unknown> {
   });
 }
 
-/** Why a row is left out: its own reason, or its run's when the whole run is. */
+/** Why a row is left out: its run's reason when the whole run is (falling back to its own), else its own. */
 function leftOutReason(r: { entry?: LlmEntry<Item>; run?: LlmRun<Item> }): string {
   // as the backend's left_out_reason: the run's reason when the whole run is left out, else (or when it gave none) the entry's
   return (r.run?.disabled ? r.run.disabled_reason : null) || (r.entry?.disabled ? r.entry.disabled_reason : null) || "";
