@@ -2,6 +2,7 @@
 import hashlib
 import io
 import json
+import re
 import zipfile
 
 import httpx
@@ -1170,7 +1171,8 @@ def test_cli(confined, tmp_path, monkeypatch):
     assert run_id == rc("verdict", pkg.id, "--json")["basis"]["attempt_job_id"]
     reproduced = evidence.digest(pkg, "outputs/figures/T002.png")
     attest_args = ("figures", "attest", pkg.id, "T002", "--verdict", "match", "--by", "LW", "--run", run_id, "--reproduced-sha256", reproduced)
-    assert "--original-sha256" in rc(*attest_args, code=2)  # neither the crop nor --paper
+    usage = re.sub(r"\x1b\[[0-9;]*m|[│╭╮╰╯─\s]", "", rc(*attest_args, code=2))  # rich colours and wraps it in a terminal
+    assert "--original-sha256" in usage and "--paper" in usage  # neither the crop nor --paper
     assert "attestation_stale" in rc(*attest_args, "--original-sha256", reproduced, code=1)
     assert "attestation_stale" in rc(*attest_args[:-4], "--run", "other", "--reproduced-sha256", reproduced, "--paper", code=1)
     assert rc(*attest_args, "--paper")["attested_by"] == "LW"
