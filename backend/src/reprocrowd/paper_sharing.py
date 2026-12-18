@@ -108,20 +108,16 @@ def _work(pkg: Package) -> dict[str, Any] | None:
 
 
 def _checked(pkg: Package, names: list[str]) -> list[str]:
-    """The full texts the DOI check reads (#234), as a supplement or codebook may name another DOI (a dataset's): the local
-    ones marked as the article; else the article retrieved for the DOI, when the local files are only supplements; else the
-    local ones with no role; else every local one."""
-    fts = list(pkg.load().by_kind("fulltext"))
-    role = {r.name: r.reprocrowd.document_role for r in fts}
-    unmarked = [n for n in names if role[n] is None]
-    return ([n for n in names if role[n] == "article"]
-            or ([r.name for r in fts if r.reprocrowd.document_role == "article"] if not unmarked else [])
-            or unmarked or names)
+    """The local full texts the DOI check reads (#234), as a supplement or codebook may name another DOI (a dataset's): those
+    marked as the article; else those with no role; else all of them."""
+    m = pkg.load()
+    role = {n: m.get(n).reprocrowd.document_role for n in names}
+    return [n for n in names if role[n] == "article"] or [n for n in names if role[n] is None] or names
 
 
 def check(pkg: Package) -> DoiCheck | None:
-    """Compare the local full texts with the OpenAlex record of the package's DOI (None: no DOI or no record yet). Only the
-    texts marked as the article are read when any are; the declaration still covers every local full text."""
+    """Compare the local full texts with the OpenAlex record of the package's DOI (None: no DOI or no record yet). Which of
+    them are read: :func:`_checked`; the declaration still covers every local full text."""
     doi, work = package_doi(pkg), _work(pkg)
     names = _checked(pkg, local_fulltexts(pkg))
     if not doi or not work or not names:
