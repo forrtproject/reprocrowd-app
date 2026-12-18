@@ -190,6 +190,8 @@ export class CurationStep implements Step {
   }
 
   draw(body: HTMLElement) {
+    this.headSize?.disconnect(); // set again by the reader view
+    this.headSize = undefined;
     if (!this.file) return;
     const { manual, runs } = this.rows();
     const ncol = this.head().length + 3;
@@ -283,8 +285,12 @@ export class CurationStep implements Step {
     const noun = NOUN[this.kind];
     // The card list's Prev/Next bar sticks just below the step's sticky header, whose height changes when it wraps.
     const head = host.closest(".cur-reader")?.querySelector<HTMLElement>(":scope > .card-head");
-    this.headSize?.disconnect();
-    this.headSize = head ? new ResizeObserver(() => (head.parentElement as HTMLElement).style.setProperty("--al-nav-top", `${head.offsetHeight - 10}px`)) : undefined;
+    this.headSize = head
+      ? new ResizeObserver(() => {
+          if (!head.isConnected) return this.headSize?.disconnect(); // another step replaced it
+          (head.parentElement as HTMLElement).style.setProperty("--al-nav-top", `${Math.max(0, head.offsetHeight - 10)}px`);
+        })
+      : undefined;
     if (head) this.headSize!.observe(head);
     new AlignedView(host, {
       doc: this.doc,

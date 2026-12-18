@@ -40,9 +40,14 @@ export interface AlignedOptions {
 
 const GAP = 8;
 
-/** Whether the last input was a key or a pointer, to tell focus by Tab from focus by a click. */
+/** Whether focus last moved by Tab or by a pointer, to tell a card reached by Tab from one clicked. Keys pressed in a
+ *  dialog don't count: closing it hands focus back to the button that opened it, which is no choice of card. */
 let lastInput: "keyboard" | "pointer" = "pointer";
-globalThis.addEventListener?.("keydown", () => (lastInput = "keyboard"), true); // absent where the contract tests load this module
+/** The page-wide key listener of the view shown in each element. */
+const viewKeys = new WeakMap<HTMLElement, AbortController>();
+globalThis.addEventListener?.("keydown", (e: KeyboardEvent) => { // absent where the contract tests load this module
+  if (e.key === "Tab" && !(e.target as Element | null)?.closest?.("dialog")) lastInput = "keyboard";
+}, true);
 globalThis.addEventListener?.("pointerdown", () => (lastInput = "pointer"), true);
 
 export class AlignedView {
@@ -58,7 +63,8 @@ export class AlignedView {
   constructor(private root: HTMLElement, private o: AlignedOptions) {
     const linked = o.items.filter((i) => i.anchors.length);
     const unlinked = o.items.filter((i) => !i.anchors.length);
-    this.active = o.items.some((i) => i.id === o.active) ? o.active! : null;
+    this.active = linked.some((i) => i.id === o.active) ? o.active! : null;
+    if (o.active && !this.active) o.onActive?.(null); // it was deleted, or no longer refers to this text
     const restoreFocus = !!this.active && (!document.activeElement || document.activeElement === document.body);
     root.innerHTML = `
       <div class="al-grid">
@@ -77,6 +83,7 @@ export class AlignedView {
     this.grid = root.querySelector(".al-grid")!;
     this.side = root.querySelector(".al-side")!;
     this.svg = root.querySelector(".al-lines")!;
+    this.readingOrder();
     this.markRefs();
     this.showMarks();
     this.bind();
@@ -89,7 +96,17 @@ export class AlignedView {
   }
 
   private card(i: AlignedItem) {
-    return `<div class="al-card ${i.cls ?? ""}" data-id="${esc(i.id)}" tabindex="0">${i.html}</div>`;
+    return `<div class="al-card ${i.cls ?? ""}" data-id="${esc(i.id)}" tabindex="0" role="group" aria-label="${esc(i.id)}">${i.html}</div>`;
+  }
+
+  /** Put the cards in the order of their passages in the text, so Tab follows the same order as the layout and Prev/Next. */
+  private readingOrder() {
+    const box = this.side.querySelector(".al-cards");
+    if (!box) return;
+    const first = (c: HTMLElement) => this.o.items.find((i) => i.id === c.dataset.id)?.anchors.flatMap((a) => this.els(a))[0];
+    const cards = [...box.querySelectorAll<HTMLElement>(":scope > .al-card")].map((c) => ({ c, el: first(c) }));
+    cards.sort((a, b) => (!a.el || !b.el ? (a.el ? -1 : b.el ? 1 : 0) : a.el === b.el ? 0 : a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+    box.append(...cards.map((x) => x.c));
   }
 
   private cardEl(id: string) {
@@ -109,21 +126,26 @@ export class AlignedView {
   }
 
   private showActive() {
-    this.side.querySelectorAll(".al-card.current").forEach((c) => c.classList.remove("current"));
-    if (this.active) this.cardEl(this.active)?.classList.add("current");
+    this.side.querySelectorAll(".al-card.current").forEach((c) => {
+      c.classList.remove("current");
+      c.removeAttribute("aria-current");
+    });
+    const cur = this.active ? this.cardEl(this.active) : null;
+    cur?.classList.add("current");
+    cur?.setAttribute("aria-current", "true");
     const pos = this.root.querySelector<HTMLElement>(".al-pos");
-    if (pos) {
+    if (pos && this.order.length) { // before the first layout there is no order yet: nothing to announce
       const k = this.active ? this.order.indexOf(this.active) : -1;
       pos.textContent = k >= 0 ? `${k + 1} of ${this.order.length}` : `${this.order.length} cards`;
     }
   }
 
   /** Step to the next (1) or previous (-1) linked card in reading order, showing its passage. */
-  private step(dir: 1 | -1) {
+  private step(dir: 1 | -1, focus = true) {
     if (!this.order.length) return;
     const k = this.active ? this.order.indexOf(this.active) : -1;
     const next = k < 0 ? (dir > 0 ? 0 : this.order.length - 1) : Math.min(this.order.length - 1, Math.max(0, k + dir));
-    this.activate(this.order[next], { reveal: true, focus: true });
+    this.activate(this.order[next], { reveal: true, focus });
   }
 
   /** The elements an id stands for in the text. */
@@ -174,32 +196,42 @@ export class AlignedView {
     this.side.addEventListener("mouseleave", () => this.hot([]));
     this.side.addEventListener("click", (e) => {
       const nav = (e.target as HTMLElement).closest<HTMLElement>("[data-nav]");
-      if (nav) return this.step(Number(nav.dataset.nav) as 1 | -1);
+      if (nav) return this.step(Number(nav.dataset.nav) as 1 | -1, false); // focus stays on Prev/Next for the next press
       const c = (e.target as HTMLElement).closest<HTMLElement>(".al-card");
       if (!c) return;
       const act = (e.target as HTMLElement).closest<HTMLElement>("[data-act]");
       // A card's own buttons leave the layout alone: moving the card to its passage would take it out of view.
       if (act && act.tagName !== "INPUT") return this.o.onCard(c.dataset.id!, act.dataset.act!, act);
-      if (!act) this.activate(c.dataset.id!, { reveal: true });
+      // Only cards linked to the text can be active, and selecting text in a card to copy it isn't a click on it.
+      if (!act && c.closest(".al-cards") && !String(window.getSelection() ?? "").trim()) this.activate(c.dataset.id!, { reveal: true });
     });
     // Keyboard: Tab reaches each card; Enter shows its passage; j/k (or ↓/↑ on a card) step through the cards.
     // Only focus that follows a key moves the layout. After a pointer press the card would shift before the click lands
     // (a click on the card itself activates it afterwards), and focus a closing dialog hands back isn't a choice either.
     this.side.addEventListener("focusin", (e) => {
       const c = (e.target as HTMLElement).closest<HTMLElement>(".al-card");
-      if (c && c.closest(".al-cards") && lastInput === "keyboard") this.activate(c.dataset.id!);
+      if (c && c.closest(".al-cards") && lastInput === "keyboard" && c.dataset.id !== this.active) {
+        this.activate(c.dataset.id!);
+        c.scrollIntoView({ block: "nearest" }); // it moved to its passage: keep it in view
+      }
     });
-    this.root.addEventListener("keydown", (e) => {
-      const t = e.target as HTMLElement;
-      if (e.altKey || e.ctrlKey || e.metaKey || t.closest("input, textarea, select, [contenteditable]")) return;
-      const onCard = t.classList.contains("al-card");
+    // j/k and Esc work anywhere on the page while this view is shown, not only with focus inside it. The listener goes
+    // away with the view (the step replaces it on every redraw).
+    const keys = new AbortController();
+    viewKeys.get(this.root)?.abort(); // a view drawn again into the same element
+    viewKeys.set(this.root, keys);
+    document.addEventListener("keydown", (e) => {
+      if (!this.root.isConnected) return keys.abort();
+      const t = e.target instanceof HTMLElement ? e.target : null;
+      if (e.altKey || e.ctrlKey || e.metaKey || document.querySelector("dialog[open]") || t?.isContentEditable || t?.closest("input, textarea, select, [contenteditable], dialog")) return;
+      const onCard = !!t && this.side.contains(t) && t.classList.contains("al-card") && !!t.closest(".al-cards");
       if (e.key === "j" || (onCard && e.key === "ArrowDown")) this.step(1);
       else if (e.key === "k" || (onCard && e.key === "ArrowUp")) this.step(-1);
-      else if (onCard && e.key === "Enter") this.activate(t.dataset.id!, { reveal: true });
+      else if (onCard && e.key === "Enter") this.activate(t!.dataset.id!, { reveal: true });
       else if (e.key === "Escape" && this.active) this.activate(null);
       else return;
       e.preventDefault();
-    });
+    }, { signal: keys.signal });
     this.side.addEventListener("change", (e) => {
       const el = e.target as HTMLElement;
       const c = el.closest<HTMLElement>(".al-card");
@@ -298,7 +330,7 @@ export class AlignedView {
  */
 export function cardTops(cards: { anchor: number; height: number }[], base: number, active = -1): number[] {
   const tops = cards.map((c) => c.anchor);
-  if (active >= 0) {
+  if (active >= 0 && active < cards.length) {
     let limit = Math.max(cards[active].anchor, base);
     for (let i = active - 1; i >= 0; i--) limit = tops[i] = Math.min(cards[i].anchor, limit - cards[i].height - GAP);
   }
