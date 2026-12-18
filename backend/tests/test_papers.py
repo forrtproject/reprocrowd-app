@@ -244,3 +244,80 @@ def test_rc_paper_runs_both_tracks_and_the_descriptive_check(client, tmp_path, s
     assert [first[k]["status"] for k in ("original_code", "recreation", "descriptive")] == ["current", "current", "current"]
     assert missing["error"]["code"] == "not_found"
     assert [j["type"] for j in client.get(f"/v1/packages/{ids['recreation']}/jobs").json()] == ["codegen", "run"]
+
+
+def test_track_b_never_sees_the_other_folder_of_its_paper_registered_or_not(client, tmp_path, monkeypatch):
+    paper = make_paper(client, tmp_path)
+    a, b = paper["packages"]["original_code"], paper["packages"]["recreation"]
+    assert client.delete(f"/v1/packages/{a['id']}").status_code == 204  # unregistered: its files stay next to Track B
+    pkg_b = Registry().get(b["id"])
+    assert recreation._paper_siblings(pkg_b.root.resolve()) == [Path(a["path"])]
+    monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "test"))
+    with pytest.raises(Exception) as e:
+        recreation.access(pkg_b)
+    assert getattr(e.value, "code", None) == "isolation_unavailable"
+    monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("linux", "linux_bwrap", True, True, "test"))
+    monkeypatch.setattr(recreation.shutil, "which", lambda name: "/usr/bin/" + name)
+    assert Path(a["path"]) in recreation.access(pkg_b).hidden
+
+
+def test_unpaired_tracks_and_unsafe_folder_names(client, tmp_path):
+    paper = make_paper(client, tmp_path)
+    a, b = paper["packages"]["original_code"]["id"], paper["packages"]["recreation"]["id"]
+    root = Path(paper["path"])
+    for name in ("..", "a/b", "C:x", "x\u0000y"):
+        (root / "paper.json").write_text(json.dumps({"schema_version": "1", "created_at": "2026-01-01T00:00:00Z",
+                                                     "packages": {"original_code": name, "recreation": "recreation"}}))
+        assert client.get(f"/v1/packages/{b}/other-track").json() is None, name
+    (root / "paper.json").write_text(json.dumps({"schema_version": "1", "created_at": "2026-01-01T00:00:00Z",
+                                                 "packages": {"original_code": "original_code", "recreation": "recreation"}}))
+    with Registry().get(a).edit() as m:  # a package without a track is never paired
+        m.reprocrowd.track = None
+    assert client.get(f"/v1/packages/{b}/other-track").json() is None
+    assert client.get(f"/v1/packages/{a}/other-track").json() is None
+    (Path(paper["packages"]["original_code"]["path"]) / "datapackage.json").write_text("{broken")
+    assert client.get(f"/v1/packages/{b}/other-track").json() is None
+
+
+def test_an_edited_comparison_is_not_current(client, tmp_path, sandboxed):
+    paper = make_paper(client, tmp_path)
+    a, b = paper["packages"]["original_code"]["id"], paper["packages"]["recreation"]["id"]
+    url, pkg = configure_track_a(client, a, tmp_path)
+    post(client, url, action="start", allow_execution=True)
+    assert settle(client, url)["status"] == "completed"
+    assert client.get(f"/v1/packages/{b}/other-track").json()["current"] is True
+    cmp = json.loads(pkg.path("comparison.json").read_text())
+    cmp["summary"] = {"edited": True}
+    pkg.path("comparison.json").write_text(json.dumps(cmp))
+    other = client.get(f"/v1/packages/{b}/other-track").json()
+    assert other["current"] is False and "comparison.json changed" in other["stale_reason"]
+
+
+def test_rc_paper_reports_missing_tracks_and_refuses_descriptive_without_track_a(client, tmp_path, rc):
+    paper = make_paper(client, tmp_path)
+    root = paper["path"]
+    r = rc("paper", "run", root, "--only", "recreation", "--descriptive")
+    assert r.exit_code == 2 and "Track A" in r.output
+    assert client.delete(f"/v1/packages/{paper['packages']['original_code']['id']}").status_code == 204
+    code = tmp_path / "a.py"
+    code.write_text("print(1)\n")
+    r = rc("paper", "input", root, str(code), "--role", "code")
+    assert r.exit_code == 1 and "no registered original_code package" in r.stderr
+    r = rc("paper", "input", root, str(FIXTURES / "data.csv"))
+    assert r.exit_code == 0 and set(json.loads(r.stdout)) == {"recreation"} and "no registered original_code" in r.stderr
+    r = rc("paper", "run", root, "--only", "original_code")
+    assert r.exit_code == 1 and json.loads(r.stdout)[0]["original_code"]["status"] == "missing"
+
+
+def test_rc_paper_waits_for_a_running_pass_before_trusting_a_current_report(monkeypatch):
+    states = iter([{"status": "running", "stage": "run"}, None])  # discarded while it was being waited for
+    calls = []
+
+    def call(method, path, body=None, **kw):
+        calls.append((method, path))
+        return next(states)
+
+    monkeypatch.setattr(cli, "call", call)
+    monkeypatch.setattr(cli.time, "sleep", lambda s: None)
+    got = cli._paper_track("p", {"current": True, "report": "/r"}, {"action": "start"})
+    assert got["status"] == "discarded" and calls == [("GET", "/packages/p/automation")] * 2

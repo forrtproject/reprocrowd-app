@@ -11,7 +11,9 @@ reports use it to show both tracks. Nothing here changes either package.
 """
 from __future__ import annotations
 
+import logging
 import shutil
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
@@ -21,11 +23,13 @@ from pydantic import BaseModel, Field
 from . import descriptive, metadata, report, verdict
 from .config import settings
 from .errors import ApiError, conflict, not_found
-from .package import MANIFEST, Package, Registry, Track, atomic_write, dump_json, slug
+from .package import MANIFEST, Package, Registry, Track, atomic_write, dump_json, sha256_file, slug
 from .schemas.common import Identifier, now
 from .schemas.manifest import unsafe_parts
 
+log = logging.getLogger("reprocrowd.papers")
 FILE = "paper.json"
+_create_lock = threading.Lock()  # one paper folder is created at a time, so a rollback never removes another request's folders
 TRACKS: tuple[Track, ...] = ("original_code", "recreation")
 OTHER: dict[str, Track] = {"original_code": "recreation", "recreation": "original_code"}
 
@@ -95,6 +99,17 @@ def _track_package(paper: PaperFile, paper_root: Path, track: str) -> Package | 
         return None
 
 
+def _edited(pkg: Package, m) -> str | None:
+    """A recorded file that isn't the one the report registered (edited or removed since)."""
+    recorded = {r.path: r for r in m.resources}
+    for rel in (report.COMPARISON, verdict.FILE, verdict.PROVISIONAL_FILE):
+        p = pkg.path(rel)
+        r = recorded.get(rel)
+        if p.is_file() != (r is not None) or (r is not None and r.hash != f"sha256:{sha256_file(p)}"):
+            return f"{rel} changed since the report; regenerate the report"
+    return None
+
+
 def result(pkg: Package) -> TrackResult:
     """What a package records now. Read-only; never raises for a stale or incomplete package."""
     m = pkg.load()
@@ -110,15 +125,21 @@ def result(pkg: Package) -> TrackResult:
     if m.get("report") is None or existing(report.REPORT) is None:
         reason = "there is no report yet"
     else:
+        reason = _edited(pkg, m)
         try:
             report.recorded(pkg)
         except ApiError as e:
-            reason = e.message
-        except (OSError, ValueError) as e:
-            reason = f"the recorded result can't be read ({e})"
+            reason = reason or e.message
+        except Exception as e:  # a lookup never fails because of the package it looks at
+            log.warning("recorded result of %s unreadable", pkg.id, exc_info=True)
+            reason = reason or f"the recorded result can't be read ({e})"
     desc = None
     if track == "original_code" and existing(descriptive.FILE):
-        stale, _ = descriptive.staleness(pkg)
+        try:
+            stale, _ = descriptive.staleness(pkg)
+        except Exception:
+            log.warning("descriptive check of %s unreadable", pkg.id, exc_info=True)
+            stale = True
         desc = None if stale else existing(descriptive.FILE)
     return TrackResult(id=pkg.id, path=str(pkg.root), track=track, current=reason is None, stale_reason=reason,
                        report=existing(report.REPORT), comparison=existing(report.COMPARISON),
@@ -132,17 +153,21 @@ def other_track(pkg: Package) -> TrackResult | None:
     no registered package of the other track. Packages without a track are never paired."""
     try:
         track = pkg.load().reprocrowd.track
-    except ApiError:
+    except (ApiError, OSError, ValueError):
         return None
     if track not in TRACKS:
         return None
-    paper_root = pkg.root.parent
+    pkg_root = pkg.root.resolve()
+    paper_root = pkg_root.parent
     paper = read(paper_root)
     folder = paper.folder(paper_root, track) if paper is not None else None
-    if paper is None or folder is None or folder.resolve() != pkg.root.resolve():
+    if paper is None or folder is None or folder.resolve() != pkg_root:
         return None
     other = _track_package(paper, paper_root, OTHER[track])
-    return result(other) if other is not None else None
+    try:
+        return result(other) if other is not None else None
+    except (ApiError, OSError, ValueError):  # removed or broken since it was found
+        return None
 
 
 def summary(root: Path) -> PaperSummary:
@@ -166,23 +191,26 @@ def create(root: Path, identifier: Identifier | None, fetch_metadata: bool = Fal
     root = root.expanduser().resolve()
     if not settings().path_allowed(root):
         raise ApiError(403, "path_not_allowed", f"{root} is outside the configured allowed_roots")
-    if (root / FILE).exists():
-        raise conflict("paper_exists", f"{root} is already a paper folder")
-    if root.exists() and (not root.is_dir() or any(root.iterdir())):
-        raise conflict("folder_not_empty", f"{root} exists and is not empty")
-    registry = Registry()
-    made: list[Package] = []
-    try:
-        for track in TRACKS:  # 34 + len("-original-code") = 48, the longest id slug() keeps
-            made.append(registry.create(root / track, identifier, track=track, pid=f"{slug(root.name, 34)}-{track.replace('_', '-')}"))
-        atomic_write(root / FILE, dump_json(PaperFile(identifier=identifier, created_at=now(), packages={t: t for t in TRACKS})))
-        if fetch_metadata:
+    with _create_lock:
+        if (root / FILE).exists():
+            raise conflict("paper_exists", f"{root} is already a paper folder")
+        if root.exists() and (not root.is_dir() or any(root.iterdir())):
+            raise conflict("folder_not_empty", f"{root} exists and is not empty")
+        registry = Registry()
+        made: list[Package] = []
+        try:
+            for track in TRACKS:  # 34 + len("-original-code") = 48, the longest id slug() keeps
+                made.append(registry.create(root / track, identifier, track=track, pid=f"{slug(root.name, 34)}-{track.replace('_', '-')}"))
+            atomic_write(root / FILE, dump_json(PaperFile(identifier=identifier, created_at=now(), packages={t: t for t in TRACKS})))
+            if fetch_metadata:
+                for pkg in made:
+                    metadata.fetch(pkg, None, overwrite=False)
+        except BaseException:
             for pkg in made:
-                metadata.fetch(pkg, None, overwrite=False)
-    except BaseException:
-        (root / FILE).unlink(missing_ok=True)
-        for pkg in made:
-            registry.remove(pkg.id)
-            shutil.rmtree(pkg.root, ignore_errors=True)
-        raise
+                registry.remove(pkg.id)
+            # The folder was empty, so whatever is in it now (a package half made by a failed create included) is this call's.
+            (root / FILE).unlink(missing_ok=True)
+            for track in TRACKS:
+                shutil.rmtree(root / track, ignore_errors=True)
+            raise
     return summary(root)

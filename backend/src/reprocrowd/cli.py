@@ -872,17 +872,18 @@ def _auto_report(state: dict | None) -> None:
 
 def _consent_asked(state: dict) -> bool:
     """In a terminal, a pause for consent asks; a yes is consent for this pass only (never stored)."""
-    p = state.get("problem") or {}
-    if state["status"] != "paused" or p.get("code") != "execution_consent_required" or not (sys.stdin.isatty() and sys.stderr.isatty()):
+    p = (state or {}).get("problem") or {}
+    if not state or state["status"] != "paused" or p.get("code") != "execution_consent_required" or not (sys.stdin.isatty() and sys.stderr.isatty()):
         return False
     typer.echo(p["detail"], err=True)
     return typer.confirm("Run it now?", default=False, err=True)
 
 
-def _auto_drive(pkg: str, body: dict) -> dict:
-    """Submit a pass and follow it until it stops, asking for consent in a terminal; the final state."""
+def _auto_drive(pkg: str, body: dict, state: dict | None = None) -> dict | None:
+    """Submit a pass (or follow the running ``state``) until it stops, asking for consent in a terminal; the final state
+    (None if its record was discarded meanwhile)."""
     body = {k: v for k, v in body.items() if v is not None}
-    state = call("POST", f"/packages/{pkg}/automation", body)
+    state = state or call("POST", f"/packages/{pkg}/automation", body)
     while _consent_asked(state := _auto_wait(pkg, state)):
         state = call("POST", f"/packages/{pkg}/automation", body | {"action": "resume", "allow_execution": True})
     return state
@@ -958,8 +959,16 @@ def _paper(path: str) -> dict:
     return call("GET", "/papers", params={"path": abspath(path)})
 
 
-def _paper_ids(path: str) -> dict[str, str]:
-    return {track: r["id"] for track, r in _paper(path)["packages"].items() if r}
+def _paper_ids(path: str, tracks: tuple[str, ...] = ("original_code", "recreation")) -> dict[str, str]:
+    """The registered packages of these tracks; a missing one is named on stderr, and none at all is an error."""
+    packages = _paper(path)["packages"]
+    for track in tracks:
+        if not packages.get(track):
+            typer.echo(f"{abspath(path)}: no registered {track} package; skipped", err=True)
+    ids = {t: packages[t]["id"] for t in tracks if packages.get(t)}
+    if not ids:
+        raise typer.Exit(1)
+    return ids
 
 
 @paper_app.command("create")
@@ -1000,26 +1009,30 @@ def paper_input(path: str, file: str, role: Optional[str] = typer.Option(None, h
     """Add an input file, zip archive or directory to both packages; with --role code only to Track A. Author code that arrives in
     an archive or directory stays outside Track B's grant (its analysis and agents never read it)."""
     body = {"role": role, "note": note, "unpack": unpack, "path": abspath(file)}
-    out({track: call("POST", f"/packages/{pid}/inputs", body) for track, pid in _paper_ids(path).items()
-         if not (role == "code" and track == "recreation")})
+    tracks = ("original_code",) if role == "code" else PAPER_TRACKS
+    out({track: call("POST", f"/packages/{pid}/inputs", body) for track, pid in _paper_ids(path, tracks).items()})
 
 
 _PAPER_EXIT = {"completed": 0, "current": 0, "paused": 3}
 
 
 def _paper_track(pid: str, current: dict | None, body: dict) -> dict:
-    """Run one track's automated workflow (start, resume or wait for it) unless its recorded result is current."""
-    if current and current["current"]:
-        return {"package": pid, "status": "current", "report": current["report"]}
+    """One track's automated workflow: wait for a running pass, resume a stopped one, otherwise start one unless the
+    recorded result is current."""
     try:
         state = call("GET", f"/packages/{pid}/automation")
         if state and state["status"] == "running":
-            state = _auto_wait(pid, state)
+            state = _auto_drive(pid, body | {"action": "resume", "mode": None}, state)
+        elif state and state["status"] in ("paused", "failed", "cancelled", "interrupted"):
+            state = _auto_drive(pid, body | {"action": "resume", "mode": None})
+        elif current and current["current"]:
+            return {"package": pid, "status": "current", "report": current["report"]}
         else:
-            resume = bool(state) and state["status"] in ("paused", "failed", "cancelled", "interrupted")
-            state = _auto_drive(pid, body | ({"action": "resume", "mode": None} if resume else {"action": "start"}))
+            state = _auto_drive(pid, body | {"action": "start"})
     except ProblemExit as e:
         return {"package": pid, "status": "error", "problem": e.problem}
+    if state is None:
+        return {"package": pid, "status": "discarded", "detail": "the workflow's record was discarded while it ran"}
     return {"package": pid} | {k: state.get(k) for k in ("status", "stage", "problem", "outcome", "warnings")}
 
 
@@ -1062,11 +1075,13 @@ def paper_run(paths: list[str] = typer.Argument(..., help="one or more paper fol
               extraction: Optional[str] = None, template: Optional[str] = None, llm_profile: Optional[str] = None, llm_model: Optional[str] = None,
               agent_profile: Optional[str] = None, agent_model: Optional[str] = None):
     """Run every check of each paper: the automated workflow of Track A, then of Track B, then (with --descriptive) the descriptive
-    check. A track whose recorded result is current is skipped; a paused, failed, cancelled or interrupted pass is resumed; a running
-    one is waited for. Prints a JSON list (one entry per paper). Exit code: 0 all completed or current, 3 something paused (see
+    check. A running pass is waited for; a paused, failed, cancelled or interrupted pass is resumed; otherwise a track whose
+    recorded result is current is skipped. Prints a JSON list (one entry per paper). Exit code: 0 all completed or current, 3 something paused (see
     problem.code and problem.hint), 1 something failed, 2 service unreachable."""
     if only not in (None, *PAPER_TRACKS):
         raise typer.BadParameter("only is original_code or recreation")
+    if only == "recreation" and descriptive:
+        raise typer.BadParameter("the descriptive check is part of Track A (original_code), not of --only recreation")
     if mode not in ("full", "review-targets"):
         raise typer.BadParameter("mode is full or review-targets")
     body = _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, llm_profile, llm_model, agent_profile, agent_model)
