@@ -23,6 +23,7 @@ from .config import settings
 from .errors import ApiError, conflict, not_found
 from .package import MANIFEST, Package, Registry, Track, atomic_write, dump_json, slug
 from .schemas.common import Identifier, now
+from .schemas.manifest import unsafe_parts
 
 FILE = "paper.json"
 TRACKS: tuple[Track, ...] = ("original_code", "recreation")
@@ -42,7 +43,7 @@ class PaperFile(BaseModel):
 
     def folder(self, root: Path, track: str) -> Path | None:
         name = self.packages.get(track)  # type: ignore[call-overload]
-        if not name or name in (".", "..") or "/" in name or "\\" in name:
+        if not name or name == "." or "/" in name or "\\" in name or unsafe_parts([name]):
             return None
         return root / name
 
@@ -137,7 +138,8 @@ def other_track(pkg: Package) -> TrackResult | None:
         return None
     paper_root = pkg.root.parent
     paper = read(paper_root)
-    if paper is None or (paper.folder(paper_root, track) or Path()).resolve() != pkg.root.resolve():
+    folder = paper.folder(paper_root, track) if paper is not None else None
+    if paper is None or folder is None or folder.resolve() != pkg.root.resolve():
         return None
     other = _track_package(paper, paper_root, OTHER[track])
     return result(other) if other is not None else None
@@ -147,18 +149,20 @@ def summary(root: Path) -> PaperSummary:
     root = root.expanduser().resolve()
     paper = read(root)
     if paper is None:
+        if (root / FILE).exists():
+            raise conflict("paper_invalid", f"{root / FILE} can't be read; fix or remove it")
         raise not_found("paper", str(root / FILE))
     packages: dict[Track, TrackResult | None] = {}
-    for track in paper.packages:
+    for track in TRACKS:
         p = _track_package(paper, root, track)
         packages[track] = result(p) if p is not None else None
     return PaperSummary(path=str(root), identifier=paper.identifier, packages=packages)
 
 
 def create(root: Path, identifier: Identifier | None, fetch_metadata: bool = False) -> PaperSummary:
-    """A new paper folder with paper.json and an empty, registered package per track (ids ``<folder>-original-code`` and
-    ``<folder>-recreation``). Refused unless the folder is new or empty; if the second package can't be made, the first is
-    unregistered and removed again."""
+    """A new paper folder with paper.json and an empty, registered package per track (ids ``<slug of folder>-original-code``
+    and ``<slug of folder>-recreation``, the slug cut to 34 characters). Refused unless the folder is new or empty; if a
+    package, paper.json or the metadata can't be made, everything made so far is unregistered and removed again."""
     root = root.expanduser().resolve()
     if not settings().path_allowed(root):
         raise ApiError(403, "path_not_allowed", f"{root} is outside the configured allowed_roots")
@@ -169,15 +173,16 @@ def create(root: Path, identifier: Identifier | None, fetch_metadata: bool = Fal
     registry = Registry()
     made: list[Package] = []
     try:
-        for track in TRACKS:
-            made.append(registry.create(root / track, identifier, track=track, pid=f"{slug(root.name)}-{track.replace('_', '-')}"))
+        for track in TRACKS:  # 34 + len("-original-code") = 48, the longest id slug() keeps
+            made.append(registry.create(root / track, identifier, track=track, pid=f"{slug(root.name, 34)}-{track.replace('_', '-')}"))
+        atomic_write(root / FILE, dump_json(PaperFile(identifier=identifier, created_at=now(), packages={t: t for t in TRACKS})))
+        if fetch_metadata:
+            for pkg in made:
+                metadata.fetch(pkg, None, overwrite=False)
     except BaseException:
+        (root / FILE).unlink(missing_ok=True)
         for pkg in made:
             registry.remove(pkg.id)
             shutil.rmtree(pkg.root, ignore_errors=True)
         raise
-    atomic_write(root / FILE, dump_json(PaperFile(identifier=identifier, created_at=now(), packages={t: t for t in TRACKS})))
-    if fetch_metadata:
-        for pkg in made:
-            metadata.fetch(pkg, None, overwrite=False)
     return summary(root)

@@ -20,9 +20,11 @@ A paper folder holds one paper's two packages side by side. `POST /papers` (`rc 
 
 ```
 <paper>/paper.json       {"schema_version": "1", "identifier": {...} | null, "created_at": ..., "packages": {"original_code": "original_code", "recreation": "recreation"}}
-<paper>/original_code/   Track A package, registered as <folder>-original-code
-<paper>/recreation/      Track B package, registered as <folder>-recreation
+<paper>/original_code/   Track A package, registered as <slug>-original-code
+<paper>/recreation/      Track B package, registered as <slug>-recreation
 ```
+
+`<slug>` is the paper folder's name as a package id (lower case, at most 34 characters).
 
 - **Ordinary packages.** The paper folder is not a package. Each package keeps its own manifest, targets, runs, report, archive and submissions, and every per-package route and `rc` command works on it by id. Target ids are per package and are not comparable across the tracks.
 - **The link is `paper.json`.** It maps each track to a sub-folder of the paper folder, one path component each. Packages are never paired by DOI, by folder names without `paper.json`, or across the registry. Packages without a track (`null`) are never paired. Existing packages are not moved or paired retroactively.
@@ -31,7 +33,7 @@ A paper folder holds one paper's two packages side by side. `POST /papers` (`rc 
   - `current`: the checks archiving makes (`report.recorded`) pass, so the recorded `comparison.json` and, for Track A, `verdict.json` and `provisional.json` are what the package gives now.
   - `stale_reason`: why the result is not current, for example `there is no report yet`, a newer run, or changed inputs.
   - Absolute paths of the files that exist: `report`, `comparison` (absent for a blocked Track A package, which has no results), `verdict` and `provisional` (Track A only), and `descriptive` (Track A, given only while present and current).
-- **Summary.** `papers.result(pkg)` gives the same `TrackResult` for a package itself. `GET /papers?path=` (`rc paper show`) gives both packages; a track whose folder holds no registered package of that track is `null`.
+- **Summary.** `papers.result(pkg)` gives the same `TrackResult` for a package itself. `GET /papers?path=` (`rc paper show`) always gives both tracks; a track that `paper.json` doesn't list, or whose folder holds no registered package of that track, is `null`. It refuses a path outside `allowed_roots` (`path_not_allowed`) and an unreadable `paper.json` (409 `paper_invalid`), for which `other_track` returns `None`.
 - **Inputs.** `rc paper fulltext PATH FILE` adds the full text to both packages and parses it in both. A PDF is parsed only with `--convert grobid|docling`. `rc paper input PATH FILE` adds an input to both packages, or only to Track A with `--role code`. Author code inside an archive or directory added to Track B is not visible to Track B (see the Track B access controls above).
 - **Running.** `rc paper run PATH...` runs each paper's checks in order: Track A's automated workflow (`POST …/automation`), then Track B's, then, with `--descriptive`, the opt-in descriptive check on Track A (`PUT …/descriptive`). For each track:
   - A track whose result is current is skipped.
@@ -39,7 +41,7 @@ A paper folder holds one paper's two packages side by side. `POST /papers` (`rc 
   - `--allow-execution` is consent for this request only, as with `rc automation`.
 
   The command prints a JSON list with one entry per paper; a paper that cannot be read is reported in its entry, and the remaining papers still run. Exit codes: 0 when everything is completed or current; 3 when something paused (`problem.code`, `problem.hint`); 1 when something failed; 2 when the service is unreachable. The command adds no coordinator of its own: pauses, consent and reuse are the automated workflow's.
-- **Isolation.** The registered Track A sibling holds the authors' code, so Track B in a paper folder needs a working OS sandbox (`macos_sandbox_exec` or `linux_bwrap`). Without one, Track B stops with `isolation_unavailable`, as it does for any other registered project. Windows therefore runs paper folders' Track B only by hand, in a separate project.
+- **Isolation.** The registered Track A sibling holds the authors' code, so Track B in a paper folder needs a working OS sandbox (`macos_sandbox_exec` or `linux_bwrap`). Without one, Track B pauses with `isolation_unavailable`, as it does for any other registered project. Windows therefore runs paper folders' Track B only by hand, in a separate project.
 
 ## Printed values and comparison
 

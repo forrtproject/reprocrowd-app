@@ -106,7 +106,8 @@ rc paper show papers/smith-2020                              # both packages, an
 ```
 
 `rc paper run` skips a track whose result is current, and resumes a paused pass. It exits 0 when everything is
-completed or current, 3 when something paused, and 1 when something failed. Track B in a paper folder needs the OS sandbox.
+completed or current, 3 when something paused, and 1 when something failed. Track B in a paper folder needs the OS sandbox
+(macOS or Linux); without it, as on Windows, it pauses with `isolation_unavailable`.
 See the [paper folder contract](../docs/contracts.md#one-paper-both-tracks-paper-folders).
 
 `rc --help` lists all commands. `REPROCROWD_URL` and `REPROCROWD_TOKEN` point the client at another service; with a service on

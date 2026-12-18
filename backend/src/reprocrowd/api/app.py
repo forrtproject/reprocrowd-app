@@ -13,6 +13,7 @@ import os
 import re
 import secrets
 import uuid
+from urllib.parse import urlencode
 from dataclasses import asdict
 from pathlib import Path as FsPath
 from typing import Annotated, Any, Literal
@@ -345,8 +346,8 @@ def create_package(body: M.PackageCreate, response: Response):
 
 
 @api.post("/papers", tags=["papers"], status_code=201, response_model=papers.PaperSummary, summary="Create a paper folder with both tracks",
-          description="Creates `<path>/paper.json` and two registered packages, `<path>/original_code` (Track A, id `<folder>-original-code`) and "
-                      "`<path>/recreation` (Track B, id `<folder>-recreation`), for the same paper. Each stays an ordinary package; `paper.json` "
+          description="Creates `<path>/paper.json` and two registered packages, `<path>/original_code` (Track A, id `<slug>-original-code`) and "
+                      "`<path>/recreation` (Track B, id `<slug>-recreation`), `<slug>` being the folder's name as a package id (at most 34 characters), for the same paper. Each stays an ordinary package; `paper.json` "
                       "links them (see `GET …/other-track`). With `fetch_metadata`, OpenAlex is queried for both.",
           responses=errors("paper_exists", "package_exists", "folder_not_empty", "path_not_allowed", "invalid_identifier", "no_identifier",
                            "openalex_not_found", "openalex_failed"))
@@ -355,15 +356,18 @@ def create_paper(body: M.PaperCreate, response: Response):
     if body.fetch_metadata and ident is None:
         raise ApiError(400, "no_identifier", "fetch_metadata needs an identifier")
     out = papers.create(FsPath(body.path), ident, fetch_metadata=body.fetch_metadata)
-    created(response, f"/v1/papers?path={out.path}")
+    created(response, "/v1/papers?" + urlencode({"path": out.path}))
     return out
 
 
 @api.get("/papers", tags=["papers"], response_model=papers.PaperSummary, summary="A paper folder and the result of each track",
          description="Reads `<path>/paper.json`. Per track: the registered package and whether its recorded result is current "
-                     "(null when the folder holds no registered package of that track).", responses=errors("not_found"))
+                     "(null when the folder holds no registered package of that track).", responses=errors("not_found", "paper_invalid", "path_not_allowed"))
 def get_paper(path: Annotated[str, Query(min_length=1, description="paper folder on the service's machine")]):
-    return papers.summary(FsPath(path))
+    root = FsPath(path).expanduser().resolve()
+    if not settings().path_allowed(root):
+        raise ApiError(403, "path_not_allowed", f"{root} is outside the configured allowed_roots")
+    return papers.summary(root)
 
 
 @api.get("/packages/{pkg}/other-track", tags=["papers"], response_model=papers.TrackResult | None,

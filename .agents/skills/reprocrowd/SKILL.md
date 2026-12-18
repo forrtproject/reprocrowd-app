@@ -32,7 +32,7 @@ description: Run ReproCrowd's automated reproduction workflow on an existing pac
 
 ### Both tracks of one paper
 
-When the user wants both tracks for a paper, or a batch of papers, use a paper folder: `rc paper create PATH --id DOI`, then `rc paper fulltext`, `rc paper input` (`--role code` for Track A only), and `rc paper run PATH...` (`--descriptive` for the opt-in descriptive check). Read the per-track `status` and `problem` in each paper's JSON entry and act on them as above, using the package ids it prints. Contract: `docs/contracts.md#one-paper-both-tracks-paper-folders`.
+When the user wants both tracks for a paper, or a batch of papers, use a paper folder: `rc paper create PATH --id DOI`, then `rc paper fulltext`, `rc paper input` (`--role code` for Track A only), and `rc paper run PATH...` (`--descriptive` for the opt-in descriptive check). Read the per-track `status` and `problem` in each paper's JSON entry and act on them as above, using the package ids it prints. Track B in a paper folder needs the OS sandbox (macOS or Linux): without it, as on Windows, it pauses with `isolation_unavailable`; report that rather than changing settings. Contract: `docs/contracts.md#one-paper-both-tracks-paper-folders`.
 
 ## Statuses
 

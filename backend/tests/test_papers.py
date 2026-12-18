@@ -96,6 +96,39 @@ def test_a_failed_second_package_leaves_no_half_paper(client, tmp_path, monkeypa
     assert Registry().list() == [] and not (tmp_path / "p" / "original_code").exists() and not (tmp_path / "p" / "paper.json").exists()
 
 
+def test_long_folder_names_keep_the_track_in_the_id(client, tmp_path):
+    paper = make_paper(client, tmp_path, name="a-very-long-paper-folder-name-for-a-study-from-2020")
+    ids = {t: p["id"] for t, p in paper["packages"].items()}
+    assert ids == {"original_code": "a-very-long-paper-folder-name-for-original-code", "recreation": "a-very-long-paper-folder-name-for-recreation"}
+
+
+def test_failed_metadata_fetch_removes_the_paper(client, tmp_path, monkeypatch):
+    from reprocrowd import metadata
+    from reprocrowd.errors import ApiError
+
+    def fail(*a, **kw):
+        raise ApiError(502, "openalex_failed", "OpenAlex is down")
+
+    monkeypatch.setattr(metadata, "fetch", fail)
+    r = client.post("/v1/papers", json={"path": str(tmp_path / "p"), "identifier": DOI, "fetch_metadata": True})
+    assert r.json()["code"] == "openalex_failed"
+    assert Registry().list() == [] and not any((tmp_path / "p").iterdir())
+    monkeypatch.undo()
+    assert client.post("/v1/papers", json={"path": str(tmp_path / "p"), "identifier": DOI}).status_code == 201  # retry works
+
+
+def test_location_and_allowed_roots(client, tmp_path, monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+
+    from reprocrowd.config import settings
+
+    r = client.post("/v1/papers", json={"path": str(tmp_path / "a&b #1+ü")})
+    assert r.status_code == 201, r.text
+    assert parse_qs(urlsplit(r.headers["location"]).query)["path"] == [r.json()["path"]]
+    monkeypatch.setattr(type(settings()), "path_allowed", lambda self, p: False)
+    assert client.get("/v1/papers", params={"path": r.json()["path"]}).json()["code"] == "path_not_allowed"
+
+
 # ---------- the other track ----------
 
 
@@ -121,8 +154,14 @@ def test_other_track_null_when_the_sibling_is_gone_or_mislabelled(client, tmp_pa
     (root / "paper.json").write_text(json.dumps({"schema_version": "1", "created_at": "2026-01-01T00:00:00Z",
                                                  "packages": {"recreation": "original_code", "original_code": "recreation"}}))
     assert client.get(f"/v1/packages/{a}/other-track").json() is None
+    # a paper.json listing one track still gives both in the summary
+    (root / "paper.json").write_text(json.dumps({"schema_version": "1", "created_at": "2026-01-01T00:00:00Z", "packages": {"original_code": "original_code"}}))
+    assert client.get("/v1/papers", params={"path": str(root)}).json()["packages"] == {
+        "original_code": client.get("/v1/papers", params={"path": str(root)}).json()["packages"]["original_code"], "recreation": None}
+    assert client.get(f"/v1/packages/{a}/other-track").json() is None
     (root / "paper.json").write_text("not json")
     assert client.get(f"/v1/packages/{a}/other-track").json() is None
+    assert client.get("/v1/papers", params={"path": str(root)}).json()["code"] == "paper_invalid"
 
 
 def test_other_track_is_current_after_the_report_and_stale_after_an_edit(client, tmp_path, sandboxed):
@@ -153,7 +192,7 @@ def test_track_b_in_a_paper_needs_the_os_sandbox(client, tmp_path, monkeypatch):
     monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "test"))
     post(client, url, action="start", allow_execution=True)
     s = settle(client, url)
-    assert s["status"] in ("paused", "failed") and s["problem"]["code"] == "isolation_unavailable", s
+    assert (s["status"], s["problem"]["code"]) == ("paused", "isolation_unavailable"), s
 
 
 # ---------- rc paper ----------
