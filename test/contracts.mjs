@@ -321,9 +321,10 @@ for (const sandbox of [true, false]) {
     e('gone', undefined),
   ];
   const ids = (l) => l.map((p) => p.id).join();
-  assert.equal(ids(sortLib(list, 'newest')), 'gone,c,b,a');
-  assert.equal(ids(sortLib(list, 'run-new')), 'c,a,gone,b'); // never run: last, either way
-  assert.equal(ids(sortLib(list, 'run-old')), 'a,c,gone,b');
+  assert.equal(ids(sortLib(list, 'newest')), 'b,a,c,gone'); // by the recorded date, not the list's (ID) order; ties keep it
+  assert.equal(ids(sortLib(list, 'oldest')), 'a,c,b,gone'); // no date: last
+  assert.equal(ids(sortLib(list, 'run-new')), 'c,a,b,gone'); // never run: last, either way
+  assert.equal(ids(sortLib(list, 'run-old')), 'a,c,b,gone');
   assert.equal(ids(sortLib(list, 'status')), 'c,a,b,gone');
   const f = { query: '', hideMissing: false, stage: '', dateField: 'created', from: '', to: '' };
   assert.equal(ids(filterLib(list, { ...f, stage: 'failed' })), 'c');

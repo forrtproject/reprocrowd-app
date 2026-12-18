@@ -643,5 +643,5 @@ pre.port-review-code { padding-inline: 8px; max-height: 50vh; }
 .badge.st-failed { background: var(--warn-soft); color: var(--warn); }
 .badge.st-reported, .badge.st-ran { background: var(--accent-soft); color: var(--accent-dark); }
 .badge.st-sandbox { background: #fde7e4; color: #a12a1e; }
-.badge.st-not-run, .badge.st-unknown { background: var(--surface-3); color: var(--muted); }
+.badge.st-not-run, .badge.st-unknown { background: var(--surface-3); color: var(--ink-soft); }
 @media (prefers-color-scheme: dark) { .badge.st-reported, .badge.st-ran { color: var(--accent); } .badge.st-sandbox { background: #4a2420; color: #f5b4aa; } }

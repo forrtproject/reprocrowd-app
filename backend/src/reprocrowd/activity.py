@@ -57,8 +57,9 @@ def activity(pkg: Package) -> PackageActivity:
         log.warning("could not read the jobs of %s", pkg.root, exc_info=True)
     if _recorded(m, "comparison.json"):
         try:
-            s = pkg.read_json("comparison.json").get("summary", {})
-            out.compared = ComparedCounts(matched=int(s.get("match", 0)), total=sum(int(v) for v in s.values()))
+            s = pkg.read_json("comparison.json")["summary"]  # without one, the counts are unknown
+            # Figures aren't compared numerically; the report leaves them out of its count as well.
+            out.compared = ComparedCounts(matched=int(s.get("match", 0)), total=sum(int(v) for k, v in s.items() if k != "figure"))
         except Exception:
             log.warning("could not read comparison.json of %s", pkg.root, exc_info=True)
     if _recorded(m, "verdict.json"):
@@ -67,7 +68,7 @@ def activity(pkg: Package) -> PackageActivity:
             out.verdict = status if status in get_args(PackageStatus) else None
         except Exception:
             log.warning("could not read verdict.json of %s", pkg.root, exc_info=True)
-    if report := _recorded(m, "report.html"):
+    if (report := _recorded(m, "report.html")) and pkg.path("report.html").is_file():
         out.report_at = report.reprocrowd.added_at  # written again with every regeneration
     live = [d for d in m.reprocrowd.deposits if d.status in ("draft", "published")]
     # A record on zenodo.org outranks anything on the sandbox (a test instance), and a published one a draft.

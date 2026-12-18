@@ -29,7 +29,7 @@ def test_activity_follows_the_recorded_run_comparison_report_and_deposit(client,
                          stdout=f"jobs/{jid}/stdout.log", stderr=f"jobs/{jid}/stderr.log", events_format="text"))
     m = p.load()
     meta = OtherMeta(kind="report", added_at=t1)
-    p.path("comparison.json").write_text(json.dumps({"summary": {"match": 3, "within": 1, "deviation": 2}}))
+    p.path("comparison.json").write_text(json.dumps({"summary": {"match": 3, "within": 1, "deviation": 2, "figure": 1}}))
     p.put(m, p.describe("comparison", "comparison.json", type="json", format="json", mediatype="application/json", meta=meta))
     p.path("report.html").write_text("<p>report</p>")
     p.put(m, p.describe("report", "report.html", type="file", format="html", mediatype="text/html", meta=meta))
@@ -42,7 +42,7 @@ def test_activity_follows_the_recorded_run_comparison_report_and_deposit(client,
     a = listed(client, pkg)
     # The latest run by start time, even though a later codegen job exists; it is dated by when it ended.
     assert a["last_run"]["status"] == "succeeded" and a["last_run"]["at"].startswith("2026-03-02T12")
-    # Within-tolerance results are exploratory: not counted as matches.
+    # Within-tolerance results are exploratory: not counted as matches. Figures are not compared numerically.
     assert a["compared"] == {"matched": 3, "total": 6}
     assert a["report_at"].startswith("2026-03-02T12")
     # zenodo.org's published record outranks a later sandbox draft; discarded deposits don't count
@@ -51,6 +51,19 @@ def test_activity_follows_the_recorded_run_comparison_report_and_deposit(client,
     m.reprocrowd.deposits = [d for d in m.reprocrowd.deposits if d.sandbox]
     p.save(m)
     assert listed(client, pkg)["deposit"] == {"status": "draft", "sandbox": True}
+    # A report that is recorded but gone from the folder is not a report.
+    p.path("report.html").unlink()
+    assert listed(client, pkg)["report_at"] is None
+
+
+def test_a_recorded_verdict_is_listed(client, pkg):
+    p = Registry().get(pkg)
+    m = p.load()
+    p.path("verdict.json").write_text(json.dumps({"package_status": "partial_reproduction"}))
+    p.put(m, p.describe("verdict", "verdict.json", type="json", format="json", mediatype="application/json",
+                        meta=OtherMeta(kind="report", added_at=datetime.now(timezone.utc))))
+    p.save(m)
+    assert listed(client, pkg)["verdict"] == "partial_reproduction"
 
 
 def test_unreadable_records_leave_the_fact_unknown(client, pkg):
@@ -61,6 +74,9 @@ def test_unreadable_records_leave_the_fact_unknown(client, pkg):
     p.path("verdict.json").write_text("[]")
     p.put(m, p.describe("verdict", "verdict.json", type="json", format="json", mediatype="application/json",
                         meta=OtherMeta(kind="report", added_at=datetime.now(timezone.utc))))
+    p.path("comparison.json").write_text(json.dumps({"rows": []}))  # no summary
+    p.put(m, p.describe("comparison", "comparison.json", type="json", format="json", mediatype="application/json",
+                        meta=OtherMeta(kind="report", added_at=datetime.now(timezone.utc))))
     p.save(m)
     a = listed(client, pkg)
-    assert a["last_run"] is None and a["verdict"] is None
+    assert a["last_run"] is None and a["verdict"] is None and a["compared"] is None

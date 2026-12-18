@@ -83,21 +83,21 @@ export function filterLib(list: LibraryEntry[], f: LibFilter): LibraryEntry[] {
   });
 }
 
-/** `list` in registration order (oldest first), sorted. Ties keep the newest-added first. */
+/** `list` sorted. Packages without the date sorted by (never run, or a missing folder) go last; ties keep the list's order. */
 export function sortLib(list: LibraryEntry[], sort: LibSort): LibraryEntry[] {
-  const newest = [...list].reverse();
-  const byRun = (dir: 1 | -1) => (a: LibraryEntry, b: LibraryEntry) => {
-    const x = dateOf(a, "run"), y = dateOf(b, "run");
-    if (Number.isNaN(x) || Number.isNaN(y)) return Number.isNaN(x) ? (Number.isNaN(y) ? 0 : 1) : -1; // never run: last
+  const byDate = (field: DateField, dir: 1 | -1) => (a: LibraryEntry, b: LibraryEntry) => {
+    const x = dateOf(a, field), y = dateOf(b, field);
+    if (Number.isNaN(x) || Number.isNaN(y)) return Number.isNaN(x) ? (Number.isNaN(y) ? 0 : 1) : -1;
     return dir * (x - y);
   };
+  const all = [...list];
   switch (sort) {
-    case "oldest": return [...list];
-    case "name-asc": return newest.sort((a, b) => pkgName(a).localeCompare(pkgName(b)));
-    case "name-desc": return newest.sort((a, b) => pkgName(b).localeCompare(pkgName(a)));
-    case "run-new": return newest.sort(byRun(-1));
-    case "run-old": return newest.sort(byRun(1));
-    case "status": return newest.sort((a, b) => STAGES.indexOf(stageOf(a.activity)) - STAGES.indexOf(stageOf(b.activity)) || byRun(-1)(a, b));
-    default: return newest;
+    case "oldest": return all.sort(byDate("created", 1));
+    case "name-asc": return all.sort((a, b) => pkgName(a).localeCompare(pkgName(b)));
+    case "name-desc": return all.sort((a, b) => pkgName(b).localeCompare(pkgName(a)));
+    case "run-new": return all.sort(byDate("run", -1));
+    case "run-old": return all.sort(byDate("run", 1));
+    case "status": return all.sort((a, b) => STAGES.indexOf(stageOf(a.activity)) - STAGES.indexOf(stageOf(b.activity)) || byDate("run", -1)(a, b));
+    default: return all.sort(byDate("created", -1));
   }
 }

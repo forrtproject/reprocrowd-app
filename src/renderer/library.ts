@@ -463,11 +463,11 @@ function bindLibToolbar(body: HTMLElement, redraw: () => void) {
   for (const k of ["from", "to"] as const)
     field(k).addEventListener("change", (e) => {
       set({ [k]: (e.target as HTMLInputElement).value }, true);
-      field(k).focus();
+      body.querySelector<HTMLElement>(`.lib-toolbar [data-lib="${k}"]`)?.focus(); // the redrawn field
     });
   bar.querySelector("[data-lib=clear-dates]")?.addEventListener("click", () => {
     set({ from: "", to: "" }, true);
-    field("from").focus();
+    body.querySelector<HTMLElement>(`.lib-toolbar [data-lib="from"]`)?.focus();
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const q = field("query");
