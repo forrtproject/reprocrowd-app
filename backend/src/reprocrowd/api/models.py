@@ -267,7 +267,7 @@ class AcquireFile(BaseModel):
                                     "for a link the app can't fetch); links to different branches or folders are different sources")
     path: str
     name: str
-    size: int = Field(description="bytes, from the repository's metadata; 0 when the repository doesn't say")
+    size: int | None = Field(description="bytes, from the repository's metadata; null when the repository doesn't say (GitLab never does)")
     key: str = Field(description="stable selection key: repo:source:path")
     download_url: str
     present: bool = Field(default=False, description="already in the package: fetched before from the same repository record and "
@@ -287,9 +287,12 @@ class AcquirePreview(BaseModel):
     links: list[dict[str, Any]] = Field(description="detected repository links, with their repo, id, source, kind and label; git links "
                                                     "also with the ref, subtree and commit they resolved to")
     files: list[AcquireFile] = Field(description="the links' files, with their sizes; those already in the package have `present` set")
-    total_bytes: int = Field(description="sum of the sizes of every file that would be downloaded, i.e. not `present` (files of unknown size count as 0)")
+    total_bytes: int = Field(description="sum of the known sizes of every file that would be downloaded, i.e. not `present` or a duplicate")
     present_bytes: int = Field(default=0, description="sum of the sizes of the files already in the package, which acquire skips")
+    unknown_size: int = Field(default=0, description="how many of the files that would be downloaded have an unknown size")
     limit_bytes: int = Field(description="the download limit, which applies to each link separately; files beyond it are skipped")
+    warn_bytes: int = Field(default=0, description="downloads larger than this deserve a warning, and single files larger than this "
+                                                   "start unchosen (warn_download_mb); 0: no warning")
     failures: list[dict[str, Any]] = Field(default_factory=list, description="per-link failures: repo, id, source, url, code, error")
     taken: list[str] = Field(default_factory=list, description="the package paths already used in inputs/: a file's `saved_as` assumes "
                                                                "every listed file is chosen, and these give the names of a smaller choice")

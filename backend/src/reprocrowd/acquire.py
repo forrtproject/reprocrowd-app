@@ -71,7 +71,7 @@ class File:
     source: str  # the link's source (see Link.source)
     path: str  # repository-relative path (or the file name for single-file repositories)
     name: str  # local file name (basename of path)
-    size: int  # bytes, from the repository's metadata
+    size: int | None  # bytes, from the repository's metadata; None when it doesn't say (GitLab never does)
     download_url: str
     present: bool = False  # already in the package (fetched before), so acquire would skip it
     commit: str | None = None  # git repositories: the commit the file would be taken from
@@ -192,6 +192,17 @@ def _download(url: str | None, dest: Path, max_bytes: int) -> None:
                     f.write(chunk)
     except (httpx.HTTPError, httpx.InvalidURL) as e:
         raise _network_error(url, e) from e
+
+
+def _bytes(v: object) -> int | None:
+    """A size from a repository's metadata: None when it is missing or unusable (unknown, which is not 0 bytes)."""
+    if isinstance(v, bool):
+        return None
+    try:
+        n = int(v)  # type: ignore[call-overload]
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return n if n >= 0 else None
 
 
 def _guess_kind(name: str) -> str:
@@ -319,7 +330,7 @@ class _Job:
                      or (path is not None and self.commit is not None and same_source(r.reprocrowd.origin)
                          and r.reprocrowd.origin.path is None and r.reprocrowd.origin.url.endswith("/" + quote(path))))]
 
-    def add(self, filename: str, download_url: str, size: int = 0, path: str | None = None) -> None:
+    def add(self, filename: str, download_url: str, size: int | None = None, path: str | None = None) -> None:
         """Download one file and register it; on any failure record it in ``failures`` and return.
 
         ``path`` is the repository-relative path used to build the selection key (defaults to ``filename``).
@@ -354,7 +365,7 @@ class _Job:
             self.existing += [r for r in matches if r.name not in known]
             return
         budget = self.budget = self.budget or _Budget(settings().max_download_mb * 2**20)
-        if reason := budget.skip_reason(size):
+        if reason := budget.skip_reason(size or 0):
             self.fail(filename, download_url, "acquire_too_large", reason)
             return
         left = budget.remaining()
@@ -409,7 +420,7 @@ def zenodo_fetch(job: _Job) -> None:
         url = (f.get("links") or {}).get("self")
         if not url:
             continue
-        size = int(f["size"]) if f.get("size") else 0
+        size = _bytes(f.get("size"))
         job.add(name, url, size)
 
 
@@ -645,7 +656,7 @@ def github_fetch(job: _Job) -> None:
         matched = True
         name = Path(path).name
         raw = f"https://raw.githubusercontent.com/{owner}/{repo}/{job.commit}/{quote(path)}"
-        size = int(entry["size"]) if entry.get("size") else 0
+        size = _bytes(entry.get("size"))
         job.add(name, raw, size, path)
     if data.get("truncated"):
         raise ApiError(502, "acquire_failed", f"GitHub listed only part of {owner}/{repo} (too many files); the files it listed "
@@ -714,7 +725,7 @@ def gitlab_fetch(job: _Job) -> None:
             continue
         matched = True
         raw = f"https://gitlab.com/{job.link.id}/-/raw/{job.commit}/{urllib.parse.quote(path)}"
-        job.add(Path(path).name, raw, int(entry["size"]) if entry.get("size") else 0, path)
+        job.add(Path(path).name, raw, None, path)  # GitLab's tree listing has no sizes
     if job.subtree and not matched:
         raise _no_subtree(job, f"GitLab repository {job.link.id}")
 
@@ -778,7 +789,7 @@ def osf_fetch(job: _Job) -> None:
                 dl = (item.get("links") or {}).get("download") or (item.get("links") or {}).get("self")
                 if not dl:
                     continue
-                size = int(attrs["size"]) if attrs.get("size") else 0
+                size = _bytes(attrs.get("size"))
                 # The path inside the project keeps same-named files in different folders apart.
                 job.add(name, dl, size, (attrs.get("materialized_path") or "").strip("/") or None)
         next_url = (data.get("links") or {}).get("next")
@@ -811,7 +822,7 @@ def figshare_fetch(job: _Job) -> None:
         dl = f.get("download_url")
         if not dl:
             continue
-        size = int(f["size"]) if f.get("size") else 0
+        size = _bytes(f.get("size"))
         job.add(name, dl, size)
 
 
@@ -888,7 +899,8 @@ def preview(pkg: Package, fulltext: str | None = None, repos: Iterable[str] | No
 
     Reads the repositories' metadata only (no files are fetched), so the user can be warned about the
     download size before ``acquire`` runs. ``limit_bytes`` is the download limit, which applies to each link
-    separately; a file of size 0 has an unknown size. Files fetched before are listed with ``present`` set; acquire
+    separately; ``warn_bytes`` the size above which the user is warned (0: never). A file of size None has an unknown
+    size; ``unknown_size`` counts those among the files that would be downloaded. Files fetched before are listed with ``present`` set; acquire
     skips them, so they count towards ``present_bytes`` instead of ``total_bytes``. A download an earlier link already
     lists (the same file at the same commit) is listed with ``duplicate_of`` and counted once. ``saved_as`` is where a
     file would be stored, and ``conflict`` names a file in the package that holds its plain name: nothing is overwritten,
@@ -913,9 +925,11 @@ def preview(pkg: Package, fulltext: str | None = None, repos: Iterable[str] | No
     return {
         "links": out_links,
         "files": [f.__dict__ | {"key": f.key} for f in files],
-        "total_bytes": sum(f.size for f in counted if not f.present),
-        "present_bytes": sum(f.size for f in counted if f.present),
+        "total_bytes": sum(f.size or 0 for f in counted if not f.present),
+        "present_bytes": sum(f.size or 0 for f in counted if f.present),
+        "unknown_size": sum(1 for f in counted if not f.present and f.size is None),
         "limit_bytes": settings().max_download_mb * 2**20,
+        "warn_bytes": settings().warn_download_mb * 2**20,
         "failures": failures,
         # the names already taken in inputs/, so a dialog can show where each chosen file lands when others are left out
         "taken": sorted(f"inputs/{p.relative_to(inputs).as_posix()}" for p in inputs.rglob("*")) if inputs.is_dir() else [],
