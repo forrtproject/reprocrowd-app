@@ -667,6 +667,10 @@ def write_archive(pkg: Package) -> ArchiveInfo:
         if not m.get("report"):
             raise conflict("report_missing", "create the report first (PUT …/report)")
         cmp, v = recorded(pkg)  # with provisional.json, archived and labelled as preliminary and machine-confirmed
+        if cmp is None and v is not None and v.package_status != "blocked":
+            # an inconclusive verdict is a finding when results were compared; a run that extracted none has nothing to share
+            raise conflict("results_missing", "the run extracted no results for the targets, so its report stays local; fix the scripts or "
+                                              "the mappings and run again")
         current_interp = interpretation.require_current_if_present(pkg, cmp=cmp, v=v)
         current_desc = descriptive.require_current(pkg)
         html_on_disk = pkg.path(REPORT).read_text(encoding="utf-8")

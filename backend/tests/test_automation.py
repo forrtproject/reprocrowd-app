@@ -591,10 +591,7 @@ def test_original_code_failed_attempt_still_gets_a_report(client, tmp_path, sand
     assert pkg.path("report.html").exists() and json.loads(pkg.path("verdict.json").read_text())["package_status"] == s["outcome"]["package_status"]
 
 
-def test_original_code_run_without_results_reports_what_is_missing(client, tmp_path, sandboxed, monkeypatch):
-    from reprocrowd import database
-    from reprocrowd.errors import ApiError
-
+def test_original_code_run_without_results_reports_what_is_missing(client, tmp_path, sandboxed):
     url, pkg = original(client, tmp_path)
     wrong = cell(file="other.csv", author="llm", confirmed_by="Tester")  # the script writes res.csv
     put = client.put(url + "/original-code", json=spec(author_root="inputs/orig", entrypoints=[py()], mappings=[wrong]))
@@ -607,15 +604,8 @@ def test_original_code_run_without_results_reports_what_is_missing(client, tmp_p
     assert o["not_extracted"] == [{"target_id": "T001", "entrypoint": "E01", "artifact_relpath": "other.csv"}] and "run again" in o["hint"]
     assert pkg.path("report.html").exists() and not pkg.path("comparison.json").exists()
     assert json.loads(pkg.path("verdict.json").read_text())["package_status"] == "inconclusive"
-    archived = client.put(url + "/archive")
-    assert archived.status_code == 201
-    from reprocrowd import pilot_copy
-    with pytest.raises(pilot_copy.Refused):  # nor does the pilot Action copy it
-        pilot_copy._from_zip(pkg.path(archived.json()["path"]).read_bytes())
-    monkeypatch.setattr(database, "_doi", lambda m: "10.1234/x")
-    with pytest.raises(ApiError) as e:  # an inconclusive report without results is not something to publish
-        database.Prepared(pkg, local_only=True)
-    assert e.value.code == "results_missing"
+    archived = client.put(url + "/archive")  # an inconclusive report without results stays local: no ZIP, so no submission
+    assert (archived.status_code, archived.json()["code"]) == (409, "results_missing")
 
     post(client, url, expect=409, action="resume")  # a completed pass isn't resumed: the hint says to start again
     assert "rc automation start" in o["hint"]
