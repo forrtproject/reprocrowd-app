@@ -68,10 +68,11 @@ class OutputResult(Model):
     unit: Literal["%", "proportion"] | None = Field(default=None, description="number targets reported in %: the scale of value")
     interval: tuple[str, str] | None = Field(
         default=None, description="number targets: [low, high], decimal strings, when the value is known only to its printed precision (a "
-        "value printed to a console, or derived from rounded values): the true value lies in this closed range. It matches a printed "
-        "target only if every value in the range does, and deviates only if none does; otherwise it can't be compared. Set only by the "
-        "app for Track A's console and derived values: results a recreation script writes must omit it (an output error, and the value "
-        "is compared as written)")
+        "value printed to a console, or derived from rounded values): the true value lies in this closed range. If only part of the "
+        "range matches, an equality or approximation agrees when the range contains the paper's printed value and differs "
+        "if the ranges only touch at a rounding tie. Other partial overlaps are inconclusive at the printed precision. "
+        "Set only by the app for Track A's console and derived values: results a recreation script writes must omit it (an output "
+        "error, and the value is compared as written). See reprocrowd-compare/8 for the separate exploratory tolerance.")
     file: str | None = Field(default=None, description="figure targets: package-relative image path")
     step: str | None = Field(default=None, description="plan step that produced it")
     note: str | None = None

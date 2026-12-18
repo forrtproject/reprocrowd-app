@@ -570,7 +570,7 @@
           "type": "array"
         },
         "rejected": {
-          "description": "proposals and settings that didn't pass the server's checks, and why",
+          "description": "proposals and settings that weren't admitted, and why: those that failed the server's checks, removals only a person may make (a stored mapping left out, or the entrypoint it reads), which keep the stored version, and confirmations cleared because the agent changed the script a mapping reads",
           "items": {
             "type": "string"
           },

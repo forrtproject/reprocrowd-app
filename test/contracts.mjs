@@ -21,11 +21,11 @@ assert.equal(claimsRest(2), '2 claims rest');
 const suggested = { code: 'not_computed_by_code', origin: 'assistant', detail: 'never computed', target_ids: ['T4'] };
 assert.equal(preliminaryText({ machine_confirmed: 1, machine_mappings: [], machine_blockers: [suggested] }),
   "Not certified. 1 claim rests on a model's work no person has confirmed (1 suggested blocker counted as accepted). " +
-  'To make it count officially, accept the suggested blocker in Original code.');
+  'After review, accept the suggested blocker in Original code if correct. Regenerate the report.');
 assert.equal(preliminaryText({ machine_confirmed: 3, machine_mappings: ['T1', 'T2'], machine_blockers: [suggested] }),
   "Not certified. 3 claims rest on a model's work no person has confirmed (2 model mappings counted as confirmed, 1 suggested blocker counted as accepted). " +
-  'To make them count officially, confirm the mappings in Lookup mappings and accept the suggested blocker in Original code.');
-assert.match(preliminaryText({ machine_confirmed: 1, machine_mappings: ['T1'], machine_blockers: [] }), /\(1 model mapping counted as confirmed\)\. To make it count officially, confirm the mapping in Lookup mappings\.$/);
+  'After review, confirm the mappings in Lookup mappings and accept the suggested blocker in Original code if correct. Run the authors’ code again after confirming mappings. Regenerate the report.');
+assert.match(preliminaryText({ machine_confirmed: 1, machine_mappings: ['T1'], machine_blockers: [] }), /\(1 model mapping counted as confirmed\)\. After review, confirm the mapping in Lookup mappings if correct\. Run the authors’ code again after confirming mappings\. Regenerate the report\.$/);
 const { parseTableRows, parseOptions } = await load('src/renderer/repro/curation.ts');
 assert.throws(() => parseTableRows('\t\n\t'), /non-blank cell/);
 assert.deepEqual(parseTableRows('A\t1\n\t'), [['A', '1'], ['', '']]);
@@ -248,7 +248,7 @@ for (const paper_complete of [true, false]) {
     const complete = paper_complete && !omitted.length;
     step.descriptive = { in_report: false, stale: false, descriptive: {
       summary: 'One analysis.', counts: { consistent: 1 }, code_only: [],
-      coverage: { paper_complete, complete, scripts: [{ path: 'inputs/main.R' }], omitted },
+      coverage: { paper_sources: ['extractions/<paper>.json'], paper_complete, complete, scripts: [{ path: 'inputs/main.R' }], omitted },
       basis: { code_quotes: 'withheld' },
       provenance: { profile: 'fixture', model: 'sonnet', model_used: 'claude-sonnet-5-5', generated_at: '2026-01-01' },
     } };
@@ -257,6 +257,7 @@ for (const paper_complete of [true, false]) {
     assert(card.includes('href="https://github.com/JamieCummins/codebot"'));
     assert(card.includes('claude-sonnet-5-5 (requested sonnet)'));
     assert(card.includes(`1 script inspected, ${omitted.length} omitted`));
+    assert(card.includes('extractions/&lt;paper&gt;.json'));
     assert.equal(card.includes('Partial coverage'), !complete);
     assert.equal(card.includes('Only excerpts'), !paper_complete);
     assert.equal(card.includes('may be in an omitted script'), !!omitted.length);
@@ -275,4 +276,25 @@ for (const paper_complete of [true, false]) {
     step.descriptive.descriptive.counts.differs = 1;
     assert(step.descriptiveCard().includes('Reported analyses differ or were not found'));
   }
+}
+
+// A draft and record ID on the sandbox must not suppress the production upload or record, and vice versa.
+for (const sandbox of [true, false]) {
+  const step = new ReportStep({ running: new Set(), app: { state: { compare: {} }, summary: () => ({}) } });
+  step.manifest = { reprocrowd: { archive: { sha256: 'abc', bytes: 1, created_at: '2026-01-01' }, identifiers: { doi: '10.1234/test' } } };
+  step.account = { sandbox, hasToken: true, creator: { name: 'Creator' } };
+  step.report = 'Ready';
+  step.preview = { contents: { groups: {}, files: [] } };
+  step.lastRun = { status: 'succeeded' };
+  step.deposits = [{ deposition_id: 42, sandbox: !sandbox, status: 'draft', archive_sha256: 'abc', exclude: [], file: 'test.zip', created_at: '2026-01-02' }];
+  step.records = [{ id: '42', creators: ['Other creator'], url: 'https://example.org' }];
+  const body = { querySelector: () => ({ addEventListener() {} }), querySelectorAll: () => [] };
+  step.draw(body);
+  assert.match(body.innerHTML, /Other creator/);
+  assert.doesNotMatch(body.innerHTML, /This ZIP is already/);
+  assert.match(body.innerHTML, /id="rp-deposit"[^>]*class="primary big"\s*>/);
+  step.deposits[0].sandbox = sandbox;
+  step.draw(body);
+  assert.doesNotMatch(body.innerHTML, /Other creator/);
+  assert.match(body.innerHTML, /This ZIP is already/);
 }

@@ -296,13 +296,27 @@ def _withdrawal(pkg: Package, kind: str, shown: str) -> str | None:
     return _withdrawal_interpretation(pkg, shown) if kind == "interpretation" else _withdrawal_descriptive(pkg, shown)
 
 
+_PROMPT_LINK = re.compile(r"<!--rc:prompt-->(.*?)<!--/rc:prompt-->", re.S)
+
+
+def _without_prompt_link(html: str, reason: str) -> str:
+    """report.html whose "View prompt used" link says the prompt is unavailable (as _report_interpretation.html.j2 renders it)."""
+    notice = (f'<!--rc:prompt--><span class="warn">Prompt used: not available.</span> <span>{escape(reason[:1].upper() + reason[1:])}. '
+              "Regenerate the assessment to save its prompt again.</span><!--/rc:prompt-->")
+    return _PROMPT_LINK.sub(lambda m: notice if "<a " in m[1] else m[0], html)
+
+
 def served_html(pkg: Package) -> str:
     """report.html as served: any opt-in section (interpretive or descriptive) that was removed or no longer matches the
-    package is left out in this response."""
+    package is left out in this response, and the shown assessment's prompt link only stays while its saved prompt does."""
     html = pkg.path(REPORT).read_text(encoding="utf-8")
     for kind in ("interpretation", "descriptive"):
         if (shown := shown_block(html, kind)) and (why := _withdrawal(pkg, kind, shown)):
             html = strip_block(html, kind, why)
+    if shown_block(html, "interpretation") and (saved := interpretation.load(pkg)) is not None:
+        _, why = interpretation.saved_prompt(pkg, saved)
+        if why:
+            html = _without_prompt_link(html, why)
     return html
 
 
@@ -602,6 +616,7 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         assistants=[j for j in jobs.list_jobs(pkg) if j.type == "original_code_assist"] if v is not None and not paper else [],
         inputs=m.by_kind("input"), extractions=m.by_kind("extraction"), fulltexts=m.by_kind("fulltext"), llm_runs=llm_runs,
         figures=figures, validation=validation, code_checks=code_checks, resources=sorted(inventory.resources, key=lambda r: r.path),
+        interpretation_prompt_problem=interpretation.saved_prompt(pkg, interp)[1] if interp is not None else None,
         interp_labels=_INTERP_LABELS, desc_labels=_DESC_LABELS, desc_dims=DIMENSION_ORDER,
         css=Markup((Path(__file__).parent / "templates" / "_report.css").read_text(encoding="utf-8")), passage_list=passage_list, paper_export=paper, inventory=_inventory(inventory), checked_claims=checked, figure_claims=figure_claims,
         blocked_groups=sorted(blocked_groups.items(), key=lambda kv: -len(kv[1])), disclosure=disclosure, **context)

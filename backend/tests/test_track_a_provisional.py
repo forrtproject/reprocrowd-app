@@ -315,7 +315,8 @@ def test_the_preliminary_layer_is_archived_and_labelled(confined, pkg_a, tmp_pat
     assert "confirmation" not in json.dumps(saved) and json.loads(pkg_a.path("provisional.json").read_text())["package_status"] == "failed_reproduction"
     html = pkg_a.path("report.html").read_text()
     for text in ("Preliminary — machine-confirmed", "machine-confirmed</span>", "person-confirmed</span>", "1 suggested blocker counted as accepted",
-                 "4 of 5 claims rest on a model's work", "1 rests on a person's mapping"):
+                 "4 of 5 claims rest on a model's work", "1 rests on a person's mapping",
+                 "After confirming mappings, run the authors' code again", "Only the preliminary verdict can count these"):
         assert text in html, text
     after = verdict_of(confined, url)  # writing the report and provisional.json changes no verdict, nor its basis
     for v in (after, official):

@@ -343,7 +343,7 @@ function verdictHtml(v: PackageVerdict, p?: ProvisionalVerdict) {
       <span class="badge ${v.claim_determinism_status === "identical" ? "ok-badge" : ""}">${esc(detLabel)}</span>
     </p>
     ${v.blockers.length ? `<h4>Blockers</h4>${blockersHtml(v.blockers)}` : ""}
-    ${v.suggested_blockers?.length ? `<h4>Suggested blockers (not accepted; they change no verdict)</h4>${blockersHtml(v.suggested_blockers)}` : ""}
+    ${v.suggested_blockers?.length ? `<h4>Suggested blockers (only the preliminary verdict can count these)</h4>${blockersHtml(v.suggested_blockers)}` : ""}
     ${v.claims.length ? `<div class="tbl-wrap"><table class="tbl-list verdict-table">
       <thead><tr><th>Target</th><th>Verdict</th><th>Provenance</th><th>Match</th><th>Output</th></tr></thead>
       <tbody>${v.claims.map((c) => `<tr>
