@@ -42,7 +42,7 @@ from .grounding import (
 from .package import Package
 from .run import RESULTS, frozen_targets, load_plan
 from .schemas import json_schema_text
-from .schemas.common import now
+from .schemas.common import LlmCall, now
 from .schemas.comparison import Comparison
 from .schemas.curation import Ref
 from .schemas.interpretation import (
@@ -724,6 +724,54 @@ def preview(pkg: Package, *, instructions: str = "", prompt: str | None = None,
     return text, sources, name, prof, argv, structured
 
 
+# ---------- the saved prompt of an assessment ----------
+
+_CALL_ID = re.compile(r"interpretation-[\w-]+")
+
+
+def prompt_digest(text: str) -> str:
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def prompt_path(saved: Interpretation) -> str:
+    """Package-relative path of the prompt that produced ``saved`` (local only: llm-calls/ is never archived)."""
+    return f"llm-calls/{saved.provenance.llm_call_id}/prompt.txt"
+
+
+def saved_prompt(pkg: Package, saved: Interpretation) -> tuple[LlmCall | None, str | None]:
+    """(the call that produced ``saved``, None) while llm-calls/<id>/ still holds its prompt unchanged, else (None, why not).
+    Never falls back to another call or to a prompt built from today's settings."""
+    pv = saved.provenance
+    if not _CALL_ID.fullmatch(pv.llm_call_id):
+        return None, "the assessment names no saved interpretation call"
+    folder = pkg.path(f"llm-calls/{pv.llm_call_id}")
+    try:
+        call = LlmCall.model_validate_json((folder / "call.json").read_text(encoding="utf-8"))
+        text = (folder / "prompt.txt").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None, f"the prompt saved with this assessment is no longer in llm-calls/{pv.llm_call_id}/"
+    except (OSError, ValueError):
+        return None, f"the prompt saved with this assessment (llm-calls/{pv.llm_call_id}/) can't be read"
+    def lines(t: str) -> str:  # prompt.txt is written and read in text mode, which translates line endings
+        return t.replace("\r\n", "\n").replace("\r", "\n")
+
+    same = (call.id == pv.llm_call_id and call.task == "interpretation" and lines(call.prompt) == lines(text) and call.template == pv.template
+            and call.instructions == pv.instructions and (pv.prompt_sha256 is None or prompt_digest(call.prompt) == pv.prompt_sha256))
+    if not same:
+        return None, f"the prompt in llm-calls/{pv.llm_call_id}/ no longer matches this assessment"
+    return call, None
+
+
+def require_saved_prompt(pkg: Package) -> tuple[Interpretation, LlmCall]:
+    """For the API: the saved assessment and the call that produced it; interpretation_prompt_unavailable (409) otherwise."""
+    saved = get(pkg)
+    call, why = saved_prompt(pkg, saved)
+    if call is None:
+        raise conflict("interpretation_prompt_unavailable", f"{why[0].upper()}{why[1:]}; regenerate the assessment to save a new prompt with it",
+                       {"call": saved.provenance.llm_call_id})
+    return saved, call
+
+
 # ---------- reference validation & deterministic enrichment ----------
 
 
@@ -922,7 +970,8 @@ def generate(pkg: Package, *, instructions: str = "", prompt: str | None = None,
         basis=current_basis,
         provenance=InterpretationProvenance(
             llm_call_id=call.id, profile=call.profile, model=call.model, model_used=call.model_used, effort=call.effort, template=call.template,
-            instructions=instructions, generated_at=now(), duration_ms=call.duration_ms, sources_consulted=sources,
+            instructions=instructions, prompt_sha256=prompt_digest(call.prompt), generated_at=now(), duration_ms=call.duration_ms,
+            sources_consulted=sources,
         ),
         overall_assessment=parsed.overall_assessment,
         executive_summary=parsed.executive_summary,

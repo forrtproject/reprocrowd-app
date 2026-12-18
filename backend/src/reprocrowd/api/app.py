@@ -1214,6 +1214,18 @@ def get_interpretation(pkg: Pkg):
     return M.InterpretationView(interpretation=saved, stale=stale, stale_reason=reason)
 
 
+@api.get("/packages/{pkg}/interpretation/prompt", tags=["report"], response_model=M.InterpretationPrompt,
+         summary="Show the prompt the stored interpretive assessment was made with",
+         description="Returns the prompt saved with the assessment's own LLM call (`llm-calls/<id>/prompt.txt`), custom instructions included. "
+                     "Refuses rather than fall back to another prompt when it is missing or no longer matches the assessment. Local only: "
+                     "`llm-calls/` is never archived.",
+         responses=errors("not_found", "interpretation_invalid", "interpretation_prompt_unavailable"))
+def get_interpretation_prompt(pkg: Pkg):
+    saved, call = interpretation.require_saved_prompt(pkg)
+    return M.InterpretationPrompt(call_id=call.id, path=interpretation.prompt_path(saved), template=call.template, instructions=call.instructions,
+                                  profile=call.profile, model=call.model, effort=call.effort, argv=call.argv, started_at=call.started_at, prompt=call.prompt)
+
+
 @api.post("/packages/{pkg}/interpretation:preview", tags=["report"], response_model=M.PromptPreview,
           summary="Show the prompt of the opt-in interpretive reporting pass",
           description="Builds the grounded interpretive prompt (paper passages, comparison/verdict, logs, notes) without calling an LLM or writing files.",

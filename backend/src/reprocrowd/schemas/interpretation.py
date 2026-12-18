@@ -260,6 +260,8 @@ class InterpretationProvenance(Model):
     effort: str
     template: Literal["default", "custom"]
     instructions: str = ""
+    prompt_sha256: str | None = Field(default=None, description="sha256 of the prompt as sent (llm-calls/<id>/prompt.txt, local only, never "
+                                      "archived), including custom instructions; the report links that saved prompt only while it still matches")
     generated_at: datetime
     duration_ms: int = Field(ge=0)
     sources_consulted: list[str] = Field(default_factory=list, description="package-relative files included in the prompt context")

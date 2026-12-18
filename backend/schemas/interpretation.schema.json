@@ -456,6 +456,19 @@
           "title": "Instructions",
           "type": "string"
         },
+        "prompt_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "sha256 of the prompt as sent (llm-calls/<id>/prompt.txt, local only, never archived), including custom instructions; the report links that saved prompt only while it still matches",
+          "title": "Prompt Sha256"
+        },
         "generated_at": {
           "format": "date-time",
           "title": "Generated At",
