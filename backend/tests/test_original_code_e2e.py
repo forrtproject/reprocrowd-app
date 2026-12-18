@@ -772,6 +772,8 @@ def test_restricted_inputs_go_nowhere(confined, published, redistribution):
     assert r.status_code == 201, r.text
     names = set(uploaded_zip(z["upload"]).namelist())
     assert not any(n.startswith("inputs/") for n in names) and "verdict.json" in names
+    from reprocrowd import zip_inventory
+    assert zip_inventory.check(io.BytesIO(z["upload"].calls.last.request.content)) == []  # the copy describes only what it holds
 
 
 @respx.mock

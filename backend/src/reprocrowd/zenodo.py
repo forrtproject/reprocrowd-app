@@ -12,14 +12,16 @@ GitHub pilots refuse these reproductions (``local_fulltexts``).
 
 The shareable archive already applies the paper access policy. Only the inputs group can be excluded
 from the upload. It is included by default unless the original-code source prohibits or restricts redistribution.
-A copy lists what was left out (with hashes) in ``excluded-files.json``, and its datapackage.json lists only the
-files it contains.
+A copy lists what was left out (with hashes, without notes) in ``excluded-files.json``. Its datapackage.json, licenses.json,
+inputs.json and report.html describe the files it holds; ``zip_inventory.check`` (``rc check-zip``) confirms that offline.
+The preview names what such a copy still says about the files it leaves out (``RETAINED``).
 
 The service never stores the user's Zenodo token: clients send it with each request (``zenodo_token``), and
 ``[zenodo] token`` in the config is only the fallback for local CLI use.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import secrets
@@ -33,12 +35,12 @@ from typing import Any, Iterable
 
 import httpx
 
-from . import __version__, identifiers, licensing, paper_export, verdict as verdict_rules
+from . import __version__, identifiers, licensing, paper_export, verdict as verdict_rules, zip_inventory
 from .config import settings
 from .database import Prepared, verify_archive_contents
 from .errors import ApiError, conflict, invalid, not_found
 from .package import MANIFEST, Package, sha256_file
-from .report import archive_path
+from .report import _filesize, archive_path
 from .schemas.common import now
 from .schemas.manifest import Resource, ZenodoCreator, ZenodoDeposit
 
@@ -266,6 +268,7 @@ def contents(pkg: Package, p: Prepared) -> dict[str, Any]:
         g = _group(r)
         if g:
             groups[g]["resources"].append(r.name)
+            groups[g]["retained"] = RETAINED.get(g, [])
             groups[g]["bytes"] += r.bytes or 0
         files.append(entry(r.path, r.bytes, g))
     default = ["inputs"] if licensing.redistribution_restricted(pkg) else []
@@ -282,27 +285,124 @@ def exclusions(pkg: Package, c: dict[str, Any], exclude: list[str] | None) -> li
     return [g for g in exclude if c["groups"][g]["resources"]]
 
 
+#: What a copy without some files still says about them, shown before the upload (#175).
+RETAINED = {
+    "inputs": [
+        "excluded-files.json names each left-out file with its path, size, SHA-256 and source (an id or URL, never a local "
+        "path), without its note",
+        "report.html lists them as left out of this upload, without their notes; its counts describe the full package",
+        "evidence/execution.json keeps the run's record of the files it read (paths and hashes): what was run, not what is shared",
+    ],
+}
+EXCLUDED_FILE = "excluded-files.json"
+
+
+def _dump(data: Any) -> bytes:
+    return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode()
+
+
+def _excluded_listing(left_out: list[Resource]) -> bytes:
+    """The record of what a copy leaves out: enough to identify each file, no notes or local file names."""
+    files = []
+    for r in left_out:
+        o = r.reprocrowd.origin
+        src = getattr(o, "id", None) or getattr(o, "url", None)
+        files.append({"name": r.name, "path": r.path, "kind": r.reprocrowd.kind, "group": _group(r),
+                      **({"role": r.reprocrowd.role} if getattr(r.reprocrowd, "role", None) else {}),
+                      "bytes": r.bytes, "hash": r.hash, **({"source": src} if src else {})})
+    return _dump({"note": "Files of the package that this copy leaves out; their hashes identify them. Their notes are not included.",
+                  "files": files})
+
+
+_ROW = '<tr data-resource="{name}">'
+
+
+def _report_without(html: str, left_out: list[Resource], changed: dict[str, bytes]) -> str:
+    """report.html with the left-out files marked as such in its file list, their notes removed, a line saying so, and the
+    sizes and hashes of the files the copy rewrites (``changed``: path → new content, keyed by resource name)."""
+    for name, data in changed.items():
+        start = html.find(_ROW.format(name=escape(name)))
+        if start < 0:
+            continue
+        end = html.find("</tr>", start)
+        cells = html[start:end].split("<td")
+        digest = hashlib.sha256(data).hexdigest()
+        cells[-2] = f' class="n">{_filesize(len(data))}</td>'
+        cells[-1] = f' class="hash" title="sha256:{digest}">{digest[:12]}…</td>'
+        html = html[:start] + "<td".join(cells) + html[end:]
+    for r in left_out:
+        start = html.find(_ROW.format(name=escape(r.name)))
+        end = html.find("</tr>", start)
+        if start < 0 or end < 0:
+            raise conflict("report_stale", "the report predates the marking of files left out of an upload; regenerate the report and "
+                           "the ZIP, then try again")
+        row = (f'{_ROW.format(name=escape(r.name))}<td>{escape(r.path)}</td><td>{escape(r.reprocrowd.kind)} · left out of this upload</td>'
+               f'<td>See <code>{EXCLUDED_FILE}</code></td><td class="n">{_filesize(r.bytes or 0)}</td><td class="hash" title="{escape(r.hash)}">'
+               f'{escape(r.hash.removeprefix("sha256:")[:12])}…</td>')
+        html = html[:start] + row + html[end:]
+    marker = "<!-- upload-exclusions -->"
+    if marker not in html:
+        raise conflict("report_stale", "the report predates the marking of files left out of an upload; regenerate the report and the ZIP")
+    n = len(left_out)
+    note = (f'<p class="prose src-note" style="margin:0 0 .4rem"><b>This copy leaves out {n} file{"s" if n != 1 else ""}</b> of the package '
+            f'(see <code>{EXCLUDED_FILE}</code> for {"their hashes" if n != 1 else "its hash"}). The counts below describe the full package; '
+            f'the list marks {"the files" if n != 1 else "the file"} left out.</p>')
+    return html.replace(marker, note, 1)
+
+
 def _publication_zip(p: Prepared, archive: Path, exclude: set[str], out_dir: Path) -> tuple[Path, list[Resource]]:
-    """The archive without the excluded groups (the archive itself if nothing is left out)."""
+    """The archive without the excluded groups (the archive itself if nothing is left out). The copy's manifest, licence
+    inventory, input list and report describe the files it holds, plus ``excluded-files.json``, which lists the others by hash
+    without their notes; ``zip_inventory.check`` confirms it before it is used."""
     left_out = [r for r in p.archive.resources if _group(r) in exclude]
     if not left_out:
         return archive, []
     out = out_dir / archive.name
     names = {r.name for r in left_out}
-    with zipfile.ZipFile(archive) as src, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+    skip = {r.path for r in left_out}
+    with zipfile.ZipFile(archive) as src:
         manifest = json.loads(src.read(MANIFEST))
-        manifest["resources"] = [r for r in manifest.get("resources", []) if r.get("name") not in names]
-        z.writestr(src.getinfo(MANIFEST), json.dumps(manifest, indent=2, ensure_ascii=False))
-        skip = {r.path for r in left_out}
-        for info in src.infolist():
-            if info.filename != MANIFEST and info.filename not in skip:
+        rewritten: dict[str, bytes] = {}
+        members = set(src.namelist())
+        if "inputs.json" in members:
+            inputs_list = json.loads(src.read("inputs.json"))
+            inputs_list["inputs"] = [e for e in inputs_list.get("inputs") or [] if e.get("path") not in skip]
+            rewritten["inputs.json"] = _dump(inputs_list)
+        lic = json.loads(src.read(licensing.FILE))
+        lic["files"] = sorted([f for f in lic.get("files") or [] if f.get("path") not in skip]
+                              + [{"path": EXCLUDED_FILE, "kind": "export", "rights": "ours", "license": licensing.METADATA,
+                                  "note": "the record of files this copy leaves out"}], key=lambda f: f["path"])
+        rewritten[licensing.FILE] = _dump(lic)
+        resources = [r for r in manifest.get("resources", []) if r.get("name") not in names]
+        if "report.html" in members:
+            changed = {r["name"]: rewritten[r["path"]] for r in resources if r.get("path") in rewritten}
+            rewritten["report.html"] = _report_without(src.read("report.html").decode("utf-8"), left_out, changed).encode("utf-8")
+        rewritten[EXCLUDED_FILE] = _excluded_listing(left_out)
+        # dated like the archive's own exports, so the same archive always gives the same copy
+        made = next((r["reprocrowd"]["added_at"] for r in resources if r.get("path") == licensing.FILE and r.get("reprocrowd", {}).get("added_at")),
+                    None) or now().isoformat().replace("+00:00", "Z")
+        for r in resources:
+            if r.get("path") in rewritten:
+                r["bytes"], r["hash"] = len(rewritten[r["path"]]), "sha256:" + hashlib.sha256(rewritten[r["path"]]).hexdigest()
+        data = rewritten[EXCLUDED_FILE]
+        resources.append({"name": "excluded-files", "path": EXCLUDED_FILE, "type": "json", "format": "json", "mediatype": "application/json",
+                          "bytes": len(data), "hash": "sha256:" + hashlib.sha256(data).hexdigest(),
+                          "reprocrowd": {"kind": "export", "added_at": made}})
+        manifest["resources"] = resources
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr(src.getinfo(MANIFEST), _dump(manifest))
+            for info in src.infolist():
+                if info.filename == MANIFEST or info.filename in skip:
+                    continue
+                if info.filename in rewritten:
+                    z.writestr(info, rewritten.pop(info.filename))
+                    continue
                 with src.open(info) as f, z.open(info, "w") as dest:
                     shutil.copyfileobj(f, dest)
-        listing = [{"name": r.name, "path": r.path, "kind": r.reprocrowd.kind, "group": _group(r), "bytes": r.bytes, "hash": r.hash,
-                    "origin": r.reprocrowd.origin.model_dump(exclude_none=True) if getattr(r.reprocrowd, "origin", None) else None}
-                   for r in left_out]
-        z.writestr(zipfile.ZipInfo("excluded-files.json"), json.dumps({"note": "Files of the package that this copy leaves out; their hashes "
-                                                               "identify them.", "files": listing}, indent=2, ensure_ascii=False))
+            z.writestr(zipfile.ZipInfo(EXCLUDED_FILE), rewritten.pop(EXCLUDED_FILE))
+    if problems := zip_inventory.check(out):
+        raise ApiError(500, "upload_inventory_mismatch", "the copy for the upload doesn't describe its own files: " + "; ".join(problems[:5]),
+                       {"problems": problems})
     return out, left_out
 
 

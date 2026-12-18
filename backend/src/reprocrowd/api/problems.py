@@ -23,6 +23,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "not_found": (404, "No such resource"),
     "method_not_allowed": (405, "Method not allowed on this resource"),
     "internal_error": (500, "Unexpected server error"),
+    "upload_inventory_mismatch": (500, "The copy made for an upload doesn't describe its own files"),
     # packages and paths
     "invalid_path": (400, "Invalid package-relative path"),
     "path_not_allowed": (403, "Path is outside the configured allowed roots"),

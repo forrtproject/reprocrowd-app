@@ -1,5 +1,7 @@
+import hashlib
 import io
 import json
+import re
 import zipfile
 
 import httpx
@@ -375,3 +377,116 @@ def test_output_bounds_excluded_from_live_report_and_deposit_counts(client, pkg,
     assert archived["summary"] == live["summary"]
     assert archived["policy"] == archived["basis"]["policy"] == live["policy"]
     assert "1 of 3 match" in json.loads(z["create"].calls.last.request.content)["metadata"]["description"]
+
+
+NOTE = "PRIVATE-NOTE from the lab server"
+
+
+def add_noted_input(client, pkg, tmp_path):
+    """An input with a note, then the report and ZIP again (the input is added after them)."""
+    P = f"/v1/packages/{pkg}"
+    csv = tmp_path / "data.csv"
+    csv.write_text("a,b\n1,2\n")
+    assert client.post(P + "/inputs", json={"path": str(csv), "note": NOTE}).status_code == 201
+    assert client.put(P + "/report", json={}).status_code == 200
+    assert client.put(P + "/archive").status_code == 200
+    m = client.get(P + "/manifest").json()
+    return next(r for r in m["resources"] if r["reprocrowd"]["kind"] == "input" and r["reprocrowd"].get("note") == NOTE)
+
+
+def assert_copy_without(data: bytes, left: dict, archive: zipfile.ZipFile):
+    """A copy without an input describes only the files it holds, keeps every other file of the archive, and lists the input
+    by hash, without its note (#175)."""
+    from reprocrowd import zip_inventory
+
+    assert zip_inventory.check(io.BytesIO(data)) == []  # what a reader can check offline
+    zf = zipfile.ZipFile(io.BytesIO(data))
+    names = set(zf.namelist())
+    assert left["path"] not in names and names - {"excluded-files.json"} == set(archive.namelist()) - {left["path"]}
+    for n in names:
+        assert NOTE.encode() not in zf.read(n), n
+    manifest = json.loads(zf.read("datapackage.json"))
+    assert {r["path"] for r in manifest["resources"]} == names - {"datapackage.json"}
+    from reprocrowd.schemas.exports import InputsList, LicenseMap
+    from reprocrowd.schemas.manifest import Manifest
+    Manifest.model_validate(manifest), LicenseMap.model_validate_json(zf.read("licenses.json")), InputsList.model_validate_json(zf.read("inputs.json"))
+    assert {f["path"] for f in json.loads(zf.read("licenses.json"))["files"]} == names
+    assert left["path"] not in {e["path"] for e in json.loads(zf.read("inputs.json"))["inputs"]}
+    listed = json.loads(zf.read("excluded-files.json"))["files"]
+    assert listed == [{"name": left["name"], "path": left["path"], "kind": "input", "group": "inputs", "role": left["reprocrowd"]["role"],
+                       "bytes": left["bytes"], "hash": left["hash"]}]  # a local file: no source, and never its path on disk
+    report = zf.read("report.html").decode()
+    assert "This copy leaves out 1 file" in report and "left out of this upload" in report
+    rows = dict(re.findall(r'<tr data-resource="[^"]*"><td>([^<]*)</td>.*?<td class="hash" title="([^"]*)"', report))
+    hashes = {r["path"]: r["hash"] for r in manifest["resources"]}
+    assert rows and all(rows[p] == hashes[p] for p in rows if p in names and p != "report.html"), "the report's file list is out of date"
+    assert rows["inputs.json"] == hashes["inputs.json"] != next(r["hash"] for r in json.loads(archive.read("datapackage.json"))["resources"]
+                                                               if r["path"] == "inputs.json")
+    unchanged = names - {"datapackage.json", "licenses.json", "inputs.json", "report.html", "excluded-files.json"}
+    assert all(zf.read(n) == archive.read(n) for n in unchanged)
+
+
+@respx.mock
+def test_a_deposit_without_the_inputs_describes_only_what_it_holds(client, pkg, tmp_path):
+    from reprocrowd import zip_inventory
+    from reprocrowd.package import Registry
+    from reprocrowd.report import archive_path
+
+    mock_openalex()
+    P = f"/v1/packages/{pkg}"
+    ready_published(client, pkg)
+    left = add_noted_input(client, pkg, tmp_path)
+    archive = archive_path(Registry().get(pkg))
+    assert zip_inventory.check(archive) == []  # the full archive is consistent too
+
+    pv = client.post(P + "/deposits:preview", json={"exclude": ["inputs"]}).json()
+    retained = pv["contents"]["groups"]["inputs"]["retained"]
+    assert any("excluded-files.json" in t for t in retained) and any("evidence/execution.json" in t for t in retained)
+
+    z = mock_zenodo()
+    r = client.post(P + "/deposits", json={"zenodo_token": "t", "creators": ME, "exclude": ["inputs"]})
+    assert r.status_code == 201, r.text
+    with zipfile.ZipFile(archive) as full:
+        assert_copy_without(z["upload"].calls.last.request.content, left, full)
+
+    # the same archive and choice always give the same copy (a retried upload or pilot matches what was sent)
+    from reprocrowd.database import Prepared
+    from reprocrowd.zenodo import _publication_zip
+    p = Prepared(Registry().get(pkg), local_only=True)
+    copies = []
+    for d in ("a", "b"):
+        (tmp_path / d).mkdir()
+        copies.append(_publication_zip(p, archive, {"inputs"}, tmp_path / d)[0].read_bytes())
+    assert copies[0] == copies[1] == z["upload"].calls.last.request.content
+
+
+def test_check_zip_finds_files_the_inventories_dont_describe(tmp_path):
+    from typer.testing import CliRunner
+
+    from reprocrowd import zip_inventory
+    from reprocrowd.cli import app
+
+    data = b"a,b\n1,2\n"
+    sha = "sha256:" + hashlib.sha256(data).hexdigest()
+    good = tmp_path / "good.zip"
+    with zipfile.ZipFile(good, "w") as z:
+        z.writestr("datapackage.json", json.dumps({"resources": [{"name": "d", "path": "d.csv", "bytes": len(data), "hash": sha},
+                                                                {"name": "licenses", "path": "licenses.json"}]}))
+        z.writestr("d.csv", data)
+        z.writestr("licenses.json", json.dumps({"files": [{"path": p} for p in ("datapackage.json", "d.csv", "licenses.json")]}))
+    assert zip_inventory.check(good) == []
+    assert CliRunner().invoke(app, ["check-zip", str(good)]).exit_code == 0
+
+    bad = tmp_path / "bad.zip"
+    with zipfile.ZipFile(good) as src, zipfile.ZipFile(bad, "w") as z:
+        for n in src.namelist():
+            z.writestr(n, b"a,b\n9,9\n" if n == "d.csv" else src.read(n))
+        z.writestr("secret.txt", b"x")
+        z.writestr("inputs.json", json.dumps({"inputs": [{"path": "inputs/raw.csv"}]}))
+        z.writestr("excluded-files.json", json.dumps({"files": [{"path": "d.csv", "hash": "x", "note": "n"}]}))
+    problems = zip_inventory.check(bad)
+    for expected in ("d.csv: its SHA-256", "secret.txt is in the ZIP but not in datapackage.json", "licenses.json doesn't list secret.txt",
+                     "inputs.json lists inputs/raw.csv", "names d.csv as left out", "gives no SHA-256 for d.csv", "carries the note of d.csv"):
+        assert any(expected in p for p in problems), (expected, problems)
+    res = CliRunner().invoke(app, ["check-zip", str(bad)])
+    assert res.exit_code == 1

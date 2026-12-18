@@ -120,7 +120,7 @@ export interface ZenodoAccount { sandbox: boolean; hasToken: boolean; creator: C
 export interface DepositPreview {
   metadata: Record<string, any>;
   contents: {
-    groups: Record<string, { description: string; resources: string[]; bytes: number }>; paper_license: string | null; default_exclude: string[];
+    groups: Record<string, { description: string; resources: string[]; bytes: number; retained?: string[] }>; paper_license: string | null; default_exclude: string[];
     /** Every file of the package; group null: always uploaded. flags: why it may not belong in a public record. */
     files: { path: string; bytes: number; group: string | null; flags: string[]; checked: boolean }[];
   };

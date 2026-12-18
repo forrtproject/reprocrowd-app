@@ -984,3 +984,27 @@ def test_doi_search_is_cached_and_reports_the_rate_limit(client, pkg, gh):
     assert gh.calls["search"] == 2 and reads() == 1  # the releases are read once a minute for all papers
     gh.search_limited = True
     problem(client.get("/v1/github-pilots/records", params={"doi": "10.1000/b"}), 429, "github_rate_limited")
+
+
+def test_a_pilot_without_the_inputs_describes_only_what_it_holds(client, pkg, gh, tmp_path):
+    """The pilot ZIP and the files drawn from it (report, licences) agree with each other, leave out the input's note, and
+    pass the Action's licence check (#175)."""
+    from reprocrowd.package import Registry
+    from reprocrowd.pilot_copy import _from_zip
+    from reprocrowd.report import archive_path
+    from test_zenodo import NOTE, add_noted_input, assert_copy_without
+
+    P = f"/v1/packages/{pkg}"
+    ready_published(client, pkg)
+    left = add_noted_input(client, pkg, tmp_path)
+    r = client.post(P + "/pilots", json=body(exclude=["inputs"]))
+    assert r.status_code == 200, r.text
+    v = r.json()
+    zipped = gh.blob(FORK, v["tag"], v["assets"][0]["name"])
+    with zipfile.ZipFile(archive_path(Registry().get(pkg))) as full:
+        assert_copy_without(zipped, left, full)
+    z = zipfile.ZipFile(io.BytesIO(zipped))
+    for name in ("report.html", "licenses.json"):
+        assert gh.blob(FORK, v["tag"], name) == z.read(name)
+    assert NOTE.encode() not in gh.blob(FORK, v["tag"], "pilot.json")
+    _from_zip(zipped)  # the Action accepts it
