@@ -82,6 +82,13 @@ export function createWindow(hash = "") {
       if (/^https?:\/\//i.test(url)) shell.openExternal(url);
     }
   });
+  // The report preview's frame stays on the report it shows (about:srcdoc, and its in-page links); a link to another
+  // file would resolve to the app's own address. Web links open in the browser instead.
+  wc.on("will-frame-navigate", (e) => {
+    if (e.isMainFrame || /^about:(srcdoc|blank)(#|$)/.test(e.url)) return;
+    e.preventDefault();
+    if (/^https?:\/\//i.test(e.url)) shell.openExternal(e.url);
+  });
   win.loadURL(`${ORIGIN}/index.html${hash}`);
   return win;
 }

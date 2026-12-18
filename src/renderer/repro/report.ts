@@ -267,7 +267,7 @@ export class ReportStep implements Step {
         </section>
         ${this.pilotCard([local.length ? [false, LOCAL_PAPER.github] : checks[0], ...checks.slice(1, 4)], exNow)}
       </div>
-      <iframe id="rp-preview" class="preview" sandbox="" title="Report preview"></iframe>
+      <iframe id="rp-preview" class="preview" sandbox="allow-popups" title="Report preview"></iframe>
     </div>`;
     body.querySelector<HTMLIFrameElement>("#rp-preview")!.srcdoc = this.report ?? `<p style="font:15px 'Source Sans 3',system-ui;color:#6b7280;padding:2em">No report yet.</p>`;
     body.querySelector("#rp-report")!.addEventListener("click", async () => {
