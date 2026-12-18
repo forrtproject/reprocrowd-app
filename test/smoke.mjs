@@ -172,7 +172,10 @@ print("analysis ran")
   step("with other projects registered, Track B runs only under an OS sandbox");
   // The example is a second registered project. Where no OS sandbox can hide it (Windows), Track B must refuse to run.
   const isolation = await call("service", "/v1/run-isolation");
+  assert.equal(typeof isolation.available, "boolean", `the sandbox status: ${JSON.stringify(isolation)}`);
   assert.ok(process.platform !== "win32" || !isolation.available, "Windows never reports an OS sandbox");
+  assert.ok(process.platform !== "darwin" || isolation.available, `macOS has its OS sandbox: ${JSON.stringify(isolation)}`);
+  console.log(`  OS sandbox: ${isolation.available ? isolation.backend : "none"}`);
   const again = await win.evaluate(async () => window.reprocrowd.call("pkg", ["POST", "/jobs", { type: "run" }]));
   if (isolation.available) {
     assert.equal(again.err, undefined, `the run job with other projects registered: ${JSON.stringify(again)}`);
@@ -185,6 +188,7 @@ print("analysis ran")
     assert.equal(k.status, "succeeded", `the confined run job: ${JSON.stringify(k, null, 2)}`);
   } else {
     assert.equal(again.problem?.code, "isolation_unavailable", `an unconfined run beside another project is refused: ${JSON.stringify(again)}`);
+    assert.match(again.problem?.detail ?? "", /Other registered projects/, "refused because of the other project, not something else");
   }
 } catch (e) {
   failed = e;
