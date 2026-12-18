@@ -30,6 +30,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "package_exists": (409, "A package is already registered or present at this path"),
     "folder_not_empty": (409, "The folder exists and is not empty"),
     "package_missing": (410, "The registered package folder no longer exists"),
+    "paper_exists": (409, "The folder is already a paper folder (paper.json)"),
     "invalid_filename": (400, "Unusable upload file name"),
     "upload_too_large": (413, "The upload exceeds the configured size limit"),
     "directory_too_large": (422, "Too many files in the directory"),

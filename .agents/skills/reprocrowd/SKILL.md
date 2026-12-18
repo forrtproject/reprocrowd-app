@@ -30,6 +30,10 @@ description: Run ReproCrowd's automated reproduction workflow on an existing pac
 3. Read the final JSON on stdout. On a pause, act on `problem.code` with `problem.hint`, then `rc automation resume PKG` (with `--allow-execution` once consented). Repeat until `completed` or a blocker the user must resolve.
 4. Done when `status` is `completed`: report `outcome.report` (in the package folder), the reproduced count or, for original code, `outcome.package_status`, `outcome.run_status`, any `figures_pending` (they need a person's visual attestation in step 6) and `warnings`.
 
+### Both tracks of one paper
+
+When the user wants both tracks for a paper, or a batch of papers, use a paper folder: `rc paper create PATH --id DOI`, then `rc paper fulltext`, `rc paper input` (`--role code` for Track A only), and `rc paper run PATH...` (`--descriptive` for the opt-in descriptive check). Read the per-track `status` and `problem` in each paper's JSON entry and act on them as above, using the package ids it prints. Contract: `docs/contracts.md#one-paper-both-tracks-paper-folders`.
+
 ## Statuses
 
 | `problem.code` | Meaning, and who acts |

@@ -30,7 +30,7 @@ from ..schemas.evidence import ExecutionEvidence
 from ..schemas.exports import ResultsSchema
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, ProvisionalVerdict, RepairPatch, RepairsFile
 from .. import attestations, automation, evidence, extractor, lint, providers, sandbox, usage, verdict
-from .. import __version__, acquire, converters, openalex, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
+from .. import __version__, acquire, papers, converters, openalex, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
 from ..config import settings
 from ..errors import ApiError, not_found
 from ..extractions import Scope
@@ -51,6 +51,7 @@ log = logging.getLogger("reprocrowd")
 TAGS = [
     {"name": "service", "description": "Health, configured LLM profiles, script templates, problem types."},
     {"name": "packages", "description": "Create, list and validate packages. A package is a folder with a Frictionless `datapackage.json`."},
+    {"name": "papers", "description": "A paper folder: one paper's Track A and Track B packages side by side, linked by `paper.json`."},
     {"name": "metadata", "description": "OpenAlex metadata of the package's work."},
     {"name": "fulltexts", "description": "Full-text files (PDF, TEI, JATS, Docling JSON), accepted after an integrity check."},
     {"name": "extractions", "description": "Full texts in the common document schema: parsed, or reconciled by an LLM."},
@@ -341,6 +342,37 @@ def create_package(body: M.PackageCreate, response: Response):
         metadata.fetch(pkg, None, overwrite=False)
     created(response, f"/v1/packages/{pkg.id}")
     return pkg.summary()
+
+
+@api.post("/papers", tags=["papers"], status_code=201, response_model=papers.PaperSummary, summary="Create a paper folder with both tracks",
+          description="Creates `<path>/paper.json` and two registered packages, `<path>/original_code` (Track A, id `<folder>-original-code`) and "
+                      "`<path>/recreation` (Track B, id `<folder>-recreation`), for the same paper. Each stays an ordinary package; `paper.json` "
+                      "links them (see `GET …/other-track`). With `fetch_metadata`, OpenAlex is queried for both.",
+          responses=errors("paper_exists", "package_exists", "folder_not_empty", "path_not_allowed", "invalid_identifier", "no_identifier",
+                           "openalex_not_found", "openalex_failed"))
+def create_paper(body: M.PaperCreate, response: Response):
+    ident = parse_identifier(body.identifier) if body.identifier else None
+    if body.fetch_metadata and ident is None:
+        raise ApiError(400, "no_identifier", "fetch_metadata needs an identifier")
+    out = papers.create(FsPath(body.path), ident, fetch_metadata=body.fetch_metadata)
+    created(response, f"/v1/papers?path={out.path}")
+    return out
+
+
+@api.get("/papers", tags=["papers"], response_model=papers.PaperSummary, summary="A paper folder and the result of each track",
+         description="Reads `<path>/paper.json`. Per track: the registered package and whether its recorded result is current "
+                     "(null when the folder holds no registered package of that track).", responses=errors("not_found"))
+def get_paper(path: Annotated[str, Query(min_length=1, description="paper folder on the service's machine")]):
+    return papers.summary(FsPath(path))
+
+
+@api.get("/packages/{pkg}/other-track", tags=["papers"], response_model=papers.TrackResult | None,
+         summary="The other track's package for the same paper",
+         description="For a package in a paper folder: the package of the other track (Track B for Track A and vice versa), with "
+                     "whether its recorded `comparison.json` / `verdict.json` are current and where they are. `null` when the package isn't "
+                     "in a paper folder or the paper has no registered package of the other track. Changes nothing.")
+def get_other_track(pkg: Pkg):
+    return papers.other_track(pkg)
 
 
 @api.get("/packages", tags=["packages"], response_model=list[M.PackageSummary], summary="List packages")
