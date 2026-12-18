@@ -134,7 +134,8 @@ class FailureHint(Model):
 class RunResult(Model):
     commit_before: str | None = Field(default=None, description="git commit of the package just before the run")
     snapshot: dict[str, str] | None = Field(default=None, description='package path -> "sha256:<hex>" of the targets, plan, scripts/code and used inputs at launch; null for older runs. '
-                                                         'original_code.json: "launch-sha256:<hex>" of its content without blockers and suggested_blockers')
+                                                         'original_code.json: "launch2-sha256:<hex>" of its content without blockers, suggested_blockers and the source locator '
+                                                         '(older runs: "launch-sha256:<hex>" or the bytes\' hash)')
     results_sha256: str | None = Field(default=None, description='"sha256:<hex>" of outputs/results.json at finish; null if none was written')
     log_sha256: str | None = Field(default=None, description='"sha256:<hex>" of the complete run log at finish')
     type: Literal["run"] = "run"

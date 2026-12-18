@@ -802,7 +802,7 @@
             }
           ],
           "default": null,
-          "description": "package path -> \"sha256:<hex>\" of the targets, plan, scripts/code and used inputs at launch; null for older runs. original_code.json: \"launch-sha256:<hex>\" of its content without blockers and suggested_blockers",
+          "description": "package path -> \"sha256:<hex>\" of the targets, plan, scripts/code and used inputs at launch; null for older runs. original_code.json: \"launch2-sha256:<hex>\" of its content without blockers, suggested_blockers and the source locator (older runs: \"launch-sha256:<hex>\" or the bytes' hash)",
           "title": "Snapshot"
         },
         "results_sha256": {
