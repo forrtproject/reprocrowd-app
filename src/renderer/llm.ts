@@ -22,7 +22,7 @@ const cliOfRow = (el: Element) => {
   while (tr && !tr.classList.contains("llm-cli")) tr = tr.previousElementSibling;
   return (tr as HTMLElement | null)?.dataset.cli ?? "";
 };
-const PRESETS: Record<string, EditorStart["preset"]> = { claude: "claude", codex: "codex", opencode: "opencode" };
+const PRESETS: Record<string, EditorStart["preset"]> = { claude: "claude", codex: "codex", opencode: "opencode", agy: "agy" };
 
 /** A CLI's profiles as rows of the tools table (same four columns): name, model · effort, a checkbox per task the
  * profile serves making it that task's default, Edit…; then a row with + Add profile. */

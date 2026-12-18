@@ -766,6 +766,7 @@ export type Api = ReturnType<typeof makeApi>;
 const LOGINS: Record<string, { label: string; args: string[] }> = {
   claude: { label: "Claude Code", args: ["auth", "login"] },
   codex: { label: "Codex", args: ["login"] },
+  agy: { label: "Antigravity", args: ["login"] },
 };
 function cliLogin(cli: string): string {
   const login = Object.hasOwn(LOGINS, cli) ? LOGINS[cli] : undefined;

@@ -1,13 +1,14 @@
 // Which LLM models the user can use, and from which CLI. Each installed agent CLI is asked for its own list:
 // `opencode models` lists only providers the user has credentials for (plus OpenCode's free models), `codex debug
-// models` the models of the signed-in Codex account. Claude Code has no list command: once it is signed in, the app
-// offers a fixed list of versioned model names (CLAUDE_MODELS), never the tier aliases, so a run names the exact
-// version it asked for. A model belongs to the CLI that listed it; the renderer never routes it to another CLI.
+// models` the models of the signed-in Codex account, `agy models` those of the signed-in Antigravity account. Claude
+// Code has no list command: once it is signed in, the app offers a fixed list of versioned model names (CLAUDE_MODELS),
+// never the tier aliases, so a run names the exact version it asked for. A model belongs to the CLI that listed it;
+// the renderer never routes it to another CLI.
 import { exec } from "node:child_process";
 import { searchPath, which } from "./processes";
 
 export interface LlmModel {
-  cli: "claude" | "opencode" | "codex" | "t3";
+  cli: "claude" | "opencode" | "codex" | "t3" | "agy";
   /** The model's provider/family, e.g. "unigpt", "opencode", "ollama". */
   provider: string;
   /** Full id passed to the CLI, e.g. "unigpt/DeepSeek-V4-Flash". */
@@ -36,6 +37,23 @@ function codexLoggedIn(): Promise<boolean | undefined> {
       const text = `${stdout ?? ""}\n${stderr ?? ""}`;
       resolve(/not logged in/i.test(text) ? false : /logged in/i.test(text) ? true : undefined);
     });
+  });
+}
+
+/** Whether Antigravity is signed in: `agy login --status` exits 0 if so, 1 if not; undefined if it can't tell. */
+function agyLoggedIn(): Promise<boolean | undefined> {
+  return new Promise((resolve) => {
+    exec("agy login --status", { timeout: 20_000, env: { ...process.env, PATH: searchPath() } }, (err) => {
+      resolve(!err ? true : typeof err.code === "number" && err.code === 1 ? false : undefined);
+    });
+  });
+}
+
+/** Antigravity's models (`agy models`): one `id<TAB>name` line each, as `agy/<id>`. */
+export function parseAgyModels(out: string): LlmModel[] {
+  return out.split(/\r?\n/).flatMap((line) => {
+    const [id, name] = line.split("\t").map((x) => x.trim());
+    return id && /^[\w.-]+$/.test(id) ? [{ cli: "agy" as const, provider: "antigravity", id: `agy/${id}`, name: name || id }] : [];
   });
 }
 
@@ -112,12 +130,15 @@ async function detect(): Promise<ModelSet> {
   if (which("t3code")) lists.push({ cli: "t3", command: "t3code models" });
   else if (which("t3")) lists.push({ cli: "t3", command: "t3 models" });
   const hasCodex = !!which("codex");
+  const hasAgy = !!which("agy");
   // The CLIs are asked at the same time: each can take a while (it may check its providers over the network).
-  const [outs, claude, codexIn, codexModels] = await Promise.all([
+  const [outs, claude, codexIn, codexModels, agyIn, agyModels] = await Promise.all([
     Promise.all(lists.map(async (c) => ({ cli: c.cli, out: await run(c.command) }))),
     which("claude") ? claudeLoggedIn() : Promise.resolve(undefined),
     hasCodex ? codexLoggedIn() : Promise.resolve(undefined),
     hasCodex ? run("codex debug models") : Promise.resolve(""),
+    hasAgy ? agyLoggedIn() : Promise.resolve(undefined),
+    hasAgy ? run("agy models") : Promise.resolve(""),
   ]);
   const found: LlmModel[] = [];
   const seen = new Set<string>();
@@ -128,16 +149,19 @@ async function detect(): Promise<ModelSet> {
       found.push(modelOf(id, cli));
     }
   }
-  // Claude Code: the versioned models once signed in. The `claude/` (and Codex's `codex/`) prefix makes each CLI its own
-  // family; the renderer strips it before handing the model to the CLI (cliModel).
+  // Claude Code: the versioned models once signed in. The `claude/` (and Codex's `codex/`, Antigravity's `agy/`)
+  // prefix makes each CLI its own family; the renderer strips it before handing the model to the CLI (cliModel).
   if (claude) for (const [model, name] of CLAUDE_MODELS) found.push({ cli: "claude", provider: "claude", id: `claude/${model}`, name });
   if (codexIn !== false) found.push(...parseCodexModels(codexModels)); // unknown login state: still list the catalog
-  // Claude's models keep their order (newest first per tier); the others are listed by name.
-  found.sort((a, b) => a.provider.localeCompare(b.provider) || (a.cli === "claude" && b.cli === "claude" ? 0 : a.name.localeCompare(b.name)));
-  const needsLogin: Cli[] = [...(claude === false ? ["claude" as const] : []), ...(codexIn === false ? ["codex" as const] : [])];
-  const installed: Cli[] = [...(which("claude") ? ["claude" as const] : []), ...(hasCodex ? ["codex" as const] : []), ...lists.map((l) => l.cli)];
+  if (agyIn !== false) found.push(...parseAgyModels(agyModels));
+  // Claude's and Antigravity's models keep their order (newest first per tier); the others are listed by name.
+  const ordered = (m: LlmModel) => m.cli === "claude" || m.cli === "agy";
+  found.sort((a, b) => a.provider.localeCompare(b.provider) || (ordered(a) && ordered(b) ? 0 : a.name.localeCompare(b.name)));
+  const needsLogin: Cli[] = [...(claude === false ? ["claude" as const] : []), ...(codexIn === false ? ["codex" as const] : []), ...(agyIn === false ? ["agy" as const] : [])];
+  const installed: Cli[] = [...(which("claude") ? ["claude" as const] : []), ...(hasCodex ? ["codex" as const] : []), ...(hasAgy ? ["agy" as const] : []), ...lists.map((l) => l.cli)];
   // Installed, but the login probe couldn't tell (timeout, unexpected output): not counted as signed in by the light.
-  const loginUnknown: Cli[] = [...(which("claude") && claude === undefined ? ["claude" as const] : []), ...(hasCodex && codexIn === undefined ? ["codex" as const] : [])];
+  const loginUnknown: Cli[] = [...(which("claude") && claude === undefined ? ["claude" as const] : []), ...(hasCodex && codexIn === undefined ? ["codex" as const] : []),
+    ...(hasAgy && agyIn === undefined ? ["agy" as const] : [])];
   const value: ModelSet = { available: found, claudeNeedsLogin: claude === false, needsLogin, installed, loginUnknown };
   cache = { at: Date.now(), value };
   return value;

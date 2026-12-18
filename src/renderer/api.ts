@@ -66,7 +66,7 @@ export interface BackendStatus {
   configFile: string;
   userConfigFile: string;
 }
-export interface LlmModel { cli: "claude" | "opencode" | "codex" | "t3"; provider: string; id: string; name: string }
+export interface LlmModel { cli: "claude" | "opencode" | "codex" | "t3" | "agy"; provider: string; id: string; name: string }
 /** Model availability belongs to a CLI, independently of its output parser. Never auto-route. */
 /** The CLI a command runs, by the executable's name (no promise about wrappers). */
 export function cliOf(argv: string[] | undefined): string {
@@ -76,13 +76,14 @@ export function cliOf(argv: string[] | undefined): string {
 export function modelCompatible(model: LlmModel | undefined, argv: string[] | undefined): boolean {
   return !!model && cliOf(argv) === model.cli;
 }
-export const CLI_LABELS: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode", t3: "T3 Code" };
+export const CLI_LABELS: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode", t3: "T3 Code", agy: "Antigravity" };
 
 /** installed: the supported CLIs found on PATH (absent from an older main process). */
 export interface LlmModels { available: LlmModel[]; claudeNeedsLogin: boolean; needsLogin: LlmModel["cli"][]; installed?: LlmModel["cli"][]; loginUnknown?: LlmModel["cli"][] }
-/** The model as its CLI takes it: Claude Code and Codex models are listed as `claude/<alias>` and `codex/<slug>` (each
- * its own family), but their --model/-m takes the bare name; OpenCode's ids (`provider/model`) are used as they are. */
-export const cliModel = (id: string) => id.replace(/^(claude|codex)\//, "");
+/** The model as its CLI takes it: Claude Code, Codex and Antigravity models are listed as `claude/<name>`, `codex/<slug>`
+ * and `agy/<id>` (each its own family), but their --model/-m takes the bare name; OpenCode's ids (`provider/model`) are
+ * used as they are. */
+export const cliModel = (id: string) => id.replace(/^(claude|codex|agy)\//, "");
 export interface Config {
   packagesRoot: string;
   editorCmd: string;

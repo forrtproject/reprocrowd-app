@@ -7,8 +7,12 @@ export const CODEX_NO_EXEC = ["--disable", "shell_tool", "--disable", "unified_e
   "-c", 'mcp_servers.rc_files.args=["-I", "-m", "reprocrowd.mcp_files"]', "-c", 'mcp_servers.rc_files.default_tools_approval_mode="approve"'];
 /** OpenCode without command tools: every tool denied except reading and editing (its --auto approves only what is not denied). */
 export const OPENCODE_NO_EXEC = '{"*":"deny","read":"allow","edit":"allow","glob":"allow","grep":"allow","list":"allow","todowrite":"allow"}';
+/** Antigravity's agy: stream-json in and out; per-run deny rules (backend: config.agy_settings) keep it from MCP servers
+ * and URLs, and add commands (no-analysis mode, extraction) and writes (extraction). */
+export const AGY_ARGV = ["agy", "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands", "--model", "{model}", "--effort", "{effort}"];
+export const AGY_SETTINGS = { agent: '{"permissions":{"deny":["mcp(*)","read_url(*)","execute_url(*)"]}}', noExec: '{"permissions":{"deny":["mcp(*)","read_url(*)","execute_url(*)","command(*)"]}}', llm: '{"permissions":{"deny":["mcp(*)","read_url(*)","execute_url(*)","command(*)","write_file(*)"]}}' };
 /** What the editor opens on: an existing profile (kind + name), or a new one from a preset (kind + preset + newName). */
-export type EditorStart = { kind?: Kind; name?: string; preset?: "claude" | "codex" | "opencode" | "text"; newName?: string };
+export type EditorStart = { kind?: Kind; name?: string; preset?: "claude" | "codex" | "opencode" | "agy" | "text"; newName?: string };
 export async function profileEditor(saved: (text: string) => void, start: EditorStart = {}) {
   let profiles: Record<Kind, Record<string, ConfiguredProfile>>;
   try { profiles = await host.profileConfig(); } catch (e) { return showError("Opening profiles", e); }
@@ -17,7 +21,7 @@ export async function profileEditor(saved: (text: string) => void, start: Editor
     <p class="hint">A profile runs a CLI you installed and signed into. No model call runs while editing or saving. Commands use your account; do not put passwords or API keys in arguments.</p>
     <label>Operation <select name="kind"><option value="agent">Code generation</option><option value="llm">Extract targets / analysis steps</option></select></label>
     <label>Existing profile <select name="existing"></select></label>
-    <div class="grid2"><label>Preset <select name="preset"><option value="claude">Claude Code</option><option value="codex">Codex CLI</option><option value="opencode">OpenCode</option><option value="text">Other CLI (plain text)</option></select></label><label>Name <input name="name" required pattern="[A-Za-z0-9_-]+" /></label></div>
+    <div class="grid2"><label>Preset <select name="preset"><option value="claude">Claude Code</option><option value="codex">Codex CLI</option><option value="opencode">OpenCode</option><option value="agy">Antigravity</option><option value="text">Other CLI (plain text)</option></select></label><label>Name <input name="name" required pattern="[A-Za-z0-9_-]+" /></label></div>
     <label>Command <input name="command" required placeholder="claude" /></label>
     <p class="hint command-status" aria-live="polite"></p>
     <label>Arguments (one per line; spaces stay inside that argument)<textarea name="args" class="mono" rows="6"></textarea></label>
@@ -51,7 +55,7 @@ export async function profileEditor(saved: (text: string) => void, start: Editor
   const env = () => Object.fromEntries(lines("noenv").filter((l) => l.indexOf("=") > 0).map((l) => { const i = l.indexOf("="); return [l.slice(0, i).trim(), l.slice(i + 1)]; }));
   const set = (name: string, v: string | number | string[] | undefined) => { el(name).value = Array.isArray(v) ? v.join("\n") : String(v ?? ""); };
   const protocols = () => {
-    const list = kind() === "agent" ? ["claude-stream-json", "codex-json", "opencode-json", "text"] : ["claude-json", "codex-json", "opencode-json", "text"];
+    const list = kind() === "agent" ? ["claude-stream-json", "codex-json", "opencode-json", "agy-stream-json", "text"] : ["claude-json", "codex-json", "opencode-json", "agy-stream-json", "text"];
     el("protocol").innerHTML = list.map((s) => `<option>${s}</option>`).join("");
   };
   const load = (name: string, p: ConfiguredProfile) => {
@@ -71,12 +75,14 @@ export async function profileEditor(saved: (text: string) => void, start: Editor
         ? ["claude", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits", "--model", "{model}", "--effort", "{effort}", "--allowedTools", "{tools}"]
         : ["claude", "-p", "--output-format", "json", "--model", "{model}", "--effort", "{effort}"]
         : type === "codex" ? codex
-        : type === "opencode" ? ["opencode", "run", "--format", "json", "-m", "{model}", "--variant", "{effort}", ...(agent ? ["--auto"] : [])] : ["your-cli"],
+        : type === "opencode" ? ["opencode", "run", "--format", "json", "-m", "{model}", "--variant", "{effort}", ...(agent ? ["--auto"] : [])]
+        : type === "agy" ? [...AGY_ARGV, ...(agent ? ["--dangerously-skip-permissions", "--settings", AGY_SETTINGS.agent] : ["--settings", AGY_SETTINGS.llm])] : ["your-cli"],
       model: type === "claude" ? "claude-sonnet-5-5" : "", effort: type === "claude" ? "high" : "", timeout_s: agent ? 7200 : 1800,
-      ...(agent ? { events: type === "claude" ? "claude-stream-json" : type === "codex" ? "codex-json" : type === "opencode" ? "opencode-json" : "text", tools: type === "claude" ? ["Read", "Write", "Edit", "Glob", "Grep"] : [], exec_tools: type === "claude" ? ["Bash(Rscript:*)", "Bash(python:*)", "Bash(python3:*)"] : [],
-          no_exec_argv: type === "claude" ? ["--disallowedTools", "Bash"] : type === "codex" ? CODEX_NO_EXEC : [],
+      ...(agent ? { events: type === "claude" ? "claude-stream-json" : type === "codex" ? "codex-json" : type === "opencode" ? "opencode-json" : type === "agy" ? "agy-stream-json" : "text", tools: type === "claude" ? ["Read", "Write", "Edit", "Glob", "Grep"] : [], exec_tools: type === "claude" ? ["Bash(Rscript:*)", "Bash(python:*)", "Bash(python3:*)"] : [],
+          no_exec_argv: type === "claude" ? ["--disallowedTools", "Bash"] : type === "codex" ? CODEX_NO_EXEC : type === "agy" ? ["--settings", AGY_SETTINGS.noExec] : [],
           no_exec_env: type === "opencode" ? { OPENCODE_PERMISSION: OPENCODE_NO_EXEC } : {} }
-        : { output: type === "claude" ? "claude-json" : type === "codex" ? "codex-json" : type === "opencode" ? "opencode-json" : "text", read_files_argv: type === "claude" ? ["--allowedTools", "Read"] : [], json_schema_argv: type === "claude" ? ["--json-schema", "{schema}"] : [] })
+        : { output: type === "claude" ? "claude-json" : type === "codex" ? "codex-json" : type === "opencode" ? "opencode-json" : type === "agy" ? "agy-stream-json" : "text",
+          read_files_argv: type === "claude" ? ["--allowedTools", "Read"] : [], json_schema_argv: type === "claude" || type === "agy" ? ["--json-schema", "{schema}"] : [] })
     });
     status();
   };

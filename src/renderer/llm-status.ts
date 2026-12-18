@@ -8,9 +8,9 @@ export type State = { models: LlmModels; profiles: Profile[] | null };
 export type Level = "ok" | "warn" | "none" | "checking";
 export type CliState = { cli: string; installed: boolean; signedIn: boolean; loginUnknown: boolean; profiles: string[]; models: number; listOnly: boolean; problem?: string };
 
-const SUPPORTED = ["claude", "codex", "opencode"];
+const SUPPORTED = ["claude", "codex", "opencode", "agy"];
 export const label = (cli: string) => CLI_LABELS[cli] ?? cli;
-export const LOGIN = new Set(["claude", "codex"]); // the CLIs whose login the app can open and check
+export const LOGIN = new Set(["claude", "codex", "agy"]); // the CLIs whose login the app can open and check
 /** CLIs the app asks only for their model list: the backend has no transport for them, so no preset or shipped profile
  * runs them (T3 Code's CLI lacks the extraction, permission and process contract; docs/contracts.md). A profile the
  * user wrote for one by hand still counts. */
@@ -40,7 +40,7 @@ export function cliStates({ models, profiles }: State): CliState[] {
  * couldn't be listed (nothing confirms a profile runs them, and without the backend no AI step runs); red: none installed. */
 export function status(s: State): { level: Level; text: string } {
   const clis = cliStates(s).filter((c) => c.installed);
-  if (!clis.length) return { level: "none", text: "No coding CLI found. Install Claude Code, Codex or OpenCode and sign in." };
+  if (!clis.length) return { level: "none", text: "No coding CLI found. Install Claude Code, Codex, OpenCode or Antigravity and sign in." };
   const lines = clis.map((c) => `${label(c.cli)}: ${c.problem ? `installed, ${c.problem}` : "ready"}`);
   if (!s.profiles) lines.push("(profiles not checked: the backend isn't available)");
   return { level: s.profiles && clis.some((c) => !c.problem) ? "ok" : "warn", text: lines.join("\n") };

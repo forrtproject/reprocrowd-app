@@ -50,7 +50,7 @@ assert(modelCompatible(open, ['opencode']) && modelCompatible(open, ['/other/ope
 const codex = { cli: 'codex', id: 'codex/gpt-x' };
 assert(modelCompatible(codex, ['codex']) && !modelCompatible(codex, ['opencode']) && !modelCompatible(open, ['codex']));
 const { cliModel } = await load('src/renderer/api.ts');
-assert.equal(cliModel('codex/gpt-x'), 'gpt-x'); assert.equal(cliModel('claude/claude-opus-5-5'), 'claude-opus-5-5'); assert.equal(cliModel('deepseek/deepseek-v4-pro'), 'deepseek/deepseek-v4-pro');
+assert.equal(cliModel('codex/gpt-x'), 'gpt-x'); assert.equal(cliModel('agy/gemini-4-neon-low'), 'gemini-4-neon-low'); assert.equal(cliModel('claude/claude-opus-5-5'), 'claude-opus-5-5'); assert.equal(cliModel('deepseek/deepseek-v4-pro'), 'deepseek/deepseek-v4-pro');
 const { status: llmStatus, cliStates } = await load('src/renderer/llm-status.ts');
 {
   const models = (o) => ({ available: [], claudeNeedsLogin: false, needsLogin: [], installed: [], ...o });
@@ -72,7 +72,7 @@ const { status: llmStatus, cliStates } = await load('src/renderer/llm-status.ts'
   assert.deepEqual(cliStates({ models: legacy, profiles: claudeProfile }).filter((c) => c.installed).map((c) => [c.cli, c.problem]), [['claude', undefined], ['codex', 'not signed in']]);
   assert.equal(llmStatus({ models: { ...legacy, available: [] }, profiles: claudeProfile }).level, 'warn'); // only codex, not signed in
   assert.match(llmStatus({ models: models({ installed: ['claude'], needsLogin: ['claude'] }), profiles: claudeProfile }).text, /Claude Code: installed, not signed in/);
-  assert.deepEqual(cliStates({ models: models({}), profiles: [] }).map((c) => [c.cli, c.problem]), [['claude', 'not installed'], ['codex', 'not installed'], ['opencode', 'not installed']]);
+  assert.deepEqual(cliStates({ models: models({}), profiles: [] }).map((c) => [c.cli, c.problem]), [['claude', 'not installed'], ['codex', 'not installed'], ['opencode', 'not installed'], ['agy', 'not installed']]);
   // T3 Code: listed for its models only. Alone it is yellow (installed, but nothing can run it), never red or green;
   // it has no "not installed" row of its own, and a profile the user wrote for t3code by hand still counts.
   const t3only = { models: models({ installed: ['t3'], available: [{ cli: 't3', provider: 'vendor', id: 'vendor/m', name: 'M' }] }), profiles: claudeProfile };
@@ -85,7 +85,7 @@ const { status: llmStatus, cliStates } = await load('src/renderer/llm-status.ts'
   assert.equal(llmStatus(own).level, 'ok');
   assert.deepEqual(cliStates(own).find((c) => c.cli === 't3').profiles, ['mine']);
 }
-const { parseCodexModels, CLAUDE_MODELS } = await load('src/main/models.ts');
+const { parseCodexModels, parseAgyModels, CLAUDE_MODELS } = await load('src/main/models.ts');
 { // the LLM dialog's profile rows: one per name a CLI runs, both tasks side by side; new names don't collide
   const { profileRows, freeName } = await load('src/renderer/llm-status.ts');
   const ps = [{ name: 'claude-opus', kind: 'llm', argv: ['claude', '-p'], default: false }, { name: 'claude-opus', kind: 'agent', argv: ['claude', '-p'], default: true },
@@ -105,6 +105,10 @@ assert.equal(new Set(CLAUDE_MODELS.map(([m]) => m)).size, CLAUDE_MODELS.length);
 assert.deepEqual(parseCodexModels(JSON.stringify({ models: [{ slug: 'gpt-x', display_name: 'GPT X', visibility: 'list' }, { slug: 'hidden', visibility: 'hide' }] })),
   [{ cli: 'codex', provider: 'codex', id: 'codex/gpt-x', name: 'GPT X' }]);
 assert.deepEqual(parseCodexModels('not json'), []);
+// agy models: `id<TAB>name` lines; anything else (a progress note, a blank line) is not a model
+assert.deepEqual(parseAgyModels('gemini-4-neon-low\tGemini 4 Neon (Low)\r\nFetching models...\n\nclaude-opus-5-5-high\n'),
+  [{ cli: 'agy', provider: 'antigravity', id: 'agy/gemini-4-neon-low', name: 'Gemini 4 Neon (Low)' },
+   { cli: 'agy', provider: 'antigravity', id: 'agy/claude-opus-5-5-high', name: 'claude-opus-5-5-high' }]);
 const { replaceProfile, configuredProfiles, applyProfileChange, replaceSandboxEnforcement, replaceDependencyInstallScope } = await load('src/main/profiles.ts');
 const original = '# comment\n[openalex]\nmailto = "test@example.org"\n[llm]\ndefault_profile = "other"\n[llm.profiles.other]\nargv = ["other"]\noutput = "text"\n[agent.profiles.existing]\nargv = ["existing"]\nevents = "text"\n';
 const profile = { argv: ['my-cli', '--model', '{model}'], model: '', effort: '', timeout_s: 10, output: 'text' };
@@ -252,6 +256,13 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
 const presets = await load('src/renderer/profiles.ts'); // the Settings presets agree with the shipped defaults
 assert.deepEqual([...shipped.codex.no_exec_argv], presets.CODEX_NO_EXEC);
 assert.equal(shipped.opencode.no_exec_env.OPENCODE_PERMISSION, presets.OPENCODE_NO_EXEC);
+{ // the Antigravity preset is the shipped profile, for both operations
+  const both = configuredProfiles(DEFAULT_USER_CONFIG);
+  assert.deepEqual([...both.agent.antigravity.argv], [...presets.AGY_ARGV, '--dangerously-skip-permissions', '--settings', presets.AGY_SETTINGS.agent]);
+  assert.deepEqual([...both.agent.antigravity.no_exec_argv], ['--settings', presets.AGY_SETTINGS.noExec]);
+  assert.deepEqual([...both.llm.antigravity.argv], [...presets.AGY_ARGV, '--settings', presets.AGY_SETTINGS.llm]);
+  assert.equal(execRestriction({ ...both.agent.antigravity, no_exec_env: {} }), 'cli_settings');
+}
 assert.equal(execRestriction({ argv: ['opencode', 'run'], model: '', effort: '', timeout_s: 1, tools: [], exec_tools: [], no_exec_argv: [], no_exec_env: {} }), 'unsupported');
 const noExec = { ...codexProfile, no_exec_argv: ['--disable', 'shell_tool'], no_exec_env: { OPENCODE_PERMISSION: '{}' } };
 assert.deepEqual({ ...parse(replaceProfile(original, 'agent', 'codex', noExec)).agent.profiles.codex.no_exec_env }, { OPENCODE_PERMISSION: '{}' });
