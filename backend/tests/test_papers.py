@@ -8,6 +8,7 @@ import typer
 from typer.testing import CliRunner
 
 from reprocrowd import cli, papers, recreation, sandbox
+from reprocrowd.errors import ApiError
 from reprocrowd.package import Registry
 from test_automation import FIXTURES, client, new_package, original, post, sandboxed, settle  # noqa: F401 (fixtures)
 from test_original_code_e2e import cell, py, writes
@@ -127,6 +128,23 @@ def test_location_and_allowed_roots(client, tmp_path, monkeypatch):
     assert parse_qs(urlsplit(r.headers["location"]).query)["path"] == [r.json()["path"]]
     monkeypatch.setattr(type(settings()), "path_allowed", lambda self, p: False)
     assert client.get("/v1/papers", params={"path": r.json()["path"]}).json()["code"] == "path_not_allowed"
+
+
+def test_rollback_keeps_a_package_created_meanwhile(client, tmp_path, monkeypatch):
+    """Another request registers an ordinary package where Track B was going: refused, and that package is left alone."""
+    real = Registry.create
+
+    def create(self, root, *a, track=None, **kw):
+        made = real(self, root, *a, track=track, **kw)
+        if track == "original_code":
+            real(self, root.parent / "recreation", None, track="recreation")
+        return made
+
+    monkeypatch.setattr(Registry, "create", create)
+    r = client.post("/v1/papers", json={"path": str(tmp_path / "p")})
+    assert r.json()["code"] == "folder_not_empty"
+    assert [p.root.name for p in Registry().list()] == ["recreation"] and (tmp_path / "p" / "recreation" / "datapackage.json").is_file()
+    assert not (tmp_path / "p" / "original_code").exists() and not (tmp_path / "p" / "paper.json").exists()
 
 
 # ---------- the other track ----------
@@ -253,9 +271,9 @@ def test_track_b_never_sees_the_other_folder_of_its_paper_registered_or_not(clie
     pkg_b = Registry().get(b["id"])
     assert recreation._paper_siblings(pkg_b.root.resolve()) == [Path(a["path"])]
     monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "test"))
-    with pytest.raises(Exception) as e:
+    with pytest.raises(ApiError) as e:
         recreation.access(pkg_b)
-    assert getattr(e.value, "code", None) == "isolation_unavailable"
+    assert e.value.code == "isolation_unavailable"
     monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("linux", "linux_bwrap", True, True, "test"))
     monkeypatch.setattr(recreation.shutil, "which", lambda name: "/usr/bin/" + name)
     assert Path(a["path"]) in recreation.access(pkg_b).hidden

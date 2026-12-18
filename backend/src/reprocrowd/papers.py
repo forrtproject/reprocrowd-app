@@ -125,8 +125,8 @@ def result(pkg: Package) -> TrackResult:
     if m.get("report") is None or existing(report.REPORT) is None:
         reason = "there is no report yet"
     else:
-        reason = _edited(pkg, m)
         try:
+            reason = _edited(pkg, m)
             report.recorded(pkg)
         except ApiError as e:
             reason = reason or e.message
@@ -191,26 +191,38 @@ def create(root: Path, identifier: Identifier | None, fetch_metadata: bool = Fal
     root = root.expanduser().resolve()
     if not settings().path_allowed(root):
         raise ApiError(403, "path_not_allowed", f"{root} is outside the configured allowed_roots")
-    with _create_lock:
+    registry = Registry()
+    made: list[Package] = []
+    ours: list[Path] = []  # what this call creates (track folders, paper.json); only these are removed on failure
+
+    def rollback() -> None:
+        for pkg in made:
+            registry.remove(pkg.id)
+        for p in ours:
+            shutil.rmtree(p, ignore_errors=True) if p.is_dir() else p.unlink(missing_ok=True)
+
+    with _create_lock:  # the check, both packages and paper.json; not the network calls below
         if (root / FILE).exists():
             raise conflict("paper_exists", f"{root} is already a paper folder")
         if root.exists() and (not root.is_dir() or any(root.iterdir())):
             raise conflict("folder_not_empty", f"{root} exists and is not empty")
-        registry = Registry()
-        made: list[Package] = []
         try:
             for track in TRACKS:  # 34 + len("-original-code") = 48, the longest id slug() keeps
+                if (root / track).exists():
+                    raise conflict("folder_not_empty", f"{root / track} appeared while the paper folder was being made")
+                ours.append(root / track)
                 made.append(registry.create(root / track, identifier, track=track, pid=f"{slug(root.name, 34)}-{track.replace('_', '-')}"))
+            ours.append(root / FILE)
             atomic_write(root / FILE, dump_json(PaperFile(identifier=identifier, created_at=now(), packages={t: t for t in TRACKS})))
-            if fetch_metadata:
-                for pkg in made:
-                    metadata.fetch(pkg, None, overwrite=False)
         except BaseException:
+            rollback()
+            raise
+    if fetch_metadata:  # paper.json exists now, so no other paper can be made here while OpenAlex answers
+        try:
             for pkg in made:
-                registry.remove(pkg.id)
-            # The folder was empty, so whatever is in it now (a package half made by a failed create included) is this call's.
-            (root / FILE).unlink(missing_ok=True)
-            for track in TRACKS:
-                shutil.rmtree(root / track, ignore_errors=True)
+                metadata.fetch(pkg, None, overwrite=False)
+        except BaseException:
+            with _create_lock:
+                rollback()
             raise
     return summary(root)

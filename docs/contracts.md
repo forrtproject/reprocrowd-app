@@ -42,7 +42,7 @@ A paper folder holds one paper's two packages side by side. `POST /papers` (`rc 
   - `--allow-execution` is consent for this request only, as with `rc automation`.
 
   The command prints a JSON list with one entry per paper; a paper that cannot be read is reported in its entry, and the remaining papers still run. Exit codes: 0 when everything is completed or current; 3 when something paused (`problem.code`, `problem.hint`); 1 when something failed; 2 when the service is unreachable. The command adds no coordinator of its own: pauses, consent and reuse are the automated workflow's.
-- **Isolation.** The Track A sibling holds the authors' code, so Track B in a paper folder needs a working OS sandbox (`macos_sandbox_exec` or `linux_bwrap`). The mask hides every other folder `paper.json` lists, registered or not, as it hides other registered projects. Without a sandbox, Track B pauses with `isolation_unavailable`. Windows therefore runs paper folders' Track B only by hand, in a separate project.
+- **Isolation.** The Track A sibling holds the authors' code, so Track B in a paper folder needs a working OS sandbox (`macos_sandbox_exec` or `linux_bwrap`). The mask hides every other folder `paper.json` lists, registered or not, as it hides other registered projects. Without a sandbox, Track B pauses with `isolation_unavailable`. On Windows, recreate such a paper by hand in a separate Track B project, outside any paper folder, while no other project is registered (unregister the paper's packages with `rc package rm` first; their files stay).
 
 ## Printed values and comparison
 
