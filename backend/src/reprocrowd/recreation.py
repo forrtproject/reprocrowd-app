@@ -134,6 +134,16 @@ class Access:
         return [*cmd, "--chdir", str(root), "--", *argv]
 
 
+def _paper_siblings(root: Path) -> list[Path]:
+    from . import papers  # papers reads reports, which import this module's callers
+
+    paper = papers.read(root.parent)
+    if paper is None:
+        return []
+    folders = (paper.folder(root.parent, track) for track in paper.packages)
+    return [f.resolve() for f in folders if f is not None and f.is_dir() and f.resolve() != root]
+
+
 def access(pkg: Package) -> Access:
     m = pkg.load()
     if m.reprocrowd.track == "original_code":
@@ -157,9 +167,12 @@ def access(pkg: Package) -> Access:
             raise conflict("package_invalid", "Recreation cannot use linked inputs. Import a regular copy instead.")
         if p.is_file() and p not in visible:
             excluded = True
+    # The other folders of a paper folder (Track A's holds the authors' code), registered or not.
+    siblings = _paper_siblings(root)
     cap = sandbox.probe_sandbox()
     program = {"macos_sandbox_exec": "sandbox-exec", "linux_bwrap": "bwrap"}.get(cap.backend)
     if cap.available and program and shutil.which(program):
+        hidden.extend(p for p in siblings if p not in hidden)
         # A separate registered package (e.g. Track A for the same paper)
         # must not become a back door to the authors' scripts.
         for other in Registry().list():
@@ -177,8 +190,9 @@ def access(pkg: Package) -> Access:
         excluded = True
     if (root / ".git").exists() and not excluded:
         excluded = not gitrepo.only_current_inputs(pkg, visible)
-    if any(other.root.resolve() != root and other.root.is_dir() for other in Registry().list()):
-        raise conflict("isolation_unavailable", "Other registered projects cannot be isolated. Enable the OS sandbox.")
+    if siblings or any(other.root.resolve() != root and other.root.is_dir() for other in Registry().list()):
+        raise conflict("isolation_unavailable", "Other registered projects, or the other track of this paper folder, cannot be isolated. "
+                       "Enable the OS sandbox.")
     if excluded:
         raise conflict("isolation_unavailable", "Track B cannot isolate excluded files on this system. "
                        "Use a fresh project with only the paper and data, or enable the OS sandbox.")

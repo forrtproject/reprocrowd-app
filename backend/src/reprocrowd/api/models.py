@@ -84,6 +84,12 @@ class PackageCreate(Req):
     adopt: bool = Field(default=False, description="register a folder that already contains a package")
 
 
+class PaperCreate(Req):
+    path: str = Field(description="paper folder on the service's machine; created if missing, must be empty")
+    identifier: str | None = Field(default=None, description="DOI, OpenAlex id (W…), pmid:…, or pmcid:…, recorded in paper.json and both packages")
+    fetch_metadata: bool = Field(default=False, description="query OpenAlex with the identifier right away, for both packages")
+
+
 class PackageSummary(BaseModel):
     track: Literal["recreation", "original_code"] | None = None
     id: str

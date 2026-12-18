@@ -59,7 +59,7 @@ from .schemas.interpretation import (
     ScopeNote,
 )
 from .schemas.manifest import OtherMeta
-from .schemas.original_code import PackageVerdict
+from .schemas.original_code import PackageVerdict, ProvisionalVerdict
 from .scripts import current_template
 
 FILE = "interpretation.json"
@@ -89,10 +89,25 @@ def _comparison_digest(cmp: Comparison | None) -> str | None:
     return canonical_sha256(cmp.model_dump(mode="json", exclude={"basis"}))
 
 
-def _verdict_digest(v: PackageVerdict | None) -> str | None:
+def machine_verdict(pkg: Package, v: PackageVerdict | None) -> ProvisionalVerdict | None:
+    """The machine-generated verdict the report leads with (provisional.json, recorded with the report on the same basis as ``v``)
+    while some claim rests on a model's work no person has reviewed; None otherwise. The assessment reads that verdict, as the
+    report does, and the certified one as its caveat."""
+    if v is None or not pkg.path(verdict.PROVISIONAL_FILE).is_file():
+        return None
+    try:
+        p = ProvisionalVerdict.model_validate(pkg.read_json(verdict.PROVISIONAL_FILE))
+    except ValueError:
+        return None
+    return p if p.machine_confirmed and verdict.same_basis(p.basis, v.basis) else None
+
+
+def _verdict_digest(v: PackageVerdict | None, p: ProvisionalVerdict | None = None) -> str | None:
     if v is None:
         return None
-    return canonical_sha256(v.model_dump(mode="json", exclude={"basis"}))
+    if p is None:
+        return canonical_sha256(v.model_dump(mode="json", exclude={"basis"}))
+    return canonical_sha256({"verdict": v.model_dump(mode="json", exclude={"basis"}), "machine": p.model_dump(mode="json", exclude={"basis"})})
 
 
 def _recorded_inputs(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None) -> tuple[Comparison | None, PackageVerdict | None]:
@@ -133,7 +148,7 @@ def basis(pkg: Package, cmp: Comparison | None = None, v: PackageVerdict | None 
         results_schema_sha256=evidence.digest(pkg, "results_schema.json"),
         results_sha256=evidence.digest(pkg, RESULTS),
         comparison_content_sha256=_comparison_digest(cmp),
-        verdict_content_sha256=_verdict_digest(v),
+        verdict_content_sha256=_verdict_digest(v, machine_verdict(pkg, v)),
         original_code_sha256=evidence.digest(pkg, original_code.FILE) if m.reprocrowd.track == "original_code" else None,
         attestations_sha256=evidence.digest(pkg, attestations.FILE) if m.reprocrowd.track == "original_code" else None,
         run_job_id=run.id if run else None,
@@ -383,8 +398,9 @@ def _clip_fields(fields: list[_Field], spans: list[tuple[int, int, int]], offset
             if start + offset < hi and end + offset > lo]
 
 
-def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict | None) -> tuple[str, list[_Field]]:
-    """Render once, recording the position and source of each field and cell."""
+def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict | ProvisionalVerdict | None) -> tuple[str, list[_Field]]:
+    """Render once, recording the position and source of each field and cell. ``v``: the verdict the report leads with (the
+    machine-generated one, whose claims say whose work they rest on, or the certified one)."""
     cmp_by_id = {r.target: r for r in cmp.rows} if cmp else {}
     claim_by_id = {c.target_id: c for c in v.claims} if v else {}
     chunks: list[str] = []
@@ -412,6 +428,8 @@ def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict
                 v_str += f" blocker={c.blocker_code}"
             if c.provenance:
                 v_str += f" prov={c.provenance}"
+            if getattr(c, "confirmation", None):
+                v_str += f" rests_on={c.confirmation}"
             parts.append(("verdict", v_str))
         if r:
             parts += [("comparison", f"cmp={r.status}"), ("comparison", f"expected={r.expected_text!r}"), ("comparison", f"reproduced={r.reproduced_text!r}")]
@@ -470,6 +488,9 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
         sources.append("comparison.json")
     if v is not None and pkg.path(verdict.FILE).is_file():
         sources.append(verdict.FILE)
+    p = machine_verdict(pkg, v)
+    if p is not None:
+        sources.append(verdict.PROVISIONAL_FILE)
 
     targets = frozen_targets(pkg)
     sections: list[str] = []
@@ -511,9 +532,18 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
     # 2. Deterministic summaries
     det_lines: list[str] = []
     cmp_lines: list[str] = []
-    if v is not None:
+    if p is not None:
+        det_lines.append(f"- Track A verdict status (machine-generated, the verdict the report leads with): `{p.package_status}` — {p.reason}")
+        det_lines.append(f"- It counts a model's work that no person has reviewed: {p.machine_confirmed} of {p.total_targets} claims rest on it "
+                         f"({len(p.machine_mappings)} model-written mappings, {len(p.machine_blockers)} suggested blockers), {p.person_confirmed} on a person's work. "
+                         f"Claim counts: {json.dumps(p.counts)}")
+        det_lines.append(f"- Certified verdict (counts only what a person reviewed): `{v.package_status}`. Describe the results by the "
+                         "machine-generated verdict and its claim statuses below; the certified verdict only says that no person has reviewed them yet.")
+        det_lines.append(f"- Verdict policy: `{v.policy}`, total frozen targets: {v.total_targets}")
+    elif v is not None:
         det_lines.append(f"- Track A verdict status: `{v.package_status}` — {v.reason}")
         det_lines.append(f"- Verdict policy: `{v.policy}`, total frozen targets: {v.total_targets}, claim counts: {json.dumps(v.counts)}")
+    if v is not None:
         if v.disabled_targets:
             det_lines.append(f"- Disabled targets (excluded from denominator): {', '.join(v.disabled_targets)}")
         if v.provenance_counts:
@@ -626,7 +656,7 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
                 priority_ids.add(c.target_id)
 
     # 4. Target-by-target comparison / verdict table
-    raw_rows, fields = _format_target_rows(targets, cmp, v)
+    raw_rows, fields = _format_target_rows(targets, cmp, p or v)
     rows, row_spans = excerpt(raw_rows, _TARGETS_BUDGET, "target rows")
     heading = "### Targets, comparison, and verdict details\n"
     row_offset = offset + len(heading)
@@ -809,7 +839,7 @@ def _validate_references(pkg: Package, out: InterpretationLlmOutput, valid_targe
     return errors
 
 
-def _deterministic_status_map(cmp: Comparison | None, v: PackageVerdict | None) -> dict[str, str]:
+def _deterministic_status_map(cmp: Comparison | None, v: PackageVerdict | ProvisionalVerdict | None) -> dict[str, str]:
     cmp_status = {r.target: r.status for r in cmp.rows} if cmp else {}
     if v is not None:
         out: dict[str, str] = {}
@@ -957,7 +987,7 @@ def generate(pkg: Package, *, instructions: str = "", prompt: str | None = None,
     if ref_errors:
         raise llm.output_invalid(call, "references", ref_errors)
 
-    status_map = _deterministic_status_map(cmp, v)
+    status_map = _deterministic_status_map(cmp, machine_verdict(pkg, v) or v)  # as the report shows them
 
     def stored(cls, item, statuses: bool = True):
         tids = _dedup(item.target_ids)

@@ -1,0 +1,233 @@
+"""A paper folder: one paper's Track A (original code) and Track B (recreation) packages, side by side.
+
+    <paper>/paper.json        which sub-folder holds which track (this module's PaperFile)
+    <paper>/original_code/    an ordinary Track A package
+    <paper>/recreation/       an ordinary Track B package
+
+The paper folder is not a package, and each package stays an ordinary, separately registered package with its own
+manifest, targets, runs, report and archive. ``paper.json`` is the only link: packages are never paired by their DOI.
+``other_track(pkg)`` gives the other track's package for the same paper and whether its recorded result is current;
+reports use it to show both tracks. Nothing here changes either package.
+"""
+from __future__ import annotations
+
+import logging
+import shutil
+import threading
+from datetime import datetime
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from . import descriptive, metadata, report, verdict
+from .config import settings
+from .errors import ApiError, conflict, not_found
+from .package import MANIFEST, Package, Registry, Track, atomic_write, dump_json, sha256_file, slug
+from .schemas.common import Identifier, now
+from .schemas.manifest import unsafe_parts
+
+log = logging.getLogger("reprocrowd.papers")
+FILE = "paper.json"
+_create_lock = threading.Lock()  # one paper folder is created at a time, so a rollback never removes another request's folders
+TRACKS: tuple[Track, ...] = ("original_code", "recreation")
+OTHER: dict[str, Track] = {"original_code": "recreation", "recreation": "original_code"}
+
+
+class PaperFile(BaseModel):
+    """``paper.json`` in a paper folder."""
+
+    model_config = {"extra": "forbid"}
+
+    schema_version: Literal["1"] = "1"
+    identifier: Identifier | None = None
+    created_at: datetime
+    packages: dict[Track, str] = Field(description="track → the sub-folder (one path component) that holds its package",
+                                       min_length=1)
+
+    def folder(self, root: Path, track: str) -> Path | None:
+        name = self.packages.get(track)  # type: ignore[call-overload]
+        if not name or name == "." or "/" in name or "\\" in name or unsafe_parts([name]):
+            return None
+        return root / name
+
+
+class TrackResult(BaseModel):
+    """One track's package of a paper and the result it records. Paths are absolute and given only for files that exist."""
+
+    id: str = Field(description="registered package id")
+    path: str = Field(description="package folder")
+    track: Track
+    current: bool = Field(description="the recorded result (comparison.json, and for Track A verdict.json and provisional.json) is what the "
+                                      "package gives now: the checks archiving makes (report.recorded) pass")
+    stale_reason: str | None = Field(default=None, description="why it is not current (no report yet, a newer run, changed inputs …)")
+    report: str | None = Field(default=None, description="report.html")
+    comparison: str | None = Field(default=None, description="comparison.json (absent from a blocked Track A package, which has no results)")
+    verdict: str | None = Field(default=None, description="Track A: verdict.json")
+    provisional: str | None = Field(default=None, description="Track A: provisional.json (the preliminary, machine-confirmed verdict)")
+    descriptive: str | None = Field(default=None, description="Track A: descriptive.json, only while present and current (advisory)")
+
+
+class PaperSummary(BaseModel):
+    path: str = Field(description="paper folder")
+    identifier: Identifier | None = None
+    packages: dict[Track, TrackResult | None] = Field(description="track → its package; null when its folder holds no registered package of that track")
+
+
+def read(root: Path) -> PaperFile | None:
+    """The paper.json of a folder, or None if there is none or it can't be read."""
+    try:
+        return PaperFile.model_validate_json((root / FILE).read_bytes())
+    except (OSError, ValueError):
+        return None
+
+
+def _registered(root: Path) -> Package | None:
+    root = root.resolve()
+    return next((p for p in Registry().list() if p.root.resolve() == root), None)
+
+
+def _track_package(paper: PaperFile, paper_root: Path, track: str) -> Package | None:
+    """The registered package the paper lists for this track, if it is one of that track."""
+    folder = paper.folder(paper_root, track)
+    if folder is None or not (folder / MANIFEST).is_file():
+        return None
+    pkg = _registered(folder)
+    try:
+        return pkg if pkg is not None and pkg.load().reprocrowd.track == track else None
+    except (ApiError, OSError, ValueError):
+        return None
+
+
+def _edited(pkg: Package, m) -> str | None:
+    """A recorded file that isn't the one the report registered (edited or removed since)."""
+    recorded = {r.path: r for r in m.resources}
+    for rel in (report.COMPARISON, verdict.FILE, verdict.PROVISIONAL_FILE):
+        p = pkg.path(rel)
+        r = recorded.get(rel)
+        if p.is_file() != (r is not None) or (r is not None and r.hash != f"sha256:{sha256_file(p)}"):
+            return f"{rel} changed since the report; regenerate the report"
+    return None
+
+
+def result(pkg: Package) -> TrackResult:
+    """What a package records now. Read-only; never raises for a stale or incomplete package."""
+    m = pkg.load()
+    track = m.reprocrowd.track
+    if track not in TRACKS:
+        raise conflict("track_mismatch", f"{pkg.id} has no track")
+
+    def existing(rel: str) -> str | None:
+        p = pkg.path(rel)
+        return str(p) if p.is_file() else None
+
+    reason = None
+    if m.get("report") is None or existing(report.REPORT) is None:
+        reason = "there is no report yet"
+    else:
+        try:
+            reason = _edited(pkg, m)
+            report.recorded(pkg)
+        except ApiError as e:
+            reason = reason or e.message
+        except Exception as e:  # a lookup never fails because of the package it looks at
+            log.warning("recorded result of %s unreadable", pkg.id, exc_info=True)
+            reason = reason or f"the recorded result can't be read ({e})"
+    desc = None
+    if track == "original_code" and existing(descriptive.FILE):
+        try:
+            stale, _ = descriptive.staleness(pkg)
+        except Exception:
+            log.warning("descriptive check of %s unreadable", pkg.id, exc_info=True)
+            stale = True
+        desc = None if stale else existing(descriptive.FILE)
+    return TrackResult(id=pkg.id, path=str(pkg.root), track=track, current=reason is None, stale_reason=reason,
+                       report=existing(report.REPORT), comparison=existing(report.COMPARISON),
+                       verdict=existing(verdict.FILE) if track == "original_code" else None,
+                       provisional=existing(verdict.PROVISIONAL_FILE) if track == "original_code" else None, descriptive=desc)
+
+
+def other_track(pkg: Package) -> TrackResult | None:
+    """The other track's package for the same paper, with its current result; None when the package isn't in a paper folder
+    (``paper.json`` in its parent folder, listing it for its own track), the paper lists no other track, or that folder holds
+    no registered package of the other track. Packages without a track are never paired."""
+    try:
+        track = pkg.load().reprocrowd.track
+    except (ApiError, OSError, ValueError):
+        return None
+    if track not in TRACKS:
+        return None
+    pkg_root = pkg.root.resolve()
+    paper_root = pkg_root.parent
+    paper = read(paper_root)
+    folder = paper.folder(paper_root, track) if paper is not None else None
+    if paper is None or folder is None or folder.resolve() != pkg_root:
+        return None
+    other = _track_package(paper, paper_root, OTHER[track])
+    try:
+        return result(other) if other is not None else None
+    except (ApiError, OSError, ValueError):  # removed or broken since it was found
+        return None
+
+
+def summary(root: Path) -> PaperSummary:
+    root = root.expanduser().resolve()
+    paper = read(root)
+    if paper is None:
+        if (root / FILE).exists():
+            raise conflict("paper_invalid", f"{root / FILE} can't be read; fix or remove it")
+        raise not_found("paper", str(root / FILE))
+    packages: dict[Track, TrackResult | None] = {}
+    for track in TRACKS:
+        p = _track_package(paper, root, track)
+        packages[track] = result(p) if p is not None else None
+    return PaperSummary(path=str(root), identifier=paper.identifier, packages=packages)
+
+
+def create(root: Path, identifier: Identifier | None, fetch_metadata: bool = False) -> PaperSummary:
+    """A new paper folder with paper.json and an empty, registered package per track (ids ``<slug of folder>-original-code``
+    and ``<slug of folder>-recreation``, the slug cut to 34 characters). Refused unless the folder is new or empty; if a
+    package or paper.json can't be made, what this call made is unregistered and removed again. A failed metadata fetch keeps
+    the paper (its error names the packages to fetch the metadata for)."""
+    root = root.expanduser().resolve()
+    if not settings().path_allowed(root):
+        raise ApiError(403, "path_not_allowed", f"{root} is outside the configured allowed_roots")
+    registry = Registry()
+    made: list[Package] = []
+    ours: list[Path] = []  # what this call creates (track folders, paper.json); only these are removed on failure
+
+    def rollback() -> None:  # before paper.json exists: the packages were created a moment ago, under the lock
+        for pkg in made:
+            try:
+                registry.remove(pkg.id)
+            except ApiError:
+                pass  # unregistered meanwhile
+        for p in ours:
+            shutil.rmtree(p, ignore_errors=True) if p.is_dir() else p.unlink(missing_ok=True)
+
+    with _create_lock:  # the check, both packages and paper.json; not the network calls below
+        if (root / FILE).exists():
+            raise conflict("paper_exists", f"{root} is already a paper folder")
+        if root.exists() and (not root.is_dir() or any(root.iterdir())):
+            raise conflict("folder_not_empty", f"{root} exists and is not empty")
+        try:
+            for track in TRACKS:  # 34 + len("-original-code") = 48, the longest id slug() keeps
+                if (root / track).exists():
+                    raise conflict("folder_not_empty", f"{root / track} appeared while the paper folder was being made")
+                ours.append(root / track)
+                made.append(registry.create(root / track, identifier, track=track, pid=f"{slug(root.name, 34)}-{track.replace('_', '-')}"))
+            ours.append(root / FILE)
+            atomic_write(root / FILE, dump_json(PaperFile(identifier=identifier, created_at=now(), packages={t: t for t in TRACKS})))
+        except BaseException:
+            rollback()
+            raise
+    if fetch_metadata:
+        # The paper exists and its packages may already be in use, so a failed fetch removes nothing: it says how to retry.
+        for pkg in made:
+            try:
+                metadata.fetch(pkg, None, overwrite=False)
+            except ApiError as e:
+                retry = "; ".join(f"rc metadata fetch {p.id}" for p in made)
+                raise ApiError(e.status, e.code, f"{e.message}. The paper folder {root} was created without metadata; fetch it with {retry}",
+                               {"paper": str(root), "packages": [p.id for p in made]}) from e
+    return summary(root)
