@@ -112,6 +112,7 @@ class Prepared:
         descriptive_mod.require_current(pkg)
         path = archive_path(pkg)
         self.archive = publication_archive.manifest(pkg, path)
+        publication_archive.require_comparison_matches(pkg, path, self.archive)  # the counts described are the ZIP's
         if local_only:
             return
         work = (looked_up or Prepared.lookup(pkg))[1]
