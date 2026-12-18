@@ -544,7 +544,9 @@ def run(argv: list[str], *, input: Any = None, timeout: float | None = None, che
     finally:
         try:
             kill_process_tree(proc, grace_s=0)
-        except Exception:  # communicate's own outcome (or error) is what the caller needs
+        except ProcessTreeTerminationError:
+            raise  # the child may have survived: never hide that
+        except Exception:  # a slow exit after the job ended: communicate's own outcome is what the caller needs
             log.exception("could not end the Job Object of %s", proc.pid)
     if check and proc.returncode:
         raise subprocess.CalledProcessError(proc.returncode, argv, out, err)
@@ -595,7 +597,9 @@ def communicate(proc: subprocess.Popen, input: Any = None, *, timeout: float | N
                 outcome = "timeout"
     try:
         kill_process_tree(proc, grace_s=0)
-    except Exception:  # the outcome stands; the reader below still collects what was written
+    except ProcessTreeTerminationError:
+        raise  # the child may have survived: never hide that
+    except Exception:  # a slow exit after the job ended: the outcome stands; the reader still collects the output
         log.exception("could not end the Job Object of %s", proc.pid)
     reader.join(30)
     if reader.is_alive():
