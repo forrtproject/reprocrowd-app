@@ -771,12 +771,22 @@ def test_detect_git_link_edges():
     got = [(l.repo, l.source, bool(l.unsupported)) for l in acquire.detect(text)]
     assert got == [
         ("github", "owner/repo", False), ("github", "owner/repo/tree/main/code", False), ("github", "owner/repo/tree/main/a.R", False),
-        ("github", "owner/repo/tree/main~", True), ("github", "owner/repo/tree/main(", True),  # read as far as main: reported
+        ("github", "owner/repo/tree/main~1", True), ("github", "owner/repo/tree/main/(appendix)/x.csv", True),  # reported
         ("github", "owner/repo/commit/abcdef1", False),
         ("gitlab", "owner/repo/tree/main/s", False), ("gitlab", "owner/repo/releases/v1.0/downloads/data.zip", True),
     ]
     assert [l.url for l in acquire.detect(text)][3:5] == [
         "https://github.com/owner/repo/tree/main~1", "https://github.com/owner/repo/tree/main/(appendix)/x.csv"]
+    # ordinary endings: tags, typographic quotes and dashes, brackets; a cut-short link's URL loses closing punctuation
+    ends = ("<p>https://github.com/owner/repo/tree/main</p> “https://github.com/owner/repo/tree/dev” "
+            "https://github.com/owner/repo/tree/v1—see (https://github.com/owner/repo/tree/v2). https://github.com/owner/repo/tree/v3’s")
+    assert [(l.source, bool(l.unsupported)) for l in acquire.detect(ends)] == [
+        (f"owner/repo/tree/{r}", False) for r in ("main", "dev", "v1", "v2", "v3")]
+    cut = ("[a](https://github.com/owner/repo/tree/main/(s1)/a.csv). https://github.com/owner/repo/tree/main/(s2)/b.csv "
+           "https://github.com/owner/repo/tree/(v1) https://github.com/owner/repo/blob/[draft]/a.R")
+    assert [(l.url, bool(l.unsupported)) for l in acquire.detect(cut)] == [
+        ("https://github.com/owner/repo/tree/main/(s1)/a.csv", True), ("https://github.com/owner/repo/tree/main/(s2)/b.csv", True),
+        ("https://github.com/owner/repo/tree/(v1)", True), ("https://github.com/owner/repo/blob/[draft]/a.R", True)]
 
 
 @respx.mock
@@ -804,6 +814,14 @@ def test_github_commit_url_fetches_that_commit(tmp_path):
     with pytest.raises(ApiError, match="no commit") as e:
         acquire.fetch(_make_pkg(tmp_path / "2"), acquire.detect(f"https://github.com/owner/repo/commit/{SHA_C}")[0])
     assert e.value.code == "acquire_not_found"
+
+
+@respx.mock
+def test_upper_case_commit_in_a_tree_link(tmp_path):
+    respx.get(f"{GH}/commits/{SHA_B}").mock(return_value=httpx.Response(200, json={"sha": SHA_B}))
+    _gh_tree(SHA_B, ["code/run.py"])
+    res = acquire.fetch(_make_pkg(tmp_path), _gh_link(f"{SHA_B.upper()}/code"))
+    assert (res[0].reprocrowd.origin.ref, res[0].reprocrowd.origin.commit) == (SHA_B, SHA_B)
 
 
 @respx.mock

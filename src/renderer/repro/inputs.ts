@@ -105,7 +105,7 @@ function fetchDialog(p: AcquirePreview): Promise<FetchChoice | null> {
     }).join("");
     const unknown = fresh.filter((f) => f.size === null).length;
     const bigStart = fresh.filter(large).length;
-    const found = `Found ${plural(p.links.length, "link")} with ${plural(p.files.length, "file")}`;
+    const found = `Found ${plural(p.links.length, "link")} with ${plural(fresh.length + present, "file")}`;  // a file two links list counts once
     const summary = !p.files.length ? `${found}.`
       : !fresh.length ? `${found}. All of them are already in the package, so there is nothing new to download.`
       : `${found}${present ? `, ${present} already in the package. The ${fresh.length} new ${fresh.length === 1 ? "file takes" : "files take"}` : ","} <b>${sizeText(p.total_bytes)}</b> in total${unknown ? ` (plus ${plural(unknown, "file")} of unknown size)` : ""}.
