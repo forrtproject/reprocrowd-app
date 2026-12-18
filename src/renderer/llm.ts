@@ -101,7 +101,9 @@ async function llmDialog(closed: (changed: boolean) => void) {
   let latest = 0; // renders can overlap (Detect again, a saved profile): only the newest fills the dialog
   const render = async (refresh = false) => {
     const mine = ++latest;
-    body.innerHTML = `<p class="waiting muted"><span class="spinner" aria-hidden="true"></span> Looking for Claude Code, Codex, OpenCode, T3 Code and their models…</p>`;
+    // The placeholder only when opening or detecting again; after a save the dialog keeps its content (no collapse and
+    // regrow) until the restarted backend's profiles arrive.
+    if (refresh || !body.hasChildNodes()) body.innerHTML = `<p class="waiting muted"><span class="spinner" aria-hidden="true"></span> Looking for Antigravity, Claude Code, Codex, OpenCode, T3 Code and their models…</p>`;
     let s: State;
     try {
       s = await load(refresh);
