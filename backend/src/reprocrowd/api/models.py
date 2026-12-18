@@ -613,6 +613,21 @@ class InterpretationView(BaseModel):
     stale_reason: str | None = None
 
 
+class InterpretationPrompt(BaseModel):
+    """The prompt saved with the stored interpretive assessment: what was actually sent, not a preview from today's settings."""
+
+    call_id: str = Field(description="the assessment's LLM call (llm-calls/<id>/, local only)")
+    path: str = Field(description="package-relative path of the saved prompt")
+    template: Literal["default", "custom"]
+    instructions: str = Field(description="custom instructions included in the prompt; empty if none")
+    profile: str
+    model: str = Field(description='model passed to the CLI; "" = the CLI default')
+    effort: str
+    argv: list[str]
+    started_at: datetime
+    prompt: str = Field(description="the full prompt sent")
+
+
 class DescriptiveRequest(LlmPassRequest):
     """Parameters for the opt-in Track A descriptive reproducibility check."""
 

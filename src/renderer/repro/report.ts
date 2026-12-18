@@ -4,7 +4,7 @@
 // A GitHub pilot is the lighter, unreviewed alternative: an issue per reproduction, the files of each run in a release.
 import { ApiError, cliModel, DepositPreview, host, LlmModel, LlmModels, modelCompatible, PilotAccount, PilotPreview, PilotRecord, pkg, ZenodoAccount, ZenodoRecord } from "../api";
 import { settingsDialog } from "../settings";
-import type { ArchiveInfo, DescriptiveBudgets, DescriptiveRequest, DescriptiveView, GithubPilot, InterpretationView, Job, LlmProfile, OverallAssessment, PackageSummary, PackageVerdict, PromptPreview, ProvisionalVerdict, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
+import type { ArchiveInfo, DescriptiveBudgets, DescriptiveRequest, DescriptiveView, GithubPilot, InterpretationPrompt, InterpretationView, Job, LlmProfile, OverallAssessment, PackageSummary, PackageVerdict, PromptPreview, ProvisionalVerdict, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
 import { confirmDialog, dataUrl, esc, modal, modelLabel, pilotLabel, showError, showPrompt, sizeText, when } from "../util";
 import { claimCountsHtml, claimsRest, provenanceLabel, verdictBadge } from "./original-code";
 import { packageImage, STATUS_LABEL, tableCellsText } from "./run";
@@ -13,9 +13,15 @@ import type { Step, Wizard } from "./wizard";
 /**
  * The report links its figures relative to the package folder, but the preview is a sandboxed srcdoc frame, where
  * they would resolve against the UI's own address. So the images go into the previewed HTML; report.html stays as is.
+ * The saved prompt of the interpretive assessment (llm-calls/, which the files API doesn't serve) opens from its card instead.
  */
 async function inlineImages(html: string): Promise<string> {
   const doc = new DOMParser().parseFromString(html, "text/html");
+  doc.querySelectorAll<HTMLAnchorElement>('a[href^="llm-calls/"]').forEach((a) => {
+    const note = doc.createElement("b");
+    note.textContent = "View prompt used: use the button in the Interpretive assessment card";
+    a.replaceWith(note);
+  });
   const local = [...doc.images].filter((img) => !/^[a-z][a-z0-9+.-]*:/i.test(img.getAttribute("src") ?? ""));
   await Promise.all(
     local.map(async (img) => {
@@ -270,6 +276,7 @@ export class ReportStep implements Step {
     body.querySelector("#rp-report-show")?.addEventListener("click", () => host.reveal("report.html"));
     body.querySelector("#rp-interp-run")?.addEventListener("click", () => this.interpretationDialog());
     body.querySelector("#rp-interp-show")?.addEventListener("click", () => host.reveal("interpretation.json"));
+    body.querySelector("#rp-interp-prompt")?.addEventListener("click", () => void this.showInterpretationPrompt());
     body.querySelector("#rp-interp-rm")?.addEventListener("click", () => this.removeInterpretation());
     body.querySelector("#rp-desc-run")?.addEventListener("click", () => void this.descriptiveDialog());
     body.querySelector("#rp-desc-show")?.addEventListener("click", () => host.reveal("descriptive.json"));
@@ -338,6 +345,7 @@ export class ReportStep implements Step {
       </div>` : ""}
       <div class="actions">
         <button id="rp-interp-run" ${view?.stale ? `class="primary" ` : ""}${disabled}>${busy ? "Generating…" : it ? "Regenerate interpretation…" : "Generate interpretive assessment…"}</button>
+        ${it ? `<button id="rp-interp-prompt" title="The prompt saved with this assessment, including any custom instructions">View prompt used</button>` : ""}
         ${it || this.interpretationError ? `<button id="rp-interp-show">Show JSON</button><button id="rp-interp-rm" ${busy ? "disabled" : ""}>Remove</button>` : ""}
       </div>
       ${!this.report ? `<p class="hint">Create the deterministic report first.</p>` : ""}
@@ -509,6 +517,29 @@ export class ReportStep implements Step {
       run: (req) => pkg.runDescriptive(req),
       budgets,
     });
+  }
+
+  /** The prompt the stored assessment was made with, as saved with its LLM call: never a preview from today's settings. */
+  private async showInterpretationPrompt() {
+    let p: InterpretationPrompt;
+    try {
+      p = await pkg.interpretationPrompt();
+    } catch (e) {
+      return showError("Showing the prompt used", e);
+    }
+    modal("dlg-wide", `<h3>Prompt used for this interpretive assessment</h3>
+    <p class="hint">Saved on this computer with the assessment's LLM call. It stays out of the shareable ZIP.</p>
+    <div class="kv">
+      <span>Call</span><span><code>${esc(p.call_id)}</code> · ${esc(when(p.started_at))}</span>
+      <span>Profile</span><span>${esc(p.profile)} · model ${esc(p.model || "default")} · effort ${esc(p.effort || "default")}</span>
+      <span>Template</span><span>${p.template === "custom" ? "Custom prompt template" : "Default prompt template"}</span>
+      <span>Instructions</span><span>${p.instructions ? esc(p.instructions) : "None"}</span>
+      <span>File</span><code>${esc(p.path)}</code>
+    </div>
+    <h4>Prompt</h4><textarea class="mono big" readonly>${esc(p.prompt)}</textarea>
+    <form method="dialog"><menu><button id="rp-prompt-reveal" type="button">Show file</button><button class="primary">Close</button></menu></form>`)
+      .querySelector("#rp-prompt-reveal")!
+      .addEventListener("click", () => host.reveal(p.path).catch((e) => showError("Showing the file", e)));
   }
 
   private async removeInterpretation() {

@@ -113,6 +113,8 @@ export interface LlmCall {
   exit_code: number | null;
 }
 /** What a call would send (POST …:preview); nothing was run. */
+/** GET …/interpretation/prompt: the prompt saved with the stored assessment's own LLM call. */
+export interface InterpretationPrompt { call_id: string; path: string; template: "default" | "custom"; instructions: string; profile: string; model: string; effort: string; argv: string[]; started_at: string; prompt: string }
 export interface PromptPreview { available: boolean; output_protocol: string; exec_restriction: "tool_allowlist" | "cli_settings" | "unsupported" | "not_applicable"; timeout_s: number; structured_output: boolean; prompt: string; argv: string[]; profile: string; model: string; effort: string; output_schema?: string | null; env?: Record<string, string> }
 export interface LlmEntry<T> { base: T; edit?: Partial<T> | null; disabled?: boolean }
 export interface LlmRun<T> {
@@ -387,6 +389,7 @@ export interface Interpretation {
     effort: string;
     template: "default" | "custom";
     instructions: string;
+    prompt_sha256?: string | null;
     generated_at: string;
     duration_ms: number;
     sources_consulted: string[];

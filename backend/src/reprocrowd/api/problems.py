@@ -11,6 +11,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "report_stale": (409, "Results or targets changed; regenerate the report and archive"),
     "interpretation_invalid": (409, "interpretation.json can't be read; regenerate or remove it"),
     "doi_changed": (409, "The package's DOI changed while it was being submitted; try again"),
+    "interpretation_prompt_unavailable": (409, "The prompt saved with this interpretive assessment is missing or no longer matches it"),
     "interpretation_changed": (409, "The interpretive assessment was removed or replaced while another was being generated"),
     "descriptive_inputs_missing": (409, "A Track A descriptive check requires readable paper text and at least one readable author script in inputs/"),
     "descriptive_invalid": (409, "descriptive.json can't be read; regenerate or remove it"),

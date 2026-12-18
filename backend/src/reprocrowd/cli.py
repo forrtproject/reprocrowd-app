@@ -1036,6 +1036,17 @@ def interpret_show(pkg: str, as_json: bool = typer.Option(False, "--json", help=
             typer.echo(f"  - {sc['topic']} (impact={sc['impact']})")
 
 
+@interp.command("prompt")
+def interpret_prompt(pkg: str, as_json: bool = typer.Option(False, "--json", help="full JSON response")):
+    """Show the prompt the stored interpretive assessment was made with (saved locally with its LLM call)."""
+    data = call("GET", f"/packages/{pkg}/interpretation/prompt")
+    if as_json:
+        out(data)
+        return
+    typer.echo(f"# {data['path']} · {data['template']} template{' with custom instructions' if data['instructions'] else ''}", err=True)
+    typer.echo(data["prompt"])
+
+
 @interp.command("rm")
 def interpret_rm(pkg: str):
     """Remove interpretation.json and refresh report.html without it."""
