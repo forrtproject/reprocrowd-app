@@ -48,6 +48,8 @@ The harness never matches rows and items by itself.
 
 **Citation reviews** (`reviews.json`, optional). Each review records whether a cited passage or script range supports the judgement. It identifies the citation by paper, row, `paper`/`code`, dimension (or null for the row's own evidence) and 0-based index.
 
+The harness rejects inconsistent inputs instead of guessing. It refuses duplicate papers, duplicate model row ids and citations reviewed twice. It also refuses ratings for dimensions not listed in `dimensions`, and pairings or reviews for papers missing from the reference.
+
 ## Rules
 
 - **Split.** `DEVELOPMENT = {"bloy", "radtke"}`, the two papers #162 reserves. These papers, and any paper with `development_use` recorded, are never part of `held_out` estimates. `development` scores only them. Papers with unavailable or changed materials, papers with no check or pairing, and papers with rows awaiting review are listed as excluded, with the reason.

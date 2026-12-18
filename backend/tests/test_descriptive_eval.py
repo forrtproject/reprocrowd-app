@@ -208,6 +208,22 @@ def test_inputs_are_checked():
         evaluate(reference(REF), pairing(pairs("alpha", ("A1", "D09"))), {"alpha": PRED}, "held_out")
     with pytest.raises(ValueError, match="not in the reference"):
         evaluate(reference(REF), pairing(PAIRS), {"alpha": PRED, "zeta": PRED}, "held_out")
+    with pytest.raises(ValueError, match="duplicate papers"):
+        reference(REF, REF)
+    with pytest.raises(ValueError, match="duplicate papers"):
+        pairing(PAIRS, pairs("alpha", pending=["D01"]))
+    with pytest.raises(ValueError, match="undeclared dimensions"):
+        reference({"paper": "z", "items": [item("Z1", sample=["match"])]})
+    review = {"paper": "alpha", "row": "D01", "kind": "code", "index": 0, "correct": True}
+    with pytest.raises(ValueError, match="more than once"):
+        CitationReviews.model_validate({"reviews": [review, review]})
+    with pytest.raises(ValueError, match="citation reviews for papers not in the reference"):
+        result(reviews=CitationReviews.model_validate({"reviews": [review | {"paper": "alhpa"}]}))
+    with pytest.raises(ValueError, match="pairings for papers not in the reference"):
+        evaluate(reference(REF), pairing(PAIRS, pairs("zeta")), {"alpha": PRED}, "held_out")
+    repeated = check([row("D01", {"test": "consistent"}), row("D01", {"test": "consistent"})])
+    with pytest.raises(ValueError, match="repeats row ids"):
+        evaluate(reference(REF), pairing(pairs("alpha")), {"alpha": repeated}, "held_out")
 
 
 def test_proportion():

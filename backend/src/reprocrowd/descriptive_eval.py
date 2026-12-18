@@ -97,6 +97,21 @@ class Reference(_Input):
     dimensions: list[DescriptiveDimension] = Field(min_length=1, description="dimensions the reference annotated")
     papers: list[ReferencePaper]
 
+    @model_validator(mode="after")
+    def _check(self):
+        _unique_papers(self.papers, "reference")
+        for paper in self.papers:
+            for item in paper.items:
+                if undeclared := set(item.ratings) - set(self.dimensions):
+                    raise ValueError(f"{paper.paper}/{item.id}: ratings for undeclared dimensions {sorted(undeclared)}")
+        return self
+
+
+def _unique_papers(papers: list, where: str) -> None:
+    names = [p.paper for p in papers]
+    if dup := sorted({n for n in names if names.count(n) > 1}):
+        raise ValueError(f"{where}: duplicate papers {dup}")
+
 
 class Pair(_Input):
     reference: str
@@ -113,6 +128,11 @@ class PaperPairing(_Input):
 class Pairing(_Input):
     papers: list[PaperPairing]
 
+    @model_validator(mode="after")
+    def _check(self):
+        _unique_papers(self.papers, "pairing")
+        return self
+
 
 class CitationReview(_Input):
     paper: str
@@ -125,6 +145,13 @@ class CitationReview(_Input):
 
 class CitationReviews(_Input):
     reviews: list[CitationReview]
+
+    @model_validator(mode="after")
+    def _check(self):
+        keys = [(r.paper, r.row, r.kind, r.dimension, r.index) for r in self.reviews]
+        if dup := sorted({k for k in keys if keys.count(k) > 1}, key=str):
+            raise ValueError(f"citation reviewed more than once: {dup}")
+        return self
 
 
 # ---------- counting ----------
@@ -144,6 +171,9 @@ def _key(accepted: set[str]) -> str:
 
 
 def _rows(d: Descriptive) -> dict[str, dict]:
+    ids = [r.id for r in d.reported_analyses] + [c.id for c in d.code_only]
+    if dup := sorted({i for i in ids if ids.count(i) > 1}):
+        raise ValueError(f"descriptive.json repeats row ids {dup}")
     return {r.id: {"status": r.status, "dims": {c.dimension: c.status for c in r.dimensions}} for r in d.reported_analyses}
 
 
@@ -287,6 +317,10 @@ def evaluate(reference: Reference, pairing: Pairing, predictions: dict[str, Desc
     unknown = set(predictions) - {r.paper for r in reference.papers}
     if unknown:
         raise ValueError(f"predictions for papers not in the reference: {', '.join(sorted(unknown))}")
+    if unscored := sorted({r.paper for r in (reviews.reviews if reviews else [])} - set(scored) - set(excluded)):
+        raise ValueError(f"citation reviews for papers not in the reference: {', '.join(unscored)}")
+    if unknown_pairing := sorted(set(pairs) - {r.paper for r in reference.papers}):
+        raise ValueError(f"pairings for papers not in the reference: {', '.join(unknown_pairing)}")
 
     pooled = {"counts": Counter(), "in_code": Counter(), "matrices": {d: Counter() for d in dims}}
     for raw in scored.values():
