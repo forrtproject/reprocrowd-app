@@ -327,8 +327,10 @@ def not_produced_text(absent: int, cells: int) -> str:
 
 def _absent_table(t: Target, base: dict, st: CompareSettings, table_layout: TableCellsSelector | None) -> CompareRow:
     """A table the output doesn't give: its numeric cells count as missing, as in an empty table, so leaving a table out can't
-    raise the cell match rate. Cells the mapping declares not produced stay out of the total, as for a table that is there."""
-    cells, _, total = _compare_table(t.expected, [], st, table_layout)
+    raise the cell match rate. Every printed number counts, a standard error "(0.07)" included, as it would if the output gave it
+    in parentheses; cells the mapping declares not produced stay out of the total, as for a table that is there."""
+    cells, _, _ = _compare_table(t.expected, [], st, table_layout)
+    total = sum(c.status != "not_produced" and prints_number(c.expected) for row in cells for c in row)
     absent = sum(c.status == "not_produced" and prints_number(c.expected) for row in cells for c in row)
     text = f"Not in the output: 0/{total} numeric cells match" + (f"; {not_produced_text(absent, total + absent)}" if absent else "")
     return CompareRow(**base, status="missing", reproduced_text=text, matched=0, total=total,

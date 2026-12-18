@@ -164,6 +164,14 @@ def test_a_missing_table_keeps_cells_the_code_doesnt_produce_apart():
     assert (blank.total, blank.reproduced_text) == (None, "No reported cells to compare")  # nothing printed, nothing to count
 
 
+def test_a_missing_table_counts_a_parenthesized_number():
+    t = Target.model_validate({"id": "T001", **table_target(expected=[["", "M1"], ["b", "0.53"], ["", "(0.07)"], ["Model", "(1)"]])})
+    row = compare_one(t, None)
+    assert (row.status, row.matched, row.total) == ("missing", 0, 2)  # the standard error counts, the label "(1)" doesn't
+    present = compare_one(t, OutputResult(id="T001", table=[["", "M1"], ["b", 0.53], ["", "(0.068)"], ["Model", "(1)"]]))
+    assert (present.matched, present.total) == (2, 2)  # the same denominator as when the table is there
+
+
 def compare_one(t, out):
     return compare_target(t, out, CompareSettings())
 
