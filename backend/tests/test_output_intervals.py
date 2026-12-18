@@ -125,6 +125,10 @@ def test_recreation_interval_through_run_report_and_reload(client, pkg):
     with pytest.raises(ApiError) as e:
         report.recorded_comparison(pkg2)
     assert e.value.code == "report_stale" and "interval" in e.value.message
+    saved["policy"] = saved["basis"]["policy"] = "reprocrowd-compare/8"  # /8 already rejected the script's interval
+    pkg2.path("comparison.json").write_text(json.dumps(saved))
+    report.recorded_comparison(pkg2)
+    saved["policy"] = saved["basis"]["policy"] = "reprocrowd-compare/7"
     # without a declared interval, the earlier policy scored the recreation the same way and the report stands
     results = json.loads(pkg2.path("outputs/results.json").read_text())
     results["results"] = [{k: v for k, v in r.items() if k != "interval"} for r in results["results"]]

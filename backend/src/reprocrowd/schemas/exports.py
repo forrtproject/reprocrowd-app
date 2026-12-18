@@ -72,7 +72,7 @@ class OutputResult(Model):
         "range matches, an equality or approximation agrees when the range contains the paper's printed value and differs "
         "if the ranges only touch at a rounding tie. Other partial overlaps are inconclusive at the printed precision. "
         "Set only by the app for Track A's console and derived values: results a recreation script writes must omit it (an output "
-        "error, and the value is compared as written). See reprocrowd-compare/8 for the separate exploratory tolerance.")
+        "error, and the value is compared as written). The comparison policy in docs/contracts.md describes the separate exploratory tolerance.")
     file: str | None = Field(default=None, description="figure targets: package-relative image path")
     step: str | None = Field(default=None, description="plan step that produced it")
     note: str | None = None
