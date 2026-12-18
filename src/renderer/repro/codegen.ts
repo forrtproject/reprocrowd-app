@@ -3,8 +3,9 @@
 // files are listed (most recently changed first) with the TODO(LLM) markers left.
 import { CLI_LABELS, cliModel, cliOf, host, pkg, modelCompatible, RESTRICTION_LABELS } from "../api";
 import type { LlmModel, LlmModels } from "../api";
-import type { AgentProfile, FileEntry, PromptPreview, ScriptState } from "../types";
+import type { AgentProfile, AttemptsView, FileEntry, PromptPreview, ScriptState } from "../types";
 import { commandLine, esc, modal, showError, showPrompt, sizeText, when } from "../util";
+import { openRevisionDialog, stageHtml, summaryHtml } from "./attempts";
 import { appendEvents, JobFollower, statusBadge } from "./jobs";
 import type { Step, Wizard } from "./wizard";
 
@@ -27,13 +28,20 @@ export class CodegenStep implements Step {
   private models?: LlmModels;
   private files: FileEntry[] = [];
   private script?: ScriptState;
+  private attempts?: AttemptsView;
+  /** First attempt only: withhold the expected values from the agent (the default; turning it off is recorded). */
+  private blind = true;
 
   constructor(private w: Wizard) {}
 
   async load() {
     if (!this.profiles.length) this.profiles = await host.service<AgentProfile[]>("/v1/agent-profiles").catch(() => []);
     this.models = await host.llmModels().catch(() => undefined);
-    await Promise.all([this.job.load(), this.loadFiles()]);
+    await Promise.all([this.job.load(), this.loadFiles(), this.loadAttempts()]);
+  }
+
+  private async loadAttempts() {
+    this.attempts = await pkg.attempts().catch(() => undefined);
   }
 
   private async loadFiles() {
@@ -46,7 +54,10 @@ export class CodegenStep implements Step {
     const wasRunning = this.job.running;
     if (this.job.running) await this.job.poll();
     await this.loadFiles();
-    if (wasRunning && !this.job.running) return this.w.render(); // finished: show the result
+    if (wasRunning && !this.job.running) {
+      await this.loadAttempts();
+      return this.w.render(); // finished: show the result
+    }
     this.drawLive();
   }
 
@@ -76,6 +87,8 @@ export class CodegenStep implements Step {
               <label>Model <select id="rp-model" ${running ? "disabled" : ""}><option value="">(profile default)</option></select></label>
               <label class="inline" title="${esc(profile?.exec_tools.join(", ") ?? "")}"><input type="checkbox" id="rp-exec" ${st.allowExec ? "checked" : ""} ${running || unsupported ? "disabled" : ""} /> Allow running the analysis (R, Python, Snakemake)</label>
             </div>
+            ${stageHtml(this.attempts)}
+            ${this.attempts?.stage === "first" ? `<label class="inline" title="Turning blinding off lets the agent read the expected values; the attempt is then recorded as not blinded."><input type="checkbox" id="rp-blind" ${this.blind ? "checked" : ""} ${running ? "disabled" : ""} /> Withhold the expected values (blinded first attempt)</label>` : `<div class="form-row"><button id="rp-revision" type="button" ${running ? "disabled" : ""}>Record revision rationale…</button></div>${summaryHtml(this.attempts?.summary)}`}
             <p class="hint">${unsupported ? "This profile does not support editing-only mode (re-apply its preset in Settings → Backend if it is an older profile). With execution enabled, the agent can edit files and run commands." : profile ? `When unticked: ${RESTRICTION_LABELS[profile.exec_restriction] ?? profile.exec_restriction}.` : ""}${profile?.available === false ? " Executable not found; install it or update the command in Settings → Backend." : ""}</p>
             ${this.models?.needsLogin?.includes(cliOf(profile?.argv) as LlmModel["cli"]) ? `<p class="hint warn-inline">${esc(CLI_LABELS[cliOf(profile?.argv)] ?? cliOf(profile?.argv))} is installed but not signed in. <button id="rp-login" type="button">Log in…</button> <button id="rp-login-check" type="button">Check again</button></p>` : ""}
             ${unsupported && !st.allowExec ? `<button id="rp-allow-exec" type="button">Allow running the analysis</button>` : ""}
@@ -124,6 +137,13 @@ export class CodegenStep implements Step {
     });
     body.querySelector("#rp-login-check")?.addEventListener("click", async () => { this.models = await host.llmModels(true).catch(() => this.models); this.w.render(); });
     body.querySelector("#rp-login")?.addEventListener("click", () => host.cliLogin(cliOf(this.profiles.find((p) => p.name === prof.value)?.argv)).then((m) => this.w.setStatus(m), (e) => this.w.setStatus((e as Error).message, "error")));
+    body.querySelector<HTMLInputElement>("#rp-blind")?.addEventListener("change", (e) => { this.blind = (e.target as HTMLInputElement).checked; });
+    body.querySelector("#rp-revision")?.addEventListener("click", async () => {
+      if (await openRevisionDialog()) {
+        await this.loadAttempts();
+        this.w.render();
+      }
+    });
     body.querySelector("#rp-allow-exec")?.addEventListener("click", () => { st.allowExec = true; this.w.app.save(); this.w.render(); });
     body.querySelector<HTMLInputElement>("#rp-exec")!.addEventListener("change", (e) => {
       st.allowExec = (e.target as HTMLInputElement).checked;
@@ -144,6 +164,7 @@ export class CodegenStep implements Step {
           allow_exec: st.allowExec,
           instructions: body.querySelector<HTMLTextAreaElement>("#rp-instr")!.value.trim(),
           model: st.agentModel ? cliModel(st.agentModel) : undefined,
+          blind: this.blind,
         }),
         st.allowExec ? "none: the agent may run the analysis" : undefined,
       ),
@@ -205,7 +226,7 @@ export class CodegenStep implements Step {
     // One snapshot for the preview, the confirmation and the start, so a toggle meanwhile can't change what runs.
     const allowExec = st.allowExec;
     // The exact command, added environment and restriction come from the backend's preview (the same as Show prompt).
-    const request = { profile: profile?.name, allow_exec: allowExec, instructions: st.agentInstructions, model: cli || undefined };
+    const request = { profile: profile?.name, allow_exec: allowExec, instructions: st.agentInstructions, model: cli || undefined, blind: this.blind };
     let pv: PromptPreview;
     try { pv = await pkg.post<PromptPreview>("/jobs:preview", { type: "codegen", ...request }); } catch (e) { return showError("Preparing the coding agent", e); }
     const env = Object.entries(pv.env ?? {}).map(([k, v]) => `${k}=${v}`).join(" ");
@@ -215,7 +236,8 @@ export class CodegenStep implements Step {
         <div class="kv"><span>Profile</span><span>${esc(pv.profile)} · model ${esc(pv.model || "default")} · effort ${esc(pv.effort || "default")} · timeout ${Math.round(pv.timeout_s / 60)} min</span>
           <span>Command</span><code>${esc(commandLine(pv.argv))}</code>
           ${env ? `<span>Environment</span><code>${esc(env)}</code>` : ""}
-          <span>Execution restriction</span><span>${esc(allowExec ? "none: the agent may run the analysis" : RESTRICTION_LABELS[pv.exec_restriction] ?? pv.exec_restriction)}</span></div>
+          <span>Execution restriction</span><span>${esc(allowExec ? "none: the agent may run the analysis" : RESTRICTION_LABELS[pv.exec_restriction] ?? pv.exec_restriction)}</span>
+          <span>Attempt</span><span>${this.attempts?.stage === "first" ? (this.blind ? "first attempt, blinded: expected values withheld" : "first attempt, not blinded (recorded)") : "informed revision: the comparison has been revealed"}</span></div>
         <form method="dialog"><menu><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Run</button></menu></form>`);
       dlg.addEventListener("close", () => resolve(dlg.returnValue === "ok"));
     });
