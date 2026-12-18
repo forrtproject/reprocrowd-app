@@ -1215,7 +1215,9 @@ def get_attestations(pkg: Pkg):
 
 @api.put("/packages/{pkg}/figures/{target}/attestation", tags=["original-code"], response_model=FigureAttestation, summary="Attest how a reproduced figure compares",
          description="Bound to the latest run, its reproduced figure and the original in `targets/figures/` (if there is one); replaces the target's "
-                     "earlier attestation. The run stays current, but the report has to be created again.",
+                     "earlier attestation. The request names the run and both figures the person reviewed (`expected_original_figure_sha256: null` when "
+                     "they compared with the paper, there being no crop); if any of them differs when saving, even a newer run with identical "
+                     "bytes, it is refused with `attestation_stale`. The run stays current, but the report has to be created again.",
          responses=errors("track_mismatch", "not_found", "not_a_figure_target", "figure_not_reproduced", "attestation_stale", "schema_invalid", "job_running"))
 def put_attestation(pkg: Pkg, target: str, body: M.AttestationCreate):
     return attestations.attest(pkg, target, **body.model_dump())
@@ -1263,7 +1265,7 @@ def list_figures(pkg: Pkg):
 @api.get("/packages/{pkg}/figures/{target}", tags=["report"], response_class=FileResponse, summary="The crop (PNG)", responses=errors("not_found"))
 def get_figure(pkg: Pkg, target: str):
     r = pkg.load().get(f"figure-{target.lower()}")
-    if r is None:
+    if r is None or not pkg.path(r.path).is_file():
         raise not_found("figure crop", target)
     return FileResponse(pkg.path(r.path), media_type="image/png")
 

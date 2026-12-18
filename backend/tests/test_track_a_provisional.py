@@ -2,6 +2,7 @@
 machine-confirmed verdict kept apart from the official one."""
 import io
 import json
+import re
 import zipfile
 
 import pytest
@@ -482,13 +483,17 @@ def test_the_pilot_action_accepts_a_model_mapped_figure_awaiting_attestation(con
     assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
     for attested in (False, True):
         if attested:
-            assert attest(confined, url).status_code == 200
+            assert attest(confined, url, note="same curves").status_code == 200
         official, p = verdict_of(confined, url), confined.get(url + "/verdict/provisional").json()
         assert claim(official)["blocker_code"] == "unconfirmed_mapping"
         # awaiting a person's attestation, the figure isn't the model's to decide: not labelled, though it differs officially
         want = ("verified", "machine") if attested else ("unverifiable_blocked", None)
         assert (claim(p)["status"], claim(p)["confirmation"]) == want, claim(p)
         report(confined, url)
+        html = pkg_a.path("report.html").read_text()
+        # the attestation counts only preliminarily, but the report says who made it and why
+        assert ("attested by LW" in html and "same curves" in html) == attested
+        assert set(re.findall(r'href="#([^"]+)"', html)) <= set(re.findall(r'id="([^"]+)"', html))  # every link inside the report lands
         archived = confined.put(url + "/archive")
         assert archived.status_code in (200, 201), archived.text
         summary, _ = pilot_copy._from_zip(pkg_a.path(archived.json()["path"]).read_bytes())
