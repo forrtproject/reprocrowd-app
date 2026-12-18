@@ -525,6 +525,8 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
 
     scratch = Path(tempfile.mkdtemp(prefix="reprocrowd-run-"))
     clean_env, isolation = _prepare_clean_env(argv, scratch)
+    if Path(argv[0]).name.lower().startswith("python"):
+        clean_env["PATH"] = interpreter_first(jobs.job_env(base=childenv.for_script()).get("PATH"), argv[0])
     if boundary.backend in ("macos_sandbox_exec", "linux_bwrap"):
         libraries = tuple(Path(p) for key in ("R_LIBS", "PYTHONUSERBASE")
                           for p in clean_env.get(key, "").split(os.pathsep) if p)
@@ -693,6 +695,12 @@ def python_runtime(argv: list[str]) -> tuple[list[str], list[Path]]:
     if os.name != "nt" and Path(exe).is_absolute() and Path(exe).is_file():
         return [exe], paths
     return argv, paths
+
+
+def interpreter_first(path: str | None, interpreter: str) -> str:
+    """The search path with the interpreter's own folder first: a script that starts ``python3`` by name gets the same
+    interpreter, not a launcher (macOS's /usr/bin stub) the OS sandbox can't run."""
+    return os.pathsep.join([str(Path(interpreter).parent), *(path or "").split(os.pathsep)]).rstrip(os.pathsep)
 
 
 def find_program(name: str) -> list[str] | None:

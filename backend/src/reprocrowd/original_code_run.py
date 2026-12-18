@@ -22,7 +22,7 @@ from .compare import check_output
 from .config import config_path, settings
 from .errors import conflict
 from .package import Package, atomic_write, dump_json, sha256_file
-from .run import RESULTS, _prepare_clean_env, _preserve_user_libs, _RUNTIME_CACHE_NAMES, _RUNTIME_CACHE_DIRS, classify_failure, find_program, frozen_targets
+from .run import RESULTS, _prepare_clean_env, interpreter_first, _preserve_user_libs, _RUNTIME_CACHE_NAMES, _RUNTIME_CACHE_DIRS, classify_failure, find_program, frozen_targets
 from .schemas.curation import Target
 from .schemas.exports import OutputResult, ReproducedOutput
 from .schemas.jobs import EntrypointRunRecord, Job, JobStatus, RunIsolation, RunResult
@@ -521,6 +521,8 @@ def _run_repeat(
                                        sentinel_path=sentinels / f"{ep.id}.nonce", python_paths=python_paths, python_libs=py_lib, runtime=program,
                                        script_args=ep.args)
             env = _with_r_lib(base | default_env | clean_envs.get(name, {}), attempt.libs) | cmd.env | {"PWD": str(cwd)}
+            if runtime["python3"]:
+                env["PATH"] = interpreter_first(env.get("PATH"), runtime["python3"][0])
             if py_lib:  # for the processes it starts (kernels of notebooks); the Python driver gets it as an argument
                 env["PYTHONPATH"] = os.pathsep.join(p for p in (str(py_lib[0]), env.get("PYTHONPATH", "")) if p)
             if not spec.allow_localhost:

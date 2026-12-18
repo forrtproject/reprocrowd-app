@@ -322,7 +322,7 @@ MAC_PYTHONS = ["/usr/bin/python3", "/Library/Developer/CommandLineTools/usr/bin/
 @pytest.mark.parametrize("launcher", MAC_PYTHONS)
 def test_macos_python_launchers_run_confined(tmp_path, launcher):
     """#177: the xcrun stub, the Command Line Tools' Python and a standalone one all run in the Track B sandbox, print to a
-    job log under the hidden jobs/ folder, and still can't read inputs or the home folder."""
+    job log under the hidden jobs/ folder, start python3 by name, and still can't read inputs or the home folder."""
     from pathlib import Path
     import subprocess
     from reprocrowd import run
@@ -353,6 +353,9 @@ for p in ({str(root / 'inputs/secret.R')!r}, {str(home_secret)!r}):
     except OSError:
         continue
     raise SystemExit("readable: " + p)
+import subprocess
+nested = subprocess.run(["python3", "-c", "print('nested')"], capture_output=True, text=True)
+assert nested.returncode == 0 and nested.stdout.strip() == "nested", nested.stderr
 Path("results.txt").write_text("ok")
 """
     log = root / "jobs/stdout.log"
@@ -361,7 +364,7 @@ Path("results.txt").write_text("ok")
     try:
         with log.open("wb") as out:
             r = subprocess.run(wrapped, cwd=root, stdout=out, stderr=subprocess.STDOUT, timeout=60,
-                               env={"PATH": "/usr/bin:/bin", "HOME": str(scratch), "TMPDIR": str(scratch)})
+                               env={"PATH": run.interpreter_first("/usr/bin:/bin", argv[0]), "HOME": str(scratch), "TMPDIR": str(scratch)})
     finally:
         home_secret.unlink()
     assert r.returncode == 0, log.read_text()
@@ -398,3 +401,33 @@ def test_a_virtual_environment_keeps_its_own_site_packages(tmp_path):
     _, paths = run.python_runtime([str(python)])
     assert venv.resolve() in {p.resolve() for p in paths}
     assert Path(sys.base_prefix).resolve() in {p.resolve() for p in paths}
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="requires live macOS Seatbelt")
+def test_a_virtual_environment_is_importable_when_confined(tmp_path):
+    """Confined reads are limited to granted folders, so the venv's own site-packages must be among them."""
+    import subprocess
+    from pathlib import Path
+    from reprocrowd import run
+    from reprocrowd.recreation import Access
+
+    if not sandbox.probe_sandbox().available:
+        pytest.skip("no OS sandbox on this machine")
+    venv = (tmp_path / "venv").resolve()
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True, timeout=120)
+    python = venv / "bin/python"
+    site = Path(subprocess.run([str(python), "-c", "import site; print(site.getsitepackages()[0])"], capture_output=True,
+                               text=True, check=True).stdout.strip())
+    (site / "rc_venv_probe.py").write_text("VALUE = 7\n")
+    argv, prefixes = run.python_runtime([str(python)])
+    root = (tmp_path / "pkg").resolve()
+    hidden = [root / name for name in ("inputs", ".git", "archive", "jobs", "llm-calls")]
+    for p in hidden:
+        p.mkdir(parents=True)
+    scratch = (tmp_path / "scratch").resolve()
+    scratch.mkdir()
+    wrapped = Access("macos_sandbox_exec", [], hidden).wrap([*argv, "-c", "import rc_venv_probe; print(rc_venv_probe.VALUE)"],
+                                                           scratch=scratch, libraries=tuple(prefixes))
+    r = subprocess.run(wrapped, cwd=root, capture_output=True, text=True, timeout=60,
+                       env={"PATH": "/usr/bin:/bin", "HOME": str(scratch), "TMPDIR": str(scratch)})
+    assert (r.returncode, r.stdout.strip()) == (0, "7"), r.stderr
