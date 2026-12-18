@@ -68,26 +68,37 @@ const run = (file: string, args: string[], timeout: number) =>
 
 const identityFile = () => path.join(userData(), "backend", "pid-identity.json");
 
-/** When a process started and its command line, where both can be read (Linux and Windows); undefined elsewhere or if
- * it is gone. The start time tells a recycled pid apart from the process it once named. */
-async function identity(pid: number): Promise<{ started: string; cmd: string } | undefined> {
+/** When a process started and its command line, where both can be read (Linux and Windows); null if it is gone; undefined
+ * where it can't be told (macOS). Throws if the answer is incomplete (the caller then keeps its record and tries later).
+ * The start time tells a recycled pid apart from the process it once named. */
+async function identity(pid: number): Promise<{ started: string; cmd: string } | null | undefined> {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
   if (process.platform === "linux") {
-    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    let stat: string;
+    try {
+      stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    } catch {
+      return null;
+    }
     const started = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
     return { started, cmd: fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").join(" ") };
   }
-  if (process.platform !== "win32" || !Number.isInteger(pid) || pid <= 0) return undefined;
-  const script = `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { $p.CreationDate.ToUniversalTime().Ticks; $p.CommandLine }`;
-  const [started, ...cmd] = (await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], 15_000)).trim().split(/\r?\n/);
-  return started ? { started: started.trim(), cmd: cmd.join(" ") } : undefined;
+  if (process.platform !== "win32") return undefined;
+  const powershell = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const script = `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { @{ started = "$($p.CreationDate.ToUniversalTime().Ticks)"; cmd = $p.CommandLine } | ConvertTo-Json -Compress }`;
+  const out = (await run(powershell, ["-NoProfile", "-NonInteractive", "-Command", script], 15_000)).trim();
+  if (!out) return null;
+  const { started, cmd } = JSON.parse(out);
+  if (!/^\d+$/.test(String(started)) || typeof cmd !== "string") throw new Error(`incomplete process record for ${pid}`);
+  return { started: String(started), cmd };
 }
 
 /** Note who the backend just started is, so a later start can recognise it if the app is killed. */
-async function rememberIdentity(pid: number, port: number) {
+async function rememberIdentity(pid: number, port: number, kind: string) {
   try {
     const id = await identity(pid);
     if (id && fs.existsSync(pidFile()) && fs.readFileSync(pidFile(), "utf8").trim() === String(pid))
-      fs.writeFileSync(identityFile(), JSON.stringify({ pid, port, started: id.started }));
+      fs.writeFileSync(identityFile(), JSON.stringify({ pid, port, kind, started: id.started }));
   } catch {
     /* no record: a backend left behind is then not stopped */
   }
@@ -95,23 +106,38 @@ async function rememberIdentity(pid: number, port: number) {
 
 /** A backend a previous run left behind (the app was killed): stop it, only if it is provably that process — the same
  * pid, start time and `reprocrowd serve --port` command line recorded when it started. Where that can't be checked
- * (macOS, or no record), nothing is touched. Only that process is ended: on Windows its Job Object ends the jobs it started. */
-async function stopStale() {
+ * (macOS, or no record), nothing is touched; if the check itself fails, the record is kept for the next start. Returns
+ * what was done, for the log. The bundled backend alone is ended (its Job Object ends the jobs it started); a wrapper
+ * (development `uv run`, a custom command) with what it started. */
+async function stopStale(): Promise<string | undefined> {
+  let pid: number;
+  let known: { pid?: number; port?: number; kind?: string; started?: string } | undefined;
   try {
-    const pid = Number(fs.readFileSync(pidFile(), "utf8").trim());
-    const known = fs.existsSync(identityFile()) ? JSON.parse(fs.readFileSync(identityFile(), "utf8")) : undefined;
+    pid = Number(fs.readFileSync(pidFile(), "utf8").trim());
+    known = fs.existsSync(identityFile()) ? JSON.parse(fs.readFileSync(identityFile(), "utf8")) : undefined;
+  } catch {
+    return undefined; // no record
+  }
+  const forget = (): undefined => {
     fs.rmSync(pidFile(), { force: true });
     fs.rmSync(identityFile(), { force: true });
-    if (!pid || known?.pid !== pid || !known.started) return;
+    return undefined;
+  };
+  if (!pid || known?.pid !== pid || !known.started || !known.port) return forget();
+  try {
     const now = await identity(pid);
+    if (now === undefined) return forget();
     const cmd = ` ${now?.cmd ?? ""} `;
-    if (now?.started === known.started && cmd.includes("reprocrowd") && cmd.includes(" serve ") && cmd.includes(` --port ${known.port} `)) {
-      if (process.platform === "win32") await run("taskkill", ["/PID", String(pid), "/F"], 15_000);
+    const same = now !== null && now.started === known.started && cmd.includes("reprocrowd") && cmd.includes(" serve ")
+      && (cmd.includes(` --port ${known.port} `) || cmd.includes(` --port=${known.port} `));
+    if (same) {
+      if (process.platform === "win32") await run("taskkill", ["/PID", String(pid), ...(known.kind === "bundled" ? [] : ["/T"]), "/F"], 15_000);
       else process.kill(pid, "SIGTERM");
-      remember(`(stopped a backend left over from an earlier run, pid ${pid})`);
     }
+    forget();
+    return same ? `(stopped a backend left over from an earlier run, pid ${pid})` : undefined;
   } catch {
-    /* none, or already gone */
+    return undefined; // couldn't tell now: keep the record and try at the next start
   }
 }
 
@@ -369,13 +395,14 @@ async function start(): Promise<Running> {
   const port = await freePort();
   if (cancelled()) throw new Cancelled("The backend was stopped while it was starting.");
   const token = crypto.randomBytes(24).toString("base64url");
-  await stopStale();
+  const stale = await stopStale();
   if (cancelled()) throw new Cancelled("The backend was stopped while it was starting.");
   writeConfig(port, token);
   const { argv, kind, env } = launch(host, port);
   const exe = which(argv[0]);
   if (!exe) throw new Error(`Can't start the backend: “${argv[0]}” isn't installed, or not on the PATH.`);
   log.length = 0;
+  if (stale) remember(stale);
   remember(`$ ${argv.join(" ")}`);
   const proc = spawn(exe, argv.slice(1), {
     cwd: userData(),
@@ -385,7 +412,7 @@ async function start(): Promise<Running> {
   });
   if (proc.pid) {
     fs.writeFileSync(pidFile(), String(proc.pid));
-    void rememberIdentity(proc.pid, port);
+    void rememberIdentity(proc.pid, port, kind ?? "custom");
   }
   const base = `http://${host}:${port}`;
   const me: Running = { proc, base, token, argv, kind, ready: Promise.resolve() };

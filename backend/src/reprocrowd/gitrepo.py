@@ -7,6 +7,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from . import sandbox
 from .package import Package
 
 GITIGNORE = ".reprocrowd/\njobs/\narchive/\n.snakemake/\n_targets/\n__pycache__/\n.Rhistory\n.Rproj.user/\noutputs/.steps/\n"
@@ -29,7 +30,7 @@ def _git(pkg: Package, *args: str, env: dict | None = None) -> subprocess.Comple
     # --git-dir/--work-tree: core.worktree (or core.bare) in .git/config can't point git at files outside the package.
     root = pkg.root.resolve()  # (relative to cwd=pkg.root, a relative root would be doubled)
     where = [f"--git-dir={root / '.git'}", f"--work-tree={root}"]
-    return subprocess.run(["git", *where, *SAFE_CONFIG, *args], cwd=pkg.root, capture_output=True, text=True, env=env, timeout=120)
+    return sandbox.run(["git", *where, *SAFE_CONFIG, *args], cwd=pkg.root, capture_output=True, text=True, env=env, timeout=120)
 
 
 def only_current_inputs(pkg: Package, visible: set[Path]) -> bool:
@@ -123,7 +124,7 @@ def full_head(pkg: Package) -> str | None:
 def blob(pkg: Package, commit: str, rel: str) -> bytes | None:
     """The bytes git holds of a file, without the conversions a checkout makes; None if it holds none."""
     root = pkg.root.resolve()
-    r = subprocess.run(["git", f"--git-dir={root / '.git'}", *SAFE_CONFIG, "cat-file", "blob", f"{commit}:{rel}"], cwd=pkg.root, capture_output=True, timeout=600)
+    r = sandbox.run(["git", f"--git-dir={root / '.git'}", *SAFE_CONFIG, "cat-file", "blob", f"{commit}:{rel}"], cwd=pkg.root, capture_output=True, timeout=600)
     return r.stdout if r.returncode == 0 else None
 
 

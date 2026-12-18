@@ -10,6 +10,7 @@ Errors are classed so callers can tell them apart:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import secrets
@@ -30,6 +31,8 @@ from .errors import ApiError
 from .package import Package, atomic_write, dump_json
 from .schemas import json_schema
 from .schemas.common import LlmCall, now
+
+log = logging.getLogger(__name__)
 
 
 def profile(name: str | None) -> tuple[str, LlmProfile]:
@@ -158,29 +161,32 @@ def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, templ
     # Windows: a CLI may be a command shim whose descendants hold the output pipes; its Job Object ends them all.
     managed_windows = os.name == "nt"
     try:
-        out, err = _communicate(proc, prompt, p.timeout_s, cancel)
-    except (subprocess.TimeoutExpired, _CallCancelled) as e:
-        # An automated Windows call may be a command shim with descendants holding the output pipes.
-        try:
-            if managed_windows:
-                sandbox.kill_process_tree(proc, grace_s=1)
-            elif hasattr(os, "killpg"):
-                os.killpg(proc.pid, signal.SIGKILL)
-            else:
-                proc.kill()
-        except ProcessLookupError:
-            pass
-        try:
-            out, err = proc.communicate(timeout=2 if managed_windows else None)
-        except subprocess.TimeoutExpired as incomplete:
-            out, err = ((data or b"").decode("utf-8", errors="replace") for data in (incomplete.output, incomplete.stderr))
+        if managed_windows:
+            out, err = sandbox.communicate(proc, prompt, timeout=p.timeout_s, stop=cancel.is_set if cancel is not None else None)
+        else:
+            out, err = _communicate(proc, prompt, p.timeout_s, cancel)
+    except (subprocess.TimeoutExpired, _CallCancelled, sandbox.Stopped) as e:
+        if managed_windows:  # already ended, with what it wrote so far
+            out, err = e.output or "", e.stderr or ""
+        else:
+            try:
+                if hasattr(os, "killpg"):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                else:
+                    proc.kill()
+            except ProcessLookupError:
+                pass
+            out, err = proc.communicate()
         record(out, err, None)
-        if isinstance(e, _CallCancelled):
+        if isinstance(e, (_CallCancelled, sandbox.Stopped)):
             raise ApiError(409, "llm_call_cancelled", "The LLM call was cancelled.", {"call": call_id}) from e
         raise ApiError(504, "llm_timeout", f"the LLM call exceeded {p.timeout_s} s", {"call": call_id})
     finally:
         if managed_windows:
-            sandbox.kill_process_tree(proc, grace_s=1)
+            try:
+                sandbox.kill_process_tree(proc, grace_s=1)
+            except Exception:
+                log.exception("could not end the LLM command's Job Object")
     call = record(out, err, proc.returncode)
     if proc.returncode != 0:
         raise ApiError(502, "llm_call_failed", f"the LLM command exited with {proc.returncode}",

@@ -118,11 +118,28 @@ def test_a_missing_process_api_refuses_only_that_launch(tmp_path, monkeypatch):
         sandbox.kill_process_tree(proc, grace_s=1)
 
 
-def test_the_service_starts_without_its_own_job_object(monkeypatch):
+def test_the_service_starts_without_its_own_job_object(monkeypatch, tmp_path):
     """contain_service never stops the service; children are still contained one by one."""
     monkeypatch.setattr(sandbox, "_service_job", None)
+    real = sandbox._new_job
     monkeypatch.setattr(sandbox, "_new_job", lambda: (_ for _ in ()).throw(OSError("no jobs here")))
     assert sandbox.contain_service() is False
+    monkeypatch.setattr(sandbox, "_new_job", real)
+    argv, pidfile = _leader(tmp_path, "wait")
+    proc = sandbox.popen(argv)  # a child is still contained on its own
+    grandchild = _grandchild(pidfile)
+    sandbox.kill_process_tree(proc, grace_s=1)
+    assert _gone(grandchild)
+
+
+def test_a_stopped_call_ends_its_tree_and_keeps_its_output(tmp_path):
+    """Model CLIs and Docling: a cancel ends the Job Object; the output written so far is kept, not waited for."""
+    argv, pidfile = _leader(tmp_path, "wait")
+    proc = sandbox.popen([*argv[:1], "-u", *argv[1:]], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    grandchild = _grandchild(pidfile)
+    with pytest.raises(sandbox.Stopped):
+        sandbox.communicate(proc, timeout=60, stop=lambda: True)
+    assert proc.poll() is not None and _gone(grandchild)
 
 
 def test_a_refused_job_fails_with_the_reason_and_the_next_job_runs(package, tmp_path, monkeypatch):

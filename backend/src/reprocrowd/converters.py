@@ -97,10 +97,14 @@ def _docling(pdf: Path, out: Path) -> None:
         with _lock:
             _running.add(proc)
         try:
-            stdout, stderr = proc.communicate(timeout=cfg.docling_timeout_s)
+            if os.name == "nt":  # waits for Docling itself, not for pipes a helper it left behind holds open
+                stdout, stderr = sandbox.communicate(proc, timeout=cfg.docling_timeout_s)
+            else:
+                stdout, stderr = proc.communicate(timeout=cfg.docling_timeout_s)
         except subprocess.TimeoutExpired:
             _kill(proc)
-            proc.communicate()
+            if os.name != "nt":
+                proc.communicate(timeout=30)
             raise ApiError(504, "conversion_timeout", f"docling exceeded {cfg.docling_timeout_s} s")
         finally:
             with _lock:
