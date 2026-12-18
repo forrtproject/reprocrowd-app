@@ -80,12 +80,35 @@ def test_an_older_frozen_file_reads_without_origins(client, pkg):
     root, _ = curated_package(client, pkg)
     from reprocrowd.schemas.exports import AnalysisPlan, ResultsSchema
 
+    from reprocrowd.curation import load_frozen
+    from reprocrowd.package import Registry
+
     old = json.loads((root / "results_schema.json").read_text())
     for k in ("producer", "origins", "selection"):
         old.pop(k)
-    assert ResultsSchema.model_validate(old).origins is None  # read as unknown, never back-filled from today's curation
+    (root / "results_schema.json").write_text(json.dumps(old))  # as an older version wrote it
+    frozen = load_frozen(Registry().get(pkg))
+    assert frozen.origins is None and frozen.producer is None  # read as unknown, never back-filled from today's curation
     plan = json.loads((root / "analysis_plan.json").read_text())
-    assert AnalysisPlan.model_validate({"steps": plan["steps"]}).producer is None
+    (root / "analysis_plan.json").write_text(json.dumps({"steps": plan["steps"]}))
+    read = AnalysisPlan.model_validate_json((root / "analysis_plan.json").read_text())
+    assert read.origins is None and read.producer is None
+
+
+def test_origins_must_match_the_items_they_describe(client, pkg):
+    import pytest
+    from pydantic import ValidationError
+    from reprocrowd.schemas.exports import AnalysisPlan, ResultsSchema
+
+    root, _ = curated_package(client, pkg)
+    frozen = json.loads((root / "results_schema.json").read_text())
+    plan = json.loads((root / "analysis_plan.json").read_text())
+    for bad in (frozen["origins"][1:], frozen["origins"][::-1], []):
+        if bad != frozen["origins"]:
+            with pytest.raises(ValidationError):
+                ResultsSchema.model_validate(frozen | {"origins": bad})
+    with pytest.raises(ValidationError):
+        AnalysisPlan.model_validate(plan | {"origins": []})
 
 
 def test_refreezing_the_same_targets_keeps_the_file_and_the_version_that_froze_them(client, tmp_path, monkeypatch):
