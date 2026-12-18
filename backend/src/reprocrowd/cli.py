@@ -207,17 +207,19 @@ def metadata_show(pkg: str):
 # ---------- full texts ----------
 
 ft = typer.Typer(help="Full-text files.", no_args_is_help=True)
+DOCUMENT_ROLE_HELP = "what the document is: article, supplement, codebook, preregistration or other"
 app.add_typer(ft, name="fulltext")
 
 
 @ft.command("add")
 def fulltext_add(pkg: str, file: str, name: Optional[str] = None,
-                 upload: bool = typer.Option(False, "--upload", help="send the file's content (for a service on another machine)")):
+                 upload: bool = typer.Option(False, "--upload", help="send the file's content (for a service on another machine)"),
+                 role: Optional[str] = typer.Option(None, "--role", help=DOCUMENT_ROLE_HELP)):
     """Add a PDF / TEI / JATS / Docling JSON file (integrity-checked)."""
     if upload:
-        out(call("POST", f"/packages/{pkg}/fulltexts", {"name": name}, upload=Path(file), timeout=None))
+        out(call("POST", f"/packages/{pkg}/fulltexts", {"name": name, "document_role": role}, upload=Path(file), timeout=None))
     else:
-        out(call("POST", f"/packages/{pkg}/fulltexts", {"path": abspath(file), "name": name}))
+        out(call("POST", f"/packages/{pkg}/fulltexts", {"path": abspath(file), "name": name, "document_role": role}))
 
 
 @ft.command("candidates")
@@ -227,14 +229,22 @@ def fulltext_candidates(pkg: str):
 
 
 @ft.command("fetch")
-def fulltext_fetch(pkg: str, candidate: str, name: Optional[str] = None):
-    out(call("POST", f"/packages/{pkg}/fulltexts", {"candidate": candidate, "name": name}, timeout=600))
+def fulltext_fetch(pkg: str, candidate: str, name: Optional[str] = None,
+                   role: Optional[str] = typer.Option(None, "--role", help=DOCUMENT_ROLE_HELP)):
+    out(call("POST", f"/packages/{pkg}/fulltexts", {"candidate": candidate, "name": name, "document_role": role}, timeout=600))
 
 
 @ft.command("convert")
-def fulltext_convert(pkg: str, source: str, converter: str = typer.Option(..., help="grobid (→ TEI) or docling (→ Docling JSON)"), name: Optional[str] = None):
+def fulltext_convert(pkg: str, source: str, converter: str = typer.Option(..., help="grobid (→ TEI) or docling (→ Docling JSON)"), name: Optional[str] = None,
+                     role: Optional[str] = typer.Option(None, "--role", help=DOCUMENT_ROLE_HELP + "; default: the source's")):
     """Convert a PDF full text with a converter configured in the service."""
-    out(call("POST", f"/packages/{pkg}/fulltexts", {"source": source, "converter": converter, "name": name}, timeout=None))
+    out(call("POST", f"/packages/{pkg}/fulltexts", {"source": source, "converter": converter, "name": name, "document_role": role}, timeout=None))
+
+
+@ft.command("role")
+def fulltext_role(pkg: str, name: str, role: str = typer.Argument(..., help=DOCUMENT_ROLE_HELP + ", or none to clear it")):
+    """Say what a full text is (its conversions follow)."""
+    out(call("PATCH", f"/packages/{pkg}/fulltexts/{name}", {"document_role": None if role == "none" else role}))
 
 
 @app.command()
@@ -987,10 +997,10 @@ def paper_show(path: str):
 @paper_app.command("fulltext")
 def paper_fulltext(path: str, file: str, name: Optional[str] = None, parse: bool = typer.Option(True, help="parse it into an extraction in both"),
                    convert: Optional[str] = typer.Option(None, help="a PDF: convert it first with this converter (grobid or docling; rc converters)")):
-    """Add the paper's full text to both packages, and parse it there (a PDF only with --convert)."""
+    """Add the paper's full text to both packages as the article, and parse it there (a PDF only with --convert)."""
     done: dict[str, dict] = {}
     for track, pid in _paper_ids(path).items():
-        r = call("POST", f"/packages/{pid}/fulltexts", {"path": abspath(file), "name": name})
+        r = call("POST", f"/packages/{pid}/fulltexts", {"path": abspath(file), "name": name, "document_role": "article"})
         entry = done[track] = {"package": pid, "fulltext": r["name"]}
         if r.get("format") == "pdf" and convert:
             r = call("POST", f"/packages/{pid}/fulltexts", {"source": r["name"], "converter": convert}, timeout=None)

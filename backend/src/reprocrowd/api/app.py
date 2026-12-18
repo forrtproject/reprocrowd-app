@@ -512,13 +512,13 @@ async def add_fulltext(pkg: Pkg, request: Request, response: Response):
     body, form = await json_or_upload(request, M.FulltextCreate, M.FulltextUploadForm)
     if form is not None:
         upload, fields = form
-        r = await run_in_threadpool(fulltexts.add_upload, pkg, upload.filename, upload.file, fields.name)
+        r = await run_in_threadpool(fulltexts.add_upload, pkg, upload.filename, upload.file, fields.name, fields.document_role)
     elif isinstance(body, M.FulltextFromPath):
-        r = await run_in_threadpool(fulltexts.add_local, pkg, body.path, body.name)
+        r = await run_in_threadpool(fulltexts.add_local, pkg, body.path, body.name, body.document_role)
     elif isinstance(body, M.FulltextFromConversion):
-        r = await run_in_threadpool(fulltexts.convert, pkg, body.source, body.converter, body.name)
+        r = await run_in_threadpool(fulltexts.convert, pkg, body.source, body.converter, body.name, body.document_role)
     else:
-        r = await run_in_threadpool(fulltexts.add_candidate, pkg, body.candidate, body.name)
+        r = await run_in_threadpool(fulltexts.add_candidate, pkg, body.candidate, body.name, body.document_role)
     created(response, f"/v1/packages/{pkg.id}/fulltexts/{r.name}")
     return r
 
@@ -526,6 +526,15 @@ async def add_fulltext(pkg: Pkg, request: Request, response: Response):
 @api.get("/packages/{pkg}/fulltexts/{name}", tags=["fulltexts"], response_model=Resource, summary="Get a full text's resource", responses=errors("not_found"))
 def get_fulltext(pkg: Pkg, name: str):
     return fulltexts.get(pkg, name)
+
+
+@api.patch("/packages/{pkg}/fulltexts/{name}", tags=["fulltexts"], response_model=Resource, summary="Say what a full text is",
+           description="Sets `document_role` (article, supplement, codebook, preregistration, other; null clears it). Conversions of "
+                       "the full text that had its role follow; one given a role of its own keeps it.", responses=errors("not_found"))
+def patch_fulltext(pkg: Pkg, name: str, body: M.FulltextPatch):
+    if "document_role" not in body.model_fields_set:
+        return fulltexts.get(pkg, name)
+    return fulltexts.set_role(pkg, name, body.document_role)
 
 
 @api.get("/packages/{pkg}/fulltexts/{name}/content", tags=["fulltexts"], summary="Download the file", response_class=FileResponse, responses=errors("not_found"))

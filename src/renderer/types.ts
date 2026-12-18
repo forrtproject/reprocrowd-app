@@ -23,7 +23,7 @@ export type Origin =
   | { type: "upload"; filename: string }
   | { type: "fetched"; url: string; repo: string; id: string; label: string; path?: string | null; commit?: string | null; ref?: string | null; subtree?: string | null };
 export type ResourceMeta =
-  | { kind: "fulltext"; added_at: string; flavor: "pdf" | "tei" | "jats" | "docling" | "docx" | "md"; origin: Origin; check: CheckResult }
+  | { kind: "fulltext"; added_at: string; flavor: "pdf" | "tei" | "jats" | "docling" | "docx" | "md"; origin: Origin; check: CheckResult; document_role?: DocumentRole | null }
   | { kind: "extraction"; added_at: string; method: "parse" | "reconcile"; fulltexts: string[]; llm_call?: string | null }
   | { kind: "input"; added_at: string; role: Role; note: string; used: boolean; archive?: string | null; origin: Origin }
   | { kind: "script"; added_at: string; template: string; generated_hash: string }
@@ -41,6 +41,8 @@ export interface Resource {
 }
 export type Role = "data" | "code" | "other";
 export const ROLES: Role[] = ["data", "code", "other"];
+/** What a full text is (#130); null or absent when not stated. */
+export type DocumentRole = "article" | "supplement" | "codebook" | "preregistration" | "other";
 
 /** A detected link. `source` tells links to different branches or folders of one repository apart; git links carry the
  *  ref, subtree and commit they resolved to, and after a fetch the names of the resources they added or found present. */
