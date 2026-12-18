@@ -226,7 +226,7 @@ import importlib.metadata as m, json, site, sys
 names, paths, libs = json.loads(sys.argv[1])
 sys.path[:0] = libs
 sys.path.extend([*site.getsitepackages(), *paths])
-owners = m.packages_distributions()
+owners = m.packages_distributions() if hasattr(m, "packages_distributions") else {}  # Python 3.10+
 result = {}
 for name in names:
     for distribution in owners.get(name, [name]):
@@ -467,10 +467,11 @@ def _run_repeat(
     if os.name == "nt":
         default_env.update(R_USER=str(scratch / "home"), APPDATA=str(scratch / "config"), LOCALAPPDATA=str(scratch / "cache"))
 
-    def wrap(argv: list[str], allow: list[Path]) -> tuple[list[str], RunIsolation]:
+    def wrap(argv: list[str], allow: list[Path], log: Path | None = None) -> tuple[list[str], RunIsolation]:
         wrapped, meta = sandbox.wrap_command(argv, scratch=scratch, read_allow=_read_allow(allow, read_deny, attempt.libs),
                                             read_deny=read_deny, allow_localhost=spec.allow_localhost,
-                                            enforce_sandbox=enforce, allow_unconfined=allow_unconfined)
+                                            enforce_sandbox=enforce, allow_unconfined=allow_unconfined,
+                                            stream_files=[sandbox._real(log)] if log else [])
         return wrapped, _isolation(meta, clean)
 
     script_paths = {path for _, path in ordered}
@@ -528,12 +529,12 @@ def _run_repeat(
                 runtime_paths.append(runtime_paths[0].parent.parent)
             if attempt.python_prefix and ep.runner in {"python_script", "jupyter", "quarto"}:
                 runtime_paths.append(attempt.python_prefix)
-            argv, isolation = wrap(cmd.argv, [*cmd.read_allow, *runtime_paths, *r_libs, *py_lib, *python_paths])
+            log_path = run_dir / "logs" / f"run{repeat.number}_{ep.id}.log"
+            argv, isolation = wrap(cmd.argv, [*cmd.read_allow, *runtime_paths, *r_libs, *py_lib, *python_paths], log_path)
             isolation_by_step[ep.id] = isolation
             if repeat.isolation.confined or not isolation.confined:
                 repeat.isolation = isolation
 
-            log_path = run_dir / "logs" / f"run{repeat.number}_{ep.id}.log"
             record.log_path = log_path.relative_to(pkg.root).as_posix()
             ctx.stdout.write(f"\n=== Run {repeat.number} {ep.id}: {dest} ===\n".encode())
             record.exit_code, terminal = _run_step(ctx, cmd, argv, env, log_path, scratch)

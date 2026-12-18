@@ -312,3 +312,75 @@ for path in [Path(__file__).with_name("private.txt"), Path("jobs/private.txt")]:
     raise AssertionError(path)
 """)
         subprocess.run(access.wrap([sys.executable, str(adapter)]), cwd=root, check=True)
+
+
+MAC_PYTHONS = ["/usr/bin/python3", "/Library/Developer/CommandLineTools/usr/bin/python3", "/opt/homebrew/bin/python3",
+               "/usr/local/bin/python3"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="requires live macOS Seatbelt")
+@pytest.mark.parametrize("launcher", MAC_PYTHONS)
+def test_macos_python_launchers_run_confined(tmp_path, launcher):
+    """#177: the xcrun stub, the Command Line Tools' Python and a standalone one all run in the Track B sandbox, print to a
+    job log under the hidden jobs/ folder, and still can't read inputs or the home folder."""
+    from pathlib import Path
+    import subprocess
+    from reprocrowd import run
+    from reprocrowd.recreation import Access
+
+    if not os.path.isfile(launcher) or (run._xcrun_shim(launcher) and not run._developer_tools()):
+        pytest.skip(f"{launcher} is not installed here")
+    if not sandbox.probe_sandbox().available:
+        pytest.skip("no OS sandbox on this machine")
+    argv, prefixes = run.python_runtime([launcher])
+    assert not run._xcrun_shim(argv[0]) and prefixes  # the stub is replaced by the interpreter it starts
+    root = (tmp_path / "pkg").resolve()
+    hidden = [root / name for name in ("inputs", ".git", "archive", "jobs", "llm-calls")]
+    for p in hidden:
+        p.mkdir(parents=True)
+    (root / "inputs/secret.R").write_text("original analysis")
+    scratch = (tmp_path / "scratch").resolve()
+    scratch.mkdir()
+    home_secret = Path.home() / f".reprocrowd-test-{os.getpid()}"
+    home_secret.write_text("private")
+    code = f"""
+import sys
+from pathlib import Path
+print("out"); print("err", file=sys.stderr)
+for p in ({str(root / 'inputs/secret.R')!r}, {str(home_secret)!r}):
+    try:
+        Path(p).read_text()
+    except OSError:
+        continue
+    raise SystemExit("readable: " + p)
+Path("results.txt").write_text("ok")
+"""
+    log = root / "jobs/stdout.log"
+    wrapped = Access("macos_sandbox_exec", [], hidden).wrap([*argv, "-c", code], scratch=scratch, libraries=tuple(prefixes),
+                                                           logs=(log,))
+    try:
+        with log.open("wb") as out:
+            r = subprocess.run(wrapped, cwd=root, stdout=out, stderr=subprocess.STDOUT, timeout=60,
+                               env={"PATH": "/usr/bin:/bin", "HOME": str(scratch), "TMPDIR": str(scratch)})
+    finally:
+        home_secret.unlink()
+    assert r.returncode == 0, log.read_text()
+    assert sorted(log.read_text().split()) == ["err", "out"] and (root / "results.txt").read_text() == "ok"
+
+
+def test_python_shim_without_developer_tools_is_skipped(monkeypatch, tmp_path):
+    """Without the Command Line Tools, /usr/bin/python3 opens an installer dialog: look further along the PATH instead."""
+    from reprocrowd import run
+
+    other = tmp_path / "bin"
+    other.mkdir()
+    (other / "python3").write_text("#!/bin/sh\n")
+    (other / "python3").chmod(0o755)
+    monkeypatch.setattr(run.sys, "platform", "darwin")
+    monkeypatch.setattr(run, "_developer_tools", lambda: False)
+    monkeypatch.setattr(run, "python_runtime", lambda argv: (argv, []))
+    monkeypatch.setattr(run.jobs, "job_env", lambda **_: {"PATH": os.pathsep.join(["/usr/bin", str(other)])})
+    monkeypatch.setattr(run.shutil, "which", lambda prog, path=None: next(
+        (str(p) for d in (path or "").split(os.pathsep) if (p := __import__("pathlib").Path(d) / prog).name == "python3"
+         and (d == "/usr/bin" or p.exists())), None))
+    assert run.find_program("python3") == [str(other / "python3")]
