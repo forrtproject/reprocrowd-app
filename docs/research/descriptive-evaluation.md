@@ -26,7 +26,7 @@ Each item has:
 
 - `id` and `analysis`
 - `in_code`: `false` means the reference judges the analysis missing from code
-- `ratings`: for each rated dimension, one label using the app's status names (`consistent`, `differs`, `unclear`). A list of several accepted labels is allowed only when the reference explicitly gives alternatives.
+- `ratings`: for each rated dimension, one label using the app's status names (`consistent`, `differs`, `unclear`). A list of several accepted labels is allowed only when the reference explicitly gives alternatives; a one-element list is scored as that single label.
 
 A dimension that is absent from `ratings` has no rating. The harness translates no rater codes: whoever prepares the reference converts the thesis's codes, and decides what each 99 becomes. Values such as `99`, `uncertain` or `match` are rejected.
 

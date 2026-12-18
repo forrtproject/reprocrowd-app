@@ -22,7 +22,7 @@ Rules (see ``docs/research/descriptive-evaluation.md``):
   Unpaired items stay in the denominators as ``not_inventoried``; unpaired rows lower only inventory or code-only precision.
   An item counts as found when any of its rows finds it.
 * **Accepted labels.** A rating is one label by default. A list of several accepted labels is used only when the
-  reference gives one explicitly. A prediction agrees when it is one of the item's accepted labels. Confusion-matrix rows are the
+  reference gives one explicitly; a one-element list is the same as a single label. A prediction agrees when it is one of the item's accepted labels. Confusion-matrix rows are the
   accepted label sets (``consistent|unclear``). Recall for a label counts only items whose sole accepted label it is;
   items that also accept other labels are reported as ``ambiguous``.
 * **Denominators.** Every proportion carries numerator, denominator and a Wilson 95% interval (null when the
