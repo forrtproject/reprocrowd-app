@@ -345,7 +345,7 @@ def test_targets(client, pkg):
 
     # non-destructive edits
     r = client.patch(T + "/T003", json={"description": "t(38)", "unit": "t"})
-    assert r.json()["item"]["description"] == "t(38)" and r.json()["origin"] == {"source": "llm", "run": "run1", "edited": True, "disabled": False}
+    assert r.json()["item"]["description"] == "t(38)" and r.json()["origin"] == {"source": "llm", "run": "run1", "edited": True, "disabled": False, "disabled_reason": None}
     raw = client.get(T, params={"view": "raw"}).json()
     entry = raw["llm_runs"][0]["entries"][0]
     assert entry["base"]["description"] == "t statistic" and entry["edit"] == {"description": "t(38)", "unit": "t"}

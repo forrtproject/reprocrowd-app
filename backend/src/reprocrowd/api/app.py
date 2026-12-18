@@ -732,7 +732,7 @@ def curation_routes(kind: str, fields: type, view: type, patch_model: type, blin
     @api.patch(base + "/runs/{run}", tags=[kind], response_model=LlmRunModel, summary="Enable or disable a whole run",
                responses=errors("not_found", "invalid_reference"))
     def patch_run(pkg: Pkg, run: str, body: M.RunPatch):
-        return curation.Curation(pkg, kind).patch_run(run, body.disabled)
+        return curation.Curation(pkg, kind).patch_run(run, body.disabled, body.disabled_reason)
 
     @api.delete(base + "/runs/{run}", tags=[kind], status_code=204, summary=f"Delete an LLM run and its {noun}s",
                 responses=errors("not_found", "in_use"))
