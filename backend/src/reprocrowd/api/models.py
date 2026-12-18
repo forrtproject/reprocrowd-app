@@ -232,7 +232,10 @@ class AcquireCreate(Req):
     note: str = ""
     unpack: bool = Field(default=True, description="unpack zip archives into inputs/<stem>/")
     repos: list[str] | None = Field(default=None, description="restrict detection to these repositories (zenodo, github, gitlab, osf, figshare)")
-    selected: list[str] | None = Field(default=None, description="only fetch these files, by their key (repo:id:path); omit to fetch everything")
+    selected: list[str] | None = Field(default=None, description="only fetch these files, by their key (repo:source:path); omit to fetch everything")
+    commits: dict[str, Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]] | None = Field(
+        default=None, description="git links: the commit to fetch per link source, as the preview reported it, so the download "
+                                  "matches what was shown even if the branch moved since; omit to fetch each ref's current commit")
 
 
 class AcquireFile(BaseModel):
@@ -240,36 +243,48 @@ class AcquireFile(BaseModel):
 
     repo: str
     id: str
+    source: str = Field(description="what the link points to: the id, or id/tree/<ref>[/<subtree>] for a branch, tag, commit or folder "
+                                    "of a git repository; links to different branches or folders are different sources")
     path: str
     name: str
     size: int = Field(description="bytes, from the repository's metadata; 0 when the repository doesn't say")
-    key: str = Field(description="stable selection key: repo:id:path")
+    key: str = Field(description="stable selection key: repo:source:path")
     download_url: str
     present: bool = Field(default=False, description="already in the package: fetched before from the same repository record and "
                                                      "download URL, so acquire skips it (it is listed in `existing`)")
+    commit: str | None = Field(default=None, description="git repositories: the commit the file would be taken from")
+    saved_as: str = Field(default="", description="package path the file would be stored at; empty for files acquire skips")
+    conflict: str = Field(default="", description="a file already in the package that holds the plain name; nothing is overwritten, "
+                                                  "the new file is stored under `saved_as` instead")
+    duplicate_of: str = Field(default="", description="key of the same download (same file at the same commit) listed under an earlier "
+                                                      "link; it is fetched once and not counted twice")
 
 
 class AcquirePreview(BaseModel):
     """What an acquire would download: the detected links, their files with sizes, and the total."""
 
-    links: list[dict[str, Any]] = Field(description="detected repository links, with their repo, id, kind and label")
+    links: list[dict[str, Any]] = Field(description="detected repository links, with their repo, id, source, kind and label; git links "
+                                                    "also with the ref, subtree and commit they resolved to")
     files: list[AcquireFile] = Field(description="the links' files, with their sizes; those already in the package have `present` set")
     total_bytes: int = Field(description="sum of the sizes of every file that would be downloaded, i.e. not `present` (files of unknown size count as 0)")
     present_bytes: int = Field(default=0, description="sum of the sizes of the files already in the package, which acquire skips")
     limit_bytes: int = Field(description="the download limit, which applies to each link separately; files beyond it are skipped")
-    failures: list[dict[str, Any]] = Field(default_factory=list, description="per-repository failures: repo, id, url, error")
+    failures: list[dict[str, Any]] = Field(default_factory=list, description="per-link failures: repo, id, source, url, code, error")
 
 
 class AcquireResult(BaseModel):
     """Result of an acquire run: the links found and the resources added or already present."""
 
-    links: list[dict[str, Any]] = Field(description="detected repository links, with their repo, id, kind and label")
+    links: list[dict[str, Any]] = Field(description="detected repository links, with their repo, id, source, kind and label; git links "
+                                                    "also with the ref, subtree and commit they resolved to; links fetched from also with "
+                                                    "the names of the resources they `added` and found `existing`")
     resources: list[Resource] = Field(description="input resources added")
     existing: list[Resource] = Field(default_factory=list, description="input resources skipped because the same repository file is already present")
-    failures: list[dict[str, Any]] = Field(default_factory=list, description="what could not be fetched: per link (repo, id, url, code, error) when the repository itself "
+    failures: list[dict[str, Any]] = Field(default_factory=list, description="what could not be fetched: per link (repo, id, source, url, code, error) when the repository itself "
                                           "couldn't be read, or per file (the same plus file and file_url) when one file couldn't be downloaded "
                                           "or was skipped; the link's other files are still added. code: acquire_too_large (skipped for the "
-                                          "download limit, max_download_mb per link), acquire_not_found, acquire_failed, unknown_repository "
+                                          "download limit, max_download_mb per link), acquire_not_found, acquire_ambiguous (a git link that could name "
+                                          "several branches, tags or folders), acquire_failed, unknown_repository "
                                           "or unexpected")
 
 

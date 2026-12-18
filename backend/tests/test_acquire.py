@@ -67,7 +67,7 @@ def test_fetch_zenodo(tmp_path):
     assert r.reprocrowd.role == "data"
     assert r.reprocrowd.origin.model_dump() == {"type": "fetched", "url": "https://zenodo.org/api/files/123/data.csv",
                                                 "repo": "zenodo", "id": "123456", "label": "fetched from Zenodo record 123456",
-                                                "path": "data.csv", "commit": None}
+                                                "path": "data.csv", "commit": None, "ref": None, "subtree": None}
     assert (pkg.path(r.path)).read_bytes() == b"a,b\n1,2\n"
 
 
@@ -234,7 +234,7 @@ def test_acquire_catches_unexpected_errors(tmp_path, monkeypatch):
     pkg = _make_pkg(tmp_path)
     out = acquire.acquire(pkg)
     assert out["resources"] == []
-    assert out["failures"] == [{"repo": "zenodo", "id": "123456", "url": "https://zenodo.org/records/123456",
+    assert out["failures"] == [{"repo": "zenodo", "id": "123456", "source": "123456", "url": "https://zenodo.org/records/123456",
                                 "code": "unexpected", "error": "unexpected error: boom"}]
 
 
@@ -246,7 +246,7 @@ def test_acquire_reports_failure(tmp_path, monkeypatch):
     out = acquire.acquire(pkg)
     assert out["links"][0]["repo"] == "zenodo"
     assert out["resources"] == []
-    assert out["failures"] == [{"repo": "zenodo", "id": "999", "url": "https://zenodo.org/records/999",
+    assert out["failures"] == [{"repo": "zenodo", "id": "999", "source": "999", "url": "https://zenodo.org/records/999",
                                 "code": "acquire_not_found", "error": "zenodo.org has no such record (it may have been removed or be private)"}]
 
 
@@ -268,7 +268,7 @@ def test_one_failing_file_keeps_the_others(tmp_path, monkeypatch):
     pkg = _make_pkg(tmp_path)
     out = acquire.acquire(pkg)
     assert [r.name for r in out["resources"]] == ["in-a.csv", "in-c.csv"]
-    assert out["failures"] == [{"repo": "zenodo", "id": "1", "url": "https://zenodo.org/records/1", "file": "b.csv",
+    assert out["failures"] == [{"repo": "zenodo", "id": "1", "source": "1", "url": "https://zenodo.org/records/1", "file": "b.csv",
                                 "file_url": "https://zenodo.org/api/files/1/b.csv", "code": "acquire_failed",
                                 "error": "zenodo.org had a server error (HTTP 503); try again later"}]
     assert sorted(r.name for r in pkg.load().by_kind("input")) == ["in-a.csv", "in-c.csv"]
@@ -307,7 +307,7 @@ def test_listing_error_keeps_files_already_added(tmp_path, monkeypatch):
     respx.get("https://osf.io/download/1/").mock(return_value=httpx.Response(200, content=b"a,b\n"))
     out = acquire.acquire(_make_pkg(tmp_path))
     assert [r.name for r in out["resources"]] == ["in-raw.csv"]
-    assert out["failures"] == [{"repo": "osf", "id": "ab3cd", "url": "https://osf.io/ab3cd", "code": "acquire_failed",
+    assert out["failures"] == [{"repo": "osf", "id": "ab3cd", "source": "ab3cd", "url": "https://osf.io/ab3cd", "code": "acquire_failed",
                                 "error": "could not connect to api.osf.io; check the internet connection or try again later"}]
 
 
@@ -679,3 +679,231 @@ def test_new_url_for_a_name_outside_git_is_a_new_file(tmp_path):
         respx.get(f"https://zenodo.org/api/files/{n}/data.csv").mock(return_value=httpx.Response(200, content=f"v{n}\n".encode()))
         assert len(acquire.fetch(pkg, link)) == 1
     assert len(pkg.load().by_kind("input")) == 2
+
+
+# ---------------------------------------------------------------- git refs and subtrees (#114)
+
+SHA_B = "b" * 40
+SHA_C = "c" * 40
+GH = "https://api.github.com/repos/owner/repo"
+GL = "https://gitlab.com/api/v4/projects/owner%2Frepo"
+
+
+def _gh_link(tree: str = "") -> acquire.Link:
+    return next(l for l in acquire.detect(f"https://github.com/owner/repo{'/tree/' + tree if tree else ''}") if l.repo == "github")
+
+
+def _gh_refs(heads=(), tags=(), first="feature"):
+    """GitHub's matching-refs answers for a prefix: (name, object) pairs."""
+    for kind, items in (("heads", heads), ("tags", tags)):
+        respx.get(f"{GH}/git/matching-refs/{kind}/{first}").mock(return_value=httpx.Response(200, json=[
+            {"ref": f"refs/{kind}/{name}", "object": obj} for name, obj in items]))
+
+
+def _gh_tree(sha, paths, truncated=False):
+    respx.get(f"{GH}/git/trees/{sha}?recursive=1").mock(return_value=httpx.Response(200, json={
+        "tree": [{"type": "blob", "path": p, "size": 2} for p in paths] + [{"type": "tree", "path": "data"}], "truncated": truncated}))
+    for p in paths:
+        respx.get(f"https://raw.githubusercontent.com/owner/repo/{sha}/{p}").mock(return_value=httpx.Response(200, content=b"1\n"))
+
+
+def _gh_default(sha=SHA):
+    """The default branch's routes, which an explicit ref must never fall back to."""
+    return [respx.get(GH).mock(return_value=httpx.Response(200, json={"default_branch": "main"})),
+            respx.get(f"{GH}/branches/main").mock(return_value=httpx.Response(200, json={"commit": {"sha": sha}}))]
+
+
+def test_detect_git_trees():
+    text = ("Code: https://github.com/owner/repo/tree/feature/x/data. Also https://github.com/owner/repo and "
+            "https://github.com/owner/repo/tree/feature/x/data again, https://github.com/owner/repo/blob/v1.0/analysis.R, "
+            "https://github.com/owner/repo/tree/v1.0. and https://gitlab.com/owner/repo/-/tree/release/2024/scripts/ too.")
+    got = [(l.repo, l.id, l.tree, l.source) for l in acquire.detect(text)]
+    assert got == [
+        ("github", "owner/repo", "feature/x/data", "owner/repo/tree/feature/x/data"),
+        ("github", "owner/repo", "", "owner/repo"),
+        ("github", "owner/repo", "v1.0/analysis.R", "owner/repo/tree/v1.0/analysis.R"),
+        ("github", "owner/repo", "v1.0", "owner/repo/tree/v1.0"),
+        ("gitlab", "owner/repo", "release/2024/scripts", "owner/repo/tree/release/2024/scripts"),
+    ]
+    assert acquire.detect("https://github.com/owner/repo/tree/main")[0].url == "https://github.com/owner/repo/tree/main"
+
+
+@respx.mock
+def test_github_slash_ref_and_subtree(tmp_path):
+    """/tree/feature/x/data: the branch is feature/x (its name has a slash) and only the data folder is fetched, at the
+    branch's commit, with the ref and subtree in the provenance. The default branch is never asked for."""
+    default = _gh_default()
+    _gh_refs(heads=[("feature/x", {"type": "commit", "sha": SHA_B}), ("feature-y", {"type": "commit", "sha": SHA_C})])
+    _gh_tree(SHA_B, ["README.md", "data/a.csv", "data/sub/b.csv", "database.csv"])
+    pkg = _make_pkg(tmp_path)
+    res = acquire.fetch(pkg, _gh_link("feature/x/data"))
+    assert sorted(r.path for r in res) == ["inputs/a.csv", "inputs/b.csv"]
+    o = res[0].reprocrowd.origin
+    assert (o.id, o.ref, o.subtree, o.commit, o.path) == ("owner/repo", "feature/x", "data", SHA_B, "data/a.csv")
+    assert o.url == f"https://raw.githubusercontent.com/owner/repo/{SHA_B}/data/a.csv"
+    assert not any(r.called for r in default)
+
+
+@respx.mock
+def test_github_annotated_tag_is_peeled_and_a_blob_link_fetches_one_file(tmp_path):
+    _gh_refs(tags=[("v1.0", {"type": "tag", "sha": "d" * 40})], first="v1.0")
+    respx.get(f"{GH}/git/tags/{'d' * 40}").mock(return_value=httpx.Response(200, json={"object": {"type": "commit", "sha": SHA_B}}))
+    _gh_tree(SHA_B, ["analysis.R", "other.R"])
+    link = acquire.detect("https://github.com/owner/repo/blob/v1.0/analysis.R")[0]
+    res = acquire.fetch(_make_pkg(tmp_path), link)
+    assert [(r.path, r.reprocrowd.origin.ref, r.reprocrowd.origin.commit) for r in res] == [("inputs/analysis.R", "v1.0", SHA_B)]
+
+
+@respx.mock
+def test_github_commit_link(tmp_path):
+    respx.get(f"{GH}/commits/{SHA_B}").mock(return_value=httpx.Response(200, json={"sha": SHA_B}))
+    _gh_tree(SHA_B, ["code/run.py", "data/x.csv"])
+    res = acquire.fetch(_make_pkg(tmp_path), _gh_link(f"{SHA_B}/code"))
+    assert [(r.path, r.reprocrowd.origin.ref, r.reprocrowd.origin.subtree) for r in res] == [("inputs/run.py", SHA_B, "code")]
+
+
+@respx.mock
+@pytest.mark.parametrize("heads,tags,tree,match", [
+    ([("release", {"type": "commit", "sha": SHA_B})], [("release", {"type": "commit", "sha": SHA_C})], "release/data",
+     "branch 'release' with folder 'data'; tag 'release' with folder 'data'"),
+    ([("feature", {"type": "commit", "sha": SHA_B})], [("feature/x", {"type": "commit", "sha": SHA_C})], "feature/x/data",
+     "branch 'feature' with folder 'x/data'; tag 'feature/x' with folder 'data'"),
+])
+def test_github_ambiguous_tree_fetches_nothing(tmp_path, heads, tags, tree, match):
+    """A tree that names more than one branch or tag is an error naming the readings; nothing is fetched, and the default
+    branch isn't used instead."""
+    default = _gh_default()
+    _gh_refs(heads=heads, tags=tags, first=tree.split("/")[0])
+    with pytest.raises(ApiError) as e:
+        acquire.fetch(_make_pkg(tmp_path), _gh_link(tree))
+    assert e.value.code == "acquire_ambiguous" and match in e.value.message
+    assert not any(r.called for r in default)
+    assert not any("/git/trees/" in str(c.request.url) for c in respx.calls)
+
+
+@respx.mock
+def test_github_unknown_ref_or_subtree_does_not_fall_back(tmp_path):
+    default = _gh_default()
+    _gh_refs(first="gone")
+    with pytest.raises(ApiError, match="no branch, tag or commit") as e:
+        acquire.fetch(_make_pkg(tmp_path), _gh_link("gone/data"))
+    assert e.value.code == "acquire_not_found"
+    _gh_refs(heads=[("main", {"type": "commit", "sha": SHA_B})], first="main")
+    _gh_tree(SHA_B, ["README.md", "database.csv"])
+    with pytest.raises(ApiError, match="no folder or file 'data' at main"):
+        acquire.fetch(_make_pkg(tmp_path / "2"), _gh_link("main/data"))
+    assert not any(r.called for r in default)
+
+
+@respx.mock
+def test_github_truncated_listing_is_reported(tmp_path, monkeypatch):
+    monkeypatch.setattr(acquire, "manuscript_text", lambda pkg, fulltext=None: "https://github.com/owner/repo")
+    _gh_default()
+    _gh_tree(SHA, ["a.R"], truncated=True)
+    out = acquire.acquire(_make_pkg(tmp_path))
+    assert [r.path for r in out["resources"]] == ["inputs/a.R"]
+    assert "only part of owner/repo" in out["failures"][0]["error"]
+
+
+@respx.mock
+def test_gitlab_dash_tree_with_slash_tag_and_subtree(tmp_path):
+    default = [respx.get(GL), respx.get(f"{GL}/repository/branches/main")]
+    respx.get(f"{GL}/repository/branches?search=%5Erelease&per_page=100").mock(return_value=httpx.Response(200, json=[
+        {"name": "release-old", "commit": {"id": SHA_C}}]))
+    respx.get(f"{GL}/repository/tags?search=%5Erelease&per_page=100").mock(return_value=httpx.Response(200, json=[
+        {"name": "release/2024", "commit": {"id": SHA_B}, "target": "e" * 40}]))
+    respx.get(f"{GL}/repository/tree?recursive=true&ref={SHA_B}&per_page=100&pagination=keyset").mock(return_value=httpx.Response(200, json=[
+        {"type": "blob", "path": "scripts/run.R"}, {"type": "blob", "path": "README.md"}]))
+    respx.get(f"https://gitlab.com/owner/repo/-/raw/{SHA_B}/scripts/run.R").mock(return_value=httpx.Response(200, content=b"1\n"))
+    link = acquire.detect("https://gitlab.com/owner/repo/-/tree/release/2024/scripts")[0]
+    res = acquire.fetch(_make_pkg(tmp_path), link)
+    o = res[0].reprocrowd.origin
+    assert (res[0].path, o.ref, o.subtree, o.commit) == ("inputs/run.R", "release/2024", "scripts", SHA_B)
+    assert not any(r.called for r in default)
+
+
+@respx.mock
+def test_preview_counts_a_download_two_links_share_once(tmp_path, monkeypatch):
+    """The bare repository link and /tree/main reach the same files at the same commit: listed under both, counted and
+    fetched once."""
+    monkeypatch.setattr(acquire, "manuscript_text", lambda pkg, fulltext=None:
+                        "https://github.com/owner/repo and https://github.com/owner/repo/tree/main/code")
+    _gh_default()
+    _gh_refs(heads=[("main", {"type": "commit", "sha": SHA})], first="main")
+    _gh_tree(SHA, ["code/run.R", "data.csv"])
+    pkg = _make_pkg(tmp_path)
+    out = acquire.preview(pkg)
+    assert [(f["key"], f["duplicate_of"]) for f in out["files"]] == [
+        ("github:owner/repo:code/run.R", ""), ("github:owner/repo:data.csv", ""),
+        ("github:owner/repo/tree/main/code:code/run.R", "github:owner/repo:code/run.R")]
+    assert out["total_bytes"] == 4
+    assert [(l["source"], l["ref"], l["subtree"], l["commit"]) for l in out["links"]] == [
+        ("owner/repo", None, None, SHA), ("owner/repo/tree/main/code", "main", "code", SHA)]
+    got = acquire.acquire(pkg)
+    assert sorted(r.path for r in got["resources"]) == ["inputs/data.csv", "inputs/run.R"]
+    assert [r.path for r in got["existing"]] == ["inputs/run.R"]
+
+
+@respx.mock
+def test_another_branch_is_another_source(tmp_path):
+    """A file fetched from the default branch doesn't stand in for the same path on another branch (that is another
+    version), but a later commit of the same branch still does."""
+    _gh_default()
+    _gh_refs(heads=[("dev", {"type": "commit", "sha": SHA_B})], first="dev")
+    _gh_tree(SHA, ["analysis.R"])
+    _gh_tree(SHA_B, ["analysis.R"])
+    pkg = _make_pkg(tmp_path)
+    assert [r.path for r in acquire.fetch(pkg, _gh_link())] == ["inputs/analysis.R"]
+    dev = acquire.fetch(pkg, _gh_link("dev"))
+    assert [(r.path, r.reprocrowd.origin.ref) for r in dev] == [("inputs/analysis-2.R", "dev")]
+    _gh_refs(heads=[("dev", {"type": "commit", "sha": SHA_C})], first="dev")
+    _gh_tree(SHA_C, ["analysis.R"])
+    assert acquire.fetch(pkg, _gh_link("dev")) == []
+
+
+@respx.mock
+def test_acquire_fetches_the_commit_the_preview_showed(tmp_path, monkeypatch):
+    monkeypatch.setattr(acquire, "manuscript_text", lambda pkg, fulltext=None: "https://github.com/owner/repo/tree/dev")
+    _gh_refs(heads=[("dev", {"type": "commit", "sha": SHA_B})], first="dev")
+    _gh_tree(SHA_B, ["analysis.R"])
+    pkg = _make_pkg(tmp_path)
+    shown = acquire.preview(pkg)
+    commits = {l["source"]: l["commit"] for l in shown["links"]}
+    assert commits == {"owner/repo/tree/dev": SHA_B}
+    _gh_refs(heads=[("dev", {"type": "commit", "sha": SHA_C})], first="dev")  # pushed to meanwhile
+    moved = respx.get(f"{GH}/git/trees/{SHA_C}?recursive=1")
+    out = acquire.acquire(pkg, selected=[f["key"] for f in shown["files"]], commits=commits)
+    assert [r.reprocrowd.origin.commit for r in out["resources"]] == [SHA_B]
+    assert not moved.called
+
+
+@respx.mock
+def test_preview_discloses_name_conflicts_and_acquire_keeps_local_files(tmp_path, monkeypatch):
+    """A fetched file whose name a file in the package already holds is stored under a free name; the preview says which
+    file holds the name and where the new one would go, and the local file is never overwritten."""
+    monkeypatch.setattr(acquire, "manuscript_text", lambda pkg, fulltext=None: "https://github.com/owner/repo")
+    _gh_default()
+    _gh_tree(SHA, ["analysis.R", "a/data.csv", "b/data.csv"])
+    pkg = _make_pkg(tmp_path)
+    mine = tmp_path / "analysis.R"
+    mine.write_text("my own edits\n")
+    from reprocrowd import inputs
+    inputs.add(pkg, str(mine), None, "", True)
+    out = acquire.preview(pkg)
+    assert [(f["path"], f["saved_as"], f["conflict"]) for f in out["files"]] == [
+        ("analysis.R", "inputs/analysis-2.R", "inputs/analysis.R"),
+        ("a/data.csv", "inputs/data.csv", ""), ("b/data.csv", "inputs/data-2.csv", "")]
+    got = acquire.acquire(pkg)
+    assert sorted(r.path for r in got["resources"]) == ["inputs/analysis-2.R", "inputs/data-2.csv", "inputs/data.csv"]
+    assert pkg.path("inputs/analysis.R").read_text() == "my own edits\n"
+
+
+@respx.mock
+def test_acquire_selected_skips_links_with_nothing_chosen(tmp_path, monkeypatch):
+    monkeypatch.setattr(acquire, "manuscript_text", lambda pkg, fulltext=None: ZENODO_TEXT + " https://github.com/owner/repo")
+    respx.get("https://zenodo.org/api/records/1").mock(return_value=_zenodo_files("data.csv"))
+    respx.get("https://zenodo.org/api/files/1/data.csv").mock(return_value=httpx.Response(200, content=b"a\n"))
+    default = _gh_default()
+    out = acquire.acquire(_make_pkg(tmp_path), selected=["zenodo:1:data.csv"])
+    assert [r.name for r in out["resources"]] == ["in-data.csv"] and out["failures"] == []
+    assert not any(r.called for r in default)

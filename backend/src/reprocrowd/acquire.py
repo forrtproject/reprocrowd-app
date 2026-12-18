@@ -42,6 +42,15 @@ class Link:
     kind: str  # "data" | "code" | "other" — best guess from the surrounding text
     label: str  # human-readable description
     title: str = ""
+    # git repositories: what the link named after /tree/ or /blob/, as written: a branch, tag or commit, possibly followed
+    # by a folder or file. A ref may itself contain slashes, so the split is only known once the repository is asked (#114).
+    tree: str = ""
+
+    @property
+    def source(self) -> str:
+        """What the link points to within its repository: ``id``, or ``id/tree/<tree>`` for a branch, tag, commit or
+        subtree. Two links to different branches or folders of one repository are different sources."""
+        return f"{self.id}/tree/{self.tree}" if self.tree else self.id
 
 
 @dataclass
@@ -50,16 +59,21 @@ class File:
 
     repo: str  # "zenodo", "github", ...
     id: str  # the link's repository-specific identifier
+    source: str  # the link's source (see Link.source)
     path: str  # repository-relative path (or the file name for single-file repositories)
     name: str  # local file name (basename of path)
     size: int  # bytes, from the repository's metadata
     download_url: str
     present: bool = False  # already in the package (fetched before), so acquire would skip it
+    commit: str | None = None  # git repositories: the commit the file would be taken from
+    saved_as: str = ""  # where the file would be stored in the package (another name if the plain one is taken)
+    conflict: str = ""  # a file already in the package that holds the plain name, so this one would be renamed
+    duplicate_of: str = ""  # the key of the same download listed under an earlier link, which fetches it once
 
     @property
     def key(self) -> str:
-        """A stable selection key: ``repo:id:path``."""
-        return f"{self.repo}:{self.id}:{self.path}"
+        """A stable selection key: ``repo:source:path``."""
+        return f"{self.repo}:{self.source}:{self.path}"
 
 
 def _addresses(host: str, port: int) -> list[str]:
@@ -213,8 +227,22 @@ class _Budget:
         return ""
 
 
-def _origin(url: str, repo: str, link: Link, path: str | None = None, commit: str | None = None) -> FetchedOrigin:
-    return FetchedOrigin(url=url, repo=repo, id=link.id, label=f"fetched from {link.label}", path=path, commit=commit)
+def _origin(url: str, job: "_Job", path: str | None = None) -> FetchedOrigin:
+    return FetchedOrigin(url=url, repo=job.link.repo, id=job.link.id, label=f"fetched from {job.link.label}", path=path,
+                         commit=job.commit, ref=job.ref or None, subtree=job.subtree or None)
+
+
+def _planned_path(pkg: Package, rel: str, planned: set[str]) -> str:
+    """Where :meth:`Package.free_path` would put ``rel`` once the paths in ``planned`` are taken too."""
+    taken = lambda r: r in planned or pkg.path(r).exists()  # noqa: E731
+    if not taken(rel):
+        return rel
+    head, _, name = rel.rpartition("/")
+    stem, dot, ext = name.partition(".")
+    i = 2
+    while taken(f"{head}/{stem}-{i}{dot}{ext}".lstrip("/")):
+        i += 1
+    return f"{head}/{stem}-{i}{dot}{ext}".lstrip("/")
 
 
 @dataclass
@@ -240,6 +268,12 @@ class _Job:
     selected: set[str] | None = None  # file keys (repo:id:path) to fetch; None fetches all
     files: list[File] = field(default_factory=list)
     commit: str | None = None  # git repositories: the commit every file of this fetch is taken from
+    pin: str | None = None  # git repositories: the commit to fetch instead of the ref's current one (the one a preview showed)
+    ref: str = ""  # git repositories: the branch, tag or commit the link named ("" for the default branch)
+    subtree: str = ""  # git repositories: the folder or file the link named ("" for the whole repository)
+    # preview: download URLs listed by earlier links (to their keys) and the package paths earlier files would take
+    seen_urls: dict[str, str] = field(default_factory=dict)
+    planned: set[str] = field(default_factory=set)
 
     known_inputs: list[Resource] = field(init=False, repr=False)
 
@@ -257,6 +291,11 @@ class _Job:
         different records. Archive members share the archive's fetched origin, so returning every match also
         gives the caller an accurate count of the resources that are already present.
         """
+        def same_source(o: FetchedOrigin) -> bool:
+            # The same file at a newer commit is only "the same" when it comes from the same branch, tag or subtree: a
+            # file of another branch is another version, so it is fetched (and stored under a free name) instead.
+            return (o.ref or "") == self.ref and (o.subtree or "") == self.subtree
+
         return [r for r in self.known_inputs
                 if r.reprocrowd.origin.type == "fetched"
                 and r.reprocrowd.origin.repo == self.link.repo
@@ -264,10 +303,11 @@ class _Job:
                 and (r.reprocrowd.origin.url == download_url
                      # git repositories: the URL names the commit, so the same file at a newer commit is matched by path;
                      # elsewhere a new URL for the same name is a new file (e.g. a new Figshare version)
-                     or (path is not None and self.commit is not None and r.reprocrowd.origin.path == path)
+                     or (path is not None and self.commit is not None and same_source(r.reprocrowd.origin)
+                         and r.reprocrowd.origin.path == path)
                      # fetched before paths were recorded: the URL ended in the branch and the path
-                     or (path is not None and self.commit is not None and r.reprocrowd.origin.path is None
-                         and r.reprocrowd.origin.url.endswith("/" + quote(path))))]
+                     or (path is not None and self.commit is not None and same_source(r.reprocrowd.origin)
+                         and r.reprocrowd.origin.path is None and r.reprocrowd.origin.url.endswith("/" + quote(path))))]
 
     def add(self, filename: str, download_url: str, size: int = 0, path: str | None = None) -> None:
         """Download one file and register it; on any failure record it in ``failures`` and return.
@@ -277,13 +317,21 @@ class _Job:
         ``selected`` restricts the download; files that were fetched before are skipped and listed in ``existing``.
         """
         path = path or filename
-        key = f"{self.link.repo}:{self.link.id}:{path}"
+        key = f"{self.link.repo}:{self.link.source}:{path}"
         if self.selected is not None and key not in self.selected:
             return
         if self.preview:
-            self.files.append(File(repo=self.link.repo, id=self.link.id, path=path, name=filename,
-                                   size=size, download_url=download_url,
-                                   present=bool(self.already_fetched(download_url, path))))
+            f = File(repo=self.link.repo, id=self.link.id, source=self.link.source, path=path, name=filename, size=size,
+                     download_url=download_url, present=bool(self.already_fetched(download_url, path)), commit=self.commit,
+                     duplicate_of=self.seen_urls.get(download_url, ""))
+            self.seen_urls.setdefault(download_url, key)
+            if not f.present and not f.duplicate_of:
+                plain = f"inputs/{filename}"
+                f.saved_as = _planned_path(self.pkg, plain, self.planned)
+                self.planned.add(f.saved_as)
+                if self.pkg.path(plain).exists():
+                    f.conflict = plain
+            self.files.append(f)
             return
         if matches := self.already_fetched(download_url, path):
             known = {r.name for r in self.existing}
@@ -302,8 +350,7 @@ class _Job:
             downloaded = dest.stat().st_size
 
         try:
-            r = inputs._add_file(self.pkg, filename, write, _origin(download_url, self.link.repo, self.link, path, self.commit),
-                                 self.role, self.note, self.unpack)
+            r = inputs._add_file(self.pkg, filename, write, _origin(download_url, self, path), self.role, self.note, self.unpack)
         except ApiError as e:
             if e.code == "acquire_too_large":  # size unknown up front; found out while downloading
                 left_text = "" if budget.used == 0 else f"the {_size(left)} left of "
@@ -350,27 +397,125 @@ def zenodo_fetch(job: _Job) -> None:
         job.add(name, url, size)
 
 
-def _github_id(text: str) -> list[tuple[str, str, str]]:
-    """(owner, repo, branch|'') tuples. Only github.com/<owner>/<repo> URLs."""
+_SHA = re.compile(r"[0-9a-f]{40}")
+# The part after /tree/ or /blob/: a ref (which may contain slashes) and maybe a path. Git refs can't end in "." or "/",
+# so those are sentence punctuation (".../tree/v1.0." at the end of a sentence).
+_TREE = r"(?:/(?:-/)?(?:tree|blob)/([A-Za-z0-9_.+@/-]+))?"
+
+
+def _git_ids(host: str, text: str) -> list[tuple[str, str, str]]:
+    """(owner, repo, tree|'') for <host>/<owner>/<repo>[/tree/<ref>[/<path>]] URLs; GitLab also writes /-/tree/."""
     found: list[tuple[str, str, str]] = []
-    for m in re.finditer(r"github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:/tree/([A-Za-z0-9_./-]+))?", text):
-        owner, repo, branch = m.group(1), m.group(2).rstrip(".-"), m.group(3) or ""
+    for m in re.finditer(re.escape(host) + r"/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)" + _TREE, text):
+        owner, repo, tree = m.group(1), m.group(2).rstrip(".-"), (m.group(3) or "").rstrip("./")
         if repo:
-            found.append((owner, repo, branch))
+            found.append((owner, repo, "/".join(s for s in tree.split("/") if s)))
     return found
 
 
-def github_detect(text: str) -> list[Link]:
-    seen: set[str] = set()
+def _git_detect(repo_type: str, host: str, name: str, text: str) -> list[Link]:
+    """One link per repository and tree: links to different branches or folders of a repository are different sources."""
+    seen: set[tuple[str, str]] = set()
     out: list[Link] = []
-    for owner, repo, branch in _github_id(text):
+    for owner, repo, tree in _git_ids(host, text):
         key = f"{owner}/{repo}"
-        if key in seen:
+        if (key, tree) in seen:
             continue
-        seen.add(key)
-        out.append(Link(repo="github", url=f"https://github.com/{key}", id=key, kind="code",
-                        label=f"GitHub repository {key}", title=key))
+        seen.add((key, tree))
+        url = f"https://{host}/{key}" + (f"/tree/{tree}" if tree else "")
+        title = f"{key} ({tree})" if tree else key
+        out.append(Link(repo=repo_type, url=url, id=key, kind="code", label=f"{name} repository {title}", title=title, tree=tree))
     return out
+
+
+def _github_id(text: str) -> list[tuple[str, str, str]]:
+    """(owner, repo, tree|'') tuples. Only github.com/<owner>/<repo> URLs."""
+    return _git_ids("github.com", text)
+
+
+def github_detect(text: str) -> list[Link]:
+    return _git_detect("github", "github.com", "GitHub", text)
+
+
+def _resolve_tree(where: str, tree: str, refs: Callable[[str], dict[str, list[tuple[str, str]]]],
+                  commit: Callable[[str], str | None]) -> tuple[str, str, str]:
+    """Split a link's tree (``feature/x/data``) into (ref, subtree, commit) using the repository's own refs.
+
+    ``refs(first_segment)`` returns the branches and tags starting with that segment, by name, as ("branch"|"tag",
+    commit) pairs; ``commit(rev)`` resolves a commit id (or returns None). Every way of splitting the tree at a slash is
+    tried; exactly one must name an existing branch, tag or commit. None or several is an error: the default branch is
+    never fetched instead, which would record the wrong revision under legitimate-looking provenance (#114)."""
+    segs = tree.split("/")
+    if _SHA.fullmatch(segs[0]):
+        sha = commit(segs[0])
+        if not sha:
+            raise ApiError(404, "acquire_not_found", f"{where} has no commit {segs[0]}; nothing was fetched")
+        return segs[0], "/".join(segs[1:]), sha
+    named = refs(segs[0])
+    splits = [("/".join(segs[:i]), "/".join(segs[i:])) for i in range(1, len(segs) + 1)]
+    found = [(kind, ref, sub, sha) for ref, sub in splits for kind, sha in named.get(ref, [])]
+    candidates = [(ref, sub, sha) for _, ref, sub, sha in found]
+    if not candidates and re.fullmatch(r"[0-9a-f]{7,39}", segs[0]):  # an abbreviated commit id
+        if sha := commit(segs[0]):
+            candidates = [(segs[0], "/".join(segs[1:]), sha)]
+    if not candidates:
+        raise ApiError(404, "acquire_not_found", f"{where} has no branch, tag or commit named by {tree!r} (the link may be out of "
+                                                 "date); nothing was fetched, and the default branch was not fetched instead")
+    if len(candidates) > 1:
+        which = "; ".join(f"{kind} {ref!r}" + (f" with folder {sub!r}" if sub else "") for kind, ref, sub, _ in found)
+        raise ApiError(409, "acquire_ambiguous", f"{where}: {tree!r} could mean {which} (a branch and a tag of the same name, or "
+                                                 "refs that differ by a slash); nothing was fetched. Fetch the files you need by hand")
+    return candidates[0]
+
+
+def _list_pages(url: str) -> list:
+    """Every entry of a paginated JSON list (next pages from the Link header, each read once)."""
+    out: list = []
+    seen: set[str] = set()
+    next_url: str | None = url
+    while next_url and next_url not in seen:
+        seen.add(next_url)
+        page, next_url = _get_json_page(next_url, expect=list)
+        out += page
+    return out
+
+
+def _github_peel(base: str, obj: dict) -> str | None:
+    """The commit a ref's object points to; annotated tags point to a tag object, which points to the commit."""
+    for _ in range(5):
+        if not isinstance(obj, dict):
+            return None
+        if obj.get("type") == "commit":
+            sha = obj.get("sha")
+            return sha if isinstance(sha, str) and _SHA.fullmatch(sha) else None
+        if obj.get("type") != "tag" or not isinstance(obj.get("sha"), str):
+            return None
+        obj = (_get_json(f"{base}/git/tags/{obj['sha']}") or {}).get("object")
+    return None
+
+
+def _github_resolve(owner: str, repo: str, tree: str) -> tuple[str, str, str]:
+    base = f"https://api.github.com/repos/{owner}/{repo}"
+
+    def refs(first: str) -> dict[str, list[tuple[str, str]]]:
+        named: dict[str, list[tuple[str, str]]] = {}
+        for kind in ("heads", "tags"):  # matching-refs is a prefix match: refs/heads/<first>...
+            for item in _list_pages(f"{base}/git/matching-refs/{kind}/{quote(first, safe='')}"):
+                ref = item.get("ref") if isinstance(item, dict) else None
+                if isinstance(ref, str) and ref.startswith(f"refs/{kind}/") and (sha := _github_peel(base, item.get("object"))):
+                    named.setdefault(ref.removeprefix(f"refs/{kind}/"), []).append(("branch" if kind == "heads" else "tag", sha))
+        return named
+
+    def commit(rev: str) -> str | None:
+        try:
+            sha = _get_json(f"{base}/commits/{rev}").get("sha")
+        except ApiError as e:
+            if e.code == "acquire_not_found":
+                return None
+            raise
+        return sha if isinstance(sha, str) and _SHA.fullmatch(sha) else None
+
+    return _resolve_tree(f"GitHub repository {owner}/{repo}", tree, refs, commit)
 
 
 def _github_default_branch(owner: str, repo: str) -> str:
@@ -378,79 +523,114 @@ def _github_default_branch(owner: str, repo: str) -> str:
     return data.get("default_branch", "main")
 
 
+def _in_subtree(path: str, subtree: str) -> bool:
+    return not subtree or path == subtree or path.startswith(subtree + "/")
+
+
+def _no_subtree(job: _Job, where: str) -> ApiError:
+    return ApiError(404, "acquire_not_found", f"{where} has no folder or file {job.subtree!r} at {job.ref}; nothing was fetched, "
+                                              "and the whole repository was not fetched instead")
+
+
 def github_fetch(job: _Job) -> None:
     owner, _, repo = job.link.id.partition("/")
-    branch = _github_default_branch(owner, repo)
-    # One commit for the whole fetch (#91), recorded with every file: what is pushed while it runs is not mixed in.
-    head = _get_json(f"https://api.github.com/repos/{owner}/{repo}/branches/{quote(branch, safe='')}")
-    sha = (head.get("commit") or {}).get("sha")
-    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
-        raise ApiError(502, "acquire_failed", f"GitHub gave no commit for the {branch} branch of {owner}/{repo}")
-    job.commit = sha
-    data = _get_json(f"https://api.github.com/repos/{owner}/{repo}/git/trees/{sha}?recursive=1")
+    if job.link.tree:
+        job.ref, job.subtree, sha = _github_resolve(owner, repo, job.link.tree)
+    else:
+        branch = _github_default_branch(owner, repo)
+        # One commit for the whole fetch (#91), recorded with every file: what is pushed while it runs is not mixed in.
+        head = _get_json(f"https://api.github.com/repos/{owner}/{repo}/branches/{quote(branch, safe='')}")
+        sha = (head.get("commit") or {}).get("sha")
+        if not isinstance(sha, str) or not _SHA.fullmatch(sha):
+            raise ApiError(502, "acquire_failed", f"GitHub gave no commit for the {branch} branch of {owner}/{repo}")
+    job.commit = job.pin or sha
+    data = _get_json(f"https://api.github.com/repos/{owner}/{repo}/git/trees/{job.commit}?recursive=1")
+    matched = False
     for entry in data.get("tree") or []:
         if entry.get("type") != "blob":
             continue
         path = entry.get("path")
-        if not path:
+        if not path or not _in_subtree(path, job.subtree):
             continue
+        matched = True
         name = Path(path).name
-        raw = f"https://raw.githubusercontent.com/{owner}/{repo}/{sha}/{quote(path)}"
+        raw = f"https://raw.githubusercontent.com/{owner}/{repo}/{job.commit}/{quote(path)}"
         size = int(entry["size"]) if entry.get("size") else 0
         job.add(name, raw, size, path)
+    if data.get("truncated"):
+        raise ApiError(502, "acquire_failed", f"GitHub listed only part of {owner}/{repo} (too many files); the files it listed "
+                                              "were handled, the rest must be added by hand")
+    if job.subtree and not matched:
+        raise _no_subtree(job, f"GitHub repository {owner}/{repo}")
 
 
 def _gitlab_id(text: str) -> list[tuple[str, str, str]]:
-    """(owner, repo, branch|'') for gitlab.com URLs."""
-    found: list[tuple[str, str, str]] = []
-    for m in re.finditer(r"gitlab\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:/tree/([A-Za-z0-9_./-]+))?", text):
-        owner, repo, branch = m.group(1), m.group(2).rstrip(".-"), m.group(3) or ""
-        if repo:
-            found.append((owner, repo, branch))
-    return found
+    """(owner, repo, tree|'') for gitlab.com URLs (/tree/ and /-/tree/)."""
+    return _git_ids("gitlab.com", text)
 
 
 def gitlab_detect(text: str) -> list[Link]:
-    seen: set[str] = set()
-    out: list[Link] = []
-    for owner, repo, _branch in _gitlab_id(text):
-        key = f"{owner}/{repo}"
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(Link(repo="gitlab", url=f"https://gitlab.com/{key}", id=key, kind="code",
-                        label=f"GitLab repository {key}", title=key))
-    return out
+    return _git_detect("gitlab", "gitlab.com", "GitLab", text)
+
+
+def _gitlab_resolve(base: str, project: str, tree: str) -> tuple[str, str, str]:
+    import urllib.parse
+
+    def refs(first: str) -> dict[str, list[tuple[str, str]]]:
+        named: dict[str, list[tuple[str, str]]] = {}
+        for kind in ("branches", "tags"):  # "^term" is a prefix search; a tag's commit is the one it points to (peeled)
+            for item in _list_pages(f"{base}/repository/{kind}?search=%5E{urllib.parse.quote(first, safe='')}&per_page=100"):
+                if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+                    continue
+                sha = (item.get("commit") or {}).get("id")
+                if isinstance(sha, str) and _SHA.fullmatch(sha):
+                    named.setdefault(item["name"], []).append((kind.removesuffix("es").removesuffix("s"), sha))
+        return named
+
+    def commit(rev: str) -> str | None:
+        try:
+            sha = _get_json(f"{base}/repository/commits/{rev}").get("id")
+        except ApiError as e:
+            if e.code == "acquire_not_found":
+                return None
+            raise
+        return sha if isinstance(sha, str) and _SHA.fullmatch(sha) else None
+
+    return _resolve_tree(f"GitLab repository {project}", tree, refs, commit)
 
 
 def gitlab_fetch(job: _Job) -> None:
     import urllib.parse
     project = urllib.parse.quote(job.link.id, safe="")
-    # Default branch, then the tree.
-    try:
-        proj = _get_json(f"https://gitlab.com/api/v4/projects/{project}")
-        branch = proj.get("default_branch", "main")
-    except ApiError:
-        branch = "main"
-    head = _get_json(f"https://gitlab.com/api/v4/projects/{project}/repository/branches/{urllib.parse.quote(branch, safe='')}")
-    sha = (head.get("commit") or {}).get("id")
-    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
-        raise ApiError(502, "acquire_failed", f"GitLab gave no commit for the {branch} branch of {job.link.id}")
-    job.commit = sha
+    base = f"https://gitlab.com/api/v4/projects/{project}"
+    if job.link.tree:
+        job.ref, job.subtree, sha = _gitlab_resolve(base, job.link.id, job.link.tree)
+    else:
+        # Default branch, then the tree.
+        try:
+            proj = _get_json(base)
+            branch = proj.get("default_branch", "main")
+        except ApiError:
+            branch = "main"
+        head = _get_json(f"{base}/repository/branches/{urllib.parse.quote(branch, safe='')}")
+        sha = (head.get("commit") or {}).get("id")
+        if not isinstance(sha, str) or not _SHA.fullmatch(sha):
+            raise ApiError(502, "acquire_failed", f"GitLab gave no commit for the {branch} branch of {job.link.id}")
+    job.commit = job.pin or sha
     # The tree comes in pages (20 entries by default); keyset pagination hands out the next page's URL in
     # the Link header. Each page is read once, so a server pointing "next" back at a page can't loop.
-    url: str | None = (f"https://gitlab.com/api/v4/projects/{project}/repository/tree"
-                       f"?recursive=true&ref={sha}&per_page=100&pagination=keyset")
-    seen: set[str] = set()
-    while url and url not in seen:
-        seen.add(url)
-        page, url = _get_json_page(url, expect=list)
-        for entry in page:
-            if not isinstance(entry, dict) or entry.get("type") != "blob" or not entry.get("path"):
-                continue
-            path = entry["path"]
-            raw = f"https://gitlab.com/{job.link.id}/-/raw/{sha}/{urllib.parse.quote(path)}"
-            job.add(Path(path).name, raw, int(entry["size"]) if entry.get("size") else 0, path)
+    matched = False
+    for entry in _list_pages(f"{base}/repository/tree?recursive=true&ref={job.commit}&per_page=100&pagination=keyset"):
+        if not isinstance(entry, dict) or entry.get("type") != "blob" or not entry.get("path"):
+            continue
+        path = entry["path"]
+        if not _in_subtree(path, job.subtree):
+            continue
+        matched = True
+        raw = f"https://gitlab.com/{job.link.id}/-/raw/{job.commit}/{urllib.parse.quote(path)}"
+        job.add(Path(path).name, raw, int(entry["size"]) if entry.get("size") else 0, path)
+    if job.subtree and not matched:
+        raise _no_subtree(job, f"GitLab repository {job.link.id}")
 
 
 _OSF_NON_PROJECT = frozenset({
@@ -569,13 +749,19 @@ def detect(text: str, repos: Iterable[str] | None = None) -> list[Link]:
 
 
 def _run(pkg: Package, link: Link, role: str | None, note: str, unpack: bool,
-         selected: Iterable[str] | None = None, preview: bool = False) -> _Job:
+         selected: Iterable[str] | None = None, preview: bool = False, pin: str | None = None,
+         shared: _Job | None = None) -> _Job:
     """Fetch one link. Never raises: a failure to read the repository itself goes to ``job.error``,
     single files that fail go to ``job.failures``, and files added before either are kept.
-    ``preview`` lists the files without downloading; ``selected`` restricts the download to those keys."""
+    ``preview`` lists the files without downloading; ``selected`` restricts the download to those keys. ``pin`` (git
+    repositories) fetches that commit instead of the ref's current one. ``shared`` is an earlier link's preview job, whose
+    record of listed downloads and planned package paths this one continues."""
     job = _Job(pkg, link, role, note, unpack,
                _Budget(settings().max_download_mb * 2**20) if not preview else None,
-               preview=preview, selected=set(selected) if selected is not None else None)
+               preview=preview, selected=set(selected) if selected is not None else None,
+               pin=pin if pin and _SHA.fullmatch(pin) else None)
+    if shared is not None:
+        job.seen_urls, job.planned = shared.seen_urls, shared.planned
     if link.repo not in ADAPTERS:
         job.error, job.error_code = f"no adapter for repository {link.repo!r}", "unknown_repository"
         return job
@@ -589,11 +775,23 @@ def _run(pkg: Package, link: Link, role: str | None, note: str, unpack: bool,
     return job
 
 
+def _link_out(link: Link, job: _Job | None = None) -> dict:
+    """A detected link for a response: what the text said, plus (git) the branch or tag, subtree and commit it resolved to."""
+    out = {k: v for k, v in link.__dict__.items()} | {"source": link.source}
+    if job is not None and job.commit:
+        out |= {"ref": job.ref or None, "subtree": job.subtree or None, "commit": job.commit}
+    return out
+
+
+def _where(link: Link) -> dict[str, str]:
+    return {"repo": link.repo, "id": link.id, "source": link.source, "url": link.url}
+
+
 def fetch(pkg: Package, link: Link, role: str | None = None, note: str = "",
-          unpack: bool = True, selected: Iterable[str] | None = None) -> list[Resource]:
+          unpack: bool = True, selected: Iterable[str] | None = None, pin: str | None = None) -> list[Resource]:
     """Download the files of one detected link into the package as inputs; raises if nothing could be added.
-    ``selected`` restricts the download to those file keys (``repo:id:path``); ``None`` fetches all."""
-    job = _run(pkg, link, role, note, unpack, selected=selected)
+    ``selected`` restricts the download to those file keys (``repo:source:path``); ``None`` fetches all."""
+    job = _run(pkg, link, role, note, unpack, selected=selected, pin=pin)
     if job.error and not job.resources and not job.existing:
         raise ApiError(502, job.error_code if job.error_code.startswith("acquire_") else "acquire_failed", job.error)
     return job.resources
@@ -605,23 +803,30 @@ def preview(pkg: Package, fulltext: str | None = None, repos: Iterable[str] | No
     Reads the repositories' metadata only (no files are fetched), so the user can be warned about the
     download size before ``acquire`` runs. ``limit_bytes`` is the download limit, which applies to each link
     separately; a file of size 0 has an unknown size. Files fetched before are listed with ``present`` set; acquire
-    skips them, so they count towards ``present_bytes`` instead of ``total_bytes``.
+    skips them, so they count towards ``present_bytes`` instead of ``total_bytes``. A download an earlier link already
+    lists (the same file at the same commit) is listed with ``duplicate_of`` and counted once. ``saved_as`` is where a
+    file would be stored, and ``conflict`` names a file in the package that holds its plain name: nothing is overwritten,
+    the new file gets a free name. Git links carry the ``commit`` they resolved to; pass ``commits`` back to ``acquire``
+    to download exactly what was shown, whatever is pushed in between.
     """
     text = manuscript_text(pkg, fulltext)
     links = detect(text, repos)
     files: list[File] = []
     failures: list[dict[str, str]] = []
+    out_links: list[dict] = []
+    shared: _Job | None = None
     for link in links:
-        job = _run(pkg, link, None, "", True, preview=True)
+        job = shared = _run(pkg, link, None, "", True, preview=True, shared=shared)
         files += job.files
-        where = {"repo": link.repo, "id": link.id, "url": link.url}
+        out_links.append(_link_out(link, job))
         if job.error:
-            failures.append({**where, "code": job.error_code, "error": job.error})
+            failures.append({**_where(link), "code": job.error_code, "error": job.error})
+    counted = [f for f in files if not f.duplicate_of]
     return {
-        "links": [l.__dict__ for l in links],
+        "links": out_links,
         "files": [f.__dict__ | {"key": f.key} for f in files],
-        "total_bytes": sum(f.size for f in files if not f.present),
-        "present_bytes": sum(f.size for f in files if f.present),
+        "total_bytes": sum(f.size for f in counted if not f.present),
+        "present_bytes": sum(f.size for f in counted if f.present),
         "limit_bytes": settings().max_download_mb * 2**20,
         "failures": failures,
     }
@@ -701,24 +906,31 @@ def _docx_texts(path: Path) -> list[str]:
 
 def acquire(pkg: Package, fulltext: str | None = None, role: str | None = None,
             note: str = "", unpack: bool = True, repos: Iterable[str] | None = None,
-            selected: Iterable[str] | None = None) -> dict:
+            selected: Iterable[str] | None = None, commits: dict[str, str] | None = None) -> dict:
     """Detect repository links in a manuscript and fetch them. Returns the links found, the resources added,
     and the failures: one per link whose repository couldn't be read (no ``file``), and one per file that
     couldn't be downloaded or was skipped for the download limit (with ``file`` and ``file_url``; ``code``
     ``acquire_too_large`` for skips). A failure never stops the other links or files.
-    ``selected`` restricts the download to those file keys (``repo:id:path``); ``None`` fetches all."""
+    ``selected`` restricts the download to those file keys (``repo:source:path``); ``None`` fetches all.
+    ``commits`` maps a git link's source to the commit to fetch (the one a preview showed)."""
     text = manuscript_text(pkg, fulltext)
     links = detect(text, repos)
     resources: list[Resource] = []
     existing: list[Resource] = []
     failures: list[dict[str, str]] = []
+    out_links: list[dict] = []
+    chosen = set(selected) if selected is not None else None
     for link in links:
-        job = _run(pkg, link, role, note, unpack, selected=selected)
+        if chosen is not None and not any(k.startswith(f"{link.repo}:{link.source}:") for k in chosen):
+            out_links.append(_link_out(link))  # nothing chosen from it: don't even ask the repository
+            continue
+        job = _run(pkg, link, role, note, unpack, selected=chosen, pin=(commits or {}).get(link.source))
         resources += job.resources
         existing += job.existing
-        where = {"repo": link.repo, "id": link.id, "url": link.url}
+        out_links.append(_link_out(link, job) | {"added": [r.name for r in job.resources], "existing": [r.name for r in job.existing]})
+        where = _where(link)
         if job.error:
             failures.append({**where, "code": job.error_code, "error": job.error})
         for f in job.failures:
             failures.append({**where, "file": f["file"], "file_url": f["url"], "code": f["code"], "error": f["error"]})
-    return {"links": [l.__dict__ for l in links], "resources": resources, "existing": existing, "failures": failures}
+    return {"links": out_links, "resources": resources, "existing": existing, "failures": failures}
