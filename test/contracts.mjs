@@ -105,7 +105,8 @@ assert.equal(new Set(CLAUDE_MODELS.map(([m]) => m)).size, CLAUDE_MODELS.length);
 assert.deepEqual(parseCodexModels(JSON.stringify({ models: [{ slug: 'gpt-x', display_name: 'GPT X', visibility: 'list' }, { slug: 'hidden', visibility: 'hide' }] })),
   [{ cli: 'codex', provider: 'codex', id: 'codex/gpt-x', name: 'GPT X' }]);
 assert.deepEqual(parseCodexModels('not json'), []);
-// agy models: `id<TAB>name` lines; anything else (a progress note, a blank line) is not a model
+// agy models: `id<TAB>name` lines; a bare id still counts (named by its id), but a line with spaces and no tab (a
+// progress note) or a blank line is not a model
 assert.deepEqual(parseAgyModels('gemini-4-neon-low\tGemini 4 Neon (Low)\r\nFetching models...\n\nclaude-opus-5-5-high\n'),
   [{ cli: 'agy', provider: 'antigravity', id: 'agy/gemini-4-neon-low', name: 'Gemini 4 Neon (Low)' },
    { cli: 'agy', provider: 'antigravity', id: 'agy/claude-opus-5-5-high', name: 'claude-opus-5-5-high' }]);
@@ -233,6 +234,8 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
   const edited = old.replace('effort = "medium"', 'effort = "max"'); // a changed profile is the user's: kept, and stays the default it was
   const kept = parse(upgradeShippedProfiles(edited, DEFAULT_USER_CONFIG));
   assert.equal(kept.llm.profiles.claude.effort, 'max'); assert(!kept.llm.profiles['claude-fast']); assert(kept.llm.profiles['claude-opus']);
+  const chosen = parse(upgradeShippedProfiles(edited.replace('default_profile = "claude-fast"', 'default_profile = "claude"'), DEFAULT_USER_CONFIG));
+  assert.equal(chosen.llm.default_profile, 'claude'); // the edited profile was the default: it stays the default
   assert.equal(upgradeShippedProfiles(DEFAULT_USER_CONFIG, DEFAULT_USER_CONFIG), null);
   // an edit outside command, model, effort and timeout is an edit too: the profile stays
   const tools = parse(upgradeShippedProfiles(old.replace('"Bash(pip:*)", ', ''), DEFAULT_USER_CONFIG));
