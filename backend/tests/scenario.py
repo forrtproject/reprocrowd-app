@@ -68,6 +68,18 @@ def mutation_check(root: Path, command: str) -> dict:
                 "values": numbers, "computed_from_mutated_data": len(computed), "unchanged_paper_values": len(stale)}
 
 
+def _stable_bytes(root: Path, name: str) -> bytes:
+    """A shared file's bytes, with the ids of recorded LLM calls (named by time) left out of the frozen items' origins."""
+    raw = (root / name).read_bytes()
+    if name not in ("analysis_plan.json", "results_schema.json"):
+        return raw
+    data = json.loads(raw)
+    for o in data.get("origins") or []:
+        if o.get("llm_call"):
+            o["llm_call"] = "(call id)"
+    return json.dumps(data, sort_keys=True).encode()
+
+
 def run_scenario(output: Path, *, llm: str = "fixture", agent: str = "fixture", profiles_from: Path | None = None,
                  model: str = "", effort: str = "", ledger: live.Ledger | None = None, job_timeout: int = 900, allow_exec: bool = False) -> dict:
     is_live = llm != "fixture" or agent != "fixture"
@@ -218,7 +230,7 @@ argv = ["{exe}", "{path(HERE / 'fake_agent.py')}", "python-ok", "--tools", "{{to
                 # Shared artifacts, independent of where/when a run happens. Mutable diagnostic
                 # records are tested by their selected meaning rather than by byte equality.
                 stable_files = ["inputs/data.csv", "analysis.py", "analysis_plan.json", "results_schema.json", "outputs/results.json"]
-                hashes = {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in stable_files}
+                hashes = {name: hashlib.sha256(_stable_bytes(root, name)).hexdigest() for name in stable_files}
                 projection = {"schema_version": "1", "track": package["track"], "stages": [{"stage": s["stage"], "status": s["status"], **({"outcome": s["outcome"]} if "outcome" in s else {})} for s in stages],
                               "hashes": hashes, "policy": comparison["policy"], "rounding_mode": comparison["rounding_mode"],
                               "summary": comparison["summary"], "rows": comparison["rows"], "settings": comparison["settings"],

@@ -40,7 +40,8 @@ from .schemas.curation import (
     TargetLlmItem,
     TargetsFile,
 )
-from .schemas.exports import ExtractionScope, LeftOutTarget, Paper, PassageRef, ResultsSchema, TargetSelection
+from . import __version__
+from .schemas.exports import ExtractionScope, ItemOrigin, LeftOutTarget, Paper, PassageRef, Producer, ResultsSchema, TargetSelection
 from .schemas.manifest import Manifest, OtherMeta
 
 Kind = Literal["targets", "actions"]
@@ -651,6 +652,24 @@ def target_selection(pkg: Package) -> TargetSelection:
                            extraction_runs=runs)
 
 
+def producer() -> Producer:
+    return Producer(version=__version__)
+
+
+def item_origins(pkg: Package, kind: Kind, ids: list[str]) -> list[ItemOrigin]:
+    """Where each item came from, as the curation says now: call when freezing them, so the record stays with the frozen item."""
+    f = Curation(pkg, kind).load()
+    found = {i.id: ItemOrigin(id=i.id, source="manual") for i in f.manual}
+    for r in f.llm_runs:
+        c = r.call
+        extraction = r.request.get("extraction")
+        for e in r.entries:
+            found[e.base.id] = ItemOrigin(id=e.base.id, source="model_edited" if e.edit else "model", run=r.id,
+                                          extraction=extraction if isinstance(extraction, str) else None, llm_call=c.id, task=c.task,
+                                          template=c.template, profile=c.profile, model_requested=c.model or None, model_reported=c.model_used)
+    return [found.get(i) or ItemOrigin(id=i, source="unknown") for i in ids]
+
+
 def freeze_targets(pkg: Package) -> ResultsSchema:
     """Write the enabled targets to results_schema.json, without needing actions or a master script. In an original-code
     package, mapping confirmations given for another set of targets are cleared."""
@@ -662,18 +681,24 @@ def freeze_targets(pkg: Package) -> ResultsSchema:
         everything = cur.effective(include_disabled=True)
         targets = sorted((t for t, o in everything if not o.get("disabled")), key=lambda t: t.id)
         frozen = ResultsSchema(paper=paper_of(pkg.load()), results=targets, target_set_sha256=target_set_sha256(targets),
-                               disabled_targets=sorted(t.id for t, o in everything if o.get("disabled")), selection=target_selection(pkg))
+                               disabled_targets=sorted(t.id for t, o in everything if o.get("disabled")), selection=target_selection(pkg),
+                               producer=producer(), origins=item_origins(pkg, "targets", [t.id for t in targets]))
         try:
             before = load_frozen(pkg)
         except (OSError, ValueError):  # unreadable or not a valid results schema: rewritten below
             before = None
         same = ("paper", "results", "target_set_sha256", "disabled_targets")
-        if before is not None and all(getattr(before, k) == getattr(frozen, k) for k in same) and (
-                before.selection is None or before.selection == frozen.selection):
-            # The same targets and exclusions: the file stays as it is, so a run and a verdict made from it stay current, also
-            # when a newer version would record more (a file frozen before the selection was kept: a run recorded from it holds
-            # the hash of its bytes). A changed selection (a reason, a paraphrased description) is written: no run reads it.
-            frozen = before
+        if before is not None and all(getattr(before, k) == getattr(frozen, k) for k in same):
+            # The same targets and exclusions: the file keeps what it recorded (the version and the origins that froze them), so
+            # a run and a verdict made from it stay current. A file frozen before the selection was kept stays as it is: a run
+            # recorded from it holds the hash of its bytes. A changed selection (a reason, a paraphrased description) is written
+            # into the kept file: no run reads it (evidence.NOT_LAUNCHED), only the report, which goes stale.
+            if before.selection is None or before.selection == frozen.selection:
+                frozen = before
+            else:
+                frozen = before.model_copy(update={"selection": frozen.selection})
+                with pkg.edit() as m:
+                    pkg.write_json(m, "results-schema", "results_schema.json", frozen, schema="results-schema", meta=OtherMeta(kind="export", added_at=now()))
         else:
             with pkg.edit() as m:
                 pkg.write_json(m, "results-schema", "results_schema.json", frozen, schema="results-schema", meta=OtherMeta(kind="export", added_at=now()))

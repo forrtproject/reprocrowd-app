@@ -15,7 +15,7 @@ from typing import Any, Literal
 from jinja2 import Environment, PackageLoader, StrictUndefined
 
 from . import jobs, recreation
-from .curation import Curation, paper_of, target_selection
+from .curation import Curation, item_origins, paper_of, producer, target_selection
 from .errors import ApiError, conflict, invalid
 from .extractions import Passages
 from .package import Package, atomic_write, sha256_file, slug
@@ -174,7 +174,11 @@ def write(pkg: Package, template_id: str, on_modified: OnModified = "refuse") ->
                 pkg.put(m, pkg.describe(f"script-{_rname(dest)}", dest, type="file", format=dest.rsplit(".", 1)[-1].lower() if "." in dest else "txt",
                                         mediatype="text/plain", meta=ScriptMeta(added_at=now(), template=tpl.id, generated_hash=digest)))
             meta = OtherMeta(kind="export", added_at=now())
-            pkg.write_json(m, "results-schema", "results_schema.json", ResultsSchema(paper=paper, results=targets, selection=selection), schema="results-schema", meta=meta)
+            pkg.write_json(m, "results-schema", "results_schema.json", ResultsSchema(paper=paper, results=targets, selection=selection, producer=producer(),
+                                                                  origins=item_origins(pkg, "targets", [t.id for t in targets])),
+                           schema="results-schema", meta=meta)
+            actions = [s.id for s in plan.steps if s.kind not in ("load", "results")]
+            plan = plan.model_copy(update={"producer": producer(), "origins": item_origins(pkg, "actions", actions)})
             pkg.write_json(m, "analysis-plan", "analysis_plan.json", plan, schema="analysis-plan", meta=meta)
     return {"created": created, "template": tpl.id, "command": tpl.command, "master": tpl.master,
             "files": sorted(rendered) + ["analysis_plan.json", "results_schema.json"], "kept": kept}
