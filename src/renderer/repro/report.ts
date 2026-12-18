@@ -381,8 +381,9 @@ export class ReportStep implements Step {
       ${d && !view?.stale ? `<div class="original-note">
         <span class="badge ${badgeCls}">${badgeLabel}</span>
         ${nUnclear ? `<p class="small">“Unclear” means the evidence leaves a stated method unresolved. Each unclear dimension names the missing fact in its note.</p>` : ""}
-        <p class="${d.coverage.complete ? "small muted" : "warn-inline"}">${d.coverage.complete ? "Full coverage." : "<b>Partial coverage.</b>"}
+        <p class="${d.coverage.complete ? "small muted" : "warn-inline"}">${d.coverage.complete ? "Full coverage of the selected sources." : "<b>Partial coverage.</b>"}
           ${inspected} script${inspected === 1 ? "" : "s"} inspected, ${omitted} omitted.
+          ${d.coverage.paper_sources?.length ? `Paper sources: ${esc(d.coverage.paper_sources.join(", "))}.` : ""}
           ${d.coverage.paper_complete ? "" : `Only excerpts of the paper were inspected${d.coverage.budgets ? ` (paper budget ${d.coverage.budgets.paper.toLocaleString("en")} characters)` : ""}. Some reported analyses may be missing.`}
           ${omitted ? "An analysis marked “not found” may be in an omitted script." : ""}
         </p>

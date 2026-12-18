@@ -1089,8 +1089,10 @@ def descriptive_show(pkg: str, as_json: bool = typer.Option(False, "--json", hel
         typer.echo("Note: not yet included in report.html (create or regenerate the report to include it).", err=True)
     coverage = d["coverage"]
     inspected, omitted = len(coverage["scripts"]), len(coverage["omitted"])
-    label = "Full coverage" if coverage["complete"] else "Partial coverage"
+    label = "Full coverage of the selected sources" if coverage["complete"] else "Partial coverage"
     typer.echo(f"{label}. {inspected} script{'s' if inspected != 1 else ''} inspected, {omitted} omitted.")
+    if coverage.get("paper_sources"):
+        typer.echo("Paper sources: " + ", ".join(coverage["paper_sources"]))
     if not coverage["paper_complete"]:
         limit = f" (paper budget {coverage['budgets']['paper']:,} characters)" if coverage.get("budgets") else ""
         typer.echo(f"Only excerpts of the paper were inspected{limit}. Some reported analyses may be missing.")

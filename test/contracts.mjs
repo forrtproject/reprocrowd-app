@@ -248,7 +248,7 @@ for (const paper_complete of [true, false]) {
     const complete = paper_complete && !omitted.length;
     step.descriptive = { in_report: false, stale: false, descriptive: {
       summary: 'One analysis.', counts: { consistent: 1 }, code_only: [],
-      coverage: { paper_complete, complete, scripts: [{ path: 'inputs/main.R' }], omitted },
+      coverage: { paper_sources: ['extractions/<paper>.json'], paper_complete, complete, scripts: [{ path: 'inputs/main.R' }], omitted },
       basis: { code_quotes: 'withheld' },
       provenance: { profile: 'fixture', model: 'sonnet', model_used: 'claude-sonnet-5-5', generated_at: '2026-01-01' },
     } };
@@ -257,6 +257,7 @@ for (const paper_complete of [true, false]) {
     assert(card.includes('href="https://github.com/JamieCummins/codebot"'));
     assert(card.includes('claude-sonnet-5-5 (requested sonnet)'));
     assert(card.includes(`1 script inspected, ${omitted.length} omitted`));
+    assert(card.includes('extractions/&lt;paper&gt;.json'));
     assert.equal(card.includes('Partial coverage'), !complete);
     assert.equal(card.includes('Only excerpts'), !paper_complete);
     assert.equal(card.includes('may be in an omitted script'), !!omitted.length);
