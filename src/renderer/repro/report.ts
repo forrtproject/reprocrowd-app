@@ -1,6 +1,6 @@
 // Step 7: the report, the package archive, and the deposit on Zenodo. A deposit is uploaded as a draft (with a
 // reserved DOI) that you can look at on Zenodo; publishing registers the DOI for good and is a separate step here or
-// on Zenodo. What goes into the upload can be chosen: the paper's own material only when its license allows.
+// on Zenodo. The archive applies the paper access policy. Inputs can be omitted from the upload.
 // A GitHub pilot is the lighter, unreviewed alternative: an issue per reproduction, the files of each run in a release.
 import { ApiError, cliModel, DepositPreview, host, LlmModel, LlmModels, modelCompatible, PilotAccount, PilotPreview, PilotRecord, pkg, ZenodoAccount, ZenodoRecord } from "../api";
 import { settingsDialog } from "../settings";
@@ -48,7 +48,7 @@ const LOCAL_PAPER = {
   zenodo: "The paper's text comes from a file on your computer. Only reproductions of published papers, started from their DOI, can be deposited on Zenodo; the report and the ZIP are yours to keep.",
   github: "The paper's text comes from a file on your computer. Only reproductions of published papers, started from their DOI, can be submitted as GitHub pilots; the report and the ZIP are yours to keep.",
 };
-const GROUP_LABEL: Record<string, string> = { inputs: "The input files (the original data and code)" };
+const GROUP_LABEL: Record<string, string> = { inputs: "All registered inputs, including unused files and author code" };
 const OVERALL_LABEL: Record<OverallAssessment, string> = {
   conclusions_supported: "Conclusions supported",
   conclusions_supported_with_caveats: "Conclusions supported with caveats",
@@ -184,7 +184,7 @@ export class ReportStep implements Step {
       [this.lastRun?.status === "succeeded", runCheck],
       [!!this.report, "Report created"],
       [!!archive, archive ? `ZIP created ${when(archive.created_at)}` : "ZIP created"],
-      [!!a?.creator.name, a?.creator.name ? `Signed as ${a.creator.name}${a.creator.orcid ? ` (ORCID ${a.creator.orcid})` : ""}` : "Your name for the record (Settings)", "you"],
+      [!!a?.creator.name, a?.creator.name ? `Creator ${a.creator.name}${a.creator.orcid ? ` (ORCID ${a.creator.orcid})` : ""}` : "Your name for the record (Settings)", "you"],
       [!!a?.hasToken, a?.hasToken ? `Zenodo token for ${a.sandbox ? "the sandbox" : "zenodo.org"}` : `A Zenodo token for ${a?.sandbox ? "the sandbox" : "zenodo.org"} (Settings)`, "zenodo"],
     ];
     const pv = this.preview instanceof Error ? undefined : this.preview;
@@ -198,10 +198,11 @@ export class ReportStep implements Step {
     // The same archive with the same files left out is already on Zenodo (the backend would refuse it).
     const exclusions = new Set(this.excludeList());
     const exNow = [...exclusions].sort().join();
-    const already = archive && this.deposits.find((d) => (d.status === "draft" || d.status === "published") && d.archive_sha256 === archive.sha256 && [...d.exclude].sort().join() === exNow);
+    const depositsHere = this.deposits.filter((d) => d.sandbox === a?.sandbox);
+    const already = archive && depositsHere.find((d) => (d.status === "draft" || d.status === "published") && d.archive_sha256 === archive.sha256 && [...d.exclude].sort().join() === exNow);
     const ready = checks.every(([ok]) => ok) && !!pv && !already && !this.w.running.has("deposit");
     const c = st.compare;
-    const others = Array.isArray(this.records) ? this.records.filter((r) => !this.deposits.some((d) => d.deposition_id === Number(r.id))) : [];
+    const others = Array.isArray(this.records) ? this.records.filter((r) => !depositsHere.some((d) => d.deposition_id === Number(r.id))) : [];
     const groups = pv ? Object.entries(pv.contents.groups).filter(([, g]) => g.resources.length) : [];
     const lic = pv?.contents.paper_license;
     body.innerHTML = `
@@ -244,11 +245,11 @@ export class ReportStep implements Step {
           <p class="hint">A Zenodo record is public and permanent. ${original ? "The ZIP includes the targets, verdict and report, with outputs and comparison when available." : "The ZIP always holds the targets, plan, script, outputs, comparison and report."}</p>
           <div class="groups">${groups.map(([g, info]) => `<label class="inline"><input type="checkbox" data-group="${esc(g)}" ${exclusions.has(g) ? "" : "checked"} ${g === "inputs" && this.inputsRestricted ? "disabled" : ""} /> ${esc(GROUP_LABEL[g] ?? info.description)} <span class="muted small">(${info.resources.length} file${info.resources.length === 1 ? "" : "s"}, ${sizeText(info.bytes)})</span></label>`).join("") || `<span class="muted small">Nothing optional in this package.</span>`}</div>
           ${lic ? `<p class="small">Annotated PDF source licence · <b>${esc(lic)}</b></p>` : ""}
-          ${pv.contents.groups.inputs?.resources.length && !this.inputsRestricted ? `<p class="hint">Include inputs only if their licence permits redistribution (e.g. CC-BY or CC0).</p>` : ""}
+          ${pv.contents.groups.inputs?.resources.length ? `<p class="hint">${this.inputsRestricted ? "" : "Only include inputs you can redistribute. "}Excluding files can still leave their names, hashes and notes in the ZIP.</p>` : ""}
           ${this.fileList(pv)}
           <label>Note for the record (optional) <textarea id="rp-note" rows="2" placeholder="e.g. what didn't reproduce and why">${esc(this.note)}</textarea></label>
           <div class="actions"><button id="rp-deposit" class="primary big" ${ready ? "" : "disabled"}>${this.w.running.has("deposit") ? "Uploading…" : `Upload to ${server} as a draft`}</button><button id="rp-metadata">Show metadata</button></div>
-          ${already ? `<p class="hint">This ZIP is already on Zenodo (${already.status === "draft" ? "as a draft" : "published"}). A changed package (new run or report, then a new ZIP) or another choice of files makes a new deposit.</p>` : ""}
+          ${already ? `<p class="hint">This ZIP is already on ${server} (${already.status === "draft" ? "as a draft" : "published"}). A changed package (new run or report, then a new ZIP) or another choice of files makes a new deposit.</p>` : ""}
           ` : this.preview instanceof Error && !stale && !reportStale && !local.length ? `<p class="hint">${esc(this.preview.message)}</p>` : ""}
           ${this.deposits.length ? `<h4>Deposits of this package</h4><ul class="deposits">${this.deposits.map((d) => this.depositRow(d)).join("")}</ul>` : ""}
           ${others.length ? `<h4>Other ReproCrowd records for this paper</h4><ul class="small">${others.map((r) => `<li><a href="#" data-open="${esc(r.url)}">${esc(r.creators.join("; ") || "unknown")}, ${esc(r.published ?? "")}</a>${r.doi ? ` · <code>${esc(r.doi)}</code>` : ""}</li>`).join("")}</ul>` : this.records instanceof Error ? `<p class="warn-soft small">Couldn't search ${server} for other records of this paper.</p>` : ""}

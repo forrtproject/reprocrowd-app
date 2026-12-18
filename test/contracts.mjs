@@ -277,3 +277,24 @@ for (const paper_complete of [true, false]) {
     assert(step.descriptiveCard().includes('Reported analyses differ or were not found'));
   }
 }
+
+// A draft and record ID on the sandbox must not suppress the production upload or record, and vice versa.
+for (const sandbox of [true, false]) {
+  const step = new ReportStep({ running: new Set(), app: { state: { compare: {} }, summary: () => ({}) } });
+  step.manifest = { reprocrowd: { archive: { sha256: 'abc', bytes: 1, created_at: '2026-01-01' }, identifiers: { doi: '10.1234/test' } } };
+  step.account = { sandbox, hasToken: true, creator: { name: 'Creator' } };
+  step.report = 'Ready';
+  step.preview = { contents: { groups: {}, files: [] } };
+  step.lastRun = { status: 'succeeded' };
+  step.deposits = [{ deposition_id: 42, sandbox: !sandbox, status: 'draft', archive_sha256: 'abc', exclude: [], file: 'test.zip', created_at: '2026-01-02' }];
+  step.records = [{ id: '42', creators: ['Other creator'], url: 'https://example.org' }];
+  const body = { querySelector: () => ({ addEventListener() {} }), querySelectorAll: () => [] };
+  step.draw(body);
+  assert.match(body.innerHTML, /Other creator/);
+  assert.doesNotMatch(body.innerHTML, /This ZIP is already/);
+  assert.match(body.innerHTML, /id="rp-deposit"[^>]*class="primary big"\s*>/);
+  step.deposits[0].sandbox = sandbox;
+  step.draw(body);
+  assert.doesNotMatch(body.innerHTML, /Other creator/);
+  assert.match(body.innerHTML, /This ZIP is already/);
+}

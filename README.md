@@ -78,8 +78,11 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
 - **Library & starting a reproduction**: your reproductions. **New from DOI** looks up a paper in
   OpenAlex, checks for existing Zenodo records and GitHub pilots, and fetches JATS XML from Europe
   PMC or PLOS. **New from file** starts from a local PDF, DOCX, or Markdown file without JATS XML
-  (local-file reproductions stay on your computer and cannot be deposited on Zenodo or submitted as
-  GitHub pilots). **Open a package folder…** adds an existing package.
+  (local-file reproductions cannot be deposited on Zenodo or submitted as GitHub pilots).
+  **Open a package folder…** adds an existing package.
+  Adding a DOI can fetch metadata from OpenAlex. AI features, including both automation modes,
+  can send paper text and project material to your chosen provider before analysis execution.
+  Check that you can share the material with that provider.
 - **PDF conversion with Docling**: [Docling](https://github.com/docling-project/docling) preserves
   sections and table structure when reading PDFs (roughly 30 s and 4–6 GB RAM for a 40-page paper
   on Apple silicon). **New from file** offers one-click **Install Docling** (~1.7 GB download, 2 GB
@@ -112,21 +115,27 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
   linked to their source passages. Mark sentences, figures, or tables to extract from marked text
   only, or switch to **Table** view to inspect all fields grouped by LLM run.
 - **Step 7 (Report, interpretive assessment & sharing)**:
-  - **Report & archive**: builds a self-contained `report.html`, `comparison.json`, `verdict.json`
-    (original code), and validated Frictionless ZIP. Optionally add an opt-in, advisory
+  - **Report & archive**: builds a working `report.html` and a validated Frictionless ZIP.
+    Keep the report alongside its linked files. Numerical comparisons go in `comparison.json`.
+    Original-code reports record `verdict.json` and a separate `provisional.json` for the
+    preliminary verdict. You can add an advisory
     **Interpretive assessment** explaining discrepancies and flagging potential false assurances, and
     (on Track A) an opt-in **Descriptive reproducibility** check comparing the paper's methods
-    narrative against the authors' scripts in `inputs/`.
+    narrative against the authors' scripts in `inputs/`. When the paper has a structured extraction,
+    parse supplements too so they enter the check. Both assessments stay out of the shareable ZIP.
   - **Pilot on GitHub**: submits a public, **unreviewed** pre-release to
     [forrtproject/reprocrowd-pilots](https://github.com/forrtproject/reprocrowd-pilots) via `gh auth
     login`. Each reproduction gets one issue and each run gets an immutable, SHA-256-verified
     release (copied from your fork by GitHub Actions; retries resume safely). A numeric match is not
     a scientific certificate. See
     [the contract](docs/contracts.md#github-pilots-and-output-licences).
-  - **Deposit on Zenodo**: uploads the ZIP as a **draft** with a reserved DOI, signed with your
-    name and ORCID. Review it on Zenodo, then **Publish…** (here or on Zenodo); publishing registers
-    the DOI, and a published record can't be deleted. Article files are included only when OpenAlex
-    reports an open licence; excluded files are hashed in `excluded-files.json`.
+  - **Deposit on Zenodo**: uploads the ZIP as a **draft** with a reserved DOI, listing your
+    name and optional ORCID as creator metadata. The app does not authenticate the ORCID.
+    Review the draft on Zenodo before publishing. Publishing registers the DOI and makes
+    the record public. The ZIP omits the original
+    paper files. It can include an annotated PDF from an eligible licensed location. Check the full
+    input list before sharing, including unused files and author code. Excluding inputs removes the
+    files but can retain notes, names and hashes.
 - **⚙ Settings**: creator identity (name, ORCID, affiliation), Zenodo server (sandbox by default)
   and keyring-encrypted tokens (`deposit:write`, `deposit:actions`), optional Zenodo community,
   GitHub pilots repository, packages folder, code editor, execution sandbox and package-install
@@ -238,7 +247,7 @@ git subtree push --prefix=backend ../reprocrowd-cli app-sync # push app changes 
 The app's source code is MIT ([LICENSE](LICENSE)). Reproduction outputs are licensed separately and
 recorded per file in `licenses.json`: metadata is CC0-1.0; reports, figures, and outputs are
 CC-BY-4.0 for ReproCrowd's own contributions. Article quotations and original figures retain their
-source terms. The shareable report identifies cited passages by hash. Open-access packages include an
-annotated PDF under the source licence. Outputs computed from third-party data remain subject to the
-data’s terms, and new analysis code uses `[licensing] code` (MIT by default). See the
+source terms. The shareable report identifies cited passages by hash. An annotated PDF is included
+under its source licence when the app can obtain a readable PDF at an eligible OpenAlex location.
+Outputs computed from third-party data remain subject to the data’s terms, and new analysis code uses `[licensing] code` (MIT by default). See the
 [archive contract](docs/contracts.md#shareable-archives).
