@@ -19,7 +19,7 @@ Rules (see ``docs/research/descriptive-evaluation.md``):
   An analysis the reference marks as missing from code is scored only for detection of missing code.
 * **Pairing is an input.** A reference item can pair with several model rows (split) and a row with several items
   (grouped). A split item takes the strongest status of its rows (differs > unclear > consistent, as in the app).
-  Unpaired items stay in the denominators as ``not_inventoried``; unpaired rows lower inventory precision only.
+  Unpaired items stay in the denominators as ``not_inventoried``; unpaired rows lower only inventory or code-only precision.
   An item counts as found when any of its rows finds it.
 * **Accepted labels.** A rating is one label by default. A list of several accepted labels is used only when the
   reference gives one explicitly. A prediction agrees when it is one of the item's accepted labels. Confusion-matrix rows are the
@@ -333,7 +333,10 @@ def evaluate(reference: Reference, pairing: Pairing, predictions: dict[str, Desc
             excluded[ref.paper] = "no descriptive.json"
         elif ref.paper not in pairs:
             excluded[ref.paper] = "no pairing"
-        elif pairs[ref.paper].pending_review:
+        elif pending := pairs[ref.paper].pending_review:
+            pred = predictions[ref.paper]
+            if unknown_rows := sorted(set(pending) - {r.id for r in pred.reported_analyses} - {c.id for c in pred.code_only}):
+                raise ValueError(f"{ref.paper}: pending_review names rows not in the check: {', '.join(unknown_rows)}")
             excluded[ref.paper] = "model rows awaiting review: " + ", ".join(pairs[ref.paper].pending_review)
         else:
             pred = predictions[ref.paper]

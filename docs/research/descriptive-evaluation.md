@@ -48,7 +48,7 @@ The harness never matches rows and items by itself.
 
 **Citation reviews** (`reviews.json`, optional). Each review records whether a cited passage or script range supports the judgement. It identifies the citation by paper, row, `paper`/`code`, dimension (or null for the row's own evidence) and 0-based index.
 
-The harness rejects inconsistent inputs instead of guessing. It refuses duplicate papers in the reference and pairing (ignoring case), repeated dimensions, repeated pairs, pairs that link the wrong kind of model item, malformed `pending_review` ids and citations reviewed twice. In scored papers it also refuses duplicate model row ids. It also refuses ratings for dimensions not listed in `dimensions`, and pairings or reviews for papers missing from the reference.
+The harness rejects inconsistent inputs instead of guessing. It refuses duplicate papers in the reference and pairing (ignoring case), repeated dimensions, repeated pairs, pairs that link the wrong kind of model item, `pending_review` ids that are malformed or not in the check, and citations reviewed twice. In scored papers it also refuses duplicate model row ids. It also refuses ratings for dimensions not listed in `dimensions`, and pairings or reviews for papers missing from the reference.
 
 ## Rules
 
@@ -61,7 +61,7 @@ The harness rejects inconsistent inputs instead of guessing. It refuses duplicat
   - `not_inventoried`: the model listed no row for the item
 
   Unpaired reference items therefore stay in every recall denominator, so scores are never limited to cases both sides found. A split item takes the strongest status of its rows: differs > unclear > consistent, the app's own precedence. It counts as found in code when any of its rows finds it; a sibling row that reports `not_found_in_code` then lowers no score.
-- **Precision is conditional.** Unpaired model rows lower inventory precision only. Missing-from-code precision counts predictions on paired reference items, and dimension precision counts predictions on paired, rated items that are in code. A model row the reference has no item for does not enter them.
+- **Precision is conditional.** Unpaired model rows lower only inventory precision (`D…` rows) or code-only precision (`C…` items). Missing-from-code precision counts predictions on paired reference items, and dimension precision counts predictions on paired, rated items that are in code. A model row the reference has no item for does not enter them.
 - **Accepted labels (#198).** A single label is the default. When the reference explicitly lists alternatives, a prediction agrees with an item when it is one of them. A single-label reference is scored exactly as before.
   - Confusion-matrix rows are the accepted label sets, such as `consistent|unclear`, so nothing is collapsed.
   - Precision for `differs` or `unclear` counts a prediction as correct when the item accepts that label.

@@ -241,6 +241,8 @@ def test_inputs_are_checked():
         pairing(pairs("alpha", ("A1", "D01"), ("A1", "D01")))
     with pytest.raises(ValueError, match="must link D"):
         pairing(pairs("alpha", ("A1", "C01")))
+    with pytest.raises(ValueError, match="pending_review names rows not in the check"):
+        evaluate(reference(REF), pairing(pairs("alpha", pending=["D99"])), {"alpha": PRED}, "held_out")
     with pytest.raises(ValueError, match="unknown row ids"):
         pairing(pairs("alpha", pending=[""]))
 
