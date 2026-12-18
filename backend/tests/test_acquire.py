@@ -733,6 +733,90 @@ def test_detect_git_trees():
     assert (enc.tree, enc.url) == ("main/Study 1/data+code", "https://github.com/owner/repo/tree/main/Study%201/data%2Bcode")
 
 
+def test_detect_commit_tag_and_unsupported_git_links():
+    """Commit and release links name a revision: they are their own sources, resolved as a commit or a tag only. Links to
+    release assets, archives and comparisons can't be fetched as repository files; they are listed with the reason, never
+    replaced by the default branch. Other repository pages (issues, pull requests) name no revision."""
+    text = (f"https://github.com/owner/repo/commit/{SHA_B} https://github.com/owner/repo/releases/tag/v1.0 "
+            "https://github.com/owner/repo/releases/download/v1.0/data.zip https://github.com/owner/repo/archive/refs/tags/v1.0.zip "
+            "https://github.com/owner/repo/releases/latest https://github.com/owner/repo/compare/v1...v2 "
+            "https://github.com/owner/repo/issues/3 https://github.com/owner/repo/commit/nothex "
+            "https://gitlab.com/owner/repo/-/tags/release/2024 https://gitlab.com/owner/repo/-/releases/v2 "
+            f"https://gitlab.com/owner/repo/-/commit/{SHA_C[:8]}")
+    got = [(l.repo, l.source, l.rev, bool(l.unsupported)) for l in acquire.detect(text)]
+    assert got == [
+        ("github", f"owner/repo/commit/{SHA_B}", "commit", False),
+        ("github", "owner/repo/tag/v1.0", "tag", False),
+        ("github", "owner/repo/releases/download/v1.0/data.zip", "", True),
+        ("github", "owner/repo/archive/refs/tags/v1.0.zip", "", True),
+        ("github", "owner/repo/releases/latest", "", True),
+        ("github", "owner/repo/compare/v1...v2", "", True),
+        ("github", "owner/repo", "", False),
+        ("github", "owner/repo/commit/nothex", "", True),
+        ("gitlab", "owner/repo/tag/release/2024", "tag", False),
+        ("gitlab", "owner/repo/tag/v2", "tag", False),
+        ("gitlab", f"owner/repo/commit/{SHA_C[:8]}", "commit", False),
+    ]
+
+
+@respx.mock
+def test_unsupported_git_link_is_reported_without_fetching(tmp_path, monkeypatch):
+    monkeypatch.setattr(acquire, "manuscript_text", lambda pkg, fulltext=None: "https://github.com/owner/repo/releases/download/v1/d.zip")
+    default = _gh_default()
+    out = acquire.preview(_make_pkg(tmp_path))
+    assert out["files"] == [] and out["failures"][0]["code"] == "acquire_unsupported"
+    assert "release assets" in out["failures"][0]["error"] and "default branch was not fetched" in out["failures"][0]["error"]
+    assert not respx.calls and not any(r.called for r in default)
+
+
+@respx.mock
+def test_github_commit_url_fetches_that_commit(tmp_path):
+    default = _gh_default()
+    respx.get(f"{GH}/commits/{SHA_B[:7]}").mock(return_value=httpx.Response(200, json={"sha": SHA_B}))
+    _gh_tree(SHA_B, ["run.py"])
+    link = acquire.detect(f"see https://github.com/owner/repo/commit/{SHA_B[:7]}.")[0]
+    res = acquire.fetch(_make_pkg(tmp_path), link)
+    o = res[0].reprocrowd.origin
+    assert (res[0].path, o.ref, o.subtree, o.commit) == ("inputs/run.py", SHA_B[:7], None, SHA_B)
+    assert not any(r.called for r in default)
+    respx.get(f"{GH}/commits/{SHA_C}").mock(return_value=httpx.Response(404, json={"message": "Not Found"}))
+    with pytest.raises(ApiError, match="no commit") as e:
+        acquire.fetch(_make_pkg(tmp_path / "2"), acquire.detect(f"https://github.com/owner/repo/commit/{SHA_C}")[0])
+    assert e.value.code == "acquire_not_found"
+
+
+@respx.mock
+def test_release_link_fetches_the_tag_never_a_same_named_branch(tmp_path):
+    """/releases/tag/v1.0 is the tag v1.0 even when a branch has the same name (a /tree/ link would be ambiguous); a release
+    whose tag is gone fetches nothing."""
+    default = _gh_default()
+    _gh_refs(heads=[("v1.0", {"type": "commit", "sha": SHA_C})], tags=[("v1.0", {"type": "commit", "sha": SHA_B})], first="v1.0")
+    _gh_tree(SHA_B, ["analysis.R"])
+    res = acquire.fetch(_make_pkg(tmp_path), acquire.detect("https://github.com/owner/repo/releases/tag/v1.0")[0])
+    o = res[0].reprocrowd.origin
+    assert (o.ref, o.subtree, o.commit) == ("v1.0", None, SHA_B)
+    _gh_refs(heads=[("v2", {"type": "commit", "sha": SHA_C})], first="v2")
+    with pytest.raises(ApiError, match="no tag 'v2'") as e:
+        acquire.fetch(_make_pkg(tmp_path / "2"), acquire.detect("https://github.com/owner/repo/releases/tag/v2")[0])
+    assert e.value.code == "acquire_not_found"
+    assert not any(r.called for r in default)
+
+
+@respx.mock
+def test_gitlab_tag_link(tmp_path):
+    default = [respx.get(GL), respx.get(f"{GL}/repository/branches/main")]
+    respx.get(f"{GL}/repository/branches?search=%5Erelease&per_page=100").mock(return_value=httpx.Response(200, json=[
+        {"name": "release/2024", "commit": {"id": SHA_C}}]))
+    respx.get(f"{GL}/repository/tags?search=%5Erelease&per_page=100").mock(return_value=httpx.Response(200, json=[
+        {"name": "release/2024", "commit": {"id": SHA_B}}]))
+    respx.get(f"{GL}/repository/tree?recursive=true&ref={SHA_B}&per_page=100&pagination=keyset").mock(return_value=httpx.Response(200, json=[
+        {"type": "blob", "path": "run.R"}]))
+    respx.get(f"https://gitlab.com/owner/repo/-/raw/{SHA_B}/run.R").mock(return_value=httpx.Response(200, content=b"1\n"))
+    res = acquire.fetch(_make_pkg(tmp_path), acquire.detect("https://gitlab.com/owner/repo/-/tags/release/2024")[0])
+    assert (res[0].reprocrowd.origin.ref, res[0].reprocrowd.origin.commit) == ("release/2024", SHA_B)
+    assert not any(r.called for r in default)
+
+
 @respx.mock
 def test_github_slash_ref_and_subtree(tmp_path):
     """/tree/feature/x/data: the branch is feature/x (its name has a slash) and only the data folder is fetched, at the
@@ -898,9 +982,23 @@ def test_preview_discloses_name_conflicts_and_acquire_keeps_local_files(tmp_path
     assert [(f["path"], f["saved_as"], f["conflict"]) for f in out["files"]] == [
         ("analysis.R", "inputs/analysis-2.R", "inputs/analysis.R"),
         ("a/data.csv", "inputs/data.csv", ""), ("b/data.csv", "inputs/data-2.csv", "")]
+    assert out["taken"] == ["inputs/analysis.R"]
     got = acquire.acquire(pkg)
     assert sorted(r.path for r in got["resources"]) == ["inputs/analysis-2.R", "inputs/data-2.csv", "inputs/data.csv"]
     assert pkg.path("inputs/analysis.R").read_text() == "my own edits\n"
+
+
+@respx.mock
+def test_a_smaller_choice_takes_the_plain_name(tmp_path, monkeypatch):
+    """``saved_as`` assumes every file is chosen; leaving out the first of two same-named files stores the second under the
+    plain name, as the dialog works out from ``taken``."""
+    monkeypatch.setattr(acquire, "manuscript_text", lambda pkg, fulltext=None: "https://github.com/owner/repo")
+    _gh_default()
+    _gh_tree(SHA, ["a/data.csv", "b/data.csv"])
+    pkg = _make_pkg(tmp_path)
+    assert [f["saved_as"] for f in acquire.preview(pkg)["files"]] == ["inputs/data.csv", "inputs/data-2.csv"]
+    got = acquire.acquire(pkg, selected=["github:owner/repo:b/data.csv"])
+    assert [(r.path, r.reprocrowd.origin.path) for r in got["resources"]] == [("inputs/data.csv", "b/data.csv")]
 
 
 @respx.mock

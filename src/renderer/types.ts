@@ -57,8 +57,9 @@ export interface AcquireFile {
   repo: string; id: string; source: string; path: string; name: string; size: number; key: string; download_url: string; present?: boolean;
   commit?: string | null; saved_as?: string; conflict?: string; duplicate_of?: string;
 }
-/** What an acquire would download (`size` 0: unknown); `limit_bytes` is the download limit, per link. */
-export interface AcquirePreview { links: AcquireLink[]; files: AcquireFile[]; total_bytes: number; present_bytes?: number; limit_bytes: number; failures: AcquireFailure[] }
+/** What an acquire would download (`size` 0: unknown); `limit_bytes` is the download limit, per link; `taken`: the paths
+ *  already used in inputs/ (a file's `saved_as` assumes every file is chosen). */
+export interface AcquirePreview { links: AcquireLink[]; files: AcquireFile[]; total_bytes: number; present_bytes?: number; limit_bytes: number; failures: AcquireFailure[]; taken?: string[] }
 export interface AcquireResult { links: AcquireLink[]; resources: Resource[]; existing: Resource[]; failures: AcquireFailure[] }
 
 export interface Identifier { scheme: string; value: string }

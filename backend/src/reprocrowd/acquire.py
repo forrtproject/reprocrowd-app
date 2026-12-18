@@ -45,12 +45,21 @@ class Link:
     # git repositories: what the link named after /tree/ or /blob/, as written: a branch, tag or commit, possibly followed
     # by a folder or file. A ref may itself contain slashes, so the split is only known once the repository is asked (#114).
     tree: str = ""
+    # git repositories: what the tree can name: "" any branch, tag or commit (/tree/, /blob/), "tag" only a tag
+    # (/releases/tag/), "commit" only a commit (/commit/)
+    rev: str = ""
+    # set when the link names a revision or file the app can't fetch (a release asset, an archive, a comparison): why. Such a
+    # link is reported, never fetched, so the default branch is not taken in its place; ``tree`` holds what it named
+    unsupported: str = ""
 
     @property
     def source(self) -> str:
         """What the link points to within its repository: ``id``, or ``id/tree/<tree>`` for a branch, tag, commit or
-        subtree. Two links to different branches or folders of one repository are different sources."""
-        return f"{self.id}/tree/{self.tree}" if self.tree else self.id
+        subtree (``id/tag/<tag>`` and ``id/commit/<sha>`` for release and commit links, ``id/<path>`` for a link the app
+        can't fetch). Two links to different branches or folders of one repository are different sources."""
+        if self.unsupported:
+            return f"{self.id}/{self.tree}"
+        return f"{self.id}/{self.rev or 'tree'}/{self.tree}" if self.tree else self.id
 
 
 @dataclass
@@ -401,43 +410,67 @@ def zenodo_fetch(job: _Job) -> None:
 
 
 _SHA = re.compile(r"[0-9a-f]{40}")
-# The part after /tree/ or /blob/: a ref (which may contain slashes) and maybe a path. Git refs can't end in "." or "/",
-# so those are sentence punctuation (".../tree/v1.0." at the end of a sentence).
-_TREE = r"(?:(/(?:-/)?(?:tree|blob)/)([A-Za-z0-9_.+@%/-]+))?"
+# What follows <host>/<owner>/<repo>: e.g. /tree/<ref>[/<path>], /-/blob/..., /commit/<sha>, /releases/tag/<tag>. Git refs
+# can't end in "." or "/", so those are sentence punctuation (".../tree/v1.0." at the end of a sentence).
+_REST = r"(?:(/(?:-/)?)([A-Za-z0-9_.+@%/-]+))?"
+_HEX = re.compile(r"[0-9a-f]{7,40}")
 
 
-def _git_ids(host: str, text: str) -> list[tuple[str, str, str, str]]:
-    """(owner, repo, tree|'', url) for <host>/<owner>/<repo>[/tree/<ref>[/<path>]] URLs; GitLab also writes /-/tree/, and
-    both /blob/ for a file. The tree is percent-decoded (``Study%201`` is the folder ``Study 1``); the URL is as linked."""
+def _git_rev(host: str, segs: list[str]) -> tuple[str, str, str]:
+    """(rev, tree, unsupported) for the path segments after a repository URL; ("", "", "") for the repository itself (its
+    issues, wiki and other pages that name no revision)."""
+    view, rest = (segs[0] if segs else ""), segs[1:]
+    if view in ("tree", "blob", "raw", "commits", "src"):
+        return ("", "/".join(rest), "") if rest else ("", "", "")
+    if view == "commit" and rest:
+        if _HEX.fullmatch(rest[0]):
+            return "commit", rest[0], ""
+        return "", "/".join(segs), f"{'/'.join(segs)!r} doesn't name a commit id"
+    if view == "releases" and rest[:1] == ["tag"] and rest[1:]:
+        return "tag", "/".join(rest[1:]), ""
+    if host == "gitlab.com" and view in ("tags", "releases") and rest and rest[0] not in ("permalink", "new"):
+        return "tag", "/".join(rest), ""
+    if view == "releases" and rest:  # /releases/latest, /releases/download/<tag>/<asset>
+        return "", "/".join(segs), ("release assets and the latest release aren't files of the repository; download them "
+                                    "by hand, or link the release's tag (/releases/tag/<tag>)")
+    if view in ("archive", "compare", "zipball", "tarball"):
+        return "", "/".join(segs), f"a link to {'an archive' if view != 'compare' else 'a comparison'} can't be fetched as files; " \
+                                   "download it by hand, or link the branch or tag (/tree/<ref>)"
+    return "", "", ""
+
+
+def _git_links(host: str, text: str) -> list[tuple[str, str, str, str, str, str]]:
+    """(owner, repo, rev, tree|'', unsupported, url) for <host>/<owner>/<repo>[/<view>/...] URLs: /tree/ and /blob/ name a
+    branch, tag or commit and maybe a folder or file (GitLab also writes /-/tree/), /commit/ a commit, /releases/tag/
+    (GitLab /-/tags/, /-/releases/) a tag. The tree is percent-decoded (``Study%201`` is the folder ``Study 1``); the URL
+    is as linked."""
     from urllib.parse import unquote
-    found: list[tuple[str, str, str, str]] = []
-    for m in re.finditer(re.escape(host) + r"/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)" + _TREE, text):
+    found = []
+    for m in re.finditer(re.escape(host) + r"/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)" + _REST, text):
         owner, repo, raw = m.group(1), m.group(2).rstrip(".-"), (m.group(4) or "").rstrip("./")
         if not repo:
             continue
-        tree = "/".join(unquote(s) for s in raw.split("/") if s)
+        segs = [unquote(s) for s in raw.split("/") if s]
+        rev, tree, unsupported = _git_rev(host, segs)
         url = f"https://{host}/{owner}/{repo}" + (f"{m.group(3)}{raw}" if tree else "")
-        found.append((owner, repo, tree, url))
+        found.append((owner, repo, rev, tree, unsupported, url))
     return found
 
 
 def _git_detect(repo_type: str, host: str, name: str, text: str) -> list[Link]:
-    """One link per repository and tree: links to different branches or folders of a repository are different sources."""
-    seen: set[tuple[str, str]] = set()
+    """One link per repository and revision: links to different branches, tags, commits or folders of a repository are
+    different sources (a link to the repository itself is one too), each listed once."""
+    seen: set[str] = set()
     out: list[Link] = []
-    for owner, repo, tree, url in _git_ids(host, text):
+    for owner, repo, rev, tree, unsupported, url in _git_links(host, text):
         key = f"{owner}/{repo}"
-        if (key, tree) in seen:
-            continue
-        seen.add((key, tree))
-        title = f"{key} ({tree})" if tree else key
-        out.append(Link(repo=repo_type, url=url, id=key, kind="code", label=f"{name} repository {title}", title=title, tree=tree))
+        title = f"{key} ({'tag ' if rev == 'tag' else 'commit ' if rev == 'commit' else ''}{tree})" if tree else key
+        link = Link(repo=repo_type, url=url, id=key, kind="code", label=f"{name} repository {title}", title=title, tree=tree,
+                    rev=rev, unsupported=unsupported)
+        if link.source not in seen:
+            seen.add(link.source)
+            out.append(link)
     return out
-
-
-def _github_id(text: str) -> list[tuple[str, str, str]]:
-    """(owner, repo, tree|'') tuples. Only github.com/<owner>/<repo> URLs."""
-    return [x[:3] for x in _git_ids("github.com", text)]
 
 
 def github_detect(text: str) -> list[Link]:
@@ -445,13 +478,26 @@ def github_detect(text: str) -> list[Link]:
 
 
 def _resolve_tree(where: str, tree: str, refs: Callable[[str, set[str]], dict[str, list[tuple[str, str]]]],
-                  commit: Callable[[str], str | None]) -> tuple[str, str, str]:
+                  commit: Callable[[str], str | None], rev: str = "") -> tuple[str, str, str]:
     """Split a link's tree (``feature/x/data``) into (ref, subtree, commit) using the repository's own refs.
 
     ``refs(first_segment, names)`` returns those of ``names`` that are branches or tags, as ("branch"|"tag", commit)
     pairs (the repository is asked for the refs starting with the first segment); ``commit(rev)`` resolves a commit id (or returns None). Every way of splitting the tree at a slash is
     tried; exactly one must name an existing branch, tag or commit. None or several is an error: the default branch is
-    never fetched instead, which would record the wrong revision under legitimate-looking provenance (#114)."""
+    never fetched instead, which would record the wrong revision under legitimate-looking provenance (#114).
+
+    ``rev`` narrows what the tree may name: "tag" (a release link) is a whole tag name, "commit" (a commit link) a commit
+    id; neither has a folder."""
+    if rev == "commit":
+        if not (sha := commit(tree)):
+            raise ApiError(404, "acquire_not_found", f"{where} has no commit {tree}; nothing was fetched")
+        return tree, "", sha
+    if rev == "tag":
+        shas = [sha for kind, sha in refs(tree.split("/")[0], {tree}).get(tree, []) if kind == "tag"]
+        if not shas:
+            raise ApiError(404, "acquire_not_found", f"{where} has no tag {tree!r} (the link may be out of date); nothing was "
+                                                     "fetched, and the default branch was not fetched instead")
+        return tree, "", shas[0]
     segs = tree.split("/")
     if _SHA.fullmatch(segs[0]):
         sha = commit(segs[0])
@@ -501,7 +547,7 @@ def _github_peel(base: str, obj: dict) -> str | None:
     return None
 
 
-def _github_resolve(owner: str, repo: str, tree: str) -> tuple[str, str, str]:
+def _github_resolve(owner: str, repo: str, tree: str, rev: str = "") -> tuple[str, str, str]:
     base = f"https://api.github.com/repos/{owner}/{repo}"
 
     def refs(first: str, wanted: set[str]) -> dict[str, list[tuple[str, str]]]:
@@ -530,7 +576,7 @@ def _github_resolve(owner: str, repo: str, tree: str) -> tuple[str, str, str]:
             raise
         return sha if isinstance(sha, str) and _SHA.fullmatch(sha) else None
 
-    return _resolve_tree(f"GitHub repository {owner}/{repo}", tree, refs, commit)
+    return _resolve_tree(f"GitHub repository {owner}/{repo}", tree, refs, commit, rev)
 
 
 def _github_default_branch(owner: str, repo: str) -> str:
@@ -547,10 +593,17 @@ def _no_subtree(job: _Job, where: str) -> ApiError:
                                               "and the whole repository was not fetched instead")
 
 
+def _refuse_unsupported(job: _Job, where: str) -> None:
+    if job.link.unsupported:
+        raise ApiError(422, "acquire_unsupported", f"{where}: {job.link.unsupported}. Nothing was fetched, and the default "
+                                                   "branch was not fetched instead")
+
+
 def github_fetch(job: _Job) -> None:
     owner, _, repo = job.link.id.partition("/")
+    _refuse_unsupported(job, f"GitHub link {job.link.url}")
     if job.link.tree:
-        job.ref, job.subtree, sha = _github_resolve(owner, repo, job.link.tree)
+        job.ref, job.subtree, sha = _github_resolve(owner, repo, job.link.tree, job.link.rev)
     else:
         branch = _github_default_branch(owner, repo)
         # One commit for the whole fetch (#91), recorded with every file: what is pushed while it runs is not mixed in.
@@ -579,16 +632,11 @@ def github_fetch(job: _Job) -> None:
         raise _no_subtree(job, f"GitHub repository {owner}/{repo}")
 
 
-def _gitlab_id(text: str) -> list[tuple[str, str, str]]:
-    """(owner, repo, tree|'') for gitlab.com URLs (/tree/ and /-/tree/)."""
-    return [x[:3] for x in _git_ids("gitlab.com", text)]
-
-
 def gitlab_detect(text: str) -> list[Link]:
     return _git_detect("gitlab", "gitlab.com", "GitLab", text)
 
 
-def _gitlab_resolve(base: str, project: str, tree: str) -> tuple[str, str, str]:
+def _gitlab_resolve(base: str, project: str, tree: str, rev: str = "") -> tuple[str, str, str]:
     import urllib.parse
 
     def refs(first: str, wanted: set[str]) -> dict[str, list[tuple[str, str]]]:
@@ -611,15 +659,16 @@ def _gitlab_resolve(base: str, project: str, tree: str) -> tuple[str, str, str]:
             raise
         return sha if isinstance(sha, str) and _SHA.fullmatch(sha) else None
 
-    return _resolve_tree(f"GitLab repository {project}", tree, refs, commit)
+    return _resolve_tree(f"GitLab repository {project}", tree, refs, commit, rev)
 
 
 def gitlab_fetch(job: _Job) -> None:
     import urllib.parse
     project = urllib.parse.quote(job.link.id, safe="")
     base = f"https://gitlab.com/api/v4/projects/{project}"
+    _refuse_unsupported(job, f"GitLab link {job.link.url}")
     if job.link.tree:
-        job.ref, job.subtree, sha = _gitlab_resolve(base, job.link.id, job.link.tree)
+        job.ref, job.subtree, sha = _gitlab_resolve(base, job.link.id, job.link.tree, job.link.rev)
     else:
         # Default branch, then the tree.
         try:
@@ -821,7 +870,8 @@ def preview(pkg: Package, fulltext: str | None = None, repos: Iterable[str] | No
     skips them, so they count towards ``present_bytes`` instead of ``total_bytes``. A download an earlier link already
     lists (the same file at the same commit) is listed with ``duplicate_of`` and counted once. ``saved_as`` is where a
     file would be stored, and ``conflict`` names a file in the package that holds its plain name: nothing is overwritten,
-    the new file gets a free name. Git links carry the ``commit`` they resolved to; pass ``commits`` (by ``repo:source``) to ``acquire``
+    the new file gets a free name (``saved_as`` assumes every listed file is chosen; ``taken`` lists the names already
+    used in ``inputs/``, to work out the names of a smaller choice). Git links carry the ``commit`` they resolved to; pass ``commits`` (by ``repo:source``) to ``acquire``
     to download exactly what was shown, whatever is pushed in between.
     """
     text = manuscript_text(pkg, fulltext)
@@ -837,6 +887,7 @@ def preview(pkg: Package, fulltext: str | None = None, repos: Iterable[str] | No
         if job.error:
             failures.append({**_where(link), "code": job.error_code, "error": job.error})
     counted = [f for f in files if not f.duplicate_of]
+    inputs = pkg.path("inputs")
     return {
         "links": out_links,
         "files": [f.__dict__ | {"key": f.key} for f in files],
@@ -844,6 +895,8 @@ def preview(pkg: Package, fulltext: str | None = None, repos: Iterable[str] | No
         "present_bytes": sum(f.size for f in counted if f.present),
         "limit_bytes": settings().max_download_mb * 2**20,
         "failures": failures,
+        # the names already taken in inputs/, so a dialog can show where each chosen file lands when others are left out
+        "taken": sorted(f"inputs/{p.name}" for p in inputs.iterdir()) if inputs.is_dir() else [],
     }
 
 

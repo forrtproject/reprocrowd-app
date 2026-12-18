@@ -99,8 +99,11 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
     reproducibility verdict.
   In step 1, **Fetch supplemental materials…** scans paper links (Zenodo, OSF, GitHub, GitLab,
   Figshare) and downloads chosen files. A GitHub or GitLab link to a branch, tag, commit or folder
-  (`/tree/<ref>/<folder>`) fetches exactly that, at the commit shown in the dialog; a link that names
-  no existing ref, or could name several, fetches nothing rather than the default branch. Files
+  (`/tree/<ref>/<folder>`, `/commit/<sha>`, `/releases/tag/<tag>`) fetches exactly that, at the
+  commit shown in the dialog; a link that names no existing ref, could name several, or points to
+  something that isn't repository files (a release asset, an archive) fetches nothing rather than the
+  default branch. A link to the repository itself and links to its branches or folders are offered
+  separately, and a file they share is downloaded once. Files
   already in the package are never overwritten: a fetched file with a taken name is saved under a
   free name, which the dialog shows before anything is downloaded.
 - **Automated workflow** (step 1, below the input files): **Full run** does the steps for you up to

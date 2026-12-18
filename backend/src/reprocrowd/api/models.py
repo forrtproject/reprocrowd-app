@@ -244,7 +244,8 @@ class AcquireFile(BaseModel):
     repo: str
     id: str
     source: str = Field(description="what the link points to: the id, or id/tree/<ref>[/<subtree>] for a branch, tag, commit or folder "
-                                    "of a git repository; links to different branches or folders are different sources")
+                                    "of a git repository (id/tag/<tag> for a release link, id/commit/<sha> for a commit link, id/<path> "
+                                    "for a link the app can't fetch); links to different branches or folders are different sources")
     path: str
     name: str
     size: int = Field(description="bytes, from the repository's metadata; 0 when the repository doesn't say")
@@ -253,7 +254,8 @@ class AcquireFile(BaseModel):
     present: bool = Field(default=False, description="already in the package: fetched before from the same repository record and "
                                                      "download URL, so acquire skips it (it is listed in `existing`)")
     commit: str | None = Field(default=None, description="git repositories: the commit the file would be taken from")
-    saved_as: str = Field(default="", description="package path the file would be stored at; empty for files acquire skips")
+    saved_as: str = Field(default="", description="package path the file would be stored at if every listed file is chosen (see "
+                                                  "`taken`); empty for files acquire skips")
     conflict: str = Field(default="", description="a file already in the package that holds the plain name; nothing is overwritten, "
                                                   "the new file is stored under `saved_as` instead")
     duplicate_of: str = Field(default="", description="key of the same download (same file at the same commit) listed under an earlier "
@@ -270,6 +272,8 @@ class AcquirePreview(BaseModel):
     present_bytes: int = Field(default=0, description="sum of the sizes of the files already in the package, which acquire skips")
     limit_bytes: int = Field(description="the download limit, which applies to each link separately; files beyond it are skipped")
     failures: list[dict[str, Any]] = Field(default_factory=list, description="per-link failures: repo, id, source, url, code, error")
+    taken: list[str] = Field(default_factory=list, description="the package paths already used in inputs/: a file's `saved_as` assumes "
+                                                               "every listed file is chosen, and these give the names of a smaller choice")
 
 
 class AcquireResult(BaseModel):
@@ -284,7 +288,7 @@ class AcquireResult(BaseModel):
                                           "couldn't be read, or per file (the same plus file and file_url) when one file couldn't be downloaded "
                                           "or was skipped; the link's other files are still added. code: acquire_too_large (skipped for the "
                                           "download limit, max_download_mb per link), acquire_not_found, acquire_ambiguous (a git link that could name "
-                                          "several branches, tags or folders), acquire_failed, unknown_repository "
+                                          "several branches, tags or folders), acquire_unsupported (a git link to a release asset, archive or comparison), acquire_failed, unknown_repository "
                                           "or unexpected")
 
 

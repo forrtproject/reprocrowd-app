@@ -45,6 +45,16 @@ function resolved(l: AcquireLink) {
   return ` <span class="muted">· ${parts.filter(Boolean).join(", ")}</span>`;
 }
 
+/** ``rel``, or ``rel`` with -2, -3 … before the extension if ``used`` holds it (as the backend's Package.free_path). */
+function freePath(rel: string, used: Set<string>) {
+  if (!used.has(rel)) return rel;
+  const cut = rel.lastIndexOf("/"), head = rel.slice(0, cut + 1), name = rel.slice(cut + 1);
+  const dot = name.indexOf("."), stem = dot < 0 ? name : name.slice(0, dot), ext = dot < 0 ? "" : name.slice(dot);
+  let i = 2;
+  while (used.has(`${head}${stem}-${i}${ext}`)) i++;
+  return `${head}${stem}-${i}${ext}`;
+}
+
 /** The user's choice: the keys of the files to download (always explicit, so a repository that changed since the
  *  preview can't add files nobody saw) and the commit each git link was shown at. */
 interface FetchChoice { keys: string[]; commits: Record<string, string> }
@@ -69,8 +79,11 @@ function fetchDialog(p: AcquirePreview): Promise<FetchChoice | null> {
     const fresh = p.files.filter((f) => !skipped(f));
     const present = p.files.filter((f) => f.present).length;
     const conflicts = fresh.filter((f) => f.conflict).length;
-    const saved = (f: AcquireFile) => f.saved_as && f.saved_as !== `inputs/${f.name}`
-      ? ` <span class="rp-fetch-warn">saved as <code>${esc(f.saved_as.replace(/^inputs\//, ""))}</code>${f.conflict ? `: <code>${esc(f.conflict.replace(/^inputs\//, ""))}</code> is already in the package and is kept` : ""}</span>` : "";
+    // Where each file lands is worked out again for the files ticked so far (as the backend stores them: in order, each
+    // under a free name), so leaving out the first of two same-named files shows the second under its plain name.
+    const saved = (f: AcquireFile) => f.saved_as ? ` <span class="rp-fetch-warn" data-saved="${esc(f.key)}" hidden></span>` : "";
+    const savedNote = (f: AcquireFile, as: string) => `saved as <code>${esc(as.replace(/^inputs\//, ""))}</code>${f.conflict
+      ? `: <code>${esc(f.conflict.replace(/^inputs\//, ""))}</code> is already in the package and is kept` : ""}`;
     const html = groups.map(({ link, files, failure }, g) => {
       const mine = files.filter((f) => !skipped(f));
       const rows = files.map((f) => f.present
@@ -103,6 +116,16 @@ function fetchDialog(p: AcquirePreview): Promise<FetchChoice | null> {
     const boxes = (g?: number) => [...dlg.querySelectorAll<HTMLInputElement>(g === undefined ? "input[data-key]" : `input[data-group="${g}"]`)];
     const update = () => {
       const on = boxes().filter((c) => c.checked);
+      const ticked = new Set(on.map((c) => c.dataset.key!));
+      const used = new Set(p.taken ?? []);
+      fresh.forEach((f) => {
+        const el = dlg.querySelector<HTMLElement>(`[data-saved="${CSS.escape(f.key)}"]`);
+        if (!el) return;
+        const as = freePath(`inputs/${f.name}`, used);
+        if (ticked.has(f.key)) used.add(as);
+        el.hidden = as === `inputs/${f.name}`;
+        el.innerHTML = el.hidden ? "" : savedNote(f, as);
+      });
       const bytes = on.reduce((n, c) => n + Number(c.dataset.size), 0);
       dlg.querySelector("#rp-fetch-sum")!.textContent = `Selected: ${on.length} of ${fresh.length}${present ? " new" : ""} ${fresh.length === 1 ? "file" : "files"}, ${sizeText(bytes)}`;
       const sel = dlg.querySelector<HTMLButtonElement>('button[value="selected"]');
