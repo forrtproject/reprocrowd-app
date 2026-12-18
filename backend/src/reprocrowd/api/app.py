@@ -33,6 +33,7 @@ from ..schemas.original_code import AttestationsFile, DiscoveryReport, Entrypoin
 from .. import attestations, automation, evidence, extractor, lint, providers, sandbox, usage, verdict
 from .. import __version__, acquire, papers, converters, openalex, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
 from ..config import settings
+from ..activity import activity as package_activity
 from ..errors import ApiError, not_found
 from ..extractions import Scope
 from ..identifiers import parse_identifier
@@ -381,10 +382,11 @@ def get_other_track(pkg: Pkg):
 
 @api.get("/packages", tags=["packages"], response_model=list[M.PackageSummary], summary="List packages")
 def list_packages(page: Paged):
+    """Each package with its `activity` (last run, recorded comparison and verdict, report, latest Zenodo deposit), for sorting and filtering the list."""
     out = []
     for p in Registry().list():
         try:
-            out.append(p.summary())
+            out.append({**p.summary(), "activity": package_activity(p)})
         except ApiError:
             continue  # folder gone; still registered
     return page(out)
