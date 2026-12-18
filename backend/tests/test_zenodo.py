@@ -31,6 +31,7 @@ def mock_zenodo(server=Z, dep_id=101):
         "get": respx.get(f"{server}/api/deposit/depositions/{dep_id}").mock(return_value=httpx.Response(200, json=draft(dep_id, server))),
         "publish": respx.post(f"{server}/api/deposit/depositions/{dep_id}/actions/publish").mock(return_value=httpx.Response(202, json=published(dep_id, server))),
         "delete": respx.delete(f"{server}/api/deposit/depositions/{dep_id}").mock(return_value=httpx.Response(204)),
+        "update": respx.put(f"{server}/api/deposit/depositions/{dep_id}").mock(return_value=httpx.Response(200, json=draft(dep_id, server))),
     }
     return routes
 
@@ -118,11 +119,17 @@ def test_deposit_options(client, pkg):
 
     problem(client.post(P + "/deposits:preview", json={"exclude": ["paper"]}), 422, "request_invalid")
     # Explicitly including every shareable file still leaves the restricted paper out.
-    r = client.post(P + "/deposits", json={"zenodo_token": "t", "creators": [{"name": "Roe, R"}], "exclude": [], "sandbox": True,
+    problem(client.post(P + "/deposits", json={"zenodo_token": "t", "creators": [{"name": "Roe, R"}], "sandbox": True, "publish": True}),
+            422, "submitter_orcid_missing")
+    assert not z["create"].called  # refused before anything is uploaded
+    roe = [{"name": "Roe, R", "orcid": "0000-0002-1694-233X"}, {"name": "Doe, Jane"}]
+    r = client.post(P + "/deposits", json={"zenodo_token": "t", "creators": roe, "exclude": [], "sandbox": True,
                                             "publish": True, "community": "reprocrowd"})
     assert r.status_code == 201, r.text
     d = r.json()
     assert d["sandbox"] and d["server"] == SB and d["status"] == "published" and d["url"] == f"{SB}/records/7" and d["excluded"] == []
+    assert d["submitter"] == {"name": "Roe, R", "orcid": "0000-0002-1694-233X", "identity": "supplied"}
+    assert not z["update"].called  # the draft already named the submitter first
     assert json.loads(z["create"].calls.last.request.content)["metadata"]["communities"] == [{"identifier": "reprocrowd"}]
     names = uploaded_zip(z["upload"]).namelist()
     paper = {x["path"] for x in client.get(P + "/manifest").json()["resources"] if x["name"] in ("ft-paper-tei", "ex-paper-tei")}
@@ -375,3 +382,74 @@ def test_output_bounds_excluded_from_live_report_and_deposit_counts(client, pkg,
     assert archived["summary"] == live["summary"]
     assert archived["policy"] == archived["basis"]["policy"] == live["policy"]
     assert "1 of 3 match" in json.loads(z["create"].calls.last.request.content)["metadata"]["description"]
+
+
+def test_orcid_check_digit():
+    from reprocrowd.identifiers import orcid, orcid_problem
+
+    assert orcid("https://orcid.org/0000-0002-1694-233x") == "0000-0002-1694-233X"
+    assert orcid("0000000218250097") == "0000-0002-1825-0097"
+    assert orcid_problem("0000-0002-1825-0098") and "check digit" in orcid_problem("0000-0002-1825-0098")
+    assert orcid_problem("1234") and orcid_problem("") and orcid_problem(None)
+
+
+@respx.mock
+def test_publishing_a_draft_needs_the_submitters_orcid(client, pkg):
+    """Drafts can be uploaded without an ORCID iD; publishing one (an older draft included) needs the responsible
+    submitter's, with a valid check digit, and makes them the record's first creator."""
+    mock_openalex()
+    P = f"/v1/packages/{pkg}"
+    ready_published(client, pkg)
+    z = mock_zenodo()
+    two = [{"name": "Roe, R"}, {"name": "Doe, Jane", "orcid": "0000-0002-1825-0097"}]
+    pv = client.post(P + "/deposits:preview", json={"creators": two}).json()
+    assert pv["submitter"] is None and "Roe, R" in pv["submitter_problem"]
+    assert "Responsible submitter" not in pv["metadata"]["description"]
+    good = client.post(P + "/deposits:preview", json={"creators": ME}).json()
+    assert good["submitter"]["orcid"] == ME[0]["orcid"] and good["submitter_problem"] is None
+    assert "not confirmed by ORCID sign-in" in good["metadata"]["description"]
+    assert "doesn't mean that a person reviewed" in good["metadata"]["description"]
+
+    d = client.post(P + "/deposits", json={"zenodo_token": "t", "creators": two}).json()
+    assert d["status"] == "draft" and d["submitter"] is None
+    problem(client.post(f"{P}/deposits/{d['id']}:publish", json={"zenodo_token": "t"}), 422, "submitter_orcid_missing")
+    bad = {"name": "Roe, R", "orcid": "0000-0002-1825-0098"}
+    assert "check digit" in problem(client.post(f"{P}/deposits/{d['id']}:publish", json={"zenodo_token": "t", "submitter": bad}),
+                                    422, "orcid_invalid")["detail"]
+    assert not z["publish"].called and not z["update"].called
+    z["get"].mock(return_value=httpx.Response(200, json={**draft(), "metadata": {"title": "T", "description": "<p>About.</p>",
+                                                                                 "creators": two}}))
+    roe = {"name": "Roe, R", "orcid": "0000-0002-1694-233X"}
+    s = client.post(f"{P}/deposits/{d['id']}:publish", json={"zenodo_token": "t", "submitter": roe}).json()
+    assert s["status"] == "published" and s["submitter"] == {**roe, "identity": "supplied"}
+    sent = json.loads(z["update"].calls.last.request.content)["metadata"]
+    assert sent["creators"] == [roe, {"name": "Doe, Jane", "orcid": "0000-0002-1825-0097"}] and sent["title"] == "T"
+    assert sent["description"].startswith("<p>About.</p>") and "0000-0002-1694-233X" in sent["description"]
+    assert [c["name"] for c in s["creators"]] == ["Roe, R", "Doe, Jane"]
+
+
+@respx.mock
+def test_cli_publish_names_the_submitter(client, pkg, monkeypatch):
+    from typer.testing import CliRunner
+    from reprocrowd import cli
+
+    mock_openalex()
+    P = f"/v1/packages/{pkg}"
+    ready_published(client, pkg)
+    z = mock_zenodo()
+    d = client.post(P + "/deposits", json={"zenodo_token": "t", "creators": [{"name": "Roe, R"}]}).json()
+    real = httpx.request
+
+    def route(method, url, **kw):
+        if url.startswith(cli._state["url"]):
+            return client.request(method, url, json=kw.get("json"), params=kw.get("params"), headers=kw.get("headers"))
+        return real(method, url, **kw)
+    monkeypatch.setattr(cli.httpx, "request", route)
+    monkeypatch.setenv("REPROCROWD_ZENODO_TOKEN", "t")
+    runner = CliRunner()
+    no = runner.invoke(cli.app, ["zenodo", "publish", pkg, d["id"], "--yes"])
+    assert no.exit_code != 0 and "ORCID iD missing" in no.output and not z["publish"].called
+    ok = runner.invoke(cli.app, ["zenodo", "publish", pkg, d["id"], "--yes", "--orcid", "0000-0002-1694-233X"])
+    assert ok.exit_code == 0, ok.output
+    assert "Responsible submitter: Roe, R (ORCID iD 0000-0002-1694-233X; entered by you, not confirmed by ORCID sign-in)" in ok.output
+    assert json.loads(ok.stdout)["submitter"]["orcid"] == "0000-0002-1694-233X"

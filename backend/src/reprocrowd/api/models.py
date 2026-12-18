@@ -15,7 +15,7 @@ from ..schemas.descriptive import Descriptive
 from ..schemas.interpretation import Interpretation
 from ..schemas.manifest import DocumentRole
 from ..schemas.jobs import Job, TodoStatus
-from ..schemas.manifest import ZenodoCreator, Resource, Role
+from ..schemas.manifest import Resource, Role, Submitter, ZenodoCreator
 from ..schemas.original_code import SHA256, ClaimStatus, ExtractionMapping, LineEdit, OriginalCodeSpec, PackageStatus, PatchCategory
 
 
@@ -768,8 +768,15 @@ class DepositCreate(DepositOptions, ZenodoAuth):
                                                      "Default: leave a draft to look at on Zenodo first")
 
 
+class DepositPublish(ZenodoAuth):
+    submitter: ZenodoCreator | None = Field(default=None, description="the person taking responsibility for publishing (name and ORCID iD); "
+                                           "becomes the record's first creator. Default: the draft's first creator")
+
+
 class DepositPreview(BaseModel):
     metadata: dict[str, Any] = Field(description="the Zenodo metadata that would be sent")
+    submitter: Submitter | None = Field(default=None, description="the responsible submitter (the first creator), if their ORCID iD is valid")
+    submitter_problem: str | None = Field(default=None, description="why the deposit can be uploaded as a draft but not published yet")
     contents: dict[str, Any] = Field(description="groups of files that can be left out, the paper's license and the default; files: every "
                                                 "file of the package {path, bytes, group (null: always uploaded), flags: reasons it may not "
                                                 "belong in a public record, e.g. a hidden file or what looks like a key in its first 2 MB, checked: false when its "

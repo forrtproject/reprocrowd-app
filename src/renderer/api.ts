@@ -125,6 +125,9 @@ export interface DepositPreview {
     files: { path: string; bytes: number; group: string | null; flags: string[]; checked: boolean }[];
   };
   exclude: string[];
+  /** The responsible submitter (the first creator) if their ORCID iD is valid; else why the draft can't be published yet. */
+  submitter: { name: string; orcid: string; identity: "supplied" } | null;
+  submitter_problem: string | null;
 }
 /** A pilot issue for a paper in the pilots repository (anyone's reproduction of it). */
 export interface PilotRecord {

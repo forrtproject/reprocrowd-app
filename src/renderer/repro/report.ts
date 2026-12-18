@@ -5,7 +5,7 @@
 import { ApiError, cliModel, DepositPreview, host, LlmModel, LlmModels, modelCompatible, PilotAccount, PilotPreview, PilotRecord, pkg, ZenodoAccount, ZenodoRecord } from "../api";
 import { settingsDialog } from "../settings";
 import type { ArchiveInfo, DescriptiveBudgets, DescriptiveRequest, DescriptiveView, GithubPilot, InterpretationPrompt, InterpretationView, Job, LlmProfile, OverallAssessment, PackageSummary, PackageVerdict, PromptPreview, ProvisionalVerdict, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
-import { confirmDialog, dataUrl, esc, modal, modelLabel, pilotLabel, showError, showPrompt, sizeText, when } from "../util";
+import { choose, confirmDialog, dataUrl, esc, modal, modelLabel, orcidProblem, pilotLabel, showError, showPrompt, sizeText, when } from "../util";
 import { claimCountsHtml, claimsRest, machineCaveat, provenanceLabel, verdictBadge, verdictLabel } from "./original-code";
 import { packageImage, STATUS_LABEL, tableCellsText } from "./run";
 import { scriptFreeReport } from "./report-preview";
@@ -195,7 +195,7 @@ export class ReportStep implements Step {
       [this.lastRun?.status === "succeeded", runCheck],
       [!!this.report, "Report created"],
       [!!archive, archive ? `ZIP created ${when(archive.created_at)}` : "ZIP created"],
-      [!!a?.creator.name, a?.creator.name ? `Creator ${a.creator.name}${a.creator.orcid ? ` (ORCID ${a.creator.orcid})` : ""}` : "Your name for the record (Settings)", "you"],
+      [!!a?.creator.name, a?.creator.name ? `Responsible submitter ${a.creator.name}${a.creator.orcid ? ` (ORCID iD ${a.creator.orcid}, entered by you)` : " (no ORCID iD: enough for a draft; publishing needs one)"}` : "Your name for the record (Settings)", "you"],
       [!!a?.hasToken, a?.hasToken ? `Zenodo token for ${a.sandbox ? "the sandbox" : "zenodo.org"}` : `A Zenodo token for ${a?.sandbox ? "the sandbox" : "zenodo.org"} (Settings)`, "zenodo"],
     ];
     const pv = this.preview instanceof Error ? undefined : this.preview;
@@ -742,9 +742,19 @@ export class ReportStep implements Step {
     const d = this.deposits.find((x) => x.id === id);
     if (!d) return;
     if (action === "publish") {
+      const me = this.account?.creator;
+      const problem = me?.name ? orcidProblem(me.orcid ?? "") : "Add your name in Settings.";
+      if (problem) {
+        if ((await choose("Your ORCID iD is needed to publish", `<p>The person who publishes a record takes responsibility for it and is named with their ORCID iD. ${esc(problem)}</p><p class="hint">Add it in Settings → Creator details. Drafts and local work don't need one.</p>`, [["close", "Close"], ["settings", "Open Settings", "primary"]])) === "settings") {
+          settingsDialog(() => void this.w.render(), "zenodo");
+        }
+        return;
+      }
       const ok = await confirmDialog(
         "Publish on Zenodo",
-        `<p>Publishing makes the record public${d.sandbox ? " on the sandbox" : ""} and registers its DOI${d.doi ? ` <code>${esc(d.doi)}</code>` : ""}.</p>
+        `<p>Record: <b>${esc(d.title)}</b>. Review the draft on Zenodo before publishing it.</p>
+         <p>Responsible submitter: <b>${esc(me!.name)}</b>, ORCID iD <code>${esc(me!.orcid)}</code> <span class="muted">(entered by you; not confirmed by ORCID sign-in)</span>. You become the record's first creator and take responsibility for publishing it. This doesn't mark any result as reviewed by a person.</p>
+         <p>Publishing makes the record public${d.sandbox ? " on the sandbox" : ""} and registers its DOI${d.doi ? ` <code>${esc(d.doi)}</code>` : ""}.</p>
          <p><b>${d.sandbox ? "Sandbox records are for testing only." : "A published record can't be deleted; later changes become new versions."}</b></p>`,
         "Publish",
         !d.sandbox,

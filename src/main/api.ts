@@ -743,7 +743,9 @@ export function makeApi(wc: WebContents) {
       const d = await get<any>(`${base()}/deposits/${dep}`);
       const token = await zenodoToken(d.sandbox);
       if (!token) throw new ServiceError(`No Zenodo token for ${d.sandbox ? "the sandbox" : "zenodo.org"}; add one in Settings.`, { status: 400, code: "zenodo_token_missing" });
-      return post(`${base()}/deposits/${dep}:${action}`, { zenodo_token: token }, 600_000);
+      // Publishing: the Settings' creator is the responsible submitter (the backend checks their ORCID iD).
+      const submitter = action === "publish" ? creators()?.[0] : undefined;
+      return post(`${base()}/deposits/${dep}:${action}`, { zenodo_token: token, ...(submitter ? { submitter } : {}) }, 600_000);
     },
 
     // ---------- GitHub pilots, for the window's package (the token is added here) ----------

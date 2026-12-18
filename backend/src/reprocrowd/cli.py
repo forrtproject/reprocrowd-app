@@ -1475,11 +1475,22 @@ def zen_refresh(pkg: str, dep: str):
 
 
 @zen.command("publish")
-def zen_publish(pkg: str, dep: str, yes: bool = typer.Option(False, "--yes", help="don't ask")):
-    """Publish a draft deposit (registers the DOI; it can't be deleted afterwards)."""
+def zen_publish(pkg: str, dep: str, yes: bool = typer.Option(False, "--yes", help="don't ask"),
+                creator: Optional[str] = typer.Option(None, "--creator", help='responsible submitter, "Family, Given" (default: the draft\'s first creator)'),
+                orcid: Optional[str] = typer.Option(None, "--orcid", help="the responsible submitter's ORCID iD (required to publish)"),
+                affiliation: Optional[str] = typer.Option(None, "--affiliation", help="the responsible submitter's affiliation")):
+    """Publish a draft deposit (registers the DOI; it can't be deleted afterwards). The responsible submitter needs an ORCID iD."""
+    d = call("GET", f"/packages/{pkg}/deposits/{dep}")
+    first = (d.get("creators") or [{}])[0]
+    if orcid and not creator and not first.get("name"):
+        raise typer.BadParameter("name the responsible submitter with --creator")
+    sub = {"name": creator or first.get("name"), "orcid": orcid, **({"affiliation": affiliation} if affiliation else {})} if orcid or creator else None
+    who = sub or first
+    typer.echo(f"Record: {d.get('title')}\n  {d.get('url')} (reserved DOI {d.get('doi')})\n"
+               f"Responsible submitter: {who.get('name')} (ORCID iD {who.get('orcid') or 'missing'}; entered by you, not confirmed by ORCID sign-in)", err=True)
     if not yes:
         typer.confirm("Publishing registers the DOI, and the record can't be deleted afterwards. Publish?", abort=True)
-    out(call("POST", f"/packages/{pkg}/deposits/{dep}:publish", _zauth(), timeout=None))
+    out(call("POST", f"/packages/{pkg}/deposits/{dep}:publish", _zauth({"submitter": sub} if sub else None), timeout=None))
 
 
 @zen.command("discard")

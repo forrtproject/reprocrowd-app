@@ -128,6 +128,8 @@ CATALOG: dict[str, tuple[int, str]] = {
     "local_paper_text": (409, "The paper's text comes from a local file; only reproductions of published papers, started from their DOI, can be deposited"),
     "zenodo_token_invalid": (403, "Zenodo didn't accept the access token (scopes deposit:write and deposit:actions, on this server)"),
     "zenodo_creators_missing": (422, "The deposit needs at least one creator"),
+    "submitter_orcid_missing": (422, "Publishing needs the ORCID iD of the responsible submitter (the first creator)"),
+    "orcid_invalid": (422, "Not a valid ORCID iD (form or check digit)"),
     "zenodo_rejected": (422, "Zenodo refused the deposit's metadata"),
     "zenodo_unreachable": (502, "Zenodo could not be reached"),
     "zenodo_error": (502, "Zenodo returned an unexpected answer"),

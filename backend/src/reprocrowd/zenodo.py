@@ -40,7 +40,7 @@ from .errors import ApiError, conflict, invalid, not_found
 from .package import MANIFEST, Package, sha256_file
 from .report import archive_path
 from .schemas.common import now
-from .schemas.manifest import Resource, ZenodoCreator, ZenodoDeposit
+from .schemas.manifest import Resource, Submitter, ZenodoCreator, ZenodoDeposit
 
 GROUPS = {"inputs": "the input files (data and code of the original study)"}
 KEYWORDS = ["ReproCrowd", "computational reproducibility", "reproduction"]
@@ -316,6 +316,31 @@ def _creators(given: list[ZenodoCreator] | None) -> list[ZenodoCreator]:
     return creators
 
 
+def submitter(creators: list[ZenodoCreator]) -> Submitter:
+    """The responsible submitter: the first creator, who needs an ORCID iD with a valid check digit to publish."""
+    first = creators[0]
+    if not first.orcid:
+        raise invalid("submitter_orcid_missing", f"publishing on Zenodo needs the ORCID iD of the person taking responsibility for the "
+                      f"record, the first creator ({first.name}); add it (Settings, or --orcid). Drafts and local work don't need one")
+    return Submitter(name=first.name, orcid=identifiers.orcid(first.orcid))
+
+
+def _valid_submitter(creators: list[ZenodoCreator]) -> Submitter | None:
+    try:
+        return submitter(creators)
+    except ApiError:
+        return None
+
+
+_SUBMITTER_P = re.compile(r"<p><b>Responsible submitter:</b>.*?</p>", re.S)
+
+
+def submitter_html(s: Submitter) -> str:
+    return (f"<p><b>Responsible submitter:</b> {escape(s.name)} (ORCID iD <a href=\"https://orcid.org/{s.orcid}\">{s.orcid}</a>, "
+            "entered by the submitter and not confirmed by ORCID sign-in), who takes responsibility for publishing this record. "
+            "This doesn't mean that a person reviewed the outputs, mappings or figures.</p>")
+
+
 def metadata(p: Prepared, creators: list[ZenodoCreator], note: str, excluded: list[str], community: str | None) -> dict[str, Any]:
     work, doi = p.work, p.doi
     summary = p.cmp.summary if p.cmp else {}
@@ -348,6 +373,7 @@ def metadata(p: Prepared, creators: list[ZenodoCreator], note: str, excluded: li
         f"({', '.join(f'{escape(k)}: {v}' for k, v in summary.items())}).</p>" if total else "",
         f"<p><b>Master script:</b> {escape(p.template.label)} (<code>{escape(p.template.command)}</code>).</p>" if p.template else "",
         f"<p><b>Note:</b> {escape(note)}</p>" if note else "",
+        submitter_html(sub) if (sub := _valid_submitter(creators)) else "",
         f"<p>The ZIP is a Frictionless data package (<code>datapackage.json</code>) made with ReproCrowd: {holds}</p>",
         "<p><b>Licences:</b> Zenodo shows one licence per record; it applies to the report and analysis outputs. Each file's "
         "licence is listed in <code>licenses.json</code> and takes precedence: metadata CC0-1.0, new analysis code as listed "
@@ -399,8 +425,12 @@ def preview(pkg: Package, exclude: list[str] | None, note: str, creators: list[Z
         cr = _creators(creators)
     except ApiError:
         cr = [ZenodoCreator(name="(you)")]
+    try:
+        sub, problem = submitter(cr).model_dump(), None
+    except ApiError as e:
+        sub, problem = None, e.message
     return {"metadata": metadata(p, cr, note, ex, community if community is not None else settings().zenodo_community or None),
-            "contents": c, "exclude": ex}
+            "contents": c, "exclude": ex, "submitter": sub, "submitter_problem": problem}
 
 
 def create(pkg: Package, *, token: str | None, sandbox: bool | None, exclude: list[str] | None, note: str,
@@ -409,6 +439,8 @@ def create(pkg: Package, *, token: str | None, sandbox: bool | None, exclude: li
     _check_published_paper(pkg)
     tok = _token(token)
     creators = _creators(creators)
+    if publish:
+        submitter(creators)  # before anything is uploaded
     community = community if community is not None else settings().zenodo_community or None
     with tempfile.TemporaryDirectory() as tmp:
         # checked and copied together: what is uploaded is the archive that was checked, whatever happens to the package meanwhile
@@ -473,6 +505,23 @@ def _upload(pkg: Package, url: str, sb: bool, tok: str, md: dict, zip_path: Path
     return deposit
 
 
+def _with_submitter(url: str, d: ZenodoDeposit, tok: str, s: Submitter, given: ZenodoCreator | None) -> list[ZenodoCreator]:
+    """Make the responsible submitter the draft's first creator, and name them in its description, on Zenodo, if the draft
+    doesn't already (an older draft, or one uploaded without an ORCID iD). Returns the creators as they are now."""
+    first = d.creators[0] if d.creators else None
+    if first and first.orcid == s.orcid and first.name == s.name:
+        return d.creators
+    rest = [c for c in d.creators if c.orcid != s.orcid and c.name != s.name]
+    creators = [given or ZenodoCreator(name=s.name, orcid=s.orcid)] + rest
+    creators[0] = creators[0].model_copy(update={"orcid": s.orcid})
+    r = _request("GET", f"{url}/api/deposit/depositions/{d.deposition_id}", tok, timeout=15)
+    md = dict(_body(r).get("metadata") or {})
+    md["creators"] = [{k: v for k, v in c.model_dump().items() if v} for c in creators]
+    md["description"] = _SUBMITTER_P.sub("", md.get("description") or "").rstrip() + "\n" + submitter_html(s)
+    _request("PUT", f"{url}/api/deposit/depositions/{d.deposition_id}", tok, json={"metadata": md}, timeout=30)
+    return creators
+
+
 def _find(pkg: Package, dep_id: str) -> ZenodoDeposit:
     d = next((d for d in pkg.load().reprocrowd.deposits if d.id == dep_id), None)
     if d is None:
@@ -516,7 +565,9 @@ def refresh(pkg: Package, dep_id: str, token: str | None) -> ZenodoDeposit:
     return _update(pkg, dep_id, url=page, doi=doi or d.doi)
 
 
-def publish_deposit(pkg: Package, dep_id: str, token: str | None) -> ZenodoDeposit:
+def publish_deposit(pkg: Package, dep_id: str, token: str | None, given: ZenodoCreator | None = None) -> ZenodoDeposit:
+    """Publish a draft. The responsible submitter is ``given`` (a request's), else the draft's first creator; either way
+    they need an ORCID iD with a valid check digit, and become the record's first creator before it is published."""
     d = _find(pkg, dep_id)
     if d.status == "published":
         return d
@@ -532,10 +583,13 @@ def publish_deposit(pkg: Package, dep_id: str, token: str | None) -> ZenodoDepos
         if not current or current.sha256 != d.archive_sha256:
             raise conflict("archive_stale", "the draft holds an older ZIP; discard it and deposit the current ZIP")
         Prepared(pkg, looked_up, local_only=looked_up is None)
-        r = _request("POST", f"{url}/api/deposit/depositions/{d.deposition_id}/actions/publish", _token(token), timeout=120)
+        s = submitter([given] if given else d.creators or [ZenodoCreator(name="(unnamed)")])  # after the package's own checks
+        tok = _token(token)
+        creators = _with_submitter(url, d, tok, s, given)
+        r = _request("POST", f"{url}/api/deposit/depositions/{d.deposition_id}/actions/publish", tok, timeout=120)
     dep = _body(r)
     page, doi = _links(url, {**dep, "submitted": True})
-    return _update(pkg, dep_id, status="published", url=page, doi=doi or d.doi, published_at=now())
+    return _update(pkg, dep_id, status="published", url=page, doi=doi or d.doi, published_at=now(), creators=creators, submitter=s)
 
 
 def discard(pkg: Package, dep_id: str, token: str | None) -> ZenodoDeposit:

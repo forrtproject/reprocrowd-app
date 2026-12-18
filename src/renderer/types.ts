@@ -739,6 +739,8 @@ export interface ZenodoDeposit {
   excluded: string[];
   community: string | null;
   creators: { name: string; orcid?: string | null; affiliation?: string | null }[];
+  /** Who took responsibility for publishing (set when published). identity "supplied": entered by them, not confirmed by ORCID sign-in. */
+  submitter?: { name: string; orcid: string; identity: "supplied" } | null;
   note: string;
   created_at: string;
   published_at: string | null;

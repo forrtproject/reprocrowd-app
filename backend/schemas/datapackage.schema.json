@@ -1302,6 +1302,36 @@
       "title": "Submission",
       "type": "object"
     },
+    "Submitter": {
+      "additionalProperties": false,
+      "description": "The person who takes responsibility for publishing the record: the first creator. Responsibility for the\nsubmission, not a review: it doesn't mark any output, mapping or figure as checked by a person.",
+      "properties": {
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "orcid": {
+          "description": "checksum verified",
+          "pattern": "^\\d{4}-\\d{4}-\\d{4}-\\d{3}[\\dX]$",
+          "title": "Orcid",
+          "type": "string"
+        },
+        "identity": {
+          "const": "supplied",
+          "default": "supplied",
+          "description": "supplied: the submitter entered the ORCID iD; no ORCID sign-in confirmed that it is theirs (ReproCrowd has no ORCID sign-in, which needs a registered ORCID client)",
+          "title": "Identity",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "orcid"
+      ],
+      "title": "Submitter",
+      "type": "object"
+    },
     "UploadOrigin": {
       "additionalProperties": false,
       "properties": {
@@ -1376,6 +1406,7 @@
             }
           ],
           "default": null,
+          "description": "checked for its form here; publishing also checks the check digit of the responsible submitter's",
           "title": "Orcid"
         },
         "affiliation": {
@@ -1520,6 +1551,18 @@
           },
           "title": "Creators",
           "type": "array"
+        },
+        "submitter": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Submitter"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "who took responsibility for publishing the record; set when it is published (null: a draft, or a record published before this was recorded)"
         },
         "note": {
           "default": "",

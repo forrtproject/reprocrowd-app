@@ -236,8 +236,19 @@ class Submission(Model):
 
 class ZenodoCreator(Model):
     name: str = Field(min_length=1, description='"Family, Given"')
-    orcid: str | None = Field(default=None, pattern=r"^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$")
+    orcid: str | None = Field(default=None, pattern=r"^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$",
+                              description="checked for its form here; publishing also checks the check digit of the responsible submitter's")
     affiliation: str | None = None
+
+
+class Submitter(Model):
+    """The person who takes responsibility for publishing the record: the first creator. Responsibility for the
+    submission, not a review: it doesn't mark any output, mapping or figure as checked by a person."""
+
+    name: str = Field(min_length=1)
+    orcid: str = Field(pattern=r"^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$", description="checksum verified")
+    identity: Literal["supplied"] = Field(default="supplied", description="supplied: the submitter entered the ORCID iD; no ORCID "
+                                          "sign-in confirmed that it is theirs (ReproCrowd has no ORCID sign-in, which needs a registered ORCID client)")
 
 
 class ZenodoDeposit(Model):
@@ -260,6 +271,8 @@ class ZenodoDeposit(Model):
     excluded: list[str] = Field(default_factory=list, description="the resources that were left out")
     community: str | None = None
     creators: list[ZenodoCreator]
+    submitter: Submitter | None = Field(default=None, description="who took responsibility for publishing the record; set when it is "
+                                        "published (null: a draft, or a record published before this was recorded)")
     note: str = ""
     created_at: datetime
     published_at: datetime | None = None
