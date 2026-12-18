@@ -234,7 +234,7 @@ class AcquireCreate(Req):
     repos: list[str] | None = Field(default=None, description="restrict detection to these repositories (zenodo, github, gitlab, osf, figshare)")
     selected: list[str] | None = Field(default=None, description="only fetch these files, by their key (repo:source:path); omit to fetch everything")
     commits: dict[str, Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]] | None = Field(
-        default=None, description="git links: the commit to fetch per link source, as the preview reported it, so the download "
+        default=None, description="git links: the commit to fetch per link, keyed repo:source, as the preview reported it, so the download "
                                   "matches what was shown even if the branch moved since; omit to fetch each ref's current commit")
 
 

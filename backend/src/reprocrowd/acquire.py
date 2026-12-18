@@ -336,10 +336,13 @@ class _Job:
             self.seen_urls.setdefault(download_url, key)
             if not f.present and not f.duplicate_of:
                 plain = f"inputs/{filename}"
-                f.saved_as = _planned_path(self.pkg, plain, self.planned)
-                self.planned.add(f.saved_as)
-                if self.pkg.path(plain).exists():
-                    f.conflict = plain
+                try:
+                    f.saved_as = _planned_path(self.pkg, plain, self.planned)
+                    f.conflict = plain if self.pkg.path(plain).exists() else ""
+                except ApiError:  # an unusable name: still listed (acquire reports the file as failed), never aborts the listing
+                    f.saved_as = ""
+                if f.saved_as:
+                    self.planned.add(f.saved_as)
             self.files.append(f)
             return
         if matches := self.already_fetched(download_url, path):
@@ -409,16 +412,21 @@ def zenodo_fetch(job: _Job) -> None:
 _SHA = re.compile(r"[0-9a-f]{40}")
 # The part after /tree/ or /blob/: a ref (which may contain slashes) and maybe a path. Git refs can't end in "." or "/",
 # so those are sentence punctuation (".../tree/v1.0." at the end of a sentence).
-_TREE = r"(?:/(?:-/)?(?:tree|blob)/([A-Za-z0-9_.+@/-]+))?"
+_TREE = r"(?:(/(?:-/)?(?:tree|blob)/)([A-Za-z0-9_.+@%/-]+))?"
 
 
-def _git_ids(host: str, text: str) -> list[tuple[str, str, str]]:
-    """(owner, repo, tree|'') for <host>/<owner>/<repo>[/tree/<ref>[/<path>]] URLs; GitLab also writes /-/tree/."""
-    found: list[tuple[str, str, str]] = []
+def _git_ids(host: str, text: str) -> list[tuple[str, str, str, str]]:
+    """(owner, repo, tree|'', url) for <host>/<owner>/<repo>[/tree/<ref>[/<path>]] URLs; GitLab also writes /-/tree/, and
+    both /blob/ for a file. The tree is percent-decoded (``Study%201`` is the folder ``Study 1``); the URL is as linked."""
+    from urllib.parse import unquote
+    found: list[tuple[str, str, str, str]] = []
     for m in re.finditer(re.escape(host) + r"/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)" + _TREE, text):
-        owner, repo, tree = m.group(1), m.group(2).rstrip(".-"), (m.group(3) or "").rstrip("./")
-        if repo:
-            found.append((owner, repo, "/".join(s for s in tree.split("/") if s)))
+        owner, repo, raw = m.group(1), m.group(2).rstrip(".-"), (m.group(4) or "").rstrip("./")
+        if not repo:
+            continue
+        tree = "/".join(unquote(s) for s in raw.split("/") if s)
+        url = f"https://{host}/{owner}/{repo}" + (f"{m.group(3)}{raw}" if tree else "")
+        found.append((owner, repo, tree, url))
     return found
 
 
@@ -426,12 +434,11 @@ def _git_detect(repo_type: str, host: str, name: str, text: str) -> list[Link]:
     """One link per repository and tree: links to different branches or folders of a repository are different sources."""
     seen: set[tuple[str, str]] = set()
     out: list[Link] = []
-    for owner, repo, tree in _git_ids(host, text):
+    for owner, repo, tree, url in _git_ids(host, text):
         key = f"{owner}/{repo}"
         if (key, tree) in seen:
             continue
         seen.add((key, tree))
-        url = f"https://{host}/{key}" + (f"/tree/{tree}" if tree else "")
         title = f"{key} ({tree})" if tree else key
         out.append(Link(repo=repo_type, url=url, id=key, kind="code", label=f"{name} repository {title}", title=title, tree=tree))
     return out
@@ -439,19 +446,19 @@ def _git_detect(repo_type: str, host: str, name: str, text: str) -> list[Link]:
 
 def _github_id(text: str) -> list[tuple[str, str, str]]:
     """(owner, repo, tree|'') tuples. Only github.com/<owner>/<repo> URLs."""
-    return _git_ids("github.com", text)
+    return [x[:3] for x in _git_ids("github.com", text)]
 
 
 def github_detect(text: str) -> list[Link]:
     return _git_detect("github", "github.com", "GitHub", text)
 
 
-def _resolve_tree(where: str, tree: str, refs: Callable[[str], dict[str, list[tuple[str, str]]]],
+def _resolve_tree(where: str, tree: str, refs: Callable[[str, set[str]], dict[str, list[tuple[str, str]]]],
                   commit: Callable[[str], str | None]) -> tuple[str, str, str]:
     """Split a link's tree (``feature/x/data``) into (ref, subtree, commit) using the repository's own refs.
 
-    ``refs(first_segment)`` returns the branches and tags starting with that segment, by name, as ("branch"|"tag",
-    commit) pairs; ``commit(rev)`` resolves a commit id (or returns None). Every way of splitting the tree at a slash is
+    ``refs(first_segment, names)`` returns those of ``names`` that are branches or tags, as ("branch"|"tag", commit)
+    pairs (the repository is asked for the refs starting with the first segment); ``commit(rev)`` resolves a commit id (or returns None). Every way of splitting the tree at a slash is
     tried; exactly one must name an existing branch, tag or commit. None or several is an error: the default branch is
     never fetched instead, which would record the wrong revision under legitimate-looking provenance (#114)."""
     segs = tree.split("/")
@@ -460,8 +467,8 @@ def _resolve_tree(where: str, tree: str, refs: Callable[[str], dict[str, list[tu
         if not sha:
             raise ApiError(404, "acquire_not_found", f"{where} has no commit {segs[0]}; nothing was fetched")
         return segs[0], "/".join(segs[1:]), sha
-    named = refs(segs[0])
     splits = [("/".join(segs[:i]), "/".join(segs[i:])) for i in range(1, len(segs) + 1)]
+    named = refs(segs[0], {ref for ref, _ in splits})
     found = [(kind, ref, sub, sha) for ref, sub in splits for kind, sha in named.get(ref, [])]
     candidates = [(ref, sub, sha) for _, ref, sub, sha in found]
     if not candidates and re.fullmatch(r"[0-9a-f]{7,39}", segs[0]):  # an abbreviated commit id
@@ -506,13 +513,21 @@ def _github_peel(base: str, obj: dict) -> str | None:
 def _github_resolve(owner: str, repo: str, tree: str) -> tuple[str, str, str]:
     base = f"https://api.github.com/repos/{owner}/{repo}"
 
-    def refs(first: str) -> dict[str, list[tuple[str, str]]]:
+    def refs(first: str, wanted: set[str]) -> dict[str, list[tuple[str, str]]]:
         named: dict[str, list[tuple[str, str]]] = {}
         for kind in ("heads", "tags"):  # matching-refs is a prefix match: refs/heads/<first>...
-            for item in _list_pages(f"{base}/git/matching-refs/{kind}/{quote(first, safe='')}"):
+            try:
+                items = _list_pages(f"{base}/git/matching-refs/{kind}/{quote(first, safe='')}")
+            except ApiError as e:  # the docs don't promise an empty list when nothing matches
+                if e.code != "acquire_not_found":
+                    raise
+                items = []
+            for item in items:
                 ref = item.get("ref") if isinstance(item, dict) else None
-                if isinstance(ref, str) and ref.startswith(f"refs/{kind}/") and (sha := _github_peel(base, item.get("object"))):
-                    named.setdefault(ref.removeprefix(f"refs/{kind}/"), []).append(("branch" if kind == "heads" else "tag", sha))
+                name = ref.removeprefix(f"refs/{kind}/") if isinstance(ref, str) and ref.startswith(f"refs/{kind}/") else None
+                # Only names the link could mean are peeled: each annotated tag costs a request of the anonymous rate limit.
+                if name in wanted and (sha := _github_peel(base, item.get("object"))):
+                    named.setdefault(name, []).append(("branch" if kind == "heads" else "tag", sha))
         return named
 
     def commit(rev: str) -> str | None:
@@ -575,7 +590,7 @@ def github_fetch(job: _Job) -> None:
 
 def _gitlab_id(text: str) -> list[tuple[str, str, str]]:
     """(owner, repo, tree|'') for gitlab.com URLs (/tree/ and /-/tree/)."""
-    return _git_ids("gitlab.com", text)
+    return [x[:3] for x in _git_ids("gitlab.com", text)]
 
 
 def gitlab_detect(text: str) -> list[Link]:
@@ -585,11 +600,11 @@ def gitlab_detect(text: str) -> list[Link]:
 def _gitlab_resolve(base: str, project: str, tree: str) -> tuple[str, str, str]:
     import urllib.parse
 
-    def refs(first: str) -> dict[str, list[tuple[str, str]]]:
+    def refs(first: str, wanted: set[str]) -> dict[str, list[tuple[str, str]]]:
         named: dict[str, list[tuple[str, str]]] = {}
         for kind in ("branches", "tags"):  # "^term" is a prefix search; a tag's commit is the one it points to (peeled)
             for item in _list_pages(f"{base}/repository/{kind}?search=%5E{urllib.parse.quote(first, safe='')}&per_page=100"):
-                if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+                if not isinstance(item, dict) or item.get("name") not in wanted:
                     continue
                 sha = (item.get("commit") or {}).get("id")
                 if isinstance(sha, str) and _SHA.fullmatch(sha):
@@ -816,7 +831,7 @@ def preview(pkg: Package, fulltext: str | None = None, repos: Iterable[str] | No
     skips them, so they count towards ``present_bytes`` instead of ``total_bytes``. A download an earlier link already
     lists (the same file at the same commit) is listed with ``duplicate_of`` and counted once. ``saved_as`` is where a
     file would be stored, and ``conflict`` names a file in the package that holds its plain name: nothing is overwritten,
-    the new file gets a free name. Git links carry the ``commit`` they resolved to; pass ``commits`` back to ``acquire``
+    the new file gets a free name. Git links carry the ``commit`` they resolved to; pass ``commits`` (by ``repo:source``) to ``acquire``
     to download exactly what was shown, whatever is pushed in between.
     """
     text = manuscript_text(pkg, fulltext)
@@ -924,7 +939,7 @@ def acquire(pkg: Package, fulltext: str | None = None, role: str | None = None,
     couldn't be downloaded or was skipped for the download limit (with ``file`` and ``file_url``; ``code``
     ``acquire_too_large`` for skips). A failure never stops the other links or files.
     ``selected`` restricts the download to those file keys (``repo:source:path``); ``None`` fetches all.
-    ``commits`` maps a git link's source to the commit to fetch (the one a preview showed)."""
+    ``commits`` maps a git link's ``repo:source`` to the commit to fetch (the one a preview showed)."""
     text = manuscript_text(pkg, fulltext)
     links = detect(text, repos)
     resources: list[Resource] = []
@@ -936,7 +951,7 @@ def acquire(pkg: Package, fulltext: str | None = None, role: str | None = None,
         if chosen is not None and not any(k.startswith(f"{link.repo}:{link.source}:") for k in chosen):
             out_links.append(_link_out(link))  # nothing chosen from it: don't even ask the repository
             continue
-        job = _run(pkg, link, role, note, unpack, selected=chosen, pin=(commits or {}).get(link.source))
+        job = _run(pkg, link, role, note, unpack, selected=chosen, pin=(commits or {}).get(f"{link.repo}:{link.source}"))
         resources += job.resources
         existing += job.existing
         out_links.append(_link_out(link, job) | {"added": [r.name for r in job.resources], "existing": [r.name for r in job.existing]})

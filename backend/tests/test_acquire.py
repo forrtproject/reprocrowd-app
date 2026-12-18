@@ -726,7 +726,12 @@ def test_detect_git_trees():
         ("github", "owner/repo", "v1.0", "owner/repo/tree/v1.0"),
         ("gitlab", "owner/repo", "release/2024/scripts", "owner/repo/tree/release/2024/scripts"),
     ]
-    assert acquire.detect("https://github.com/owner/repo/tree/main")[0].url == "https://github.com/owner/repo/tree/main"
+    # the URL is kept as linked; a percent-encoded folder is decoded
+    assert [l.url for l in acquire.detect(text)][2:] == [
+        "https://github.com/owner/repo/blob/v1.0/analysis.R", "https://github.com/owner/repo/tree/v1.0",
+        "https://gitlab.com/owner/repo/-/tree/release/2024/scripts"]
+    enc = acquire.detect("https://github.com/owner/repo/tree/main/Study%201/data%2Bcode.")[0]
+    assert (enc.tree, enc.url) == ("main/Study 1/data+code", "https://github.com/owner/repo/tree/main/Study%201/data%2Bcode")
 
 
 @respx.mock
@@ -869,8 +874,8 @@ def test_acquire_fetches_the_commit_the_preview_showed(tmp_path, monkeypatch):
     _gh_tree(SHA_B, ["analysis.R"])
     pkg = _make_pkg(tmp_path)
     shown = acquire.preview(pkg)
-    commits = {l["source"]: l["commit"] for l in shown["links"]}
-    assert commits == {"owner/repo/tree/dev": SHA_B}
+    commits = {f'{l["repo"]}:{l["source"]}': l["commit"] for l in shown["links"]}
+    assert commits == {"github:owner/repo/tree/dev": SHA_B}
     _gh_refs(heads=[("dev", {"type": "commit", "sha": SHA_C})], first="dev")  # pushed to meanwhile
     moved = respx.get(f"{GH}/git/trees/{SHA_C}?recursive=1")
     out = acquire.acquire(pkg, selected=[f["key"] for f in shown["files"]], commits=commits)
@@ -944,3 +949,39 @@ def test_warning_threshold_setting(tmp_path):
     cfg = tmp_path / "config.toml"
     cfg.write_text("[downloads]\nwarn_download_mb = 5\n")
     assert load_settings(cfg).warn_download_mb == 5
+
+@respx.mock
+def test_github_percent_encoded_subtree(tmp_path):
+    _gh_refs(heads=[("main", {"type": "commit", "sha": SHA_B})], first="main")
+    _gh_tree(SHA_B, ["Study 1/data.csv", "Study/other.csv"])
+    respx.get(f"https://raw.githubusercontent.com/owner/repo/{SHA_B}/Study%201/data.csv").mock(return_value=httpx.Response(200, content=b"1\n"))
+    link = acquire.detect("https://github.com/owner/repo/tree/main/Study%201")[0]
+    res = acquire.fetch(_make_pkg(tmp_path), link)
+    assert [(r.path, r.reprocrowd.origin.subtree) for r in res] == [("inputs/data.csv", "Study 1")]
+
+
+@respx.mock
+def test_github_peels_only_tags_the_link_could_mean(tmp_path):
+    """Each annotated tag costs a request of the anonymous rate limit: v1.0.1 (a prefix match for v1.0) isn't peeled.
+    A 404 from matching-refs means no such refs."""
+    respx.get(f"{GH}/git/matching-refs/heads/v1.0").mock(return_value=httpx.Response(404, json={"message": "Not Found"}))
+    respx.get(f"{GH}/git/matching-refs/tags/v1.0").mock(return_value=httpx.Response(200, json=[
+        {"ref": "refs/tags/v1.0", "object": {"type": "tag", "sha": "d" * 40}},
+        {"ref": "refs/tags/v1.0.1", "object": {"type": "tag", "sha": "e" * 40}}]))
+    wanted = respx.get(f"{GH}/git/tags/{'d' * 40}").mock(return_value=httpx.Response(200, json={"object": {"type": "commit", "sha": SHA_B}}))
+    other = respx.get(f"{GH}/git/tags/{'e' * 40}").mock(return_value=httpx.Response(200, json={"object": {"type": "commit", "sha": SHA_C}}))
+    _gh_tree(SHA_B, ["a.R"])
+    assert [r.reprocrowd.origin.commit for r in acquire.fetch(_make_pkg(tmp_path), _gh_link("v1.0"))] == [SHA_B]
+    assert wanted.called and not other.called
+
+
+@respx.mock
+def test_preview_lists_a_file_with_an_unusable_name(tmp_path, monkeypatch):
+    """A name the package can't store doesn't end the link's listing: the other files stay choosable."""
+    monkeypatch.setattr(acquire, "manuscript_text", lambda pkg, fulltext=None: "https://github.com/owner/repo")
+    _gh_default()
+    respx.get(f"{GH}/git/trees/{SHA}?recursive=1").mock(return_value=httpx.Response(200, json={"tree": [
+        {"type": "blob", "path": p, "size": 2} for p in ("bad\x07name.csv", "good.csv")]}))
+    out = acquire.preview(_make_pkg(tmp_path))
+    assert [(f["path"], f["saved_as"]) for f in out["files"]] == [("bad\x07name.csv", ""), ("good.csv", "inputs/good.csv")]
+    assert out["failures"] == []
