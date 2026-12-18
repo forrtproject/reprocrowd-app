@@ -1184,7 +1184,7 @@ def get_evidence(pkg: Pkg):
 
 
 @api.get("/packages/{pkg}/verdict", tags=["original-code"], response_model=PackageVerdict, summary="The verdict on an original-code package, as it is now",
-         description="Policy `reprocrowd-verdict/1`: every target's status from the latest run of the authors' code, and the package's. Always "
+         description="Policy `reprocrowd-verdict/2`: every target's status from the latest run of the authors' code, and the package's. Always "
                      "compares strictly (reported rounding, no tolerance). `PUT …/report` writes it to `verdict.json`.",
          responses=errors("track_mismatch"))
 def get_verdict(pkg: Pkg):
@@ -1194,7 +1194,7 @@ def get_verdict(pkg: Pkg):
 
 @api.get("/packages/{pkg}/verdict/provisional", tags=["original-code"], response_model=ProvisionalVerdict,
          summary="The preliminary, machine-confirmed verdict, next to the official one",
-         description="Policy `reprocrowd-provisional/1`: computed by the same code as the verdict, but a model's mappings no person has "
+         description="Policy `reprocrowd-provisional/2`: computed by the same code as the verdict, but a model's mappings no person has "
                      "confirmed (with their table exclusions) count as confirmed and the assistant's suggested blockers as accepted. Each "
                      "claim says whether a person or a model stands behind it (`confirmation`). Never certified: it changes nothing in "
                      "`verdict.json`; `PUT …/report` writes it to `provisional.json`, which the shareable ZIP and submissions carry, labelled as machine-confirmed.",

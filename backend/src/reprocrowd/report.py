@@ -528,7 +528,7 @@ def _original_context(pkg: Package, targets: list, spec, v: PackageVerdict, prov
     shown = prov if prov is not None and prov.machine_confirmed else v
     nodes = [provenance.TargetNode(t.id, t.description, c.status, verdict.STATUS_LABEL[c.status]) for t, c in zip(targets, shown.claims)]
     strict = verdict.strict_table_rows(pkg, targets, spec)
-    return nodes, {"spec": spec, "status_label": verdict.STATUS_LABEL, "package_label": verdict.PACKAGE_LABEL,
+    return nodes, {"spec": spec, "status_label": verdict.STATUS_LABEL, "package_label": verdict.PACKAGE_LABEL, "provenance_label": verdict.PROVENANCE_LABEL,
                    "strict_tables": strict, "strict_cells": table_cell_counts(list(strict.values())) if strict else None,
                    "ports": [e for e in spec.entrypoints if e.ported_from and e.port_approved_by] if spec else []}
 
