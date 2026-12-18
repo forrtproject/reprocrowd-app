@@ -15,7 +15,7 @@ from typing import Any, Literal
 from jinja2 import Environment, PackageLoader, StrictUndefined
 
 from . import jobs, recreation
-from .curation import Curation, item_origins, paper_of, producer, target_selection
+from .curation import Curation, item_origins, load_frozen, paper_of, producer, target_selection
 from .errors import ApiError, conflict, invalid
 from .extractions import Passages
 from .package import Package, atomic_write, sha256_file, slug
@@ -139,6 +139,13 @@ def write(pkg: Package, template_id: str, on_modified: OnModified = "refuse") ->
         plan = resolve_plan(pkg)
         paper = paper_of(m)
         selection = target_selection(pkg)  # before any file is written
+        try:
+            before = load_frozen(pkg)
+        except (OSError, ValueError):
+            before = None
+        from .run import load_plan  # avoid an import cycle
+
+        before_plan = load_plan(pkg)
         dests = {f["dest"] for f in tpl.files} | {"README.md"}
 
         dests.add(AGENT_PROMPT)
@@ -190,12 +197,16 @@ def write(pkg: Package, template_id: str, on_modified: OnModified = "refuse") ->
                 pkg.put(m, pkg.describe(f"script-{_rname(dest)}", dest, type="file", format=dest.rsplit(".", 1)[-1].lower() if "." in dest else "txt",
                                         mediatype="text/plain", meta=ScriptMeta(added_at=now(), template=tpl.id, generated_hash=digest)))
             meta = OtherMeta(kind="export", added_at=now())
-            pkg.write_json(m, "results-schema", "results_schema.json", ResultsSchema(paper=paper, results=targets, selection=selection, producer=producer(),
-                                                                  origins=item_origins(pkg, "targets", [t.id for t in targets])),
-                           schema="results-schema", meta=meta)
-            actions = [s.id for s in plan.steps if s.kind not in ("load", "results")]
-            plan = plan.model_copy(update={"producer": producer(), "origins": item_origins(pkg, "actions", actions)})
-            pkg.write_json(m, "analysis-plan", "analysis_plan.json", plan, schema="analysis-plan", meta=meta)
+            # Unchanged targets or steps keep their file, with the version and the origins recorded when they were first written:
+            # a rewrite would make a recorded run stale and fill in origins from today's curation.
+            if not (before and before.paper == paper and before.results == targets):
+                pkg.write_json(m, "results-schema", "results_schema.json", ResultsSchema(paper=paper, results=targets, selection=selection, producer=producer(),
+                                                                      origins=item_origins(pkg, "targets", [t.id for t in targets])),
+                               schema="results-schema", meta=meta)
+            if not (before_plan and before_plan.steps == plan.steps):
+                actions = [s.id for s in plan.steps if s.kind not in ("load", "results")]
+                plan = plan.model_copy(update={"producer": producer(), "origins": item_origins(pkg, "actions", actions)})
+                pkg.write_json(m, "analysis-plan", "analysis_plan.json", plan, schema="analysis-plan", meta=meta)
         if blind:
             blinding.write_files(pkg)  # what AGENT_PROMPT.md points an external editor's agent at
     return {"created": created, "template": tpl.id, "command": tpl.command, "master": tpl.master,
