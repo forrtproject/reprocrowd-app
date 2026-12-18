@@ -310,3 +310,16 @@ def test_a_package_reported_before_the_record_has_no_blinded_first_attempt(clien
     run(client, pkg)  # the revision's outcome is reported, with no first-attempt counts to compare against
     s = attempts(client, pkg)["summary"]
     assert s["revisions"] == 1 and "After 1 informed revision: 3 of 3 matched." in s["headline"] and not s["changes"]
+
+
+def test_a_cli_refused_inside_the_sandbox_is_refused_before_blinding(client, pkg, monkeypatch):
+    import sys
+    package_with_targets(client, pkg)
+    # The probe agent stands in for a CLI that keeps its sign-in in the keyring (agy).
+    monkeypatch.setitem(recreation.KEYRING_LOGIN, Path(sys.executable).stem.lower(), ("Probe", "PROBE_KEY"))
+    monkeypatch.delenv("PROBE_KEY", raising=False)
+    monkeypatch.setattr("reprocrowd.codegen.recreation.access", lambda pkg: recreation.Access("linux_bwrap", [], []))
+    def prepare(*a, **kw): raise AssertionError("blinding prepared for a CLI that is refused")
+    monkeypatch.setattr("reprocrowd.codegen.blinding.prepare", prepare)
+    problem(client.post(P(pkg) + "/jobs", json={"type": "codegen", "profile": "probe"}), 409, "isolation_unavailable")
+    assert not (attempts(client, pkg).get("record") or {}).get("attempts")
