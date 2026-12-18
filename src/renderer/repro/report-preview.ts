@@ -85,6 +85,10 @@ function provenance(doc: Document): string {
   all.textContent = "Show all (clear the highlighting)";
   const wrap = dag.closest(".dagwrap") ?? dag;
   wrap.before(none, all);
+  // The report's own instructions say to click a node again; here "Show all" does that.
+  for (const p of doc.querySelectorAll("#provenance p")) {
+    for (const t of p.childNodes) if (t.nodeType === 3) t.textContent = t.textContent!.replace("click it again to clear", "use Show all to clear");
+  }
   // "Show in the diagram" links: select their node (and scroll to it), as focusNode() does in the report.
   doc.querySelectorAll<HTMLAnchorElement>("a[onclick]").forEach((a) => {
     const id = /focusNode\('([^']*)'\)/.exec(a.getAttribute("onclick") ?? "")?.[1];
@@ -100,7 +104,12 @@ function inPageLinks(doc: Document) {
   let n = 0;
   const jump = new Map<string, string>();
   doc.querySelectorAll<HTMLAnchorElement>('a[href^="#"]').forEach((a) => {
-    const target = doc.getElementById(decodeURIComponent(a.getAttribute("href")!.slice(1)));
+    let target: HTMLElement | null = null;
+    try {
+      target = doc.getElementById(decodeURIComponent(a.getAttribute("href")!.slice(1)));
+    } catch {
+      /* a malformed escape: no target */
+    }
     if (!target || target.closest("svg")) {
       a.removeAttribute("href"); // leaving it would load the app's own page in the frame
       return;
