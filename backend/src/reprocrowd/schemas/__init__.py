@@ -8,6 +8,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from .attempts import AttemptsFile
 from .curation import ActionLlmOutput, ActionsFile, TargetLlmOutput, TargetsFile
 from .document import Document, DocumentDraft
 from .exports import AnalysisPlan, InputsList, LicenseMap, ReproducedOutput, ResultsSchema
@@ -37,6 +38,7 @@ SCHEMAS: dict[str, tuple[type[BaseModel], str]] = {
     "licenses": (LicenseMap, "licenses.json (written with the archive)"),
     "results-output": (ReproducedOutput, "outputs/results.json"),
     "job": (Job, "jobs/<id>.json (including original-code entrypoint records)"),
+    "attempts": (AttemptsFile, "attempts.json (Track B: the blinded first attempt and informed revisions)"),
     "comparison": (Comparison, "comparison.json (written with the report; also GET …/comparison)"),
     "original-code": (OriginalCodeSpec, "original_code.json"),
     "repairs": (RepairsFile, "repairs.json (local only, never archived)"),
