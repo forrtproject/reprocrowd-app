@@ -69,3 +69,37 @@ def test_a_model_answer_is_dropped_if_its_extraction_changed_during_the_call(cli
     assert json.loads((root / "targets.json").read_text())["llm_runs"] == []  # nothing cites the new text by the old ids
     monkeypatch.setattr(llm, "run", real)
     assert client.post(P + "/targets/runs", json={"extraction": "ex-paper-tei"}).status_code == 201
+
+
+def test_an_extraction_replaced_after_freezing_blocks_the_archive(client, pkg, tmp_path):
+    """A package from before the protection: the extraction was replaced after the targets were frozen."""
+    from reprocrowd import extractions
+    from reprocrowd.package import Registry
+    from test_jobs import wait
+    from test_run import SCRIPT
+
+    root = package_with_targets(client, pkg)
+    P = f"/v1/packages/{pkg}"
+    (root / "analysis.py").write_text(SCRIPT)
+    assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
+    assert client.put(P + "/report", json={}).status_code == 201
+    assert client.post(P + "/fulltexts", json={"path": str(changed_copy(tmp_path))}).status_code == 201
+    package = Registry().get(pkg)
+    users, extractions.users = extractions.users, lambda *a: []  # as before #172: nothing stopped the replacement
+    try:
+        extractions.parse(package, "ft-changed-tei", "ex-paper-tei", replace=True)
+    finally:
+        extractions.users = users
+    assert client.put(P + "/report", json={}).status_code == 200  # the report alone can't tell
+    e = problem(client.put(P + "/archive"), 409, "extraction_changed")
+    assert e["extractions"] == ["ex-paper-tei"]
+
+
+def test_reparsing_the_same_text_leaves_the_extraction_untouched(client, pkg):
+    root = package_with_targets(client, pkg)
+    P = f"/v1/packages/{pkg}"
+    before = client.get(P + "/manifest").json()
+    assert client.put(P + "/extractions/ex-paper-tei", json={"method": "parse", "fulltext": "ft-paper-tei"}).status_code == 200
+    after = client.get(P + "/manifest").json()
+    pick = lambda m: next(r for r in m["resources"] if r["name"] == "ex-paper-tei")
+    assert pick(after) == pick(before)  # not even its time, which the archive compares with the frozen files'

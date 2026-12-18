@@ -18,7 +18,7 @@ from .providers import model_label
 from .run import RESULTS, comparison, frozen_targets
 from .schemas.common import now
 from . import provenance
-from .extractions import Passages
+from .extractions import Passages, replaced_after_freezing
 from .extractions import get as get_extraction
 from .schemas.comparison import STATUS_LABEL, CompareSettings, Comparison
 from .compare import declared_intervals, table_cell_counts
@@ -678,6 +678,10 @@ def write_archive(pkg: Package) -> ArchiveInfo:
             shown = shown_block(html_on_disk, kind)
             if shown and (current is None or current.provenance.llm_call_id != shown):
                 raise conflict("report_stale", f"report.html shows a {label} that isn't the current {filename}; regenerate the report before archiving")
+        if moved := replaced_after_freezing(pkg):
+            raise conflict("extraction_changed", f"{', '.join(moved)} changed after the targets or the plan citing it were frozen, so their "
+                           "citations may point at other text. Check the citations, then recreate the script (Track B) or the package",
+                           {"extractions": moved})
         report = validate_package(pkg)
         if not report.valid:
             raise conflict("package_invalid", "the package doesn't validate; fix it before archiving",
