@@ -408,8 +408,8 @@ class Curation:
             now_there = self.pkg.load().get(extraction)
             if now_there is None or now_there.reprocrowd.kind != "extraction" or now_there.hash != source_hash:
                 # The model cited passage ids of the text it was shown; under other text they would point at other words.
-                raise conflict("extraction_changed", f"{extraction} changed while the model read it; nothing was added. Run the "
-                               "extraction again", {"call": call.id, "extraction": extraction})
+                raise conflict("extraction_changed", f"{extraction} changed while the model read it; nothing was added. Generate "
+                               "again to use its current text", {"call": call.id, "extraction": extraction})
             f = self.load()
             ids = iter(self._next_ids(f, len(items)))  # consumed by accepted items only: no gaps
             new_id = next(ids, None)

@@ -76,7 +76,7 @@ def _store(pkg: Package, name: str, doc: Document, meta: ExtractionMeta, replace
             raise conflict("name_taken", f"{name} is not an extraction")
         # Refs are passage ids: replacing the text under them would move every citation to other words. Checked here, under
         # the same lock as the write, so a reference added while a reconcile call ran counts too. The same text is no change.
-        same = existing is not None and pkg.path(existing.path).read_bytes() == dump_json(doc)
+        same = existing is not None and (p := pkg.path(existing.path)).is_file() and p.read_bytes() == dump_json(doc)
         if same:
             return existing  # nothing changes, not even when it was written (see replaced_after_freezing)
         if existing and (used := users(pkg, name)):
