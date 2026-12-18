@@ -166,7 +166,15 @@ export class CurationStep implements Step {
   }
 
   private idCell(r: Row) {
-    return `<b>${esc(r.value.id)}</b>${r.entry?.edit ? `<br><span class="badge edited" title="Changed from the LLM's extraction">edited</span>` : ""}`;
+    const why = leftOutReason(r);
+    return `<b>${esc(r.value.id)}</b>${r.entry?.edit ? `<br><span class="badge edited" title="Changed from the LLM's extraction">edited</span>` : ""}${why ? `<br><span class="muted small" title="Why it is left out (shown in the report under “What was not checked”)">${esc(trunc(why, 60))}</span>` : ""}`;
+  }
+
+  /** The body that leaves an item out or uses it again; for a target, asks why it is left out. Null: cancelled. */
+  private async togglePatch(use: boolean, id: string): Promise<Record<string, unknown> | null> {
+    if (use || this.kind !== "targets") return { disabled: !use };
+    const reason = await askReason(`Leave out ${id}`, `<b>${esc(id)}</b> stays in the package but is not checked. The report lists it under “What was not checked”, with the reason you give.`);
+    return reason === null ? null : { disabled: true, disabled_reason: reason };
   }
 
   private rowActions(r: Row) {
@@ -218,7 +226,7 @@ export class CurationStep implements Step {
     const view = this.state.curationView;
     body.innerHTML = `
     <div class="card ${view === "reader" ? "cur-reader" : ""}">
-      <div class="card-head"><h3>${isT ? "Reproduction targets" : "Analysis plan"}</h3><span class="muted">${enabled} in use</span>
+      <div class="card-head"><h3>${isT ? "Reproduction targets" : "Analysis plan"}</h3><span class="muted" ${isT ? `title="Every extracted target is checked unless you untick it. Untick a target, or leave out a whole LLM run, to check a subset; give a reason if you can. The report states the scope by its headline and lists every target left out under “What was not checked”."` : ""}>${enabled} in use</span>
         <div class="seg" id="rp-view"><button data-view="reader" class="${view === "reader" ? "on" : ""}" title="The paper, with each ${NOUN[this.kind]} next to its passage">Reader</button><button data-view="table" class="${view === "table" ? "on" : ""}" title="All fields, grouped by LLM run">Table</button></div>
         <span class="spacer"></span>
         <button id="rp-add">+ Add ${NOUN[this.kind]}…</button>
@@ -256,7 +264,8 @@ export class CurationStep implements Step {
       ? `<span class="muted" title="Added by hand (delete it to drop it)">●</span>`
       : `<input type="checkbox" data-act="toggle" ${r.entry?.disabled ? "" : "checked"} ${r.run?.disabled ? "disabled" : ""} title="${r.run?.disabled ? "The whole LLM run is left out (Table view)" : `Use this ${NOUN[this.kind]}`}" />`;
     const actions = [`<button data-act="edit" title="Edit all fields">Edit</button>`, r.manual ? `<button data-act="remove" title="Delete">✕</button>` : r.entry?.edit ? `<button data-act="restore" title="Restore the LLM's version">↺</button>` : ""].join("");
-    const origin = r.manual ? "added by hand" : `LLM ${esc(r.run!.id)} · ${esc(r.run!.call.profile)}${off && r.run?.disabled ? " · run not used" : ""}`;
+    const why = leftOutReason(r);
+    const origin = r.manual ? "added by hand" : `LLM ${esc(r.run!.id)} · ${esc(r.run!.call.profile)}${off && r.run?.disabled ? " · run not used" : ""}${why ? ` · left out: ${esc(why)}` : ""}`;
     const other = v.refs.filter((x) => x.extraction !== this.w.app.jats()).length;
     let detail: string;
     if (this.kind === "targets") {
@@ -326,7 +335,12 @@ export class CurationStep implements Step {
     const r = this.find(id);
     if (!r) return;
     const P = `/${this.kind}`;
-    if (act === "toggle") return void this.w.busy("edit", `${(el as HTMLInputElement).checked ? "Using" : "Leaving out"} ${id}`, () => pkg.patch(`${P}/${encodeURIComponent(id)}`, { disabled: !(el as HTMLInputElement).checked }));
+    if (act === "toggle") {
+      const use = (el as HTMLInputElement).checked;
+      const body = await this.togglePatch(use, id);
+      if (!body) return this.w.draw(); // cancelled: show it as used again
+      return void this.w.busy("edit", `${use ? "Using" : "Leaving out"} ${id}`, () => pkg.patch(`${P}/${encodeURIComponent(id)}`, body));
+    }
     if (act === "edit") return this.editDialog(r);
     if (act === "restore") return void this.w.busy("edit", `Restoring ${id}`, () => pkg.del(`${P}/${encodeURIComponent(id)}/edit`));
     if (act === "remove") return this.remove(id);
@@ -440,7 +454,10 @@ export class CurationStep implements Step {
       const id = r.value.id;
       const raw = el.value.trim();
       let patch: Record<string, unknown> | undefined;
-      if (el.dataset.act === "toggle") patch = { disabled: !el.checked };
+      if (el.dataset.act === "toggle") {
+        patch = (await this.togglePatch(el.checked, id)) ?? undefined;
+        if (!patch) return this.w.draw(); // cancelled: show it as used again
+      }
       else if (el.dataset.f === "type") {
         patch = await this.typePatch(r.value as Target, el.value);
         if (!patch) return this.w.draw(); // cancelled: show the stored type again
@@ -485,7 +502,14 @@ export class CurationStep implements Step {
           return this.w.draw();
         }
         if (act === "details") return callDetails(run, this.kind);
-        if (act === "run-toggle") return void this.w.busy("edit", run.disabled ? `Using ${runId} again` : `Leaving out ${runId}`, () => pkg.patch(`${P}/runs/${runId}`, { disabled: !run.disabled }));
+        if (act === "run-toggle") {
+          let reason: string | null = null;
+          if (!run.disabled && this.kind === "targets") {
+            reason = await askReason(`Leave out ${runId}`, `None of the targets of <b>${esc(runId)}</b> will be checked. The report lists them under “What was not checked”, with the reason you give.`);
+            if (reason === null) return;
+          }
+          return void this.w.busy("edit", run.disabled ? `Using ${runId} again` : `Leaving out ${runId}`, () => pkg.patch(`${P}/runs/${runId}`, { disabled: !run.disabled, disabled_reason: reason || null }));
+        }
         if (act === "run-delete") return this.deleteRun(run, runId);
       }
       if (!id) return;
@@ -835,5 +859,25 @@ function expectedDialog(type: string, id: string, t: Target): Promise<unknown> {
       }
     });
     dlg.addEventListener("close", () => resolve(result));
+  });
+}
+
+/** Why a row is left out: its run's reason when the whole run is (falling back to its own), else its own. */
+function leftOutReason(r: { entry?: LlmEntry<Item>; run?: LlmRun<Item> }): string {
+  // as the backend's left_out_reason: the run's reason when the whole run is left out, else (or when it gave none) the entry's
+  return (r.run?.disabled ? r.run.disabled_reason : null) || (r.entry?.disabled ? r.entry.disabled_reason : null) || "";
+}
+
+/** An optional reason for leaving targets out; "" when none is given, null when cancelled. */
+function askReason(title: string, messageHtml: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    const dlg = modal("dlg-confirm", `<h3>${esc(title)}</h3><div>${messageHtml}</div>
+      <label class="small">Reason (optional) <input type="text" maxlength="500" placeholder="e.g. a robustness check, outside the main claims" style="width:100%"></label>
+      <menu><button value="cancel">Cancel</button><button value="ok" class="primary">Leave out</button></menu>`);
+    const input = dlg.querySelector("input")!;
+    input.focus();
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") dlg.close("ok"); });
+    dlg.querySelectorAll<HTMLButtonElement>("menu button").forEach((b) => b.addEventListener("click", () => dlg.close(b.value)));
+    dlg.addEventListener("close", () => resolve(dlg.returnValue === "ok" ? input.value.trim() : null));
   });
 }

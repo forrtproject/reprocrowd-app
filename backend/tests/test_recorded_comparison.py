@@ -1,6 +1,7 @@
 """Issue #169: previews and submissions describe the comparison that is in the ZIP, never a working comparison.json
 edited since the report and archive were made."""
 import json
+import time
 import zipfile
 
 import httpx
@@ -76,7 +77,9 @@ def test_an_existing_draft_is_not_published_after_an_edit(client, pkg):
         edit(Registry().get(pkg), EDITS["counts"])
         problem(client.post(f"{P}/deposits/{d.json()['id']}:publish", json={"zenodo_token": "t"}), 409, "report_stale")
         assert not z["publish"].called
-        # regenerating the report and the ZIP is the way out: the old draft holds another ZIP, a new deposit is accepted
+        # regenerating the report and the ZIP is the way out: the old draft holds another ZIP, a new deposit is accepted.
+        # The ZIP carries the recorded comparison, so only its timestamps differ: rebuilt within the same second it is the same ZIP.
+        time.sleep(1.01 - time.time() % 1)
         assert client.put(P + "/report", json={}).status_code in (200, 201)
         assert client.put(P + "/archive").status_code in (200, 201)
         problem(client.post(f"{P}/deposits/{d.json()['id']}:publish", json={"zenodo_token": "t"}), 409, "archive_stale")
