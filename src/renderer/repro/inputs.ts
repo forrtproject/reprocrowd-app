@@ -32,8 +32,9 @@ function fetchStatus(r: AcquireResult): [string, "info" | "error"] {
 type InputRes = Resource & { reprocrowd: Extract<Resource["reprocrowd"], { kind: "input" }> };
 
 
-/** A file's size for the fetch dialog; 0 means the repository didn't say. */
-const fileSize = (n: number) => (n ? sizeText(n) : "size unknown");
+/** A file's size for the fetch dialog; null means the repository didn't say (an empty file is 0 B). */
+const fileSize = (n: number | null) => (n === null ? "size unknown" : sizeText(n));
+const MB = 2 ** 20;
 
 /** Which link a file or failure belongs to: links to different branches or folders of one repository are different sources. */
 const linkKey = (x: { repo: string; source: string }) => `${x.repo}:${x.source}`;
@@ -49,8 +50,10 @@ function resolved(l: AcquireLink) {
  *  preview can't add files nobody saw) and the commit each git link was shown at. */
 interface FetchChoice { keys: string[]; commits: Record<string, string> }
 
-/** Ask the user what to download: all files, only the checked ones, or nothing (null). Links that couldn't be
- *  read are listed with the reason; the download limit applies to each link, so a link whose chosen files add
+/** Ask the user what to download: all files, only the checked ones, or nothing (null). Nothing is downloaded without
+ *  this choice. Files larger than the warning threshold (warn_download_mb, 50 MB by default; adjustable here for this
+ *  fetch) are flagged and start unticked, and the dialog warns when the selection exceeds the threshold or includes
+ *  files of unknown size. Links that couldn't be read are listed with the reason; the download limit applies to each link, so a link whose chosen files add
  *  up to more than it is flagged (files beyond the limit would be skipped). Files already in the package (fetched
  *  before), and files an earlier link already lists, are shown as such, can't be chosen, and don't count towards the
  *  sizes; when every file is already there, the dialog says so and offers no download. A file whose name a file in the
@@ -64,6 +67,8 @@ function fetchDialog(p: AcquirePreview): Promise<FetchChoice | null> {
     }));
     const labelOf = new Map(p.links.map((l) => [linkKey(l), l.label]));
     const skipped = (f: AcquireFile) => f.present || !!f.duplicate_of;
+    let warn = p.warn_bytes ?? 0; // 0: no warning
+    const large = (f: AcquireFile) => warn > 0 && f.size !== null && f.size > warn;
     const fresh = p.files.filter((f) => !skipped(f));
     const present = p.files.filter((f) => f.present).length;
     const conflicts = fresh.filter((f) => f.conflict).length;
@@ -75,7 +80,7 @@ function fetchDialog(p: AcquirePreview): Promise<FetchChoice | null> {
         ? `<label class="rp-file rp-present" title="Fetched before; fetching again skips it"><input type="checkbox" disabled /><code>${esc(f.path)}</code> <span class="muted">${fileSize(f.size)}</span> <span class="badge">already added</span></label>`
         : f.duplicate_of
         ? `<label class="rp-file rp-present" title="The same file at the same commit; it is downloaded once"><input type="checkbox" disabled /><code>${esc(f.path)}</code> <span class="muted">${fileSize(f.size)}</span> <span class="badge">also under ${esc(labelOf.get(f.duplicate_of.split(":").slice(0, 2).join(":")) ?? "another link")}</span></label>`
-        : `<label class="rp-file"><input type="checkbox" data-group="${g}" data-key="${esc(f.key)}" data-size="${f.size}" ${f.conflict ? "" : "checked"} /><code>${esc(f.path)}</code> <span class="muted">${fileSize(f.size)}</span>${saved(f)}</label>`).join("");
+        : `<label class="rp-file"><input type="checkbox" data-group="${g}" data-key="${esc(f.key)}" data-size="${f.size ?? ""}" ${f.conflict || large(f) ? "" : "checked"} /><code>${esc(f.path)}</code> <span class="muted">${fileSize(f.size)}</span> <span class="badge rp-large" hidden>large</span>${saved(f)}</label>`).join("");
       const note = failure ? `<p class="rp-fetch-warn">Could not be read: ${esc(failure.error)}</p>`
         : !files.length ? `<p class="muted">No files found.</p>`
         : !mine.length ? `<p class="muted">All ${plural(files.length, "file")} already in the package or listed above.</p>` : "";
@@ -83,20 +88,24 @@ function fetchDialog(p: AcquirePreview): Promise<FetchChoice | null> {
       return `<div class="rp-group"><h4><a href="${esc(link.url)}" target="_blank" rel="noopener">${esc(link.label)}</a> <span class="muted">(${esc(link.kind)})</span>${resolved(link)}</h4>
         ${note}${all}<div class="rp-group-files">${rows}</div><p class="rp-fetch-warn" data-over="${g}" hidden></p></div>`;
     }).join("");
-    const unknown = fresh.filter((f) => !f.size).length;
+    const unknown = fresh.filter((f) => f.size === null).length;
+    const bigStart = fresh.filter(large).length;
     const found = `Found ${plural(p.links.length, "link")} with ${plural(p.files.length, "file")}`;
     const summary = !p.files.length ? `${found}.`
       : !fresh.length ? `${found}. All of them are already in the package, so there is nothing new to download.`
       : `${found}${present ? `, ${present} already in the package. The ${fresh.length} new ${fresh.length === 1 ? "file takes" : "files take"}` : ","} <b>${sizeText(p.total_bytes)}</b> in total${unknown ? ` (plus ${plural(unknown, "file")} of unknown size)` : ""}.
-        Files beyond the ${sizeText(p.limit_bytes)} download limit per link are skipped.${conflicts ? ` ${plural(conflicts, "file")} would be saved under another name because a file in the package already has the name; ${conflicts === 1 ? "it starts" : "they start"} unticked.` : ""} Choose what to download:`;
+        Files beyond the ${sizeText(p.limit_bytes)} download limit per link are skipped.${bigStart ? ` ${plural(bigStart, "file")} larger than ${sizeText(warn)} ${bigStart === 1 ? "starts" : "start"} unticked.` : ""}${conflicts ? ` ${plural(conflicts, "file")} would be saved under another name because a file in the package already has the name; ${conflicts === 1 ? "it starts" : "they start"} unticked.` : ""} Choose what to download:`;
     const dlg = modal("dlg-fetch", `
       <h3>Fetch supplemental materials</h3>
       <p>${summary}</p>
+      ${fresh.length ? `<div class="rp-fetch-tools"><label class="rp-file"><input type="checkbox" id="rp-fetch-every" /> Select all ${fresh.length}${present ? " new" : ""} ${fresh.length === 1 ? "file" : "files"}</label>
+        <label class="rp-file" title="Downloads above this size are flagged, and so are single files larger than it. The default comes from warn_download_mb under [downloads] in the backend configuration (Settings); 0 turns the warning off.">Warn above <input type="number" id="rp-fetch-warn-mb" min="0" step="1" value="${Math.round(warn / MB)}" /> MB</label></div>` : ""}
       <div class="rp-fetch-list">${html}</div>
+      <p class="rp-fetch-warn" id="rp-fetch-big" hidden></p>
       <p class="muted" id="rp-fetch-sum" ${fresh.length ? "" : "hidden"}></p>
       <menu>
-        <button value="cancel">${fresh.length ? "Cancel" : "Close"}</button>
-        ${fresh.length ? `<button value="selected" class="primary">Download selected</button><button value="all" class="primary">Download all${present ? " new" : ""}</button>` : ""}
+        <button value="cancel">${fresh.length ? "Don't download" : "Close"}</button>
+        ${fresh.length ? `<button value="selected" class="primary">Download selected</button><button value="all" class="primary" id="rp-fetch-all">Download all${present ? " new" : ""}</button>` : ""}
       </menu>`);
     const boxes = (g?: number) => [...dlg.querySelectorAll<HTMLInputElement>(g === undefined ? "input[data-key]" : `input[data-group="${g}"]`)];
     const update = () => {
@@ -105,6 +114,19 @@ function fetchDialog(p: AcquirePreview): Promise<FetchChoice | null> {
       dlg.querySelector("#rp-fetch-sum")!.textContent = `Selected: ${on.length} of ${fresh.length}${present ? " new" : ""} ${fresh.length === 1 ? "file" : "files"}, ${sizeText(bytes)}`;
       const sel = dlg.querySelector<HTMLButtonElement>('button[value="selected"]');
       if (sel) sel.disabled = !on.length;
+      const every = dlg.querySelector<HTMLInputElement>("#rp-fetch-every");
+      if (every) { every.checked = on.length === fresh.length; every.indeterminate = !every.checked && on.length > 0; }
+      boxes().forEach((c) => { c.parentElement!.querySelector<HTMLElement>(".rp-large")!.hidden = !(warn > 0 && c.dataset.size !== "" && Number(c.dataset.size) > warn); });
+      const unknownOn = on.filter((c) => c.dataset.size === "").length;
+      const big = dlg.querySelector<HTMLElement>("#rp-fetch-big")!;
+      const over = warn > 0 && bytes > warn;
+      big.hidden = !over && !unknownOn;
+      big.textContent = [
+        over && `The selection is ${sizeText(bytes)}, more than ${sizeText(warn)}.`,
+        unknownOn && `${plural(unknownOn, "selected file")} ${unknownOn === 1 ? "has an" : "have"} unknown size and could be large; the ${sizeText(p.limit_bytes)} download limit per link still applies.`,
+      ].filter(Boolean).join(" ");
+      const allBtn = dlg.querySelector<HTMLButtonElement>("#rp-fetch-all");
+      if (allBtn) allBtn.textContent = `Download all${present ? " new" : ""} (${sizeText(p.total_bytes)}${unknown ? ` + ${unknown} of unknown size` : ""})`;
       groups.forEach((_, g) => {
         const mine = boxes(g);
         const all = dlg.querySelector<HTMLInputElement>(`input[data-all="${g}"]`);
@@ -118,6 +140,17 @@ function fetchDialog(p: AcquirePreview): Promise<FetchChoice | null> {
     dlg.querySelectorAll<HTMLInputElement>("input[data-all]").forEach((all) =>
       all.addEventListener("change", () => { boxes(Number(all.dataset.all)).forEach((c) => (c.checked = all.checked)); update(); }));
     boxes().forEach((c) => c.addEventListener("change", update));
+    dlg.querySelector<HTMLInputElement>("#rp-fetch-every")?.addEventListener("change", (e) => {
+      const on = (e.target as HTMLInputElement).checked;
+      boxes().forEach((c) => (c.checked = on));
+      update();
+    });
+    // For this fetch only: it changes the flags and the warning, not what is ticked (the user's choices stay).
+    dlg.querySelector<HTMLInputElement>("#rp-fetch-warn-mb")?.addEventListener("input", (e) => {
+      const mb = Number((e.target as HTMLInputElement).value);
+      warn = Number.isFinite(mb) && mb > 0 ? mb * MB : 0;
+      update();
+    });
     update();
     let keys: string[] = [];
     dlg.querySelectorAll<HTMLButtonElement>("menu button").forEach((b) => {

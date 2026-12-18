@@ -98,7 +98,9 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
     inconclusive), records approved repairs or script translations, and computes a deterministic
     reproducibility verdict.
   In step 1, **Fetch supplemental materials…** scans paper links (Zenodo, OSF, GitHub, GitLab,
-  Figshare) and downloads chosen files. A GitHub or GitLab link to a branch, tag, commit or folder
+  Figshare) and downloads chosen files. Nothing is downloaded until you choose all, some or none of the
+  listed files; files larger than the warning threshold (50 MB, `warn_download_mb` under
+  `[downloads]` in the backend configuration, adjustable per fetch) start unticked. A GitHub or GitLab link to a branch, tag, commit or folder
   (`/tree/<ref>/<folder>`) fetches exactly that, at the commit shown in the dialog; a link that names
   no existing ref, or could name several, fetches nothing rather than the default branch. Files
   already in the package are never overwritten: a fetched file with a taken name is saved under a

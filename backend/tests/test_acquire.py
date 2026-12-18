@@ -5,6 +5,7 @@ import pytest
 import respx
 
 from reprocrowd import acquire
+from reprocrowd.config import Settings
 from reprocrowd.errors import ApiError
 from reprocrowd.package import Package, init_package
 
@@ -907,3 +908,39 @@ def test_acquire_selected_skips_links_with_nothing_chosen(tmp_path, monkeypatch)
     out = acquire.acquire(_make_pkg(tmp_path), selected=["zenodo:1:data.csv"])
     assert [r.name for r in out["resources"]] == ["in-data.csv"] and out["failures"] == []
     assert not any(r.called for r in default)
+
+
+# ---------------------------------------------------------------- download size warning (#42)
+
+@respx.mock
+def test_preview_tells_unknown_sizes_from_empty_files_and_reports_the_warning_threshold(tmp_path, monkeypatch):
+    """An empty file is 0 bytes, a file the repository gives no size for is unknown (None); the preview counts the unknown
+    ones and reports the warning threshold (warn_download_mb) next to the download limit."""
+    monkeypatch.setattr(acquire, "manuscript_text", lambda pkg, fulltext=None: ZENODO_TEXT)
+    monkeypatch.setattr(acquire, "settings", lambda: Settings(warn_download_mb=10))
+    respx.get("https://zenodo.org/api/records/1").mock(return_value=httpx.Response(200, json={"files": [
+        {"key": "big.zip", "size": 60 * 2**20, "links": {"self": "https://zenodo.org/api/files/1/big.zip"}},
+        {"key": "empty.txt", "size": 0, "links": {"self": "https://zenodo.org/api/files/1/empty.txt"}},
+        {"key": "unknown.csv", "links": {"self": "https://zenodo.org/api/files/1/unknown.csv"}}]}))
+    out = acquire.preview(_make_pkg(tmp_path))
+    assert [f["size"] for f in out["files"]] == [60 * 2**20, 0, None]
+    assert (out["total_bytes"], out["unknown_size"], out["warn_bytes"]) == (60 * 2**20, 1, 10 * 2**20)
+
+
+@respx.mock
+def test_gitlab_sizes_are_unknown(tmp_path, monkeypatch):
+    monkeypatch.setattr(acquire, "manuscript_text", lambda pkg, fulltext=None: "https://gitlab.com/owner/repo")
+    respx.get(GL).mock(return_value=httpx.Response(200, json={"default_branch": "main"}))
+    respx.get(f"{GL}/repository/branches/main").mock(return_value=httpx.Response(200, json={"commit": {"id": SHA}}))
+    respx.get(f"{GL}/repository/tree?recursive=true&ref={SHA}&per_page=100&pagination=keyset").mock(
+        return_value=httpx.Response(200, json=[{"type": "blob", "path": "run.R"}]))
+    out = acquire.preview(_make_pkg(tmp_path))
+    assert [f["size"] for f in out["files"]] == [None] and out["unknown_size"] == 1
+
+
+def test_warning_threshold_setting(tmp_path):
+    from reprocrowd.config import load_settings
+    assert load_settings(tmp_path / "missing.toml").warn_download_mb == 50
+    cfg = tmp_path / "config.toml"
+    cfg.write_text("[downloads]\nwarn_download_mb = 5\n")
+    assert load_settings(cfg).warn_download_mb == 5
