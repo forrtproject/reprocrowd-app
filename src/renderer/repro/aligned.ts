@@ -94,12 +94,14 @@ export class AlignedView {
     this.showActive();
     this.schedule();
     if (restoreFocus) this.cardEl(this.active!)?.focus({ preventScroll: true });
+    const bar = root.querySelector<HTMLElement>(".al-bar")!;
     this.resize = new ResizeObserver(() => {
-      this.barHeight(root.querySelector<HTMLElement>(".al-bar")!);
+      if (!this.root.isConnected) return this.resize?.disconnect();
+      this.barHeight(bar);
       this.schedule();
     });
     this.resize.observe(root.querySelector(".al-text")!);
-    this.resize.observe(root.querySelector(".al-bar")!);
+    this.resize.observe(bar);
     document.fonts?.ready.then(() => this.schedule());
   }
 
@@ -112,13 +114,11 @@ export class AlignedView {
     const box = this.side.querySelector(".al-cards");
     if (!box) return;
     const before = (a: HTMLElement, b: HTMLElement) => a !== b && !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
-    // By earliest passage in the text, then (stably) by where the layout anchors each card, which places a card whose
-    // passages aren't in the text at the top of the cards box rather than first.
+    // By earliest passage in the text; one whose passages aren't in the text goes first, as layout() places it. Both
+    // orders follow the text alone, so they agree however the page is laid out (collapsed sections, a hidden view).
     const first = (c: HTMLElement) => this.o.items.find((i) => i.id === c.dataset.id)?.anchors.flatMap((a) => this.els(a)).reduce<HTMLElement | undefined>((m, e) => (!m || before(e, m) ? e : m), undefined);
     const cards = [...box.querySelectorAll<HTMLElement>(":scope > .al-card")].map((c) => ({ c, el: first(c) }));
     cards.sort((a, b) => (!a.el || !b.el ? (a.el ? 1 : b.el ? -1 : 0) : a.el === b.el ? 0 : before(a.el, b.el) ? -1 : 1));
-    const at = new Map(this.anchored(cards.map((x) => x.c)).map((p) => [p.c, p.anchor]));
-    cards.sort((a, b) => at.get(a.c)! - at.get(b.c)!);
     box.append(...cards.map((x) => x.c));
   }
 
@@ -292,7 +292,7 @@ export class AlignedView {
   private reveal(id: string) {
     const item = this.o.items.find((i) => i.id === id);
     const el = item?.anchors.flatMap((a) => this.els(a)).map((e) => this.visible(e))[0];
-    if (!el) return;
+    if (!el) return void this.cardEl(id)?.scrollIntoView({ block: "nearest", behavior: "smooth" }); // no passage to show: the card itself
     el.scrollIntoView({ block: "center", behavior: "smooth" });
     el.classList.add("flash");
     setTimeout(() => el.classList.remove("flash"), 1200);
@@ -312,24 +312,20 @@ export class AlignedView {
     this.frame = requestAnimationFrame(() => this.layout());
   }
 
-  /** Each card's anchor: the top of its earliest visible passage, or the top of the cards box if none is in the text. */
-  private anchored(cards: HTMLElement[]) {
-    const g = this.grid.getBoundingClientRect();
-    const base = this.side.querySelector(".al-cards")!.getBoundingClientRect().top - g.top;
-    return cards.map((c) => {
-      const item = this.o.items.find((i) => i.id === c.dataset.id)!;
-      const tops = item.anchors.flatMap((a) => this.els(a)).map((e) => this.visible(e).getBoundingClientRect().top - g.top);
-      return { c, id: item.id, anchor: tops.length ? Math.min(...tops) : base };
-    });
-  }
-
   /** Place the cards at their passages, pushing overlapping ones down, and draw the gutter lines. */
   layout() {
     if (!this.root.isConnected) return this.resize?.disconnect();
     const g = this.grid.getBoundingClientRect();
     const box = this.side.querySelector<HTMLElement>(".al-cards")!;
     const base = box.getBoundingClientRect().top - g.top; // cards are positioned inside the box, below the unlinked list
-    const placed = this.anchored([...box.querySelectorAll<HTMLElement>(":scope > .al-card")]).sort((a, b) => a.anchor - b.anchor);
+    // In reading order (the cards box is kept in it): a card whose passages aren't in the text first, at the top.
+    const placed = [...box.querySelectorAll<HTMLElement>(":scope > .al-card")]
+      .map((c) => {
+        const item = this.o.items.find((i) => i.id === c.dataset.id)!;
+        const tops = item.anchors.flatMap((a) => this.els(a)).map((e) => this.visible(e).getBoundingClientRect().top - g.top);
+        return { c, id: item.id, anchor: tops.length ? Math.min(...tops) : base, free: !tops.length };
+      })
+      .sort((a, b) => (a.free !== b.free ? (a.free ? -1 : 1) : a.anchor - b.anchor));
     const order = placed.map((p) => p.id);
     if (order.join("\n") !== this.order.join("\n")) {
       this.order = order;
