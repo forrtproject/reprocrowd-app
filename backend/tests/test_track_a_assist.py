@@ -415,7 +415,7 @@ def test_reviewed_mappings_the_agent_leaves_out_are_kept(confined, assist, revie
         assert s["entrypoints"][0]["required"] is True and "mappings is not a list" in rejected
         return
     assert s["entrypoints"][0]["required"] is False
-    assert "mapping T001 left out (the stored mapping is kept" in rejected or "mapping T001 dropped" in rejected and "the stored mapping is kept" in rejected
+    assert any(r.startswith("original_code.json: mapping T001 ") and "the stored mapping is kept" in r for r in job["result"]["rejected"]), rejected
     assert ("mapping T002" in rejected) == (how != "partial"), rejected
 
 
