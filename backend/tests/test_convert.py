@@ -122,8 +122,9 @@ def test_cli_document_role(monkeypatch, tmp_path):
     runner = CliRunner()
     for args in (["fulltext", "add", "p", str(f), "--role", "supplement"], ["fulltext", "add", "p", str(f), "--upload", "--role", "codebook"],
                  ["fulltext", "fetch", "p", "c-1", "--role", "article"], ["fulltext", "convert", "p", "ft-s1-pdf", "--converter", "grobid"],
+                 ["fulltext", "convert", "p", "ft-s1-pdf", "--converter", "grobid", "--role", "other"],
                  ["fulltext", "role", "p", "ft-s1-pdf", "preregistration"], ["fulltext", "role", "p", "ft-s1-pdf", "none"]):
         assert runner.invoke(cli.app, args).exit_code == 0, args
     assert [(m, b["document_role"], up) for m, _, b, up in sent] == [
-        ("POST", "supplement", False), ("POST", "codebook", True), ("POST", "article", False), ("POST", None, False),
+        ("POST", "supplement", False), ("POST", "codebook", True), ("POST", "article", False), ("POST", None, False), ("POST", "other", False),
         ("PATCH", "preregistration", False), ("PATCH", None, False)]
