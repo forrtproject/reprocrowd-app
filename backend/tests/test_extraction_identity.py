@@ -71,8 +71,9 @@ def test_a_model_answer_is_dropped_if_its_extraction_changed_during_the_call(cli
     assert client.post(P + "/targets/runs", json={"extraction": "ex-paper-tei"}).status_code == 201
 
 
-def test_an_extraction_replaced_after_freezing_blocks_the_archive(client, pkg, tmp_path):
-    """A package from before the protection: the extraction was replaced after the targets were frozen."""
+def test_an_extraction_replaced_after_freezing_blocks_the_archive(client, pkg, tmp_path, monkeypatch):
+    """A package from before the protection: the extraction was replaced after the targets were frozen, here within the same
+    second (times are kept in whole seconds), and after the ZIP was made."""
     from reprocrowd import extractions
     from reprocrowd.package import Registry
     from test_jobs import wait
@@ -83,16 +84,47 @@ def test_an_extraction_replaced_after_freezing_blocks_the_archive(client, pkg, t
     (root / "analysis.py").write_text(SCRIPT)
     assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
     assert client.put(P + "/report", json={}).status_code == 201
+    assert client.put(P + "/archive").status_code == 201
     assert client.post(P + "/fulltexts", json={"path": str(changed_copy(tmp_path))}).status_code == 201
     package = Registry().get(pkg)
-    users, extractions.users = extractions.users, lambda *a: []  # as before #172: nothing stopped the replacement
-    try:
-        extractions.parse(package, "ft-changed-tei", "ex-paper-tei", replace=True)
-    finally:
-        extractions.users = users
+    frozen_at = next(r for r in package.load().resources if r.path == "results_schema.json").reprocrowd.added_at
+    monkeypatch.setattr(extractions, "users", lambda *a: [])  # as before #172: nothing stopped the replacement
+    monkeypatch.setattr(extractions, "now", lambda: frozen_at)
+    extractions.parse(package, "ft-changed-tei", "ex-paper-tei", replace=True)
+    monkeypatch.undo()
+    # the ZIP made before still matches the manifest's basis for some checks; it is refused all the same
+    problem(client.get(P + "/archive"), 409, "extraction_replaced")
     assert client.put(P + "/report", json={}).status_code == 200  # the report alone can't tell
-    e = problem(client.put(P + "/archive"), 409, "extraction_changed")
+    e = problem(client.put(P + "/archive"), 409, "extraction_replaced")
     assert e["extractions"] == ["ex-paper-tei"]
+
+
+def test_a_model_item_keeps_its_extraction_while_a_person_edits_its_refs_away(client, pkg, tmp_path):
+    P = f"/v1/packages/{pkg}"
+    client.post(P + "/fulltexts", json={"path": str(FIXTURES / "paper.tei.xml")})
+    client.post(P + "/fulltexts", json={"path": str(changed_copy(tmp_path))})
+    client.post(P + "/extractions", json={"method": "parse", "fulltext": "ft-paper-tei"})
+    run = client.post(P + "/targets/runs", json={"extraction": "ex-paper-tei"})
+    assert run.status_code == 201, run.text
+    tid = run.json()["entries"][0]["base"]["id"]
+    for t in run.json()["entries"][1:]:
+        assert client.patch(f"{P}/targets/{t['base']['id']}", json={"refs": [], "unreferenced": True, "note": "n"}).status_code == 200
+    r = client.patch(f"{P}/targets/{tid}", json={"refs": [], "unreferenced": True, "note": "checked by hand"})
+    assert r.status_code == 200, r.text
+    # dropping the edit would restore the extracted refs, so the extraction stays cited
+    e = problem(client.put(P + "/extractions/ex-paper-tei", json={"method": "parse", "fulltext": "ft-changed-tei"}), 409, "in_use")
+    assert tid in e["used_by"]
+
+
+def test_reconciling_into_a_cited_extraction_is_refused_before_the_model_is_called(client, pkg, monkeypatch):
+    package_with_targets(client, pkg)
+    P = f"/v1/packages/{pkg}"
+
+    def no_call(*a, **kw):
+        raise AssertionError("the model was called")
+
+    monkeypatch.setattr(llm, "run", no_call)
+    problem(client.put(P + "/extractions/ex-paper-tei", json={"method": "reconcile", "sources": ["ft-paper-tei"]}), 409, "in_use")
 
 
 def test_reparsing_the_same_text_leaves_the_extraction_untouched(client, pkg):
