@@ -124,3 +124,31 @@ def test_refreezing_the_same_targets_keeps_the_file_and_the_version_that_froze_t
     assert client.post(url + "/targets:freeze").status_code == 200
     assert pkg.path("results_schema.json").read_bytes() == before
     assert json.loads(before)["origins"] == [{"id": "T001", "source": "manual"}]
+
+
+def test_an_edit_put_back_by_hand_is_no_edit(client, pkg):
+    root, ids = curated_package(client, pkg)
+    P = f"/v1/packages/{pkg}"
+    tid = ids["second"][1]
+    base = next(e["base"] for e in ids["runs"][1]["entries"] if e["base"]["id"] == tid)
+    assert client.patch(f"{P}/targets/{tid}", json={"description": "changed"}).status_code == 200
+    assert client.patch(f"{P}/targets/{tid}", json={"description": base["description"]}).status_code == 200  # typed back, not restored
+    from reprocrowd.curation import item_origins
+    from reprocrowd.package import Registry
+
+    assert item_origins(Registry().get(pkg), "targets", [tid])[0].source == "model"
+
+
+def test_running_the_script_step_again_keeps_unchanged_frozen_files(client, pkg, monkeypatch):
+    from reprocrowd import curation
+
+    root, ids = curated_package(client, pkg)
+    P = f"/v1/packages/{pkg}"
+    before = {f: (root / f).read_bytes() for f in ("results_schema.json", "analysis_plan.json")}
+    monkeypatch.setattr(curation, "__version__", "9.9.9")  # a later version, with the same targets and steps
+    assert client.put(P + "/script", json={"template": "python", "on_modified": "overwrite"}).status_code in (200, 201)
+    assert {f: (root / f).read_bytes() for f in before} == before
+    assert client.patch(f"{P}/targets/{ids['manual']}", json={"description": "changed by hand"}).status_code == 200
+    assert client.put(P + "/script", json={"template": "python", "on_modified": "overwrite"}).status_code in (200, 201)
+    assert json.loads((root / "results_schema.json").read_text())["producer"]["version"] == "9.9.9"
+    assert (root / "analysis_plan.json").read_bytes() == before["analysis_plan.json"]  # its steps did not change

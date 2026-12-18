@@ -664,7 +664,8 @@ def item_origins(pkg: Package, kind: Kind, ids: list[str]) -> list[ItemOrigin]:
         c = r.call
         extraction = r.request.get("extraction")
         for e in r.entries:
-            found[e.base.id] = ItemOrigin(id=e.base.id, source="model_edited" if e.edit else "model", run=r.id,
+            edited = bool(e.edit) and type(e.base).model_validate(e.base.model_dump() | e.edit) != e.base  # an edit put back is none
+            found[e.base.id] = ItemOrigin(id=e.base.id, source="model_edited" if edited else "model", run=r.id,
                                           extraction=extraction if isinstance(extraction, str) else None, llm_call=c.id, task=c.task,
                                           template=c.template, profile=c.profile, model_requested=c.model or None, model_reported=c.model_used)
     return [found.get(i) or ItemOrigin(id=i, source="unknown") for i in ids]
