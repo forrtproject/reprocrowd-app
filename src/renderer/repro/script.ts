@@ -553,12 +553,12 @@ export class OriginalCodeStep implements Step {
       return this.w.busy("original-code", "Starting the original-code assistant", async () => {
         const p = await preview(req);
         const access = req.allow_install ? commandAccess : RESTRICTION_LABELS[p.exec_restriction];
-        const ok = await confirmDialog("Run the original-code assistant?", `
+        const ok = (await choose("Run the original-code assistant?", `
           <div class="kv">
             <span>Profile</span><span>${esc(p.profile)} · ${esc(p.model || "default")}</span>
             <span>Command</span><code>${esc(commandLine(p.argv))}</code>
             <span>Permissions</span><span>${esc(access)}</span>
-          </div>`, "Run agent");
+          </div>`, [["cancel", "Cancel"], ["ok", "Run agent", "primary llm-action"]])) === "ok";
         if (ok) await this.assist.start(req);
       });
     });

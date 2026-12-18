@@ -138,7 +138,7 @@ export class AutomationPanel {
         ${s.warnings.map((x) => `<p class="hint">${esc(x)}</p>`).join("")}
         <div class="auto-actions">
           ${step !== undefined && step !== 0 ? `<button id="auto-go" data-step="${step}">Go to ${esc(this.w.steps[step].title)}</button>` : ""}
-          <button id="auto-resume" class="primary" ${off}>${consent ? "Allow and run…" : "Resume"}</button>
+          <button id="auto-resume" class="primary llm-action" ${off}>${consent ? "Allow and run…" : "Resume"}</button>
           <button id="auto-discard" ${off} title="Forget this paused workflow (the package's files stay as they are)">Discard</button>
         </div>
         <p class="hint">Resuming uses the package as it is now, including your edits.</p>
@@ -158,7 +158,7 @@ export class AutomationPanel {
           : "Extracts the targets and the analysis plan, writes the master script, lets the coding agent implement it (editing only), runs it twice and writes the report.")}
         ${radio("review_targets", "Review targets first", "Stops after the targets so you can check and edit them in step 2; then resume here.")}
       </fieldset>
-      <div class="auto-actions"><button id="auto-start" class="primary" ${off}>Start</button></div>
+      <div class="auto-actions"><button id="auto-start" class="primary llm-action" ${off}>Start</button></div>
       <p class="hint">Both modes can send paper text to your AI provider before you approve running code. Interpretation, sharing and deposits stay manual.</p>
     </div>`;
   }

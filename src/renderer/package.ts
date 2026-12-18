@@ -15,7 +15,7 @@ document.querySelector("#app")!.innerHTML = `
   ${brandHtml()}
   <button id="library-btn" class="ghost" title="All reproductions">← Library</button>
   <div class="package-heading"><span id="paper-title"></span><span id="package-track" hidden></span></div>
-  <nav id="route"></nav>
+  <nav id="route" aria-label="Workflow steps"></nav>
   <button id="settings-btn" title="Settings">⚙ Settings</button>
 </header>
 <div id="banner" class="banner" hidden></div>

@@ -435,7 +435,7 @@ export class ReportStep implements Step {
       <menu>
         <button type="button" class="show-prompt">Show prompt</button>
         <button value="cancel" formnovalidate>Cancel</button>
-        <button value="ok" class="primary">${esc(opts.submitLabel)}</button>
+        <button value="ok" class="primary llm-action">${esc(opts.submitLabel)}</button>
       </menu>
     </form>`);
     const form = dlg.querySelector("form")!;
