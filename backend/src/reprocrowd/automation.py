@@ -487,7 +487,7 @@ class _Pass:
         frozen, plan = load_frozen(self.pkg), run.load_plan(self.pkg)
         targets = [t for t, _ in Curation(self.pkg, "targets").effective()]
         stale_targets = frozen is None or target_set_sha256(frozen.results) != target_set_sha256(targets)
-        return self.missing_template_files(tpl), stale_targets, plan is None or plan != scripts.resolve_plan(self.pkg)
+        return self.missing_template_files(tpl), stale_targets, plan is None or plan.steps != scripts.resolve_plan(self.pkg).steps
 
     def code(self, tpl: scripts.Template) -> None:
         if scripts.todo_status(self.pkg, tpl).remaining == 0:
