@@ -267,4 +267,15 @@ def test_preparation_runs_after_the_request_returns(client, pkg):
     assert not package._lock.acquire(blocking=False)  # held by the preparing thread
     jobs.cancel(package, job.id)
     release.set()
-    assert jobs.wait(package, job.id).status == "cancelled" and len(finished) == 1
+    job = jobs.wait(package, job.id)
+    assert (job.status, job.error) == ("cancelled", None) and len(finished) == 1
+
+    # A preparation that completes after a cancellation doesn't go on to the worker or finish.
+    preparing.clear()
+    release.clear()
+    job = start(lambda: (preparing.set(), release.wait(10)))
+    assert preparing.wait(10)
+    jobs.cancel(package, job.id)
+    release.set()
+    job = jobs.wait(package, job.id)
+    assert (job.status, job.error) == ("cancelled", None) and len(finished) == 1
