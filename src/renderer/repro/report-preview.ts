@@ -105,7 +105,7 @@ function provenance(doc: Document): string {
   } else {
     const note = doc.createElement("p");
     note.className = "rc-show-all";
-    note.textContent = `Lineage highlighting is off in this preview for diagrams with more than ${MAX_NODES} steps; open the report file to use it.`;
+    note.textContent = `Lineage highlighting is off in this preview for diagrams with more than ${MAX_NODES} nodes; open the report file to use it.`;
     (dag.closest(".dagwrap") ?? dag).before(note);
   }
   // "Show in the diagram" links: target their node (and scroll to it), as focusNode() does in the report.
