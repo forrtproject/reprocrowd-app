@@ -103,7 +103,7 @@ def test_long_folder_names_keep_the_track_in_the_id(client, tmp_path):
     assert ids == {"original_code": "a-very-long-paper-folder-name-for-original-code", "recreation": "a-very-long-paper-folder-name-for-recreation"}
 
 
-def test_failed_metadata_fetch_removes_the_paper(client, tmp_path, monkeypatch):
+def test_failed_metadata_fetch_keeps_the_paper_and_says_how_to_retry(client, tmp_path, monkeypatch):
     from reprocrowd import metadata
     from reprocrowd.errors import ApiError
 
@@ -112,10 +112,10 @@ def test_failed_metadata_fetch_removes_the_paper(client, tmp_path, monkeypatch):
 
     monkeypatch.setattr(metadata, "fetch", fail)
     r = client.post("/v1/papers", json={"path": str(tmp_path / "p"), "identifier": DOI, "fetch_metadata": True})
-    assert r.json()["code"] == "openalex_failed"
-    assert Registry().list() == [] and not any((tmp_path / "p").iterdir())
-    monkeypatch.undo()
-    assert client.post("/v1/papers", json={"path": str(tmp_path / "p"), "identifier": DOI}).status_code == 201  # retry works
+    body = r.json()
+    assert body["code"] == "openalex_failed" and "rc metadata fetch p-original-code; rc metadata fetch p-recreation" in body["detail"]
+    assert body["packages"] == ["p-original-code", "p-recreation"]
+    assert client.get("/v1/papers", params={"path": str(tmp_path / "p")}).json()["packages"]["recreation"]["id"] == "p-recreation"
 
 
 def test_location_and_allowed_roots(client, tmp_path, monkeypatch):

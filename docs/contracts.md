@@ -26,6 +26,8 @@ A paper folder holds one paper's two packages side by side. `POST /papers` (`rc 
 
 `<slug>` is the paper folder's name as a package id (lower case, at most 34 characters).
 
+Creation is refused unless the folder is new or empty. If a package or `paper.json` cannot be made, what the request made is removed again. A failed metadata fetch (`fetch_metadata`) keeps the paper: its error names the packages, so `rc metadata fetch ID` can retry.
+
 - **Ordinary packages.** The paper folder is not a package. Each package keeps its own manifest, targets, runs, report, archive and submissions, and every per-package route and `rc` command works on it by id. Target ids are per package and are not comparable across the tracks.
 - **The link is `paper.json`.** It maps each track to a sub-folder of the paper folder, one path component each. Packages are never paired by DOI, by folder names without `paper.json`, or across the registry. Packages without a track (`null`) are never paired. Existing packages are not moved or paired retroactively.
 - **Lookup.** `reprocrowd.papers.other_track(pkg) -> TrackResult | None` (`GET /packages/{pkg}/other-track`) returns the other track's package for the same paper. It returns `None` (`null`) when there is no paper: no `paper.json` in the parent folder, `paper.json` does not list the package under its own track, it lists no other track, or that folder holds no registered package of the other track. It is read-only and does not raise for a missing, incomplete or stale sibling. `TrackResult` gives:

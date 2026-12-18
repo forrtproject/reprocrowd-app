@@ -187,7 +187,8 @@ def summary(root: Path) -> PaperSummary:
 def create(root: Path, identifier: Identifier | None, fetch_metadata: bool = False) -> PaperSummary:
     """A new paper folder with paper.json and an empty, registered package per track (ids ``<slug of folder>-original-code``
     and ``<slug of folder>-recreation``, the slug cut to 34 characters). Refused unless the folder is new or empty; if a
-    package, paper.json or the metadata can't be made, everything made so far is unregistered and removed again."""
+    package or paper.json can't be made, what this call made is unregistered and removed again. A failed metadata fetch keeps
+    the paper (its error names the packages to fetch the metadata for)."""
     root = root.expanduser().resolve()
     if not settings().path_allowed(root):
         raise ApiError(403, "path_not_allowed", f"{root} is outside the configured allowed_roots")
@@ -195,9 +196,12 @@ def create(root: Path, identifier: Identifier | None, fetch_metadata: bool = Fal
     made: list[Package] = []
     ours: list[Path] = []  # what this call creates (track folders, paper.json); only these are removed on failure
 
-    def rollback() -> None:
+    def rollback() -> None:  # before paper.json exists: the packages were created a moment ago, under the lock
         for pkg in made:
-            registry.remove(pkg.id)
+            try:
+                registry.remove(pkg.id)
+            except ApiError:
+                pass  # unregistered meanwhile
         for p in ours:
             shutil.rmtree(p, ignore_errors=True) if p.is_dir() else p.unlink(missing_ok=True)
 
@@ -217,12 +221,13 @@ def create(root: Path, identifier: Identifier | None, fetch_metadata: bool = Fal
         except BaseException:
             rollback()
             raise
-    if fetch_metadata:  # paper.json exists now, so no other paper can be made here while OpenAlex answers
-        try:
-            for pkg in made:
+    if fetch_metadata:
+        # The paper exists and its packages may already be in use, so a failed fetch removes nothing: it says how to retry.
+        for pkg in made:
+            try:
                 metadata.fetch(pkg, None, overwrite=False)
-        except BaseException:
-            with _create_lock:
-                rollback()
-            raise
+            except ApiError as e:
+                retry = "; ".join(f"rc metadata fetch {p.id}" for p in made)
+                raise ApiError(e.status, e.code, f"{e.message}. The paper folder {root} was created without metadata; fetch it with {retry}",
+                               {"paper": str(root), "packages": [p.id for p in made]}) from e
     return summary(root)
