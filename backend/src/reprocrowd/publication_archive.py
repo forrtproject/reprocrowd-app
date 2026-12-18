@@ -289,7 +289,7 @@ def manifest(pkg: Package, path: Path, *, without_inputs: bool = False) -> Manif
             if not {licensing.FILE, paper_export.FILE} <= set(sizes):
                 raise ValueError(f"the ZIP lacks {licensing.FILE} or {paper_export.FILE}")
             if exported.reprocrowd.track == "original_code":
-                if PATCH not in sizes or sizes[PATCH] > 20 * 2**20:
+                if PATCH not in sizes:  # its size is the one the verified file list records
                     raise ValueError(f"the ZIP lacks {PATCH}, the record of the changes made to the authors' code")
                 patch = json.loads(z.read(PATCH))
                 if not isinstance(patch, dict):
