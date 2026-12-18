@@ -2,8 +2,8 @@
 // bridge. Errors keep the backend's problem details (code, detail, extra members) so callers can react to specific
 // problems.
 import type {
-  AcquirePreview, AcquireResult, AttestationCreate, DependencyInstallScope, DescriptiveRequest, DescriptiveView, DiscoveryReport, EntrypointSpec, FigureAttestation,
-  GithubPilot, InterpretationPrompt, InterpretationRequest, InterpretationView, OriginalCodeSpec, PackageSummary, PackageTrack, PackageVerdict, PortApproval, ProvisionalVerdict, PromptPreview, RepairApproval, RepairPatch, RepairsFile, ResultsSchema, RunIsolationStatus,
+  AcquirePreview, AcquireResult, AttemptsView, AttestationCreate, DependencyInstallScope, DescriptiveRequest, DescriptiveView, DiscoveryReport, EntrypointSpec, FigureAttestation,
+  GithubPilot, InterpretationPrompt, InterpretationRequest, InterpretationView, OriginalCodeSpec, PackageSummary, PackageTrack, PackageVerdict, PortApproval, ProvisionalVerdict, PromptPreview, RepairApproval, RepairPatch, RepairsFile, ResultsSchema, RevisionChange, RunIsolationStatus,
   ZenodoDeposit,
 } from "./types";
 
@@ -219,6 +219,10 @@ export const pkg = {
   previewDescriptive: (req: DescriptiveRequest = {}) => pkg.post<PromptPreview>("/descriptive:preview", req),
   runDescriptive: (req: DescriptiveRequest = {}) => data(pkg.put<DescriptiveView>("/descriptive", req)),
   deleteDescriptive: () => pkg.del("/descriptive"),
+  /** Track B: the blinded first attempt and the informed revisions. */
+  attempts: () => pkg.get<AttemptsView>("/attempts"),
+  openRevision: (rationale: string, changes: RevisionChange[]) => pkg.post("/attempts", { rationale, changes }),
+  setRationale: (attempt: number, rationale: string, changes: RevisionChange[]) => pkg.put(`/attempts/${attempt}/rationale`, { rationale, changes }),
 };
 
 export const host = {

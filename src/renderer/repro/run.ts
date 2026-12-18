@@ -3,9 +3,10 @@
 // side with crops of the originals.
 import { ApiError, host, pkg } from "../api";
 import { sandboxControls, sandboxPlatform } from "../isolation";
-import type { CodeCheckReport, Comparison, CompareRow, CropOutcome, DeterminismCheck, FailureHint, FigureAttestation, FigureOriginal, Blocker, PackageVerdict, ProvisionalVerdict, RunIsolation, RunIsolationStatus, ScriptState, Status } from "../types";
+import type { AttemptsView, CodeCheckReport, Comparison, CompareRow, CropOutcome, DeterminismCheck, FailureHint, FigureAttestation, FigureOriginal, Blocker, PackageVerdict, ProvisionalVerdict, RunIsolation, RunIsolationStatus, ScriptState, Status } from "../types";
 import { FIGURE_HEIGHT } from "../state";
 import { blobUrl, dataUrl, esc, showError, trunc, when } from "../util";
+import { summaryHtml } from "./attempts";
 import { appendEvents, JobFollower, statusBadge } from "./jobs";
 import { blockersHtml, claimCountsHtml, claimLabel, infoPopup, machineCaveat, provenanceLabel, reviewDecision, verdictBadge } from "./original-code";
 import type { Step, Wizard } from "./wizard";
@@ -53,6 +54,11 @@ export class RunStep implements Step {
   private verdict?: PackageVerdict;
   private provisional?: ProvisionalVerdict;
   private hasEntrypoints = false;
+  private attempts?: AttemptsView;
+  /** Track B: the first attempt is still open, so the comparison waits until the person reveals it (which freezes the attempt). */
+  private held = false;
+  private attemptsError: string | undefined;
+  private revealed = false;
 
   constructor(private w: Wizard) {}
 
@@ -87,8 +93,34 @@ export class RunStep implements Step {
         if (this.w.steps[this.w.step] === this) this.w.draw();
       },
     );
-    await this.loadComparison();
+    await this.loadAttempts();
+    if (this.held) {
+      this.cmp = undefined;
+      this.cmpError = undefined;
+    } else await this.loadComparison();
     this.originals = await pkg.get<FigureOriginal[]>("/figures").catch(() => []);
+  }
+
+  /** An unknown stage holds the comparison: revealing it by accident would freeze the first attempt. */
+  private async loadAttempts() {
+    try {
+      this.attempts = await pkg.attempts();
+      this.attemptsError = undefined;
+      // Any comparison shown freezes the first attempt, hand-written code included: it waits for an explicit reveal.
+      this.held = this.attempts.stage === "first";
+    } catch (e) {
+      this.attempts = undefined;
+      this.attemptsError = (e as Error).message;
+      this.held = !this.revealed;
+    }
+  }
+
+  /** Errors (run_required, results_missing, job_running) leave the attempt open and are shown; the wizard redraws after. */
+  private async reveal() {
+    await this.loadComparison();
+    if (this.cmpError) throw new Error(this.cmpError);
+    this.revealed = true;
+    this.held = false;
   }
 
   private async loadComparison() {
@@ -100,6 +132,8 @@ export class RunStep implements Step {
       this.cmp = undefined;
       this.cmpError = e instanceof ApiError && e.code === "results_missing"
         ? this.w.originalCode ? "No reproduced results are available." : "No outputs/results.json yet: run the master script."
+        : e instanceof ApiError && e.code === "run_required"
+          ? "Run the master script first: the first attempt is compared on the results of its latest run."
         : e instanceof ApiError && e.code === "script_missing"
           ? this.w.originalCode ? "Freeze the targets in step 4 to compare results." : "No master script yet (step 4)."
           : (e as Error).message;
@@ -156,6 +190,8 @@ export class RunStep implements Step {
         <label>Rounding <select id="rp-round"><option value="reported" ${c.rounding === "reported" ? "selected" : ""}>as reported</option>${Array.from({ length: 11 }, (_, d) => `<option value="${d}" ${c.rounding === d ? "selected" : ""}>${d} decimal${d === 1 ? "" : "s"}</option>`).join("")}</select></label>
         <label>Exploratory tolerance ±<input id="rp-thr" type="number" min="0" step="0.5" value="${c.threshold}" style="width:5em" />%</label>
         <button id="rp-crop" title="Get the original figures of figure targets: as published where possible, otherwise from the PDF" ${original && (running || busy) ? "disabled" : ""}>Get original figures</button></div>
+      ${!original && this.held ? `<div class="gen-row"><div><b>First attempt still open</b><div class="hint">Revealing the comparison freezes the first attempt: its code, runs and results stay on record, and later changes count as informed revisions. Run the analysis as often as you like before that; an unchanged rerun is a repeat run of the same attempt.</div>${this.attemptsError ? `<div class="hint warn-inline">The record of attempts could not be read (${esc(this.attemptsError)}); the comparison stays hidden until you reveal it.</div>` : ""}</div><button id="rp-reveal-cmp" class="primary" ${running || this.w.running.has("reveal") ? "disabled" : ""}>Reveal the comparison</button></div>` : ""}
+      ${!original && !this.held && this.attempts?.summary ? summaryHtml(this.attempts.summary) : ""}
       ${this.cmpError ? `<p class="hint">${esc(this.cmpError)}</p>` : this.cmp ? compareHtml(this.cmp, this.originals, attesting) : ""}
     </div>`;
     const log = body.querySelector<HTMLElement>("#rp-log");
@@ -216,6 +252,7 @@ export class RunStep implements Step {
     body.querySelector("#rp-stop")!.addEventListener("click", () => this.w.busy("stop", "Stopping the run", () => this.job.cancel()));
     const recompare = async () => {
       this.w.app.save();
+      if (this.held) return;  // the settings apply once the comparison is revealed
       await this.loadComparison();
       if (!original || this.w.steps[this.w.step] === this) this.w.draw();
     };
@@ -235,6 +272,7 @@ export class RunStep implements Step {
       body.querySelector<HTMLElement>("#rp-compare")!.style.setProperty("--fig-h", `${st.figureHeight}px`);
     });
     figsize?.addEventListener("change", () => this.w.app.save());
+    body.querySelector("#rp-reveal-cmp")?.addEventListener("click", () => this.w.busy("reveal", "Revealing the comparison", () => this.reveal()));
     body.querySelector("#rp-crop")!.addEventListener("click", async () => {
       const out = await this.w.busy("crop", "Getting the original figures", () => pkg.put<CropOutcome[]>("/figures", {}));
       const bad = out?.data.filter((o) => !o.ok) ?? [];

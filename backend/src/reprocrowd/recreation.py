@@ -131,6 +131,8 @@ class Access:
         for p in self.hidden:
             if p.is_dir():
                 cmd += ["--tmpfs", str(p)]
+            elif p.exists():  # a hidden file (results_schema.json, say) reads as empty
+                cmd += ["--ro-bind", "/dev/null", str(p)]
         for p in self.allowed:
             cmd += ["--ro-bind", str(p), str(p)]
         for p in self.hidden:
