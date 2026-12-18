@@ -129,9 +129,9 @@ export class RunStep implements Step {
     const det = original ? res?.claim_determinism : res?.determinism;
     const attesting = original ? {
       disabled: !!running || busy,
-      // from the verdict shown below: a person's attestation of a figure a model mapped counts in the machine-generated one
-      recorded: new Map((this.provisional?.machine_confirmed ? this.provisional : this.verdict)?.claims
-        .flatMap((c) => c.figure_attestation ? [[c.target_id, c.figure_attestation] as const] : []) ?? []),
+      // an attestation on a figure whose mapping awaits confirmation counts only in the preliminary verdict, but it is recorded all the same
+      recorded: new Map([...this.provisional?.claims ?? [], ...this.verdict?.claims ?? []]
+        .flatMap((c) => c.figure_attestation ? [[c.target_id, c.figure_attestation] as const] : [])),
     } : undefined;
     body.innerHTML = `
     <div class="card">
@@ -263,7 +263,10 @@ export class RunStep implements Step {
 
   private async attest(row: CompareRow, button: HTMLButtonElement) {
     button.disabled = true;
+    // The run shown now: the attestation is refused if a newer run replaces it before saving, even with identical figures.
+    const job = this.verdict?.basis.attempt_job_id;
     try {
+      if (!job) throw new Error("No run to review: run the code again.");
       const [reproduced, original] = await Promise.all([
         reviewImage(`/files/${row.reproduced_text.split("/").map(encodeURIComponent).join("/")}`),
         reviewImage(`/figures/${encodeURIComponent(row.target)}`).catch((e) => {
@@ -282,11 +285,13 @@ export class RunStep implements Step {
         verdict: review.decision,
         attested_by: review.name,
         note: review.note,
+        expected_attempt_job_id: job,
         expected_reproduced_figure_sha256: reproduced.sha256,
         expected_original_figure_sha256: original?.sha256 ?? null,
       }));
     } catch (e) {
       showError("Reviewing figure", e);
+      if (e instanceof ApiError && e.code === "attestation_stale") void this.w.render();  // show the run and figures as they are now
     } finally {
       button.disabled = false;
     }
