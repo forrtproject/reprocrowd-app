@@ -1,0 +1,220 @@
+"""The scope of the check (#181, #9): every extracted target is selected unless a person leaves it out, with a reason if they give
+one; the report states the scope by its headline and lists what was not checked, in the working and the shareable report, from
+the frozen files alone. Coverage changes no status and no count."""
+import io
+import json
+import re
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from reprocrowd.curation import Curation
+from reprocrowd.schemas.common import LlmCall
+from reprocrowd.schemas.curation import LlmEntry, LlmRun, Target
+from test_api import problem
+from test_jobs import wait
+from test_original_code_e2e import cell, confined, py, report, verdict_of, writes  # noqa: F401
+from test_original_code_run import configure, run_job
+from test_original_code_stage1 import mapping, pkg_a, target  # noqa: F401
+from test_run import FIXTURES
+
+SCOPE = {"sections": ["sec3"]}
+
+
+def anchors_resolve(html: str) -> None:
+    """Every in-page link of a report points at exactly one element: the navigation works offline, in the ZIP too."""
+    ids = re.findall(r'\sid="([^"]+)"', html)
+    for href in set(re.findall(r'href="#([^"]+)"', html)):
+        assert ids.count(href) == 1, (href, ids.count(href))
+
+
+def section(html: str) -> str:
+    return html.split('<section id="what-was-not-checked">')[1].split("</section>")[0]
+
+
+def scope_line(html: str) -> str:
+    return re.sub(r"\s+", " ", html.split('<p class="scope-line">')[1].split("</p>")[0])
+
+
+# ---------- Track B ----------
+
+
+def recreation(client, pkg, *, leave_out: str | None, reason: str = "", drop_from_output: str | None = None):
+    """A recreation whose targets come from one scoped model run; ``leave_out``: a target left out before the script step;
+    ``drop_from_output``: a selected target the analysis doesn't compute."""
+    P = f"/v1/packages/{pkg}"
+    client.post(P + "/fulltexts", json={"path": str(FIXTURES / "paper.tei.xml")})
+    client.post(P + "/extractions", json={"method": "parse", "fulltext": "ft-paper-tei"})
+    run = client.post(P + "/targets/runs", json={"extraction": "ex-paper-tei", "scope": SCOPE})
+    assert run.status_code == 201, run.text
+    ids = [e["base"]["id"] for e in run.json()["entries"]]
+    assert len(ids) >= 2, run.json()
+    if leave_out:
+        r = client.patch(f"{P}/targets/{leave_out}", json={"disabled": True, "disabled_reason": reason})
+        assert r.status_code == 200 and r.json()["origin"]["disabled"], r.text
+    selected = [i for i in ids if i != leave_out]
+    client.post(P + "/actions", json={"kind": "analysis", "summary": "everything", "refs": [{"extraction": "ex-paper-tei", "id": "sec3.p1.s1"}],
+                                      "produces": selected})
+    assert client.put(P + "/script", json={"template": "python"}).status_code == 201
+    targets = {t["item"]["id"]: t["item"] for t in client.get(P + "/targets").json()}
+    out = []
+    for i in selected:
+        if i == drop_from_output:
+            continue
+        t = targets[i]
+        out.append({"id": i, "table": [[row[0], *map(float, row[1:])] for row in t["expected"][1:]]} if t["type"] == "table"
+                   else {"id": i, "value": float(t["printed"] or t["expected"]) if t["type"] == "number" else t["expected"]})
+    root = Path(client.get(P).json()["path"])
+    (root / "analysis.py").write_text("import json, os\nos.makedirs('outputs', exist_ok=True)\n"
+                                      f"json.dump({{'results': {out!r}}}, open('outputs/results.json', 'w'))\n")
+    assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
+    r = client.put(P + "/report", json={})
+    assert r.status_code == 201, r.text
+    return root, ids, r.json()
+
+
+def test_a_perfect_subset_says_what_was_left_out_and_why(client, pkg):
+    root, ids, result = recreation(client, pkg, leave_out="T002", reason="a robustness check, outside the main claims")
+    n = len(ids) - 1
+    assert result["summary"] == {"match": n}  # the subset matches perfectly
+    html = (root / "report.html").read_text()
+    assert f"{n} of {n} selected results match the paper" in html
+    assert scope_line(html).startswith(f"Scope: {n} selected results · 1 more extracted result was left out")
+    assert 'href="#what-was-not-checked">What was not checked</a>' in scope_line(html)
+    s = section(html)
+    assert 'id="left-out-T002"' in s and "Reason: a robustness check, outside the main claims" in s and "p value" in s
+    assert "Selected but not checked (0)" in s and "None: every selected result was checked." in s
+    assert "whether it did is not known" in s  # selecting everything extracted cannot show that extraction was complete
+    assert "<b>run1</b>: shown 1 section of <code>ex-paper-tei</code>; not shown: " in s  # the run's scope, with what it was not shown
+    anchors_resolve(html)
+
+    frozen = json.loads((root / "results_schema.json").read_text())
+    assert [t["id"] for t in frozen["results"]] == [i for i in ids if i != "T002"]
+    sel = frozen["selection"]
+    assert sel["selected"] == [t["id"] for t in frozen["results"]] and sel["by_hand"] == []
+    left, = sel["left_out"]
+    assert (left["id"], left["left_out"], left["run"], left["reason"]) == ("T002", "entry", "run1", "a robustness check, outside the main claims")
+    assert "expected" not in left and "printed" not in left  # identifies the result, without the reported value
+    assert sel["extraction_runs"][0]["sections"] == ["sec3"] and not sel["extraction_runs"][0]["whole_document"]
+
+    # The shareable ZIP has no curation history, and its report still states the scope and links to it
+    archived = client.put(f"/v1/packages/{pkg}/archive")
+    assert archived.status_code == 201, archived.text
+    z = zipfile.ZipFile(root / archived.json()["path"])
+    assert "targets.json" not in z.namelist()
+    zipped = z.read("report.html").decode()
+    assert section(zipped) == section(html) and scope_line(zipped) == scope_line(html)
+    anchors_resolve(zipped)
+    assert json.loads(z.read("results_schema.json"))["selection"] == sel
+
+    # The report states the scope at the time of the check: later curation changes it only once the targets are frozen again
+    P = f"/v1/packages/{pkg}"
+    assert client.patch(f"{P}/targets/T002", json={"disabled_reason": "changed later"}).status_code == 200
+    assert client.put(P + "/report", json={}).status_code == 200
+    assert "changed later" not in (root / "report.html").read_text()
+    assert client.get(f"{P}/targets/T002").json()["origin"]["disabled_reason"] == "changed later"
+
+
+def test_an_incomplete_run_lists_the_selected_results_it_did_not_check(client, pkg):
+    root, ids, result = recreation(client, pkg, leave_out=None, drop_from_output="T001")
+    assert result["summary"]["missing"] == 1
+    html = (root / "report.html").read_text()
+    line = scope_line(html)
+    assert f"Scope: {len(ids)} selected results · every extracted result selected · 1 of the selected could not be checked" in line
+    s = section(html)
+    assert "Left out before the check (0)" in s and "None: every extracted result was selected." in s
+    assert "Not in the reproduction&#39;s output" in s and 'href="#target-T001"' in s
+    anchors_resolve(html)
+
+
+def test_a_reason_is_kept_only_while_the_target_is_left_out_and_never_for_a_manual_one(client, pkg):
+    P = f"/v1/packages/{pkg}"
+    client.post(P + "/fulltexts", json={"path": str(FIXTURES / "paper.tei.xml")})
+    client.post(P + "/extractions", json={"method": "parse", "fulltext": "ft-paper-tei"})
+    assert client.post(P + "/targets/runs", json={"extraction": "ex-paper-tei"}).status_code == 201
+    assert client.patch(f"{P}/targets/T001", json={"disabled": True, "disabled_reason": "  not a finding  "}).json()["origin"]["disabled_reason"] == "not a finding"
+    assert client.patch(f"{P}/targets/T001", json={"disabled": False}).json()["origin"]["disabled_reason"] is None
+    assert client.patch(f"{P}/targets/T001", json={"disabled": True}).json()["origin"].get("disabled_reason") is None
+    r = client.patch(f"{P}/targets/runs/run1", json={"disabled": True, "disabled_reason": "wrong section"})
+    assert r.status_code == 200 and r.json()["disabled_reason"] == "wrong section"
+    assert client.get(f"{P}/targets/T002").json()["origin"]["disabled_reason"] == "wrong section"  # the run's reason
+    assert client.patch(f"{P}/targets/runs/run1", json={"disabled": False}).json()["disabled_reason"] is None
+    manual = client.post(P + "/targets", json={"type": "number", "description": "x", "expected": 1, "unreferenced": True, "note": "n"}).json()
+    problem(client.patch(f"{P}/targets/{manual['id']}", json={"disabled_reason": "x"}), 409, "manual_item")
+
+
+# ---------- Track A ----------
+
+
+def _left_out_llm_target(pkg, tid: str, reason: str | None) -> None:
+    """An extracted target a person left out (Track A packages here have no extraction, so the run is written directly)."""
+    cur = Curation(pkg, "targets")
+    with pkg.locked():
+        f = cur.load()
+        call = LlmCall(id="targets-x", task="targets", profile="ok", argv=["fake"], model="fake-1", effort="low", template="default",
+                       prompt="(not kept)", output="{}", started_at=datetime.now(timezone.utc), duration_ms=1)
+        t = Target.model_validate(target("9.9", description="a secondary estimate") | {"id": tid})
+        f.llm_runs.append(LlmRun[Target](id="run1", request={"extraction": "ex-gone", "scope": {"sections": [], "items": []}}, call=call,
+                                         entries=[LlmEntry[Target](base=t, disabled=True, disabled_reason=reason)]))
+        cur._save(f)
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_track_a_states_its_scope_and_what_was_not_checked(confined, pkg_a, tmp_path, complete):
+    url = f"/v1/packages/{pkg_a.id}"
+    for t in (target("42"), target("7")):
+        assert confined.post(url + "/targets", json=t).status_code == 201
+    _left_out_llm_target(pkg_a, "T003", "a robustness check")
+    mappings = [cell("T001", confirmed_by="Reviewer")] + ([mapping("T002", artifact_relpath="res.csv", selector={"row": 1, "col": "m"}, confirmed_by="Reviewer")] if complete else [])
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n,m\n42,7\n")}, entrypoints=[py()], mappings=mappings, targets=[])
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    before = verdict_of(confined, url)
+    report(confined, url)
+    v = json.loads(pkg_a.path("verdict.json").read_text())
+    assert v["disabled_targets"] == ["T003"] and v["total_targets"] == 2
+    assert v["counts"]["verified"] == (2 if complete else 1) and v["counts"]["unverifiable_blocked"] == (0 if complete else 1)
+    before["basis"].pop("created_at")
+    after = verdict_of(confined, url)
+    after["basis"].pop("created_at")
+    assert after == before  # coverage changes no verdict
+
+    html = pkg_a.path("report.html").read_text()
+    line = scope_line(html)
+    assert line.startswith("Scope: 2 selected results · 1 more extracted result was left out")
+    assert ("could not be checked" in line) is not complete
+    s = section(html)
+    assert 'id="left-out-T003"' in s and "Reason: a robustness check" in s and "a secondary estimate" in s
+    assert "2 selected targets were added by hand or imported (T001–T002)" in s
+    assert "<b>run1</b>: shown the whole of <code>ex-gone</code>" in s
+    if complete:
+        assert "None: every selected result was checked." in s
+    else:
+        assert "Not located in the code&#39;s output" in s and 'href="#target-T002"' in s
+    anchors_resolve(html)
+
+    archived = confined.put(url + "/archive")
+    assert archived.status_code == 201, archived.text
+    z = zipfile.ZipFile(io.BytesIO(pkg_a.path(archived.json()["path"]).read_bytes()))
+    zipped = z.read("report.html").decode()
+    assert section(zipped) == s
+    anchors_resolve(zipped)
+
+
+def test_an_older_frozen_file_says_the_scope_was_not_recorded(confined, pkg_a, tmp_path):
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n")}, entrypoints=[py()], mappings=[cell("T001", confirmed_by="Reviewer")])
+    frozen = json.loads(pkg_a.path("results_schema.json").read_text())
+    frozen.pop("selection")
+    with pkg_a.edit() as m:  # as written before the selection was kept
+        from reprocrowd.schemas.exports import ResultsSchema
+        from reprocrowd.schemas.manifest import OtherMeta
+        from reprocrowd.schemas.common import now
+        pkg_a.write_json(m, "results-schema", "results_schema.json", ResultsSchema.model_validate(frozen), schema="results-schema",
+                         meta=OtherMeta(kind="export", added_at=now()))
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    report(confined, url)
+    html = pkg_a.path("report.html").read_text()
+    assert "whether any were left out was not recorded" in scope_line(html)
+    assert "Not recorded: the targets were frozen before ReproCrowd kept the scope of the check." in section(html)
+    anchors_resolve(html)

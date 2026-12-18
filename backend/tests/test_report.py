@@ -42,7 +42,7 @@ def test_report_and_archive(client, pkg, tmp_path):
     html = client.get(P + "/report")
     assert html.headers["content-type"].startswith("text/html")
     text = html.text
-    assert "3 of 4 results match the paper" in text and "at the precision printed in the paper. Text comparisons ignore case and extra whitespace" in text and "✓ match" in text and "<svg" in text and "local file" in text
+    assert "3 of 4 selected results match the paper" in text and "at the precision printed in the paper. Text comparisons ignore case and extra whitespace" in text and "✓ match" in text and "<svg" in text and "local file" in text
     assert "<script>alert" not in text and "&lt;script&gt;alert(1)&lt;/script&gt;" in text  # paper/LLM text is escaped
     # This script was written manually. The comparison is automatic regardless of authorship.
     assert "the recreation agent wrote" not in text and "recreation agent's code" not in text
@@ -84,7 +84,7 @@ def test_a_table_left_out_of_the_results_counts_in_the_report(client, pkg):
     assert r.status_code == 201, r.text
     assert r.json()["table_cells"] == {"tables": 1, "matched": 0, "total": 1, "not_produced": 0}
     text = client.get(P + "/report").text
-    assert "2 of 3 results match the paper · 0 of 1 table cells" in text
+    assert "2 of 3 selected results match the paper · 0 of 1 table cells" in text
     assert "Not in the output: 0/1 numeric cells match" in text
 
 
