@@ -49,6 +49,8 @@ export async function profileEditor(saved: (text: string) => void, start: Editor
   const el = (name: string) => form.elements.namedItem(name) as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
   const value = (name: string) => el(name).value;
   const kind = () => value("kind") as Kind;
+  // A saved profile of the current operation; own keys only, since a name like "constructor" is a valid profile name.
+  const existing = (name: string) => Object.hasOwn(profiles[kind()], name) ? profiles[kind()][name] : undefined;
   const lines = (name: string) => value(name).split(/\r?\n/).filter((s) => s.trim());
   // NAME=value lines; a line without "=" is ignored, so it cannot make a profile look restricted without a setting.
   const env = () => Object.fromEntries(lines("noenv").filter((l) => l.indexOf("=") > 0).map((l) => { const i = l.indexOf("="); return [l.slice(0, i).trim(), l.slice(i + 1)]; }));
@@ -112,7 +114,8 @@ export async function profileEditor(saved: (text: string) => void, start: Editor
   const switchKind = () => {
     protocols();
     const name = value("name");
-    if (profiles[kind()][name]) { current = name; load(name, profiles[kind()][name]); status(); return; }
+    const own = existing(name);
+    if (own) { current = name; load(name, own); status(); return; }
     const [model, effort, command, args] = [value("model"), value("effort"), value("command"), value("args")];
     const cli = cliOf([command]), known = ["claude", "codex", "opencode", "agy"].includes(cli);
     current = "";
@@ -128,7 +131,7 @@ export async function profileEditor(saved: (text: string) => void, start: Editor
     e.preventDefault();
     const button = e.submitter as HTMLButtonElement;
     // A new profile under an existing name would replace that profile.
-    if (current !== value("name") && profiles[kind()][value("name")]
+    if (current !== value("name") && existing(value("name"))
       && !(await confirmDialog("Replace the profile?", `<p>A profile named “${esc(value("name"))}” exists already. Saving replaces it.</p>`, "Replace it"))) return;
     button.disabled = true;
     try {
@@ -144,8 +147,9 @@ export async function profileEditor(saved: (text: string) => void, start: Editor
   });
   if (start.kind) set("kind", start.kind);
   protocols();
-  if (start.name && profiles[kind()][start.name]) {
-    current = start.name; load(start.name, profiles[kind()][start.name]); status();
+  const opened = start.name ? existing(start.name) : undefined;
+  if (start.name && opened) {
+    current = start.name; load(start.name, opened); status();
   } else {
     set("preset", start.preset ?? "text"); preset();
     if (start.newName) set("name", start.newName);
