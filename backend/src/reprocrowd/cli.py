@@ -64,6 +64,14 @@ def _unreachable(error: httpx.HTTPError) -> typer.Exit:
     return typer.Exit(2)
 
 
+class ProblemExit(typer.Exit):
+    """Exit code 1 after an error response, keeping its problem details for commands that carry on (rc paper run)."""
+
+    def __init__(self, problem: dict[str, Any]):
+        super().__init__(1)
+        self.problem = problem
+
+
 def _check_response(response: httpx.Response) -> None:
     if response.is_success:
         return
@@ -76,7 +84,8 @@ def _check_response(response: httpx.Response) -> None:
             typer.echo(json.dumps(extra, indent=2, ensure_ascii=False), err=True)
     except ValueError:
         typer.echo(f"error {response.status_code}: {response.text}", err=True)
-    raise typer.Exit(1)
+        p = {"status": response.status_code, "detail": response.text}
+    raise ProblemExit(p if isinstance(p, dict) else {"status": response.status_code, "detail": str(p)})
 
 
 def out(data: Any) -> None:
@@ -863,22 +872,28 @@ def _auto_report(state: dict | None) -> None:
 
 def _consent_asked(state: dict) -> bool:
     """In a terminal, a pause for consent asks; a yes is consent for this pass only (never stored)."""
-    p = state.get("problem") or {}
-    if state["status"] != "paused" or p.get("code") != "execution_consent_required" or not (sys.stdin.isatty() and sys.stderr.isatty()):
+    p = (state or {}).get("problem") or {}
+    if not state or state["status"] != "paused" or p.get("code") != "execution_consent_required" or not (sys.stdin.isatty() and sys.stderr.isatty()):
         return False
     typer.echo(p["detail"], err=True)
     return typer.confirm("Run it now?", default=False, err=True)
 
 
-def _auto_submit(pkg: str, body: dict, follow_: bool) -> None:
+def _auto_drive(pkg: str, body: dict, state: dict | None = None) -> dict | None:
+    """Submit a pass (or follow the running ``state``) until it stops, asking for consent in a terminal; the final state
+    (None if its record was discarded meanwhile)."""
     body = {k: v for k, v in body.items() if v is not None}
-    state = call("POST", f"/packages/{pkg}/automation", body)
-    if not follow_:
-        out(state)
-        return
+    state = state or call("POST", f"/packages/{pkg}/automation", body)
     while _consent_asked(state := _auto_wait(pkg, state)):
         state = call("POST", f"/packages/{pkg}/automation", body | {"action": "resume", "allow_execution": True})
-    _auto_report(state)
+    return state
+
+
+def _auto_submit(pkg: str, body: dict, follow_: bool) -> None:
+    if not follow_:
+        out(call("POST", f"/packages/{pkg}/automation", {k: v for k, v in body.items() if v is not None}))
+        return
+    _auto_report(_auto_drive(pkg, body))
 
 
 def _auto_body(action: str, mode: Optional[str], allow_execution: bool, extraction, template, llm_profile, llm_model, agent_profile, agent_model) -> dict:
@@ -928,6 +943,159 @@ def automation_cancel(pkg: str):
 def automation_discard(pkg: str):
     """Forget a stopped workflow so a new one can start. Keep the package files."""
     call("DELETE", f"/packages/{pkg}/automation")
+
+
+# ---------- papers: both tracks of one paper ----------
+
+paper_app = typer.Typer(help="A paper folder holds one paper's Track A (original code) and Track B (recreation) packages side by side, linked by its "
+                             "paper.json. Add the paper and inputs to both at once, and run both tracks (and the opt-in descriptive check) in one "
+                             "command, also over many papers. Each package stays an ordinary package: every other rc command works on it by id.",
+                        no_args_is_help=True)
+app.add_typer(paper_app, name="paper")
+PAPER_TRACKS = ("original_code", "recreation")
+
+
+def _paper(path: str) -> dict:
+    return call("GET", "/papers", params={"path": abspath(path)})
+
+
+def _paper_ids(path: str, tracks: tuple[str, ...] = ("original_code", "recreation")) -> dict[str, str]:
+    """The registered packages of these tracks; a missing one is named on stderr, and none at all is an error."""
+    packages = _paper(path)["packages"]
+    for track in tracks:
+        if not packages.get(track):
+            typer.echo(f"{abspath(path)}: no registered {track} package; skipped", err=True)
+    ids = {t: packages[t]["id"] for t in tracks if packages.get(t)}
+    if not ids:
+        raise typer.Exit(1)
+    return ids
+
+
+@paper_app.command("create")
+def paper_create(path: str, id: Optional[str] = typer.Option(None, "--id", help="DOI, OpenAlex W…, pmid:…, pmcid:…"),
+                 fetch: bool = typer.Option(False, help="query OpenAlex now (for both packages)")):
+    """Create PATH/paper.json with a Track A package in PATH/original_code and a Track B package in PATH/recreation."""
+    out(call("POST", "/papers", {"path": abspath(path), "identifier": id, "fetch_metadata": fetch}))
+
+
+@paper_app.command("show")
+def paper_show(path: str):
+    """Both packages, and per track whether its recorded result (comparison.json, verdict.json) is current and where it is."""
+    out(_paper(path))
+
+
+@paper_app.command("fulltext")
+def paper_fulltext(path: str, file: str, name: Optional[str] = None, parse: bool = typer.Option(True, help="parse it into an extraction in both"),
+                   convert: Optional[str] = typer.Option(None, help="a PDF: convert it first with this converter (grobid or docling; rc converters)")):
+    """Add the paper's full text to both packages, and parse it there (a PDF only with --convert)."""
+    done: dict[str, dict] = {}
+    for track, pid in _paper_ids(path).items():
+        r = call("POST", f"/packages/{pid}/fulltexts", {"path": abspath(file), "name": name})
+        entry = done[track] = {"package": pid, "fulltext": r["name"]}
+        if r.get("format") == "pdf" and convert:
+            r = call("POST", f"/packages/{pid}/fulltexts", {"source": r["name"], "converter": convert}, timeout=None)
+            entry["converted"] = r["name"]
+        if parse and r.get("format") != "pdf":
+            entry["extraction"] = call("POST", f"/packages/{pid}/extractions", {"method": "parse", "fulltext": r["name"]})["name"]
+        elif parse:
+            entry["extraction"] = None
+            typer.echo(f"{pid}: a PDF is parsed after conversion (--convert grobid|docling)", err=True)
+    out(done)
+
+
+@paper_app.command("input")
+def paper_input(path: str, file: str, role: Optional[str] = typer.Option(None, help="data, code or other (default: guessed)"),
+                note: str = "", unpack: bool = typer.Option(True, help="unpack zip archives")):
+    """Add an input file, zip archive or directory to both packages; with --role code only to Track A. Author code that arrives in
+    an archive or directory stays outside Track B's grant (its analysis and agents never read it)."""
+    body = {"role": role, "note": note, "unpack": unpack, "path": abspath(file)}
+    tracks = ("original_code",) if role == "code" else PAPER_TRACKS
+    out({track: call("POST", f"/packages/{pid}/inputs", body) for track, pid in _paper_ids(path, tracks).items()})
+
+
+_PAPER_EXIT = {"completed": 0, "current": 0, "paused": 3}
+
+
+def _paper_track(pid: str, current: dict | None, body: dict) -> dict:
+    """One track's automated workflow: wait for a running pass, resume a stopped one, otherwise start one unless the
+    recorded result is current."""
+    try:
+        state = call("GET", f"/packages/{pid}/automation")
+        if state and state["status"] == "running":
+            state = _auto_drive(pid, body | {"action": "resume", "mode": None}, state)
+        elif state and state["status"] in ("paused", "failed", "cancelled", "interrupted"):
+            state = _auto_drive(pid, body | {"action": "resume", "mode": None})
+        elif current and current["current"]:
+            return {"package": pid, "status": "current", "report": current["report"]}
+        else:
+            state = _auto_drive(pid, body | {"action": "start"})
+    except ProblemExit as e:
+        return {"package": pid, "status": "error", "problem": e.problem}
+    if state is None:
+        return {"package": pid, "status": "discarded", "detail": "the workflow's record was discarded while it ran"}
+    return {"package": pid} | {k: state.get(k) for k in ("status", "stage", "problem", "outcome", "warnings")}
+
+
+def _paper_descriptive(pid: str, current: dict | None, profile: Optional[str], model: Optional[str]) -> dict:
+    if current and current.get("descriptive"):
+        return {"package": pid, "status": "current"}
+    try:
+        view = call("PUT", f"/packages/{pid}/descriptive", {"profile": profile, "model": model}, timeout=LLM_TIMEOUT)
+    except ProblemExit as e:
+        return {"package": pid, "status": "error", "problem": e.problem}
+    return {"package": pid, "status": "completed", "in_report": view.get("in_report")}
+
+
+def _paper_run(path: str, body: dict, tracks: tuple[str, ...], descriptive: bool, profile: Optional[str], model: Optional[str]) -> dict:
+    try:
+        paper = _paper(path)
+    except ProblemExit as e:
+        return {"paper": abspath(path), "error": e.problem}
+    out_: dict[str, Any] = {"paper": paper["path"]}
+    for track in tracks:
+        current = paper["packages"].get(track)
+        out_[track] = _paper_track(current["id"], current, body) if current else {"status": "missing", "detail": f"no registered {track} package"}
+    if descriptive:
+        a = paper["packages"].get("original_code")
+        out_["descriptive"] = _paper_descriptive(a["id"], a, profile, model) if a else {"status": "missing", "detail": "no registered original_code package"}
+    return out_
+
+
+def _paper_exit(result: dict) -> int:
+    codes = [1] if "error" in result else [_PAPER_EXIT.get(v["status"], 1) for k, v in result.items() if isinstance(v, dict)]
+    return 1 if 1 in codes else 3 if 3 in codes else 0
+
+
+@paper_app.command("run")
+def paper_run(paths: list[str] = typer.Argument(..., help="one or more paper folders"),
+              allow_execution: bool = typer.Option(False, "--allow-execution", help=_EXEC_HELP),
+              descriptive: bool = typer.Option(False, "--descriptive", help="also run the opt-in descriptive check (an LLM call) on Track A"),
+              only: Optional[str] = typer.Option(None, help="original_code or recreation: run one track"),
+              mode: str = typer.Option("full", help="for a new pass: full (to the local report) or review-targets (stop after the targets)"),
+              extraction: Optional[str] = None, template: Optional[str] = None, llm_profile: Optional[str] = None, llm_model: Optional[str] = None,
+              agent_profile: Optional[str] = None, agent_model: Optional[str] = None):
+    """Run every check of each paper: the automated workflow of Track A, then of Track B, then (with --descriptive) the descriptive
+    check. A running pass is waited for; a paused, failed, cancelled or interrupted pass is resumed; otherwise a track whose
+    recorded result is current is skipped. Prints a JSON list (one entry per paper). Exit code: 0 all completed or current, 3 something paused (see
+    problem.code and problem.hint), 1 something failed, 2 service unreachable."""
+    if only not in (None, *PAPER_TRACKS):
+        raise typer.BadParameter("only is original_code or recreation")
+    if only == "recreation" and descriptive:
+        raise typer.BadParameter("the descriptive check is part of Track A (original_code), not of --only recreation")
+    if mode not in ("full", "review-targets"):
+        raise typer.BadParameter("mode is full or review-targets")
+    body = _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, llm_profile, llm_model, agent_profile, agent_model)
+    tracks = (only,) if only else PAPER_TRACKS
+    results = []
+    for path in paths:
+        r = _paper_run(path, body, tracks, descriptive, llm_profile, llm_model)
+        results.append(r)
+        parts = [f"{k} {v['status']}" + (f" [{v['problem']['code']}]" if (v.get("problem") or {}).get("code") else "")
+                 for k, v in r.items() if isinstance(v, dict) and "status" in v]
+        typer.echo(f"{r['paper']}: " + ("; ".join(parts) or f"error {(r.get('error') or {}).get('code')}"), err=True)
+    typer.echo(json.dumps(results, indent=2, ensure_ascii=False))
+    codes = [_paper_exit(r) for r in results]
+    raise typer.Exit(1 if 1 in codes else 3 if 3 in codes else 0)
 
 
 @app.command("verdict")
@@ -1036,6 +1204,17 @@ def interpret_show(pkg: str, as_json: bool = typer.Option(False, "--json", help=
             typer.echo(f"  - {sc['topic']} (impact={sc['impact']})")
 
 
+@interp.command("prompt")
+def interpret_prompt(pkg: str, as_json: bool = typer.Option(False, "--json", help="full JSON response")):
+    """Show the prompt the stored interpretive assessment was made with (saved locally with its LLM call)."""
+    data = call("GET", f"/packages/{pkg}/interpretation/prompt")
+    if as_json:
+        out(data)
+        return
+    typer.echo(f"# {data['path']} · {data['template']} template{' with custom instructions' if data['instructions'] else ''}", err=True)
+    typer.echo(data["prompt"])
+
+
 @interp.command("rm")
 def interpret_rm(pkg: str):
     """Remove interpretation.json and refresh report.html without it."""
@@ -1091,8 +1270,10 @@ def descriptive_show(pkg: str, as_json: bool = typer.Option(False, "--json", hel
         typer.echo("Note: not yet included in report.html (create or regenerate the report to include it).", err=True)
     coverage = d["coverage"]
     inspected, omitted = len(coverage["scripts"]), len(coverage["omitted"])
-    label = "Full coverage" if coverage["complete"] else "Partial coverage"
+    label = "Full coverage of the selected sources" if coverage["complete"] else "Partial coverage"
     typer.echo(f"{label}. {inspected} script{'s' if inspected != 1 else ''} inspected, {omitted} omitted.")
+    if coverage.get("paper_sources"):
+        typer.echo("Paper sources: " + ", ".join(coverage["paper_sources"]))
     if not coverage["paper_complete"]:
         limit = f" (paper budget {coverage['budgets']['paper']:,} characters)" if coverage.get("budgets") else ""
         typer.echo(f"Only excerpts of the paper were inspected{limit}. Some reported analyses may be missing.")

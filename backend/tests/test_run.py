@@ -69,6 +69,11 @@ def test_run_and_compare(client, pkg):
     problem(client.get(P + "/comparison", params={"rounding": "lots"}), 422, "request_invalid")
     assert client.get(P + "/validation").json()["valid"]
 
+    # T001 and the table fall within tolerance at this precision. Only T002 matches.
+    result = client.put(P + "/report", json={"rounding": 3, "threshold": 1}).json()
+    assert result["within"] == 2 and result["matched"] == 1
+    assert client.get(P + "/report").text.count('who-machine">machine-confirmed</span>') == result["matched"]
+
     # a failing run leaves no stale results behind
     (root / "analysis.py").write_text("raise SystemExit('boom')\n")
     job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])

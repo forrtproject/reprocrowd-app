@@ -84,6 +84,12 @@ class PackageCreate(Req):
     adopt: bool = Field(default=False, description="register a folder that already contains a package")
 
 
+class PaperCreate(Req):
+    path: str = Field(description="paper folder on the service's machine; created if missing, must be empty")
+    identifier: str | None = Field(default=None, description="DOI, OpenAlex id (W…), pmid:…, or pmcid:…, recorded in paper.json and both packages")
+    fetch_metadata: bool = Field(default=False, description="query OpenAlex with the identifier right away, for both packages")
+
+
 class PackageSummary(BaseModel):
     track: Literal["recreation", "original_code"] | None = None
     id: str
@@ -630,6 +636,21 @@ class InterpretationView(BaseModel):
     interpretation: Interpretation
     stale: bool = Field(default=False, description="true if targets, results, run, verdict, or comparison settings changed since this interpretation")
     stale_reason: str | None = None
+
+
+class InterpretationPrompt(BaseModel):
+    """The prompt saved with the stored interpretive assessment: what was actually sent, not a preview from today's settings."""
+
+    call_id: str = Field(description="the assessment's LLM call (llm-calls/<id>/, local only)")
+    path: str = Field(description="package-relative path of the saved prompt")
+    template: Literal["default", "custom"]
+    instructions: str = Field(description="custom instructions included in the prompt; empty if none")
+    profile: str
+    model: str = Field(description='model passed to the CLI; "" = the CLI default')
+    effort: str
+    argv: list[str]
+    started_at: datetime
+    prompt: str = Field(description="the full prompt sent")
 
 
 class DescriptiveRequest(LlmPassRequest):

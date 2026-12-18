@@ -107,7 +107,7 @@
       "description": "A grounded citation to a specific artifact, log line, target row, or passage in the package.",
       "properties": {
         "source": {
-          "description": "which artifact this evidence comes from",
+          "description": "which artifact this evidence comes from; verdict: the verdict the report leads with (the machine-generated one, provisional.json, while a model's unreviewed work decides some result, else verdict.json)",
           "enum": [
             "paper",
             "run_log",
