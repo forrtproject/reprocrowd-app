@@ -270,8 +270,10 @@ Targets and actions share one generic structure (`schemas/targets.schema.json`, 
   applied. Each item comes with its origin (`manual`, or `llm` + run + edited + disabled).
 - **Ids** (`T001…`, `A01…`) are assigned by the service in creation order and never reused.
 - **References**: `refs: [{extraction, id}]` where `id` is a sentence, table or figure id of that extraction.
-  They are checked against the document. With no refs, the item must set `unreferenced: true` and give a
-  `note`. The refs are an item's only link to the paper's text: the curation table, master-script step
+  They are checked against the document. An LLM run's items may cite only the passages its prompt showed:
+  the scope plus the figures and tables that text mentions, with their captions. Other ids of the extraction
+  reject the item with the reason (manual items and edits may cite the whole extraction). With no refs, the
+  item must set `unreferenced: true` and give a `note`. The refs are an item's only link to the paper's text: the curation table, master-script step
   headers and report show the referenced text by id. In the backend, `extractions.Passages` loads and
   indexes each extraction once, so a lookup is a dict access; the renderer uses its cached document index.
   An action's note goes into its plan step, the step header and the report's plan table.
