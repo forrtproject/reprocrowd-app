@@ -11,7 +11,7 @@ export const OPENCODE_NO_EXEC = '{"*":"deny","read":"allow","edit":"allow","glob
  * and URLs, and add commands (no-analysis mode, extraction) and writes (extraction). */
 export const AGY_ARGV = ["agy", "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands", "--model", "{model}", "--effort", "{effort}"];
 export const AGY_SETTINGS = { agent: '{"permissions":{"deny":["mcp(*)","read_url(*)","execute_url(*)"]}}', noExec: '{"permissions":{"deny":["mcp(*)","read_url(*)","execute_url(*)","command(*)"]}}', llm: '{"permissions":{"deny":["mcp(*)","read_url(*)","execute_url(*)","command(*)","write_file(*)"]}}' };
-/** What the editor opens on: an existing profile (kind + name), or a new one from a preset (kind + preset + newName). */
+/** What the editor opens on: a saved profile (kind + name), or a new one from a preset (kind + preset + newName). */
 export type EditorStart = { kind?: Kind; name?: string; preset?: "claude" | "codex" | "opencode" | "agy" | "text"; newName?: string };
 export async function profileEditor(saved: (text: string) => void, start: EditorStart = {}) {
   let profiles: Record<Kind, Record<string, ConfiguredProfile>>;
@@ -20,7 +20,6 @@ export async function profileEditor(saved: (text: string) => void, start: Editor
     <h3>Coding and extraction profiles</h3>
     <p class="hint">A profile runs a CLI you installed and signed into. No model call runs while editing or saving. Commands use your account; do not put passwords or API keys in arguments.</p>
     <label>Operation <select name="kind"><option value="agent">Code generation</option><option value="llm">Extract targets / analysis steps</option></select></label>
-    <label>Existing profile <select name="existing"></select></label>
     <div class="grid2"><label>Preset <select name="preset"><option value="claude">Claude Code</option><option value="codex">Codex CLI</option><option value="opencode">OpenCode</option><option value="agy">Antigravity</option><option value="text">Other CLI (plain text)</option></select></label><label>Name <input name="name" required pattern="[A-Za-z0-9_-]+" /></label></div>
     <label>Command <input name="command" required placeholder="claude" /></label>
     <p class="hint command-status" aria-live="polite"></p>
@@ -106,25 +105,28 @@ export async function profileEditor(saved: (text: string) => void, start: Editor
       : `${label} found${compatible.length ? ` (${compatible.length} model${compatible.length === 1 ? "" : "s"} available)` : ""}. Being found doesn't confirm its login or model access.`;
   };
   host.llmModels().then((m) => { models = m; status(); }, () => {});
-  const refresh = () => {
+  let current = ""; // the saved profile of this operation the form edits; "" while adding one
+  // Switching the operation opens the other task's profile of the same name (the shipped Claude profiles serve both).
+  // Without one, the form becomes a new profile for that task: same name, model and effort, the rest from the preset
+  // of the CLI it runs.
+  const switchKind = () => {
     protocols();
-    el("existing").innerHTML = `<option value="">Add a profile…</option>` + Object.keys(profiles[kind()]).map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join("");
-    // Switching the operation keeps the profile open if the other task has one of the same name (the shipped Claude
-    // profiles serve both); otherwise the first one.
-    const keep = value("existing");
-    const first = profiles[kind()][keep] ? keep : Object.keys(profiles[kind()])[0];
-    if (first) { set("existing", first); load(first, profiles[kind()][first]); status(); }
-    else preset();
+    const name = value("name");
+    if (profiles[kind()][name]) { current = name; load(name, profiles[kind()][name]); status(); return; }
+    const [model, effort, cli] = [value("model"), value("effort"), cliOf([value("command")])];
+    current = "";
+    if (["claude", "codex", "opencode", "agy"].includes(cli)) set("preset", cli);
+    preset();
+    set("name", name); set("model", model); set("effort", effort);
   };
-  el("kind").addEventListener("change", refresh); el("preset").addEventListener("change", preset);
+  el("kind").addEventListener("change", switchKind); el("preset").addEventListener("change", preset);
   for (const name of ["command", "args", "tools", "exec", "noexec", "noenv"]) el(name).addEventListener("change", status);
-  el("existing").addEventListener("change", () => { const p = profiles[kind()][value("existing")]; if (p) { load(value("existing"), p); status(); } else preset(); });
   form.addEventListener("submit", async (e) => {
     if ((e.submitter as HTMLButtonElement)?.value !== "save") return;
     e.preventDefault();
     const button = e.submitter as HTMLButtonElement;
     // A new profile under an existing name would replace that profile.
-    if (value("existing") !== value("name") && profiles[kind()][value("name")]
+    if (current !== value("name") && profiles[kind()][value("name")]
       && !(await confirmDialog("Replace the profile?", `<p>A profile named “${esc(value("name"))}” exists already. Saving replaces it.</p>`, "Replace it"))) return;
     button.disabled = true;
     try {
@@ -139,11 +141,11 @@ export async function profileEditor(saved: (text: string) => void, start: Editor
     finally { button.disabled = false; }
   });
   if (start.kind) set("kind", start.kind);
-  refresh();
+  protocols();
   if (start.name && profiles[kind()][start.name]) {
-    set("existing", start.name); load(start.name, profiles[kind()][start.name]); status();
-  } else if (start.preset) {
-    set("existing", ""); set("preset", start.preset); preset();
+    current = start.name; load(start.name, profiles[kind()][start.name]); status();
+  } else {
+    set("preset", start.preset ?? "text"); preset();
     if (start.newName) set("name", start.newName);
   }
 }
