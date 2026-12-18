@@ -595,13 +595,22 @@ def communicate(proc: subprocess.Popen, input: Any = None, *, timeout: float | N
                 outcome = "exited"
             elif deadline is not None and time.monotonic() >= deadline:
                 outcome = "timeout"
+    survived = None
     try:
         kill_process_tree(proc, grace_s=0)
-    except ProcessTreeTerminationError:
-        raise  # the child may have survived: never hide that
+    except ProcessTreeTerminationError as e:
+        survived = e  # the child may have survived: raised below, never hidden
     except Exception:  # a slow exit after the job ended: the outcome stands; the reader still collects the output
         log.exception("could not end the Job Object of %s", proc.pid)
-    reader.join(30)
+    reader.join(5 if survived else 30)  # bounded either way; the reader is a daemon thread
+    if survived is not None:
+        for stream in (proc.stdout, proc.stderr):  # let a reader blocked on pipes a survivor holds give up
+            try:
+                if stream is not None:
+                    stream.close()
+            except OSError:
+                pass
+        raise survived
     if reader.is_alive():
         log.warning("the output of %s could not be read to the end", proc.pid)
     empty = "" if getattr(proc, "text_mode", False) or getattr(proc, "universal_newlines", False) else b""
