@@ -133,7 +133,7 @@ export class PaperSharingPanel {
         return;
       }
       const val = (id: string) => q(id)?.value.trim() ?? "";
-      this.version = val("#ps-version");  // "" when cleared: not refilled from the earlier declaration
+      if (this.status?.doi) this.version = val("#ps-version");  // "" when cleared: not refilled from the earlier declaration
       const mismatch = !!q("#ps-mismatch")?.checked;  // read before busy() redraws the card
       if (!this.status?.doi && this.noDoi)  // kept if the save is refused and the card is redrawn
         this.draft = Object.fromEntries(["title", "authors", "year", "venue", "url", "version"].map((k) => [k, val(`#ps-s-${k}`)]));
