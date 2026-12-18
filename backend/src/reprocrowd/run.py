@@ -336,9 +336,11 @@ def _rel_diff(a: float, b: float) -> float:
 
 
 def _strict(x: Any) -> Any:
-    """Parsed JSON in a form whose equality keeps booleans apart from numbers and keeps list order and duplicates."""
+    """Parsed JSON in a form whose equality keeps booleans apart from numbers (but 1 equal to 1.0), and list order and duplicates."""
     if isinstance(x, bool):
         return ("bool", x)
+    if isinstance(x, (int, float)):
+        return float(x)  # 1 and 1.0 are the same number, as in the per-target comparison
     if isinstance(x, dict):
         return ("dict", tuple(sorted((k, _strict(v)) for k, v in x.items())))
     if isinstance(x, list):

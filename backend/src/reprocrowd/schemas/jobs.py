@@ -78,7 +78,7 @@ class DeterminismCheck(Model):
     invalid_runs: list[int] | None = Field(default=None, description="recreation: runs whose outputs/results.json was missing or failed "
                                            "validation; such runs are not compared (status failed)")
     run1_output_errors: list[str] | None = Field(default=None, description="recreation: outputs/results.json problems of run 1, checked "
-                                                 "before run 2 replaced its outputs; run 2's are the result's output_errors")
+                                                 "before run 2 replaced its outputs; run 2's are the result's output_errors (or, with no file, results_file false)")
 
 
 class RunIsolation(Model):

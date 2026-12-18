@@ -86,7 +86,7 @@
             }
           ],
           "default": null,
-          "description": "recreation: outputs/results.json problems of run 1, checked before run 2 replaced its outputs; run 2's are the result's output_errors",
+          "description": "recreation: outputs/results.json problems of run 1, checked before run 2 replaced its outputs; run 2's are the result's output_errors (or, with no file, results_file false)",
           "title": "Run1 Output Errors"
         }
       },

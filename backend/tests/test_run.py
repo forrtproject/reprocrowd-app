@@ -341,6 +341,7 @@ def test_differing_results_are_never_identical():
     assert _compare_runs(b'{"results": [{"value": 1.0, "id": "X1"}]}', {}, dump(same), {}, 1.0, True).status == "identical"
     pair = [{"id": "X1", "value": 1.0}, {"id": "X2", "value": 2.0}]
     assert _compare_runs(dump(pair), {}, dump(pair[::-1]), {}, 1.0, True).status == "identical"
+    assert _compare_runs(dump([{"id": "X1", "value": 1}]), {}, dump(same), {}, 1.0, True).status == "identical"
     # Track A's recorded claim checks keep their shape: the recreation-only fields are left out when unset
     assert set(DeterminismCheck(runs=2, status="identical", summary="").model_dump(mode="json", exclude_none=True)) == {"runs", "status", "differences", "summary"}
 

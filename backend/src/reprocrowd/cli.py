@@ -551,7 +551,7 @@ def run_cmd(pkg: str, follow_: bool = typer.Option(True, "--follow/--detach", he
         typer.echo(f"{e['id']} {e['staged_path']}: {e['status']}" + (f" ({e['blocker_code']})" if e.get("blocker_code") else ""), err=True)
     if det := res.get("determinism") or res.get("claim_determinism"):
         typer.echo(f"determinism ({det['runs']} runs): {det['status']} — {det['summary']}", err=True)
-        for e in det.get("run1_output_errors", []):
+        for e in det.get("run1_output_errors") or []:
             typer.echo(f"  - run 1 results.json: {e}", err=True)
         for d in det.get("differences", []):
             loc = d.get("target") or d.get("path") or d["kind"]
