@@ -336,6 +336,8 @@ def wrap_command(
 _CREATE_SUSPENDED = 0x00000004
 _KILL_ON_JOB_CLOSE = 0x2000
 _EXTENDED_LIMITS = 9
+_SNAPTHREAD = 0x00000004
+_THREAD_SUSPEND_RESUME = 0x0002
 _service_job: int | None = None
 
 
@@ -366,8 +368,14 @@ def _win32() -> Any:
             ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t),
         ]
 
+    class ThreadEntry(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ThreadID", wintypes.DWORD),
+            ("th32OwnerProcessID", wintypes.DWORD), ("tpBasePri", wintypes.LONG), ("tpDeltaPri", wintypes.LONG),
+            ("dwFlags", wintypes.DWORD),
+        ]
+
     k = ctypes.WinDLL("kernel32", use_last_error=True)
-    nt = ctypes.WinDLL("ntdll")
     H, B, D = wintypes.HANDLE, wintypes.BOOL, wintypes.DWORD
     for name, args, res in (
         ("CreateJobObjectW", [ctypes.c_void_p, wintypes.LPCWSTR], H),
@@ -378,11 +386,44 @@ def _win32() -> Any:
         ("GetCurrentProcess", [], H),
         ("OpenProcess", [D, B, D], H),  # the Windows tests check what survived
         ("WaitForSingleObject", [H, D], D),
+        ("CreateToolhelp32Snapshot", [D, D], H),
+        ("Thread32First", [H, ctypes.POINTER(ThreadEntry)], B),
+        ("Thread32Next", [H, ctypes.POINTER(ThreadEntry)], B),
+        ("OpenThread", [D, B, D], H),
+        ("ResumeThread", [H], D),
     ):
         fn = getattr(k, name)
         fn.argtypes, fn.restype = args, res
-    nt.NtResumeProcess.argtypes, nt.NtResumeProcess.restype = [H], ctypes.c_long
-    return SimpleNamespace(ctypes=ctypes, wintypes=wintypes, k=k, nt=nt, ExtendedLimits=ExtendedLimits)
+    return SimpleNamespace(ctypes=ctypes, wintypes=wintypes, k=k, ExtendedLimits=ExtendedLimits, ThreadEntry=ThreadEntry)
+
+
+def _resume(pid: int) -> bool:
+    """Start a child created suspended, through the documented thread API: it has exactly one thread, still suspended once.
+    Anything else (no snapshot, more threads, a different suspend count) returns False and the caller ends the child."""
+    w = _win32()
+    snapshot = w.k.CreateToolhelp32Snapshot(_SNAPTHREAD, 0)
+    if not snapshot or snapshot == w.wintypes.HANDLE(-1).value:
+        return False
+    threads = []
+    try:
+        entry = w.ThreadEntry()
+        entry.dwSize = w.ctypes.sizeof(entry)
+        more = w.k.Thread32First(snapshot, w.ctypes.byref(entry))
+        while more:
+            if entry.th32OwnerProcessID == pid:
+                threads.append(entry.th32ThreadID)
+            more = w.k.Thread32Next(snapshot, w.ctypes.byref(entry))
+    finally:
+        w.k.CloseHandle(snapshot)
+    if len(threads) != 1:
+        return False
+    thread = w.k.OpenThread(_THREAD_SUSPEND_RESUME, False, threads[0])
+    if not thread:
+        return False
+    try:
+        return w.k.ResumeThread(thread) == 1
+    finally:
+        w.k.CloseHandle(thread)
 
 
 def _new_job() -> int | None:
@@ -425,7 +466,7 @@ def popen(argv: list[str], **kwargs: Any) -> subprocess.Popen:
     proc = subprocess.Popen(argv, creationflags=flags, **kwargs)
     contained = False
     try:
-        contained = assign_to_job_object(proc) and _win32().nt.NtResumeProcess(int(proc._handle)) == 0
+        contained = assign_to_job_object(proc) and _resume(proc.pid)
     finally:
         if not contained:
             proc.kill()
@@ -434,6 +475,31 @@ def popen(argv: list[str], **kwargs: Any) -> subprocess.Popen:
     if not contained:
         raise OSError(f"Windows did not let ReproCrowd contain {Path(argv[0]).name} in a Job Object, so it was not started")
     return proc
+
+
+def run(argv: list[str], *, input: Any = None, timeout: float | None = None, check: bool = False,
+        capture_output: bool = False, **kwargs: Any) -> subprocess.CompletedProcess:
+    """subprocess.run for a program that may start others. On Windows it runs in its own Job Object through popen(), and
+    whatever it leaves running is ended with it, on success, timeout or error. Elsewhere it is plain subprocess.run."""
+    if os.name != "nt":
+        return subprocess.run(argv, input=input, timeout=timeout, check=check, capture_output=capture_output, **kwargs)
+    if capture_output:
+        kwargs["stdout"] = kwargs["stderr"] = subprocess.PIPE
+    if input is not None:
+        kwargs["stdin"] = subprocess.PIPE
+    proc = popen(argv, **kwargs)
+    try:
+        try:
+            out, err = proc.communicate(input, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            kill_process_tree(proc, grace_s=0)
+            out, err = proc.communicate()
+            raise subprocess.TimeoutExpired(argv, timeout or 0, out, err) from None
+    finally:
+        kill_process_tree(proc, grace_s=0)
+    if check and proc.returncode:
+        raise subprocess.CalledProcessError(proc.returncode, argv, out, err)
+    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
 
 def contain_service() -> bool:

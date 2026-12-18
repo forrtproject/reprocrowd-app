@@ -89,6 +89,30 @@ def test_a_child_windows_will_not_contain_never_runs(tmp_path, monkeypatch):
     assert not pidfile.exists()
 
 
+def test_a_child_that_cannot_be_resumed_safely_never_runs(tmp_path, monkeypatch):
+    """The documented resume path must find exactly one suspended thread; otherwise the child is ended unstarted."""
+    monkeypatch.setattr(sandbox, "_resume", lambda pid: False)
+    argv, pidfile = _leader(tmp_path, "wait")
+    with pytest.raises(OSError, match="Job Object"):
+        sandbox.popen(argv)
+    time.sleep(1)
+    assert not pidfile.exists()
+
+
+def test_a_probe_leaves_nothing_behind(tmp_path):
+    """sandbox.run (runtime probes, discovery): what the program started ends with it, even without the service's Job Object."""
+    argv, pidfile = _leader(tmp_path, "exit")
+    assert sandbox.run(argv, capture_output=True, timeout=60).returncode == 0
+    assert _gone(_grandchild(pidfile))
+
+
+def test_a_timed_out_probe_ends_its_tree(tmp_path):
+    argv, pidfile = _leader(tmp_path, "wait")
+    with pytest.raises(subprocess.TimeoutExpired):
+        sandbox.run(argv, capture_output=True, timeout=8)
+    assert _gone(_grandchild(pidfile))
+
+
 def _job(pkg, tmp_path, mode: str, timeout_s: int):
     argv, pidfile = _leader(tmp_path, mode)
     jid = jobs.new_id(pkg)
