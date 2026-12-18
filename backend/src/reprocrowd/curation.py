@@ -346,6 +346,8 @@ class Curation:
             run = next((r for r in f.llm_runs if r.id == run_id), None)
             if run is None:
                 raise not_found("run", run_id)
+            if not disabled and _reason(reason):
+                raise invalid("reason_without_disable", f"{run_id} is used; a reason is given only when leaving it out")
             run.disabled = disabled
             run.disabled_reason = _reason(reason) if disabled else None
             if self.spec.kind == "actions" and (cycle := find_cycle([a for a, _ in self._effective_of(f, False)])):
