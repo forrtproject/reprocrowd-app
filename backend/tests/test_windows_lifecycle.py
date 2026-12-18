@@ -167,8 +167,9 @@ def test_a_probe_leaves_nothing_behind(tmp_path):
 
 def test_a_timed_out_probe_ends_its_tree(tmp_path):
     argv, pidfile = _leader(tmp_path, "wait")
-    with pytest.raises(subprocess.TimeoutExpired):
+    with pytest.raises(subprocess.TimeoutExpired) as timed_out:
         sandbox.run(argv, capture_output=True, timeout=8)
+    assert b"leader started" in timed_out.value.output  # what it wrote before the timeout is kept
     assert _gone(_grandchild(pidfile))
 
 

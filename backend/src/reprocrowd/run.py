@@ -670,7 +670,7 @@ class _NoAnswer(Exception):
 def _cached_python_info(argv: tuple[str, ...], stamp: tuple[int, int]) -> tuple[str, tuple[str, ...]]:
     code = "import json, sys; print(json.dumps([sys.executable, sys.prefix, sys.base_prefix]))"
     try:
-        r = subprocess.run([*argv, "-I", "-S", "-c", code], capture_output=True, text=True, timeout=15,
+        r = sandbox.run([*argv, "-I", "-S", "-c", code], capture_output=True, text=True, timeout=15,
                            env=jobs.job_env(base=childenv.for_script()))
         data = json.loads(r.stdout) if r.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, ValueError):

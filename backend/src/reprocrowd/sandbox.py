@@ -538,7 +538,10 @@ def run(argv: list[str], *, input: Any = None, timeout: float | None = None, che
     try:
         out, err = communicate(proc, input, timeout=timeout)
     finally:
-        kill_process_tree(proc, grace_s=0)
+        try:
+            kill_process_tree(proc, grace_s=0)
+        except Exception:  # communicate's own outcome (or error) is what the caller needs
+            log.exception("could not end the Job Object of %s", proc.pid)
     if check and proc.returncode:
         raise subprocess.CalledProcessError(proc.returncode, argv, out, err)
     return subprocess.CompletedProcess(argv, proc.returncode, out, err)
@@ -573,14 +576,16 @@ def communicate(proc: subprocess.Popen, input: Any = None, *, timeout: float | N
         if stop is not None and stop():  # also before the first wait, as on POSIX
             outcome = "stopped"
             break
-        wait = 0.2 if stop is not None else None
+        wait = 0.2  # short waits: a stop request or a failed reader is noticed soon
         if deadline is not None:
-            wait = max(0.0, min(wait if wait is not None else 1e9, deadline - time.monotonic()))
+            wait = max(0.0, min(wait, deadline - time.monotonic()))
         try:
-            proc.wait(timeout=wait)
+            proc.wait(timeout=wait if "error" not in got else 0)
             outcome = "exited"
         except subprocess.TimeoutExpired:
-            if deadline is not None and time.monotonic() >= deadline:
+            if "error" in got:  # the pipes failed: the child can't finish its exchange, so don't wait for it
+                outcome = "exited"
+            elif deadline is not None and time.monotonic() >= deadline:
                 outcome = "timeout"
     try:
         kill_process_tree(proc, grace_s=0)
@@ -592,8 +597,10 @@ def communicate(proc: subprocess.Popen, input: Any = None, *, timeout: float | N
     empty = "" if getattr(proc, "text_mode", False) or getattr(proc, "universal_newlines", False) else b""
     out = got.get("out", empty if proc.stdout is not None else None)
     err = got.get("err", empty if proc.stderr is not None else None)
-    if outcome == "exited" and "error" in got:
-        raise got["error"]
+    if "error" in got:
+        if outcome == "exited":
+            raise got["error"]
+        log.warning("reading the output of %s failed: %s", proc.pid, got["error"])
     if outcome == "timeout":
         raise subprocess.TimeoutExpired(proc.args, timeout or 0, out, err)
     if outcome == "stopped":
@@ -658,7 +665,8 @@ def kill_process_tree(proc: subprocess.Popen, grace_s: float = 5.0) -> None:
         elif getattr(proc, "_reprocrowd_contained", False):
             pass  # its Job Object was already ended by another thread
         elif proc.poll() is None:  # not started by popen()
-            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, timeout=15)
+            taskkill = Path(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe")
+            subprocess.run([str(taskkill), "/PID", str(proc.pid), "/T", "/F"], capture_output=True, timeout=15)
             if proc.poll() is None:
                 proc.kill()
         proc.wait(timeout=max(1.0, grace_s))
