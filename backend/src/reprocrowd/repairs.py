@@ -610,4 +610,7 @@ def patch_record(pkg: Package) -> RepairPatchRecord:
         raise _unavailable(f"the patch doesn't replay: {e}", "Report this as a bug.")
     if replayed != {staged[p]: data for p, data in patched.items() if p in staged}:
         raise _unavailable("replaying the patch doesn't give the staged files", "Report this as a bug.")
+    ran = run.staged_sha256 if run is not None else {}
+    if ran and any(ran.get(f.staged_path) != f.result_sha256 for f in files):
+        raise _unavailable("the patched files aren't the ones the latest run staged", "Run the code again with the current repairs.")
     return record

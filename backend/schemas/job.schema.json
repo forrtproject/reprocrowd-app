@@ -964,6 +964,14 @@
           "title": "Applied Patches",
           "type": "array"
         },
+        "staged_sha256": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "original code: each file as it was staged in the run's workspace (with any approved repairs), by its path there; empty for older runs",
+          "title": "Staged Sha256",
+          "type": "object"
+        },
         "environment_snapshot": {
           "anyOf": [
             {

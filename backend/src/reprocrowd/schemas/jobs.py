@@ -153,6 +153,8 @@ class RunResult(Model):
     entrypoints: list[EntrypointRunRecord] = Field(default_factory=list)
     quarantined_preexisting: dict[str, str] = Field(default_factory=dict)
     applied_patches: list[dict[str, Any]] = Field(default_factory=list)
+    staged_sha256: dict[str, str] = Field(default_factory=dict, description="original code: each file as it was staged in the run's "
+                                          "workspace (with any approved repairs), by its path there; empty for older runs")
     environment_snapshot: dict[str, Any] | None = None
     claim_determinism: DeterminismCheck | None = None
 

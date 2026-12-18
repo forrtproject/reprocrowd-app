@@ -352,3 +352,18 @@ def test_a_repair_that_repeats_an_original_line_is_published_only_if_allowed(con
     assert r.status_code == status, r.text
     if status == 409:
         assert r.json()["code"] == "repair_patch_unavailable" and "P01" in r.json()["detail"]
+
+
+def test_the_patch_is_checked_against_what_the_run_staged(confined, pkg_a, tmp_path):
+    url = repaired(confined, pkg_a, tmp_path)
+    from reprocrowd import jobs
+    run = next(j for j in reversed(jobs.list_jobs(pkg_a)) if j.type == "run")
+    patch = json.loads(zipfile.ZipFile(pkg_a.path(pkg_a.load().reprocrowd.archive.path)).read("repairs/patch.json"))
+    assert {f["staged_path"]: f["result_sha256"] for f in patch["files"]}.items() <= run.result.staged_sha256.items()
+    assert "data.csv" not in run.result.staged_sha256 and run.result.staged_sha256.keys() >= {"a.py", "lib/b.py"}
+    path = pkg_a.path(f"jobs/{run.id}.json")
+    record = json.loads(path.read_text())
+    record["result"]["staged_sha256"]["lib/b.py"] = "sha256:" + "0" * 64  # as if the run had staged another file
+    path.write_text(json.dumps(record))
+    r = confined.put(url + "/archive")
+    assert r.status_code == 409 and r.json()["code"] == "repair_patch_unavailable" and "latest run staged" in r.json()["detail"]
