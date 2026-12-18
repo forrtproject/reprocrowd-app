@@ -299,7 +299,7 @@ def _copy_files(pkg: Package) -> tuple[list[dict[str, Any]] | None, list[str]]:
             names = re.compile("|".join(
                 [re.escape(f.hash.removeprefix("sha256:")) for f in left] +
                 [rf"(?<![\w.\-/]){re.escape(p)}(?![\w.\-])" for f in left for p in {f.path, f.path.rsplit("/", 1)[-1]}]))
-            budget, out, naming = _SCAN_TOTAL, [], []
+            budget, names_budget, out, naming = _SCAN_TOTAL, _SCAN_TOTAL, [], []
             for path_, size, digest in [(MANIFEST, z.getinfo(MANIFEST).file_size, None), *sorted((r.path, r.bytes, r.hash) for r in copy.resources)]:
                 found = None
                 if digest is None or digest in _scanned or budget > 0:
@@ -307,7 +307,8 @@ def _copy_files(pkg: Package) -> tuple[list[dict[str, Any]] | None, list[str]]:
                     found = _looks_secret(pkg, path_, digest, z)
                 out.append({"path": path_, "bytes": size, "group": None, "checked": found is not None,
                             "flags": _name_flags(path_) + ([_KEY_SECRET] if found else [])})
-                if path_ != publication_archive.EXCLUDED and left:
+                if path_ != publication_archive.EXCLUDED and left and names_budget > 0:
+                    names_budget -= min(size or 0, _NAMES_READ)
                     with z.open(path_) as f:
                         if names.search(f.read(_NAMES_READ).decode("utf-8", "replace")):
                             naming.append(path_)

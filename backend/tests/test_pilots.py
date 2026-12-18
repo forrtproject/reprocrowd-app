@@ -995,7 +995,9 @@ def test_a_pilot_without_the_inputs_describes_only_what_it_holds(client, pkg, gh
     assert "is copied" in gh.run_action()[0]
     rel = gh.releases[REPO][0]
     asset = next(a for a in rel["assets"] if a["name"].endswith(".zip"))
-    z = zipfile.ZipFile(io.BytesIO(gh.blob(REPO, rel["tag_name"], asset["name"])))
+    uploaded = gh.blob(REPO, rel["tag_name"], asset["name"])
+    assert uploaded == next(v for k, v in before.items() if k.endswith("-without-inputs.zip"))  # the checked copy, as built
+    z = zipfile.ZipFile(io.BytesIO(uploaded))
     consistent(z)
     assert data not in z.namelist() and "excluded-files.json" in z.namelist()
     assert [n for n in z.namelist() if NOTE in z.read(n).decode("utf-8", "replace")] == []

@@ -24,10 +24,12 @@
           "type": "string"
         },
         "bytes": {
+          "minimum": 0,
           "title": "Bytes",
           "type": "integer"
         },
         "hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
           "title": "Hash",
           "type": "string"
         },

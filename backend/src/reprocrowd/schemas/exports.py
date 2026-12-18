@@ -119,8 +119,8 @@ class ExcludedFile(Model):
     path: str
     kind: str
     group: str = Field(description="the group of files it was left out with (inputs)")
-    bytes: int
-    hash: str
+    bytes: int = Field(ge=0)
+    hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     origin: dict | None = Field(default=None, description="where the file came from, as the package records it")
 
 
