@@ -36,6 +36,7 @@ export class CurationStep implements Step {
   /** The reader view's active card, kept across redraws so an edit doesn't lose your place. */
   private activeCard: string | null = null;
   private headSize?: ResizeObserver;
+  private view?: AlignedView;
 
   constructor(private w: Wizard, private kind: Kind) {
     this.title = kind === "targets" ? "Targets" : "Analysis plan";
@@ -190,8 +191,10 @@ export class CurationStep implements Step {
   }
 
   draw(body: HTMLElement) {
-    this.headSize?.disconnect(); // set again by the reader view
+    this.headSize?.disconnect(); // both set again by the reader view
     this.headSize = undefined;
+    this.view?.destroy();
+    this.view = undefined;
     if (!this.file) return;
     const { manual, runs } = this.rows();
     const ncol = this.head().length + 3;
@@ -292,7 +295,7 @@ export class CurationStep implements Step {
         })
       : undefined;
     if (head) this.headSize!.observe(head);
-    new AlignedView(host, {
+    this.view = new AlignedView(host, {
       doc: this.doc,
       meta: this.w.app.meta(),
       items,

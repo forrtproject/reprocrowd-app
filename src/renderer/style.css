@@ -565,7 +565,7 @@ pre.port-review-code { padding-inline: 8px; max-height: 50vh; }
 .al-side { position: relative; min-width: 0; }
 .al-cards { position: relative; }
 .al-cards > .al-card { position: absolute; left: 0; right: 0; }
-.al-card { background: var(--panel); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 10px; padding: 6px 10px 7px; box-shadow: var(--shadow); font-size: 13px; cursor: pointer; transition: box-shadow .15s, border-color .15s; }
+.al-card { scroll-margin: calc(var(--al-nav-top, 0px) + 44px) 0 56px; background: var(--panel); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 10px; padding: 6px 10px 7px; box-shadow: var(--shadow); font-size: 13px; cursor: pointer; transition: box-shadow .15s, border-color .15s; }
 .al-card.manual { border-left-color: var(--ink-soft); }
 .al-card.off { opacity: .55; border-left-color: var(--border); }
 .al-card.hot { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow); opacity: 1; }

@@ -59,6 +59,8 @@ export class AlignedView {
   private active: string | null;
   /** Linked items in reading order (by their first passage), for Previous/Next. */
   private order: string[] = [];
+  /** Ends the page-wide key listener. */
+  private keys = new AbortController();
 
   constructor(private root: HTMLElement, private o: AlignedOptions) {
     const linked = o.items.filter((i) => i.anchors.length);
@@ -103,9 +105,11 @@ export class AlignedView {
   private readingOrder() {
     const box = this.side.querySelector(".al-cards");
     if (!box) return;
-    const first = (c: HTMLElement) => this.o.items.find((i) => i.id === c.dataset.id)?.anchors.flatMap((a) => this.els(a))[0];
+    const before = (a: HTMLElement, b: HTMLElement) => a !== b && !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    // The earliest passage, as the layout places the card; one whose passages aren't in the text goes first, as it does there.
+    const first = (c: HTMLElement) => this.o.items.find((i) => i.id === c.dataset.id)?.anchors.flatMap((a) => this.els(a)).reduce<HTMLElement | undefined>((m, e) => (!m || before(e, m) ? e : m), undefined);
     const cards = [...box.querySelectorAll<HTMLElement>(":scope > .al-card")].map((c) => ({ c, el: first(c) }));
-    cards.sort((a, b) => (!a.el || !b.el ? (a.el ? -1 : b.el ? 1 : 0) : a.el === b.el ? 0 : a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+    cards.sort((a, b) => (!a.el || !b.el ? (a.el ? 1 : b.el ? -1 : 0) : a.el === b.el ? 0 : before(a.el, b.el) ? -1 : 1));
     box.append(...cards.map((x) => x.c));
   }
 
@@ -217,7 +221,7 @@ export class AlignedView {
     });
     // j/k and Esc work anywhere on the page while this view is shown, not only with focus inside it. The listener goes
     // away with the view (the step replaces it on every redraw).
-    const keys = new AbortController();
+    const keys = this.keys;
     viewKeys.get(this.root)?.abort(); // a view drawn again into the same element
     viewKeys.set(this.root, keys);
     document.addEventListener("keydown", (e) => {
@@ -241,6 +245,13 @@ export class AlignedView {
       const b = (e.target as HTMLElement).closest<HTMLElement>("[data-act]");
       if (b) this.o.onBar(b.dataset.act!);
     });
+  }
+
+  /** Stop listening and laying out: the step is about to replace the view. */
+  destroy() {
+    this.keys.abort();
+    this.resize?.disconnect();
+    cancelAnimationFrame(this.frame);
   }
 
   /** Does the item refer to this element, or to something that contains it? */
