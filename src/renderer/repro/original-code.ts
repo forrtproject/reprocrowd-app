@@ -11,7 +11,9 @@ const CLAIM_LABELS: Record<ClaimStatus, string> = {
 const PACKAGE_LABELS: Record<PackageStatus, string> = {
   reproduced_original: "Reproduced (unmodified author code)",
   reproduced_with_technical_adaptations: "Reproduced (technical adaptations only)",
-  reproduced_with_code_corrections: "Reproduced (code corrections or translations)",
+  reproduced_with_translation: "Reproduced (approved translation of the authors' code)",
+  reproduced_with_approved_changes: "Reproduced (with approved changes that may affect results)",
+  reproduced_with_translation_and_approved_changes: "Reproduced (approved translation, and approved changes that may affect results)",
   partial_reproduction: "Partially reproduced",
   blocked: "Blocked",
   failed_reproduction: "Did not reproduce",
@@ -21,8 +23,9 @@ const PACKAGE_LABELS: Record<PackageStatus, string> = {
 const PROVENANCE_LABELS: Record<ProvenanceClass, string> = {
   unmodified_author_code: "Unmodified author code",
   technical_adaptation: "Technical adaptation",
-  code_correction: "Code correction",
-  translated: "Translated script",
+  approved_change: "Approved change that may affect results",
+  translated: "Approved translation",
+  translated_with_approved_change: "Approved translation with an approved change that may affect results",
   reconstructed: "Reconstructed",
 };
 const BLOCKER_LABELS: Record<string, string> = {
@@ -95,7 +98,8 @@ export function claimCountsHtml(counts: ClaimCounts) {
     `<div><dt>${esc(claimLabel(status))}</dt><dd>${counts[status] ?? 0}</dd></div>`).join("")}</dl>`;
 }
 export function verdictBadge(status: PackageStatus) {
-  const tone = ["reproduced_original", "reproduced_with_technical_adaptations", "reproduced_with_code_corrections"].includes(status) ? "ok-badge" : "warn-badge";
+  const tone = ["reproduced_original", "reproduced_with_technical_adaptations", "reproduced_with_translation", "reproduced_with_approved_changes",
+    "reproduced_with_translation_and_approved_changes"].includes(status) ? "ok-badge" : "warn-badge";
   return `<span class="badge ${tone}">${esc(PACKAGE_LABELS[status] ?? status)}</span>`;
 }
 export function blockersHtml(blockers: Blocker[]) {

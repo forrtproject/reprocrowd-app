@@ -417,7 +417,7 @@ export interface DescriptiveBudgets { paper: number; code: number; script: numbe
 export interface DescriptiveRequest extends InterpretationRequest { paper_budget?: number; code_budget?: number }
 export interface DescriptiveView { descriptive: DescriptiveSummary; stale: boolean; stale_reason: string | null; in_report: boolean }
 
-export type ProvenanceClass = "unmodified_author_code" | "technical_adaptation" | "code_correction" | "translated" | "reconstructed";
+export type ProvenanceClass = "unmodified_author_code" | "technical_adaptation" | "approved_change" | "translated" | "translated_with_approved_change" | "reconstructed";
 export type BlockerCode = "no_author_code" | "unsupported_language" | "missing_runtime" | "missing_dependency" | "missing_input" |
   "private_data" | "license_restricted" | "entrypoint_failed" | "inaccessible_output" | "isolation_unavailable" |
   "rds_requires_sandbox" | "unverified_extraction" | "not_computed_by_code";
@@ -606,7 +606,8 @@ export interface FigureAttestation {
 }
 export type ClaimStatus = "verified" | "verified_within_rounding" | "different_specification" | "unverifiable_blocked" | "failed_verification";
 export type ClaimCounts = Record<ClaimStatus, number>;
-export type PackageStatus = "reproduced_original" | "reproduced_with_technical_adaptations" | "reproduced_with_code_corrections" | "partial_reproduction" |
+export type PackageStatus = "reproduced_original" | "reproduced_with_technical_adaptations" | "reproduced_with_translation" | "reproduced_with_approved_changes" |
+  "reproduced_with_translation_and_approved_changes" | "partial_reproduction" |
   "blocked" | "failed_reproduction" | "inconclusive" | "stale_or_invalid";
 export interface ClaimVerdict {
   target_id: string;
@@ -630,12 +631,12 @@ export interface ClaimVerdict {
 }
 export interface PackageVerdict {
   schema_version: "1.0";
-  policy: "reprocrowd-verdict/1";
+  policy: "reprocrowd-verdict/2";
   track: "original_code";
   package_status: PackageStatus;
   reason: string;
   basis: {
-    policy: "reprocrowd-verdict/1";
+    policy: "reprocrowd-verdict/2";
     compare_policy: string;
     results_schema_sha256: string | null;
     target_set_sha256: string | null;
@@ -662,7 +663,7 @@ export interface ProvisionalClaim extends ClaimVerdict { confirmation: Confirmat
 /** provisional.json / GET …/verdict/provisional: preliminary, machine-confirmed; never certified. */
 export interface ProvisionalVerdict {
   schema_version: "1.0";
-  policy: "reprocrowd-provisional/1";
+  policy: "reprocrowd-provisional/2";
   track: "original_code";
   package_status: PackageStatus;
   reason: string;
