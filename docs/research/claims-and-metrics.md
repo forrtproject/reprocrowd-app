@@ -4,7 +4,7 @@ These are research notes, not policy. They cover the parts of #110 and #97 that 
 
 ## #110 Published approaches to quantity and claim extraction
 
-ReproCrowd's target extraction (`extractor.py`, prompts in `prompts/`) asks an LLM to propose reported results with their printed values and sentence references. People then review the targets. Precision handling (`numbers.py`) and comparison (`compare.py`) are deterministic. An outside method would therefore fit as a *candidate generator or cross-check* for targets, not as a replacement for review.
+ReproCrowd's target extraction (`curation.py` with `prompts/targets.md`) asks an LLM to propose reported results with their printed values and sentence references. People then review the targets. Precision handling (`numbers.py`) and comparison (`compare.py`) are deterministic. An outside method would therefore fit as a *candidate generator or cross-check* for targets, not as a replacement for review.
 
 All ten DOIs in the issue resolve (Crossref or DataCite, checked 18 December 2026). Performance figures are as the abstracts state them (via OpenAlex), on each paper's own data.
 
@@ -27,7 +27,7 @@ All ten DOIs in the issue resolve (Crossref or DataCite, checked 18 December 202
 
 ## #97 Heyard et al.'s reproducibility metrics
 
-Rachel Heyard and colleagues' [living table](http://rachelheyard.com/reproducibility_metrics/) lists 50 metrics from a scoping review (preregistered at [osf.io/j65wb](https://osf.io/j65wb)). The table comes from [github.com/rachelHey/reproducibility_metrics](https://github.com/rachelHey/reproducibility_metrics) (CC BY 4.0), and its data are in [`metrics_table.csv`](https://osf.io/sbcy3) on OSF. The table's own classification puts most metrics under replication with new data: 46 tagged "different data – same analysis". Only 13 are tagged "same data – same analysis", which is ReproCrowd's setting.
+Rachel Heyard and colleagues' [living table](http://rachelheyard.com/reproducibility_metrics/) lists 50 metrics from a scoping review (preregistered at [osf.io/j65wb](https://osf.io/j65wb)). The table comes from [github.com/rachelHey/reproducibility_metrics](https://github.com/rachelHey/reproducibility_metrics) (CC BY 4.0), and its data are in [`metrics_table.csv`](https://osf.io/sbcy3) on OSF. A metric can carry several tags. Most are for replication with new data: 46 of the 50 are tagged "different data – same analysis". 13 are tagged "same data – same analysis", the setting of Track A, which reruns the authors' code. 12 are tagged "same data – different analysis", closer to Track B, which recreates the analysis from the paper's methods on the published data.
 
 How the relevant metrics relate to what ReproCrowd computes now:
 
@@ -37,13 +37,13 @@ How the relevant metrics relate to what ReproCrowd computes now:
 | Mean relative effect size / percentage difference | `deviation` (% per number and table cell) in `comparison.json`, with the `threshold` setting | Already computed per result; not summarised across a paper |
 | Reproducibility scale of workflow execution (Tonkaz) | Track A run outcome and repairs, Track B recreation, verdict tiers | A similar four-level idea (fully reproduced → not reproduced), designed for bioinformatics |
 | Presence/absence of elements ensuring reproducibility; RipetaScore; RepeAT | Inputs, licences and data availability are recorded per package, but not scored | Transparency proxies; scoring them is a separate product decision |
-| Significance criterion | Not computed | Could be derived for targets that are p-values or test statistics (same side of α); it ignores magnitude, as the table notes |
+| Significance criterion | Not computed | Could be derived for targets that are p-values (same side of α). Test statistics would need degrees of freedom and test type, which targets do not record. It ignores magnitude, as the table notes |
 | Correlation between effects; Bland–Altman plot; modified Brinley plot | Not computed | Cross-result summaries of printed vs reproduced values. Most useful across many packages (pilots), not inside one report |
 | Equivalence testing, small telescopes, Bayes factors, prediction intervals, meta-analysis, sceptical p-value | Not applicable | They compare effect estimates and their uncertainty from independent studies. ReproCrowd compares printed values with recomputations on the same data |
 
-**Research recommendation.** ReproCrowd already covers the computational-reproducibility metrics that fit its setting: per-result agreement with an explicit rule, % deviation, and an ordered outcome scale. Most of the 50 metrics measure replication with new data and do not apply. Two candidates would add information without touching the deterministic verdict, if the team wants them:
+**Research recommendation.** ReproCrowd already covers the computational-reproducibility metrics that fit its two tracks: per-result agreement with an explicit rule, % deviation, and an ordered outcome scale. Most of the 50 metrics measure replication with new data and do not apply. Two candidates would add information without touching the deterministic verdict, if the team wants them:
 
 1. An across-package summary of printed vs reproduced values (correlation or Bland–Altman) for pilot or benchmark reports.
-2. A significance-agreement flag for p-value targets.
+2. A significance-agreement flag for targets that are p-values.
 
 Both are product and policy decisions. Contacting Rachel Heyard to align terminology (e.g. mapping verdict tiers onto the table's "type of reproducibility") is outreach for the team.
