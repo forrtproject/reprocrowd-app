@@ -41,7 +41,7 @@ export class CodegenStep implements Step {
   }
 
   private async loadAttempts() {
-    this.attempts = await pkg.attempts().catch(() => undefined);
+    this.attempts = await pkg.attempts().catch(() => this.attempts);  // keep the last known stage
   }
 
   private async loadFiles() {
@@ -89,7 +89,7 @@ export class CodegenStep implements Step {
             </div>
             <p class="hint">${unsupported ? "This profile does not support editing-only mode (re-apply its preset in Settings → Backend if it is an older profile). With execution enabled, the agent can edit files and run commands." : profile ? `When unticked: ${RESTRICTION_LABELS[profile.exec_restriction] ?? profile.exec_restriction}.` : ""}${profile?.available === false ? " Executable not found; install it or update the command in Settings → Backend." : ""}</p>
             ${stageHtml(this.attempts)}
-            ${this.attempts?.stage === "first" ? `<label class="inline" title="Turning blinding off lets the agent read the expected values; the attempt is then recorded as not blinded."><input type="checkbox" id="rp-blind" ${this.blind ? "checked" : ""} ${running ? "disabled" : ""} /> Withhold the expected values (blinded first attempt)</label>` : `<div class="form-row"><button id="rp-revision" type="button" ${running ? "disabled" : ""}>Record revision rationale…</button></div>${summaryHtml(this.attempts?.summary)}`}
+            ${!this.attempts ? "" : this.attempts.stage === "first" ? `<label class="inline" title="Turning blinding off lets the agent read the expected values; the attempt is then recorded as not blinded."><input type="checkbox" id="rp-blind" ${this.blind ? "checked" : ""} ${running ? "disabled" : ""} /> Withhold the expected values (blinded first attempt)</label>` : `<div class="form-row"><button id="rp-revision" type="button" ${running ? "disabled" : ""}>Record revision rationale…</button></div>${summaryHtml(this.attempts?.summary)}`}
             ${this.models?.needsLogin?.includes(cliOf(profile?.argv) as LlmModel["cli"]) ? `<p class="hint warn-inline">${esc(CLI_LABELS[cliOf(profile?.argv)] ?? cliOf(profile?.argv))} is installed but not signed in. <button id="rp-login" type="button">Log in…</button> <button id="rp-login-check" type="button">Check again</button></p>` : ""}
             ${unsupported && !st.allowExec ? `<button id="rp-allow-exec" type="button">Allow running the analysis</button>` : ""}
             <div class="form-row"><button id="rp-prompt" ${ready ? "" : "disabled"}>Show prompt</button></div>
@@ -139,7 +139,7 @@ export class CodegenStep implements Step {
     body.querySelector("#rp-login")?.addEventListener("click", () => host.cliLogin(cliOf(this.profiles.find((p) => p.name === prof.value)?.argv)).then((m) => this.w.setStatus(m), (e) => this.w.setStatus((e as Error).message, "error")));
     body.querySelector<HTMLInputElement>("#rp-blind")?.addEventListener("change", (e) => { this.blind = (e.target as HTMLInputElement).checked; });
     body.querySelector("#rp-revision")?.addEventListener("click", async () => {
-      if (await openRevisionDialog()) {
+      if (await openRevisionDialog(this.attempts)) {
         await this.loadAttempts();
         this.w.render();
       }

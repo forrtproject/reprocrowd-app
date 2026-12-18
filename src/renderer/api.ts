@@ -222,6 +222,7 @@ export const pkg = {
   /** Track B: the blinded first attempt and the informed revisions. */
   attempts: () => pkg.get<AttemptsView>("/attempts"),
   openRevision: (rationale: string, changes: RevisionChange[]) => pkg.post("/attempts", { rationale, changes }),
+  setRationale: (attempt: number, rationale: string, changes: RevisionChange[]) => pkg.put(`/attempts/${attempt}/rationale`, { rationale, changes }),
 };
 
 export const host = {
