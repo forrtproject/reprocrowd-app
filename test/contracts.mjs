@@ -350,3 +350,12 @@ for (const sandbox of [true, false]) {
   assert.doesNotMatch(body.innerHTML, /Other creator/);
   assert.match(body.innerHTML, /This ZIP is already/);
 }
+// ORCID iDs: the renderer checks the check digit as the backend does (#184)
+{
+  const { orcidProblem, orcidCanonical } = await load('src/renderer/util.ts');
+  assert.equal(orcidProblem('0000-0002-1825-0097'), null);
+  assert.equal(orcidProblem('https://orcid.org/0000-0002-1694-233x'), null);
+  assert.equal(orcidCanonical('https://orcid.org/0000-0002-1694-233x'), '0000-0002-1694-233X');
+  assert.match(orcidProblem('0000-0002-1825-0098'), /check digit/);
+  assert.match(orcidProblem('1234'), /isn't an ORCID iD/);
+}

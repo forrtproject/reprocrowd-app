@@ -192,8 +192,9 @@
               "enum": [
                 "unmodified_author_code",
                 "technical_adaptation",
-                "code_correction",
+                "approved_change",
                 "translated",
+                "translated_with_approved_change",
                 "reconstructed"
               ],
               "type": "string"
@@ -414,8 +415,8 @@
       "description": "What the verdict was computed from. A verdict whose basis no longer matches the package is out of date.",
       "properties": {
         "policy": {
-          "const": "reprocrowd-verdict/1",
-          "default": "reprocrowd-verdict/1",
+          "const": "reprocrowd-verdict/2",
+          "default": "reprocrowd-verdict/2",
           "title": "Policy",
           "type": "string"
         },
@@ -519,8 +520,8 @@
       "type": "string"
     },
     "policy": {
-      "const": "reprocrowd-verdict/1",
-      "default": "reprocrowd-verdict/1",
+      "const": "reprocrowd-verdict/2",
+      "default": "reprocrowd-verdict/2",
       "title": "Policy",
       "type": "string"
     },
@@ -534,7 +535,9 @@
       "enum": [
         "reproduced_original",
         "reproduced_with_technical_adaptations",
-        "reproduced_with_code_corrections",
+        "reproduced_with_translation",
+        "reproduced_with_approved_changes",
+        "reproduced_with_translation_and_approved_changes",
         "partial_reproduction",
         "blocked",
         "failed_reproduction",

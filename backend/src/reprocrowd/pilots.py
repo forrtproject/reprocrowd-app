@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import secrets
 import shutil
 import tempfile
@@ -46,7 +47,7 @@ from typing import Any, Iterator
 
 import httpx
 
-from . import __version__, identifiers, licensing, paper_export, pilot_copy, verdict
+from . import __version__, identifiers, licensing, paper_export, paper_sharing, pilot_copy, verdict
 from .config import settings
 from .database import Prepared, verify_archive_contents
 from .errors import ApiError, conflict, invalid
@@ -55,7 +56,7 @@ from .pilot_copy import ACTION_LOGIN, MAX_RUN, disclaimer, doi_tag, doi_url, RUN
 from .report import archive_path
 from .schemas.common import now
 from .schemas.manifest import GithubPilot, PilotAsset
-from .zenodo import GROUPS, _check_published_paper, _publication_zip, contents, exclusions
+from .zenodo import GROUPS, _publication_zip, contents, exclusions
 
 BODY_LIMIT = 65_000  # GitHub's issue/comment body limit is 65,536 characters
 ROW_LIMIT = 60
@@ -246,6 +247,7 @@ class Plan:
     excluded: list[str] = field(default_factory=list)
     licences: dict[str, Any] = field(default_factory=dict)  # from the archived licenses.json, not the current setting
     provisional: dict[str, Any] | None = None  # the archived preliminary verdict's summary, if a claim rests on a model's work
+    sharing: Any = None  # the submitter's declaration for a paper from a local file (paper_sharing), disclosed in the run's comment
 
     @property
     def tag(self) -> str:
@@ -254,7 +256,7 @@ class Plan:
 
 def _plan(pkg: Package, repo: str | None, exclude: list[str] | None, note: str, synthetic: bool,
           looked_up: tuple[str, dict] | None = None) -> Plan:
-    _check_published_paper(pkg)
+    sharing = paper_sharing.require(pkg, "pilot")
     p = Prepared(pkg, looked_up)  # recorded comparison (report_stale), run succeeded, archive up to date, OpenAlex record
     c = contents(pkg, p)
     ex = sorted(set(exclusions(pkg, c, exclude)))
@@ -266,7 +268,7 @@ def _plan(pkg: Package, repo: str | None, exclude: list[str] | None, note: str, 
         note = posted.note
     elif note:
         paper_export.VerbatimCheck(pkg).check("pilot note", note, next_action="Paraphrase the note and retry.")
-    return Plan(pkg, p, repo, ex, key, p.m.reprocrowd.reproduction_id, synthetic, note)
+    return Plan(pkg, p, repo, ex, key, p.m.reprocrowd.reproduction_id, synthetic, note, sharing=sharing)
 
 
 def _build_files(plan: Plan, tmp: Path) -> None:
@@ -451,10 +453,16 @@ def _release_body(plan: Plan, assets: list[Asset]) -> str:
                  f"{_evidence_line(plan)}\n{_assets_table(assets)}\n\n{_licence_lines(plan)}\n\n{release_mark(plan.tag)}\n")
 
 
+def _md_text(text: str) -> str:
+    """Text the submitter wrote (such as the version of their paper file), as literal Markdown on one line."""
+    return re.sub(r"([\\`*_{}\[\]()<>#+!|~$&])", r"\\\1", " ".join(text.split()))
+
+
 def _comment_body(plan: Plan, rec: GithubPilot) -> str:
     s = _summary(plan)
     policy = f" Policy `{s['policy']}`, rounding `{plan.p.cmp.rounding_mode}`." if plan.p.cmp else ""
     note = f"\n**Submitter's note:** {' '.join(plan.note.split())[:2000]}\n" if plan.note else ""
+    note += f"\n**Paper source:** {_md_text(paper_sharing.disclosure(plan.sharing))}\n" if plan.sharing else ""
     return _clip(f"{run_mark(plan.reproduction_id, plan.run_key)}\n{files_mark(rec.files_repo)}\n### Run `{plan.run_key}`\n\n"
                  f"{summary_line(s)}.{policy}\n\n{_evidence_line(plan)}{note}\n"
                  f"Files: [release {rec.tag}]({rec.files_url}) in {rec.files_repo}. This repository's Action checks them, copies them "
@@ -479,7 +487,7 @@ def _issue_body(plan: Plan) -> str:
 
 def preview(pkg: Package, repo: str | None, exclude: list[str] | None, note: str, synthetic: bool) -> dict[str, Any]:
     """What a submission would send; contacts no GitHub endpoint."""
-    _check_published_paper(pkg)
+    paper_sharing.require(pkg, "pilot")
     Prepared(pkg, local_only=True)
     looked_up = Prepared.lookup(pkg)
     with pkg.locked(), tempfile.TemporaryDirectory() as tmp:
@@ -505,7 +513,7 @@ def _save(pkg: Package, rec: GithubPilot) -> GithubPilot:
 def submit(pkg: Package, *, token: str | None, repo: str | None, exclude: list[str] | None, note: str, synthetic: bool) -> GithubPilot:
     gh = GitHub(token)
     with tempfile.TemporaryDirectory() as tmp:
-        _check_published_paper(pkg)  # local refusals first, then OpenAlex (before the lock)
+        paper_sharing.require(pkg, "pilot")  # local refusals first, then OpenAlex (before the lock)
         Prepared(pkg, local_only=True)
         looked_up = Prepared.lookup(pkg)
         with pkg.locked():  # checked and copied out together: the files sent are those of the archive that was checked

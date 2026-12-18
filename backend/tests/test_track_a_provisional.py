@@ -236,7 +236,7 @@ def test_the_preliminary_layer_counts_what_a_model_did_and_says_so(confined, pkg
     assert v["package_status"] == "partial_reproduction", (v["reason"], [(c["target_id"], c["reason"]) for c in v["claims"]])  # only T003, a person's mapping, is checked officially
     assert [claim(v, t)["blocker_code"] for t in ("T001", "T002", "T004", "T005")] == ["unconfirmed_mapping", "unconfirmed_mapping", "no_mapping", "unconfirmed_mapping"]
     p = confined.get(url + "/verdict/provisional").json()
-    assert (p["policy"], p["official_status"], p["package_status"]) == ("reprocrowd-provisional/1", "partial_reproduction", "failed_reproduction")
+    assert (p["policy"], p["official_status"], p["package_status"]) == ("reprocrowd-provisional/2", "partial_reproduction", "failed_reproduction")
     assert p["counts"] == {"verified": 3, "verified_within_rounding": 0, "different_specification": 0, "unverifiable_blocked": 1, "failed_verification": 1}
     got = {c["target_id"]: (c["status"], c["confirmation"]) for c in p["claims"]}
     assert got == {"T001": ("verified", "machine"), "T002": ("failed_verification", "machine"), "T003": ("verified", "person"),
@@ -309,7 +309,7 @@ def test_a_blocker_the_backend_found_is_nobodys_confirmation():
     t = Target.model_validate({"id": "T001", **target()})
     for s, records, who in ((OriginalCodeSpec.model_validate(spec(mappings=[mapping(author="llm")])), {"E01": blocked}, None),
                             (declared, {"E01": blocked.model_copy(update={"status": "succeeded", "blocker_code": None})}, "person")):
-        c = verdict._Context(None, s, None, object(), None, records, {}, {}, {}, [], set(), {}, True)
+        c = verdict._Context(None, s, None, object(), None, records, {}, {}, {}, [], set(), set(), {}, machine=True)
         v, d, (confirmation, counted) = verdict._claim(c, t, None)
         assert (v.blocker_code, d.tier, confirmation, counted) == ("missing_input", 2, who, None)
 
@@ -363,12 +363,12 @@ def test_the_preliminary_layer_is_archived_and_labelled(confined, pkg_a, tmp_pat
     # the pilots repository's Action checks it against verdict.json and labels the run
     summary, _ = pilot_copy._from_zip(zipped)
     assert summary["verdict"]["package_status"] == "partial_reproduction"
-    assert summary["provisional"] == {"policy": "reprocrowd-provisional/1", "package_status": "failed_reproduction", "total": 5,
+    assert summary["provisional"] == {"policy": "reprocrowd-provisional/2", "package_status": "failed_reproduction", "total": 5,
                                       "counts": {"verified": 3, "verified_within_rounding": 0, "different_specification": 0,
                                                  "unverifiable_blocked": 1, "failed_verification": 1},
                                       "machine_confirmed": 4, "person_confirmed": 1}
     line = pilot_copy.summary_line(summary)
-    assert "verdict **partial_reproduction**" in line and "Preliminary, machine-confirmed — not reviewed by a person:** **failed_reproduction**" in line
+    assert "verdict **partially reproduced** (`partial_reproduction`)" in line and "Preliminary, machine-confirmed — not reviewed by a person:** **did not reproduce** (`failed_reproduction`)" in line
     assert "4 of 5 rest on a model's unconfirmed" in line
     one = summary | {"provisional": summary["provisional"] | {"machine_confirmed": 1}}
     assert "1 of 5 rests on a model's unconfirmed" in pilot_copy.summary_line(one)

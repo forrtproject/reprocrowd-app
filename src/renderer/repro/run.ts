@@ -207,7 +207,9 @@ export class RunStep implements Step {
         <ul class="original-findings">
           <li><b>Reproduced (unmodified author code):</b> all targets verified from unmodified author scripts, sandboxed, and identical across 2 independent runs.</li>
           <li><b>Reproduced (technical adaptations only):</b> only auto-approved technical adaptations (paths, encoding, non-interactive calls, output folders).</li>
-          <li><b>Reproduced (code corrections or translations):</b> includes human-approved dependency workarounds, bug fixes, or translated scripts, all disclosed in <code>REPRODUCTION-NOTES.txt</code>.</li>
+          <li><b>Reproduced (approved translation of the authors' code):</b> a person approved a translated script (a Stata script ported to R, say); no approved change that may affect results.</li>
+          <li><b>Reproduced (with approved changes that may affect results):</b> a person approved changes such as a replacement for a package that no longer exists or a bug fix. A change does not show that the authors made an error.</li>
+          <li><b>Reproduced (approved translation, and approved changes that may affect results):</b> both, on different targets or on the same target. All are disclosed in <code>REPRODUCTION-NOTES.txt</code>.</li>
           <li><b>Blocked / Failed / Inconclusive:</b> any missing runtime, unapproved change, unconfined run, or numeric mismatch fails closed.</li>
         </ul>`);
     });

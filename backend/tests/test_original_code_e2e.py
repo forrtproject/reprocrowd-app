@@ -443,10 +443,12 @@ def test_path_patch_gives_compat(confined, pkg_a, tmp_path):
 
 def test_semantic_patch_is_verified_as_a_documented_fix(confined, pkg_a, tmp_path):
     url, v = patched(confined, pkg_a, tmp_path, "bugfix", "pass")
-    assert (v["package_status"], claim(v)["status"], claim(v)["provenance"]) == ("reproduced_with_code_corrections", "verified", "code_correction")
+    assert (v["package_status"], claim(v)["status"], claim(v)["provenance"]) == ("reproduced_with_approved_changes", "verified", "approved_change")
     r = report(confined, url)
-    assert r["package_status"] == "reproduced_with_code_corrections"
-    assert "Reproduced (code corrections or translations)" in pkg_a.path("report.html").read_text() and confined.put(url + "/archive").status_code == 201
+    assert r["package_status"] == "reproduced_with_approved_changes"
+    html = pkg_a.path("report.html").read_text()
+    assert "Reproduced (with approved changes that may affect results)" in html and "correction" not in html.lower()
+    assert confined.put(url + "/archive").status_code == 201
 
 
 def test_semantic_patch_with_a_wrong_number_fails(confined, pkg_a, tmp_path):
@@ -455,7 +457,7 @@ def test_semantic_patch_with_a_wrong_number_fails(confined, pkg_a, tmp_path):
     approve(confined, url, propose((confined, url + "/repairs", names, pkg_a), "a.py", (1, "x = 2"), category="bugfix"))
     run_job(confined, pkg_a, url, runs=2)
     v = verdict_of(confined, url)
-    assert (v["package_status"], claim(v)["status"], claim(v)["provenance"]) == ("failed_reproduction", "failed_verification", "code_correction")
+    assert (v["package_status"], claim(v)["status"], claim(v)["provenance"]) == ("failed_reproduction", "failed_verification", "approved_change")
 
 
 def test_other_specification_rules_hold_for_patched_code(confined, pkg_a, tmp_path):
@@ -471,7 +473,7 @@ def test_other_specification_rules_hold_for_patched_code(confined, pkg_a, tmp_pa
 @pytest.mark.parametrize("category", ["estimator_change", "data_filter_change"])
 def test_estimator_and_data_filter_patches_stay_different_specification(confined, pkg_a, tmp_path, category):
     _, v = patched(confined, pkg_a, tmp_path, category, "pass")
-    assert (v["package_status"], claim(v)["status"], claim(v)["provenance"]) == ("inconclusive", "different_specification", "code_correction")
+    assert (v["package_status"], claim(v)["status"], claim(v)["provenance"]) == ("inconclusive", "different_specification", "approved_change")
 
 
 # ---------- figures ----------
@@ -851,7 +853,7 @@ def test_pilot_is_submitted_and_copied(gh, confined, published):  # noqa: F811
     assert pilot["track"] == "original_code" and pilot["verdict"]["package_status"] == "failed_reproduction" and "authors' own code" in pilot["statement"]
     assert "is copied" in gh.run_action()[0]
     notes = gh.releases[REPO][0]["body"]
-    assert "verdict **failed_reproduction**" in notes and "Exploratory comparison" in notes and "0 of 1 match" in notes
+    assert "verdict **did not reproduce** (`failed_reproduction`)" in notes and "Exploratory comparison" in notes and "0 of 1 match" in notes
     assert "running the authors' own code" in notes and "recreating the analysis" not in notes
     assert "failed_reproduction" in gh.issues[0]["body"] and "Track: original_code" in gh.issues[0]["body"]
     from reprocrowd import pilots
@@ -861,15 +863,15 @@ def test_pilot_is_submitted_and_copied(gh, confined, published):  # noqa: F811
 def test_a_machine_confirmed_run_is_submitted_labelled_as_such(gh, confined, published):  # noqa: F811
     pkg, url = published(author="llm")
     pv = confined.post(url + "/pilots:preview", json={}).json()
-    assert "verdict **inconclusive**" in pv["summary"] and "provisional.json" in {a["name"] for a in pv["assets"]}
-    assert "**Preliminary, machine-confirmed — not reviewed by a person:** **reproduced_original**" in pv["summary"]
+    assert "verdict **inconclusive** (`inconclusive`)" in pv["summary"] and "provisional.json" in {a["name"] for a in pv["assets"]}
+    assert "**Preliminary, machine-confirmed — not reviewed by a person:** **reproduced with the authors' unmodified code** (`reproduced_original`)" in pv["summary"]
     rec = confined.post(url + "/pilots", json={"github_token": TOKEN}).json()
     pilot = json.loads(gh.blob(FORK, rec["tag"], "pilot.json"))
     assert (pilot["verdict"]["package_status"], pilot["provisional"]["package_status"], pilot["provisional"]["machine_confirmed"]) == (
         "inconclusive", "reproduced_original", 1) and "not reviewed by a person" in pilot["provisional"]["statement"]
     assert "is copied" in gh.run_action()[0]
     notes = gh.releases[REPO][0]["body"]
-    assert "verdict **inconclusive**" in notes and "machine-confirmed — not reviewed by a person:** **reproduced_original**" in notes
+    assert "verdict **inconclusive**" in notes and "machine-confirmed — not reviewed by a person:** **reproduced with the authors' unmodified code** (`reproduced_original`)" in notes
     labels = lambda: {lb["name"] for lb in gh.issues[0]["labels"]}  # noqa: E731
     assert "machine-confirmed" in labels() and "Preliminary, machine-confirmed" in gh.issues[0]["body"]
     # a person confirms the mapping: blockers and confirmations aside, original_code.json changed, so run again
@@ -903,7 +905,7 @@ def test_pilot_of_a_run_without_results(gh, confined, tmp_path):  # noqa: F811
 
 def pilot_zip(track="original_code", v=None, comparison=True, extra=None):
     statuses = ("verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification")
-    v = {"policy": "reprocrowd-verdict/1", "track": "original_code", "package_status": "reproduced_original", "total_targets": 1, "confined": True,
+    v = {"policy": "reprocrowd-verdict/2", "track": "original_code", "package_status": "reproduced_original", "total_targets": 1, "confined": True,
          "claim_determinism_status": "identical", "counts": {s: int(s == "verified") for s in statuses},
          "basis": {"run": "j1"}, "claims": [{"status": "verified", "provenance": "unmodified_author_code"}]} | (v or {})
     v["claims"] = [c if "target_id" in c else {"target_id": f"T{i + 1:03}", **c} for i, c in enumerate(v["claims"])]  # unless a test sets it
@@ -929,7 +931,7 @@ def test_the_action_checks_the_preliminary_verdict_against_the_official_one():
     official = {"package_status": "inconclusive", "reason": "No target could be verified.", "counts": {s: int(s == "unverifiable_blocked") for s in statuses},
                 "basis": {"run": "j1"},
                 "claims": [{"target_id": "T001", "status": "unverifiable_blocked", "blocker_code": "unconfirmed_mapping", "provenance": "unmodified_author_code"}]}
-    prov = {"policy": "reprocrowd-provisional/1", "track": "original_code", "package_status": "reproduced_original", "official_status": "inconclusive",
+    prov = {"policy": "reprocrowd-provisional/2", "track": "original_code", "package_status": "reproduced_original", "official_status": "inconclusive",
             "basis": {"run": "j1"}, "total_targets": 1, "counts": {s: int(s == "verified") for s in statuses}, "machine_confirmed": 1, "person_confirmed": 0,
             "claims": [{"target_id": "T001", "status": "verified", "provenance": "unmodified_author_code", "confirmation": "machine"}]}
     s, _ = _from_zip(pilot_zip(v=official, extra={"provisional.json": prov}))
@@ -944,7 +946,7 @@ def test_the_action_checks_the_preliminary_verdict_against_the_official_one():
     for bad in ({"policy": "reprocrowd-provisional/9"}, {"official_status": "blocked"}, {"basis": {"run": "j2"}}, {"machine_confirmed": 0},
                 {"person_confirmed": 1}, {"package_status": "partial_reproduction"}, {"counts": official["counts"]},
                 {"claims": [prov["claims"][0] | {"target_id": "T002"}]}, {"claims": [prov["claims"][0] | {"confirmation": "model"}]},
-                {"claims": [prov["claims"][0] | {"provenance": "code_correction"}]}):  # a fact of the run, not the model's to decide
+                {"claims": [prov["claims"][0] | {"provenance": "approved_change"}]}):  # a fact of the run, not the model's to decide
         with pytest.raises(Refused, match="provisional"):
             _from_zip(pilot_zip(v=official, extra={"provisional.json": prov | bad}))
     # an unmapped target that a suggested blocker covers: blocked by it, labelled machine; the suggestion must be a code
@@ -969,7 +971,7 @@ def verdict_pair(official, preliminary, status, preliminary_status, reason=""):
     def counts(claims):
         return {s: sum(c["status"] == s for c in claims) for s in STATUSES}
     v = {"package_status": status, "reason": reason, "total_targets": len(official), "counts": counts(official), "claims": official}
-    p = {"policy": "reprocrowd-provisional/1", "track": "original_code", "package_status": preliminary_status, "official_status": status,
+    p = {"policy": "reprocrowd-provisional/2", "track": "original_code", "package_status": preliminary_status, "official_status": status,
          "basis": {"run": "j1"}, "total_targets": len(preliminary), "counts": counts(preliminary), "claims": preliminary,
          "machine_confirmed": sum(c.get("confirmation") == "machine" for c in preliminary),
          "person_confirmed": sum(c.get("confirmation") == "person" for c in preliminary)}
@@ -1064,7 +1066,7 @@ def test_the_actions_package_rules_are_the_apps():
 
     from reprocrowd import pilot_copy, verdict
     from reprocrowd.schemas.original_code import BlockerCode
-    provenances = ("unmodified_author_code", "technical_adaptation", "code_correction", "translated", "reconstructed")
+    provenances = ("unmodified_author_code", "technical_adaptation", "approved_change", "translated", "translated_with_approved_change", "reconstructed")
     for n in (1, 2):
         for claims in itertools.product(itertools.product(STATUSES, provenances), repeat=n):
             for confined, determinism in itertools.product((True, False), ("identical", "different")):
@@ -1074,7 +1076,8 @@ def test_the_actions_package_rules_are_the_apps():
                     different=sum(s == "different_specification" for s, _ in claims), unverifiable=sum(s == "unverifiable_blocked" for s, _ in claims),
                     failed=sum(s == "failed_verification" for s, _ in claims), confined=confined, determinism=determinism,
                     compat="technical_adaptation" in good, other_provenance=any(p == "reconstructed" for p in good),
-                    documented=any(p in ("code_correction", "translated") for p in good)))
+                    translated=any(p in ("translated", "translated_with_approved_change") for p in good),
+                    changed=any(p in ("approved_change", "translated_with_approved_change") for p in good)))
                 v = {"claims": [{"status": s, "provenance": p} for s, p in claims], "counts": {s: sum(c == s for c, _ in claims) for s in STATUSES}}
                 assert pilot_copy._implied(v, {"confined": confined, "claim_determinism_status": determinism}) == status, (claims, confined, determinism)
     assert verdict.decide_package(verdict.PackageFacts(total=1, unverifiable=1)) == ("inconclusive", pilot_copy.NO_TARGET_VERIFIED)
@@ -1094,10 +1097,33 @@ def test_the_action_reads_track_and_verdict_from_the_zip():
         s, _ = _from_zip(pilot_zip(track))
         assert set(s) == {"match", "within", "numeric", "threshold", "rounding", "policy"} and DISCLAIMER in _release_body(pilot, s | {"version": 1}, code, "alice", 1, [])
     assert disclaimer("recreation") == disclaimer(None) == DISCLAIMER
-    for provenance, status in (("code_correction", "reproduced_with_code_corrections"), ("translated", "reproduced_with_code_corrections"),
+    for provenance, status in (("approved_change", "reproduced_with_approved_changes"), ("translated", "reproduced_with_translation"),
+                               ("translated_with_approved_change", "reproduced_with_translation_and_approved_changes"),
                                ("technical_adaptation", "reproduced_with_technical_adaptations"), ("unmodified_author_code", "reproduced_original")):
         s, _ = _from_zip(pilot_zip(v={"package_status": status, "claims": [{"status": "verified", "provenance": provenance}]}))
-        assert s["verdict"]["package_status"] == status and f"verdict **{status}**" in summary_line(s)
+        assert s["verdict"]["package_status"] == status and f"(`{status}`)" in summary_line(s) and "correction" not in summary_line(s)
+    # a translation on one claim and an approved change on another: both facts
+    mixed = {"package_status": "reproduced_with_translation_and_approved_changes", "total_targets": 2,
+             "counts": {"verified": 2, "verified_within_rounding": 0, "different_specification": 0, "unverifiable_blocked": 0, "failed_verification": 0},
+             "claims": [{"status": "verified", "provenance": "translated"}, {"status": "verified", "provenance": "approved_change"}]}
+    s, _ = _from_zip(pilot_zip(v=mixed))
+    assert "approved translation and approved changes that may affect results" in summary_line(s)
+    for status in ("reproduced_with_translation", "reproduced_with_approved_changes"):  # either alone hides the other fact
+        with pytest.raises(Refused):
+            _from_zip(pilot_zip(v=mixed | {"package_status": status}))
+    # a ZIP of an earlier app version, whose status didn't tell a translation from a change: regenerate
+    with pytest.raises(Refused, match="regenerate the report"):
+        _from_zip(pilot_zip(v={"policy": "reprocrowd-verdict/1", "package_status": "reproduced_with_code_corrections",
+                               "claims": [{"status": "verified", "provenance": "translated"}]}))
+    with pytest.raises(Refused, match="regenerate the report"):  # a provisional.json of the earlier policy next to a current verdict
+        _from_zip(pilot_zip(v=mixed, extra={"provisional.json": {"policy": "reprocrowd-provisional/1"}}))
+    for policy in ([], {}, 1):  # an unhashable or odd policy is refused, never a crash of the Action
+        with pytest.raises(Refused):
+            _from_zip(pilot_zip(v=mixed | {"policy": policy}))
+    # runs copied under that policy keep their notes; the table of runs says their status doesn't tell the two apart
+    old = {"verdict": {"policy": "reprocrowd-verdict/1", "package_status": "reproduced_with_code_corrections", "total": 1,
+                       "counts": {"verified": 1, "verified_within_rounding": 0, "different_specification": 0, "unverifiable_blocked": 0, "failed_verification": 0}}}
+    assert "doesn't tell them apart" in summary_line(old) and "(`reproduced_with_code_corrections`)" in summary_line(old)
     claims = {"verified": 0, "verified_within_rounding": 0, "different_specification": 0, "unverifiable_blocked": 1, "failed_verification": 0}
     blocked = {"package_status": "blocked", "counts": claims, "claims": [{"status": "unverifiable_blocked", "blocker_code": "private_data"}], "confined": None,
                "claim_determinism_status": None}
@@ -1105,14 +1131,18 @@ def test_the_action_reads_track_and_verdict_from_the_zip():
     assert s["verdict"]["package_status"] == "blocked" and "no results" in summary_line(s)
     for bad in ({"v": {"policy": None}}, {"comparison": False}, {"track": "recreation", "comparison": False}, {"v": {"confined": False}}, {"v": {"claim_determinism_status": None}},
                 {"v": {"total_targets": 2}}, {"v": {"counts": {"verified": 1}}}, {"v": {"package_status": "certified"}}, {"v": {"package_status": "blocked"}},
-                {"v": {"claims": [{"status": "verified", "provenance": "code_correction"}]}}, {"v": {"claims": [{"status": "verified", "provenance": "translated"}]}},
-                {"v": {"package_status": "reproduced_with_code_corrections"}}, {"v": {"package_status": "reproduced_with_code_corrections", "confined": False, "claims": [{"status": "verified", "provenance": "translated"}]}},
-                {"v": {"package_status": "reproduced_with_code_corrections", "claim_determinism_status": "different", "claims": [{"status": "verified", "provenance": "translated"}]}},
-                {"v": {"package_status": "reproduced_with_code_corrections", "claims": [{"status": "verified", "provenance": "reconstructed"}]}},
-                {"v": {"package_status": "reproduced_with_code_corrections", "claims": [{"status": "verified", "provenance": ["translated"]}]}},
+                {"v": {"claims": [{"status": "verified", "provenance": "approved_change"}]}}, {"v": {"claims": [{"status": "verified", "provenance": "translated"}]}},
+                {"v": {"package_status": "reproduced_with_translation"}}, {"v": {"package_status": "reproduced_with_translation", "confined": False, "claims": [{"status": "verified", "provenance": "translated"}]}},
+                {"v": {"package_status": "reproduced_with_translation", "claim_determinism_status": "different", "claims": [{"status": "verified", "provenance": "translated"}]}},
+                {"v": {"package_status": "reproduced_with_approved_changes", "claims": [{"status": "verified", "provenance": "reconstructed"}]}},
+                {"v": {"package_status": "reproduced_with_translation", "claims": [{"status": "verified", "provenance": ["translated"]}]}},
                 {"v": {"package_status": "reproduced_with_technical_adaptations", "claims": [{"status": "verified", "provenance": "translated"}]}},
-                {"v": {"package_status": "reproduced_with_technical_adaptations", "claims": [{"status": "verified", "provenance": "code_correction"}]}},
-                {"v": {"package_status": "reproduced_with_code_corrections", "claims": [{"status": "verified", "provenance": "technical_adaptation"}]}}, {"v": {"claims": [{"status": "verified", "provenance": "technical_adaptation"}]}},
+                {"v": {"package_status": "reproduced_with_technical_adaptations", "claims": [{"status": "verified", "provenance": "approved_change"}]}},
+                {"v": {"package_status": "reproduced_with_translation", "claims": [{"status": "verified", "provenance": "translated_with_approved_change"}]}},
+                {"v": {"package_status": "reproduced_with_approved_changes", "claims": [{"status": "verified", "provenance": "translated"}]}},
+                {"v": {"package_status": "reproduced_with_approved_changes", "claims": [{"status": "verified", "provenance": "code_correction"}]}},  # a run record's old name, never a claim's
+                {"v": {"package_status": "reproduced_with_code_corrections", "claims": [{"status": "verified", "provenance": "translated"}]}},
+                {"v": {"package_status": "reproduced_with_approved_changes", "claims": [{"status": "verified", "provenance": "technical_adaptation"}]}}, {"v": {"claims": [{"status": "verified", "provenance": "technical_adaptation"}]}},
                 {"v": {"package_status": "failed_reproduction"}}, {"v": {"claims": []}}, {"v": {"policy": "reprocrowd-verdict/9"}}, {"v": blocked | {"package_status": "inconclusive"}, "comparison": False},
                 {"v": {"total_targets": True}}, {"v": {"basis": ["j1"]}}, {"v": {"basis": None}},  # loose types
                 {"v": {"claims": [{"target_id": "", "status": "verified", "provenance": "unmodified_author_code"}]}},

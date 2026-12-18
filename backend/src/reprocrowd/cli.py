@@ -204,6 +204,44 @@ def metadata_show(pkg: str):
     out(call("GET", f"/packages/{pkg}/metadata"))
 
 
+@meta.command("search")
+def metadata_search(title: str = typer.Option(..., "--title", help="sent to OpenAlex"),
+                    year: Optional[int] = typer.Option(None, "--year", help="sent to OpenAlex"),
+                    author: Optional[str] = typer.Option(None, "--author", help="not sent; only ranks the results")):
+    """Look for a paper's DOI by its title (only the title and year are sent to OpenAlex). Use one with `metadata fetch --id DOI --overwrite`."""
+    out(call("POST", "/works:search", {"title": title, "year": year, "author": author}))
+
+
+sharing_cli = typer.Typer(help="Publishing a reproduction made from your own copy of the paper (a local file).", no_args_is_help=True)
+app.add_typer(sharing_cli, name="sharing")
+
+
+@sharing_cli.command("show")
+def sharing_show(pkg: str):
+    """Whether publishing needs a declaration, the file's check against its DOI, and the declaration."""
+    out(call("GET", f"/packages/{pkg}/paper-sharing"))
+
+
+@sharing_cli.command("declare")
+def sharing_declare(pkg: str,
+                    permission: bool = typer.Option(False, "--permission", help="I have permission to share this reproduction's results"),
+                    confirm_mismatch: bool = typer.Option(False, "--confirm-mismatch", help="the file is the DOI's paper although the check disagrees"),
+                    title: Optional[str] = typer.Option(None, "--title", help="no DOI: the paper's title"),
+                    version: Optional[str] = typer.Option(None, "--version", help="which version of the paper the file is (e.g. accepted manuscript)"),
+                    author: Optional[list[str]] = typer.Option(None, "--author", help="no DOI: an author (repeatable)"),
+                    year: Optional[int] = typer.Option(None, "--year"), venue: Optional[str] = typer.Option(None, "--venue"),
+                    url: Optional[str] = typer.Option(None, "--url", help="no DOI: where the paper is available")):
+    """Declare that the reproduction's results may be shared (not the paper file, which is never uploaded)."""
+    source = {"title": title, "version": version, "authors": author or [], "year": year, "venue": venue, "url": url} if any((title, author, year, venue, url)) else None
+    out(call("PUT", f"/packages/{pkg}/paper-sharing", {"results_permission": permission, "mismatch_confirmed": confirm_mismatch, "source": source,
+                                                       **({"version": version} if version and source is None else {})}))
+
+
+@sharing_cli.command("withdraw")
+def sharing_withdraw(pkg: str):
+    call("DELETE", f"/packages/{pkg}/paper-sharing")
+
+
 # ---------- full texts ----------
 
 ft = typer.Typer(help="Full-text files.", no_args_is_help=True)
@@ -1483,11 +1521,25 @@ def zen_refresh(pkg: str, dep: str):
 
 
 @zen.command("publish")
-def zen_publish(pkg: str, dep: str, yes: bool = typer.Option(False, "--yes", help="don't ask")):
-    """Publish a draft deposit (registers the DOI; it can't be deleted afterwards)."""
+def zen_publish(pkg: str, dep: str, yes: bool = typer.Option(False, "--yes", help="don't ask"),
+                creator: Optional[str] = typer.Option(None, "--creator", help='responsible submitter, "Family, Given" (default: the draft\'s first creator)'),
+                orcid: Optional[str] = typer.Option(None, "--orcid", help="the responsible submitter's ORCID iD (required to publish)"),
+                affiliation: Optional[str] = typer.Option(None, "--affiliation", help="the responsible submitter's affiliation")):
+    """Publish a draft deposit (registers the DOI; it can't be deleted afterwards). The responsible submitter needs an ORCID iD."""
+    d = call("GET", f"/packages/{pkg}/deposits/{dep}")
+    first = (d.get("creators") or [{}])[0]
+    if orcid and not creator and not first.get("name"):
+        raise typer.BadParameter("name the responsible submitter with --creator")
+    same = not creator or creator == first.get("name")  # the draft's first creator: keep what isn't given again
+    base = {k: v for k, v in first.items() if k in ("orcid", "affiliation") and v} if same else {}
+    sub = {**base, "name": creator or first.get("name"), **({"orcid": orcid} if orcid else {}),
+           **({"affiliation": affiliation} if affiliation else {})} if orcid or creator or affiliation else None
+    who = sub or first
+    typer.echo(f"Record: {d.get('title')}\n  {d.get('url')} (reserved DOI {d.get('doi')})\n"
+               f"Responsible submitter: {who.get('name')} (ORCID iD {who.get('orcid') or 'missing'}; entered by you, not confirmed by ORCID sign-in)", err=True)
     if not yes:
         typer.confirm("Publishing registers the DOI, and the record can't be deleted afterwards. Publish?", abort=True)
-    out(call("POST", f"/packages/{pkg}/deposits/{dep}:publish", _zauth(), timeout=None))
+    out(call("POST", f"/packages/{pkg}/deposits/{dep}:publish", _zauth({"submitter": sub} if sub else None), timeout=None))
 
 
 @zen.command("discard")

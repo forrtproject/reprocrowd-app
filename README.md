@@ -78,8 +78,9 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
 - **Library & starting a reproduction**: your reproductions. **New from DOI** looks up a paper in
   OpenAlex, checks for existing Zenodo records and GitHub pilots, and fetches JATS XML from Europe
   PMC or PLOS. **New from file** starts from a local PDF, DOCX, or Markdown file without JATS XML
-  (local-file reproductions cannot be deposited on Zenodo or submitted as GitHub pilots).
-  **Open a package folder…** adds an existing package.
+  (add the paper's DOI if it has one: it is checked against the file; publishing a local-file
+  reproduction needs your declaration that you may share its results, and GitHub pilots need the
+  DOI). **Open a package folder…** adds an existing package.
   Adding a DOI can fetch metadata from OpenAlex. AI features, including both automation modes,
   can send paper text and project material to your chosen provider before analysis execution.
   Check that you can share the material with that provider.
@@ -139,9 +140,10 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
     a scientific certificate. See
     [the contract](docs/contracts.md#github-pilots-and-output-licences).
   - **Deposit on Zenodo**: uploads the ZIP as a **draft** with a reserved DOI, listing your
-    name and optional ORCID as creator metadata. The app does not authenticate the ORCID.
-    Review the draft on Zenodo before publishing. Publishing registers the DOI and makes
-    the record public and permanent: a published record can't be deleted. The ZIP omits the original
+    name (and ORCID iD, if given) as creator metadata. Review the draft on Zenodo before
+    publishing. Publishing needs your ORCID iD: you take responsibility for the record, which
+    says you entered the iD, as the app does not authenticate it. Publishing registers the DOI
+    and makes the record public and permanent: a published record can't be deleted. The ZIP omits the original
     paper files. It can include an annotated PDF from an eligible licensed location. Check the full
     input list before sharing, including unused files and author code. Excluding inputs removes the
     files but can retain notes, names and hashes.
