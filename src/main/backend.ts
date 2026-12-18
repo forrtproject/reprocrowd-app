@@ -61,6 +61,10 @@ const log: string[] = [];
 export const userConfigFile = () => path.join(userData(), "backend.toml");
 const configFile = () => path.join(userData(), "backend", "config.toml");
 const pidFile = () => path.join(userData(), "backend", "pid");
+/** Where the bundled examples live (resources/examples in a checkout, examples/ in a packaged app). The backend compares an
+ * opened example with them: only an unmodified one may stay registered beside an unconfined Track B run. */
+export const examplesDir = () =>
+  app.isPackaged ? path.join(process.resourcesPath, "examples") : path.join(app.getAppPath(), "resources", "examples");
 
 /** A backend a previous run left behind (the app was killed): stop it, if it is still that process. Only where the
  * command line can be checked (Linux), so an unrelated process that got the same pid is never touched. */
@@ -342,7 +346,7 @@ async function start(): Promise<Running> {
   remember(`$ ${argv.join(" ")}`);
   const proc = spawn(exe, argv.slice(1), {
     cwd: userData(),
-    env: { ...process.env, ...env, PATH: searchPath(), REPROCROWD_CONFIG: configFile(), PYTHONUNBUFFERED: "1" },
+    env: { ...process.env, ...env, PATH: searchPath(), REPROCROWD_CONFIG: configFile(), REPROCROWD_EXAMPLES: examplesDir(), PYTHONUNBUFFERED: "1" },
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
   });

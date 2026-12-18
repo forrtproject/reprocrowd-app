@@ -95,10 +95,6 @@ function suggestFolder(name: string): string {
 
 // ---------- bundled examples ----------
 
-/** Where the bundled example packages live (resources/examples in a checkout, examples/ in a packaged app). */
-function examplesDir() {
-  return app.isPackaged ? path.join(process.resourcesPath, "examples") : path.join(app.getAppPath(), "resources", "examples");
-}
 /** The marker file that says a package is a bundled example (and which one). */
 const exampleMarker = (p: string) => path.join(p, ".reprocrowd-example");
 const exampleOf = (p: string) => (fs.existsSync(exampleMarker(p)) ? fs.readFileSync(exampleMarker(p), "utf8").trim() : "");
@@ -357,7 +353,7 @@ export function makeApi(wc: WebContents) {
       return all.map((p) => ({ ...p, missing: !fs.existsSync(path.join(p.path, "datapackage.json")), example: !!exampleOf(p.path) }));
     },
     listExamples: async () => {
-      const dir = examplesDir();
+      const dir = backend.examplesDir();
       if (!fs.existsSync(dir)) return [];
       const out: any[] = [];
       // Sorted by folder name, so the first one (opened by "Try an example") doesn't depend on the file system.
@@ -375,7 +371,7 @@ export function makeApi(wc: WebContents) {
     },
     openExample: async (id: string) => {
       if (!/^[\w.-]+$/.test(id) || id.startsWith(".")) throw new Error(`No bundled example ${id}`);
-      const src = path.join(examplesDir(), id);
+      const src = path.join(backend.examplesDir(), id);
       if (!fs.existsSync(path.join(src, "datapackage.json"))) throw new Error(`No bundled example ${id}`);
       const all = await get<any[]>("/v1/packages");
       // An updated example opens alongside the user's earlier copy, preserving any edits.

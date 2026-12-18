@@ -89,6 +89,9 @@ export function choose(title: string, messageHtml: string, buttons: [string, str
 export const confirmDialog = async (title: string, messageHtml: string, ok = "OK", danger = false) =>
   (await choose(title, messageHtml, [["cancel", "Cancel"], ["ok", ok, danger ? "danger" : "primary"]])) === "ok";
 
+/** Headings for lists the backend adds to a problem, where its key isn't readable as one. */
+const HEADINGS: Record<string, string> = { blocking_projects: "Projects in the list that block this run" };
+
 /** An error in a pop-up: the backend's problem code and extra details when there are any. When the backend itself
  * can't be reached, the tab's banner already says so, and no pop-up is added. */
 export function showError(label: string, e: unknown) {
@@ -102,7 +105,7 @@ export function showError(label: string, e: unknown) {
   const shown: string[] = [];
   const folded: string[] = [];
   for (const [k, v] of extra) {
-    const list = (items: string[]) => `<h4>${esc(k)}</h4><ul>${items.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
+    const list = (items: string[]) => `<h4>${esc(HEADINGS[k] ?? k)}</h4><ul>${items.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
     if (Array.isArray(v) && v.every((x) => typeof x === "string")) shown.push(list(v));
     else if (k === "errors" && Array.isArray(v) && v.every((x) => typeof x?.msg === "string"))
       shown.push(list(v.map((x) => `${Array.isArray(x.loc) ? `${x.loc.filter((l: unknown) => l !== "body").join(".")}: ` : ""}${x.msg}`)));

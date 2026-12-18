@@ -6,17 +6,22 @@ can grant access to scripts or the containers from which they were unpacked.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import os
+import re
+import stat
 import sys
 import shutil
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from . import gitrepo, sandbox
 from .errors import conflict
 from .inputs import DATA_EXT, guess_role
-from .package import Package, Registry
+from .package import Package, Registry, sha256_file
 from .schemas.manifest import Resource
 
 # Unknown file types, including archive containers, stay outside the grant.
@@ -149,6 +154,132 @@ def _paper_siblings(root: Path) -> list[Path]:
     return [f.resolve() for f in folders if f is not None and f.is_dir() and f.resolve() != root]
 
 
+def _holds_more_than_selected_inputs(pkg: Package, folder: Path, visible: set[Path]) -> bool:
+    """Without a filesystem mask: could this project hold material Track B must not see? Inputs it wouldn't use, archived
+    material, or earlier versions of its inputs in its history. Never inferred from archive member names or manifests."""
+    for p in folder.rglob("*"):
+        if p.is_symlink() or (p.is_file() and (p.stat().st_nlink != 1 or p not in visible)):
+            return True
+    if any((pkg.root / "archive").glob("*")):
+        return True
+    return (pkg.root / ".git").exists() and not gitrepo.only_current_inputs(pkg, visible)
+
+
+EXAMPLE_MARKER = ".reprocrowd-example"
+
+
+def _is_link(p: Path, st: os.stat_result) -> bool:
+    """A symbolic link, or (Windows) a junction or any other reparse point."""
+    return stat.S_ISLNK(st.st_mode) or os.path.isjunction(p) or bool(getattr(st, "st_reparse_tag", 0))
+
+
+def _tree(root: Path, *, single_links: bool) -> tuple[set[str], dict[str, os.stat_result]] | None:
+    """The folders and files under root (relative paths), or None if anything is a link, a reparse point, not a plain
+    file or folder, unreadable, or (with single_links) a file with another hard link."""
+    try:
+        st = root.lstat()
+        if _is_link(root, st) or not stat.S_ISDIR(st.st_mode):
+            return None
+        folders: set[str] = set()
+        files: dict[str, os.stat_result] = {}
+
+        def fail(error: OSError) -> None:
+            raise error
+
+        for folder, dirs, names in os.walk(root, followlinks=False, onerror=fail):
+            base = Path(folder)
+            for name in dirs:
+                p = base / name
+                st = p.lstat()
+                if _is_link(p, st) or not stat.S_ISDIR(st.st_mode):
+                    return None
+                folders.add(p.relative_to(root).as_posix())
+            for name in names:
+                p = base / name
+                st = p.lstat()
+                if _is_link(p, st) or not stat.S_ISREG(st.st_mode) or (single_links and st.st_nlink != 1):
+                    return None
+                files[p.relative_to(root).as_posix()] = st
+        return folders, files
+    except OSError:
+        return None
+
+
+_OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+
+
+def _still(f: Any, expected: os.stat_result) -> bool:
+    """The opened file is the plain, single-linked file the walk saw."""
+    st = os.fstat(f.fileno())
+    return (stat.S_ISREG(st.st_mode) and st.st_nlink == 1
+            and (st.st_dev, st.st_ino, st.st_size) == (expected.st_dev, expected.st_ino, expected.st_size))
+
+
+def _read_small(path: Path, expected: os.stat_result) -> str | None:
+    with os.fdopen(os.open(path, _OPEN_FLAGS), "rb") as f:
+        if not _still(f, expected):
+            return None
+        return f.read(257).decode("utf-8", errors="replace").strip()
+
+
+def _same_file(ours: Path, expected: os.stat_result, theirs: Path) -> bool:
+    """ours (opened without following a link, and still the file the walk saw) has theirs's bytes."""
+    with os.fdopen(os.open(ours, _OPEN_FLAGS), "rb") as f:
+        if not _still(f, expected):
+            return False
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest() == sha256_file(theirs)
+
+
+def _unmodified_example(other: Package) -> bool:
+    """A bundled example exactly as the app copied it: the same folders, every file byte for byte the shipped one, nothing
+    added, no links. The desktop app says where the shipped examples are (REPROCROWD_EXAMPLES); without that nothing counts."""
+    shipped = os.environ.get("REPROCROWD_EXAMPLES")
+    if not shipped:
+        return False
+    shipped_root = Path(shipped).resolve()
+    ours = _tree(other.root, single_links=True)
+    if ours is None or EXAMPLE_MARKER not in ours[1] or ours[1][EXAMPLE_MARKER].st_size > 256:
+        return False
+    label = _read_small(other.root / EXAMPLE_MARKER, ours[1][EXAMPLE_MARKER])
+    if label is None:
+        return False
+    name, _, revision = label.partition("@")
+    if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", name):  # as the desktop app names examples: no drive, no path
+        return False
+    source = shipped_root / name
+    if source.resolve().parent != shipped_root:
+        return False
+    theirs = _tree(source, single_links=False)
+    if theirs is None or "example.json" not in theirs[1]:
+        return False
+    if str(json.loads((source / "example.json").read_text(encoding="utf-8")).get("revision") or "") != revision:  # as the app writes it
+        return False
+    their_files = {k: v for k, v in theirs[1].items() if k != "example.json"}
+    our_files = {k: v for k, v in ours[1].items() if k != EXAMPLE_MARKER}
+    if ours[0] != theirs[0] or set(our_files) != set(their_files):
+        return False
+    if any(our_files[k].st_size != their_files[k].st_size for k in their_files):  # cheap before hashing
+        return False
+    return all(_same_file(other.root / k, our_files[k], source / k) for k in their_files)
+
+
+def _blocks_unconfined(other: Package, current: Path) -> str | None:
+    """Why another registered project keeps an unconfined Track B run from starting: any project could hold the authors'
+    code (in its inputs, scripts, logs or history), except a bundled example exactly as shipped."""
+    try:
+        root = other.root.resolve()
+        if root == current or not root.is_dir():
+            return None
+        if _unmodified_example(other):
+            return None
+    except Exception:  # unreadable: assume the worst
+        return "can't be checked"
+    return "could hold the authors' code (only an unmodified bundled example may stay registered)"
+
+
 def access(pkg: Package) -> Access:
     m = pkg.load()
     if m.reprocrowd.track == "original_code":
@@ -189,15 +320,35 @@ def access(pkg: Package) -> Access:
             if not any(path.is_relative_to(parent) for parent in hidden):
                 hidden.append(path)
         return Access(cap.backend, allowed, hidden)
-    # Without a filesystem mask, never infer safe contents from archive
-    # member names or a sibling project's manifest.
-    if any((root / "archive").glob("*")):
-        excluded = True
-    if (root / ".git").exists() and not excluded:
-        excluded = not gitrepo.only_current_inputs(pkg, visible)
-    if siblings or any(other.root.resolve() != root and other.root.is_dir() for other in Registry().list()):
-        raise conflict("isolation_unavailable", "Other registered projects, or the other track of this paper folder, cannot be isolated. "
-                       "Enable the OS sandbox.")
+    # Without a filesystem mask, never infer safe contents from archive member names.
+    excluded = excluded or _holds_more_than_selected_inputs(pkg, folder, visible)
+    for other in Registry().list():  # as with a sandbox: removing it from the list wouldn't move its files out of reach
+        path = other.root.resolve()
+        if path != root and (path.is_relative_to(root) or root.is_relative_to(path)):
+            raise conflict("package_invalid", "Keep nested packages in separate folders before running Track B.")
+    if siblings:
+        raise conflict("isolation_unavailable", "Track B in a paper folder needs an OS sandbox, which this system doesn't have: "
+                       "the paper folder's other track holds the authors' code. Removing projects from ReproCrowd's list doesn't "
+                       "change this. Recreate the paper in a separate Track B project outside the paper folder.")
+    # Another registered project is readable too, and could hold the authors' code. Only a bundled example exactly as
+    # shipped (public, and checked file by file) may stay registered.
+    blocking = [(other, why) for other in Registry().list() if (why := _blocks_unconfined(other, root))]
+    if blocking:
+        def label(other: Package) -> str:
+            try:
+                title = other.load().title
+            except Exception:
+                title = None
+            return f"{title} ({other.id})" if title else other.id
+        raise conflict(
+            "isolation_unavailable",
+            "This system has no OS sandbox, so this run could read every other project in ReproCrowd's list, and those could "
+            "hold the authors' code. To run it here, remove the projects listed below from the list: in the library choose "
+            "Remove on each, or run rc package rm with its id. Removing doesn't move or hide their files: the folders stay on "
+            "disk where this run could still read them, so keep the authors' code out of its reach. Add a project back later "
+            "with Open a package folder…. Unmodified bundled examples may stay.",
+            {"blocking_projects": [f"{label(other)}: {other.root} — {why}" for other, why in blocking],
+             "projects": [{"id": other.id, "path": str(other.root), "reason": why} for other, why in blocking]})
     if excluded:
         raise conflict("isolation_unavailable", "Track B cannot isolate excluded files on this system. "
                        "Use a fresh project with only the paper and data, or enable the OS sandbox.")
