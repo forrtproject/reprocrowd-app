@@ -299,8 +299,8 @@ def _require_patch_without_inputs(pkg: Package) -> None:
     if record.status == "patched" and not repairs.has_locator(record):
         raise conflict("repair_patch_unusable", "the inputs are left out, but the patch of the repaired code doesn't say where the authors' "
                        "original files can be obtained, so no reader could apply it. Record the source deposit in original_code.json "
-                       "(source_bundle: source_url, repository or record_id) or add the inputs from their repository, run again and "
-                       "recreate the report and ZIP; or include the inputs, if their licence allows it.")
+                       "(source_bundle: source_url, repository or record_id; the run stays current), regenerate the report and "
+                       "recreate the ZIP; or include the inputs, if their licence allows it.")
 
 
 def _publication_zip(p: Prepared, archive: Path, exclude: set[str], out_dir: Path) -> tuple[Path, list[Resource]]:
