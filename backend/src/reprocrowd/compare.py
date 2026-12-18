@@ -443,14 +443,35 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
 
 
 
-def _parse_output(raw: Any, targets: list[Target], plan=None, root: Path | None = None) -> tuple[list[str], list[str], ReproducedOutput | None]:
-    """Errors: the file doesn't have the required format; warnings: targets not covered, unknown ids, figure files
-    that aren't non-empty files in the package folder (checked only if ``root`` is given)."""
+INTERVAL_NOTE = ("\"interval\" is set only by the app, for a value Track A reads from a console or derives from rounded values; "
+                 "write the unrounded value without it. The value is compared as written")
+
+
+def declared_intervals(raw: Any) -> list[str]:
+    """Ids of the results in a raw outputs/results.json that declare an ``interval``."""
+    rows = raw.get("results") if isinstance(raw, dict) else None
+    return [str(r.get("id")) for r in rows if isinstance(r, dict) and r.get("interval") is not None] if isinstance(rows, list) else []
+
+
+def _parse_output(raw: Any, targets: list[Target], plan=None, root: Path | None = None,
+                  trusted_intervals: bool = False) -> tuple[list[str], list[str], ReproducedOutput | None]:
+    """Errors: the file doesn't have the required format, or declares an ``interval`` it may not (``trusted_intervals`` is
+    False: any file but the one Track A writes from its recorded extractions); warnings: targets not covered, unknown ids,
+    figure files that aren't non-empty files in the package folder (checked only if ``root`` is given). An interval that
+    isn't trusted is dropped, so the value is compared as written: a script can't widen its own precision."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    rows = raw.get("results") if isinstance(raw, dict) else None
+    if not trusted_intervals and isinstance(rows, list):
+        # dropped before validation, so a malformed interval can't discard the value it came with
+        for i, r in enumerate(rows):
+            if isinstance(r, dict) and r.get("interval") is not None:
+                errors.append(f"results[{i}] ({r.get('id')}): {INTERVAL_NOTE}")
+        raw = {**raw, "results": [{k: v for k, v in r.items() if k != "interval"} if isinstance(r, dict) else r for r in rows]}
     try:
         output = ReproducedOutput.model_validate(raw)
     except ValidationError as e:
-        return pydantic_errors(e), [], None
-    errors, warnings = [], []
+        return errors + pydantic_errors(e), [], None
     by_id = {t.id: t for t in targets}
     seen: set[str] = set()
     for i, r in enumerate(output.results):
@@ -485,20 +506,23 @@ def _parse_output(raw: Any, targets: list[Target], plan=None, root: Path | None 
 
 
 def check_output(raw: Any, targets: list[Target], plan=None, root: Path | None = None, *,
-                 table_layouts: dict[str, TableCellsSelector] | None = None) -> tuple[list[str], list[str], ReproducedOutput | None]:
-    """Run validation shares the comparison's handling of numeric cells, including mapped layouts."""
-    result, output = _evaluate(targets, raw, CompareSettings(), root, table_layouts, plan)
+                 table_layouts: dict[str, TableCellsSelector] | None = None,
+                 trusted_intervals: bool = False) -> tuple[list[str], list[str], ReproducedOutput | None]:
+    """Run validation shares the comparison's handling of numeric cells, including mapped layouts. ``trusted_intervals``
+    only for the results Track A writes from its recorded extractions, never for a recreation script's."""
+    result, output = _evaluate(targets, raw, CompareSettings(), root, table_layouts, plan, trusted_intervals)
     return result.output_errors, result.output_warnings, output
 
 
 def compare(targets: list[Target], raw_output: Any, st: CompareSettings, root: Path | None = None,
-            *, table_layouts: dict[str, TableCellsSelector] | None = None, plan=None) -> Comparison:
-    return _evaluate(targets, raw_output, st, root, table_layouts, plan)[0]
+            *, table_layouts: dict[str, TableCellsSelector] | None = None, plan=None, trusted_intervals: bool = False) -> Comparison:
+    return _evaluate(targets, raw_output, st, root, table_layouts, plan, trusted_intervals)[0]
 
 
 def _evaluate(targets: list[Target], raw_output: Any, st: CompareSettings, root: Path | None,
-              table_layouts: dict[str, TableCellsSelector] | None, plan) -> tuple[Comparison, ReproducedOutput | None]:
-    errors, warnings, output = _parse_output(raw_output, targets, plan, root)
+              table_layouts: dict[str, TableCellsSelector] | None, plan,
+              trusted_intervals: bool = False) -> tuple[Comparison, ReproducedOutput | None]:
+    errors, warnings, output = _parse_output(raw_output, targets, plan, root, trusted_intervals)
     results = output.results if output else []
     ids = [r.id for r in results]
     outs = {r.id: r for r in results if ids.count(r.id) == 1}  # duplicates are an output error, not a choice
