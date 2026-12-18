@@ -18,6 +18,8 @@ export interface AlignedItem {
   html: string;
   /** Extra classes of the card, e.g. "off" for items not used. */
   cls?: string;
+  /** The card's accessible name, e.g. its heading in words (default: the id). */
+  label?: string;
 }
 
 export interface AlignedOptions {
@@ -102,7 +104,7 @@ export class AlignedView {
   }
 
   private card(i: AlignedItem) {
-    return `<div class="al-card ${i.cls ?? ""}" data-id="${esc(i.id)}" tabindex="0" role="group" aria-label="${esc(i.id)}">${i.html}</div>`;
+    return `<div class="al-card ${i.cls ?? ""}" data-id="${esc(i.id)}" tabindex="0" role="group" aria-label="${esc(i.label ?? i.id)}">${i.html}</div>`;
   }
 
   /** Put the cards in the order of their passages in the text, so Tab follows the same order as the layout and Prev/Next. */

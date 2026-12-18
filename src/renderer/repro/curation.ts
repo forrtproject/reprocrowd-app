@@ -284,6 +284,7 @@ export class CurationStep implements Step {
       anchors: r.value.refs.filter((x) => x.extraction === jats).map((x) => x.id),
       html: this.cardHtml(r),
       cls: [r.entry?.disabled || r.run?.disabled ? "off" : "", r.manual ? "manual" : ""].join(" "),
+      label: [r.value.id, this.kind === "targets" ? (r.value as Target).type : (r.value as Action).kind, r.entry?.disabled || r.run?.disabled ? "not used" : ""].filter(Boolean).join(", "),
     }));
     const noun = NOUN[this.kind];
     // The card list's Prev/Next bar sticks just below the step's sticky header, whose height changes when it wraps.
