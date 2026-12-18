@@ -140,12 +140,10 @@ def check(pkg: Package) -> DoiCheck | None:
 # ---------- the declaration ----------
 
 
-def _out_of_date(pkg: Package, d: PaperSharing) -> str | None:
-    names = local_fulltexts(pkg)
-    if d.fulltexts != _hashes(pkg, names):
-        return "the paper's text changed since the declaration"
+def _changed_on_disk(pkg: Package, names: list[str]) -> str | None:
+    """The first local full text whose file no longer matches the hash the package recorded for it."""
     m = pkg.load()
-    for n in names:  # the file itself, as it is now: changed on disk without the package knowing
+    for n in names:
         r = m.get(n)
         try:
             on_disk = "sha256:" + sha256_file(pkg.path(r.path))
@@ -153,6 +151,15 @@ def _out_of_date(pkg: Package, d: PaperSharing) -> str | None:
             on_disk = None
         if on_disk != r.hash:
             return f"the file of {n} changed on disk since it was added; add it again"
+    return None
+
+
+def _out_of_date(pkg: Package, d: PaperSharing) -> str | None:
+    names = local_fulltexts(pkg)
+    if d.fulltexts != _hashes(pkg, names):
+        return "the paper's text changed since the declaration"
+    if changed := _changed_on_disk(pkg, names):
+        return changed
     doi = package_doi(pkg)
     if d.doi != doi:
         return (f"the package's DOI is now {doi}" if doi else "the package has no DOI any more") + f", not {d.doi or 'none'} as declared"
@@ -179,6 +186,8 @@ def declare(pkg: Package, *, results_permission: bool, mismatch_confirmed: bool 
         names = local_fulltexts(pkg)
         if not names:
             raise conflict("paper_not_local", "the paper's text was retrieved for its DOI, not added from a file; no declaration is needed")
+        if changed := _changed_on_disk(pkg, names):  # the check reads the files; the declaration records the package's hashes
+            raise conflict("paper_sharing_stale", changed)
         doi = package_doi(pkg)
         c = None
         if doi:
@@ -195,7 +204,7 @@ def declare(pkg: Package, *, results_permission: bool, mismatch_confirmed: bool 
                 raise invalid("paper_version_missing", "say which version of the paper your file is (e.g. version of record, accepted "
                                                        "manuscript, preprint): the record shows it")
         elif version is not None:
-            raise invalid("paper_version_missing", "the package has no DOI: give the file's version as part of the source")
+            raise invalid("paper_version_without_doi", "the package has no DOI: give the file's version as part of the source")
         elif source is None:
             raise invalid("paper_source_missing", "the package has no DOI: add it (a lookup by title can find it), or name the paper's "
                                                   "source and version (source) if it has none")

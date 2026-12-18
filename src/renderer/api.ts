@@ -125,9 +125,13 @@ export interface DoiCheck {
 }
 export interface PaperSource { title: string; authors: string[]; year: number | null; venue: string | null; url: string | null; version: string }
 /** For a paper from a local file: the declaration publishing needs (#131), and the file's check against its DOI (#76). */
+export interface PaperSharing {
+  results_permission: true; fulltexts: Record<string, string>; doi: string | null; check: DoiCheck | null; mismatch_confirmed: boolean; source: PaperSource | null;
+  version: string | null; declared_at: string;
+}
 export interface PaperSharingStatus {
   required: boolean; fulltexts: string[]; doi: string | null; metadata: boolean; check: DoiCheck | null;
-  declaration: { results_permission: true; doi: string | null; check: DoiCheck | null; mismatch_confirmed: boolean; source: PaperSource | null; version: string | null; declared_at: string } | null;
+  declaration: PaperSharing | null;
   current: boolean; stale_reason: string | null;
 }
 export interface DepositPreview {

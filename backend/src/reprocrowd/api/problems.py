@@ -125,6 +125,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "results_permission_missing": (422, "The declaration needs permission to share the results"),
     "paper_not_local": (409, "The paper's text was retrieved for its DOI; no declaration is needed"),
     "paper_version_missing": (422, "Say which version of the paper the file is"),
+    "paper_version_without_doi": (422, "A paper without a DOI gives its version as part of its source"),
     "paper_source_with_doi": (422, "A source is only for a paper without a DOI"),
     "paper_source_missing": (422, "A paper without a DOI needs its source and version"),
     "paper_doi_mismatch": (409, "The paper file doesn't match its DOI's record; correct the DOI or confirm the file"),

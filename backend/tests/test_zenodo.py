@@ -276,6 +276,8 @@ def test_local_paper_needs_the_submitters_declaration(client, pkg, tmp_path):
     original = tei.read_bytes()
     tei.write_bytes(original + b"\n<!-- edited -->")
     assert "changed on disk" in problem(client.post(P + "/deposits:preview", json={}), 409, "paper_sharing_stale")["detail"]
+    declaration = {"results_permission": True, "mismatch_confirmed": True, "version": "accepted manuscript"}
+    assert "changed on disk" in problem(client.put(P + "/paper-sharing", json=declaration), 409, "paper_sharing_stale")["detail"]  # nor re-declared
     tei.write_bytes(original)
 
     # changed text: the declaration is out of date
@@ -356,6 +358,7 @@ def test_paper_without_a_doi_goes_to_zenodo_by_its_source(client, pkg):
     assert client.put(P + "/archive").status_code == 200
     assert client.get(P + "/paper-sharing").json()["check"] is None
     assert "lookup by title" in problem(client.put(P + "/paper-sharing", json={"results_permission": True}), 422, "paper_source_missing")["detail"]
+    problem(client.put(P + "/paper-sharing", json={"results_permission": True, "version": "preprint"}), 422, "paper_version_without_doi")
     problem(client.put(P + "/paper-sharing", json={"results_permission": True, "source": {"title": "A Test Paper"}}), 422, "request_invalid")
     src = {"title": "A Test Paper", "authors": ["Roe, R"], "year": 2019, "venue": "Proc. Testing", "url": "https://example.org/proc/12",
            "version": "published conference version"}
@@ -578,6 +581,7 @@ def test_orcid_check_digit():
     assert orcid("0000000218250097") == "0000-0002-1825-0097"
     assert orcid_problem("0000-0002-1825-0098") and "check digit" in orcid_problem("0000-0002-1825-0098")
     assert orcid_problem("1234") and orcid_problem("") and orcid_problem(None)
+    assert orcid_problem("٠٠٠٠-٠٠٠٢-١٨٢٥-٠٠٩٧")  # ASCII digits only
 
 
 @respx.mock

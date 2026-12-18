@@ -78,7 +78,7 @@ export class PaperSharingPanel {
         <div class="actions"><button id="ps-withdraw" ${busy}>Withdraw</button></div>`
       : `${s.stale_reason ? `<p class="warn-inline small">Your earlier declaration is out of date: ${esc(s.stale_reason)}.</p>` : ""}
         ${check?.status === "mismatch" ? `<label class="inline"><input type="checkbox" id="ps-mismatch" /> The file is this DOI's paper, although the check disagrees</label>` : ""}
-        ${s.doi ? `<label>Which version of the paper is your file? <input id="ps-version" value="${esc(this.version ?? "")}" placeholder="e.g. version of record, accepted manuscript, preprint" /></label>` : ""}
+        ${s.doi ? `<label>Which version of the paper is your file? <input id="ps-version" value="${esc(this.version ?? s.declaration?.version ?? "")}" placeholder="e.g. version of record, accepted manuscript, preprint" /></label>` : ""}
         <label class="inline"><input type="checkbox" id="ps-permission" /> I have permission to share this reproduction's results</label>
         <div class="actions"><button id="ps-declare" class="primary" ${busy} ${s.doi && !s.metadata ? "disabled" : ""}>Save the declaration</button></div>`}
     </section>`;
@@ -122,7 +122,10 @@ export class PaperSharingPanel {
       this.noDoi = (e.target as HTMLInputElement).checked;
       this.w.draw();
     });
-    q("#ps-withdraw")?.addEventListener("click", () => act("Withdrawing the declaration", () => pkg.del("/paper-sharing")));
+    q("#ps-withdraw")?.addEventListener("click", () => act("Withdrawing the declaration", async () => {
+      await pkg.del("/paper-sharing");
+      this.version = undefined;
+    }));
     q("#ps-declare")?.addEventListener("click", () => {
       const permission = !!q("#ps-permission")?.checked;
       if (!permission) {
@@ -140,6 +143,7 @@ export class PaperSharingPanel {
       void act("Saving the declaration", async () => {
         const r = await pkg.put("/paper-sharing", { results_permission: true, mismatch_confirmed: !!q("#ps-mismatch")?.checked, ...(source ? { source } : { version: this.version }) });
         this.draft = undefined;  // saved: show the declaration as stored
+        this.version = undefined;
         return r;
       });
     });

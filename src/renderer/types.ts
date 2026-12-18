@@ -741,6 +741,8 @@ export interface ZenodoDeposit {
   creators: { name: string; orcid?: string | null; affiliation?: string | null }[];
   /** Who took responsibility for publishing (set when published). identity "supplied": entered by them, not confirmed by ORCID sign-in. */
   submitter?: { name: string; orcid: string; identity: "supplied" } | null;
+  /** The submitter's declaration for a paper from a local file, as it stood when the files were uploaded. */
+  paper_sharing?: import("./api").PaperSharing | null;
   note: string;
   created_at: string;
   published_at: string | null;
