@@ -200,8 +200,10 @@ def test_only_an_unmodified_example_may_stay_registered_beside_an_unconfined_run
     def refused_for(root, reason):
         with pytest.raises(ApiError) as refused:
             recreation.access(package)
-        assert refused.value.code == "isolation_unavailable" and str(root) in refused.value.message
-        assert refused.value.details["projects"] == [{"path": str(root), "reason": reason}]
+        assert refused.value.code == "isolation_unavailable"
+        assert [(x["path"], x["reason"]) for x in refused.value.details["projects"]] == [(str(root), reason)]
+        assert refused.value.details["blocking_projects"][0].endswith(f"{root} {reason}")  # listed in the desktop's pop-up
+        assert "Remove" in refused.value.message and "Open a package folder" in refused.value.message
 
     _, root = _example(tmp_path / "second")
     could = "could hold the authors' code (only an unmodified bundled example may stay registered)"
@@ -214,6 +216,19 @@ def test_only_an_unmodified_example_may_stay_registered_beside_an_unconfined_run
         _, root = _example(tmp_path / "again" / str(id(change)))
     (root / ".reprocrowd-example").write_text("gummy-bears")  # the marker names another example
     refused_for(root, could)
+    for marker in ("C:..", "..", "../examples/geers-lassiter-2003", "x" * 300):  # nothing outside the shipped examples
+        (root / ".reprocrowd-example").write_text(marker)
+        refused_for(root, could)
+    shutil_rm(root)
+    _, root = _example(tmp_path / "folders")
+    (root / "extra").mkdir()  # an added folder, even empty
+    refused_for(root, could)
+    if os.name != "nt":
+        (root / "extra").chmod(0)  # one the check can't read
+        try:
+            refused_for(root, could)
+        finally:
+            (root / "extra").chmod(0o755)
     shutil_rm(root)
     monkeypatch.delenv("REPROCROWD_EXAMPLES")  # nothing to compare with: no exception
     with pytest.raises(ApiError):
@@ -231,6 +246,23 @@ def shutil_rm(root):
     shutil.rmtree(root)
 
 
+def test_the_refusal_lists_the_blocking_projects_for_the_desktop(client, pkg, monkeypatch, tmp_path):
+    """The 409 the desktop shows: what to do there, and every project to remove, as a list its error pop-up displays."""
+    from reprocrowd.package import Registry
+
+    ready_package(client, pkg)
+    url = f"/v1/packages/{pkg}"
+    _unconfined(monkeypatch)
+    other = Registry().create(tmp_path / "other", None, track="recreation")
+    r = client.post(url + "/jobs", json={"type": "codegen"})
+    problem(r, 409, "isolation_unavailable")
+    body = r.json()
+    assert [p["id"] for p in body["projects"]] == [other.id] and body["projects"][0]["path"] == str(other.root)
+    assert len(body["blocking_projects"]) == 1 and str(other.root) in body["blocking_projects"][0]
+    for words in ("choose Remove", "rc package rm", "Open a package folder", "doesn't move or hide their files"):
+        assert words in body["detail"]
+
+
 def test_an_ordinary_or_nested_or_unreadable_project_blocks_an_unconfined_run(client, pkg, monkeypatch, tmp_path):
     from reprocrowd import recreation
     from reprocrowd.package import Registry
@@ -242,7 +274,7 @@ def test_an_ordinary_or_nested_or_unreadable_project_blocks_an_unconfined_run(cl
     nested = Registry().create(root / "notes", None)
     with pytest.raises(ApiError) as refused:
         recreation.access(package)
-    assert refused.value.details["projects"] == [{"path": str(nested.root), "reason": "is nested with this project"}]
+    assert [(x["path"], x["reason"]) for x in refused.value.details["projects"]] == [(str(nested.root), "is nested with this project")]
     Registry().remove(nested.id)
     plain = Registry().create(tmp_path / "data-only", None, track="recreation")  # even a fresh, data-only project
     with pytest.raises(ApiError) as refused:

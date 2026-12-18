@@ -6,8 +6,10 @@ can grant access to scripts or the containers from which they were unpacked.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import stat
 import sys
 import shutil
@@ -165,42 +167,85 @@ def _holds_more_than_selected_inputs(pkg: Package, folder: Path, visible: set[Pa
 EXAMPLE_MARKER = ".reprocrowd-example"
 
 
-def _files(root: Path, *, single_links: bool = True) -> dict[str, Path] | None:
-    """Every file under root by relative path, or None if anything in it is a link or not a plain file or folder (or, with
-    single_links, a file with another hard link)."""
-    if root.is_symlink() or not root.is_dir():
+def _is_link(p: Path, st: os.stat_result) -> bool:
+    """A symbolic link, or (Windows) a junction or any other reparse point."""
+    return stat.S_ISLNK(st.st_mode) or os.path.isjunction(p) or bool(getattr(st, "st_reparse_tag", 0))
+
+
+def _tree(root: Path, *, single_links: bool) -> tuple[set[str], dict[str, os.stat_result]] | None:
+    """The folders and files under root (relative paths), or None if anything is a link, a reparse point, not a plain
+    file or folder, unreadable, or (with single_links) a file with another hard link."""
+    try:
+        st = root.lstat()
+        if _is_link(root, st) or not stat.S_ISDIR(st.st_mode):
+            return None
+        folders: set[str] = set()
+        files: dict[str, os.stat_result] = {}
+
+        def fail(error: OSError) -> None:
+            raise error
+
+        for folder, dirs, names in os.walk(root, followlinks=False, onerror=fail):
+            base = Path(folder)
+            for name in dirs:
+                p = base / name
+                st = p.lstat()
+                if _is_link(p, st) or not stat.S_ISDIR(st.st_mode):
+                    return None
+                folders.add(p.relative_to(root).as_posix())
+            for name in names:
+                p = base / name
+                st = p.lstat()
+                if _is_link(p, st) or not stat.S_ISREG(st.st_mode) or (single_links and st.st_nlink != 1):
+                    return None
+                files[p.relative_to(root).as_posix()] = st
+        return folders, files
+    except OSError:
         return None
-    out: dict[str, Path] = {}
-    for folder, dirs, names in os.walk(root, followlinks=False):
-        for name in dirs + names:
-            p = Path(folder) / name
-            st = p.lstat()
-            if stat.S_ISLNK(st.st_mode) or (name in names and (not stat.S_ISREG(st.st_mode) or (single_links and st.st_nlink != 1))):
-                return None
-        out.update({(Path(folder) / n).relative_to(root).as_posix(): Path(folder) / n for n in names})
-    return out
+
+
+def _same_file(ours: Path, expected: os.stat_result, theirs: Path) -> bool:
+    """ours (opened without following a link, and still the file the walk saw) has theirs's bytes."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(ours, flags), "rb") as f:
+        st = os.fstat(f.fileno())
+        if (st.st_dev, st.st_ino, st.st_size) != (expected.st_dev, expected.st_ino, expected.st_size) or st.st_nlink != 1:
+            return False
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+    return f"{digest.hexdigest()}" == sha256_file(theirs)
 
 
 def _unmodified_example(other: Package) -> bool:
-    """A bundled example exactly as the app copied it: every file byte for byte the shipped one, nothing added, no links.
-    The desktop app says where the shipped examples are (REPROCROWD_EXAMPLES); without that nothing counts as one."""
+    """A bundled example exactly as the app copied it: the same folders, every file byte for byte the shipped one, nothing
+    added, no links. The desktop app says where the shipped examples are (REPROCROWD_EXAMPLES); without that nothing counts."""
     shipped = os.environ.get("REPROCROWD_EXAMPLES")
-    marker = other.root / EXAMPLE_MARKER
-    if not shipped or not marker.is_file() or marker.is_symlink():
+    if not shipped:
         return False
-    label = marker.read_text(encoding="utf-8").strip()
+    shipped_root = Path(shipped).resolve()
+    ours = _tree(other.root, single_links=True)
+    if ours is None or EXAMPLE_MARKER not in ours[1] or ours[1][EXAMPLE_MARKER].st_size > 256:
+        return False
+    label = (other.root / EXAMPLE_MARKER).read_text(encoding="utf-8").strip()
     name, _, revision = label.partition("@")
-    source = Path(shipped) / name
-    if not name or name.startswith(".") or "/" in name or "\\" in name or source.parent != Path(shipped):
+    if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", name):  # as the desktop app names examples: no drive, no path
         return False
-    theirs, ours = _files(source, single_links=False), _files(other.root)
-    if theirs is None or ours is None:
+    source = shipped_root / name
+    if source.resolve().parent != shipped_root:
         return False
-    meta = theirs.pop("example.json", None)
-    if meta is None or str(json.loads(meta.read_text(encoding="utf-8")).get("revision") or "") != revision:  # as the app writes it
+    theirs = _tree(source, single_links=False)
+    if theirs is None or "example.json" not in theirs[1]:
         return False
-    ours.pop(EXAMPLE_MARKER, None)
-    return set(ours) == set(theirs) and all(sha256_file(ours[k]) == sha256_file(theirs[k]) for k in theirs)
+    if str(json.loads((source / "example.json").read_text(encoding="utf-8")).get("revision") or "") != revision:  # as the app writes it
+        return False
+    their_files = {k: v for k, v in theirs[1].items() if k != "example.json"}
+    our_files = {k: v for k, v in ours[1].items() if k != EXAMPLE_MARKER}
+    if ours[0] != theirs[0] or set(our_files) != set(their_files):
+        return False
+    if any(our_files[k].st_size != their_files[k].st_size for k in their_files):  # cheap before hashing
+        return False
+    return all(_same_file(other.root / k, our_files[k], source / k) for k in their_files)
 
 
 def _blocks_unconfined(other: Package, current: Path) -> str | None:
@@ -262,15 +307,28 @@ def access(pkg: Package) -> Access:
     # Without a filesystem mask, never infer safe contents from archive member names.
     excluded = excluded or _holds_more_than_selected_inputs(pkg, folder, visible)
     if siblings:
-        raise conflict("isolation_unavailable", "The other track of this paper folder cannot be isolated. Enable the OS sandbox.")
+        raise conflict("isolation_unavailable", "Track B in a paper folder needs an OS sandbox, which this system doesn't have: "
+                       "the paper folder's other track holds the authors' code. Removing projects from ReproCrowd's list doesn't "
+                       "change this. Recreate the paper in a separate Track B project outside the paper folder.")
     # Another registered project is readable too, and could hold the authors' code. Only a bundled example exactly as
     # shipped (public, and checked file by file) may stay registered.
     blocking = [(other, why) for other in Registry().list() if (why := _blocks_unconfined(other, root))]
     if blocking:
-        names = "; ".join(f"{other.root} {why}" for other, why in blocking[:5])
-        raise conflict("isolation_unavailable", f"Other registered projects cannot be isolated without an OS sandbox: {names}. "
-                       "Enable the OS sandbox, or unregister those projects (rc package rm; their files stay).",
-                       {"projects": [{"path": str(other.root), "reason": why} for other, why in blocking]})
+        def label(other: Package) -> str:
+            try:
+                title = other.load().title
+            except Exception:
+                title = None
+            return f"{title} ({other.id})" if title else other.id
+        raise conflict(
+            "isolation_unavailable",
+            "This system has no OS sandbox, so this run could read every other project in ReproCrowd's list, and those could "
+            "hold the authors' code. To run it here, remove the projects listed below from the list: in the library choose "
+            "Remove on each, or run rc package rm with its id. Removing doesn't move or hide their files: the folders stay on "
+            "disk where this run could still read them, so keep the authors' code out of its reach. Add a project back later "
+            "with Open a package folder…. Unmodified bundled examples may stay.",
+            {"blocking_projects": [f"{label(other)}: {other.root} {why}" for other, why in blocking],
+             "projects": [{"id": other.id, "path": str(other.root), "reason": why} for other, why in blocking]})
     if excluded:
         raise conflict("isolation_unavailable", "Track B cannot isolate excluded files on this system. "
                        "Use a fresh project with only the paper and data, or enable the OS sandbox.")
