@@ -33,12 +33,15 @@ def users(pkg: Package, name: str) -> list[str]:
         if not pkg.path(rel).is_file():
             continue
         try:
-            data = pkg.read_json(rel)
-        except (OSError, ValueError):  # unreadable: package validation reports it
+            items = pkg.read_json(rel)[key]
+            if not isinstance(items, list):
+                raise TypeError(key)
+        except (OSError, ValueError, KeyError, TypeError):
+            out.append(f"{rel} (unreadable)")  # it may cite the extraction: refuse until it is fixed or frozen again
             continue
-        for item in (data.get(key) if isinstance(data, dict) else None) or []:
+        for item in items:
             refs = item.get("refs") if isinstance(item, dict) else None
-            if any(isinstance(r, dict) and r.get("extraction") == name for r in refs or []):
+            if isinstance(refs, list) and any(isinstance(r, dict) and r.get("extraction") == name for r in refs):
                 out.append(f"{rel}:{item.get('id')}")
     return list(dict.fromkeys(out))
 
@@ -54,11 +57,11 @@ def replaced_after_freezing(pkg: Package) -> list[str]:
         if frozen is None or not pkg.path(rel).is_file():
             continue
         try:
-            data = pkg.read_json(rel)
-        except (OSError, ValueError):  # unreadable: package validation reports it
+            items = pkg.read_json(rel)[key]
+            cited = {ref.get("extraction") for item in items if isinstance(item, dict)
+                     for ref in item.get("refs") or [] if isinstance(ref, dict)}
+        except (OSError, ValueError, KeyError, TypeError):  # unreadable: package validation reports it when archiving
             continue
-        cited = {ref.get("extraction") for item in (data.get(key) if isinstance(data, dict) else None) or [] if isinstance(item, dict)
-                 for ref in item.get("refs") or [] if isinstance(ref, dict)}
         out += [n for n in sorted(c for c in cited if isinstance(c, str))
                 if (r := m.get(n)) is not None and r.reprocrowd.kind == "extraction"
                 and (r.reprocrowd.added_at, order[r.name]) > (frozen.reprocrowd.added_at, order[frozen.name])]  # times have whole seconds
