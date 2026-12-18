@@ -108,7 +108,7 @@ export function claimCountsHtml(counts: ClaimCounts) {
 }
 export function verdictBadge(status: PackageStatus) {
   const tone = ["reproduced_original", "reproduced_with_technical_adaptations", "reproduced_with_translation", "reproduced_with_approved_changes",
-    "reproduced_with_translation_and_approved_changes"].includes(status) ? "ok-badge" : "warn-badge";
+    "reproduced_with_translation_and_approved_changes", "reproduced_with_code_corrections"].includes(status) ? "ok-badge" : "warn-badge";
   return `<span class="badge ${tone}">${esc(verdictLabel(status))}</span>`;
 }
 export function blockersHtml(blockers: Blocker[]) {
