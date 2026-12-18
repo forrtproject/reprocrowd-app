@@ -380,7 +380,7 @@ def test_context_includes_table_cell_diffs_notes_and_rerun_staleness(client, pkg
 
 
 def test_interpretation_placement_and_title_fallback(client, pkg, confined, pkg_a, tmp_path, monkeypatch):
-    """The interpretive assessment opens both Track B and Track A reports, separate from the deterministic results, and the report title falls back cleanly."""
+    """The interpretive assessment follows the headline of both Track B and Track A reports, separate from the deterministic results, and the report title falls back cleanly."""
     from types import SimpleNamespace
     from reprocrowd.report import _report_title
 

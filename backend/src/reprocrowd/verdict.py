@@ -113,7 +113,7 @@ def decide_claim(f: ClaimFacts) -> Decision:
             return Decision("failed_verification", 7, "Did not reproduce in this environment.")
         if f.figure == "match":
             return Decision("verified", 8, "A reviewer attested that the reproduced figure matches.", basis="figure_attested")
-        return blocked(6, "figure_pending_visual", "Awaiting visual attestation against the original figure.")
+        return blocked(6, "figure_pending_visual", "Awaiting a visual comparison with the original figure.")
     if f.row in ("deviation", "within"):  # tolerance never verifies
         return Decision("failed_verification", 7, "Did not reproduce in this environment.")
     if f.row == "match" and f.basis in ("rounded", "tie"):
@@ -159,13 +159,14 @@ def decide_package(f: PackageFacts) -> tuple[PackageStatus, str]:
     if f.no_code:
         return "blocked", f.no_code
     if f.total > 0 and f.blocked == f.total:
-        return "blocked", "Every target is blocked; none of the authors' results could be computed."
+        return "blocked", "Every reported result is blocked; none of the authors' results could be computed."
     noun = "reported result" if f.total == 1 else "reported results"
+    every = "The reported result" if f.total == 1 else f"All {f.total} reported results"
     if f.failed:
         return "failed_reproduction", f"{f.failed} of {f.total} {noun} {NOT_REPRODUCED}."
     ok = f.verified + f.rounded
     if f.total == 0:
-        return "inconclusive", "There are no targets."
+        return "inconclusive", "There are no reported results to check."
     if not f.has_run:
         return "inconclusive", "The authors' code has not been run."
     if f.incomplete:
@@ -180,10 +181,10 @@ def decide_package(f: PackageFacts) -> tuple[PackageStatus, str]:
     if f.other_provenance:
         return "inconclusive", "The provenance of a verified target is not established."
     if ok == f.total and f.documented:
-        return "reproduced_with_code_corrections", f"All {f.total} {noun} verified, with approved code corrections or translations."
+        return "reproduced_with_code_corrections", f"{every} verified, with approved code corrections or translations."
     if ok == f.total:
-        return (("reproduced_with_technical_adaptations", f"All {f.total} {noun} verified, with technical adaptations only.") if f.compat
-                else ("reproduced_original", f"All {f.total} {noun} verified with the authors' unmodified code."))
+        return (("reproduced_with_technical_adaptations", f"{every} verified, with technical adaptations only.") if f.compat
+                else ("reproduced_original", f"{every} verified with the authors' unmodified code."))
     return "partial_reproduction", f"{ok} of {f.total} {noun} verified; the rest could not be verified."
 
 
@@ -797,16 +798,17 @@ def _provisional(pkg: Package, official: PackageVerdict | None = None) -> Provis
                               claims=claims)
 
 
-def strict_table_text(pkg: Package, targets: list[Target], spec: OriginalCodeSpec | None) -> dict[str, str]:
-    """Each table target's cell tally as the verdict compares it (reported rounding, no tolerance), for the report's Observed
-    column; the exploratory comparison's own tally depends on the report's settings. Empty without results."""
+def strict_table_rows(pkg: Package, targets: list[Target], spec: OriginalCodeSpec | None) -> dict[str, CompareRow]:
+    """Each table target's comparison as the verdict makes it (reported rounding, no tolerance), for the report's Results section:
+    its Code column, its cell-by-cell view and its cell count. The exploratory comparison's tables depend on the report's settings.
+    Empty without results."""
     if not any(t.type == "table" for t in targets) or not pkg.path(RESULTS).is_file():
         return {}
     try:
         rows = compare(targets, pkg.read_json(RESULTS), _STRICT, root=pkg.root, table_layouts=original_code.table_layouts(spec)).rows
     except (OSError, ValueError):
         return {}
-    return {r.target: r.reproduced_text for r in rows if r.type == "table"}
+    return {r.target: r for r in rows if r.type == "table"}
 
 
 # ---------- the recorded verdict ----------

@@ -404,10 +404,7 @@ def _write_original_code(pkg: Package, st: CompareSettings) -> dict[str, Any]:
     plan = AnalysisPlan(steps=[])
     if spec:
         plan = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec))
-    rows = [provenance.TargetNode(t.id, t.description, c.status, verdict.STATUS_LABEL[c.status]) for t, c in zip(targets, v.claims)]
-    original = {"spec": spec, "status_label": verdict.STATUS_LABEL, "package_label": verdict.PACKAGE_LABEL, "claims": {c.target_id: c for c in v.claims},
-                "rows": {r.target: r for r in cmp.rows} if cmp else {}, "strict_tables": verdict.strict_table_text(pkg, targets, spec),
-                "ports": [e for e in spec.entrypoints if e.ported_from and e.port_approved_by] if spec else []}
+    rows, original = _original_context(pkg, targets, spec, v, prov)
     numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
     interp, interp_stale = _interpretation_context(pkg, cmp, v)
     desc, desc_stale = _descriptive_context(pkg)
@@ -461,12 +458,9 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None, descr
             except ValueError as e:
                 raise conflict("package_invalid", f"{original_code.FILE} can't be read: {e}")
             plan = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec)) if spec else AnalysisPlan(steps=[])
-            rows = [provenance.TargetNode(t.id, t.description, c.status, verdict.STATUS_LABEL[c.status]) for t, c in zip(targets, v.claims)]
-            original = {"spec": spec, "status_label": verdict.STATUS_LABEL, "package_label": verdict.PACKAGE_LABEL, "claims": {c.target_id: c for c in v.claims},
-                        "rows": {r.target: r for r in cmp.rows} if cmp else {}, "strict_tables": verdict.strict_table_text(pkg, targets, spec),
-                        "ports": [e for e in spec.entrypoints if e.ported_from and e.port_approved_by] if spec else []}
+            prov = _provisional_context(pkg)  # in the shareable ZIP's report too, labelled as machine-generated
+            rows, original = _original_context(pkg, targets, spec, v, prov)
             numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
-            prov = _provisional_context(pkg)  # in the shareable ZIP's report too, labelled as preliminary
             html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, reproduced=0, numeric=len(numeric),
                            verdict=v, provisional=prov, original=original, interpretation=interp, interpretation_stale=interp_stale, descriptive=desc,
                            descriptive_stale=desc_stale, paper=paper, exported=exported)
@@ -523,6 +517,18 @@ def _report_title(m, work: dict[str, Any], docs: dict[str, Any], pkg: Package | 
     if m.name and m.name.strip() and m.name.strip().lower() != "package":
         return m.name.strip()
     return "(untitled)"
+
+
+def _original_context(pkg: Package, targets: list, spec, v: PackageVerdict, prov: ProvisionalVerdict | None) -> tuple[list, dict[str, Any]]:
+    """The provenance diagram's target nodes and the Track A template's lookups, by the verdict the report leads with: the
+    machine-generated one while a model's work decides some result, else the certified one. Tables are compared as the verdict
+    compares them (reported rounding, no tolerance), not with the exploratory comparison's settings."""
+    shown = prov if prov is not None and prov.machine_confirmed else v
+    nodes = [provenance.TargetNode(t.id, t.description, c.status, verdict.STATUS_LABEL[c.status]) for t, c in zip(targets, shown.claims)]
+    strict = verdict.strict_table_rows(pkg, targets, spec)
+    return nodes, {"spec": spec, "status_label": verdict.STATUS_LABEL, "package_label": verdict.PACKAGE_LABEL,
+                   "strict_tables": strict, "strict_cells": table_cell_counts(list(strict.values())) if strict else None,
+                   "ports": [e for e in spec.entrypoints if e.ported_from and e.port_approved_by] if spec else []}
 
 
 def _provisional_context(pkg: Package) -> ProvisionalVerdict | None:

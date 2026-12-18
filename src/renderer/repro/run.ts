@@ -129,7 +129,9 @@ export class RunStep implements Step {
     const det = original ? res?.claim_determinism : res?.determinism;
     const attesting = original ? {
       disabled: !!running || busy,
-      recorded: new Map(this.verdict?.claims.flatMap((c) => c.figure_attestation ? [[c.target_id, c.figure_attestation] as const] : [])),
+      // from the verdict shown below: a person's attestation of a figure a model mapped counts in the machine-generated one
+      recorded: new Map((this.provisional?.machine_confirmed ? this.provisional : this.verdict)?.claims
+        .flatMap((c) => c.figure_attestation ? [[c.target_id, c.figure_attestation] as const] : []) ?? []),
     } : undefined;
     body.innerHTML = `
     <div class="card">
@@ -322,8 +324,8 @@ function verdictHtml(v: PackageVerdict, p?: ProvisionalVerdict) {
   const shown = machine ?? v;
   const byTarget = new Map((p?.claims ?? []).map((c) => [c.target_id, c]));
   // the exceptions only: a person-confirmed claim (a machine-generated verdict says once that the rest is a model's work)
-  const who = (id: string) => byTarget.get(id)?.confirmation === "person" ? `<div class="small muted">person-confirmed</div>` : "";
-  const key = (b: Blocker) => JSON.stringify([b.code, b.detail, b.target_ids]);
+  const who = (id: string) => machine && byTarget.get(id)?.confirmation === "person" ? `<div class="small muted">person-confirmed</div>` : "";
+  const key = (b: Blocker) => JSON.stringify([b.code, b.detail, b.entrypoint ?? null, b.target_ids]);
   const counted = new Set((machine?.machine_blockers ?? []).map(key));
   const otherSuggestions = (v.suggested_blockers ?? []).filter((b) => !counted.has(key(b)));
   const detLabel = v.claim_determinism_status === "identical" ? "Identical in 2 runs"

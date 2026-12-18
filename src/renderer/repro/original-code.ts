@@ -91,7 +91,7 @@ export function machineCaveat(p: Pick<ProvisionalVerdict, "machine_confirmed" | 
   ].join(" and ");
   return `Machine-generated: ${claimsRest(p.machine_confirmed)} on a model's work no person has reviewed${counted ? ` (${counted})` : ""}. ` +
     `Certified verdict until a person reviews ${p.machine_confirmed === 1 ? "it" : "them"}: ${verdictLabel(p.official_status).toLowerCase()}.` +
-    (steps ? ` To review, ${steps}.${maps ? " Run the authors’ code again after confirming mappings." : ""} Then regenerate the report.` : "");
+    (steps ? ` To review, ${steps} if correct.${maps ? " Run the authors’ code again after confirming mappings." : ""} Then regenerate the report.` : "");
 }
 
 export function claimCountsHtml(counts: ClaimCounts) {

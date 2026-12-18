@@ -98,6 +98,8 @@ def test_a_tables_observed_cell_shows_the_verdicts_strict_tally(confined, pkg_a,
     row = html[html.index('<tr id="target-T001">'):]
     row = row[:row.index("</tr>")]
     assert "1/1 numeric cells match; 1 of 2 cells not produced by the code" in row and "0/1" not in row
+    results = html[html.index('<section id="targets">'):html.index('<section id="code"')]  # strict throughout: count and cell by cell
+    assert "Table cells: 1 of 1 numeric cells match" in results and 'class="st-within"' not in results
     assert "0/1 numeric cells match" in html  # the exploratory comparison keeps its own tally, in its own section
 
 
@@ -252,8 +254,9 @@ def test_a_report_on_a_persons_work_leads_with_the_certified_verdict(confined, p
     assert report(confined, url)["machine_confirmed"] == 0
     html = pkg_a.path("report.html").read_text()
     assert "This verdict concerns computational reproducibility" in html and "Machine-generated" not in html
+    assert "Of 1 result reported in the paper, 1 reproduced" in html and "person-confirmed" not in html  # nothing to set apart
     # a suggestion for a mapped target never counts: the report names it as awaiting review
-    assert "<dt>Suggested blockers</dt><dd>1 suggested by the assistant, awaiting review by a person; they don't count in this verdict" in html
+    assert "<dt>Blockers</dt><dd>1 more suggested and awaiting review, not counted in this verdict" in html
 
 
 def test_nobody_stands_behind_a_claim_that_stops_before_its_mapping_is_confirmed(confined, pkg_a, tmp_path):
@@ -329,12 +332,16 @@ def test_the_preliminary_layer_is_archived_and_labelled(confined, pkg_a, tmp_pat
     # a machine-generated report: the machine verdict leads, with one caveat that names the certified verdict; only the
     # exception (the person-confirmed claim) is marked
     for text in ("Machine-generated reproduction report · not reviewed by a person", "Machine-generated, not reviewed by a person.",
-                 "the 1 result a person confirmed is marked", "the certified verdict is <b>partially reproduced</b>", "person-confirmed</span>",
-                 "Not computed by the authors&#39; code", "the scripts never compute it"):
+                 "4 of 5 results rest on an AI model's work (finding the result in the code's output; judging why a result can't be checked); "
+                 "the 1 a person confirmed is marked", "the certified verdict is <b>partially reproduced</b>", "person-confirmed</span>",
+                 "Not computed by the authors&#39; code", "the scripts never compute it", "(suggested by the AI model, not reviewed)"):
         assert text in html, text
     assert html.index("Did not reproduce") < html.index("partially reproduced")
-    for text in ("machine-confirmed</span>", "Preliminary", "change no verdict"):
+    assert "<dt>Blockers</dt><dd>1 suggested by the AI model, not reviewed · <a href=\"#not-checked\">which results</a>" in html
+    for text in ("machine-confirmed</span>", "Preliminary", "not counted in this verdict"):  # the counted suggestion is a blocker here
         assert text not in html, text
+    svg = html[html.index('<section id="provenance"'):]
+    assert "T002: " in svg and "✗ did not reproduce" in svg  # the diagram shows the verdict the report leads with
     after = verdict_of(confined, url)  # writing the report and provisional.json changes no verdict, nor its basis
     for v in (after, official):
         v["basis"].pop("created_at")
