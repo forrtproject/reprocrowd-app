@@ -336,5 +336,9 @@ def verify_bytes(pkg: Package, path: Path, *, without_inputs: bool = False) -> N
     """Check the actual bytes before handing out a ZIP or taking an upload snapshot."""
     info = pkg.load().reprocrowd.archive
     want = info.without_inputs if without_inputs else info
-    if want is None or path.stat().st_size != want.bytes or sha256_file(path) != want.sha256:
-        raise conflict("archive_stale", "the ZIP bytes have changed; recreate it before sharing")
+    try:
+        changed = want is None or path.stat().st_size != want.bytes or sha256_file(path) != want.sha256
+    except OSError:
+        changed = True
+    if changed:
+        raise conflict("archive_stale", "the ZIP bytes have changed or are missing; recreate it before sharing")

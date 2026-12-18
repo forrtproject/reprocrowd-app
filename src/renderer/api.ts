@@ -127,6 +127,8 @@ export interface DepositPreview {
     files_without_inputs: { path: string; bytes: number; group: string | null; flags: string[]; checked: boolean }[] | null;
     /** What that copy still says about the inputs. */
     retained_without_inputs: string | null;
+    /** Why an upload without the inputs would be refused (a repair patch that names no source for the originals), or null. */
+    unusable_without_inputs: string | null;
   };
   exclude: string[];
 }

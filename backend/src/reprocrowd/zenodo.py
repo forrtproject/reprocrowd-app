@@ -271,8 +271,15 @@ def contents(pkg: Package, p: Prepared) -> dict[str, Any]:
         files.append(entry(r.path, r.bytes, g))
     default = ["inputs"] if licensing.redistribution_restricted(pkg) else []
     copy, naming = _copy_files(pkg) if groups["inputs"]["resources"] else (None, [])
+    unusable = None
+    if groups["inputs"]["resources"]:
+        try:
+            _require_patch_without_inputs(pkg)
+        except ApiError as e:  # shown before the inputs are left out; the upload refuses the same way
+            unusable = e.message
     return {"groups": groups, "paper_license": p.paper_license, "default_exclude": [g for g in default if groups[g]["resources"]], "files": files,
-            "files_without_inputs": copy, "retained_without_inputs": _retained(naming) if copy is not None else None}
+            "files_without_inputs": copy, "retained_without_inputs": _retained(naming) if copy is not None else None,
+            "unusable_without_inputs": unusable}
 
 
 def _retained(naming: list[str]) -> str:
@@ -358,7 +365,10 @@ def _publication_zip(pkg: Package, p: Prepared, archive: Path, exclude: set[str]
     info = pkg.load().reprocrowd.archive
     if info.without_inputs is None:
         raise conflict("archive_stale", "the ZIP predates the copy that leaves out the inputs; recreate it before sharing")
-    out = Path(shutil.copyfile(pkg.path(info.without_inputs.path), out_dir / archive.name))
+    try:
+        out = Path(shutil.copyfile(pkg.path(info.without_inputs.path), out_dir / archive.name))
+    except OSError as exc:
+        raise conflict("archive_stale", "the copy without the inputs is missing or unreadable; recreate the ZIP before sharing") from exc
     publication_archive.verify_bytes(pkg, out, without_inputs=True)  # the snapshot itself, as it will be uploaded
     copy = publication_archive.manifest(pkg, out, without_inputs=True)
     if {r.path for r in copy.resources} & {r.path for r in left_out}:
