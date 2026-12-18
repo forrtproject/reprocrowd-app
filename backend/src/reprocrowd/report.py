@@ -353,6 +353,8 @@ def write_report(pkg: Package, st: CompareSettings) -> dict[str, Any]:
 
 def _codegen(pkg: Package, execution) -> Any:
     """The code-generation job the evidence names (the last that succeeded before the run), never simply the latest."""
+    if getattr(execution, "code_origin", None) != "coding_agent_job":  # older evidence: what it can't show stays unknown
+        return None
     cid = (execution.codegen or {}).get("id")
     return next((j for j in jobs.list_jobs(pkg) if j.type == "codegen" and j.id == cid), None) if cid else None
 

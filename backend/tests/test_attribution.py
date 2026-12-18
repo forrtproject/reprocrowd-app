@@ -32,6 +32,9 @@ def test_only_a_successful_code_generation_job_before_the_run_counts():
     assert evidence.codegen_before([before, failed, running, run, after], run) is before
     assert evidence.codegen_before([failed, run, after], run) is None  # a later or failed job says nothing about the code that ran
     assert evidence.codegen_before([before], None) is None  # no run: nothing ran
+    run = job("run", "succeeded", t + timedelta(microseconds=200_000))
+    same_second = job("codegen", "succeeded", t + timedelta(microseconds=400_000), t)  # finished_at is kept to the second
+    assert evidence.codegen_before([before, run, same_second], run) is before  # started after the run, so it can't count
 
 
 @pytest.mark.parametrize("track,origin,says,never", [
@@ -70,7 +73,8 @@ def _member_zip(track, ev):
     ("recreation", {"code_origin": "written by a person"}, ("recreation", "not_recorded")),
     (None, {"code_origin": "coding_agent_job"}, (None, "coding_agent_job")),
     ("something else", {}, (None, "not_recorded")),
-    ("recreation", "{not json", ("recreation", "not_recorded")),  # optional evidence: unreadable counts as unknown, the run is still copied
+    ("recreation", "{not json", ("recreation", "not_recorded")),
+    ("recreation", {"code_origin": "authors_code", "track": "recreation"}, ("recreation", "not_recorded")),  # not what a recreation records  # optional evidence: unreadable counts as unknown, the run is still copied
 ])
 def test_the_action_reads_the_method_from_the_zip(track, ev, expected):
     s, _ = pilot_copy._from_zip(_member_zip(track, ev))

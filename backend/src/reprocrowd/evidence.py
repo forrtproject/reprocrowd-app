@@ -83,8 +83,9 @@ def codegen_before(history: list, run) -> Any:
     first, not who wrote each line."""
     if run is None:
         return None
+    # created before the run too: finished_at is kept to the second, so a job started just after the run could read as finished first
     return next((j for j in reversed(history) if j.type == "codegen" and j.status == "succeeded" and j.finished_at is not None
-                 and j.finished_at <= run.created_at), None)
+                 and j.created_at < run.created_at and j.finished_at <= run.created_at), None)
 
 
 def collect(pkg: Package) -> ExecutionEvidence:

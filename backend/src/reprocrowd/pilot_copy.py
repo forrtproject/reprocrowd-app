@@ -181,8 +181,11 @@ def disclaimer(track: str | None, code_origin: str | None = None) -> str:
 
 
 def code_origin_of(evidence: Any) -> str | None:
-    """``code_origin`` of archived execution evidence, if it is one of CODE_ORIGINS; anything else (older evidence) counts as unknown."""
+    """``code_origin`` of archived execution evidence, if it is one of CODE_ORIGINS; anything else (older evidence) counts as unknown.
+    ``authors_code`` holds only for original-code evidence: elsewhere it isn't what the app records, so it counts as unknown too."""
     origin = evidence.get("code_origin") if isinstance(evidence, dict) else None
+    if origin == "authors_code" and evidence.get("track") != "original_code":
+        return None
     return origin if origin in CODE_ORIGINS else None
 
 
