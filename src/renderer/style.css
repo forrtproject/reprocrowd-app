@@ -161,10 +161,10 @@ code.path { background: var(--surface-2); padding: 1px 5px; border-radius: 3px; 
 header { display: flex; gap: 12px; align-items: center; padding: 6px 14px; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--panel) 92%, transparent); backdrop-filter: blur(8px); position: relative; z-index: 5; }
 .package-heading { display: flex; align-items: center; gap: 8px; flex: 0 1 300px; min-width: 120px; }
 #paper-title { min-width: 0; font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#route { flex: 1; display: flex; gap: 2px; align-items: center; overflow-x: auto; min-width: 0; }
-#route button { border: 0; border-radius: 999px; background: transparent; white-space: nowrap; padding: 3px 8px; color: var(--muted); }
+#route { flex: 1; display: flex; gap: 0; align-items: center; overflow-x: auto; min-width: 0; }
+#route button { border: 0; border-radius: 999px; background: transparent; white-space: nowrap; padding: 3px 5px; color: var(--muted); }
 #route button.on { background: var(--accent-fill); color: var(--on-fill); }
-.route-sep { color: var(--border); }
+.route-sep { color: var(--border); margin: 0 -1px; font-size: 12px; }
 #settings-btn { flex: none; }
 
 main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-height: 0; }
@@ -615,23 +615,19 @@ button.llm-action[aria-busy=true]::before { content: "" / ""; display: inline-bl
 @media (prefers-reduced-motion: reduce) { button.llm-action[aria-busy=true]::before { animation-duration: 2.4s; } }
 
 /* The route: each step's state as an icon (and in its accessible name), the colour only repeating it. */
-.route-state { display: inline-block; min-width: 1em; margin-right: 3px; font-weight: 700; }
+.route-state { display: inline-block; margin-right: 2px; font-weight: 700; }
 #route button.st-done .route-state { color: var(--ok); }
 #route button.st-running .route-state { color: var(--caution); }
 #route button.st-failed .route-state { color: var(--warn); }
 #route button.st-stopped .route-state, #route button.st-todo .route-state { color: var(--muted); }
 #route button.st-done, #route button.st-running, #route button.st-failed { color: var(--ink); }
+#route button.on { color: var(--on-fill); } /* after the state colours, which are as specific */
 #route button.on .route-state { color: inherit; }
 #route button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* The appearance switch in the start screen's header. */
 .theme-pick { display: inline-flex; align-items: center; gap: 4px; color: var(--ink-soft); font-size: 14px; }
 .theme-pick select { width: auto; padding: 2px 6px; font-size: 13px; }
-#route { gap: 0; }
-#route button { padding: 3px 5px; }
-#route .route-sep { margin: 0 -1px; font-size: 12px; }
-.route-state { margin-right: 2px; min-width: 0; }
-#route button.on { color: var(--on-fill); }
 
 /* ---------- progress of creating or opening a package (progress.ts) ---------- */
 .progress { margin: 10px 0 4px; }
