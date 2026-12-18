@@ -110,7 +110,7 @@ export class ScriptStep implements Step {
         const choice = await choose(
           "Files were edited",
           `<p>${esc(e.message)}</p>${files.length ? `<ul>${files.map((f) => `<li><code>${esc(f)}</code></li>`).join("")}</ul>` : ""}
-           <p><b>Keep</b> leaves the edited files as they are and regenerates everything else (e.g. after targets changed). <b>Overwrite</b> replaces them with the template's placeholders; the edited versions stay in the package's git history.</p>`,
+           <p><b>Keep</b> leaves the edited files as they are and regenerates everything else (e.g. after targets changed). <b>Overwrite</b> replaces them with the template's placeholders. Copy any edits you want to keep first. They may be lost.</p>`,
           [["cancel", "Cancel"], ["overwrite", "Overwrite", "danger"], ["keep", "Keep edited files", "primary"]],
         );
         if (choice !== "keep" && choice !== "overwrite") return;
@@ -395,7 +395,7 @@ export class OriginalCodeStep implements Step {
     if (!suggested.length) return "";
     return `<section class="card">
       <h3>Suggested blockers</h3>
-      <p class="hint">The assistant suggests that these targets can't be checked. A suggestion changes no verdict: until you accept it, the targets stay unmapped. Accepting declares the blocker, which stops the targets it covers. Accepting or dismissing changes the configuration, so run the authors' code again afterwards.</p>
+      <p class="hint">The preliminary verdict can count a suggestion of a blocker a person may declare, for an unmapped target, and only such a suggestion can be accepted. Accept it only if the blocker really prevents verification. An accepted blocker stops official checks for the targets it covers. After either decision, regenerate the report. Older runs may need repeating if marked stale.</p>
       ${suggested.map((b, i) => `<div class="map-row"><div>${blockersHtml([b])}</div><div class="actions">
         <button data-suggestion="${i}" data-action="accept" ${busy}>Accept…</button>
         <button data-suggestion="${i}" data-action="dismiss" ${busy}>Dismiss</button></div></div>`).join("")}

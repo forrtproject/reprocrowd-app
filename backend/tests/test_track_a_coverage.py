@@ -1,5 +1,5 @@
 """Track A coverage: console values addressed past repeated lines, values derived from cells, the precision of console prints,
-and the assistant's blockers kept as suggestions that change no verdict."""
+and the assistant's blockers kept as suggestions that do not change the official verdict."""
 import json
 from decimal import Decimal
 

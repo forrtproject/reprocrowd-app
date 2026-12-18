@@ -10,6 +10,14 @@ from reprocrowd import llm, providers
 from reprocrowd.schemas.common import LlmCall
 
 
+def test_custom_prompt_preserves_instructions_and_only_counts_real_placeholders():
+    values = {"instructions": "Use study 2 only.", "document": "Paper text"}
+    for template in ("Custom", "$$instructions $documentary", "$instructions $document", "${instructions} ${document}"):
+        rendered = llm.render(template, values, required=("document",))
+        assert rendered.count("Use study 2 only.") == rendered.count("Paper text") == 1
+    assert llm.render("Custom", {"instructions": ""}) == "Custom"
+
+
 def _call(output: str, fmt: str) -> LlmCall:
     return LlmCall(id="x", task="targets", profile="opencode", argv=[], model="m", effort="",
                    template="default", instructions="", prompt="p", output=output, output_format=fmt,

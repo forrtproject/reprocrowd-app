@@ -1053,7 +1053,8 @@ def test_table_coverage_and_citations_include_last_row_or_disclose_omission(clie
 @pytest.mark.parametrize("paper_complete", [False, True])
 @pytest.mark.parametrize("omitted", [[], [{"path": "inputs/model.R", "reason": "budget"}]])
 def test_cli_descriptive_coverage_before_report(monkeypatch, paper_complete, omitted):
-    coverage = {"scripts": [{"path": "inputs/main.R"}], "omitted": omitted, "paper_complete": paper_complete,
+    coverage = {"paper_sources": ["extractions/paper.json"], "scripts": [{"path": "inputs/main.R"}],
+                "omitted": omitted, "paper_complete": paper_complete,
                 "complete": paper_complete and not omitted}
     view = {"stale": False, "in_report": False, "descriptive": {
         "coverage": coverage, "counts": {"consistent": 1, "differs": 0, "not_found_in_code": 0, "unclear": 0},
@@ -1067,6 +1068,7 @@ def test_cli_descriptive_coverage_before_report(monkeypatch, paper_complete, omi
     result = runner.invoke(cli.app, args)
     assert result.exit_code == 0
     assert f"1 script inspected, {len(omitted)} omitted" in result.stdout
+    assert "extractions/paper.json" in result.stdout
     assert ("Partial coverage" in result.stdout) is not coverage["complete"]
     assert ("Only excerpts" in result.stdout) is not paper_complete
     assert ("may be in an omitted script" in result.stdout) is bool(omitted)
