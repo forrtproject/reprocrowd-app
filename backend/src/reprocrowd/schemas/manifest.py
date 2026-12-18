@@ -73,6 +73,10 @@ class FetchedOrigin(Model):
     path: str | None = Field(default=None, description="repository-relative path of the file")
     commit: str | None = Field(default=None, description="commit the file was fetched at (git repositories): the files of one fetch "
                                                          "all come from the same commit, whatever is pushed meanwhile")
+    ref: str | None = Field(default=None, description="git repositories: the branch, tag or commit the manuscript's link named "
+                                                      "(/tree/<ref>, /commit/<sha>, /releases/tag/<tag>); null: the repository's default branch")
+    subtree: str | None = Field(default=None, description="git repositories: the folder or file the manuscript's link named "
+                                                          "(/tree/<ref>/<subtree>); null: the whole repository")
 
 
 class CheckResult(Model):

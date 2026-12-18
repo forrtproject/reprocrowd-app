@@ -21,7 +21,7 @@ from . import provenance
 from .extractions import Passages
 from .extractions import get as get_extraction
 from .schemas.comparison import STATUS_LABEL, CompareSettings, Comparison
-from .compare import table_cell_counts
+from .compare import declared_intervals, table_cell_counts
 from .schemas.curation import Ref
 from .schemas.descriptive import (
     CODE_ONLY_KIND_LABEL,
@@ -771,5 +771,15 @@ def recorded_comparison(pkg: Package) -> Comparison:
     if (saved.basis.results_sha256 != evidence.digest(pkg, RESULTS) or
             saved.basis.results_schema_sha256 != evidence.digest(pkg, "results_schema.json")):
         raise conflict("report_stale", "results or targets changed; regenerate the report and archive")
+    if min(int(p.rsplit("/", 1)[1]) for p in (saved.policy, saved.basis.policy) if p) < 8 and pkg.load().reprocrowd.track != "original_code" and _recreation_intervals(pkg):
+        # earlier policies let a recreation script's own interval upgrade a deviation to a match
+        raise conflict("report_stale", "the recorded comparison accepted an interval the recreation script declared; regenerate the report and archive")
     return saved
+
+
+def _recreation_intervals(pkg: Package) -> list[str]:
+    try:
+        return declared_intervals(pkg.read_json(RESULTS))
+    except (OSError, ValueError):
+        return []
 

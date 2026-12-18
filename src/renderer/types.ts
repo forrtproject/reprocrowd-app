@@ -21,7 +21,7 @@ export type Origin =
   | { type: "url"; url: string; candidate: string; label: string }
   | { type: "conversion"; source: string; converter: string; detail: string }
   | { type: "upload"; filename: string }
-  | { type: "fetched"; url: string; repo: string; id: string; label: string };
+  | { type: "fetched"; url: string; repo: string; id: string; label: string; path?: string | null; commit?: string | null; ref?: string | null; subtree?: string | null };
 export type ResourceMeta =
   | { kind: "fulltext"; added_at: string; flavor: "pdf" | "tei" | "jats" | "docling" | "docx" | "md"; origin: Origin; check: CheckResult; document_role?: DocumentRole | null }
   | { kind: "extraction"; added_at: string; method: "parse" | "reconcile"; fulltexts: string[]; llm_call?: string | null }
@@ -44,13 +44,24 @@ export const ROLES: Role[] = ["data", "code", "other"];
 /** What a full text is (#130); null or absent when not stated. */
 export type DocumentRole = "article" | "supplement" | "codebook" | "preregistration" | "other";
 
-export interface AcquireLink { repo: string; id: string; kind: string; label: string; url: string }
+/** A detected link. `source` tells links to different branches or folders of one repository apart; git links carry the
+ *  ref, subtree and commit they resolved to, and after a fetch the names of the resources they added or found present. */
+export interface AcquireLink {
+  repo: string; id: string; source: string; kind: string; label: string; url: string; tree?: string;
+  ref?: string | null; subtree?: string | null; commit?: string; added?: string[]; existing?: string[];
+}
 /** A link whose repository couldn't be read (no `file`), or one file of it that couldn't be downloaded. */
-export interface AcquireFailure { repo: string; id: string; url: string; code: string; error: string; file?: string; file_url?: string }
-/** One file of a detected link; `present`: fetched before (same record and download URL), so a fetch skips it. */
-export interface AcquireFile { repo: string; id: string; path: string; name: string; size: number; key: string; download_url: string; present?: boolean }
-/** What an acquire would download (`size` 0: unknown); `limit_bytes` is the download limit, per link. */
-export interface AcquirePreview { links: AcquireLink[]; files: AcquireFile[]; total_bytes: number; present_bytes?: number; limit_bytes: number; failures: AcquireFailure[] }
+export interface AcquireFailure { repo: string; id: string; source: string; url: string; code: string; error: string; file?: string; file_url?: string }
+/** One file of a detected link; `present`: fetched before (same record and download URL), so a fetch skips it;
+ *  `duplicate_of`: the same download listed under an earlier link; `saved_as`/`conflict`: the package path it would get,
+ *  and the file in the package already holding its plain name. */
+export interface AcquireFile {
+  repo: string; id: string; source: string; path: string; name: string; size: number; key: string; download_url: string; present?: boolean;
+  commit?: string | null; saved_as?: string; conflict?: string; duplicate_of?: string;
+}
+/** What an acquire would download (`size` 0: unknown); `limit_bytes` is the download limit, per link; `taken`: the paths
+ *  already used in inputs/ (a file's `saved_as` assumes every file is chosen). */
+export interface AcquirePreview { links: AcquireLink[]; files: AcquireFile[]; total_bytes: number; present_bytes?: number; limit_bytes: number; failures: AcquireFailure[]; taken?: string[] }
 export interface AcquireResult { links: AcquireLink[]; resources: Resource[]; existing: Resource[]; failures: AcquireFailure[] }
 
 export interface Identifier { scheme: string; value: string }
@@ -285,7 +296,7 @@ export interface CompareRow {
 }
 export interface CompareSettings { rounding: "reported" | number; threshold: number }
 export interface ComparisonBasis { results_sha256: string; results_schema_sha256: string; created_at: string; policy: ComparePolicy }
-export type ComparePolicy = "reprocrowd-compare/7" | "reprocrowd-compare/6" | "reprocrowd-compare/5" | "reprocrowd-compare/4" | "reprocrowd-compare/3" | "reprocrowd-compare/2";
+export type ComparePolicy = "reprocrowd-compare/8" | "reprocrowd-compare/7" | "reprocrowd-compare/6" | "reprocrowd-compare/5" | "reprocrowd-compare/4" | "reprocrowd-compare/3" | "reprocrowd-compare/2";
 export interface Comparison { policy: ComparePolicy | null; rounding_mode: "either_direction_at_ties" | "half_even_exact_binary" | null; basis?: ComparisonBasis | null; settings: CompareSettings; summary: Record<string, number>; table_cells?: TableCellCounts | null; rows: CompareRow[]; output_errors: string[]; output_warnings: string[] }
 
 export interface FileEntry { path: string; size: number; modified: number; resource: string | null; kind: string | null }
