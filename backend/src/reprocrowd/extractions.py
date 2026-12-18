@@ -205,7 +205,9 @@ class Passages:
 
 def delete(pkg: Package, name: str) -> None:
     with pkg.edit() as m:
-        get(pkg, name)
+        r = m.get(name)  # the manifest alone: a missing or broken file can still be removed
+        if r is None or r.reprocrowd.kind != "extraction":
+            raise not_found("extraction", name)
         if used := users(pkg, name):
             raise conflict("in_use", f"{name} is referenced by {', '.join(used[:20])}", {"used_by": used})
         pkg.remove(m, name)
