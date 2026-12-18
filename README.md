@@ -44,7 +44,7 @@ requires (R, Python, Stata, etc.).
    not confirmed, no profile runs it), or when the backend couldn't list its profiles;
    red when none is installed. It opens a dialog listing each CLI's state, with a
    button that opens Claude Code's or Codex's login. T3 Code is listed when installed,
-   for its model list only: ReproCrowd has no preset for it and can't run it.
+   for its model list only: ReproCrowd has no preset for it, and its steps don't support it.
 2. Open a CLI's row (▸) to see the profiles that run it: model, effort, and whether it
    is the default for **text parsing** (extracting targets and analysis steps) or **code
    generation**; tick a box to change the default. Out of the box there are two Claude
@@ -52,7 +52,8 @@ requires (R, Python, Stata, etc.).
    high effort: Sonnet parses text, Opus generates code. Claude Code's models are
    offered by version (Opus 5.5, Sonnet 5.5, Haiku 5.5, …), not as "opus"/"sonnet", so a
    run says which version it asked for; Fable models need usage credits on top of a
-   subscription. OpenCode offers its free models and the providers you signed in to.
+   subscription. With Claude Code on Amazon Bedrock or Google Vertex AI, set your provider's
+   model IDs in the profiles instead. OpenCode offers its free models and the providers you signed in to.
 3. **+ Add profile** (or **Edit…**) opens the profile form. Pick the operation (code
    generation or extraction), choose a preset (**Claude Code**, **Codex CLI**,
    **OpenCode** or another plain-text CLI) and save. **All profiles…** in the dialog opens

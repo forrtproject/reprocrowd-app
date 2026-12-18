@@ -368,7 +368,9 @@ def test_app_default_config_matches_backend_defaults():
             assert (got.argv, got.no_exec_argv, got.no_exec_env, got.events) == (prof.argv, prof.no_exec_argv, prof.no_exec_env, prof.events), app_name
     for name in ("claude", "opencode", "codex"):
         for app_name in app_names[name]:
-            assert LlmProfile.model_validate(app_cfg["llm"]["profiles"][app_name]).argv == _default_profiles()[name].argv, app_name
+            got, want = LlmProfile.model_validate(app_cfg["llm"]["profiles"][app_name]), _default_profiles()[name]
+            same = ("argv", "output", "read_files_argv", "json_schema_argv")  # the command and how its answer is read
+            assert [getattr(got, f) for f in same] == [getattr(want, f) for f in same], app_name
     assert {app_cfg["llm"]["default_profile"], app_cfg["agent"]["default_profile"]} <= set(app_cfg["llm"]["profiles"]) & set(app_cfg["agent"]["profiles"])
     example = load_settings(Path(__file__).parents[1] / "config.example.toml")  # the documented example agrees too
     for name, prof in _default_agents().items():

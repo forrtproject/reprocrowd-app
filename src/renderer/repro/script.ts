@@ -506,7 +506,7 @@ export class OriginalCodeStep implements Step {
       </label>
       <p class="hint">Editing-only by default: drafts repairs and translations without modifying <code>inputs/</code>. <a href="#" id="oc-assist-info">Permissions &amp; safety…</a></p>
       ${!p ? `<p class="hint">Add a coding-agent profile with the LLM button (open a CLI's row, then + Add profile).</p>`
-        : p.available === false ? `<p class="warn">Executable not found on PATH. Check the command (LLM button, then Edit… in the CLI's row).</p>`
+        : p.available === false ? `<p class="warn">Executable not found on PATH. Check the command (LLM button → All profiles…).</p>`
         : editingUnsupported ? `<p class="warn">Choose a profile that supports editing-only mode.</p>` : ""}
       <label>Extra instructions <textarea id="oc-agent-instructions" rows="2" ${disabled} placeholder="optional">${esc(this.instructions)}</textarea></label>
       <div class="actions">
