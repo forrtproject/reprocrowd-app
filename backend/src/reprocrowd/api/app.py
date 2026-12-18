@@ -35,7 +35,7 @@ from .. import attempts, attestations, automation, evidence, extractor, lint, pr
 from .. import __version__, acquire, papers, converters, openalex, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
 from ..config import settings
 from ..activity import activity as package_activity
-from ..errors import ApiError, not_found
+from ..errors import ApiError, conflict, not_found
 from ..extractions import Scope
 from ..identifiers import parse_identifier
 from ..package import MANIFEST, Package, Registry
@@ -1162,7 +1162,7 @@ def delete_automation(pkg: Pkg):
          description="Reads `outputs/results.json` and compares it with the targets of `results_schema.json` (the ones the code "
                      "was written against). Numbers are rounded to the reported decimals (`rounding=reported`) or to a fixed "
                      "number; a deviation up to `threshold` % counts as within tolerance; tables are compared cell by cell.",
-         responses=errors("script_missing", "results_missing", "run_required"))
+         responses=errors("script_missing", "results_missing", "run_required", "job_running"))
 def get_comparison(pkg: Pkg, rounding: Annotated[str, Query(pattern=r"^(reported|[0-9]|10)$")] = "reported",
                    threshold: Annotated[float, Query(ge=0, allow_inf_nan=False)] = 5):
     st = CompareSettings(rounding="reported" if rounding == "reported" else int(rounding), threshold=threshold)
@@ -1171,8 +1171,11 @@ def get_comparison(pkg: Pkg, rounding: Annotated[str, Query(pattern=r"^(reported
 
 @api.get("/packages/{pkg}/attempts", tags=["comparison"], response_model=M.AttemptsView, summary="The first attempt and the informed revisions",
          description="Track B: `attempts.json` and a summary (first-attempt and latest counts, per-target changes, scope changes). The first "
-                     "attempt is frozen when the comparison is revealed (`GET …/comparison`, the report) or a revision is opened.")
+                     "attempt is frozen when the comparison is revealed (`GET …/comparison`, the report) or a revision is opened.",
+         responses=errors("track_mismatch"))
 def get_attempts(pkg: Pkg):
+    if not attempts.applies(pkg):
+        raise conflict("track_mismatch", "attempts are recorded for recreation packages")
     rec = attempts.load(pkg)
     return M.AttemptsView(record=rec, summary=attempts.summarize(pkg, rec) if rec else None, stage=attempts.stage(pkg))
 
@@ -1182,8 +1185,10 @@ def get_attempts(pkg: Pkg):
                       "departs from a method the paper states; `correction`: fixes a coding error). Freezes an open first attempt as it "
                       "stands. Revisions also open by themselves when changed code is run; their rationale can be added later.",
           responses=errors("track_mismatch", "job_running", "invalid_reference"))
-def post_attempt(pkg: Pkg, body: M.RevisionCreate):
-    return attempts.open_revision(pkg, body.rationale, body.changes)
+def post_attempt(pkg: Pkg, body: M.RevisionCreate, response: Response):
+    a = attempts.open_revision(pkg, body.rationale, body.changes)
+    created(response, f"/v1/packages/{pkg.id}/attempts")
+    return a
 
 
 @api.put("/packages/{pkg}/attempts/{number}/rationale", tags=["comparison"], response_model=Attempt, summary="Record a revision's rationale",

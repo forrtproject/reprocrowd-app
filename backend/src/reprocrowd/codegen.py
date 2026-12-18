@@ -91,15 +91,14 @@ def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: 
         record = blinding.Blinding(status="not_blinded", file_mask=boundary.backend, planner_saw_results=blinding.planner_saw_results(pkg),
                                    summary="An informed revision: the comparison had been revealed.")
     jid = jobs.new_id(pkg)
-    if record is not None:
-        attempts.record_agent_start(pkg, jid, allow_exec=allow_exec, blinding=record)
-
     git_note, before = None, None
     if gitrepo.available():
         files.sync(pkg)
         before = gitrepo.commit(pkg, f"Before code generation ({jid})") or gitrepo.head(pkg)
     else:
         git_note = "git not found: changes are not committed"
+    if record is not None:  # after the setup that can fail; a job that then fails to start is closed below
+        attempts.record_agent_start(pkg, jid, allow_exec=allow_exec, blinding=record)
 
     def finish(job: Job) -> CodegenResult:
         if job.status == "succeeded":

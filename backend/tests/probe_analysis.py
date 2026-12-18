@@ -2,9 +2,9 @@
 import json
 import os
 
-try:
-    open("results_schema.json").read()
-    readable = True
+try:  # bubblewrap masks a file with an empty one
+    with open("results_schema.json") as f:
+        readable = bool(f.read())
 except OSError:
     readable = False
 os.makedirs("outputs", exist_ok=True)

@@ -179,7 +179,7 @@ def _outcome(pkg: Package, f: AttemptsFile, a: Attempt, reason: str, run: Attemp
         targets = []
     statuses: dict[str, str] = {}
     results = evidence.digest(pkg, RESULTS)
-    if run is not None and results is not None and results == run.results_sha256:
+    if run is not None and run.status == "succeeded" and results is not None and results == run.results_sha256:
         try:
             cmp = compare(targets, pkg.read_json(RESULTS), CompareSettings(), root=pkg.root, plan=load_plan(pkg))
             statuses = {r.target: r.status for r in cmp.rows}
@@ -270,6 +270,7 @@ def reveal(pkg: Package, reason: Literal["comparison_revealed", "report"]) -> No
             f = _new_file(pkg)
         if f.attempts and f.attempts[0].frozen:
             return
+        jobs.ensure_idle(pkg)  # a run still going would land after the freeze, as a revision
         first = f.attempts[0] if f.attempts else _attempt(f, "first")
         run = _latest_run(first)
         if f.recorded_from_start and first.agent_jobs:
@@ -286,8 +287,9 @@ def _freeze(pkg: Package, f: AttemptsFile, first: Attempt, reason: str, run: Att
     first.outcome = _outcome(pkg, f, first, reason, run)
     first.frozen, first.frozen_at = True, now()
     done = [j for j in first.agent_jobs if j.status is not None]
-    if done:
-        first.edited_outside_agent = scripts(first.outcome.snapshot) != done[-1].scripts_after if first.outcome.snapshot else None
+    if done:  # the code that was run is one the agent left behind (an earlier agent job's code counts too)
+        ran = scripts(first.outcome.snapshot) if first.outcome.snapshot else None
+        first.edited_outside_agent = None if ran is None else all(ran != j.scripts_after for j in done)
 
 
 def _check_changes(pkg: Package, changes: list[RevisionChange]) -> None:

@@ -47,8 +47,8 @@ SENSITIVE = ("results_schema.json", "targets.json", "actions.json", "analysis_pl
              "inputs.json", "datapackage.json", "README.md", "attestations.json", "original_code.json", "repairs.json",
              "REPRODUCTION-NOTES.txt", "extractions", "fulltext", "fulltexts", "metadata", "figures", "evidence")
 _SENSITIVE_KINDS = {"fulltext", "extraction", "figure", "curation", "export", "report", "metadata"}
-#: A number as printed in running text: 512.40, .05, 1,234, 1.2e-3. Not part of a version (4.2.1) or a word (T001).
-_NUMBER = re.compile(r"(?<![\w.,])(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?(?![\w]|[.,]\d)")
+#: A number as printed in running text: 512.40, .05, 1,234, 1.2e-3, 512.4ms. Not part of a version (4.2.1) or a word (T001).
+_NUMBER = re.compile(r"(?<![\w.,])(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?(?![\d_]|[.,]\d)")
 _SCAN_LIMIT = 2_000_000
 
 LIMITS = [
@@ -104,8 +104,8 @@ def withheld_values(targets: Iterable[Target]) -> list[Value]:
             found.extend(_number_value(c, t.id) for row in t.expected[1:] for c in row[1:] if str(c).strip())
             found.extend(_number_value(c, t.id) for row in t.expected[:1] for c in row if str(c).strip())  # numbers in a header row
             found.extend(_number_value(row[0], t.id) for row in t.expected[1:] if row and str(row[0]).strip())
-        for v in found:
-            if v is not None and (v.target, v.value) not in out:
+        for v in found:  # one entry per value; a distinctive printing (1.00) wins over a short one (1)
+            if v is not None and ((v.target, v.value) not in out or v.distinctive and not out[(v.target, v.value)].distinctive):
                 out[(v.target, v.value)] = v
     return list(out.values())
 
@@ -176,7 +176,10 @@ class BlindView:
 
     def withheld(self, ref: Ref) -> str | None:
         """Why a passage is withheld, or None."""
-        ids = self.cited.get(_key(ref)) or self.cited.get(f"{ref.extraction}#{ref.id.split('.')[0]}")
+        key = _key(ref)
+        ids = self.cited.get(key) or self.cited.get(f"{ref.extraction}#{ref.id.split('.')[0]}")
+        if not ids:  # a cited part of it, such as a sentence of a figure's or table's caption
+            ids = sorted({t for k, v in self.cited.items() if k.startswith(key + ".") for t in v})
         if ids:
             return f"reports {', '.join(ids)}"
         if self._withheld_section(ref.extraction, ref.id):

@@ -339,6 +339,10 @@
         },
         "runs": {
           "description": "1, or 2 for a determinism check",
+          "enum": [
+            1,
+            2
+          ],
           "title": "Runs",
           "type": "integer"
         },

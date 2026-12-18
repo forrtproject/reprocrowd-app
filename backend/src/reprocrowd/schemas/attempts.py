@@ -83,7 +83,7 @@ RunStatus = Literal["succeeded", "run_failed", "outputs_invalid", "no_run"]
 class AttemptRun(Model):
     job: str
     status: RunStatus = Field(description="succeeded, run_failed (the job didn't succeed) or outputs_invalid (outputs/results.json has errors)")
-    runs: int = Field(description="1, or 2 for a determinism check")
+    runs: Literal[1, 2] = Field(description="1, or 2 for a determinism check")
     snapshot_sha256: str = Field(description="hash of the run's launch snapshot (code, used inputs, plan, targets)")
     results_sha256: str | None = None
     repeat: bool = Field(default=False, description="the same snapshot as an earlier run of this attempt")

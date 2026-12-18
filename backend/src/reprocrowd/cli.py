@@ -1178,7 +1178,9 @@ def attempts_show(pkg: str, as_json: bool = typer.Option(False, "--json", help="
         return
     s = v["summary"]
     if not s:
-        typer.echo(f"No attempts recorded yet; a coding agent started now would make the {'blinded first attempt' if v['stage'] == 'first' else 'next revision'}.")
+        typer.echo("No attempts recorded yet. A coding agent started now joins the "
+                   + ("first attempt; the record will say whether it was blinded (earlier code generation or runs make it 'not recorded')."
+                      if v["stage"] == "first" else "next revision."))
         return
     typer.echo(s["headline"])
     for b in s["attempts"]:

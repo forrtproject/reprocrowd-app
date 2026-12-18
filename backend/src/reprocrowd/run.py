@@ -782,7 +782,7 @@ def load_plan(pkg: Package) -> AnalysisPlan | None:
         return None
 
 
-def comparison(pkg: Package, st: CompareSettings) -> Comparison:
+def comparison(pkg: Package, st: CompareSettings, reveal: Literal["comparison_revealed", "report"] = "comparison_revealed") -> Comparison:
     targets = frozen_targets(pkg)
     track_a = pkg.load().reprocrowd.track == "original_code"
     if not pkg.path(RESULTS).exists():
@@ -796,7 +796,7 @@ def comparison(pkg: Package, st: CompareSettings) -> Comparison:
     except ValueError as e:
         raise conflict("package_invalid", f"{original_code.FILE} can't be read: {e}")
     if not track_a:
-        attempts.reveal(pkg, "comparison_revealed")  # freezes the first attempt before anyone sees how it did
+        attempts.reveal(pkg, reveal)  # freezes the first attempt before anyone sees how it did
     plan = None if track_a else load_plan(pkg)
     result = compare(targets, raw, st, root=pkg.root, table_layouts=layouts, plan=plan, trusted_intervals=track_a)
     result.basis = ComparisonBasis(policy=CURRENT_POLICY, results_sha256=evidence.digest(pkg, RESULTS), results_schema_sha256=evidence.digest(pkg, "results_schema.json"), created_at=now())

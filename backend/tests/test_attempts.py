@@ -9,6 +9,7 @@ from test_jobs import wait
 from test_run import package_with_targets
 
 from reprocrowd import blinding, recreation
+from reprocrowd.package import Registry
 from reprocrowd.schemas.curation import Target
 
 MASKED = ("macos_sandbox_exec", "linux_bwrap")
@@ -210,6 +211,30 @@ def test_values_are_matched_as_printed_numbers():
     assert r("M = 0.17 (SD = 2), RT 512.4 ms, R 4.2.1, T001, n = 12") == "M = [withheld] (SD = 2), RT [withheld] ms, R 4.2.1, T001, n = 12"
     assert r.short_seen == {"12"} and r.redacted == {".170", "512.40"}
     assert [v.value for v in r.find("value −0.170 and 1,234")] == [Decimal("0.170")]
+    assert r("RT 512.4ms, 512.40ms") == "RT [withheld]ms, [withheld]ms"  # a unit attached to the number
+    # The same value printed twice: the distinctive printing decides (1 alone would stay visible).
+    same = blinding.withheld_values([Target(id="T004", type="table", description="t", expected=[["G", "M"], ["A", "1"], ["B", "1.00"]], refs=ref)])
+    assert [(v.printed, v.distinctive) for v in same] == [("1.00", True)]
+
+
+def test_a_cited_caption_withholds_its_table(client, pkg):
+    root = package_with_targets(client, pkg)
+    doc = json.loads((root / "extractions/ex-paper-tei.json").read_text())
+    table = doc["tables"][0]
+    caption = table["caption"][0]["id"]
+    assert client.patch(P(pkg) + "/targets/T003", json={"refs": [{"extraction": "ex-paper-tei", "id": caption}]}).is_success
+    view = blinding.BlindView(recreation_pkg(pkg))
+    assert f"[withheld: reports T003]" in view.paper().split(f"[{table['id']}]")[1].split("\n## ")[0]
+
+
+def recreation_pkg(pkg):
+    return Registry().get(pkg)
+
+
+def test_original_code_packages_have_no_attempts(client, pkg):
+    with Registry().get(pkg).edit() as m:
+        m.reprocrowd.track = "original_code"
+    problem(client.get(P(pkg) + "/attempts"), 409, "track_mismatch")
 
 
 def test_bubblewrap_hides_single_files(tmp_path):

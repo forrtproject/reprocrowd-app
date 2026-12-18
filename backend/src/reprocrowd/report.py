@@ -366,9 +366,7 @@ def write_report(pkg: Package, st: CompareSettings) -> dict[str, Any]:
 
 def _write_recreation(pkg: Package, st: CompareSettings) -> dict[str, Any]:
     tpl = current_template(pkg)
-    if pkg.path(RESULTS).exists():
-        attempts.reveal(pkg, "report")  # freezes the first attempt (run_required if its results aren't its latest run's)
-    cmp = comparison(pkg, st)  # raises script_missing / results_missing
+    cmp = comparison(pkg, st, "report")  # raises script_missing / results_missing; freezes the first attempt before comparing
     execution = evidence.write(pkg)
     targets = frozen_targets(pkg)
     plan = AnalysisPlan.model_validate(pkg.read_json("analysis_plan.json"))
