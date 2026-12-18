@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import re
 import zipfile
 
 import httpx
@@ -406,6 +407,9 @@ def assert_copy_without(data: bytes, left: dict, archive: zipfile.ZipFile):
         assert NOTE.encode() not in zf.read(n), n
     manifest = json.loads(zf.read("datapackage.json"))
     assert {r["path"] for r in manifest["resources"]} == names - {"datapackage.json"}
+    from reprocrowd.schemas.exports import InputsList, LicenseMap
+    from reprocrowd.schemas.manifest import Manifest
+    Manifest.model_validate(manifest), LicenseMap.model_validate_json(zf.read("licenses.json")), InputsList.model_validate_json(zf.read("inputs.json"))
     assert {f["path"] for f in json.loads(zf.read("licenses.json"))["files"]} == names
     assert left["path"] not in {e["path"] for e in json.loads(zf.read("inputs.json"))["inputs"]}
     listed = json.loads(zf.read("excluded-files.json"))["files"]
@@ -413,6 +417,11 @@ def assert_copy_without(data: bytes, left: dict, archive: zipfile.ZipFile):
                        "bytes": left["bytes"], "hash": left["hash"]}]  # a local file: no source, and never its path on disk
     report = zf.read("report.html").decode()
     assert "This copy leaves out 1 file" in report and "left out of this upload" in report
+    rows = dict(re.findall(r'<tr data-resource="[^"]*"><td>([^<]*)</td>.*?<td class="hash" title="([^"]*)"', report))
+    hashes = {r["path"]: r["hash"] for r in manifest["resources"]}
+    assert rows and all(rows[p] == hashes[p] for p in rows if p in names and p != "report.html"), "the report's file list is out of date"
+    assert rows["inputs.json"] == hashes["inputs.json"] != next(r["hash"] for r in json.loads(archive.read("datapackage.json"))["resources"]
+                                                               if r["path"] == "inputs.json")
     unchanged = names - {"datapackage.json", "licenses.json", "inputs.json", "report.html", "excluded-files.json"}
     assert all(zf.read(n) == archive.read(n) for n in unchanged)
 
@@ -439,6 +448,16 @@ def test_a_deposit_without_the_inputs_describes_only_what_it_holds(client, pkg, 
     assert r.status_code == 201, r.text
     with zipfile.ZipFile(archive) as full:
         assert_copy_without(z["upload"].calls.last.request.content, left, full)
+
+    # the same archive and choice always give the same copy (a retried upload or pilot matches what was sent)
+    from reprocrowd.database import Prepared
+    from reprocrowd.zenodo import _publication_zip
+    p = Prepared(Registry().get(pkg), local_only=True)
+    copies = []
+    for d in ("a", "b"):
+        (tmp_path / d).mkdir()
+        copies.append(_publication_zip(p, archive, {"inputs"}, tmp_path / d)[0].read_bytes())
+    assert copies[0] == copies[1] == z["upload"].calls.last.request.content
 
 
 def test_check_zip_finds_files_the_inventories_dont_describe(tmp_path):

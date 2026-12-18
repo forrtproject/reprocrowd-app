@@ -317,8 +317,19 @@ def _excluded_listing(left_out: list[Resource]) -> bytes:
 _ROW = '<tr data-resource="{name}">'
 
 
-def _report_without(html: str, left_out: list[Resource]) -> str:
-    """report.html with the left-out files marked as such in its file list, their notes removed, and a line saying so."""
+def _report_without(html: str, left_out: list[Resource], changed: dict[str, bytes]) -> str:
+    """report.html with the left-out files marked as such in its file list, their notes removed, a line saying so, and the
+    sizes and hashes of the files the copy rewrites (``changed``: path → new content, keyed by resource name)."""
+    for name, data in changed.items():
+        start = html.find(_ROW.format(name=escape(name)))
+        if start < 0:
+            continue
+        end = html.find("</tr>", start)
+        cells = html[start:end].split("<td")
+        digest = hashlib.sha256(data).hexdigest()
+        cells[-2] = f' class="n">{_filesize(len(data))}</td>'
+        cells[-1] = f' class="hash" title="sha256:{digest}">{digest[:12]}…</td>'
+        html = html[:start] + "<td".join(cells) + html[end:]
     for r in left_out:
         start = html.find(_ROW.format(name=escape(r.name)))
         end = html.find("</tr>", start)
@@ -357,22 +368,26 @@ def _publication_zip(p: Prepared, archive: Path, exclude: set[str], out_dir: Pat
             inputs_list = json.loads(src.read("inputs.json"))
             inputs_list["inputs"] = [e for e in inputs_list.get("inputs") or [] if e.get("path") not in skip]
             rewritten["inputs.json"] = _dump(inputs_list)
-        if "report.html" in members:
-            rewritten["report.html"] = _report_without(src.read("report.html").decode("utf-8"), left_out).encode("utf-8")
         lic = json.loads(src.read(licensing.FILE))
         lic["files"] = sorted([f for f in lic.get("files") or [] if f.get("path") not in skip]
                               + [{"path": EXCLUDED_FILE, "kind": "export", "rights": "ours", "license": licensing.METADATA,
                                   "note": "the record of files this copy leaves out"}], key=lambda f: f["path"])
         rewritten[licensing.FILE] = _dump(lic)
-        rewritten[EXCLUDED_FILE] = _excluded_listing(left_out)
         resources = [r for r in manifest.get("resources", []) if r.get("name") not in names]
+        if "report.html" in members:
+            changed = {r["name"]: rewritten[r["path"]] for r in resources if r.get("path") in rewritten}
+            rewritten["report.html"] = _report_without(src.read("report.html").decode("utf-8"), left_out, changed).encode("utf-8")
+        rewritten[EXCLUDED_FILE] = _excluded_listing(left_out)
+        # dated like the archive's own exports, so the same archive always gives the same copy
+        made = next((r["reprocrowd"]["added_at"] for r in resources if r.get("path") == licensing.FILE and r.get("reprocrowd", {}).get("added_at")),
+                    None) or now().isoformat().replace("+00:00", "Z")
         for r in resources:
             if r.get("path") in rewritten:
                 r["bytes"], r["hash"] = len(rewritten[r["path"]]), "sha256:" + hashlib.sha256(rewritten[r["path"]]).hexdigest()
         data = rewritten[EXCLUDED_FILE]
         resources.append({"name": "excluded-files", "path": EXCLUDED_FILE, "type": "json", "format": "json", "mediatype": "application/json",
                           "bytes": len(data), "hash": "sha256:" + hashlib.sha256(data).hexdigest(),
-                          "reprocrowd": {"kind": "export", "added_at": now().isoformat().replace("+00:00", "Z")}})
+                          "reprocrowd": {"kind": "export", "added_at": made}})
         manifest["resources"] = resources
         with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
             z.writestr(src.getinfo(MANIFEST), _dump(manifest))
