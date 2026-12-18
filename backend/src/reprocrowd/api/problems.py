@@ -66,6 +66,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "llm_call_failed": (502, "The LLM command could not start or exited with an error"),
     "llm_timeout": (504, "The LLM call exceeded the profile's timeout"),
     "llm_call_cancelled": (409, "The LLM call was cancelled"),
+    "extraction_changed": (409, "The extraction changed while the model read it; nothing was added"),
     "llm_output_invalid": (422, "The LLM call succeeded but its output is not valid (see stage and errors)"),
     # inputs
     "invalid_archive": (422, "The zip archive is corrupt or unsafe"),

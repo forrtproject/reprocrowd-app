@@ -585,7 +585,7 @@ def delete_fulltext(pkg: Pkg, name: str):
 
 # ---------- extractions ----------
 
-EXTRACTION_ERRORS = errors("not_found", "not_parseable", "parse_failed", "extraction_exists", "no_sources", "unknown_profile",
+EXTRACTION_ERRORS = errors("not_found", "not_parseable", "parse_failed", "extraction_exists", "in_use", "no_sources", "unknown_profile",
                            "llm_call_failed", "llm_timeout", "llm_output_invalid")
 
 
@@ -721,7 +721,7 @@ def acquire_preview(pkg: Pkg, body: M.AcquireCreate):
 def curation_routes(kind: str, fields: type, view: type, patch_model: type, blinded_view: type | None = None) -> None:
     noun = kind[:-1]
     base = f"/packages/{{pkg}}/{kind}"
-    run_errors = errors("not_found", "unknown_ids", "unknown_profile", "llm_call_failed", "llm_timeout", "llm_output_invalid")
+    run_errors = errors("not_found", "unknown_ids", "unknown_profile", "llm_call_failed", "llm_timeout", "llm_output_invalid", "extraction_changed")
     LlmRunModel = curation.LlmRun[curation.CURATIONS[kind].item]
     FileModel = curation.CURATIONS[kind].file_model
     Views = Literal["effective", "raw", "blinded"] if blinded_view else Literal["effective", "raw"]
