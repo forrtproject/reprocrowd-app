@@ -38,8 +38,8 @@ class PackageActivity(BaseModel):
     runs_unreadable: bool = Field(default=False, description="some job records couldn't be read, so a later run may be missing from last_run")
     compared: ComparedCounts | None = Field(default=None, description="from the recorded comparison.json; None without one")
     verdict: PackageStatus | None = Field(default=None, description="original-code packages: package_status of the recorded verdict.json, as of the last report")
-    report_at: datetime | None = Field(default=None, description="when the report's results were recorded (comparison.json, written with it; "
-                                       "report.html alone is rewritten when opt-in sections change); None without a report")
+    report_at: datetime | None = Field(default=None, description="when the report's results were recorded (comparison.json or verdict.json, "
+                                       "written with it; report.html alone is rewritten when opt-in sections change); None without a report")
     deposit: LatestDeposit | None = Field(default=None, description="the most significant live Zenodo deposit: published on zenodo.org, else a zenodo.org draft, "
                                           "else the latest on the sandbox (published or draft)")
 
@@ -68,18 +68,20 @@ def activity(pkg: Package) -> PackageActivity:
         try:
             data = pkg.read_json("comparison.json")
             # Figures aren't compared numerically, whatever their status; the report leaves them out of its count as well.
+            if not isinstance(data["rows"], list):
+                raise TypeError("rows is not a list")
             rows = [r for r in data["rows"] if r.get("type") != "figure"]
             out.compared = ComparedCounts(matched=sum(r.get("status") == "match" for r in rows), total=len(rows))
         except Exception:  # without readable rows, the counts are unknown
             log.warning("could not read comparison.json of %s", pkg.root, exc_info=True)
-    if _recorded(m, "verdict.json"):
+    if verdict_rec := _recorded(m, "verdict.json"):
         try:
             status = pkg.read_json("verdict.json").get("package_status")
             out.verdict = status if status in get_args(PackageStatus) else None
         except Exception:
             log.warning("could not read verdict.json of %s", pkg.root, exc_info=True)
     if (report := _recorded(m, "report.html")) and pkg.path("report.html").is_file():
-        times = [getattr(x.reprocrowd, "added_at", None) for x in (report, comparison) if x]
+        times = [getattr(x.reprocrowd, "added_at", None) for x in (report, comparison, verdict_rec) if x]
         out.report_at = min((t for t in times if t), default=None)
     live = [d for d in m.reprocrowd.deposits if d.status in ("draft", "published")]
     # A record on zenodo.org outranks anything on the sandbox (a test instance), and a published one a draft.

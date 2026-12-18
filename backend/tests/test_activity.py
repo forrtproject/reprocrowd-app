@@ -67,6 +67,15 @@ def test_a_recorded_verdict_is_listed(client, pkg):
                         meta=OtherMeta(kind="report", added_at=datetime.now(timezone.utc))))
     p.save(m)
     assert listed(client, pkg)["verdict"] == "partial_reproduction"
+    # A blocked original-code report has a verdict but no comparison.json; a later rewrite of report.html alone
+    # (an opt-in section withdrawn after a run) doesn't make it newer than the verdict it reports.
+    t = datetime(2026, 4, 1, tzinfo=timezone.utc)
+    m = p.load()
+    p.put(m, p.describe("verdict", "verdict.json", type="json", format="json", mediatype="application/json", meta=OtherMeta(kind="report", added_at=t)))
+    p.path("report.html").write_text("<p>blocked</p>")
+    p.put(m, p.describe("report", "report.html", type="file", format="html", mediatype="text/html", meta=OtherMeta(kind="report", added_at=t.replace(day=9))))
+    p.save(m)
+    assert listed(client, pkg)["report_at"].startswith("2026-04-01")
 
 
 def test_unreadable_records_leave_the_fact_unknown(client, pkg):
@@ -80,7 +89,7 @@ def test_unreadable_records_leave_the_fact_unknown(client, pkg):
     p.path("verdict.json").write_text("[]")
     p.put(m, p.describe("verdict", "verdict.json", type="json", format="json", mediatype="application/json",
                         meta=OtherMeta(kind="report", added_at=datetime.now(timezone.utc))))
-    p.path("comparison.json").write_text(json.dumps({"summary": {}}))  # no rows
+    p.path("comparison.json").write_text(json.dumps({"summary": {}, "rows": {}}))  # rows that aren't a list
     p.put(m, p.describe("comparison", "comparison.json", type="json", format="json", mediatype="application/json",
                         meta=OtherMeta(kind="report", added_at=datetime.now(timezone.utc))))
     p.save(m)
