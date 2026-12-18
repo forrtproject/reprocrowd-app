@@ -18,7 +18,7 @@ from .interpretation import Interpretation, InterpretationLlmOutput
 from .jobs import Job
 from .manifest import Manifest
 from .paper import PaperEvidence
-from .original_code import AttestationsFile, OriginalCodeSpec, PackageVerdict, ProvisionalVerdict, RepairsFile
+from .original_code import AttestationsFile, OriginalCodeSpec, PackageVerdict, ProvisionalVerdict, RepairPatchRecord, RepairsFile
 
 # name → (model, file it describes)
 SCHEMAS: dict[str, tuple[type[BaseModel], str]] = {
@@ -40,6 +40,7 @@ SCHEMAS: dict[str, tuple[type[BaseModel], str]] = {
     "comparison": (Comparison, "comparison.json (written with the report; also GET …/comparison)"),
     "original-code": (OriginalCodeSpec, "original_code.json"),
     "repairs": (RepairsFile, "repairs.json (local only, never archived)"),
+    "repair-patch": (RepairPatchRecord, "repairs/patch.json (archived with original-code packages: the approved repairs as a replayable patch)"),
     "attestations": (AttestationsFile, "attestations.json"),
     "verdict": (PackageVerdict, "verdict.json (written with the report; also GET …/verdict)"),
     "provisional": (ProvisionalVerdict, "provisional.json (written with the report of an original-code package; archived and submitted, labelled as machine-confirmed; also GET …/verdict/provisional)"),

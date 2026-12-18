@@ -837,6 +837,19 @@ def repairs_reject(pkg: str, patch: str):
     out(call("POST", f"/packages/{pkg}/repairs/{patch}:reject"))
 
 
+@rp.command("replay")
+def repairs_replay(patch_file: Path = typer.Argument(..., help="repairs/patch.json from an unpacked reproduction ZIP"),
+                   source: list[Path] = typer.Option(..., "--source", help="folder with the original files (repeatable)"),
+                   out_dir: Optional[Path] = typer.Option(None, "--out", help="new, empty folder for the repaired files"),
+                   check: bool = typer.Option(False, help="verify only; write nothing")):
+    """Recreate the repaired scripts a published run executed, offline (no service needed): the same as python repairs/apply_patch.py."""
+    from . import apply_patch
+
+    args = ["--patch", str(patch_file), *[a for s in source for a in ("--source", str(s))]]
+    args += ["--check"] if check else ["--out", str(out_dir)] if out_dir else []
+    raise typer.Exit(apply_patch.main(args))
+
+
 # ---------- automated workflow ----------
 
 auto = typer.Typer(help="The automated workflow: the existing steps in order, up to the local report. It pauses where a person is needed "

@@ -94,6 +94,8 @@ CATALOG: dict[str, tuple[int, str]] = {
     "figure_not_reproduced": (409, "The latest run has no reproduced figure for this target"),
     "attestation_stale": (409, "The figure changed since it was attested"),
     "redistribution_restricted": (409, "The source's licence doesn't allow redistributing the inputs"),
+    "repair_patch_unavailable": (409, "The approved repairs can't be published as a patch that replays to the staged code"),
+    "repair_patch_unusable": (409, "Without the inputs, the patch of the repaired code doesn't say where to get the originals"),
     # scripts
     "unknown_template": (400, "No such master-script template"),
     "nothing_to_script": (422, "At least one enabled target and one enabled action are needed"),

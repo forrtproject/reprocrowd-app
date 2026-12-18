@@ -33,7 +33,7 @@ from typing import Any, Iterable
 
 import httpx
 
-from . import __version__, identifiers, licensing, paper_export, verdict as verdict_rules
+from . import __version__, identifiers, licensing, paper_export, repairs, verdict as verdict_rules
 from .config import settings
 from .database import Prepared, verify_archive_contents
 from .errors import ApiError, conflict, invalid, not_found
@@ -41,6 +41,7 @@ from .package import MANIFEST, Package, sha256_file
 from .report import archive_path
 from .schemas.common import now
 from .schemas.manifest import Resource, ZenodoCreator, ZenodoDeposit
+from .schemas.original_code import RepairPatchRecord
 
 GROUPS = {"inputs": "the input files (data and code of the original study)"}
 KEYWORDS = ["ReproCrowd", "computational reproducibility", "reproduction"]
@@ -275,11 +276,31 @@ def contents(pkg: Package, p: Prepared) -> dict[str, Any]:
 def exclusions(pkg: Package, c: dict[str, Any], exclude: list[str] | None) -> list[str]:
     """The groups to leave out: the default, or the caller's choice, which must leave out inputs that may not be redistributed."""
     if exclude is None:
-        return c["default_exclude"]
-    if "inputs" not in exclude and licensing.redistribution_restricted(pkg):
+        chosen = c["default_exclude"]
+    elif "inputs" not in exclude and licensing.redistribution_restricted(pkg):
         raise conflict("redistribution_restricted", "the licence recorded for the authors' code and data doesn't allow redistributing them; "
                        "leave out the inputs (exclude: inputs)")
-    return [g for g in exclude if c["groups"][g]["resources"]]
+    else:
+        chosen = [g for g in exclude if c["groups"][g]["resources"]]
+    if "inputs" in chosen:
+        _require_patch_without_inputs(pkg)
+    return chosen
+
+
+def _require_patch_without_inputs(pkg: Package) -> None:
+    """An upload without inputs/ must still let a reader recreate the repaired code: the patch must say where the originals are."""
+    if pkg.load().reprocrowd.track != "original_code":
+        return
+    try:
+        with zipfile.ZipFile(archive_path(pkg)) as z:
+            record = RepairPatchRecord.model_validate_json(z.read(repairs.PATCH))
+    except (KeyError, OSError, ValueError, zipfile.BadZipFile) as exc:
+        raise conflict("archive_stale", f"the ZIP's {repairs.PATCH} is missing or can't be read; recreate the ZIP") from exc
+    if record.status == "patched" and not repairs.has_locator(record):
+        raise conflict("repair_patch_unusable", "the inputs are left out, but the patch of the repaired code doesn't say where the authors' "
+                       "original files can be obtained, so no reader could apply it. Record the source deposit in original_code.json "
+                       "(source_bundle: source_url, repository or record_id) or add the inputs from their repository, run again and "
+                       "recreate the report and ZIP; or include the inputs, if their licence allows it.")
 
 
 def _publication_zip(p: Prepared, archive: Path, exclude: set[str], out_dir: Path) -> tuple[Path, list[Resource]]:
@@ -329,7 +350,7 @@ def metadata(p: Prepared, creators: list[ZenodoCreator], note: str, excluded: li
         outcome = (f"<p><b>Verdict ({escape(v.policy)}):</b> {escape(label)} (<code>{escape(v.package_status)}</code>). "
                    f"{escape(v.reason)} Of {v.total_targets} {noun}: {escape(counts)}. Not a certificate of the study's validity.</p>")
         holds = ("frozen targets, entrypoints (<code>original_code.json</code>), any disclosed repairs or translations "
-                 "(<code>REPRODUCTION-NOTES.txt</code>), outputs, verdict, any preliminary verdict that counts a model's unconfirmed mappings "
+                 "(<code>REPRODUCTION-NOTES.txt</code>) with a patch any reader can apply to the authors' files (<code>repairs/patch.json</code>), outputs, verdict, any preliminary verdict that counts a model's unconfirmed mappings "
                  "(<code>provisional.json</code>, machine-confirmed and not reviewed by a person), and <code>report.html</code>.")
     else:
         based = "rebuilding the analysis from its published data and reported methods."

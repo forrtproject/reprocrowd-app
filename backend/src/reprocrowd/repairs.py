@@ -15,7 +15,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from . import jobs
+from . import apply_patch, jobs
 from .curation import canonical_sha256
 from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
 from .inputs import guess_role
@@ -24,10 +24,13 @@ from .package import Package, atomic_write, dump_json
 from .portability import NotMechanical, PathChange, path_changes, verify_mechanical
 from .schemas.common import now
 from .schemas.manifest import CONTROL_CHARS, OtherMeta, Resource
-from .schemas.original_code import MECHANICAL, LineEdit, OriginalCodeSpec, RepairPatch, RepairsFile
+from .schemas.original_code import (MECHANICAL, BundleLocator, ByteEdit, LineEdit, OriginalCodeSpec, OriginalLocator, PatchedFile, RepairPatch,
+                                    RepairPatchRecord, RepairsFile)
 
 FILE = "repairs.json"
 NOTES = "REPRODUCTION-NOTES.txt"
+PATCH = "repairs/patch.json"
+APPLIER = "repairs/apply_patch.py"
 AUTO_ATTESTER = "auto:technical_adaptation"
 _BOM = b"\xef\xbb\xbf"
 _LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
@@ -50,13 +53,16 @@ def decode(data: bytes) -> tuple[str, str, bytes]:
         return body.decode("latin-1"), "latin-1", bom
 
 
-def apply_edits(data: bytes, edits: list[LineEdit]) -> bytes:
-    """The file with the edits applied. Everything else stays byte for byte: encoding, line ends, the end of the file."""
-    text, encoding, bom = decode(data)
+def _hunks(text: str, edits: list[LineEdit]) -> list[tuple[int, int, str, int]]:
+    """(start, end, replacement, line) per edit, in order: the characters of ``text`` the edit replaces and what replaces them.
+    Line ends are kept as they are: a replaced line keeps its own; added lines get the file's."""
     lines = _LINE.findall(text)
     ends = [line[len(line.rstrip("\r\n")):] for line in lines]
+    starts = [0]
+    for line in lines:
+        starts.append(starts[-1] + len(line))
     newline = next((e for e in ends if e), "\n")
-    out: list[str] = []
+    out = []
     at = 0
     for e in sorted(edits, key=lambda e: e.start_line):
         first, last = e.start_line - 1, e.end_line
@@ -67,13 +73,47 @@ def apply_edits(data: bytes, edits: list[LineEdit]) -> bytes:
         for i, want in enumerate(e.expected_lines, first):
             if lines[i][:len(lines[i]) - len(ends[i])] != want:
                 raise invalid("patch_apply_failed", f"line {i + 1} is not the expected line", {"line": i + 1})
-        out += lines[at:first]
-        out += [line + (newline if k < len(e.replacement_lines) - 1 else ends[last - 1]) for k, line in enumerate(e.replacement_lines)]
+        replacement = "".join(line + (newline if k < len(e.replacement_lines) - 1 else ends[last - 1]) for k, line in enumerate(e.replacement_lines))
+        out.append((starts[first], starts[last], replacement, e.start_line))
         at = last
+    return out
+
+
+def apply_edits(data: bytes, edits: list[LineEdit]) -> bytes:
+    """The file with the edits applied. Everything else stays byte for byte: encoding, line ends, the end of the file."""
+    text, encoding, bom = decode(data)
+    out: list[str] = []
+    at = 0
+    for start, end, replacement, _ in _hunks(text, edits):
+        out += [text[at:start], replacement]
+        at = end
     try:
-        return bom + "".join(out + lines[at:]).encode(encoding)
+        return bom + "".join(out + [text[at:]]).encode(encoding)
     except UnicodeEncodeError as e:
         raise invalid("patch_apply_failed", f"a replacement line can't be written in the file's encoding ({encoding}): {e.reason}")
+
+
+def byte_edits(data: bytes, edits: list[LineEdit]) -> tuple[str, list[ByteEdit]]:
+    """(encoding, edits) that turn ``data`` into ``apply_edits(data, edits)`` by byte offsets, quoting only inserted text: each
+    hunk is trimmed of what it leaves unchanged at either end, so a commented-out line is an insertion of the comment mark."""
+    text, encoding, bom = decode(data)
+    out = []
+    for start, end, replacement, line in _hunks(text, edits):
+        old = text[start:end]
+        head = 0
+        while head < min(len(old), len(replacement)) and old[head] == replacement[head]:
+            head += 1
+        tail = 0
+        while tail < min(len(old), len(replacement)) - head and old[-1 - tail] == replacement[-1 - tail]:
+            tail += 1
+        cut_start, cut_end = start + head, end - tail
+        insert = replacement[head:len(replacement) - tail]
+        if cut_start == cut_end and not insert:
+            continue
+        offset = len(bom) + len(text[:cut_start].encode(encoding))
+        out.append(ByteEdit(offset=offset, length=len(text[cut_start:cut_end].encode(encoding)), replacement=insert,
+                            line=line + text[start:cut_start].count("\n") + text[start:cut_start].count("\r") - text[start:cut_start].count("\r\n")))
+    return encoding, out
 
 
 # ---------- the stored file ----------
@@ -471,3 +511,90 @@ def write_reproduction_notes(pkg: Package) -> str | None:
         atomic_write(pkg.path(NOTES), text.encode())
         pkg.put(m, pkg.describe("reproduction-notes", NOTES, type="file", format="txt", mediatype="text/plain", meta=OtherMeta(kind="export", added_at=now())))
     return text
+
+
+# ---------- repairs/patch.json ----------
+
+NO_REPAIRS = "No repairs: the run executed the authors' files unchanged, so no patch is needed."
+PATCHED = ("Every change made to the authors' files before the run, as byte edits of the originals. Only inserted text is quoted: "
+           "no deleted lines and no unchanged context. The files in inputs/ are the unchanged originals.")
+INSTRUCTIONS = [
+    "Unpack the ZIP. If it holds inputs/, run: python repairs/apply_patch.py --out staged",
+    "If the inputs were left out, obtain the authors' files from the source named here (source_bundle, or each file's source) and run: "
+    "python repairs/apply_patch.py --source <folder with those files> --out staged",
+    "The script finds each original by its original_sha256 (paths are hints only), refuses another version, checks each result against "
+    "result_sha256 and writes the repaired files into the new folder at their staged_path; it never changes the originals.",
+    "Python 3.9 or later, no network. --check verifies without writing anything.",
+    "Every other file of the run's workspace is the unchanged file below author_root, at the same relative path; "
+    "original_code.json lists the scripts that ran and any staged_paths that differ.",
+]
+
+
+def _unavailable(reason: str, fix: str) -> ApiError:
+    return conflict("repair_patch_unavailable", f"a replayable patch of the approved repairs can't be made: {reason}. {fix} "
+                                                "Nothing in the package was changed.", {"reason": reason})
+
+
+def _locator(r: Resource) -> OriginalLocator | None:
+    o = r.reprocrowd.origin
+    if getattr(o, "type", None) != "fetched" or r.reprocrowd.archive:  # an unpacked member shares its archive's origin
+        return None
+    return OriginalLocator(repo=o.repo, id=o.id, url=o.url, path=o.path, commit=o.commit)
+
+
+def has_locator(record: RepairPatchRecord) -> bool:
+    """Whether a reader without inputs/ is told where to get every original the patch applies to."""
+    b = record.source_bundle
+    bundle = b is not None and any((b.source_url, b.repository, b.record_id))
+    return bundle or all(f.source is not None and (f.source.url or f.source.id) for f in record.files)
+
+
+def patch_record(pkg: Package) -> RepairPatchRecord:
+    """The approved repairs of an original-code package as the run staged them, verified by replaying them with the applier the ZIP
+    ships (from the package's inputs, by hash). Refused (``repair_patch_unavailable``) unless the replay gives exactly the staged
+    bytes and the latest run applied exactly these patches."""
+    from .evidence import latest_run
+
+    spec = load_spec(pkg)
+    staged = staging_map(pkg, spec)
+    try:
+        f = load(pkg)
+    except (ValueError, OSError) as e:
+        raise _unavailable(f"{FILE} can't be read ({type(e).__name__})", "Restore it from git, or reject and approve the repairs again.")
+    approved = sorted((p for p in f.patches if p.status == "approved" and p.target_file in staged), key=lambda p: p.id)
+    job = latest_run(pkg)
+    run = job.result if job and job.result and job.result.type == "run" else None
+    if run is not None and getattr(run, "applied_patches", None) is not None:
+        ran = sorted((p.get("id"), p.get("plan_fingerprint")) for p in run.applied_patches)
+        if ran != sorted((p.id, p.plan_fingerprint) for p in approved):
+            raise _unavailable("the approved repairs aren't the ones the latest run applied", "Run the code again with the current repairs.")
+    b = spec.source_bundle if spec else None
+    bundle = BundleLocator(source_url=b.source_url, repository=b.repository, record_id=b.record_id, commit=b.commit,
+                           archive_name=b.archive_name, archive_sha256=b.archive_sha256) if b else None
+    if bundle is not None and not any(bundle.model_dump(exclude_none=True).values()):
+        bundle = None
+    common = {"run": job.id if run is not None else None, "author_root": spec.author_root if spec else "inputs", "source_bundle": bundle}
+    if not approved:
+        return RepairPatchRecord(status="none", statement=NO_REPAIRS, **common)
+    try:
+        patched = apply_approved(pkg)
+    except ApiError as e:
+        raise _unavailable(e.message, "Review the repairs again (approve or reject them) and run the code again.")
+    resources = {r.path: r for r in used_inputs(pkg.load())}
+    files = []
+    for path in sorted({p.target_file for p in approved}):
+        data = pkg.path(path).read_bytes()
+        patches = [p for p in approved if p.target_file == path]
+        encoding, edits = byte_edits(data, [e for p in patches for e in p.edits])
+        result = patched[path]
+        files.append(PatchedFile(path=path, staged_path=staged[path], source=_locator(resources[path]), original_sha256=_sha(data),
+                                 original_bytes=len(data), result_sha256=_sha(result), result_bytes=len(result), encoding=encoding,
+                                 patches=[p.id for p in patches], edits=edits))
+    record = RepairPatchRecord(status="patched", statement=PATCHED, instructions=INSTRUCTIONS, files=files, **common)
+    try:
+        replayed = apply_patch.replay(record.model_dump(mode="json"), [pkg.root])
+    except apply_patch.PatchError as e:
+        raise _unavailable(f"the patch doesn't replay: {e}", "Report this as a bug.")
+    if replayed != {staged[p]: data for p, data in patched.items() if p in staged}:
+        raise _unavailable("replaying the patch doesn't give the staged files", "Report this as a bug.")
+    return record

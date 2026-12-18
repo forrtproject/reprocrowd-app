@@ -15,13 +15,16 @@ from . import descriptive, licensing, paper_export
 from .errors import conflict
 from .files import TEXT_SUFFIXES
 from .package import MANIFEST, Package, dump_json, sha256_file, slug
+from .repairs import APPLIER, PATCH
 from .schemas import schema_path, json_schema_text
 from .schemas.common import now
 from .schemas.descriptive import Descriptive
 from .schemas.evidence import ExecutionEvidence
 from .schemas.manifest import ArchiveInfo, Manifest, OtherMeta, Resource
+from .schemas.original_code import RepairPatchRecord
 
 ARCHIVE_DIR = "archive"
+APPLIER_SOURCE = Path(__file__).with_name("apply_patch.py")  # shipped as is: the script that verified the patch
 _LOCAL = {"targets.json", "actions.json", "metadata/openalex.json", "interpretation.json", "evidence/run.log", "AGENT_PROMPT.md"}
 _PAPER_KINDS = {"fulltext", "extraction", "figure"}
 _SOURCE_COMMENT = re.compile(
@@ -103,8 +106,9 @@ def _write_verified(z: zipfile.ZipFile, path: Path, r: Resource) -> None:
         raise conflict("package_invalid", f"{r.path} changed while the ZIP was being built")
 
 
-def build(pkg: Package, m: Manifest, targets, plan, render) -> ArchiveInfo:
-    """Project export bytes without rewriting the working report, code or scientific records."""
+def build(pkg: Package, m: Manifest, targets, plan, render, *, patch: RepairPatchRecord | None = None) -> ArchiveInfo:
+    """Project export bytes without rewriting the working report, code or scientific records. ``patch``: an original-code
+    package's repairs (repairs/patch.json, and the script that applies it when there are any)."""
     from .extractions import Passages
 
     rows, snippets = paper_export.passage_evidence(Passages(pkg), targets, plan)
@@ -168,6 +172,13 @@ def build(pkg: Package, m: Manifest, targets, plan, render) -> ArchiveInfo:
               meta=OtherMeta(kind="schema", added_at=exported_at), media="application/schema+json")
         return rel
 
+    if patch is not None:
+        patch_json = dump_json(patch)
+        _check_file(check, PATCH, patch_json.decode())
+        store("repair-patch", PATCH, patch_json, schema=add_schema("repair-patch"))
+        if patch.status == "patched":
+            store("repair-patch-applier", APPLIER, APPLIER_SOURCE.read_bytes(), meta=OtherMeta(kind="code", added_at=exported_at),
+                  format="py", media="text/plain; charset=utf-8")
     store("paper-evidence", paper_export.FILE, dump_json(paper), schema=add_schema("paper-evidence"))
     if pdf is not None:
         store("annotated-paper", paper_export.PDF, pdf, meta=pdf_meta, format="pdf", media="application/pdf")
@@ -230,6 +241,8 @@ def manifest(pkg: Package, path: Path) -> Manifest:
                 raise ValueError("a member has a different size than the ZIP's file list records")
             if not {licensing.FILE, paper_export.FILE} <= set(sizes):
                 raise ValueError(f"the ZIP lacks {licensing.FILE} or {paper_export.FILE}")
+            if exported.reprocrowd.track == "original_code" and PATCH not in sizes:
+                raise ValueError(f"the ZIP lacks {PATCH}, the record of the changes made to the authors' code")
             paper_files = [r.path for r in exported.resources if r.reprocrowd.kind in _PAPER_KINDS]
             if paper_files != ([paper_export.PDF] if info.paper_access == "open" else []):
                 raise ValueError("article files differ from the recorded paper access")

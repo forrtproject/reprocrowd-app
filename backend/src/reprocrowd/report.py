@@ -682,6 +682,7 @@ def write_archive(pkg: Package) -> ArchiveInfo:
         if not report.valid:
             raise conflict("package_invalid", "the package doesn't validate; fix it before archiving",
                            {"errors": [e.model_dump(exclude_none=True) for e in report.errors][:50]})
+        patch = repairs.patch_record(pkg) if v is not None else None  # before anything is written: refused if it can't be replayed
         with pkg.edit() as m:  # inputs.json: the input list in the package database's format
             entries = [InputEntry(path=r.path, role=r.reprocrowd.role, note=r.reprocrowd.note, used=r.reprocrowd.used,
                                   archive=m.get(r.reprocrowd.archive).path if r.reprocrowd.archive and m.get(r.reprocrowd.archive) else None)
@@ -699,7 +700,7 @@ def write_archive(pkg: Package) -> ArchiveInfo:
         else:
             plan = AnalysisPlan.model_validate(pkg.read_json("analysis_plan.json"))
         return publication_archive.build(pkg, m, targets, plan,
-                                         lambda paper, exported: render_html(pkg, paper=paper, exported=exported))
+                                         lambda paper, exported: render_html(pkg, paper=paper, exported=exported), patch=patch)
 
 
 def require_archive_matches(pkg: Package) -> Path:
