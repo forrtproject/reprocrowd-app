@@ -676,7 +676,7 @@ app.add_typer(fig, name="figures")
 def figures_attest(pkg: str, target: str, verdict: str = typer.Option(..., help="match or mismatch"),
                    by: str = typer.Option(..., "--by", help="who compared the two figures"), note: str = "",
                    run: str = typer.Option(..., "--run", help="the run whose figure you reviewed (shown by `rc verdict`)"),
-                   reproduced_sha256: str = typer.Option(..., help="the reproduced figure you reviewed: sha256:<hex> of outputs/figures/<TARGET>.png"),
+                   reproduced_sha256: str = typer.Option(..., help="the reproduced figure you reviewed: sha256:<hex> of outputs/figures/<TARGET>.* (as the comparison lists it)"),
                    original_sha256: Optional[str] = typer.Option(None, help="the original figure you reviewed: sha256:<hex> of targets/figures/<TARGET>.png"),
                    paper: bool = typer.Option(False, "--paper", help="there was no crop: you compared with the figure in the paper")):
     """Original code: record how the latest run's figure compares with the original.

@@ -281,6 +281,7 @@ export class RunStep implements Step {
         <figure><figcaption>Reproduced</figcaption><img src="${esc(reproduced.url)}" alt="Reproduced figure" /></figure>
       </div>`, [["match", "Match"], ["mismatch", "Mismatch"]], true);
       if (!review) return;
+      // busy shows a refusal (attestation_stale included) and reloads the step, so the reviewer sees the run and figures as they are now
       await this.w.busy("attest", "Recording figure attestation", () => pkg.attestFigure(row.target, {
         verdict: review.decision,
         attested_by: review.name,
@@ -291,7 +292,6 @@ export class RunStep implements Step {
       }));
     } catch (e) {
       showError("Reviewing figure", e);
-      if (e instanceof ApiError && e.code === "attestation_stale") void this.w.render();  // show the run and figures as they are now
     } finally {
       button.disabled = false;
     }

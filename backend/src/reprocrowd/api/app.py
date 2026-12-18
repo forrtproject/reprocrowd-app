@@ -1212,7 +1212,7 @@ def list_figures(pkg: Pkg):
 @api.get("/packages/{pkg}/figures/{target}", tags=["report"], response_class=FileResponse, summary="The crop (PNG)", responses=errors("not_found"))
 def get_figure(pkg: Pkg, target: str):
     r = pkg.load().get(f"figure-{target.lower()}")
-    if r is None:
+    if r is None or not pkg.path(r.path).is_file():
         raise not_found("figure crop", target)
     return FileResponse(pkg.path(r.path), media_type="image/png")
 

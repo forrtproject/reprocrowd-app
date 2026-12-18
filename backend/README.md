@@ -62,7 +62,7 @@ rc original-code discover orig                   # inspect authors' scripts and 
 rc original-code install-deps orig --from-discovery   # install missing R/Python packages
 rc original-code install-deps orig --r car@3.1-2 --r-forge carEx   # install an exact CRAN Archive version and an R-Forge package
 rc repairs list orig                             # review proposed portability/code repairs
-rc figures attest orig T005 --verdict match --by "Doe, Jane"   # record visual figure attestation
+rc figures attest orig T005 --verdict match --by "Doe, Jane" --run JOB --reproduced-sha256 sha256:… --paper   # record a visual attestation of what you reviewed
 rc verdict orig                                  # deterministic Track A verdict
 rc descriptive run orig                          # optional LLM-assisted descriptive reproducibility check (paper vs code)
 ```

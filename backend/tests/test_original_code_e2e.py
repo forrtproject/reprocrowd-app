@@ -1173,6 +1173,7 @@ def test_cli(confined, tmp_path, monkeypatch):
     attest_args = ("figures", "attest", pkg.id, "T002", "--verdict", "match", "--by", "LW", "--run", run_id, "--reproduced-sha256", reproduced)
     usage = re.sub(r"\x1b\[[0-9;]*m|[│╭╮╰╯─\s]", "", rc(*attest_args, code=2))  # rich colours and wraps it in a terminal
     assert "--original-sha256" in usage and "--paper" in usage  # neither the crop nor --paper
+    rc(*attest_args, "--original-sha256", reproduced, "--paper", code=2)  # both is as ambiguous as neither
     assert "attestation_stale" in rc(*attest_args, "--original-sha256", reproduced, code=1)
     assert "attestation_stale" in rc(*attest_args[:-4], "--run", "other", "--reproduced-sha256", reproduced, "--paper", code=1)
     assert rc(*attest_args, "--paper")["attested_by"] == "LW"
