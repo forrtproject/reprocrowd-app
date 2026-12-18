@@ -615,7 +615,7 @@ button.llm-action[aria-busy=true]::before { content: "" / ""; display: inline-bl
 @media (prefers-reduced-motion: reduce) { button.llm-action[aria-busy=true]::before { animation-duration: 2.4s; } }
 
 /* The route: each step's state as an icon (and in its accessible name), the colour only repeating it. */
-.route-state { display: inline-block; margin-right: 2px; font-weight: 700; }
+.route-state { display: inline-block; width: .77em; text-align: center; margin-right: 2px; font-weight: 700; } /* the widest icon (✓, ✕), so a label doesn't shift when its state changes */
 #route button.st-done .route-state { color: var(--ok); }
 #route button.st-running .route-state { color: var(--caution); }
 #route button.st-failed .route-state { color: var(--warn); }
