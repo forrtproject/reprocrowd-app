@@ -150,7 +150,7 @@ export class AutomationPanel {
       ${o.unmapped?.length ? `<p class="warn-inline small">No extraction mapping (step 5): ${o.unmapped.map(esc).join(", ")}</p>` : ""}
       ${o.not_extracted?.length ? `<p class="warn-inline small">The run produced nothing for: ${o.not_extracted.map((x) =>
         `${esc(x.target_id)}${x.artifact_relpath ? ` (expected <code>${esc(x.artifact_relpath)}</code>${x.entrypoint ? ` from ${esc(x.entrypoint)}` : ""})` : " (a file its mapping reads; see the report)"}`).join(", ")}</p>` : ""}
-      ${o.hint ? `<p class="hint">Fix the scripts (step 4) or the mappings (step 5), then run the workflow again; these targets can't be checked until they have results.</p>` : ""}
+      ${o.hint ? `<p class="hint">Fix the scripts (step 4) or the mappings (step 5), then run the workflow again; targets without results can't be checked until the run extracts them.</p>` : ""}
       ${s.warnings.map((x) => `<p class="hint">${esc(x)}</p>`).join("")}
       <div class="auto-actions"><button id="auto-report" class="primary">Open the report</button></div>` : "";
     const radio = (m: AutomationMode, title: string, hint: string) =>
