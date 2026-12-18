@@ -7,15 +7,20 @@ export const CODEX_NO_EXEC = ["--disable", "shell_tool", "--disable", "unified_e
   "-c", 'mcp_servers.rc_files.args=["-I", "-m", "reprocrowd.mcp_files"]', "-c", 'mcp_servers.rc_files.default_tools_approval_mode="approve"'];
 /** OpenCode without command tools: every tool denied except reading and editing (its --auto approves only what is not denied). */
 export const OPENCODE_NO_EXEC = '{"*":"deny","read":"allow","edit":"allow","glob":"allow","grep":"allow","list":"allow","todowrite":"allow"}';
-export async function profileEditor(saved: (text: string) => void) {
+/** Antigravity's agy: stream-json in and out; per-run deny rules (backend: config.agy_settings) keep it from MCP servers
+ * and URLs, and add commands (no-analysis mode, extraction) and writes (extraction). */
+export const AGY_ARGV = ["agy", "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands", "--model", "{model}", "--effort", "{effort}"];
+export const AGY_SETTINGS = { agent: '{"permissions":{"deny":["mcp(*)","read_url(*)","execute_url(*)"]}}', noExec: '{"permissions":{"deny":["mcp(*)","read_url(*)","execute_url(*)","command(*)"]}}', llm: '{"permissions":{"deny":["mcp(*)","read_url(*)","execute_url(*)","command(*)","write_file(*)"]}}' };
+/** What the editor opens on: a saved profile (kind + name), or a new one from a preset (kind + preset + newName). */
+export type EditorStart = { kind?: Kind; name?: string; preset?: "claude" | "codex" | "opencode" | "agy" | "text"; newName?: string };
+export async function profileEditor(saved: (text: string) => void, start: EditorStart = {}) {
   let profiles: Record<Kind, Record<string, ConfiguredProfile>>;
   try { profiles = await host.profileConfig(); } catch (e) { return showError("Opening profiles", e); }
   const dlg = modal("dlg-profiles", `<form method="dialog">
     <h3>Coding and extraction profiles</h3>
     <p class="hint">A profile runs a CLI you installed and signed into. No model call runs while editing or saving. Commands use your account; do not put passwords or API keys in arguments.</p>
     <label>Operation <select name="kind"><option value="agent">Code generation</option><option value="llm">Extract targets / analysis steps</option></select></label>
-    <label>Existing profile <select name="existing"></select></label>
-    <div class="grid2"><label>Preset <select name="preset"><option value="claude">Claude Code</option><option value="codex">Codex CLI</option><option value="opencode">OpenCode</option><option value="text">Other CLI (plain text)</option></select></label><label>Name <input name="name" required pattern="[A-Za-z0-9_-]+" /></label></div>
+    <div class="grid2"><label>Preset <select name="preset"><option value="claude">Claude Code</option><option value="codex">Codex CLI</option><option value="opencode">OpenCode</option><option value="agy">Antigravity</option><option value="text">Other CLI (plain text)</option></select></label><label>Name <input name="name" required pattern="[A-Za-z0-9_-]+" /></label></div>
     <label>Command <input name="command" required placeholder="claude" /></label>
     <p class="hint command-status" aria-live="polite"></p>
     <label>Arguments (one per line; spaces stay inside that argument)<textarea name="args" class="mono" rows="6"></textarea></label>
@@ -44,12 +49,14 @@ export async function profileEditor(saved: (text: string) => void) {
   const el = (name: string) => form.elements.namedItem(name) as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
   const value = (name: string) => el(name).value;
   const kind = () => value("kind") as Kind;
+  // A saved profile of the current operation; own keys only, since a name like "constructor" is a valid profile name.
+  const existing = (name: string) => Object.hasOwn(profiles[kind()], name) ? profiles[kind()][name] : undefined;
   const lines = (name: string) => value(name).split(/\r?\n/).filter((s) => s.trim());
   // NAME=value lines; a line without "=" is ignored, so it cannot make a profile look restricted without a setting.
   const env = () => Object.fromEntries(lines("noenv").filter((l) => l.indexOf("=") > 0).map((l) => { const i = l.indexOf("="); return [l.slice(0, i).trim(), l.slice(i + 1)]; }));
   const set = (name: string, v: string | number | string[] | undefined) => { el(name).value = Array.isArray(v) ? v.join("\n") : String(v ?? ""); };
   const protocols = () => {
-    const list = kind() === "agent" ? ["claude-stream-json", "codex-json", "opencode-json", "text"] : ["claude-json", "codex-json", "opencode-json", "text"];
+    const list = kind() === "agent" ? ["claude-stream-json", "codex-json", "opencode-json", "agy-stream-json", "text"] : ["claude-json", "codex-json", "opencode-json", "agy-stream-json", "text"];
     el("protocol").innerHTML = list.map((s) => `<option>${s}</option>`).join("");
   };
   const load = (name: string, p: ConfiguredProfile) => {
@@ -69,12 +76,14 @@ export async function profileEditor(saved: (text: string) => void) {
         ? ["claude", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits", "--model", "{model}", "--effort", "{effort}", "--allowedTools", "{tools}"]
         : ["claude", "-p", "--output-format", "json", "--model", "{model}", "--effort", "{effort}"]
         : type === "codex" ? codex
-        : type === "opencode" ? ["opencode", "run", "--format", "json", "-m", "{model}", "--variant", "{effort}", ...(agent ? ["--auto"] : [])] : ["your-cli"],
-      model: type === "claude" ? "sonnet" : "", effort: type === "claude" ? "high" : "", timeout_s: agent ? 7200 : 1800,
-      ...(agent ? { events: type === "claude" ? "claude-stream-json" : type === "codex" ? "codex-json" : type === "opencode" ? "opencode-json" : "text", tools: type === "claude" ? ["Read", "Write", "Edit", "Glob", "Grep"] : [], exec_tools: type === "claude" ? ["Bash(Rscript:*)", "Bash(python:*)", "Bash(python3:*)"] : [],
-          no_exec_argv: type === "claude" ? ["--disallowedTools", "Bash"] : type === "codex" ? CODEX_NO_EXEC : [],
+        : type === "opencode" ? ["opencode", "run", "--format", "json", "-m", "{model}", "--variant", "{effort}", ...(agent ? ["--auto"] : [])]
+        : type === "agy" ? [...AGY_ARGV, ...(agent ? ["--dangerously-skip-permissions", "--settings", AGY_SETTINGS.agent] : ["--settings", AGY_SETTINGS.llm])] : ["your-cli"],
+      model: type === "claude" ? "claude-sonnet-5-5" : "", effort: type === "claude" ? "high" : "", timeout_s: agent ? 7200 : 1800,
+      ...(agent ? { events: type === "claude" ? "claude-stream-json" : type === "codex" ? "codex-json" : type === "opencode" ? "opencode-json" : type === "agy" ? "agy-stream-json" : "text", tools: type === "claude" ? ["Read", "Write", "Edit", "Glob", "Grep"] : [], exec_tools: type === "claude" ? ["Bash(Rscript:*)", "Bash(python:*)", "Bash(python3:*)"] : [],
+          no_exec_argv: type === "claude" ? ["--disallowedTools", "Bash"] : type === "codex" ? CODEX_NO_EXEC : type === "agy" ? ["--settings", AGY_SETTINGS.noExec] : [],
           no_exec_env: type === "opencode" ? { OPENCODE_PERMISSION: OPENCODE_NO_EXEC } : {} }
-        : { output: type === "claude" ? "claude-json" : type === "codex" ? "codex-json" : type === "opencode" ? "opencode-json" : "text", read_files_argv: type === "claude" ? ["--allowedTools", "Read"] : [], json_schema_argv: type === "claude" ? ["--json-schema", "{schema}"] : [] })
+        : { output: type === "claude" ? "claude-json" : type === "codex" ? "codex-json" : type === "opencode" ? "opencode-json" : type === "agy" ? "agy-stream-json" : "text",
+          read_files_argv: type === "claude" ? ["--allowedTools", "Read"] : [], json_schema_argv: type === "claude" || type === "agy" ? ["--json-schema", "{schema}"] : [] })
     });
     status();
   };
@@ -98,20 +107,32 @@ export async function profileEditor(saved: (text: string) => void) {
       : `${label} found${compatible.length ? ` (${compatible.length} model${compatible.length === 1 ? "" : "s"} available)` : ""}. Being found doesn't confirm its login or model access.`;
   };
   host.llmModels().then((m) => { models = m; status(); }, () => {});
-  const refresh = () => {
+  let current = ""; // the saved profile of this operation the form edits; "" while adding one
+  // Switching the operation opens the other task's profile of the same name (the shipped Claude profiles serve both).
+  // Without one, the form becomes a new profile for that task: same name, model and effort, the rest from the preset
+  // of the CLI it runs. Another CLI keeps its command and arguments (the plain-text preset knows nothing of them).
+  const switchKind = () => {
     protocols();
-    el("existing").innerHTML = `<option value="">Add a profile…</option>` + Object.keys(profiles[kind()]).map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join("");
-    const first = Object.keys(profiles[kind()])[0];
-    if (first) { set("existing", first); load(first, profiles[kind()][first]); status(); }
-    else preset();
+    const name = value("name");
+    const own = existing(name);
+    if (own) { current = name; load(name, own); status(); return; }
+    const [model, effort, command, args] = [value("model"), value("effort"), value("command"), value("args")];
+    const cli = cliOf([command]), known = ["claude", "codex", "opencode", "agy"].includes(cli);
+    current = "";
+    set("preset", known ? cli : "text"); // the dropdown isn't set when an existing profile is opened
+    preset();
+    if (!known) { set("command", command); set("args", args); status(); }
+    set("name", name); set("model", model); set("effort", effort);
   };
-  el("kind").addEventListener("change", refresh); el("preset").addEventListener("change", preset);
+  el("kind").addEventListener("change", switchKind); el("preset").addEventListener("change", preset);
   for (const name of ["command", "args", "tools", "exec", "noexec", "noenv"]) el(name).addEventListener("change", status);
-  el("existing").addEventListener("change", () => { const p = profiles[kind()][value("existing")]; if (p) { load(value("existing"), p); status(); } else preset(); });
   form.addEventListener("submit", async (e) => {
     if ((e.submitter as HTMLButtonElement)?.value !== "save") return;
     e.preventDefault();
     const button = e.submitter as HTMLButtonElement;
+    // A new profile under an existing name would replace that profile.
+    if (current !== value("name") && existing(value("name"))
+      && !(await confirmDialog("Replace the profile?", `<p>A profile named “${esc(value("name"))}” exists already. Saving replaces it.</p>`, "Replace it"))) return;
     button.disabled = true;
     try {
       // A backend that is down has no jobs to interrupt; the form must still be able to repair its profiles.
@@ -124,5 +145,13 @@ export async function profileEditor(saved: (text: string) => void) {
     } catch (err) { dlg.querySelector(".profile-status")!.textContent = (err as Error).message; }
     finally { button.disabled = false; }
   });
-  refresh();
+  if (start.kind) set("kind", start.kind);
+  protocols();
+  const opened = start.name ? existing(start.name) : undefined;
+  if (start.name && opened) {
+    current = start.name; load(start.name, opened); status();
+  } else {
+    set("preset", start.preset ?? "text"); preset();
+    if (start.newName) set("name", start.newName);
+  }
 }

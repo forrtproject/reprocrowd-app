@@ -17,7 +17,7 @@ export function replaceProfile(text: string, kind: ProfileKind, name: string, pr
   if (typeof profile.model !== "string" || typeof profile.effort !== "string" || !Number.isFinite(profile.timeout_s) || profile.timeout_s <= 0) throw new Error("Model/effort must be text and timeout must be positive.");
   const allowed = new Set(["argv", "model", "effort", "timeout_s", "env_pass", ...(kind === "llm" ? ["output", "read_files_argv", "json_schema_argv"] : ["events", "tools", "exec_tools", "no_exec_argv", "no_exec_env"])]);
   if (Object.keys(profile).some((key) => !allowed.has(key))) throw new Error("Unrecognized profile field.");
-  const protocols = kind === "llm" ? ["text", "claude-json", "opencode-json", "codex-json"] : ["text", "claude-stream-json", "opencode-json", "codex-json"];
+  const protocols = kind === "llm" ? ["text", "claude-json", "opencode-json", "codex-json", "agy-stream-json"] : ["text", "claude-stream-json", "opencode-json", "codex-json", "agy-stream-json"];
   if (!protocols.includes(kind === "llm" ? profile.output ?? "" : profile.events ?? "")) throw new Error("Choose a supported output protocol.");
   for (const key of ["tools", "exec_tools", "read_files_argv", "json_schema_argv", "no_exec_argv", "env_pass"] as const) {
     if (profile[key] !== undefined && !strings(profile[key])) throw new Error(`${key} must be a list of text arguments.`);
@@ -73,6 +73,89 @@ function spliceProfile(text: string, path: string, block: string): string | null
   while (last > first && isComment(lines[last - 1])) last--;
   return [...lines.slice(0, first), ...content, ...lines.slice(last)].join(eol);
 }
+
+/** Make `name` the default profile of its task ([llm] text parsing, [agent] code generation). Only the
+ * default_profile line changes; if that can't be done in place, the whole file is rewritten. */
+export function setDefaultProfile(text: string, kind: ProfileKind, name: string): string {
+  if (!["llm", "agent"].includes(kind) || !/^[\w-]+$/.test(name)) throw new Error("Unknown profile.");
+  const data = parse(text) as Record<string, any>;
+  if (!data[kind]?.profiles?.[name]) throw new Error(`There is no ${kind === "llm" ? "text-parsing" : "code-generation"} profile named “${name}”.`);
+  data[kind].default_profile = name;
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const lines = text.split(/\r?\n/);
+  const start = lines.findIndex((line) => tableKey(line) === kind);
+  const setting = `default_profile = ${JSON.stringify(name)}`; // names are [A-Za-z0-9_-]: a valid TOML string as well
+  let spliced: string | null = null;
+  if (start >= 0) {
+    let end = lines.findIndex((line, i) => i > start && tableKey(line) !== null);
+    if (end < 0) end = lines.length;
+    const at = lines.findIndex((line, i) => i > start && i < end && /^\s*default_profile\s*=/.test(line));
+    if (at >= 0) lines[at] = setting;
+    else lines.splice(start + 1, 0, setting);
+    spliced = lines.join(eol);
+  }
+  try {
+    if (spliced !== null && isDeepStrictEqual(parse(spliced), parse(stringify(data)))) return spliced;
+  } catch { /* fall back */ }
+  return stringify(data);
+}
+
+/** Remove one profile's table (and its sub-tables), keeping everything else; null if it can't be done in place. */
+function removeProfile(text: string, kind: ProfileKind, name: string): string | null {
+  const path = `${kind}.profiles.${name}`;
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const lines = text.split(/\r?\n/);
+  const start = lines.findIndex((line) => tableKey(line) === path);
+  if (start < 0) return null;
+  const inside = (key: string | null) => key !== null && key.startsWith(path + ".");
+  let end = lines.findIndex((line, i) => i > start && tableKey(line) !== null && !inside(tableKey(line)));
+  if (end < 0) end = lines.length;
+  while (end > start && end <= lines.length && end - 1 > start && isComment(lines[end - 1]) && lines[end - 1].trim()) end--; // the next table's comments stay
+  return [...lines.slice(0, start), ...lines.slice(end)].join(eol).replace(/(\r?\n){3,}/g, eol + eol);
+}
+
+/** The Claude Code profiles earlier versions of the app shipped, field for field (every version's shape), with the
+ * models they may name: a profile counts as unedited only if it is exactly one of these. */
+const LLM_ARGV = ["claude", "-p", "--output-format", "json", "--model", "{model}", "--effort", "{effort}"];
+const AGENT_OLD = { argv: ["claude", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits", "--model", "{model}", "--effort", "{effort}", "--allowedTools", "{tools}"],
+  tools: ["Read", "Write", "Edit", "Glob", "Grep"], exec_tools: ["Bash(Rscript:*)", "Bash(R:*)", "Bash(python:*)", "Bash(python3:*)", "Bash(snakemake:*)", "Bash(pip:*)", "Bash(ls:*)"],
+  effort: "high", timeout_s: 7200, events: "claude-stream-json" };
+const LLM_OLD = { argv: LLM_ARGV, read_files_argv: ["--allowedTools", "Read"], json_schema_argv: ["--json-schema", "{schema}"], output: "claude-json" };
+const OLD_SHIPPED: { kind: ProfileKind; name: string; models: string[]; shapes: Record<string, unknown>[] }[] = [
+  { kind: "llm", name: "claude", models: ["sonnet", "claude-sonnet-5-5"], shapes: [{ ...LLM_OLD, effort: "medium", timeout_s: 1800 }] },
+  { kind: "llm", name: "claude-fast", models: ["haiku", "claude-haiku-5-5"], shapes: [{ ...LLM_OLD, effort: "low", timeout_s: 600 }] },
+  { kind: "agent", name: "claude", models: ["sonnet", "claude-sonnet-5-5"], shapes: [{ ...AGENT_OLD, no_exec_argv: ["--disallowedTools", "Bash"] }, AGENT_OLD] },
+];
+/** Key order and object prototypes don't matter; values do. */
+const canonical = (v: unknown): unknown => Array.isArray(v) ? v.map(canonical)
+  : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonical((v as Record<string, unknown>)[k])])) : v;
+const unedited = (p: Record<string, unknown>, o: (typeof OLD_SHIPPED)[number]) => {
+  const { model, ...rest } = p;
+  return o.models.includes(model as string) && o.shapes.some((shape) => isDeepStrictEqual(canonical(rest), canonical(shape)));
+};
+
+/** Replace the Claude Code profiles an earlier version shipped, if still unedited, with the current ones (from
+ * `shipped`, the app's starting configuration); a default that named a replaced profile moves to the current
+ * default. Edited profiles and everything else stay. Returns the new text, or null if nothing needed upgrading. */
+export function upgradeShippedProfiles(text: string, shipped: string): string | null {
+  const data = parse(text) as Record<string, any>, now = parse(shipped) as Record<string, any>;
+  const old = OLD_SHIPPED.filter((o) => {
+    const p = data[o.kind]?.profiles?.[o.name];
+    return !!p && unedited(p, o);
+  });
+  if (!old.length) return null;
+  let next = text;
+  for (const o of old) next = removeProfile(next, o.kind, o.name) ?? (() => { const d = parse(next) as Record<string, any>; delete d[o.kind].profiles[o.name]; return stringify(d); })();
+  for (const kind of new Set(old.map((o) => o.kind))) {
+    for (const [name, profile] of Object.entries(now[kind].profiles as Record<string, Profile>)) {
+      if (cliOf(profile.argv) === "claude" && !(parse(next) as Record<string, any>)[kind]?.profiles?.[name]) next = replaceProfile(next, kind, name, profile);
+    }
+    const current = (parse(next) as Record<string, any>)[kind];
+    if (!current.profiles?.[current.default_profile]) next = setDefaultProfile(next, kind, now[kind].default_profile);
+  }
+  return next;
+}
+const cliOf = (argv: string[]) => (argv[0] ?? "").split(/[\\/]/).pop()!.replace(/\.(cmd|exe|ps1)$/i, "");
 
 export function configuredProfiles(text: string): Record<ProfileKind, Record<string, Profile>> {
   const data = parse(text) as Record<string, any>;

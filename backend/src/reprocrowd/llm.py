@@ -133,6 +133,7 @@ def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, templ
     name, p, argv, structured = command(profile_name, read_files=read_files, schema=schema, model=model)
     requested_model = model if model is not None else p.model
     boundary = recreation.access(pkg)
+    boundary.require_login(argv)
     call_id, folder = _new_call_folder(pkg, task)
     (folder / "prompt.txt").write_text(prompt, encoding="utf-8")
     started, t0 = now(), time.monotonic()
@@ -159,7 +160,7 @@ def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, templ
     if managed_windows:
         sandbox.assign_to_job_object(proc)
     try:
-        out, err = _communicate(proc, prompt, p.timeout_s, cancel)
+        out, err = _communicate(proc, providers.stdin(prompt, p.output), p.timeout_s, cancel)
     except (subprocess.TimeoutExpired, _CallCancelled) as e:
         # An automated Windows call may be a command shim with descendants holding the output pipes.
         try:

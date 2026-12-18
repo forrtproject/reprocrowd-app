@@ -10,7 +10,7 @@ import sys
 from typing import NamedTuple
 
 from . import attempts, blinding, files, gitrepo, jobs, recreation
-from .providers import exec_restriction, terminal_error
+from .providers import exec_restriction, stdin as cli_stdin, terminal_error
 from .childenv import cli_name
 from .config import CODEX_FILES_ARGS, AgentProfile, expand_argv, isolate_argv, settings
 from .errors import ApiError, conflict
@@ -44,7 +44,7 @@ def command(name: str, prof: AgentProfile, *, allow_exec: bool, model: str | Non
     tools = prof.tools + (prof.exec_tools if allow_exec else [])
     restriction = exec_restriction(prof, tools)
     if not allow_exec and restriction == "unsupported":
-        raise conflict("exec_restriction_unsupported", f"Profile {name!r} has neither a tool allowlist ({{tools}} with editing and execution tools) nor no-analysis settings (no_exec_argv/no_exec_env); it cannot honor no-analysis mode. Re-apply its preset in Settings (Claude Code, Codex and OpenCode presets support it) or explicitly allow execution.")
+        raise conflict("exec_restriction_unsupported", f"Profile {name!r} has neither a tool allowlist ({{tools}} with editing and execution tools) nor no-analysis settings (no_exec_argv/no_exec_env); it cannot honor no-analysis mode. Re-apply its preset in the app (LLM button → its CLI's row → Edit…; Claude Code, Codex, OpenCode and Antigravity presets support it) or explicitly allow execution.")
     argv = expand_argv(prof.argv, {"model": model or prof.model, "effort": prof.effort, "tools": ",".join(tools)})
     restricted = not allow_exec and restriction == "cli_settings"
     # {python}: the backend's interpreter, for helper servers such as reprocrowd.mcp_files (Codex's read-only file tools).
@@ -82,6 +82,7 @@ def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: 
                                                             model=model, blind=blind)
     jobs.ensure_idle(pkg)
     boundary = recreation.access(pkg)
+    boundary.require_login(argv, env)  # before blinding writes anything
     track_b = attempts.applies(pkg)
     first = track_b and attempts.stage(pkg) == "first"
     record = None
@@ -122,8 +123,9 @@ def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: 
                "code_context": boundary.backend, "blind": record.status if record else None,
                "code_files_on_disk": [r.path for r in pkg.load().by_kind("input") if recreation.author_code(r) and pkg.path(r.path).exists()]}
     try:
-        return jobs.start(pkg, jid=jid, type="codegen", argv=argv, stdin=prompt, timeout_s=prof.timeout_s, events_format=prof.events,
-                          profile=name, request=request, exec_argv=boundary.wrap(argv), finish=finish, env=env, env_pass=prof.env_pass)
+        return jobs.start(pkg, jid=jid, type="codegen", argv=argv, stdin=cli_stdin(prompt, prof.events), timeout_s=prof.timeout_s,
+                          events_format=prof.events, profile=name, request=request, exec_argv=boundary.wrap(argv), finish=finish, env=env,
+                          env_pass=prof.env_pass)
     except Exception:
         if record is not None:
             attempts.record_agent_end(pkg, jid, "not_started")

@@ -66,7 +66,7 @@ export interface BackendStatus {
   configFile: string;
   userConfigFile: string;
 }
-export interface LlmModel { cli: "claude" | "opencode" | "codex" | "t3"; provider: string; id: string; name: string }
+export interface LlmModel { cli: "claude" | "opencode" | "codex" | "t3" | "agy"; provider: string; id: string; name: string }
 /** Model availability belongs to a CLI, independently of its output parser. Never auto-route. */
 /** The CLI a command runs, by the executable's name (no promise about wrappers). */
 export function cliOf(argv: string[] | undefined): string {
@@ -76,12 +76,14 @@ export function cliOf(argv: string[] | undefined): string {
 export function modelCompatible(model: LlmModel | undefined, argv: string[] | undefined): boolean {
   return !!model && cliOf(argv) === model.cli;
 }
-export const CLI_LABELS: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
+export const CLI_LABELS: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode", t3: "T3 Code", agy: "Antigravity" };
 
-export interface LlmModels { available: LlmModel[]; disabled: string[]; claudeNeedsLogin: boolean; needsLogin: LlmModel["cli"][] }
-/** The model as its CLI takes it: Claude Code and Codex models are listed as `claude/<alias>` and `codex/<slug>` (each
- * its own family), but their --model/-m takes the bare name; OpenCode's ids (`provider/model`) are used as they are. */
-export const cliModel = (id: string) => id.replace(/^(claude|codex)\//, "");
+/** installed: the supported CLIs found on PATH (absent from an older main process). */
+export interface LlmModels { available: LlmModel[]; claudeNeedsLogin: boolean; needsLogin: LlmModel["cli"][]; installed?: LlmModel["cli"][]; loginUnknown?: LlmModel["cli"][] }
+/** The model as its CLI takes it: Claude Code, Codex and Antigravity models are listed as `claude/<name>`, `codex/<slug>`
+ * and `agy/<id>` (each its own family), but their --model/-m takes the bare name; OpenCode's ids (`provider/model`) are
+ * used as they are. */
+export const cliModel = (id: string) => id.replace(/^(claude|codex|agy)\//, "");
 export interface Config {
   packagesRoot: string;
   editorCmd: string;
@@ -263,7 +265,6 @@ export const host = {
     confirmSettings: (patch: { editorCmd?: string; backendCmd?: string }, backendConfig?: string) => call<void>("confirmSettings", patch, backendConfig),
     setConfig: (patch: { packagesRoot?: string; editorCmd?: string; backendCmd?: string; checkUpdates?: boolean; autoUpdate?: boolean; zenodo?: { sandbox?: boolean; community?: string; creator?: Partial<Creator> }; github?: { repo?: string } }) => call<void>("setConfig", patch),
     llmModels: (refresh?: boolean) => call<LlmModels>("llmModels", refresh),
-    setLlmModels: (disabled: string[]) => call<void>("setLlmModels", disabled),
     claudeLogin: () => call<string>("claudeLogin"),
     cliLogin: (cli: string) => call<string>("cliLogin", cli),
   setZenodoToken: (server: "zenodo" | "sandbox", token: string | null) => call<void>("setZenodoToken", server, token),
@@ -273,6 +274,8 @@ export const host = {
   runIsolation: () => host.service<RunIsolationStatus>("/v1/run-isolation"),
   saveSandboxEnforcement: (enforce: boolean) => call<string>("saveSandboxEnforcement", enforce),
   saveDependencyInstallScope: (scope: DependencyInstallScope) => call<string>("saveDependencyInstallScope", scope),
+  /** Make a profile the default for text parsing (llm) or code generation (agent); restarts the backend. */
+  setDefaultProfile: (kind: "llm" | "agent", name: string) => call<void>("setDefaultProfile", kind, name),
   runningJobs: () => call<unknown[]>("runningJobs"),
   commandFound: (command: string) => call<boolean>("commandFound", command),
   checkGithubToken: (repo?: string) => call<GithubCheck>("checkGithubToken", repo),

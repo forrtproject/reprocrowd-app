@@ -54,7 +54,7 @@ assert.deepEqual(parseOptions('favors M1 | favors M10'), ['favors M1', 'favors M
   console.log('Reader card layout passed.');
 }
 const { modelCompatible } = await load('src/renderer/api.ts');
-const claude = { cli: 'claude', id: 'claude/sonnet' };
+const claude = { cli: 'claude', id: 'claude/claude-sonnet-5-5' };
 const open = { cli: 'opencode', id: 'vendor/model' };
 const t3 = { cli: 't3', id: 'vendor/model' };
 assert(modelCompatible(claude, ['/usr/local/bin/claude']));
@@ -66,11 +66,69 @@ assert(modelCompatible(open, ['opencode']) && modelCompatible(open, ['/other/ope
 const codex = { cli: 'codex', id: 'codex/gpt-x' };
 assert(modelCompatible(codex, ['codex']) && !modelCompatible(codex, ['opencode']) && !modelCompatible(open, ['codex']));
 const { cliModel } = await load('src/renderer/api.ts');
-assert.equal(cliModel('codex/gpt-x'), 'gpt-x'); assert.equal(cliModel('claude/opus'), 'opus'); assert.equal(cliModel('deepseek/deepseek-v4-pro'), 'deepseek/deepseek-v4-pro');
-const { parseCodexModels } = await load('src/main/models.ts');
+assert.equal(cliModel('codex/gpt-x'), 'gpt-x'); assert.equal(cliModel('agy/gemini-4-neon-low'), 'gemini-4-neon-low'); assert.equal(cliModel('claude/claude-opus-5-5'), 'claude-opus-5-5'); assert.equal(cliModel('deepseek/deepseek-v4-pro'), 'deepseek/deepseek-v4-pro');
+const { status: llmStatus, cliStates } = await load('src/renderer/llm-status.ts');
+{
+  const models = (o) => ({ available: [], claudeNeedsLogin: false, needsLogin: [], installed: [], ...o });
+  const claudeProfile = [{ name: 'claude', argv: ['claude', '-p'] }];
+  assert.equal(llmStatus({ models: models({}), profiles: claudeProfile }).level, 'none'); // red: nothing installed
+  assert.equal(llmStatus({ models: models({ installed: ['claude'], needsLogin: ['claude'] }), profiles: claudeProfile }).level, 'warn'); // yellow: not signed in
+  assert.equal(llmStatus({ models: models({ installed: ['codex'] }), profiles: claudeProfile }).level, 'warn'); // yellow: signed in, no profile runs it
+  assert.equal(llmStatus({ models: models({ installed: ['claude', 'codex'], needsLogin: ['codex'] }), profiles: claudeProfile }).level, 'ok'); // green: one is ready
+  assert.equal(llmStatus({ models: models({ installed: ['opencode'] }), profiles: [{ name: 'oc', argv: ['opencode', 'run'] }] }).level, 'warn'); // OpenCode listing no models
+  assert.equal(llmStatus({ models: models({ installed: ['claude'] }), profiles: null }).level, 'warn'); // backend down: no profile confirmed
+  assert.match(llmStatus({ models: models({ installed: ['claude'] }), profiles: null }).text, /profiles not checked/);
+  assert.equal(llmStatus({ models: models({ installed: ['claude'] }), profiles: [{ ...claudeProfile[0], available: false }] }).level, 'warn'); // its command is missing
+  assert.equal(llmStatus({ models: models({ installed: ['claude'] }), profiles: [{ ...claudeProfile[0], available: true }] }).level, 'ok');
+  assert.equal(llmStatus({ models: models({ installed: ['claude'], loginUnknown: ['claude'] }), profiles: claudeProfile }).level, 'warn'); // login probe couldn't tell
+  assert.match(llmStatus({ models: models({ installed: ['claude'], loginUnknown: ['claude'] }), profiles: claudeProfile }).text, /sign-in not confirmed/);
+  // An older main process reports no `installed`: CLIs are inferred from the models listed and the ones needing login.
+  const legacy = { available: [{ cli: 'claude', provider: 'claude', id: 'claude/claude-sonnet-5-5', name: 'Sonnet 5.5' }], claudeNeedsLogin: false, needsLogin: ['codex'] };
+  assert.equal(llmStatus({ models: legacy, profiles: claudeProfile }).level, 'ok');
+  assert.deepEqual(cliStates({ models: legacy, profiles: claudeProfile }).filter((c) => c.installed).map((c) => [c.cli, c.problem]), [['claude', undefined], ['codex', 'not signed in']]);
+  assert.equal(llmStatus({ models: { ...legacy, available: [] }, profiles: claudeProfile }).level, 'warn'); // only codex, not signed in
+  assert.match(llmStatus({ models: models({ installed: ['claude'], needsLogin: ['claude'] }), profiles: claudeProfile }).text, /Claude Code: installed, not signed in/);
+  assert.deepEqual(cliStates({ models: models({}), profiles: [] }).map((c) => [c.cli, c.problem]), [['claude', 'not installed'], ['codex', 'not installed'], ['opencode', 'not installed'], ['agy', 'not installed']]);
+  // T3 Code: listed for its models only. Alone it is yellow (installed, but nothing can run it), never red or green;
+  // it has no "not installed" row of its own, and a profile the user wrote for t3code by hand still counts.
+  const t3only = { models: models({ installed: ['t3'], available: [{ cli: 't3', provider: 'vendor', id: 'vendor/m', name: 'M' }] }), profiles: claudeProfile };
+  assert.equal(llmStatus(t3only).level, 'warn');
+  assert.match(llmStatus(t3only).text, /T3 Code: installed, lists models only$/m);
+  assert.deepEqual(cliStates(t3only).filter((c) => c.cli === 't3').map((c) => [c.installed, c.listOnly, c.models]), [[true, true, 1]]);
+  assert(!cliStates({ models: models({}), profiles: [] }).some((c) => c.cli === 't3'));
+  assert.equal(llmStatus({ models: models({ installed: ['claude', 't3'] }), profiles: claudeProfile }).level, 'ok'); // T3 doesn't spoil a ready CLI
+  const own = { models: models({ installed: ['t3'] }), profiles: [{ name: 'mine', argv: ['/opt/bin/t3code', 'run'] }] };
+  assert.equal(llmStatus(own).level, 'ok');
+  assert.deepEqual(cliStates(own).find((c) => c.cli === 't3').profiles, ['mine']);
+}
+const { parseCodexModels, parseAgyModels, CLAUDE_MODELS } = await load('src/main/models.ts');
+{ // the LLM dialog's profile rows: one per name a CLI runs, both tasks side by side; new names don't collide
+  const { profileRows, freeName } = await load('src/renderer/llm-status.ts');
+  const ps = [{ name: 'claude-opus', kind: 'llm', argv: ['claude', '-p'], default: false }, { name: 'claude-opus', kind: 'agent', argv: ['claude', '-p'], default: true },
+    { name: 'claude-sonnet', kind: 'llm', argv: ['/usr/bin/claude'], default: true }, { name: 'oc', kind: 'agent', argv: ['opencode', 'run'] }];
+  assert.deepEqual(profileRows(ps, 'claude').map((r) => [r.name, !!r.llm, !!r.agent]), [['claude-opus', true, true], ['claude-sonnet', true, false]]);
+  // same name, other settings: two profiles, two rows
+  const split = [{ name: 'claude', kind: 'llm', argv: ['claude'], model: 'sonnet', effort: 'medium' }, { name: 'claude', kind: 'agent', argv: ['claude'], model: 'sonnet', effort: 'high' }];
+  assert.deepEqual(profileRows(split, 'claude').map((r) => [r.effort, !!r.llm, !!r.agent]), [['medium', true, false], ['high', false, true]]);
+  assert.deepEqual(profileRows(ps, 'opencode').map((r) => r.name), ['oc']);
+  assert.equal(freeName(ps, 'codex'), 'codex');
+  assert.equal(freeName([...ps, { name: 'opencode', argv: ['opencode'] }], 'opencode'), 'opencode-2');
+}
+// Claude Code's models are offered by version, never as a tier alias, so a run records the version it asked for.
+assert(CLAUDE_MODELS.length >= 3 && ['opus', 'sonnet', 'haiku'].every((t) => CLAUDE_MODELS.some(([m]) => m.startsWith(`claude-${t}-`))));
+for (const [model, name] of CLAUDE_MODELS) {  // the name shown in the picker is the model's own
+  const [, tier, major, minor] = model.match(/^claude-(opus|sonnet|haiku|fable)-(\d+)(?:-(\d+))?$/) ?? assert.fail(model);
+  assert.equal(name, `${tier[0].toUpperCase()}${tier.slice(1)} ${major}${minor ? `.${minor}` : ''}`);
+}
+assert.equal(new Set(CLAUDE_MODELS.map(([m]) => m)).size, CLAUDE_MODELS.length);
 assert.deepEqual(parseCodexModels(JSON.stringify({ models: [{ slug: 'gpt-x', display_name: 'GPT X', visibility: 'list' }, { slug: 'hidden', visibility: 'hide' }] })),
   [{ cli: 'codex', provider: 'codex', id: 'codex/gpt-x', name: 'GPT X' }]);
 assert.deepEqual(parseCodexModels('not json'), []);
+// agy models: `id<TAB>name` lines; a bare id still counts (named by its id), but a line with spaces and no tab (a
+// progress note) or a blank line is not a model
+assert.deepEqual(parseAgyModels('gemini-4-neon-low\tGemini 4 Neon (Low)\r\nFetching models...\n\nclaude-opus-5-5-high\n'),
+  [{ cli: 'agy', provider: 'antigravity', id: 'agy/gemini-4-neon-low', name: 'Gemini 4 Neon (Low)' },
+   { cli: 'agy', provider: 'antigravity', id: 'agy/claude-opus-5-5-high', name: 'claude-opus-5-5-high' }]);
 const { replaceProfile, configuredProfiles, applyProfileChange, replaceSandboxEnforcement, replaceDependencyInstallScope } = await load('src/main/profiles.ts');
 const original = '# comment\n[openalex]\nmailto = "test@example.org"\n[llm]\ndefault_profile = "other"\n[llm.profiles.other]\nargv = ["other"]\noutput = "text"\n[agent.profiles.existing]\nargv = ["existing"]\nevents = "text"\n';
 const profile = { argv: ['my-cli', '--model', '{model}'], model: '', effort: '', timeout_s: 10, output: 'text' };
@@ -171,11 +229,62 @@ for (const kind of ['llm', 'agent']) assert.equal(configuredProfiles(DEFAULT_USE
 const { execRestriction } = await load('src/renderer/api.ts');
 const shipped = configuredProfiles(DEFAULT_USER_CONFIG).agent;
 assert.deepEqual(Object.fromEntries(Object.entries(shipped).map(([n, p]) => [n, execRestriction(p)])),
-  { claude: 'cli_settings', opencode: 'cli_settings', codex: 'cli_settings' });
-assert.equal(execRestriction({ ...shipped.claude, no_exec_argv: [] }), 'tool_allowlist'); // an older Claude profile: allowlist only
+  { 'claude-opus': 'cli_settings', 'claude-sonnet': 'cli_settings', opencode: 'cli_settings', codex: 'cli_settings', antigravity: 'cli_settings' });
+assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), 'tool_allowlist'); // an older Claude profile: allowlist only
+// Out of the box: Claude Code with Opus 5.5 and Sonnet 5.5 at high effort, for both tasks; Sonnet parses, Opus codes.
+{
+  const cfg = configuredProfiles(DEFAULT_USER_CONFIG), raw = parse(DEFAULT_USER_CONFIG);
+  for (const kind of ['llm', 'agent']) assert.deepEqual(['claude-opus', 'claude-sonnet'].map((n) => [cfg[kind][n].model, cfg[kind][n].effort]), [['claude-opus-5-5', 'high'], ['claude-sonnet-5-5', 'high']]);
+  assert.deepEqual([raw.llm.default_profile, raw.agent.default_profile], ['claude-sonnet', 'claude-opus']);
+}
+// An earlier version's unedited Claude profiles become today's two; edited ones and everything else stay.
+{
+  const { upgradeShippedProfiles } = await load('src/main/profiles.ts');
+  const llmArgv = '["claude", "-p", "--output-format", "json", "--model", "{model}", "--effort", "{effort}"]';
+  const agentArgv = '["claude", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits", "--model", "{model}", "--effort", "{effort}", "--allowedTools", "{tools}"]';
+  const llmExtra = 'read_files_argv = ["--allowedTools", "Read"]\njson_schema_argv = ["--json-schema", "{schema}"]\n';
+  const agentTools = 'tools = ["Read", "Write", "Edit", "Glob", "Grep"]\nexec_tools = ["Bash(Rscript:*)", "Bash(R:*)", "Bash(python:*)", "Bash(python3:*)", "Bash(snakemake:*)", "Bash(pip:*)", "Bash(ls:*)"]\n';
+  const old = `# mine\n[openalex]\nmailto = "a@b.c"\n\n[llm]\ndefault_profile = "claude-fast"\n\n[llm.profiles.claude]\nargv = ${llmArgv}\n${llmExtra}output = "claude-json"\nmodel = "sonnet"\neffort = "medium"\ntimeout_s = 1800\n\n[llm.profiles.claude-fast]\nargv = ${llmArgv}\n${llmExtra}output = "claude-json"\nmodel = "haiku"\neffort = "low"\ntimeout_s = 600\n\n# agents\n[agent]\ndefault_profile = "claude"\n\n[agent.profiles.claude]\nargv = ${agentArgv}\nno_exec_argv = ["--disallowedTools", "Bash"]\n${agentTools}model = "sonnet"\neffort = "high"\ntimeout_s = 7200\nevents = "claude-stream-json"\n`;
+  const up = upgradeShippedProfiles(old, DEFAULT_USER_CONFIG), cfg = parse(up);
+  for (const kind of ['llm', 'agent']) assert.deepEqual(Object.keys(cfg[kind].profiles).sort(), ['claude-opus', 'claude-sonnet']);
+  assert.deepEqual([cfg.llm.default_profile, cfg.agent.default_profile], ['claude-sonnet', 'claude-opus']);
+  assert(up.includes('# mine') && up.includes('# agents') && cfg.openalex.mailto === 'a@b.c');
+  assert.equal(upgradeShippedProfiles(up, DEFAULT_USER_CONFIG), null); // once is enough
+  const edited = old.replace('effort = "medium"', 'effort = "max"'); // a changed profile is the user's: kept, and stays the default it was
+  const kept = parse(upgradeShippedProfiles(edited, DEFAULT_USER_CONFIG));
+  assert.equal(kept.llm.profiles.claude.effort, 'max'); assert(!kept.llm.profiles['claude-fast']); assert(kept.llm.profiles['claude-opus']);
+  const chosen = parse(upgradeShippedProfiles(edited.replace('default_profile = "claude-fast"', 'default_profile = "claude"'), DEFAULT_USER_CONFIG));
+  assert.equal(chosen.llm.default_profile, 'claude'); // the edited profile was the default: it stays the default
+  assert.equal(upgradeShippedProfiles(DEFAULT_USER_CONFIG, DEFAULT_USER_CONFIG), null);
+  // an edit outside command, model, effort and timeout is an edit too: the profile stays
+  const tools = parse(upgradeShippedProfiles(old.replace('"Bash(pip:*)", ', ''), DEFAULT_USER_CONFIG));
+  assert(tools.agent.profiles.claude && !tools.agent.profiles.claude.exec_tools.includes('Bash(pip:*)'));
+  assert.equal(tools.agent.default_profile, 'claude');
+  // the agent profile as shipped before its no-analysis setting existed is unedited as well
+  assert(!parse(upgradeShippedProfiles(old.replace('no_exec_argv = ["--disallowedTools", "Bash"]\n', ''), DEFAULT_USER_CONFIG)).agent.profiles.claude);
+}
+// Setting a task's default changes only its default_profile line; comments and other tables stay.
+{
+  const { setDefaultProfile } = await load('src/main/profiles.ts');
+  const cfg = '# top\n[llm]\n# which profile\ndefault_profile = "a" # note\n[llm.profiles.a]\nargv = ["a"]\n[llm.profiles.b]\nargv = ["b"]\n[agent.profiles.c]\nargv = ["c"]\n';
+  const next = setDefaultProfile(cfg, 'llm', 'b');
+  assert.equal(next, cfg.replace('default_profile = "a" # note', 'default_profile = "b"'));
+  const added = setDefaultProfile(cfg, 'agent', 'c'); // no [agent] table yet: written correctly, if not in place
+  assert.equal(parse(added).agent.default_profile, 'c'); assert.equal(parse(added).llm.default_profile, 'a');
+  assert.throws(() => setDefaultProfile(cfg, 'agent', 'a'), /no code-generation profile named/);
+  assert.equal(parse(setDefaultProfile(DEFAULT_USER_CONFIG, 'agent', 'claude-sonnet')).agent.default_profile, 'claude-sonnet');
+  assert(setDefaultProfile(DEFAULT_USER_CONFIG, 'agent', 'claude-sonnet').includes('# Code generation: the profile picked'));
+}
 const presets = await load('src/renderer/profiles.ts'); // the Settings presets agree with the shipped defaults
 assert.deepEqual([...shipped.codex.no_exec_argv], presets.CODEX_NO_EXEC);
 assert.equal(shipped.opencode.no_exec_env.OPENCODE_PERMISSION, presets.OPENCODE_NO_EXEC);
+{ // the Antigravity preset is the shipped profile, for both operations
+  const both = configuredProfiles(DEFAULT_USER_CONFIG);
+  assert.deepEqual([...both.agent.antigravity.argv], [...presets.AGY_ARGV, '--dangerously-skip-permissions', '--settings', presets.AGY_SETTINGS.agent]);
+  assert.deepEqual([...both.agent.antigravity.no_exec_argv], ['--settings', presets.AGY_SETTINGS.noExec]);
+  assert.deepEqual([...both.llm.antigravity.argv], [...presets.AGY_ARGV, '--settings', presets.AGY_SETTINGS.llm]);
+  assert.equal(execRestriction({ ...both.agent.antigravity, no_exec_env: {} }), 'cli_settings');
+}
 assert.equal(execRestriction({ argv: ['opencode', 'run'], model: '', effort: '', timeout_s: 1, tools: [], exec_tools: [], no_exec_argv: [], no_exec_env: {} }), 'unsupported');
 const noExec = { ...codexProfile, no_exec_argv: ['--disable', 'shell_tool'], no_exec_env: { OPENCODE_PERMISSION: '{}' } };
 assert.deepEqual({ ...parse(replaceProfile(original, 'agent', 'codex', noExec)).agent.profiles.codex.no_exec_env }, { OPENCODE_PERMISSION: '{}' });
@@ -254,7 +363,7 @@ assert(stepFill(0) > 0.05 && stepFill(1e9) < 0.93 && stepFill(-50) === stepFill(
   assert.equal((html.match(/a &lt;b&gt;/g) || []).length, 2);
   assert(html.includes('class="spinner"'));
 }
-console.log('Model scoping, profile validation, sandbox and dependency settings, failed-write/restart rollback and comment-preserving edits passed.');
+console.log('Model scoping, LLM status light, profile validation, sandbox and dependency settings, failed-write/restart rollback and comment-preserving edits passed.');
 
 // The library's status, sort and filter come only from the recorded activity; unknown facts are never guessed.
 {
