@@ -20,7 +20,7 @@ from typing import Mapping, Protocol
 
 from pydantic import ValidationError
 
-from . import childenv, jobs, lint
+from . import childenv, jobs, lint, sandbox
 from .original_code import bundle_fingerprint, used_inputs
 from .package import Package
 from .portability import R_READS, NotPathOnly, Token, r_calls, code_chunks, r_tokens
@@ -85,7 +85,7 @@ class LocalProbe:
             try:
                 from .deps import with_libs  # avoid import cycle
 
-                r = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, env=with_libs(self.env, self.libs), cwd=cwd, stdin=subprocess.DEVNULL)
+                r = sandbox.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, env=with_libs(self.env, self.libs), cwd=cwd, stdin=subprocess.DEVNULL)
             except (OSError, subprocess.SubprocessError):
                 return None
         return set(r.stdout.split()) & set(names) if r.returncode == 0 else None

@@ -25,7 +25,7 @@ import zlib
 from pathlib import Path
 from typing import Any, Literal
 
-from . import childenv, files, gitrepo, jobs, evidence, original_code, recreation
+from . import childenv, files, gitrepo, jobs, evidence, original_code, recreation, sandbox
 from .compare import check_output, compare
 from .config import settings
 from .errors import conflict
@@ -130,8 +130,8 @@ def _preserve_user_libs(argv: list[str], base_env: dict[str, str]) -> dict[str, 
     exe_name = Path(argv[0].replace("\\", "/")).name.lower()
     if "rscript" in exe_name:
         try:
-            r = subprocess.run([argv[0], "--vanilla", "-e", "cat(.libPaths(), sep='\\n')"],
-                               capture_output=True, text=True, timeout=15, env=base_env)
+            r = sandbox.run([argv[0], "--vanilla", "-e", "cat(.libPaths(), sep='\\n')"],
+                            capture_output=True, text=True, timeout=15, env=base_env)
             if r.returncode == 0 and r.stdout.strip():
                 preserved["R_LIBS"] = os.pathsep.join(line.strip() for line in r.stdout.splitlines() if line.strip())
         except (OSError, subprocess.SubprocessError):
@@ -140,8 +140,8 @@ def _preserve_user_libs(argv: list[str], base_env: dict[str, str]) -> dict[str, 
         if "PYTHONUSERBASE" not in base_env:
             try:
                 cmd = [argv[0], argv[1]] if len(argv) > 1 and argv[1] == "-3" else [argv[0]]
-                r = subprocess.run([*cmd, "-c", "import site; print(site.getuserbase())"],
-                                   capture_output=True, text=True, timeout=15, env=base_env)
+                r = sandbox.run([*cmd, "-c", "import site; print(site.getuserbase())"],
+                                capture_output=True, text=True, timeout=15, env=base_env)
                 if r.returncode == 0 and r.stdout.strip():
                     preserved["PYTHONUSERBASE"] = r.stdout.strip()
             except (OSError, subprocess.SubprocessError):
@@ -629,7 +629,7 @@ def _runs(argv: list[str]) -> bool:
     """Does the program start? The Store's stand-in exits with an error (and an offer to install Python)."""
     try:
         # with the run's environment (the scripts' allowlist), not the service's
-        return subprocess.run([*argv, "--version"], capture_output=True, timeout=15, env=jobs.job_env(base=childenv.for_script())).returncode == 0
+        return sandbox.run([*argv, "--version"], capture_output=True, timeout=15, env=jobs.job_env(base=childenv.for_script())).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
 
