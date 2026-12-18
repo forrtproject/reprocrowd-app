@@ -54,7 +54,7 @@ def reference(*papers: dict) -> Reference:
     return Reference.model_validate({"dimensions": DIMS, "papers": list(papers)})
 
 
-def item(iid: str, in_code: bool = True, **ratings: list[str]) -> dict:
+def item(iid: str, in_code: bool = True, **ratings: str | list[str]) -> dict:
     return {"id": iid, "analysis": iid, "in_code": in_code, "ratings": ratings}
 
 
@@ -70,12 +70,12 @@ def pairs(paper: str, *links: tuple[str, str], pending: list[str] = (), code_onl
 # ---------- one paper, every rule ----------
 
 REF = {"paper": "alpha", "items": [
-    item("A1", test=["match"], variable=["match"], transformation=["mismatch"]),  # transformation: no model row assesses it
-    item("A2", test=["mismatch"]),  # split over D02 and D03
-    item("A3", test=["match", "uncertain"]),  # two accepted labels
-    item("A4", test=["uncertain"]),  # grouped with A3 in D04
+    item("A1", test="consistent", variable="consistent", transformation="differs"),  # transformation: no model row assesses it
+    item("A2", test="differs"),  # split over D02 and D03
+    item("A3", test=["consistent", "unclear"]),  # two accepted labels
+    item("A4", test="unclear"),  # grouped with A3 in D04
     item("A5", in_code=False),  # missing from code
-    item("A6", test=["match"]),  # the model never lists it
+    item("A6", test="consistent"),  # the model never lists it
 ], "code_only": [{"id": "X1", "description": "extra robustness model"}, {"id": "X2", "description": "unreported filter"}]}
 
 PRED = check([
@@ -164,10 +164,10 @@ def test_citations_verbatim_and_reviewed():
 
 def test_development_papers_never_enter_held_out():
     assert DEVELOPMENT == {"bloy", "radtke"}
-    ref = reference({"paper": "bloy", "items": [item("B1", test=["match"])]}, REF,
+    ref = reference({"paper": "bloy", "items": [item("B1", test="consistent")]}, REF,
                     {"paper": "gamma", "development_use": "used to debug matching", "items": []},
                     {"paper": "delta", "materials": "unavailable", "materials_note": "OSF file removed", "items": []},
-                    {"paper": "epsilon", "items": [item("E1", test=["match"])]})
+                    {"paper": "epsilon", "items": [item("E1", test="consistent")]})
     preds = {"bloy": check([row("D01", {"test": "consistent"})]), "alpha": PRED,
              "epsilon": check([row("D01", {"test": "consistent"})])}
     pr = pairing(pairs("bloy", ("B1", "D01")), PAIRS, pairs("epsilon", ("E1", "D01"), pending=["D01"]))
@@ -182,7 +182,7 @@ def test_development_papers_never_enter_held_out():
 
 
 def test_pooled_counts_add_up_and_configurations_are_reported():
-    beta = {"paper": "beta", "items": [item("B1", test=["mismatch"]), item("B2", in_code=False)]}
+    beta = {"paper": "beta", "items": [item("B1", test="differs"), item("B2", in_code=False)]}
     beta_pred = check([row("D01", {"test": "consistent"}), row("D02", {"test": "consistent"})], model="model-b", complete=False)
     out = evaluate(reference(REF, beta), pairing(PAIRS, pairs("beta", ("B1", "D01"), ("B2", "D02"))),
                    {"alpha": PRED, "beta": beta_pred}, "held_out")
@@ -201,9 +201,12 @@ def test_pooled_counts_add_up_and_configurations_are_reported():
 
 def test_inputs_are_checked():
     with pytest.raises(ValueError, match="no dimension ratings"):
-        ReferenceItem.model_validate(item("Z", in_code=False, test=["match"]))
+        ReferenceItem.model_validate(item("Z", in_code=False, test="consistent"))
     with pytest.raises(ValueError, match="distinct accepted labels"):
         ReferenceItem.model_validate(item("Z", test=[]))
+    for code in ("uncertain", "99", 99, "match"):  # rater codes are not translated, so 99 never becomes `unclear`
+        with pytest.raises(ValueError):
+            ReferenceItem.model_validate(item("Z", test=code))
     with pytest.raises(ValueError, match="unknown reference item or model row"):
         evaluate(reference(REF), pairing(pairs("alpha", ("A1", "D09"))), {"alpha": PRED}, "held_out")
     with pytest.raises(ValueError, match="not in the reference"):
@@ -213,7 +216,7 @@ def test_inputs_are_checked():
     with pytest.raises(ValueError, match="duplicate papers"):
         pairing(PAIRS, pairs("alpha", pending=["D01"]))
     with pytest.raises(ValueError, match="undeclared dimensions"):
-        reference({"paper": "z", "items": [item("Z1", sample=["match"])]})
+        reference({"paper": "z", "items": [item("Z1", sample="consistent")]})
     review = {"paper": "alpha", "row": "D01", "kind": "code", "index": 0, "correct": True}
     with pytest.raises(ValueError, match="more than once"):
         CitationReviews.model_validate({"reviews": [review, review]})

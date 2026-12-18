@@ -13,13 +13,15 @@ Rules (see ``docs/research/descriptive-evaluation.md``):
 
 * **Split.** ``DEVELOPMENT`` papers and papers with recorded development use are never in held-out estimates.
   Papers with unavailable or changed materials, or with model rows awaiting review, are excluded with their reason.
-* **Reference states stay distinct.** A dimension is rated (one or more accepted labels: ``match``, ``mismatch``,
-  ``uncertain`` = the thesis's 99), or it has no rating. No rating is excluded and counted, never treated as a match.
+* **Reference states stay distinct.** A dimension is rated with the app's status names (``consistent``, ``differs``,
+  ``unclear``), or it has no rating. No rating is excluded and counted, never treated as a match. The tool maps no
+  rater codes: a thesis rating of 99 is not read as ``unclear``; whoever prepares the reference decides what it becomes.
   An analysis the reference marks as missing from code is scored only for detection of missing code.
 * **Pairing is an input.** A reference item can pair with several model rows (split) and a row with several items
   (grouped). A split item takes the strongest status of its rows (differs > unclear > consistent, as in the app).
   Unpaired items stay in the denominators as ``not_inventoried``; unpaired rows lower inventory precision.
-* **Accepted labels.** A prediction agrees when it is one of the item's accepted labels. Confusion-matrix rows are the
+* **Accepted labels.** A rating is one label by default. A list of several accepted labels is used only when the
+  reference gives one explicitly. A prediction agrees when it is one of the item's accepted labels. Confusion-matrix rows are the
   accepted label sets (``consistent|unclear``). Recall for a label counts only items whose sole accepted label it is;
   items that also accept other labels are reported as ``ambiguous``.
 * **Denominators.** Every proportion carries numerator, denominator and a Wilson 95% interval (null when the
@@ -42,9 +44,8 @@ from .schemas.descriptive import DIMENSION_ORDER, Descriptive, DescriptiveDimens
 #: Reserved for development in #162 (Wittmann's sheets ``bloy`` and ``radtke``); never part of held-out estimates.
 DEVELOPMENT = frozenset({"bloy", "radtke"})
 
-HumanLabel = Literal["match", "mismatch", "uncertain"]
-#: Human label → the app's dimension status.
-LABEL_STATUS = {"match": "consistent", "mismatch": "differs", "uncertain": "unclear"}
+#: A reference label is one of the app's dimension statuses; the tool translates no rater codes.
+Label = Literal["consistent", "differs", "unclear"]
 #: Predicted columns of a dimension matrix, beyond the app's three dimension statuses.
 PREDICTED = ("consistent", "differs", "unclear", "not_assessed", "not_found_in_code", "not_inventoried")
 _STRENGTH = {"differs": 3, "unclear": 2, "consistent": 1}
@@ -59,13 +60,19 @@ class ReferenceItem(_Input):
     id: str = Field(min_length=1)
     analysis: str = Field(min_length=1, description="the reported analysis, as fixed in the paper-driven inventory")
     in_code: bool = Field(description="false: the reference judges the analysis missing from the scripts")
-    ratings: dict[DescriptiveDimension, list[HumanLabel]] = Field(
-        default_factory=dict, description="accepted labels per rated dimension; a dimension that is absent has no rating")
+    ratings: dict[DescriptiveDimension, Label | list[Label]] = Field(
+        default_factory=dict,
+        description="one label per rated dimension, or an explicit list of accepted alternatives; "
+                    "a dimension that is absent has no rating")
+
+    def accepted(self, dim: DescriptiveDimension) -> set[str] | None:
+        labels = self.ratings.get(dim)
+        return None if labels is None else {labels} if isinstance(labels, str) else set(labels)
 
     @model_validator(mode="after")
     def _check(self):
         for dim, labels in self.ratings.items():
-            if not labels or len(set(labels)) != len(labels):
+            if isinstance(labels, list) and (not labels or len(set(labels)) != len(labels)):
                 raise ValueError(f"{self.id}: {dim} needs one or more distinct accepted labels (omit the dimension if unrated)")
         if not self.in_code and self.ratings:
             raise ValueError(f"{self.id}: an analysis missing from code has no dimension ratings")
@@ -220,8 +227,8 @@ def score_paper(ref: ReferencePaper, pairing: PaperPairing, pred: Descriptive, d
         if not item.in_code:
             continue
         for dim in dimensions:
-            labels = item.ratings.get(dim)
-            if labels is None:
+            accepted = item.accepted(dim)
+            if accepted is None:
                 counts[f"no_rating:{dim}"] += 1
                 continue
             statuses = [r["dims"][dim] for r in found if dim in r["dims"]]
@@ -229,7 +236,7 @@ def score_paper(ref: ReferencePaper, pairing: PaperPairing, pred: Descriptive, d
                 predicted = max(statuses, key=_STRENGTH.__getitem__)
             else:
                 predicted = "not_inventoried" if not paired else ("not_found_in_code" if not found else "not_assessed")
-            matrices[dim][(_key({LABEL_STATUS[label] for label in labels}), predicted)] += 1
+            matrices[dim][(_key(accepted), predicted)] += 1
 
     verbatim = _citations(pred)
     counts["citations"], counts["citations_verbatim"] = len(verbatim), sum(verbatim.values())
