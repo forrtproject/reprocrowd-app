@@ -37,6 +37,22 @@ assert.throws(() => parseOptions('a|b|c|d|e|f|g|h|i'), /2 to 8 possible answers 
 // options must differ as the backend's answer_key compares them: ignoring case and runs of whitespace
 assert.throws(() => parseOptions('Favors  M1 | favors m1 | no difference'), /must differ.*"favors m1"/);
 assert.deepEqual(parseOptions('favors M1 | favors M10'), ['favors M1', 'favors M10']);
+
+// Reader view: the active card stays level with its passage; the cards before it stack upward, not pushing it down.
+{
+  const { cardTops } = await load('src/renderer/repro/aligned.ts');
+  const many = [0, 1, 2, 3].map(() => ({ anchor: 300, height: 50 })); // four comments on one sentence
+  assert.deepEqual(cardTops(many, 0), [300, 358, 416, 474]); // no active card: pushed down, as before
+  assert.deepEqual(cardTops(many, 0, 3), [126, 184, 242, 300]); // the last one active: level with its sentence
+  assert.deepEqual(cardTops(many, 0, 1), [242, 300, 358, 416]);
+  // too little room above: the stacked cards stop at the top and only then push the active card down
+  assert.deepEqual(cardTops([{ anchor: 10, height: 50 }, { anchor: 20, height: 50 }], 0, 1), [0, 58]);
+  // cards come in reading order, whose passages may sit out of order on screen: still stacked, none overlapping
+  const inverted = [{ anchor: 200, height: 50 }, { anchor: 100, height: 50 }];
+  assert.deepEqual(cardTops(inverted, 0), [200, 258]);
+  assert.deepEqual(cardTops(inverted, 0, 1), [42, 100]); // the second active: level with its passage, the first above it
+  console.log('Reader card layout passed.');
+}
 const { modelCompatible } = await load('src/renderer/api.ts');
 const claude = { cli: 'claude', id: 'claude/sonnet' };
 const open = { cli: 'opencode', id: 'vendor/model' };
@@ -240,6 +256,42 @@ assert(stepFill(0) > 0.05 && stepFill(1e9) < 0.93 && stepFill(-50) === stepFill(
 }
 console.log('Model scoping, profile validation, sandbox and dependency settings, failed-write/restart rollback and comment-preserving edits passed.');
 
+// The library's status, sort and filter come only from the recorded activity; unknown facts are never guessed.
+{
+  const { stageOf, sortLib, filterLib } = await load('src/renderer/library-list.ts');
+  const act = (o = {}) => ({ created_at: '2026-01-10T10:00:00Z', last_run: null, compared: null, verdict: null, report_at: null, deposit: null, ...o });
+  assert.equal(stageOf(undefined), 'unknown');
+  assert.equal(stageOf(act()), 'not-run');
+  assert.equal(stageOf(act({ runs_unreadable: true })), 'unknown'); // an unreadable job record may be a run
+  assert.equal(stageOf(act({ compared: { matched: 1, total: 2 } })), 'ran'); // results recorded without a run record
+  assert.equal(stageOf(act({ last_run: { status: 'timeout', at: '2026-02-01T00:00:00Z' }, report_at: '2026-01-20T00:00:00Z' })), 'failed');
+  assert.equal(stageOf(act({ last_run: { status: 'succeeded', at: '2026-02-01T00:00:00Z' }, report_at: '2026-02-02T00:00:00Z' })), 'reported');
+  assert.equal(stageOf(act({ deposit: { status: 'published', sandbox: true } })), 'sandbox'); // the sandbox isn't a record
+  assert.equal(stageOf(act({ deposit: { status: 'draft', sandbox: false } })), 'draft');
+  // a report older than a later successful run no longer describes it
+  assert.equal(stageOf(act({ last_run: { status: 'succeeded', at: '2026-03-01T00:00:00Z' }, report_at: '2026-02-01T00:00:00Z' })), 'ran');
+  assert.equal(stageOf(act({ deposit: { status: 'published', sandbox: false }, last_run: { status: 'failed', at: '2026-03-01T00:00:00Z' } })), 'published');
+  const e = (id, a) => ({ id, path: `/x/${id}`, title: id, missing: !a, activity: a });
+  const list = [
+    e('a', act({ last_run: { status: 'succeeded', at: '2026-02-01T00:00:00Z' } })),
+    e('b', act({ created_at: new Date(2026, 2, 5, 12).toISOString() })), // noon local time: the same day in every time zone
+    e('c', act({ last_run: { status: 'failed', at: '2026-04-01T00:00:00Z' } })),
+    e('gone', undefined),
+  ];
+  const ids = (l) => l.map((p) => p.id).join();
+  assert.equal(ids(sortLib(list, 'newest')), 'b,a,c,gone'); // by the recorded date, not the list's (ID) order; ties keep it
+  assert.equal(ids(sortLib(list, 'oldest')), 'a,c,b,gone'); // no date: last
+  assert.equal(ids(sortLib(list, 'run-new')), 'c,a,b,gone'); // never run: last, either way
+  assert.equal(ids(sortLib(list, 'run-old')), 'a,c,b,gone');
+  assert.equal(ids(sortLib(list, 'status')), 'c,a,b,gone');
+  const f = { query: '', hideMissing: false, stage: '', dateField: 'created', from: '', to: '' };
+  assert.equal(ids(filterLib(list, { ...f, stage: 'failed' })), 'c');
+  assert.equal(ids(filterLib(list, { ...f, hideMissing: true })), 'a,b,c');
+  assert.equal(ids(filterLib(list, { ...f, from: '2026-03-05', to: '2026-03-05' })), 'b'); // inclusive days; no date: out
+  assert.equal(ids(filterLib(list, { ...f, dateField: 'run', to: '2026-03-01' })), 'a');
+  console.log('Library status, sort and filter passed.');
+}
+
 // Step 7 must qualify a positive assessment even before the first report.
 const { ReportStep } = await load('src/renderer/repro/report.ts');
 for (const paper_complete of [true, false]) {
@@ -297,4 +349,13 @@ for (const sandbox of [true, false]) {
   step.draw(body);
   assert.doesNotMatch(body.innerHTML, /Other creator/);
   assert.match(body.innerHTML, /This ZIP is already/);
+}
+// ORCID iDs: the renderer checks the check digit as the backend does (#184)
+{
+  const { orcidProblem, orcidCanonical } = await load('src/renderer/util.ts');
+  assert.equal(orcidProblem('0000-0002-1825-0097'), null);
+  assert.equal(orcidProblem('https://orcid.org/0000-0002-1694-233x'), null);
+  assert.equal(orcidCanonical('https://orcid.org/0000-0002-1694-233x'), '0000-0002-1694-233X');
+  assert.match(orcidProblem('0000-0002-1825-0098'), /check digit/);
+  assert.match(orcidProblem('1234'), /isn't an ORCID iD/);
 }

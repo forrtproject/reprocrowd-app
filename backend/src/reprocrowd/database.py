@@ -6,8 +6,9 @@ up in OpenAlex by DOI at that moment (never from local fields); the database ans
 where the user signs in and confirms. ``status`` polls whether that happened.
 
 Preconditions: a DOI, a run of the master script that succeeded, a current report (its recorded comparison and
-evidence still match the results, targets, scripts and inputs: ``report.recorded``), and an archive that
-is up to date with the working package it was built from.
+evidence still match the results, targets, scripts and inputs: ``report.recorded``), an archive that
+is up to date with the working package it was built from, and, for a paper from a local file, the submitter's
+declaration (``paper_sharing``).
 
 A caller may pass the user's own database token (obtained by the client from the database's sign-in); it is
 forwarded with the upload, which the database then publishes at once, and never stored.
@@ -25,7 +26,7 @@ from typing import Any
 
 import httpx
 
-from . import __version__, jobs, licensing, openalex, paper_export, publication_archive, verdict
+from . import __version__, jobs, licensing, openalex, paper_export, paper_sharing, publication_archive, verdict
 from .config import settings
 from .errors import ApiError, conflict, not_found
 from .package import Package
@@ -71,10 +72,14 @@ def verify_archive_contents(pkg: Package) -> None:
     publication_archive.verify_bytes(pkg, archive_path(pkg))
 
 
-def _doi(m) -> str:
+def _doi(m, allow_source: bool = False) -> str | None:
+    """The package's DOI. ``allow_source``: a paper without one may instead be identified by the source its submitter
+    confirmed (``paper_sharing``; Zenodo only), and then this is None."""
     doi = m.reprocrowd.identifiers.get("doi") or (m.reprocrowd.identifier.value if m.reprocrowd.identifier and m.reprocrowd.identifier.scheme == "doi" else None)
-    if not doi:
-        raise conflict("no_doi", "only packages for a paper with a DOI can be submitted")
+    if not doi and not (allow_source and m.reprocrowd.paper_sharing and m.reprocrowd.paper_sharing.source):
+        raise conflict("no_doi", "only packages for a paper with a DOI can be submitted here" + (
+            "; a paper without a DOI can be deposited on Zenodo once its source is declared (PUT …/paper-sharing)" if not allow_source else
+            "; add the DOI, or, if the paper has none, declare its source (PUT …/paper-sharing)"))
     return doi
 
 
@@ -83,9 +88,15 @@ class Prepared:
     OpenAlex record (bibliographic metadata comes only from there, looked up now)."""
 
     @staticmethod
-    def lookup(pkg: Package) -> tuple[str, dict[str, Any]]:
-        """(doi, OpenAlex record): fetched before the package lock is taken, so that a slow OpenAlex doesn't hold up the package."""
-        doi = _doi(pkg.load())
+    def lookup(pkg: Package, allow_source: bool = False) -> tuple[str | None, dict[str, Any]]:
+        """(doi, OpenAlex record): fetched before the package lock is taken, so that a slow OpenAlex doesn't hold up the package.
+        A paper identified by its declared source instead (``allow_source``): (None, the source's bibliographic fields)."""
+        m = pkg.load()
+        doi = _doi(m, allow_source)
+        if doi is None:
+            from .paper_sharing import source_work
+
+            return None, source_work(m.reprocrowd.paper_sharing.source)
         try:
             work = openalex.fetch_work(Identifier(scheme="doi", value=doi))
         except ApiError as e:
@@ -94,11 +105,13 @@ class Prepared:
             raise conflict("openalex_record_missing", f"the OpenAlex record for doi:{doi} has no title")
         return doi, work
 
-    def __init__(self, pkg: Package, looked_up: tuple[str, dict[str, Any]] | None = None, *, local_only: bool = False):
-        """``local_only``: only the checks that need no network (run before the OpenAlex lookup, so that they come first)."""
+    def __init__(self, pkg: Package, looked_up: tuple[str | None, dict[str, Any]] | None = None, *, local_only: bool = False,
+                 allow_source: bool = False):
+        """``local_only``: only the checks that need no network (run before the OpenAlex lookup, so that they come first).
+        ``allow_source``: see ``_doi``; ``doi`` is then None and ``work`` holds the declared source's fields."""
         jobs.ensure_idle(pkg)
         m = pkg.load()
-        doi = _doi(m)
+        doi = _doi(m, allow_source)
         if looked_up is not None and looked_up[0] != doi:
             raise conflict("doi_changed", "the package's DOI changed while it was being submitted; try again")
         runs = [j for j in jobs.list_jobs(pkg) if j.type == "run"]
@@ -115,7 +128,12 @@ class Prepared:
         publication_archive.require_comparison_matches(pkg, path, self.archive)  # the counts described are the ZIP's
         if local_only:
             return
-        work = (looked_up or Prepared.lookup(pkg))[1]
+        if doi is None:  # identified by its declared source: read under the lock, so the metadata is the declaration's
+            from .paper_sharing import source_work
+
+            work = source_work(m.reprocrowd.paper_sharing.source)
+        else:
+            work = (looked_up or Prepared.lookup(pkg, allow_source))[1]
         self.paper_license = None
         if m.reprocrowd.archive.paper_access == "open":
             with zipfile.ZipFile(path) as z:
@@ -150,11 +168,13 @@ def submit(pkg: Package, note: str = "", token: str | None = None) -> Submission
     if licensing.redistribution_restricted(pkg):
         raise conflict("redistribution_restricted", "the package database takes the whole archive, and the source's licence doesn't allow "
                        "redistributing the inputs in it; deposit on Zenodo or submit a pilot without them instead")
+    paper_sharing.require(pkg, "database")
     Prepared(pkg, local_only=True)  # local refusals first, then OpenAlex (before the lock)
     looked_up = Prepared.lookup(pkg)
     snapshot = tempfile.TemporaryDirectory(prefix="reprocrowd-submit-")
     try:
         with pkg.locked():  # the metadata and the file sent are those of the archive checked here
+            paper_sharing.require(pkg, "database")
             p = Prepared(pkg, looked_up)
             verify_archive_contents(pkg)
             if note:

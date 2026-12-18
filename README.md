@@ -78,8 +78,9 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
 - **Library & starting a reproduction**: your reproductions. **New from DOI** looks up a paper in
   OpenAlex, checks for existing Zenodo records and GitHub pilots, and fetches JATS XML from Europe
   PMC or PLOS. **New from file** starts from a local PDF, DOCX, or Markdown file without JATS XML
-  (local-file reproductions cannot be deposited on Zenodo or submitted as GitHub pilots).
-  **Open a package folder…** adds an existing package.
+  (add the paper's DOI if it has one: it is checked against the file; publishing a local-file
+  reproduction needs your declaration that you may share its results, and GitHub pilots need the
+  DOI). **Open a package folder…** adds an existing package.
   Adding a DOI can fetch metadata from OpenAlex. AI features, including both automation modes,
   can send paper text and project material to your chosen provider before analysis execution.
   Check that you can share the material with that provider.
@@ -101,7 +102,16 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
     inconclusive), records approved repairs or script translations, and computes a deterministic
     reproducibility verdict.
   In step 1, **Fetch supplemental materials…** scans paper links (Zenodo, OSF, GitHub, GitLab,
-  Figshare) and downloads chosen files.
+  Figshare) and downloads chosen files. Nothing is downloaded until you choose all, some or none of the
+  listed files; files larger than the warning threshold (50 MB, `warn_download_mb` under
+  `[downloads]` in the backend configuration, adjustable per fetch) start unticked. A GitHub or GitLab link to a branch, tag, commit or folder
+  (`/tree/<ref>/<folder>`, `/commit/<sha>`, `/releases/tag/<tag>`) fetches exactly that, at the
+  commit shown in the dialog; a link that names no existing ref, could name several, or points to
+  something that isn't repository files (a release asset, an archive) fetches nothing rather than the
+  default branch. A link to the repository itself and links to its branches or folders are offered
+  separately, and a file they share is downloaded once. Files
+  already in the package are never overwritten: a fetched file with a taken name is saved under a
+  free name, which the dialog shows before anything is downloaded.
 - **Automated workflow** (step 1, below the input files): **Full run** does the steps for you up to
   the local report (targets, analysis plan, master script, editing-only code generation and two
   runs; for original code, the frozen targets and two sandboxed runs of the authors' code, with the
@@ -130,9 +140,10 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
     a scientific certificate. See
     [the contract](docs/contracts.md#github-pilots-and-output-licences).
   - **Deposit on Zenodo**: uploads the ZIP as a **draft** with a reserved DOI, listing your
-    name and optional ORCID as creator metadata. The app does not authenticate the ORCID.
-    Review the draft on Zenodo before publishing. Publishing registers the DOI and makes
-    the record public and permanent: a published record can't be deleted. The ZIP omits the original
+    name (and ORCID iD, if given) as creator metadata. Review the draft on Zenodo before
+    publishing. Publishing needs your ORCID iD: you take responsibility for the record, which
+    says you entered the iD, as the app does not authenticate it. Publishing registers the DOI
+    and makes the record public and permanent: a published record can't be deleted. The ZIP omits the original
     paper files. It can include an annotated PDF from an eligible licensed location. Check the full
     input list before sharing, including unused files and author code. Excluding inputs removes the
     files but can retain notes, names and hashes.

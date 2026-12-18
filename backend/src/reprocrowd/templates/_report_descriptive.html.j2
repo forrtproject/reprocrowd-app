@@ -3,7 +3,7 @@ The rc:descriptive comments delimit it, so that report.withdraw_block can take i
 Free text goes through the `prose` filter: paragraphs and "- " lists, everything escaped. -#}
 {% import "_report_macros.j2" as rm with context %}
 {%- macro paper_ev(items) -%}
-{% if items %}<ol class="ev">{% for ev in items %}<li><span class="where">Paper{% if ev.extraction and ev.passage %} · <a href="#passage-{{ ev.extraction }}-{{ ev.passage }}"><code>{{ ev.extraction }}:{{ ev.passage }}</code></a>{% endif %}{% if not ev.verbatim %} · <i title="Not matched word for word in the passage sent to the model">paraphrased</i>{% endif %}</span><q>{{ ev.quote }}</q></li>{% endfor %}</ol>{% endif %}
+{% if items %}<ol class="ev">{% for ev in items %}<li><span class="where">Paper{% if ev.extraction and ev.passage %} · {% if (ev.extraction ~ ":" ~ ev.passage) in passage_anchors %}<a href="#passage-{{ ev.extraction }}-{{ ev.passage }}"><code>{{ ev.extraction }}:{{ ev.passage }}</code></a>{% else %}<code>{{ ev.extraction }}:{{ ev.passage }}</code>{% endif %}{% endif %}{% if not ev.verbatim %} · <i title="Not matched word for word in the passage sent to the model">paraphrased</i>{% endif %}{% if ev.quote is none %} · <span class="muted">quote left out of the shareable copy</span>{% endif %}</span>{% if ev.quote is not none %}<q>{{ ev.quote }}</q>{% endif %}</li>{% endfor %}</ol>{% endif %}
 {%- endmacro -%}
 {%- macro code_loc(ev) -%}<code>{{ ev.path }}{% if ev.cell %} (cell {{ ev.cell }}){% endif %}:L{{ ev.line_start }}{% if ev.line_end != ev.line_start %}–L{{ ev.line_end }}{% endif %}</code>{%- endmacro -%}
 {%- macro code_ev(items) -%}

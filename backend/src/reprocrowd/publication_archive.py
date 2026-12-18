@@ -11,17 +11,18 @@ from pathlib import Path
 from lxml import html as html_doc
 from pydantic_core import to_json
 
-from . import licensing, paper_export
+from . import descriptive, licensing, paper_export
 from .errors import conflict
 from .files import TEXT_SUFFIXES
 from .package import MANIFEST, Package, dump_json, sha256_file, slug
 from .schemas import schema_path, json_schema_text
 from .schemas.common import now
+from .schemas.descriptive import Descriptive
 from .schemas.evidence import ExecutionEvidence
 from .schemas.manifest import ArchiveInfo, Manifest, OtherMeta, Resource
 
 ARCHIVE_DIR = "archive"
-_LOCAL = {"targets.json", "actions.json", "metadata/openalex.json", "interpretation.json", "descriptive.json", "evidence/run.log", "AGENT_PROMPT.md"}
+_LOCAL = {"targets.json", "actions.json", "metadata/openalex.json", "interpretation.json", "evidence/run.log", "AGENT_PROMPT.md"}
 _PAPER_KINDS = {"fulltext", "extraction", "figure"}
 _SOURCE_COMMENT = re.compile(
     r"^([ \t]*)# Source text:\r?\n\1#   \[(?:sec\d+\.p\d+|fig\d+|tab\d+)(?:\.s\d+)?\][^\r\n]*\r?\n"
@@ -77,6 +78,8 @@ def _decode_text(rel: str, raw: bytes) -> tuple[str, str]:
 
 def _check_file(check: paper_export.VerbatimCheck, rel: str, text: str) -> None:
     suffix = Path(rel).suffix.lower()
+    # the model's free-text summaries are what can repeat the paper here; the person can't paraphrase them in place
+    kw = {"next_action": "Regenerate or remove the descriptive check (rc descriptive run / rc descriptive rm), then create the ZIP again."} if rel == descriptive.FILE else {}
     if suffix in {".json", ".ipynb"}:
         try:
             data = json.loads(text.lstrip("\ufeff"))
@@ -84,9 +87,9 @@ def _check_file(check: paper_export.VerbatimCheck, rel: str, text: str) -> None:
             pass
         else:
             for field, value in _json_text(data, rel, _FACT_FIELDS.get(rel, set()), join_lines=suffix == ".ipynb"):
-                check.check(field, value)
+                check.check(field, value, **kw)
             return
-    check.check(rel, text)
+    check.check(rel, text, **kw)
 
 
 def _write_verified(z: zipfile.ZipFile, path: Path, r: Resource) -> None:
@@ -112,6 +115,7 @@ def build(pkg: Package, m: Manifest, targets, plan, render) -> ArchiveInfo:
     exported.reprocrowd.submissions = []
     exported.reprocrowd.deposits = []
     exported.reprocrowd.pilots = []
+    exported.reprocrowd.paper_sharing = None  # the submitter's declaration: disclosed in the record's description, not the ZIP
     exported.reprocrowd.interpretation_revision = 0
     exported.reprocrowd.descriptive_revision = 0
     exported.resources = []
@@ -149,6 +153,8 @@ def build(pkg: Package, m: Manifest, targets, plan, render) -> ArchiveInfo:
         if rel == "evidence/execution.json":
             evidence = ExecutionEvidence.model_validate_json(raw).model_copy(update={"log_path": None})
             updated = dump_json(evidence)
+        if rel == descriptive.FILE:  # advisory and machine-assessed; without the paper's words
+            updated = dump_json(descriptive.for_export(Descriptive.model_validate_json(raw)))
         source, encoding = _decode_text(rel, updated)
         if kind in {"script", "code"} and Path(rel).suffix.lower() in {".r", ".py", ".smk", ""}:
             source = _SOURCE_COMMENT.sub(lambda match: "\n" * match[0].count("\n"), source)

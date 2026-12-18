@@ -57,7 +57,10 @@ class Access:
     allowed: list[Path]
     hidden: list[Path]
 
-    def wrap(self, argv: list[str], *, scratch: Path | None = None, libraries: tuple[Path, ...] = ()) -> list[str]:
+    def wrap(self, argv: list[str], *, scratch: Path | None = None, libraries: tuple[Path, ...] = (),
+             logs: tuple[Path, ...] = ()) -> list[str]:
+        """``logs``: the files under jobs/ the child inherits as stdout and stderr. They stay unreadable; the child may only
+        stat them, which an older Python needs to keep its standard streams."""
         if self.backend not in ("macos_sandbox_exec", "linux_bwrap"):
             return argv
         root = self.hidden[0].parent
@@ -87,7 +90,7 @@ class Access:
                 runtime.extend(p for p in adapter.parent.glob("*.py") if p.is_file() and not p.is_symlink())
         else:
             state = [scratch.resolve()]
-        runtime = [p.resolve() for p in runtime if p.exists() and p.resolve() not in (home, Path("/"))]
+        runtime = [p.resolve() for p in runtime if p.exists() and not home.is_relative_to(p.resolve())]  # not home, nor above it
         if self.backend == "macos_sandbox_exec":
             rules = ["(version 1)", "(allow default)"]
             if scratch is not None:
@@ -106,6 +109,8 @@ class Access:
                 rules.append(f"(deny file-read* file-read-data file-write* (subpath {json.dumps(str(p), ensure_ascii=False)}))")
             for p in self.allowed:
                 rules.append(f"(allow file-read* file-read-data (literal {json.dumps(str(p), ensure_ascii=False)}))")
+            for p in logs:
+                rules.append(f"(allow file-read-metadata (literal {json.dumps(str(p.resolve()), ensure_ascii=False)}))")
             return ["sandbox-exec", "-p", "\n".join(rules), *argv]
 
         cmd = ["bwrap", "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--proc", "/proc",

@@ -224,7 +224,7 @@ def delete_opt_in(
     revision_attr: str,
     withdrawn_reason: str,
 ) -> None:
-    """Remove an opt-in assessment file, strip its section from report.html, drop any legacy archive holding it,
+    """Remove an opt-in assessment file, strip its section from report.html, drop any archive holding it (descriptive.json's ZIP),
     bump its revision counter, and refresh report.html if deterministic outputs are current."""
     from . import jobs, report
 
@@ -238,7 +238,7 @@ def delete_opt_in(
         with pkg.edit() as m:  # the record first; the files only once it is saved
             if m.get(resource):
                 pkg.remove(m, resource, delete_file=False)
-            # a legacy archive that embedded the opt-in file would still hand out what was opted out of
+            # an archive that holds the opt-in file would still hand out what was opted out of
             if m.reprocrowd.archive is not None and file in _archive_members(pkg, m.reprocrowd.archive.path):
                 gone.append(m.reprocrowd.archive.path)
                 m.reprocrowd.archive = None

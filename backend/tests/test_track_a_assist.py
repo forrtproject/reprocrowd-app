@@ -219,6 +219,24 @@ def test_the_users_settings_stay_the_users(confined, assist, study, pkg_a):
     assert (s["allow_localhost"], s["author_root"], s["source_bundle"]["license_info"]["redistribution_allowed"]) == (False, "inputs/proj", "unknown") and res["rejected"] == []
 
 
+def test_an_older_saved_disclosure_doesnt_reject_the_assistant_or_the_package(confined, assist, study, pkg_a):
+    """#129: a disclosure path saved before paths were checked opens, validates as stored, and doesn't sink an assistant run."""
+    from reprocrowd import original_code
+    from reprocrowd.package import Registry
+    from reprocrowd.schemas.original_code import OriginalCodeSpec
+    from reprocrowd.validation import validate_package
+
+    url, _ = study
+    stored = json.loads(pkg_a.path("original_code.json").read_text())
+    stored["source_bundle"]["disclosures"] = [{"kind": "private_data", "path": "/abs/raw.csv", "detail": "d"}]
+    original_code.save_spec(Registry().get(pkg_a.id), OriginalCodeSpec.model_validate(stored, context={"stored": True}))
+    assert confined.get(url + "/original-code").status_code == 200
+    assert not [e for e in validate_package(Registry().get(pkg_a.id)).errors if e.resource == "original-code"]
+    res = ok(assist("s = json.loads(Path('original_code.json').read_text())\ns['allow_localhost'] = True\n"
+                    "Path('original_code.json').write_text(json.dumps(s))"))
+    assert res["rejected"] == [] and confined.get(url + "/original-code").json()["source_bundle"]["disclosures"][0]["path"] == "/abs/raw.csv"
+
+
 # ---------- inputs/ ----------
 
 

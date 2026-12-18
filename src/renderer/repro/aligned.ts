@@ -3,9 +3,15 @@
 // line in the gutter joins each to its passage. Hovering a card lights up its passages, hovering a passage its cards.
 // Clicking sentences (or figures and tables) marks them; the step offers to add an item or run the LLM on the marks.
 // Items that refer to no passage of this text are listed above the cards.
+// With many items on one paragraph the pushed-down cards end up far from it, so one card at a time can be active
+// (clicked, focused, or stepped to with Previous/Next or the j/k keys): it sits level with its passage, and the cards
+// before it stack upward instead of pushing it down. The active card survives redraws (the step keeps its id).
 import { paperHtml } from "../paper";
 import type { Document } from "../types";
 import { esc } from "../util";
+
+/** Whether `a` comes before `b` in the document. */
+const before = (a: HTMLElement, b: HTMLElement) => a !== b && !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
 
 export interface AlignedItem {
   id: string;
@@ -15,6 +21,8 @@ export interface AlignedItem {
   html: string;
   /** Extra classes of the card, e.g. "off" for items not used. */
   cls?: string;
+  /** The card's accessible name, e.g. its heading in words (default: the id). */
+  label?: string;
 }
 
 export interface AlignedOptions {
@@ -30,9 +38,22 @@ export interface AlignedOptions {
   /** Clicks on [data-act] elements inside a card. */
   onCard(id: string, act: string, el: HTMLElement): void;
   unlinkedLabel: string;
+  /** The active card's id, kept by the step across redraws (e.g. after an edit). */
+  active?: string | null;
+  onActive?(id: string | null): void;
 }
 
 const GAP = 8;
+
+/** Whether focus last moved by Tab or by a pointer, to tell a card reached by Tab from one clicked. Keys pressed in a
+ *  dialog don't count: closing it hands focus back to the button that opened it, which is no choice of card. */
+let lastInput: "keyboard" | "pointer" = "pointer";
+/** The page-wide key listener of the view shown in each element. */
+const viewKeys = new WeakMap<HTMLElement, AbortController>();
+globalThis.addEventListener?.("keydown", (e: KeyboardEvent) => { // absent where the contract tests load this module
+  if (e.key === "Tab" && !(e.target as Element | null)?.closest?.("dialog")) lastInput = "keyboard";
+}, true);
+globalThis.addEventListener?.("pointerdown", () => (lastInput = "pointer"), true);
 
 export class AlignedView {
   private grid!: HTMLElement;
@@ -40,15 +61,27 @@ export class AlignedView {
   private svg!: SVGSVGElement;
   private resize?: ResizeObserver;
   private frame = 0;
+  private active: string | null;
+  /** Linked items in reading order (by their first passage), for Previous/Next. */
+  private order: string[] = [];
+  /** Ends the page-wide key listener. */
+  private keys = new AbortController();
 
   constructor(private root: HTMLElement, private o: AlignedOptions) {
     const linked = o.items.filter((i) => i.anchors.length);
     const unlinked = o.items.filter((i) => !i.anchors.length);
+    this.active = linked.some((i) => i.id === o.active) ? o.active! : null;
+    if (o.active && !this.active) o.onActive?.(null); // it was deleted, or no longer refers to this text
+    const restoreFocus = !!this.active && (!document.activeElement || document.activeElement === document.body);
     root.innerHTML = `
       <div class="al-grid">
         <div class="al-text">${paperHtml(o.doc, o.meta)}</div>
         <div class="al-gutter"><svg class="al-lines"></svg></div>
         <div class="al-side">
+          ${linked.length > 1 ? `<div class="al-nav" role="toolbar" aria-label="Step through the ${linked.length} linked cards">
+            <button type="button" data-nav="-1" title="Previous card (k)" aria-label="Previous card">↑ Prev</button>
+            <span class="al-pos small muted" aria-live="polite"></span>
+            <button type="button" data-nav="1" title="Next card (j)" aria-label="Next card">Next ↓</button></div>` : ""}
           ${unlinked.length ? `<div class="al-unlinked"><h4>${esc(o.unlinkedLabel)} <span class="muted">${unlinked.length}</span></h4>${unlinked.map((i) => this.card(i)).join("")}</div>` : ""}
           <div class="al-cards">${linked.map((i) => this.card(i)).join("")}</div>
         </div>
@@ -57,17 +90,76 @@ export class AlignedView {
     this.grid = root.querySelector(".al-grid")!;
     this.side = root.querySelector(".al-side")!;
     this.svg = root.querySelector(".al-lines")!;
+    this.readingOrder();
     this.markRefs();
     this.showMarks();
     this.bind();
+    this.showActive();
     this.schedule();
-    this.resize = new ResizeObserver(() => this.schedule());
+    if (restoreFocus) this.cardEl(this.active!)?.focus({ preventScroll: true });
+    const bar = root.querySelector<HTMLElement>(".al-bar")!;
+    this.resize = new ResizeObserver(() => {
+      if (!this.root.isConnected) return this.resize?.disconnect();
+      this.barHeight(bar);
+      this.schedule();
+    });
     this.resize.observe(root.querySelector(".al-text")!);
+    this.resize.observe(bar);
     document.fonts?.ready.then(() => this.schedule());
   }
 
   private card(i: AlignedItem) {
-    return `<div class="al-card ${i.cls ?? ""}" data-id="${esc(i.id)}">${i.html}</div>`;
+    return `<div class="al-card ${i.cls ?? ""}" data-id="${esc(i.id)}" tabindex="0" role="group" aria-label="${esc(i.label ?? i.id)}">${i.html}</div>`;
+  }
+
+  /** Put the cards in the order of their passages in the text, so Tab follows the same order as the layout and Prev/Next. */
+  private readingOrder() {
+    const box = this.side.querySelector(".al-cards");
+    if (!box) return;
+    // By earliest passage in the text; one whose passages aren't in the text goes first. layout() keeps this order, so
+    // Tab, Prev/Next and the placement agree however the page is laid out (collapsed sections, a hidden view).
+    const cards = [...box.querySelectorAll<HTMLElement>(":scope > .al-card")].map((c) => ({ c, el: this.firstPassage(c.dataset.id!) }));
+    cards.sort((a, b) => (!a.el || !b.el ? (a.el ? 1 : b.el ? -1 : 0) : a.el === b.el ? 0 : before(a.el, b.el) ? -1 : 1));
+    box.append(...cards.map((x) => x.c));
+  }
+
+  private cardEl(id: string) {
+    return this.side.querySelector<HTMLElement>(`.al-card[data-id="${CSS.escape(id)}"]`);
+  }
+
+  /** Make `id` the active card (null: none) and lay the cards out around it. */
+  private activate(id: string | null, opts: { reveal?: boolean; focus?: boolean } = {}) {
+    if (id !== this.active) {
+      this.active = id;
+      this.o.onActive?.(id);
+      this.showActive();
+      this.layout();
+    }
+    if (id && opts.reveal) this.reveal(id);
+    if (id && opts.focus) this.cardEl(id)?.focus({ preventScroll: true });
+  }
+
+  private showActive() {
+    this.side.querySelectorAll(".al-card.current").forEach((c) => {
+      c.classList.remove("current");
+      c.removeAttribute("aria-current");
+    });
+    const cur = this.active ? this.cardEl(this.active) : null;
+    cur?.classList.add("current");
+    cur?.setAttribute("aria-current", "true");
+    const pos = this.root.querySelector<HTMLElement>(".al-pos");
+    if (pos && this.order.length) { // before the first layout there is no order yet: nothing to announce
+      const k = this.active ? this.order.indexOf(this.active) : -1;
+      pos.textContent = k >= 0 ? `${k + 1} of ${this.order.length}` : `${this.order.length} cards`;
+    }
+  }
+
+  /** Step to the next (1) or previous (-1) linked card in reading order, showing its passage. */
+  private step(dir: 1 | -1, focus = true) {
+    if (!this.order.length) return;
+    const k = this.active ? this.order.indexOf(this.active) : -1;
+    const next = k < 0 ? (dir > 0 ? 0 : this.order.length - 1) : Math.min(this.order.length - 1, Math.max(0, k + dir));
+    this.activate(this.order[next], { reveal: true, focus });
   }
 
   /** The elements an id stands for in the text. */
@@ -89,6 +181,12 @@ export class AlignedView {
     const bar = this.root.querySelector<HTMLElement>(".al-bar")!;
     bar.hidden = !this.o.marked.size;
     if (this.o.marked.size) bar.innerHTML = this.o.barHtml(this.o.marked.size);
+    this.barHeight(bar);
+  }
+
+  /** Keep a card scrolled into view clear of the marking bar, however many rows its controls wrap to. */
+  private barHeight(bar: HTMLElement) {
+    this.root.style.setProperty("--al-bar-h", `${bar.hidden ? 0 : bar.offsetHeight}px`);
   }
 
   private bind() {
@@ -117,12 +215,43 @@ export class AlignedView {
     });
     this.side.addEventListener("mouseleave", () => this.hot([]));
     this.side.addEventListener("click", (e) => {
+      const nav = (e.target as HTMLElement).closest<HTMLElement>("[data-nav]");
+      if (nav) return this.step(Number(nav.dataset.nav) as 1 | -1, false); // focus stays on Prev/Next for the next press
       const c = (e.target as HTMLElement).closest<HTMLElement>(".al-card");
       if (!c) return;
       const act = (e.target as HTMLElement).closest<HTMLElement>("[data-act]");
+      // A card's own buttons leave the layout alone: moving the card to its passage would take it out of view.
       if (act && act.tagName !== "INPUT") return this.o.onCard(c.dataset.id!, act.dataset.act!, act);
-      if (!act) this.reveal(c.dataset.id!);
+      // Only cards linked to the text can be active, and selecting text in a card to copy it isn't a click on it.
+      if (!act && c.closest(".al-cards") && !String(window.getSelection() ?? "").trim()) this.activate(c.dataset.id!, { reveal: true });
     });
+    // Keyboard: Tab reaches each card; Enter shows its passage; j/k (or ↓/↑ on a card) step through the cards.
+    // Only focus that follows a key moves the layout. After a pointer press the card would shift before the click lands
+    // (a click on the card itself activates it afterwards), and focus a closing dialog hands back isn't a choice either.
+    this.side.addEventListener("focusin", (e) => {
+      const c = (e.target as HTMLElement).closest<HTMLElement>(".al-card");
+      if (c && c.closest(".al-cards") && lastInput === "keyboard" && c.dataset.id !== this.active) {
+        this.activate(c.dataset.id!);
+        c.scrollIntoView({ block: "nearest" }); // it moved to its passage: keep it in view
+      }
+    });
+    // j/k and Esc work anywhere on the page while this view is shown, not only with focus inside it. The listener goes
+    // away with the view (the step replaces it on every redraw).
+    const keys = this.keys;
+    viewKeys.get(this.root)?.abort(); // a view drawn again into the same element
+    viewKeys.set(this.root, keys);
+    document.addEventListener("keydown", (e) => {
+      if (!this.root.isConnected) return keys.abort();
+      const t = e.target instanceof HTMLElement ? e.target : null;
+      if (e.altKey || e.ctrlKey || e.metaKey || document.querySelector("dialog[open]") || t?.isContentEditable || t?.closest("input, textarea, select, [contenteditable], dialog")) return;
+      const onCard = !!t && this.side.contains(t) && t.classList.contains("al-card") && !!t.closest(".al-cards");
+      if (e.key === "j" || (onCard && e.key === "ArrowDown")) this.step(1);
+      else if (e.key === "k" || (onCard && e.key === "ArrowUp")) this.step(-1);
+      else if (onCard && e.key === "Enter") this.activate(t!.dataset.id!, { reveal: true });
+      else if (e.key === "Escape" && this.active) this.activate(null);
+      else return;
+      e.preventDefault();
+    }, { signal: keys.signal });
     this.side.addEventListener("change", (e) => {
       const el = e.target as HTMLElement;
       const c = el.closest<HTMLElement>(".al-card");
@@ -132,6 +261,13 @@ export class AlignedView {
       const b = (e.target as HTMLElement).closest<HTMLElement>("[data-act]");
       if (b) this.o.onBar(b.dataset.act!);
     });
+  }
+
+  /** Stop listening and laying out: the step is about to replace the view. */
+  destroy() {
+    this.keys.abort();
+    this.resize?.disconnect();
+    cancelAnimationFrame(this.frame);
   }
 
   /** Does the item refer to this element, or to something that contains it? */
@@ -153,11 +289,17 @@ export class AlignedView {
     this.svg.querySelectorAll("path").forEach((p) => p.classList.toggle("hot", ids.includes(p.dataset.id!)));
   }
 
-  /** Scroll the item's first passage into view and flash it. */
-  private reveal(id: string) {
+  /** The item's passage that comes first in the text, if any is in it. */
+  private firstPassage(id: string) {
     const item = this.o.items.find((i) => i.id === id);
-    const el = item?.anchors.flatMap((a) => this.els(a)).map((e) => this.visible(e))[0];
-    if (!el) return;
+    return item?.anchors.flatMap((a) => this.els(a)).reduce<HTMLElement | undefined>((m, e) => (!m || before(e, m) ? e : m), undefined);
+  }
+
+  /** Scroll the item's first passage into view and flash it (or, with none in the text, the card itself). */
+  private reveal(id: string) {
+    const first = this.firstPassage(id);
+    const el = first && this.visible(first);
+    if (!el) return void this.cardEl(id)?.scrollIntoView({ block: "nearest", behavior: "smooth" }); // no passage to show: the card itself
     el.scrollIntoView({ block: "center", behavior: "smooth" });
     el.classList.add("flash");
     setTimeout(() => el.classList.remove("flash"), 1200);
@@ -183,27 +325,52 @@ export class AlignedView {
     const g = this.grid.getBoundingClientRect();
     const box = this.side.querySelector<HTMLElement>(".al-cards")!;
     const base = box.getBoundingClientRect().top - g.top; // cards are positioned inside the box, below the unlinked list
+    // In reading order (the cards box is kept in it): a card whose passages aren't in the text first, at the top.
     const placed = [...box.querySelectorAll<HTMLElement>(":scope > .al-card")]
       .map((c) => {
         const item = this.o.items.find((i) => i.id === c.dataset.id)!;
         const tops = item.anchors.flatMap((a) => this.els(a)).map((e) => this.visible(e).getBoundingClientRect().top - g.top);
         return { c, id: item.id, anchor: tops.length ? Math.min(...tops) : base };
-      })
-      .sort((a, b) => a.anchor - b.anchor);
+      });
+    const order = placed.map((p) => p.id);
+    if (order.join("\n") !== this.order.join("\n")) {
+      this.order = order;
+      this.showActive();
+    }
+    const tops = cardTops(placed.map((p) => ({ anchor: p.anchor, height: p.c.offsetHeight })), base, this.active ? order.indexOf(this.active) : -1);
     const w = (this.svg.parentElement as HTMLElement).offsetWidth;
     const lines: string[] = [];
     let bottom = base;
-    for (const p of placed) {
-      const top = Math.max(p.anchor, bottom);
+    for (const [k, p] of placed.entries()) {
+      const top = tops[k];
       p.c.style.top = `${top - base}px`;
       bottom = top + p.c.offsetHeight + GAP;
       const y0 = p.anchor + 10;
       const y1 = top + 14;
-      lines.push(`<path data-id="${esc(p.id)}" class="${p.c.classList.contains("off") ? "off" : ""}" d="M0,${y0} C${w / 2},${y0} ${w / 2},${y1} ${w},${y1}" />`);
+      lines.push(`<path data-id="${esc(p.id)}" class="${p.c.classList.contains("off") ? "off" : ""}${p.id === this.active ? " current" : ""}" d="M0,${y0} C${w / 2},${y0} ${w / 2},${y1} ${w},${y1}" />`);
     }
     box.style.height = `${Math.max(0, bottom - base)}px`;
     this.svg.setAttribute("width", String(w));
     this.svg.setAttribute("height", String(Math.max(bottom, this.grid.offsetHeight)));
     this.svg.innerHTML = lines.join("");
   }
+}
+
+/**
+ * Tops of cards in reading order: each at its anchor or below the card before it. With an active card (index
+ * `active`), that card stays at its anchor and the cards before it stack upward from it, as far as the top (`base`)
+ * allows; only if they don't fit above is it pushed down.
+ */
+export function cardTops(cards: { anchor: number; height: number }[], base: number, active = -1): number[] {
+  const tops = cards.map((c) => c.anchor);
+  if (active >= 0 && active < cards.length) {
+    let limit = Math.max(cards[active].anchor, base);
+    for (let i = active - 1; i >= 0; i--) limit = tops[i] = Math.min(cards[i].anchor, limit - cards[i].height - GAP);
+  }
+  let bottom = base;
+  for (const [i, c] of cards.entries()) {
+    tops[i] = Math.max(tops[i], bottom);
+    bottom = tops[i] + c.height + GAP;
+  }
+  return tops;
 }

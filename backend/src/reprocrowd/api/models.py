@@ -7,13 +7,15 @@ from typing import Annotated, Any, Literal, Optional, Union
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, create_model, model_validator
 
 from .. import deps
+from ..activity import PackageActivity
 from ..schemas.common import Identifier, Model
 from ..schemas.comparison import TableCellCounts
 from ..schemas.curation import Action, ActionFields, Comparator, Ref, Target, TargetFields, TargetType
 from ..schemas.descriptive import Descriptive
 from ..schemas.interpretation import Interpretation
+from ..schemas.manifest import DocumentRole
 from ..schemas.jobs import Job, TodoStatus
-from ..schemas.manifest import ZenodoCreator, Resource, Role
+from ..schemas.manifest import DoiCheck, PaperSharing, PaperSource, Resource, Role, Submitter, ZenodoCreator
 from ..schemas.original_code import SHA256, ClaimStatus, ExtractionMapping, LineEdit, OriginalCodeSpec, PackageStatus, PatchCategory
 
 
@@ -99,6 +101,7 @@ class PackageSummary(BaseModel):
     identifiers: dict[str, str]
     metadata_fetched_at: datetime | None
     resources: dict[str, int] = Field(description="number of resources per kind")
+    activity: PackageActivity | None = Field(default=None, description="where the package stands (last run, comparison, verdict, report, deposit); in the package list only")
 
 
 class MetadataRequest(Req):
@@ -120,6 +123,8 @@ class MetadataSummary(BaseModel):
 class FulltextFromPath(Req):
     path: str = Field(description="local file (pdf, TEI/JATS XML, Docling JSON) on the service's machine")
     name: str | None = Field(default=None, description="resource name; default ft-<file stem>-<format>")
+    document_role: DocumentRole | None = Field(default=None, description="what the document is (the main article, a supplement, ...); "
+                                                                         "null: not stated")
 
 
 class DetectDoiRequest(Req):
@@ -134,12 +139,14 @@ class DetectDoiResponse(BaseModel):
 class FulltextFromCandidate(Req):
     candidate: str = Field(description="id from GET …/fulltexts/candidates")
     name: str | None = None
+    document_role: DocumentRole | None = Field(default=None, description="what the document is; null: not stated")
 
 
 class FulltextFromConversion(Req):
     source: str = Field(description="PDF full text to convert")
     converter: str = Field(description="converter name from GET /converters (grobid → TEI, docling → Docling JSON)")
     name: str | None = None
+    document_role: DocumentRole | None = Field(default=None, description="what the document is; default: the source's role")
 
 
 FulltextCreate = Union[FulltextFromPath, FulltextFromCandidate, FulltextFromConversion]
@@ -201,6 +208,14 @@ class FulltextUploadForm(Req):
     """multipart/form-data fields of an upload (the file is the `file` part)."""
 
     name: str | None = None
+    document_role: DocumentRole | None = Field(default=None, description="what the document is; null: not stated")
+
+
+class FulltextPatch(Req):
+    """JSON merge patch (RFC 7396)."""
+
+    document_role: DocumentRole | None = Field(default=None, description="what the document is (article, supplement, codebook, "
+                                                                         "preregistration, other); null clears it")
 
 
 class InputUploadForm(Req):
@@ -238,7 +253,10 @@ class AcquireCreate(Req):
     note: str = ""
     unpack: bool = Field(default=True, description="unpack zip archives into inputs/<stem>/")
     repos: list[str] | None = Field(default=None, description="restrict detection to these repositories (zenodo, github, gitlab, osf, figshare)")
-    selected: list[str] | None = Field(default=None, description="only fetch these files, by their key (repo:id:path); omit to fetch everything")
+    selected: list[str] | None = Field(default=None, description="only fetch these files, by their key (repo:source:path); omit to fetch everything")
+    commits: dict[str, Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]] | None = Field(
+        default=None, description="git links: the commit to fetch per link, keyed repo:source, as the preview reported it, so the download "
+                                  "matches what was shown even if the branch moved since; omit to fetch each ref's current commit")
 
 
 class AcquireFile(BaseModel):
@@ -246,36 +264,55 @@ class AcquireFile(BaseModel):
 
     repo: str
     id: str
+    source: str = Field(description="what the link points to: the id, or id/tree/<ref>[/<subtree>] for a branch, tag, commit or folder "
+                                    "of a git repository (id/tag/<tag> for a release link, id/commit/<sha> for a commit link, id/<path> "
+                                    "for a link the app can't fetch); links to different branches or folders are different sources")
     path: str
     name: str
-    size: int = Field(description="bytes, from the repository's metadata; 0 when the repository doesn't say")
-    key: str = Field(description="stable selection key: repo:id:path")
+    size: int | None = Field(description="bytes, from the repository's metadata; null when the repository doesn't say (GitLab never does)")
+    key: str = Field(description="stable selection key: repo:source:path")
     download_url: str
     present: bool = Field(default=False, description="already in the package: fetched before from the same repository record and "
                                                      "download URL, so acquire skips it (it is listed in `existing`)")
+    commit: str | None = Field(default=None, description="git repositories: the commit the file would be taken from")
+    saved_as: str = Field(default="", description="package path the file would be stored at if every listed file is chosen (see "
+                                                  "`taken`); empty for files acquire skips")
+    conflict: str = Field(default="", description="a file already in the package that holds the plain name; nothing is overwritten, "
+                                                  "the new file is stored under `saved_as` instead")
+    duplicate_of: str = Field(default="", description="key of the same download (same file at the same commit) listed under an earlier "
+                                                      "link; it is fetched once and not counted twice")
 
 
 class AcquirePreview(BaseModel):
     """What an acquire would download: the detected links, their files with sizes, and the total."""
 
-    links: list[dict[str, Any]] = Field(description="detected repository links, with their repo, id, kind and label")
+    links: list[dict[str, Any]] = Field(description="detected repository links, with their repo, id, source, kind and label; git links "
+                                                    "also with the ref, subtree and commit they resolved to")
     files: list[AcquireFile] = Field(description="the links' files, with their sizes; those already in the package have `present` set")
-    total_bytes: int = Field(description="sum of the sizes of every file that would be downloaded, i.e. not `present` (files of unknown size count as 0)")
+    total_bytes: int = Field(description="sum of the known sizes of every file that would be downloaded, i.e. not `present` or a duplicate")
     present_bytes: int = Field(default=0, description="sum of the sizes of the files already in the package, which acquire skips")
+    unknown_size: int = Field(default=0, description="how many of the files that would be downloaded have an unknown size")
     limit_bytes: int = Field(description="the download limit, which applies to each link separately; files beyond it are skipped")
-    failures: list[dict[str, Any]] = Field(default_factory=list, description="per-repository failures: repo, id, url, error")
+    warn_bytes: int = Field(default=0, description="downloads larger than this deserve a warning, and single files larger than this "
+                                                   "start unchosen (warn_download_mb); 0: no warning")
+    failures: list[dict[str, Any]] = Field(default_factory=list, description="per-link failures: repo, id, source, url, code, error")
+    taken: list[str] = Field(default_factory=list, description="the package paths already used in inputs/: a file's `saved_as` assumes "
+                                                               "every listed file is chosen, and these give the names of a smaller choice")
 
 
 class AcquireResult(BaseModel):
     """Result of an acquire run: the links found and the resources added or already present."""
 
-    links: list[dict[str, Any]] = Field(description="detected repository links, with their repo, id, kind and label")
+    links: list[dict[str, Any]] = Field(description="detected repository links, with their repo, id, source, kind and label; git links "
+                                                    "also with the ref, subtree and commit they resolved to; links fetched from also with "
+                                                    "the names of the resources they `added` and found `existing`")
     resources: list[Resource] = Field(description="input resources added")
     existing: list[Resource] = Field(default_factory=list, description="input resources skipped because the same repository file is already present")
-    failures: list[dict[str, Any]] = Field(default_factory=list, description="what could not be fetched: per link (repo, id, url, code, error) when the repository itself "
+    failures: list[dict[str, Any]] = Field(default_factory=list, description="what could not be fetched: per link (repo, id, source, url, code, error) when the repository itself "
                                           "couldn't be read, or per file (the same plus file and file_url) when one file couldn't be downloaded "
                                           "or was skipped; the link's other files are still added. code: acquire_too_large (skipped for the "
-                                          "download limit, max_download_mb per link), acquire_not_found, acquire_failed, unknown_repository "
+                                          "download limit, max_download_mb per link), acquire_not_found, acquire_ambiguous (a git link that could name "
+                                          "several branches, tags or folders), acquire_unsupported (a git link to a release asset, archive or comparison), acquire_failed, unknown_repository "
                                           "or unexpected")
 
 
@@ -731,8 +768,49 @@ class DepositCreate(DepositOptions, ZenodoAuth):
                                                      "Default: leave a draft to look at on Zenodo first")
 
 
+class PaperSharingStatus(BaseModel):
+    required: bool = Field(description="the paper's text came from a local file, so publishing needs a declaration")
+    fulltexts: list[str] = Field(description="the local full texts")
+    doi: str | None
+    metadata: bool = Field(description="the OpenAlex record of the DOI has been fetched (the check needs it)")
+    check: DoiCheck | None = Field(description="the file compared with the DOI's record, now")
+    declaration: PaperSharing | None
+    current: bool = Field(description="the declaration is for the current full texts and DOI")
+    stale_reason: str | None = None
+
+
+class PaperSharingDeclare(Req):
+    results_permission: bool = Field(description="I have permission to share this reproduction's results (must be true)")
+    mismatch_confirmed: bool = Field(default=False, description="the file is the DOI's paper although the check found a mismatch")
+    source: PaperSource | None = Field(default=None, description="only for a paper without a DOI: what it is and which version the file is")
+    version: str | None = Field(default=None, max_length=200, description="only for a paper with a DOI (required then): which version "
+                                                                          "of the paper the file is, e.g. accepted manuscript")
+
+
+class WorkSearch(Req):
+    title: str = Field(min_length=1, max_length=1000, description="sent to OpenAlex")
+    year: int | None = Field(default=None, ge=1000, le=9999, description="sent to OpenAlex as a filter")
+    author: str | None = Field(default=None, max_length=300, description="not sent: only ranks the results")
+
+
+class WorkCandidate(BaseModel):
+    doi: str
+    title: str | None
+    year: int | None
+    authors: list[str]
+    venue: str | None
+    score: float = Field(description="how well the title (and author) agree, 0–1.2")
+
+
+class DepositPublish(ZenodoAuth):
+    submitter: ZenodoCreator | None = Field(default=None, description="the person taking responsibility for publishing (name and ORCID iD); "
+                                           "becomes the record's first creator. Default: the draft's first creator")
+
+
 class DepositPreview(BaseModel):
     metadata: dict[str, Any] = Field(description="the Zenodo metadata that would be sent")
+    submitter: Submitter | None = Field(default=None, description="the responsible submitter (the first creator), if their ORCID iD is valid")
+    submitter_problem: str | None = Field(default=None, description="why the deposit can be uploaded as a draft but not published yet")
     contents: dict[str, Any] = Field(description="groups of files that can be left out, the paper's license and the default; files: every "
                                                 "file of the package {path, bytes, group (null: always uploaded), flags: reasons it may not "
                                                 "belong in a public record, e.g. a hidden file or what looks like a key in its first 2 MB, checked: false when its "

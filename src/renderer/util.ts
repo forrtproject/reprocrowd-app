@@ -44,6 +44,26 @@ export function showAllSuggestions(input: HTMLInputElement) {
   input.addEventListener("blur", restore);
   input.form?.addEventListener("submit", restore, true); // Enter while the field has focus: save the shown value
 }
+/** Why an ORCID iD can't be used (null if it can): its form, or its ISO 7064 MOD 11-2 check digit, as the backend checks it. */
+export function orcidProblem(raw: string): string | null {
+  const s = raw.trim().replace(/^https?:\/\/(www\.)?(sandbox\.)?orcid\.org\//i, "").toUpperCase();
+  const m = /^(\d{4})-?(\d{4})-?(\d{4})-?(\d{3}[\dX])$/.exec(s);
+  if (!s) return "No ORCID iD is given.";
+  if (!m) return `“${raw.trim()}” isn't an ORCID iD (0000-0000-0000-0000).`;
+  const digits = m.slice(1).join("");
+  let total = 0;
+  for (const d of digits.slice(0, -1)) total = (total + Number(d)) * 2;
+  const check = (12 - (total % 11)) % 11;
+  if (digits.slice(-1) !== (check === 10 ? "X" : String(check))) return `“${raw.trim()}” isn't a valid ORCID iD: its last character doesn't match the check digit. Check for a typo.`;
+  return null;
+}
+
+/** An ORCID iD in its canonical form (0000-0000-0000-000X); call orcidProblem first. */
+export const orcidCanonical = (raw: string) => {
+  const s = raw.trim().replace(/^https?:\/\/(www\.)?(sandbox\.)?orcid\.org\//i, "").toUpperCase().replace(/-/g, "");
+  return `${s.slice(0, 4)}-${s.slice(4, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}`;
+};
+
 export const list = (s: string) => s.split(/[,\s]+/).map((x) => x.trim()).filter(Boolean);
 
 export function modal(cls: string, html: string): HTMLDialogElement {

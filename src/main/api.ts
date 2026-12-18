@@ -276,7 +276,7 @@ export async function ensureText(id: string, progress?: Progress, note?: (msg: s
     let ftName: string;
     try {
       progress?.to("download");
-      ftName = ((await request("POST", `${P}/fulltexts`, { json: { candidate: c.id, name: "ft-jats" }, timeout: 300_000 })).data as any).name;
+      ftName = ((await request("POST", `${P}/fulltexts`, { json: { candidate: c.id, name: "ft-jats", document_role: "article" }, timeout: 300_000 })).data as any).name;
     } catch (e) {
       const code = (e as ServiceError).problem?.code;
       if (code !== "download_failed" && code !== "integrity_check_failed") throw e;
@@ -393,6 +393,9 @@ export function makeApi(wc: WebContents) {
     },
     packageDeposits: async (id: string) => get<any[]>(`/v1/packages/${enc(id)}/deposits`),
     lookupDoi,
+    /** Works in OpenAlex that may be a paper without a known DOI: only the title and year are sent (the author only ranks). */
+    searchWorks: async (opts: { title: string; year?: number; author?: string }) =>
+      post("/v1/works:search", { title: String(opts.title), ...(opts.year ? { year: Number(opts.year) } : {}), ...(opts.author ? { author: String(opts.author) } : {}) }, 30_000),
     jatsAvailability: async (doi: string) => get<any>("/v1/jats", { doi }, 60_000),
     /** Whether a local PDF will be converted with Docling (tables keep their structure) or read as plain text, and
      * the state of the app's own Docling install (made on request: installDocling). */
@@ -465,7 +468,7 @@ export function makeApi(wc: WebContents) {
             }
           }
           p.to("upload");
-          await request("POST", `/v1/packages/${enc(created.id)}/fulltexts`, { json: { path: opts.path, name: "ft-local" }, timeout: 300_000 });
+          await request("POST", `/v1/packages/${enc(created.id)}/fulltexts`, { json: { path: opts.path, name: "ft-local", document_role: "article" }, timeout: 300_000 });
           await ensureText(created.id, p, (msg) => notes.push(msg));
           p.check();
         } catch (e) {
@@ -743,7 +746,9 @@ export function makeApi(wc: WebContents) {
       const d = await get<any>(`${base()}/deposits/${dep}`);
       const token = await zenodoToken(d.sandbox);
       if (!token) throw new ServiceError(`No Zenodo token for ${d.sandbox ? "the sandbox" : "zenodo.org"}; add one in Settings.`, { status: 400, code: "zenodo_token_missing" });
-      return post(`${base()}/deposits/${dep}:${action}`, { zenodo_token: token }, 600_000);
+      // Publishing: the Settings' creator is the responsible submitter (the backend checks their ORCID iD).
+      const submitter = action === "publish" ? creators()?.[0] : undefined;
+      return post(`${base()}/deposits/${dep}:${action}`, { zenodo_token: token, ...(submitter ? { submitter } : {}) }, 600_000);
     },
 
     // ---------- GitHub pilots, for the window's package (the token is added here) ----------

@@ -117,6 +117,23 @@ export const JATS_ONLY = "Starting from a DOI requires JATS XML full text from E
 export interface Work { doi: string; title: string | null; authors: string[]; year: number | null; venue: string | null; license: string | null; open_access: boolean | null }
 export interface ZenodoRecord { id: number | string | null; doi: string | null; title: string | null; creators: string[]; published: string | null; url: string }
 export interface ZenodoAccount { sandbox: boolean; hasToken: boolean; creator: Creator; community: string }
+export interface WorkCandidate { doi: string; title: string | null; year: number | null; authors: string[]; venue: string | null; score: number }
+export interface DoiCheck {
+  status: "match" | "uncertain" | "mismatch" | "unavailable";
+  doi: string; doi_in_file: "same" | "other" | "none"; other_doi: string | null;
+  title_found: boolean; authors_found: number; authors_checked: number; fulltexts: string[];
+}
+export interface PaperSource { title: string; authors: string[]; year: number | null; venue: string | null; url: string | null; version: string }
+/** For a paper from a local file: the declaration publishing needs (#131), and the file's check against its DOI (#76). */
+export interface PaperSharing {
+  results_permission: true; fulltexts: Record<string, string>; doi: string | null; check: DoiCheck | null; mismatch_confirmed: boolean; source: PaperSource | null;
+  version: string | null; declared_at: string;
+}
+export interface PaperSharingStatus {
+  required: boolean; fulltexts: string[]; doi: string | null; metadata: boolean; check: DoiCheck | null;
+  declaration: PaperSharing | null;
+  current: boolean; stale_reason: string | null;
+}
 export interface DepositPreview {
   metadata: Record<string, any>;
   contents: {
@@ -125,6 +142,9 @@ export interface DepositPreview {
     files: { path: string; bytes: number; group: string | null; flags: string[]; checked: boolean }[];
   };
   exclude: string[];
+  /** The responsible submitter (the first creator) if their ORCID iD is valid; else why the draft can't be published yet. */
+  submitter: { name: string; orcid: string; identity: "supplied" } | null;
+  submitter_problem: string | null;
 }
 /** A pilot issue for a paper in the pilots repository (anyone's reproduction of it). */
 export interface PilotRecord {
@@ -159,7 +179,7 @@ export const pkg = {
   text: (sub: string) => call<string>("pkgText", sub),
   upload: async <T>(kind: "inputs", file: File, fields: Record<string, string | boolean | undefined> = {}) => call<T>("upload", kind, await fileArg(file), fields),
   /** Scan a full text for data/code repository links (Zenodo, GitHub, GitLab, OSF, Figshare) and fetch them as inputs. */
-  acquire: (opts: { fulltext?: string; role?: string; note?: string; unpack?: boolean; repos?: string[]; selected?: string[] } = {}) => pkg.post<AcquireResult>("/acquire", opts),
+  acquire: (opts: { fulltext?: string; role?: string; note?: string; unpack?: boolean; repos?: string[]; selected?: string[]; commits?: Record<string, string> } = {}) => pkg.post<AcquireResult>("/acquire", opts),
   /** What an acquire would download: the files with their sizes and the total, without downloading anything. */
   acquirePreview: (opts: { fulltext?: string; repos?: string[] } = {}) => pkg.post<AcquirePreview>("/acquire:preview", opts),
   discoverOriginalCode: () => pkg.post<DiscoveryReport>("/original-code:discover"),
@@ -213,6 +233,7 @@ export const host = {
   openExample: (id: string) => call<string>("openExample", id),
   packageDeposits: (id: string) => call<ZenodoDeposit[]>("packageDeposits", id),
   lookupDoi: (doi: string) => call<Work>("lookupDoi", doi),
+  searchWorks: (opts: { title: string; year?: number; author?: string }) => call<WorkCandidate[]>("searchWorks", opts),
   zenodoRecords: (doi: string) => call<ZenodoRecord[]>("zenodoRecords", doi),
   pilotRecords: (doi: string) => call<PilotRecord[]>("pilotRecords", doi),
   suggestFolder: (name: string) => call<string>("suggestFolder", name),

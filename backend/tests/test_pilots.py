@@ -985,3 +985,22 @@ def test_doi_search_is_cached_and_reports_the_rate_limit(client, pkg, gh):
     assert gh.calls["search"] == 2 and reads() == 1  # the releases are read once a minute for all papers
     gh.search_limited = True
     problem(client.get("/v1/github-pilots/records", params={"doi": "10.1000/b"}), 429, "github_rate_limited")
+
+
+def test_a_declared_local_paper_goes_to_a_pilot_with_its_source_line(client, pkg, gh):
+    """A pilot of a paper from a local file needs the declaration; the run's comment says where the text came from, with
+    the version the submitter gave as literal text."""
+    from test_submit import ready
+
+    P = f"/v1/packages/{pkg}"
+    ready(client, pkg)  # the full text came from a local file
+    problem(client.post(P + "/pilots", json=body()), 409, "paper_sharing_undeclared")
+    assert client.post(P + "/metadata", json={}).status_code == 201
+    assert client.put(P + "/archive").status_code == 200
+    d = client.put(P + "/paper-sharing", json={"results_permission": True, "mismatch_confirmed": True, "version": "accepted [ms](http://x) *v2* $1 &copy;"})
+    assert d.status_code == 200, d.text
+    r = client.post(P + "/pilots", json=body())
+    assert r.status_code == 200, r.text
+    comment = gh.comments[1][0]["body"]
+    assert "**Paper source:**" in comment and "declared permission to share these results" in comment
+    assert r"accepted \[ms\]\(http://x\) \*v2\* \$1 \&copy;" in comment and "[ms](http://x)" not in comment

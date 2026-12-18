@@ -547,10 +547,19 @@
           "title": "Passage"
         },
         "quote": {
-          "maxLength": 500,
-          "minLength": 1,
-          "title": "Quote",
-          "type": "string"
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the paper's words; null in the shareable ZIP's copy, which doesn't redistribute the paper's text (extraction and passage still locate it)",
+          "title": "Quote"
         },
         "verbatim": {
           "description": "true if every part of quote matched the cited passage word for word (ignoring case, spacing, quote/dash style)",
@@ -559,7 +568,6 @@
         }
       },
       "required": [
-        "quote",
         "verbatim"
       ],
       "title": "PaperQuote",
