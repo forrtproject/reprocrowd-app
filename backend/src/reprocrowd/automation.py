@@ -53,6 +53,12 @@ class AutomationProblem(BaseModel):
     hint: str | None = Field(default=None, description="what to do next, with the rc command where there is one")
 
 
+class MissingOutput(BaseModel):
+    target_id: str
+    entrypoint: str | None = None
+    artifact_relpath: str | None = Field(default=None, description="the file the mapping reads, relative to the script's working folder")
+
+
 class AutomationOutcome(BaseModel):
     report: str | None = None
     run_job: str | None = None
@@ -62,6 +68,10 @@ class AutomationOutcome(BaseModel):
     package_status: str | None = Field(default=None, description="original code: the verdict's package status")
     claim_counts: dict[str, int] | None = None
     figures_pending: list[str] = Field(default_factory=list, description="original code: figure targets awaiting a person's visual attestation")
+    unmapped: list[str] = Field(default_factory=list, description="original code: targets no extraction mapping points to; add mappings (step 5), then run again")
+    not_extracted: list[MissingOutput] = Field(default_factory=list, description="original code: mapped targets the run extracted nothing for, "
+                                                                                 "with the file the mapping expected")
+    hint: str | None = Field(default=None, description="what to do next when the run left targets without results")
 
 
 class AutomationOptions(BaseModel):
@@ -406,7 +416,15 @@ class _Pass:
             from . import verdict
 
             v = verdict.recorded(self.pkg)
-            outcome.figures_pending = [c.target_id for c in v.claims if c.blocker_code == "figure_pending_visual"] if v else []
+            claims = v.claims if v else []
+            outcome.figures_pending = [c.target_id for c in claims if c.blocker_code == "figure_pending_visual"]
+            outcome.unmapped = [c.target_id for c in claims if c.blocker_code == "no_mapping"]
+            outcome.not_extracted = [MissingOutput(target_id=c.target_id, entrypoint=c.entrypoint, artifact_relpath=c.artifact_relpath)
+                                     for c in claims if c.blocker_code == "artifact_missing"]
+            if outcome.unmapped or outcome.not_extracted:
+                outcome.hint = ("Some targets have no results, so the verdict can't check them. Add or correct their extraction mappings, or "
+                                "make the scripts write the mapped files (step 4 and 5, or rc original-code set), then run again: "
+                                f"rc automation start {self.pkg.id} --allow-execution")
         self.state.outcome = outcome
 
     # ----- track B: recreation -----
