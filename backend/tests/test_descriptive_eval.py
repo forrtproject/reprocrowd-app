@@ -143,7 +143,7 @@ def test_missing_from_code_detection():
     m = result()["by_paper"]["alpha"]["missing_from_code"]
     assert (m["recall"]["numerator"], m["recall"]["denominator"]) == (1, 1)
     assert (m["precision"]["numerator"], m["precision"]["denominator"]) == (1, 1)
-    assert m["matrix"] == {"in_code→found": 4, "in_code→not_inventoried": 1, "missing→not_found_in_code": 1}
+    assert m["matrix"] == {"in_code->found": 4, "in_code->not_inventoried": 1, "missing->not_found_in_code": 1}
 
 
 def test_citations_verbatim_and_reviewed():
@@ -176,6 +176,8 @@ def test_development_papers_never_enter_held_out():
     assert held["papers_excluded"] == {"bloy": "development paper", "gamma": "development paper",
                                        "delta": "materials unavailable: OSF file removed",
                                        "epsilon": "model rows awaiting review: D01"}
+    upper = reference(REF, {"paper": "Bloy", "items": []})
+    assert evaluate(upper, pairing(PAIRS), {"alpha": PRED}, "held_out")["papers_excluded"]["Bloy"] == "development paper"
     dev = evaluate(ref, pr, preds, "development")
     assert dev["papers_scored"] == ["bloy"] and dev["papers_excluded"]["alpha"] == "held-out paper"
     assert "gamma" in dev["papers_excluded"] and dev["papers_excluded"]["gamma"] == "no descriptive.json"
@@ -227,6 +229,20 @@ def test_inputs_are_checked():
     repeated = check([row("D01", {"test": "consistent"}), row("D01", {"test": "consistent"})])
     with pytest.raises(ValueError, match="repeats row ids"):
         evaluate(reference(REF), pairing(pairs("alpha")), {"alpha": repeated}, "held_out")
+    with pytest.raises(ValueError, match="unknown split"):
+        evaluate(reference(REF), pairing(PAIRS), {"alpha": PRED}, "held-out")
+    with pytest.raises(ValueError, match="duplicate papers"):
+        reference(REF, REF | {"paper": "Alpha"})
+    with pytest.raises(ValueError):
+        reference(REF | {"development_use": " "})
+    with pytest.raises(ValueError, match="more than once"):
+        Reference.model_validate({"dimensions": ["test", "test"], "papers": []})
+    with pytest.raises(ValueError, match="repeats a pair"):
+        pairing(pairs("alpha", ("A1", "D01"), ("A1", "D01")))
+    with pytest.raises(ValueError, match="must link D"):
+        pairing(pairs("alpha", ("A1", "C01")))
+    with pytest.raises(ValueError, match="unknown row ids"):
+        pairing(pairs("alpha", pending=[""]))
 
 
 def test_proportion():
@@ -238,10 +254,13 @@ def test_proportion():
 
 def test_cli(tmp_path):
     (tmp_path / "runs").mkdir()
-    (tmp_path / "runs" / "alpha.descriptive.json").write_text(PRED.model_dump_json())
-    (tmp_path / "reference.json").write_text(reference(REF).model_dump_json())
-    (tmp_path / "pairing.json").write_text(pairing(PAIRS).model_dump_json())
+    (tmp_path / "runs" / "alpha.descriptive.json").write_text(PRED.model_dump_json(), encoding="utf-8")
+    (tmp_path / "reference.json").write_text(reference(REF).model_dump_json(), encoding="utf-8")
+    (tmp_path / "pairing.json").write_text(pairing(PAIRS).model_dump_json(), encoding="utf-8")
     assert main(["--reference", str(tmp_path / "reference.json"), "--pairing", str(tmp_path / "pairing.json"),
                  "--predictions", str(tmp_path / "runs"), "--split", "held_out", "--json", str(tmp_path / "out.json")]) == 0
-    out = json.loads((tmp_path / "out.json").read_text())
+    out = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))
     assert out["papers_scored"] == ["alpha"] and out["pooled"]["inventory"]["recall"]["denominator"] == 6
+    with pytest.raises(SystemExit):
+        main(["--reference", str(tmp_path / "reference.json"), "--pairing", str(tmp_path / "pairing.json"),
+              "--predictions", str(tmp_path / "missing"), "--split", "held_out"])

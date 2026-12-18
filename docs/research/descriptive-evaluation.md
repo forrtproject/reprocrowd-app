@@ -48,11 +48,11 @@ The harness never matches rows and items by itself.
 
 **Citation reviews** (`reviews.json`, optional). Each review records whether a cited passage or script range supports the judgement. It identifies the citation by paper, row, `paper`/`code`, dimension (or null for the row's own evidence) and 0-based index.
 
-The harness rejects inconsistent inputs instead of guessing. It refuses duplicate papers in the reference and pairing, and citations reviewed twice. In scored papers it also refuses duplicate model row ids. It also refuses ratings for dimensions not listed in `dimensions`, and pairings or reviews for papers missing from the reference.
+The harness rejects inconsistent inputs instead of guessing. It refuses duplicate papers in the reference and pairing (ignoring case), repeated dimensions, repeated pairs, pairs that link the wrong kind of model item, malformed `pending_review` ids and citations reviewed twice. In scored papers it also refuses duplicate model row ids. It also refuses ratings for dimensions not listed in `dimensions`, and pairings or reviews for papers missing from the reference.
 
 ## Rules
 
-- **Split.** `DEVELOPMENT = {"bloy", "radtke"}`, the two papers #162 reserves. These papers, and any paper with `development_use` recorded, are never part of `held_out` estimates. `development` scores only them. Papers with unavailable or changed materials, papers with no check or pairing, and papers with rows awaiting review are listed as excluded, with the reason.
+- **Split.** `DEVELOPMENT = {"bloy", "radtke"}`, the two papers #162 reserves, matched regardless of case. These papers, and any paper with `development_use` recorded, are never part of `held_out` estimates. `development` scores only them. Papers with unavailable or changed materials, papers with no check or pairing, and papers with rows awaiting review are listed as excluded, with the reason.
 - **Reference states stay distinct.** A rated dimension is scored. A dimension with no rating is counted as `no_rating` and never treated as a match. An item that is missing from code enters only the missing-from-code detection table.
 - **Dimensions.** The thesis's four dimensions map to `test`, `variable`, `transformation` and `inference`. `sample`, `coding` and `parameter_model` are reported as `not_annotated` until separate annotations exist.
 - **Predicted columns.** These are the row's status on that dimension (`consistent`, `differs`, `unclear`), plus three more:
@@ -60,7 +60,8 @@ The harness rejects inconsistent inputs instead of guessing. It refuses duplicat
   - `not_found_in_code`: the paired row says the analysis is missing from code
   - `not_inventoried`: the model listed no row for the item
 
-  Unpaired items therefore stay in every denominator, so scores are never limited to cases both sides found. A split item takes the strongest status of its rows: differs > unclear > consistent, the app's own precedence.
+  Unpaired reference items therefore stay in every recall denominator, so scores are never limited to cases both sides found. A split item takes the strongest status of its rows: differs > unclear > consistent, the app's own precedence. It counts as found in code when any of its rows finds it; a sibling row that reports `not_found_in_code` then lowers no score.
+- **Precision is conditional.** Unpaired model rows lower inventory precision only. Missing-from-code precision counts predictions on paired reference items, and dimension precision counts predictions on paired, rated items that are in code. A model row the reference has no item for does not enter them.
 - **Accepted labels (#198).** A single label is the default. When the reference explicitly lists alternatives, a prediction agrees with an item when it is one of them. A single-label reference is scored exactly as before.
   - Confusion-matrix rows are the accepted label sets, such as `consistent|unclear`, so nothing is collapsed.
   - Precision for `differs` or `unclear` counts a prediction as correct when the item accepts that label.
@@ -73,7 +74,7 @@ The harness rejects inconsistent inputs instead of guessing. It refuses duplicat
   - the rate of verbatim citations (machine-checked quote fidelity) and the reviewed citation accuracy
 
   Each proportion has its numerator, its denominator and a Wilson 95% interval. Both are null when the denominator is 0.
-- **Frozen configuration.** The result lists each distinct configuration: policy, profile, model, effort, template, whether custom instructions were used, and budgets. It flags `mixed_configurations` and papers with incomplete coverage.
+- **Frozen configuration.** The result lists each distinct configuration: policy, profile, model, effort, template, a short hash of any custom instructions, and budgets. It flags `mixed_configurations` and papers with incomplete coverage.
 
 ## Not done here
 

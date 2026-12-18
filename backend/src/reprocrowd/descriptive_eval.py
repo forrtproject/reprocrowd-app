@@ -19,7 +19,8 @@ Rules (see ``docs/research/descriptive-evaluation.md``):
   An analysis the reference marks as missing from code is scored only for detection of missing code.
 * **Pairing is an input.** A reference item can pair with several model rows (split) and a row with several items
   (grouped). A split item takes the strongest status of its rows (differs > unclear > consistent, as in the app).
-  Unpaired items stay in the denominators as ``not_inventoried``; unpaired rows lower inventory precision.
+  Unpaired items stay in the denominators as ``not_inventoried``; unpaired rows lower inventory precision only.
+  An item counts as found when any of its rows finds it.
 * **Accepted labels.** A rating is one label by default. A list of several accepted labels is used only when the
   reference gives one explicitly. A prediction agrees when it is one of the item's accepted labels. Confusion-matrix rows are the
   accepted label sets (``consistent|unclear``). Recall for a label counts only items whose sole accepted label it is;
@@ -30,8 +31,10 @@ Rules (see ``docs/research/descriptive-evaluation.md``):
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
+import re
 import sys
 from collections import Counter
 from pathlib import Path
@@ -88,7 +91,8 @@ class ReferencePaper(_Input):
     paper: str = Field(min_length=1, description="paper key, e.g. the workbook sheet name")
     materials: Literal["as_cited", "unavailable", "changed"] = "as_cited"
     materials_note: str | None = None
-    development_use: str | None = Field(default=None, description="any use in development before scoring; excludes the paper from held-out")
+    development_use: str | None = Field(default=None, min_length=1, pattern=r"\S",
+                                        description="any use in development before scoring; excludes the paper from held-out")
     items: list[ReferenceItem] = Field(default_factory=list)
     code_only: list[ReferenceCodeOnly] = Field(default_factory=list, description="extra code the reference found, kept apart from paper claims")
 
@@ -107,6 +111,8 @@ class Reference(_Input):
     @model_validator(mode="after")
     def _check(self):
         _unique_papers(self.papers, "reference")
+        if len(set(self.dimensions)) != len(self.dimensions):
+            raise ValueError("reference: dimensions listed more than once")
         for paper in self.papers:
             for item in paper.items:
                 if undeclared := set(item.ratings) - set(self.dimensions):
@@ -115,7 +121,7 @@ class Reference(_Input):
 
 
 def _unique_papers(papers: list, where: str) -> None:
-    names = [p.paper for p in papers]
+    names = [p.paper.strip().casefold() for p in papers]
     if dup := sorted({n for n in names if names.count(n) > 1}):
         raise ValueError(f"{where}: duplicate papers {dup}")
 
@@ -130,6 +136,18 @@ class PaperPairing(_Input):
     pairs: list[Pair] = Field(default_factory=list, description="reference item ↔ model row (D…)")
     code_only_pairs: list[Pair] = Field(default_factory=list, description="reference code-only item ↔ model code-only item (C…)")
     pending_review: list[str] = Field(default_factory=list, description="model rows not yet reviewed; the paper is not scored")
+
+    @model_validator(mode="after")
+    def _check(self):
+        for name, pairs, prefix in (("pairs", self.pairs, "D"), ("code_only_pairs", self.code_only_pairs, "C")):
+            keys = [(p.reference, p.prediction) for p in pairs]
+            if len(set(keys)) != len(keys):
+                raise ValueError(f"{self.paper}: {name} repeats a pair")
+            if wrong := sorted({p.prediction for p in pairs if not p.prediction.startswith(prefix)}):
+                raise ValueError(f"{self.paper}: {name} must link {prefix}… items, not {', '.join(wrong)}")
+        if bad := [r for r in self.pending_review if not re.fullmatch(r"[DC]\d{2,}", r)]:
+            raise ValueError(f"{self.paper}: pending_review holds unknown row ids {bad}")
+        return self
 
 
 class Pairing(_Input):
@@ -263,7 +281,7 @@ def metrics(raw: dict, dimensions: list[str]) -> dict:
         "code_only": {"recall": proportion(c["code_only_ref_paired"], c["code_only_ref"]),
                       "precision": proportion(c["code_only_pred_paired"], c["code_only_pred"])},
         "missing_from_code": {"recall": proportion(missing_hit, missing_ref), "precision": proportion(missing_hit, missing_pred),
-                              "matrix": {f"{'in_code' if ref else 'missing'}→{p}": n for (ref, p), n in sorted(in_code.items())}},
+                              "matrix": {f"{'in_code' if ref else 'missing'}->{p}": n for (ref, p), n in sorted(in_code.items())}},
         "dimensions": {},
         "citations": {"verbatim": proportion(c["citations_verbatim"], c["citations"]),
                       "reviewed_correct": proportion(c["citations_correct"], c["citations_reviewed"]),
@@ -293,17 +311,20 @@ def metrics(raw: dict, dimensions: list[str]) -> dict:
 def _config(d: Descriptive) -> dict:
     p = d.provenance
     return {"policy": d.policy, "profile": p.profile, "model": p.model, "model_used": p.model_used, "effort": p.effort,
-            "template": p.template, "instructions": bool(p.instructions.strip()),
+            "template": p.template,
+            "instructions": hashlib.sha256(p.instructions.strip().encode()).hexdigest()[:12] if p.instructions.strip() else None,
             "budgets": d.coverage.budgets.model_dump() if d.coverage.budgets else None}
 
 
 def evaluate(reference: Reference, pairing: Pairing, predictions: dict[str, Descriptive], split: Split,
              reviews: CitationReviews | None = None) -> dict:
+    if split not in ("held_out", "development"):
+        raise ValueError(f"unknown split {split!r}")
     dims = [d for d in DIMENSION_ORDER if d in reference.dimensions]
     pairs = {p.paper: p for p in pairing.papers}
     excluded, scored, configs, incomplete = {}, {}, [], []
     for ref in reference.papers:
-        development = ref.paper in DEVELOPMENT or ref.development_use is not None
+        development = ref.paper.strip().casefold() in DEVELOPMENT or ref.development_use is not None
         if (split == "held_out") == development:
             excluded[ref.paper] = "development paper" if development else "held-out paper"
         elif ref.materials != "as_cited":
@@ -354,12 +375,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--citations", type=Path, help="reviewed citations (optional)")
     ap.add_argument("--json", type=Path, help="write the full result here (default: stdout)")
     a = ap.parse_args(argv)
-    predictions = {p.name.removesuffix(".descriptive.json"): Descriptive.model_validate_json(p.read_text())
+    if not a.predictions.is_dir():
+        ap.error(f"--predictions must be a folder: {a.predictions}")
+    predictions = {p.name.removesuffix(".descriptive.json"): Descriptive.model_validate_json(p.read_text(encoding="utf-8"))
                    for p in sorted(a.predictions.glob("*.descriptive.json"))}
-    result = evaluate(Reference.model_validate_json(a.reference.read_text()), Pairing.model_validate_json(a.pairing.read_text()),
-                      predictions, a.split, CitationReviews.model_validate_json(a.citations.read_text()) if a.citations else None)
-    text = json.dumps(result, indent=2, ensure_ascii=False) + "\n"
-    a.json.write_text(text) if a.json else sys.stdout.write(text)
+    result = evaluate(Reference.model_validate_json(a.reference.read_text(encoding="utf-8")),
+                      Pairing.model_validate_json(a.pairing.read_text(encoding="utf-8")), predictions, a.split,
+                      CitationReviews.model_validate_json(a.citations.read_text(encoding="utf-8")) if a.citations else None)
+    text = json.dumps(result, indent=2) + "\n"  # ASCII escapes: safe on any console encoding
+    a.json.write_text(text, encoding="utf-8") if a.json else sys.stdout.write(text)
     return 0
 
 
