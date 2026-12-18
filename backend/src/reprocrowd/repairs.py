@@ -112,23 +112,30 @@ def byte_edits(data: bytes, edits: list[LineEdit]) -> tuple[str, list[ByteEdit]]
     return encoding, out
 
 
-def _code_line(line: str) -> str:
-    return re.sub(r"\s+", " ", line).strip()
+QUOTE_MIN = 20  # characters of an original line (without surrounding whitespace) that count as quoting it
 
 
-def quoted_lines(data: bytes, edits: list[ByteEdit], line_edits: list[LineEdit] = (), originals: list[bytes] = ()) -> list[str]:
-    """Lines of the original (six characters or more, ignoring whitespace) that the patch would publish: a whole line the
-    inserted text repeats, or a line a repair brings in from elsewhere (``line_edits``: moved or copied from another line of
-    this file or of ``originals``, alone or, at twenty characters or more, inside a new line). The diff splits such a line
-    wherever it shares characters with the line it replaces, so the repair's own lines are checked too. Lines a repair keeps
-    where they are (its expected lines) aren't quoted: the diff leaves them out."""
-    lines = {c for raw in (data, *originals) for line in decode(raw)[0].splitlines() if len(c := _code_line(line)) >= 6}
-    found = {part for e in edits for p in e.replacement.splitlines() if (part := _code_line(p)) in lines}
-    for e in line_edits:
-        kept = {_code_line(line) for line in e.expected_lines}
-        for new in {_code_line(line) for line in e.replacement_lines} - kept:
-            found |= {new} & lines
-            found |= {line for line in lines - kept if len(line) >= 20 and line in new}
+def quoted_lines(data: bytes, line_edits: list[LineEdit], originals: list[bytes] = ()) -> list[str]:
+    """Lines of the original (``QUOTE_MIN`` characters or more) that the patch would publish: a line of this file or of
+    ``originals`` that appears in a repair's new text mostly (at least half its characters) as inserted text, i.e. text the
+    patch quotes. Each hunk is diffed as ``byte_edits`` diffs it, so what a repair keeps in place (a line wrapped in a guard,
+    commented out or with a path shortened) isn't quoted, while a line moved or copied from elsewhere is, even where the
+    diff splits it on characters it shares with the line it replaces."""
+    text = decode(data)[0]
+    lines = {c for raw in (data, *originals) for line in decode(raw)[0].splitlines() if len(c := line.strip()) >= QUOTE_MIN}
+    found = set()
+    for start, end, replacement, _ in _hunks(text, line_edits):
+        inserted = [False] * len(replacement)
+        for op, _a0, _a1, b0, b1 in difflib.SequenceMatcher(None, text[start:end], replacement, autojunk=False).get_opcodes():
+            if op != "equal":
+                inserted[b0:b1] = [True] * (b1 - b0)
+        for line in lines:
+            at = replacement.find(line)
+            while at >= 0:
+                if 2 * sum(inserted[at:at + len(line)]) >= len(line):
+                    found.add(line)
+                    break
+                at = replacement.find(line, at + 1)
     return sorted(found)
 
 
@@ -599,19 +606,21 @@ def patch_record(pkg: Package) -> RepairPatchRecord:
     except ApiError as e:
         raise _unavailable(e.message, "Review the repairs again (approve or reject them) and run the code again.")
     resources = {r.path: r for r in used_inputs(pkg.load())}
-    code = {r.path for r in resources.values() if getattr(r.reprocrowd, "role", None) == "code"} | {p.target_file for p in approved}
+    # by the recorded role and by the name (which the run's fingerprints fix: a role can be changed after the run)
+    code = {r.path for r in resources.values() if "code" in (getattr(r.reprocrowd, "role", None), guess_role(r.path))} | {p.target_file for p in approved}
     redistributable = bool(b and b.license_info.redistribution_allowed == "yes")
     files = []
     for path in sorted({p.target_file for p in approved}):
         data = pkg.path(path).read_bytes()
         patches = [p for p in approved if p.target_file == path]
-        line_edits = [e for p in patches for e in p.edits]
-        encoding, edits = byte_edits(data, line_edits)
+        encoding, edits = byte_edits(data, [e for p in patches for e in p.edits])
+        # the app's verified mechanical adaptations write their own text; a person's or an agent's repair may copy the authors'
+        written = [e for p in patches if p.output_changing or p.category not in MECHANICAL for e in p.edits]
         others = [pkg.path(r).read_bytes() for r in sorted(code - {path})]  # every author code file the run used
-        if quoted_lines(data, edits, line_edits, others) and not redistributable:
-            raise _unavailable(f"a repair of {path} ({', '.join(p.id for p in patches)}) inserts a whole line of the original, which the "
-                               "patch would publish although the source's licence doesn't allow redistributing it",
-                               "Rewrite the repair so it doesn't repeat the authors' line (for example, edit the line where it is), approve it and run again.")
+        if not redistributable and quoted_lines(data, written, others):
+            raise _unavailable(f"a repair of {path} ({', '.join(p.id for p in patches)}) would quote a line of the authors' code (moved or "
+                               "copied, not kept in place), which the patch would publish although the source's licence doesn't allow redistributing it",
+                               "Rewrite the repair so it changes the authors' line where it is instead of repeating it, approve it and run again.")
         result = patched[path]
         files.append(PatchedFile(path=path, staged_path=staged[path], source=_locator(resources[path]), original_sha256=_sha(data),
                                  original_bytes=len(data), result_sha256=_sha(result), result_bytes=len(result), encoding=encoding,

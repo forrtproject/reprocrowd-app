@@ -68,28 +68,37 @@ def test_only_inserted_text_is_quoted():
     assert [e.replacement for e in out][:2] == ["# ", "3"] and [e.line for e in out][:2] == [2, 3]
     inserted = "".join(e.replacement for e in out)
     assert not any(w in inserted for w in ("keep_this", "input(", "compute_secret", "readline_secret", "z = 1"))
-    assert repairs.quoted_lines(data, out, edits) == []
+    assert repairs.quoted_lines(data, edits) == []
 
 
 def test_a_repeated_original_line_is_found():
     data = b"first_private_line()\nsecond = 2\n"
-    _, out = repairs.byte_edits(data, [edit(data, 2, 2, "second = 2", "first_private_line()")])
-    assert repairs.quoted_lines(data, out) == ["first_private_line()"]
+    assert repairs.quoted_lines(data, [edit(data, 2, 2, "second = 2", "first_private_line()")]) == ["first_private_line()"]
+    assert repairs.quoted_lines(data, [edit(data, 1, 2, "first_private_line()", "first_private_line()")]) == ["first_private_line()"]
 
 
-def test_a_moved_line_is_found_although_the_diff_splits_it():
+def test_a_moved_or_copied_line_is_found_although_the_diff_splits_it():
     data = b"model <- lm(outcome ~ treatment + age, data = df)\nx <- 1\n"
     moved = [edit(data, 2, 2, "model <- lm(outcome ~ treatment + age, data = df)")]
-    _, out = repairs.byte_edits(data, moved)
-    assert len(out) > 1 and repairs.quoted_lines(data, out) == []  # split where both lines share " <- "
-    assert repairs.quoted_lines(data, out, moved) == ["model <- lm(outcome ~ treatment + age, data = df)"]
+    assert len(repairs.byte_edits(data, moved)[1]) > 1  # split where both lines share " <- "
+    assert repairs.quoted_lines(data, moved) == ["model <- lm(outcome ~ treatment + age, data = df)"]
     suffixed = [edit(data, 2, 2, "model <- lm(outcome ~ treatment + age, data = df)  # moved")]
-    assert repairs.quoted_lines(data, repairs.byte_edits(data, suffixed)[1], suffixed) == ["model <- lm(outcome ~ treatment + age, data = df)"]
-    other = b"secret_helper_function(alpha, beta)\n"
+    assert repairs.quoted_lines(data, suffixed) == ["model <- lm(outcome ~ treatment + age, data = df)"]
     copied = [edit(data, 2, 2, "secret_helper_function(alpha, beta)")]
-    assert repairs.quoted_lines(data, repairs.byte_edits(data, copied)[1], copied, [other]) == ["secret_helper_function(alpha, beta)"]
-    kept = [edit(data, 1, 1, "if (TRUE) model <- lm(outcome ~ treatment + age, data = df)")]  # a line wrapped where it is
-    assert repairs.quoted_lines(data, repairs.byte_edits(data, kept)[1], kept) == []
+    assert repairs.quoted_lines(data, copied, [b"secret_helper_function(alpha, beta)\n"]) == ["secret_helper_function(alpha, beta)"]
+
+
+@pytest.mark.parametrize("data, start, lines", [
+    (b"df <- read.csv('data/clean.csv')\ndf <- read.csv('C:/Users/author/data/clean.csv')\n", 2, ["df <- read.csv('data/clean.csv')"]),
+    (b"# View(results_data_frame)\nView(results_data_frame)\n", 2, ["# View(results_data_frame)"]),
+    (b"x <- read.csv('data/participants.csv')\ndf <- read.csv('data/participants.csv')\n", 2, ["# df <- read.csv('data/participants.csv')"]),
+    (b"x <- read.csv('data/participants.csv')\ndf <- read.csv('data/participants.csv')\n", 2,
+     ["if (interactive()) df <- read.csv('data/participants.csv')"]),
+    (b"model <- lm(outcome ~ treatment + age, data = df)\n", 1, ["if (TRUE) model <- lm(outcome ~ treatment + age, data = df)"]),
+])
+def test_what_a_repair_keeps_in_place_is_not_quoted(data, start, lines):
+    """A path fix, a comment-out or a guard publishes only the text it adds, even where another line of the authors' matches."""
+    assert repairs.quoted_lines(data, [edit(data, start, start, *lines)], [data]) == []
 
 
 def record(tmp_path, data=b"x = 1\ny = 2\n", edits=None):
@@ -126,11 +135,14 @@ def test_tampered_paths_are_refused(tmp_path, bad):
 
 
 @pytest.mark.parametrize("damage", [[], None, "edits", {"status": "none"}, {"policy": apply_patch.POLICY, "status": "none"},
-                                    {"policy": apply_patch.POLICY, "status": "none", "files": None}])
+                                    {"policy": apply_patch.POLICY, "status": "none", "files": None},
+                                    {"policy": apply_patch.POLICY, "status": "patched", "files": []}, "none with files"])
 def test_a_damaged_patch_is_refused_without_a_traceback(tmp_path, capsys, damage):
     patch, _ = record(tmp_path)
     if damage == "edits":
         patch["files"][0]["edits"] = [None]
+    elif damage == "none with files":
+        patch["status"] = "none"
     else:
         patch = damage
     (tmp_path / "patch.json").write_text(json.dumps(patch))
@@ -149,11 +161,28 @@ def test_originals_are_found_by_their_literal_names_and_after_a_rename(tmp_path)
     assert apply_patch.replay(patch, [tmp_path / "deposit"]) == {"run.R": result}
 
 
-def test_a_file_that_is_also_a_folder_is_refused(tmp_path):
+@pytest.mark.parametrize("other", ["code/a.py/b.py", "Code/A.py/b.py"])
+def test_a_file_that_is_also_a_folder_is_refused(tmp_path, other):
     patch, _ = record(tmp_path)
-    patch["files"].append({**patch["files"][0], "staged_path": patch["files"][0]["staged_path"] + "/b.py"})
+    patch["files"].append({**patch["files"][0], "staged_path": other})
     with pytest.raises(apply_patch.PatchError, match="folder of another"):
         apply_patch.replay(patch, [tmp_path])
+
+
+def test_a_composed_and_a_decomposed_name_are_one_path(tmp_path):
+    patch, _ = record(tmp_path)
+    patch["files"] = [{**patch["files"][0], "staged_path": "caf\u00e9.py"}, {**patch["files"][0], "staged_path": "cafe\u0301.py"}]
+    with pytest.raises(apply_patch.PatchError, match="patched twice"):
+        apply_patch.replay(patch, [tmp_path])
+
+
+def test_an_original_is_found_whatever_the_case_of_its_name(tmp_path):
+    data = b"x = 1\ny = 2\n"
+    patch, result = record(tmp_path, data)
+    deposit = tmp_path / "deposit" / "elsewhere"
+    deposit.mkdir(parents=True)
+    (deposit / "A.PY").write_bytes(data)
+    assert apply_patch.replay(patch, [tmp_path / "deposit"]) == {"code/a.py": result}
 
 
 def test_the_script_writes_only_into_a_new_folder(tmp_path):
@@ -176,7 +205,7 @@ def test_the_script_has_no_dependencies():
     """It ships in the ZIP: only the standard library."""
     source = repairs.apply_patch.__file__
     imports = [line for line in open(source, encoding="utf-8") if line.startswith(("import ", "from "))]
-    assert all(line.split()[1].split(".")[0] in {"__future__", "argparse", "hashlib", "json", "os", "sys", "pathlib"} for line in imports), imports
+    assert all(line.split()[1].split(".")[0] in {"__future__", "argparse", "hashlib", "json", "os", "sys", "unicodedata", "pathlib"} for line in imports), imports
 
 
 # ---------- a run, its ZIP and its uploads ----------
