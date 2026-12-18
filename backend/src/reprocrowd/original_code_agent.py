@@ -349,35 +349,36 @@ _ITEMS = ("mappings", "blockers", "suggested_blockers")
 _SCRIPT = ("path", "runner", "working_dir", "args", "ported_from")  # what an entrypoint runs, and how
 
 
-def _kept_entrypoints(new: list[EntrypointSpec], old: OriginalCodeSpec | None, mappings: list[ExtractionMapping], b: Before) -> list[EntrypointSpec]:
-    """The agent's entrypoints, except that a stored mapping it leaves unchanged keeps the entrypoint it reads: one the agent
-    removed is put back, and one it made run something else is put back as stored if a person confirmed the mapping.
-    Each conflict is listed in ``rejected``; a person decides by changing or removing the mapping."""
+def _kept_entrypoints(new: list[EntrypointSpec], old: OriginalCodeSpec | None, mappings: list[ExtractionMapping],
+                      b: Before) -> tuple[list[EntrypointSpec], set[str]]:
+    """The agent's entrypoints, with the targets whose confirmation no longer holds. A stored mapping the agent left unchanged
+    keeps the entrypoint it reads: one the agent removed is put back. If the agent made it run something else, the change
+    stands and a person's confirmation of the mapping is cleared, as it was given for the other script. Both are listed in
+    ``rejected``."""
     if old is None:
-        return new
+        return new, set()
     stored_eps, stored = {e.id: e for e in old.entrypoints}, {x.target_id: x for x in old.mappings}
-    out = {e.id: e for e in new}
+    out, unconfirmed = {e.id: e for e in new}, set()
     for x in mappings:
         before, e = stored.get(x.target_id), stored_eps.get(x.entrypoint)
         if e is None or before is None or _mapping(x, before) is not before:
-            continue  # a new or changed mapping reads what the agent defined
+            continue  # a new or changed mapping reads what the agent defined, and is unconfirmed anyway
         given = out.get(e.id)
         if given is None:
-            why = "removed"
+            out[e.id] = e
+            b.rejected.append(f"{original_code.FILE}: entrypoint {e.id} removed (the stored entrypoint is kept: the mapping of {x.target_id} reads it)")
         elif before.confirmed_by and any(getattr(given, f) != getattr(e, f) for f in _SCRIPT):
-            why = "changed"
-        else:
-            continue
-        out[e.id] = e
-        b.rejected.append(f"{original_code.FILE}: entrypoint {e.id} {why} (the stored entrypoint is kept: the mapping of {x.target_id} reads it)")
-    return [*(out.pop(e.id) for e in new), *out.values()]
+            unconfirmed.add(x.target_id)
+            b.rejected.append(f"{original_code.FILE}: entrypoint {e.id} changed, so the confirmation of the mapping of {x.target_id} "
+                              "was cleared; a person must confirm it again")
+    return [*(out.pop(e.id) for e in new), *out.values()], unconfirmed
 
 
 def _parse_spec(pkg: Package, data: bytes, old: OriginalCodeSpec | None, b: Before) -> OriginalCodeSpec | None:
     """The agent's original_code.json, item by item: an invalid mapping or blocker, one naming a target or entrypoint that
     doesn't exist, or a categorical predicate whose labels aren't among its target's options, is dropped (and listed in
     ``rejected`` with its reason) and the others are admitted. A stored mapping the agent left out, or replaced with one
-    that is dropped, stays in place, with the entrypoint it reads (see ``_kept_entrypoints``): only a person removes a mapping.
+    that is dropped, stays in place: only a person removes a mapping.
     A file invalid outside these lists is rejected whole."""
     F = original_code.FILE
     try:
@@ -425,7 +426,6 @@ def _parse_spec(pkg: Package, data: bytes, old: OriginalCodeSpec | None, b: Befo
     for t in kept:
         if t not in proposed:
             b.rejected.append(f"{F}: mapping {t} left out (the stored mapping is kept; only a person can remove one)")
-    entrypoints = _kept_entrypoints(base.entrypoints, old, merged, b)
 
     blockers: dict[str, list[Blocker]] = {"blockers": [], "suggested_blockers": []}
     for key in blockers:
@@ -442,7 +442,7 @@ def _parse_spec(pkg: Package, data: bytes, old: OriginalCodeSpec | None, b: Befo
                 b.rejected.append(f"{F}: {key[:-1].replace('_', ' ')} {label} dropped: {'; '.join(problems)}")
                 continue
             blockers[key].append(x)
-    return base.model_copy(update={"entrypoints": entrypoints, "mappings": merged, **blockers})
+    return base.model_copy(update={"mappings": merged, **blockers})
 
 
 def _admit_spec(pkg: Package, b: Before) -> None:
@@ -462,7 +462,9 @@ def _admit_spec(pkg: Package, b: Before) -> None:
                 given = [getattr(e, f) for f in original_code._PORT_APPROVAL]
                 if any(given) and given != [getattr(stored.get(e.id), f, None) for f in original_code._PORT_APPROVAL]:
                     b.violations.append(f"{original_code.FILE}: the agent approved the translation {e.path}; only a person can")
+            entrypoints, unconfirmed = _kept_entrypoints(new.entrypoints, old, new.mappings, b)
             mappings = [_mapping(x, confirmed.get(x.target_id)) for x in new.mappings]
+            mappings = [m.model_copy(update={"confirmed_by": None, "confirmed_at": None}) if m.target_id in unconfirmed else m for m in mappings]
             for x, admitted in zip(new.mappings, mappings):
                 before = confirmed.get(x.target_id)
                 if x.confirmed_by and not admitted.confirmed_by and not (before and before.confirmed_by == x.confirmed_by):
@@ -471,7 +473,7 @@ def _admit_spec(pkg: Package, b: Before) -> None:
                                                  "blockers": []})
             # the authors' bundle, its licence, quarantined outputs, declared blockers: the user's. The agent's blockers are
             # suggestions, which change no verdict until a person accepts them.
-            merged = base.model_copy(update={"entrypoints": new.entrypoints, "mappings": mappings,
+            merged = base.model_copy(update={"entrypoints": entrypoints, "mappings": mappings,
                                              "suggested_blockers": _suggested_blockers(new, old, b)})
     elif data is None and b.spec is not None:
         b.rejected.append(f"{original_code.FILE} was deleted")

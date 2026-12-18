@@ -427,22 +427,32 @@ def test_a_changed_mapping_needs_a_new_confirmation(confined, assist, reviewed):
     assert first == before[0] and (second["author"], second["confirmed_by"], second["selector"]) == ("llm", None, {"row": 1, "col": "n "})
 
 
-def test_the_entrypoint_a_reviewed_mapping_reads_is_kept(confined, assist, reviewed):
+def test_the_entrypoint_a_reviewed_mapping_reads(confined, assist, reviewed):
     url, before = reviewed
     # removed, with the mappings left out
     res = ok(assist(EDIT.format("s['entrypoints'] = []\ndel s['mappings']")))
     s = confined.get(url + "/original-code").json()
     assert [e["path"] for e in s["entrypoints"]] == ["a.py"] and s["mappings"] == before
     assert "original_code.json: entrypoint E01 removed (the stored entrypoint is kept: the mapping of T001 reads it)" in res["rejected"]
-    # made to run another script, with the mappings unchanged; other changes to it are admitted
+    # made to run another script, with the mappings unchanged: the fix stands, and the confirmations it affects are cleared
     res = ok(assist(EDIT.format("s['entrypoints'][0].update(path='b.py', required=False)")))
     s = confined.get(url + "/original-code").json()
-    assert (s["entrypoints"][0]["path"], s["entrypoints"][0]["required"]) == ("a.py", True) and s["mappings"] == before
-    assert any("entrypoint E01 changed (the stored entrypoint is kept" in r for r in res["rejected"])
-    # a changed mapping reads what the agent defines
-    res = ok(assist(EDIT.format("s['entrypoints'][0]['path'] = 'b.py'\nfor x in s['mappings']: x['selector'] = {'row': 1, 'col': 'n '}")))
+    assert (s["entrypoints"][0]["path"], s["entrypoints"][0]["required"]) == ("b.py", False)
+    unconfirmed = [x | {"confirmed_by": None, "confirmed_at": None} for x in before]
+    assert s["mappings"] == unconfirmed
+    for t in ("T001", "T002"):
+        assert f"original_code.json: entrypoint E01 changed, so the confirmation of the mapping of {t} was cleared; a person must confirm it again" in res["rejected"]
+    # other changes to it leave the confirmation alone
+    shas = confined.get(url + "/original-code/mappings").json()
+    assert confined.put(url + "/original-code/mappings/T001", json={"expected_spec_sha256": shas["spec_sha256"],
+                        "expected_target_set_sha256": shas["target_set_sha256"], "mapping": {"reviewer": "LW"}}).status_code == 200
+    res = ok(assist(EDIT.format("s['entrypoints'][0]['required'] = True")))
     s = confined.get(url + "/original-code").json()
-    assert s["entrypoints"][0]["path"] == "b.py" and [x["confirmed_by"] for x in s["mappings"]] == [None, None] and res["rejected"] == []
+    assert s["entrypoints"][0]["required"] is True and s["mappings"][0]["confirmed_by"] == "LW" and res["rejected"] == []
+    # a changed mapping reads what the agent defines, unconfirmed
+    res = ok(assist(EDIT.format("s['entrypoints'][0]['path'] = 'a.py'\nfor x in s['mappings']: x['selector'] = {'row': 1, 'col': 'n '}")))
+    s = confined.get(url + "/original-code").json()
+    assert s["entrypoints"][0]["path"] == "a.py" and [x["confirmed_by"] for x in s["mappings"]] == [None, None] and res["rejected"] == []
 
 
 def test_the_entrypoint_of_an_unconfirmed_mapping_can_change(confined, assist, study, pkg_a):
