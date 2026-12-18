@@ -8,6 +8,7 @@ names the fingerprints the person saw, and any drift since is refused (``patch_s
 """
 from __future__ import annotations
 
+import difflib
 import hashlib
 import posixpath
 import re
@@ -95,25 +96,32 @@ def apply_edits(data: bytes, edits: list[LineEdit]) -> bytes:
 
 def byte_edits(data: bytes, edits: list[LineEdit]) -> tuple[str, list[ByteEdit]]:
     """(encoding, edits) that turn ``data`` into ``apply_edits(data, edits)`` by byte offsets, quoting only inserted text: each
-    hunk is trimmed of what it leaves unchanged at either end, so a commented-out line is an insertion of the comment mark."""
+    hunk is diffed against what it replaces, and only the differing pieces become edits. A commented-out line is an insertion of
+    the comment mark; a line wrapped in a guard is two insertions around it."""
     text, encoding, bom = decode(data)
     out = []
     for start, end, replacement, line in _hunks(text, edits):
         old = text[start:end]
-        head = 0
-        while head < min(len(old), len(replacement)) and old[head] == replacement[head]:
-            head += 1
-        tail = 0
-        while tail < min(len(old), len(replacement)) - head and old[-1 - tail] == replacement[-1 - tail]:
-            tail += 1
-        cut_start, cut_end = start + head, end - tail
-        insert = replacement[head:len(replacement) - tail]
-        if cut_start == cut_end and not insert:
-            continue
-        offset = len(bom) + len(text[:cut_start].encode(encoding))
-        out.append(ByteEdit(offset=offset, length=len(text[cut_start:cut_end].encode(encoding)), replacement=insert,
-                            line=line + text[start:cut_start].count("\n") + text[start:cut_start].count("\r") - text[start:cut_start].count("\r\n")))
+        for op, a0, a1, b0, b1 in difflib.SequenceMatcher(None, old, replacement, autojunk=False).get_opcodes():
+            if op == "equal":
+                continue
+            before = old[:a0]
+            out.append(ByteEdit(offset=len(bom) + len(text[:start + a0].encode(encoding)), length=len(old[a0:a1].encode(encoding)),
+                                replacement=replacement[b0:b1],
+                                line=line + before.count("\n") + before.count("\r") - before.count("\r\n")))
     return encoding, out
+
+
+def _code_line(line: str) -> str:
+    return re.sub(r"\s+", " ", line).strip()
+
+
+def quoted_lines(data: bytes, edits: list[ByteEdit]) -> list[str]:
+    """Whole lines of the original (six characters or more, ignoring whitespace) that the inserted text repeats: a line moved
+    or duplicated by a repair, which no diff can leave out."""
+    lines = {c for line in decode(data)[0].splitlines() if len(c := _code_line(line)) >= 6}
+    inserted = [_code_line(part) for e in edits for part in e.replacement.splitlines()]
+    return sorted({part for part in inserted if part in lines})
 
 
 # ---------- the stored file ----------
@@ -517,7 +525,7 @@ def write_reproduction_notes(pkg: Package) -> str | None:
 
 NO_REPAIRS = "No repairs: the run executed the authors' files unchanged, so no patch is needed."
 PATCHED = ("Every change made to the authors' files before the run, as byte edits of the originals. Only inserted text is quoted: "
-           "no deleted lines and no unchanged context. The files in inputs/ are the unchanged originals.")
+           "no deleted text and no text the repairs left unchanged. The files in inputs/ are the unchanged originals.")
 INSTRUCTIONS = [
     "Unpack the ZIP. If it holds inputs/, run: python repairs/apply_patch.py --out staged",
     "If the inputs were left out, obtain the authors' files from the source named here (source_bundle, or each file's source) and run: "
@@ -581,11 +589,16 @@ def patch_record(pkg: Package) -> RepairPatchRecord:
     except ApiError as e:
         raise _unavailable(e.message, "Review the repairs again (approve or reject them) and run the code again.")
     resources = {r.path: r for r in used_inputs(pkg.load())}
+    redistributable = bool(b and b.license_info.redistribution_allowed == "yes")
     files = []
     for path in sorted({p.target_file for p in approved}):
         data = pkg.path(path).read_bytes()
         patches = [p for p in approved if p.target_file == path]
         encoding, edits = byte_edits(data, [e for p in patches for e in p.edits])
+        if quoted_lines(data, edits) and not redistributable:
+            raise _unavailable(f"a repair of {path} ({', '.join(p.id for p in patches)}) inserts a whole line of the original, which the "
+                               "patch would publish although the source's licence doesn't allow redistributing it",
+                               "Rewrite the repair so it doesn't repeat the authors' line (for example, edit the line where it is), approve it and run again.")
         result = patched[path]
         files.append(PatchedFile(path=path, staged_path=staged[path], source=_locator(resources[path]), original_sha256=_sha(data),
                                  original_bytes=len(data), result_sha256=_sha(result), result_bytes=len(result), encoding=encoding,

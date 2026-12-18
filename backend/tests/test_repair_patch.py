@@ -60,11 +60,21 @@ def test_byte_edits_recreate_the_staged_file_exactly(name, changes):
 
 
 def test_only_inserted_text_is_quoted():
-    data = b"keep_this_context_line()\ninput('press enter to continue')\ny = compute_secret_model(2)\n"
-    edits = [edit(data, 2, 2, "# input('press enter to continue')"), edit(data, 3, 3, "y = compute_secret_model(3)")]
-    _, out = repairs.byte_edits(data, edits)
-    assert [(e.replacement, e.length, e.line) for e in out] == [("# ", 0, 2), ("3", 1, 3)]
-    assert not any(w in e.replacement for e in out for w in ("keep_this", "input(", "compute_secret"))
+    data = b"keep_this_context_line()\ninput('press enter to continue')\ny = compute_secret_model(2)\nreadline_secret()\nz = 1\n"
+    edits = [edit(data, 2, 2, "# input('press enter to continue')"), edit(data, 3, 3, "y = compute_secret_model(3)"),
+             edit(data, 4, 5, "if (interactive()) {", "  readline_secret()", "}", "z = 1")]  # a guard, and a line kept below it
+    encoding, out = repairs.byte_edits(data, edits)
+    assert apply_patch.splice(data, [e.model_dump() for e in out], encoding) == repairs.apply_edits(data, edits)
+    assert [e.replacement for e in out][:2] == ["# ", "3"] and [e.line for e in out][:2] == [2, 3]
+    inserted = "".join(e.replacement for e in out)
+    assert not any(w in inserted for w in ("keep_this", "input(", "compute_secret", "readline_secret", "z = 1"))
+    assert repairs.quoted_lines(data, out) == []
+
+
+def test_a_repeated_original_line_is_found():
+    data = b"first_private_line()\nsecond = 2\n"
+    _, out = repairs.byte_edits(data, [edit(data, 2, 2, "second = 2", "first_private_line()")])
+    assert repairs.quoted_lines(data, out) == ["first_private_line()"]
 
 
 def record(tmp_path, data=b"x = 1\ny = 2\n", edits=None):
@@ -127,9 +137,11 @@ def test_the_script_has_no_dependencies():
 
 A = ("keep_this_context_line = 1\n"
      "input('press enter to continue')\n"
-     "secret_model_value = 2\n") + writes(res__csv="n\n42\n")
+     "secret_model_value = 2\n"
+     "guarded_private_call = 'x'\n") + writes(res__csv="n\n42\n")
 B = "first_private_line = 'b'\nsecond_private_line = 'b'\nthird_private_line = 'b'\n"
-ORIGINAL_LINES = ("keep_this_context_line", "input('press enter", "secret_model_value = 2", "first_private_line", "third_private_line")
+ORIGINAL_LINES = ("keep_this_context_line", "input('press enter", "secret_model_value = 2", "first_private_line", "third_private_line",
+                  "guarded_private_call")
 
 
 def repaired(client, pkg, tmp_path, **bundle):
@@ -139,7 +151,8 @@ def repaired(client, pkg, tmp_path, **bundle):
                            entrypoints=[entry(path="a.py", runner="python_script")], **({"source_bundle": bundle} if bundle else {}))
     rep = client, url + "/repairs", names, pkg
     approve(client, url, propose(rep, "a.py", (2, "pass  # was interactive"), category="bugfix", rationale="no console in the run"))
-    approve(client, url, propose(rep, "a.py", (3, "secret_model_value = 3"), category="bugfix", rationale="typo"))
+    approve(client, url, propose(rep, "a.py", (3, "secret_model_value = 3"), (4, "if True: guarded_private_call = 'x'"), category="bugfix",
+                                 rationale="typo"))
     approve(client, url, propose(rep, "lib/b.py", (1, "first_private_line = 'B'"), (3, "pass"), category="dependency_compat", rationale="renamed"))
     assert run_job(client, pkg, url, runs=2)["status"] == "succeeded"
     report(client, url)
@@ -285,3 +298,57 @@ def test_the_pilot_action_accepts_a_patched_run_without_its_inputs(gh, confined,
     asset = next(a for a in gh.releases[REPO][0]["assets"] if a["name"].endswith(".zip"))
     z = zipfile.ZipFile(io.BytesIO(gh.blob(REPO, gh.releases[REPO][0]["tag_name"], asset["name"])))
     assert "repairs/patch.json" in z.namelist() and not any(n.startswith("inputs/") for n in z.namelist())
+
+
+@respx.mock
+def test_the_database_receives_the_patch(confined, published):
+    import httpx
+    mock_openalex()
+    _, url = published("yes", source_url="https://example.org/deposit")
+    upload = respx.post("http://db.test/api/uploads").mock(return_value=httpx.Response(201, json={
+        "id": "u", "finish_url": "http://db.test/s", "status_url": "http://db.test/api/uploads/u", "expires": "2026-11-01T00:00:00Z"}))
+    assert confined.post(url + "/submissions", json={}).status_code == 201 and upload.called
+    body = upload.calls.last.request.content
+    assert b"repairs/patch.json" in body and b"repairs/apply_patch.py" in body
+
+
+@respx.mock
+def test_an_original_code_zip_without_the_patch_is_stale(confined, published, tmp_path):
+    import hashlib
+    from reprocrowd.package import sha256_file
+    mock_openalex()
+    pkg, url = published("yes", source_url="https://example.org/deposit")
+    path = pkg.path(pkg.load().reprocrowd.archive.path)
+    old = tmp_path / "old.zip"
+    with zipfile.ZipFile(path) as src, zipfile.ZipFile(old, "w") as z:  # as made before the patch was archived
+        manifest = json.loads(src.read("datapackage.json"))
+        manifest["resources"] = [r for r in manifest["resources"] if not r["path"].startswith("repairs/")]
+        raw = json.dumps(manifest).encode()
+        z.writestr("datapackage.json", raw)
+        for n in src.namelist():
+            if n != "datapackage.json" and not n.startswith("repairs/"):
+                z.writestr(n, src.read(n))
+    shutil.copyfile(old, path)
+    with pkg.edit() as m:
+        m.reprocrowd.archive = m.reprocrowd.archive.model_copy(update={"sha256": sha256_file(path), "bytes": path.stat().st_size,
+                                                                     "manifest_sha256": hashlib.sha256(raw).hexdigest()})
+    problem(confined.post(url + "/deposits:preview", json={}), 409, "archive_stale")
+
+
+@pytest.mark.parametrize("redistribution,status", [("restricted", 409), ("yes", 201)])
+def test_a_repair_that_repeats_an_original_line_is_published_only_if_allowed(confined, pkg_a, tmp_path, redistribution, status):
+    url, names = configure(confined, pkg_a, tmp_path, {"a.py": A}, targets=[target(42)],
+                           mappings=[mapping(artifact_relpath="res.csv", selector={"row": 1, "col": "n"})],
+                           entrypoints=[entry(path="a.py", runner="python_script")],
+                           source_bundle={"source_url": "https://example.org/d", "license_info": {"redistribution_allowed": redistribution}})
+    rep = confined, url + "/repairs", names, pkg_a
+    moved = {"start_line": 3, "end_line": 3, "expected_lines": ["secret_model_value = 2"],
+             "replacement_lines": ["secret_model_value = 2", "keep_this_context_line = 1"]}
+    approve(confined, url, confined.post(url + "/repairs", json={"target_file": "inputs/proj/a.py", "category": "bugfix", "rationale": "moved",
+                                                                 "edits": [moved]}))
+    run_job(confined, pkg_a, url, runs=2)
+    report(confined, url)
+    r = confined.put(url + "/archive")
+    assert r.status_code == status, r.text
+    if status == 409:
+        assert r.json()["code"] == "repair_patch_unavailable" and "P01" in r.json()["detail"]

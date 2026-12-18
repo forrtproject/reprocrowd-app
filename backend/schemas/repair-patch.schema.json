@@ -85,7 +85,7 @@
     },
     "ByteEdit": {
       "additionalProperties": false,
-      "description": "Replace ``length`` bytes at ``offset`` of the original (0-based, in the original's bytes) with ``replacement``, written in\nthe file's encoding. Edits are in order and don't overlap. Unchanged bytes at either end are trimmed, so no deleted text and no\nunchanged context is quoted.",
+      "description": "Replace ``length`` bytes at ``offset`` of the original (0-based, in the original's bytes) with ``replacement``, written in\nthe file's encoding. Edits are in order and don't overlap. Each repaired hunk is diffed against the original, so no deleted text\nand no text a repair left in place is quoted.",
       "properties": {
         "offset": {
           "minimum": 0,

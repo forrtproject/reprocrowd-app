@@ -633,8 +633,8 @@ class BundleLocator(Model):
 
 class ByteEdit(Model):
     """Replace ``length`` bytes at ``offset`` of the original (0-based, in the original's bytes) with ``replacement``, written in
-    the file's encoding. Edits are in order and don't overlap. Unchanged bytes at either end are trimmed, so no deleted text and no
-    unchanged context is quoted."""
+    the file's encoding. Edits are in order and don't overlap. Each repaired hunk is diffed against the original, so no deleted text
+    and no text a repair left in place is quoted."""
 
     offset: int = Field(ge=0)
     length: int = Field(ge=0)

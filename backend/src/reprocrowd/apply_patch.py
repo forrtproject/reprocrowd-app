@@ -10,8 +10,8 @@ they had in the run's workspace. If any original is missing or is another versio
     python repairs/apply_patch.py --source path/to/deposit --out staged
     python repairs/apply_patch.py --source path/to/deposit --check  # verify only
 
-The patch quotes no deleted lines and no unchanged context: each edit gives a byte offset and length in the original and
-only the text inserted there. The ReproCrowd backend uses this same file to verify the patch before it builds a ZIP.
+The patch quotes no deleted text and no text the repairs left in place: each edit gives a byte offset and length in the
+original and only the text inserted there. The ReproCrowd backend uses this same file to verify the patch before it builds a ZIP.
 """
 from __future__ import annotations
 
