@@ -95,3 +95,17 @@ def test_inputs_that_could_never_be_used_are_refused_when_saved():
     for value in (float("nan"), float("inf"), float("-inf")):
         with pytest.raises(ValidationError):
             Target.model_validate(target | {"expected": value})
+
+
+def test_a_configuration_saved_before_the_checks_still_opens():
+    import pytest
+    from pydantic import ValidationError
+
+    from reprocrowd.schemas.original_code import OriginalCodeSpec
+
+    old = {"source_bundle": {"disclosures": [{"kind": "private_data", "path": "/abs/raw.csv", "detail": "d"}]},
+           "entrypoints": [{"id": "E01", "path": "inputs/a.qmd", "runner": "quarto", "args": ["x"]}]}
+    spec = OriginalCodeSpec.model_validate(old, context={"stored": True})  # as original_code.load_spec reads it
+    assert spec.source_bundle.disclosures[0].path == "/abs/raw.csv" and spec.entrypoints[0].args == ["x"]
+    with pytest.raises(ValidationError):
+        OriginalCodeSpec.model_validate(old)  # a new save is checked
