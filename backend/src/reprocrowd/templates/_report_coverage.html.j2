@@ -8,7 +8,7 @@ recorded files, so the shareable report states the scope at the time of the chec
 {%- macro scope() -%}
 {% set c = coverage %}{% if c is not none %}
 <p class="scope-line">Scope: {{ plural(c.selected, "selected result", "selected results") }}
-{%- if c.recorded %}{% if c.left_out %} · {{ plural(c.left_out, "more extracted result was", "more extracted results were") }} left out{% else %} · every extracted result selected{% endif %}
+{%- if c.recorded %}{% if c.left_out %} · {{ plural(c.left_out, "more extracted result was", "more extracted results were") }} left out{% elif c.selection.extraction_runs %} · every extracted result selected{% endif %}
 {%- elif c.left_out %} · {{ plural(c.left_out, "more was", "more were") }} left out
 {%- else %} · whether any were left out was not recorded{% endif %}
 {%- if c.unchecked_count %} · {{ c.unchecked_count }} of the selected could not be checked{% endif %}
@@ -19,7 +19,7 @@ recorded files, so the shareable report states the scope at the time of the chec
 {#- Track A: one sentence for the end of the headline paragraph, ending in the link. -#}
 {%- macro headline_link() -%}
 {% set c = coverage %}{% if c is not none %}
-{%- if c.recorded %}{% if c.left_out %} {{ plural(c.left_out, "more extracted result was", "more extracted results were") }} left out before checking.{% else %} Every extracted result was selected.{% endif %}
+{%- if c.recorded %}{% if c.left_out %} {{ plural(c.left_out, "more extracted result was", "more extracted results were") }} left out before checking.{% elif c.selection.extraction_runs %} Every extracted result was selected.{% endif %}
 {%- elif c.left_out %} {{ plural(c.left_out, "result was", "results were") }} left out before checking ({{ (c.legacy_left_out|id_ranges)|join(", ") }}).{% endif %}
  <a href="#what-was-not-checked">What was not checked</a>{% endif %}
 {%- endmacro -%}
@@ -38,7 +38,7 @@ recorded files, so the shareable report states the scope at the time of the chec
 {% if c.recorded %}{% if c.selection.left_out %}
 <ul class="left-out">{% for t in c.selection.left_out %}<li id="left-out-{{ t.id }}"><b>{{ t.id }}</b> {{ t.description }} <span class="rep">· {{ t.type }}{% if t.where %} · in {{ t.where|join(", ") }}{% endif %}{% if t.refs %} · {{ ids(t.refs) }}{% endif %}</span>
 <span class="why">{% if t.reason %}Reason: {{ t.reason }}{% else %}No reason given{% endif %}{% if t.left_out == "run" %} (its whole extraction run, {{ t.run }}, was left out){% endif %}.</span></li>{% endfor %}</ul>
-{% else %}<p>None: every extracted result was selected.</p>{% endif %}
+{% elif c.selection.extraction_runs %}<p>None: every extracted result was selected.</p>{% else %}<p>None: no model extracted targets.</p>{% endif %}
 {% elif c.legacy_left_out %}<p>{{ plural(c.legacy_left_out|length, "target was", "targets were") }} disabled before the targets were frozen: {{ (c.legacy_left_out|id_ranges)|join(", ") }}. This package was frozen before ReproCrowd recorded their descriptions and reasons.</p>
 {% else %}<p>Not recorded: the targets were frozen before ReproCrowd kept the scope of the check.</p>{% endif %}
 

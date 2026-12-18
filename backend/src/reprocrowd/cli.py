@@ -431,6 +431,8 @@ def curation_commands(kind: str) -> typer.Typer:
              disabled: Optional[bool] = typer.Option(None, "--disable/--enable", help="LLM entries only"),
              reason: Optional[str] = typer.Option(None, help="with --disable: why it is left out (shown in the report)")):
         body = key_values(set_)
+        if reason is not None and disabled is False:
+            raise typer.BadParameter("--reason goes with --disable")
         if disabled is not None:
             body["disabled"] = disabled
         if reason is not None:

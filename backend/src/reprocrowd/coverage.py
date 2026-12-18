@@ -55,6 +55,9 @@ WHY_NOT = {
 
 #: Unchecked because a person has yet to act (confirm a mapping, compare a figure, review a suggested blocker), not because the
 #: computation could not settle it.
+#: A suggested blocker, once a person accepts it, decides only claims nothing else blocks: those without a confirmed mapping.
+SUGGESTION_DECIDES = {"no_mapping", "not_run", "not_configured"}
+
 AWAITING_PERSON = {"unconfirmed_mapping", "figure_pending_visual", "figure", "suggested_blocker"}
 
 
@@ -112,8 +115,9 @@ def _cells(cmp: Comparison | None) -> list[dict[str, Any]]:
             continue
         flat = [c for line in row.cells for c in line]
         missing = sum(c.status == "missing" for c in flat)
-        reasons = sorted({c.reason for c in flat if c.status == "not_produced" and c.reason})
-        not_produced = row.not_produced or sum(c.status == "not_produced" for c in flat)
+        # as the comparison counts them: printed numbers only (0 when only a label is declared not produced)
+        not_produced = row.not_produced if row.not_produced is not None else sum(c.status == "not_produced" for c in flat)
+        reasons = sorted({c.reason for c in flat if c.status == "not_produced" and c.reason}) if not_produced else []
         if row.status != "missing" and (missing or not_produced):
             out.append({"id": row.target, "description": row.description, "missing": missing, "not_produced": not_produced, "reasons": reasons})
     return out
@@ -128,7 +132,7 @@ def build(frozen: ResultsSchema, cmp: Comparison | None, verdict: PackageVerdict
         for c in verdict.claims:
             if c.status == "unverifiable_blocked":
                 # a suggested blocker that no verdict counted waits on a person's review, whatever blocks the claim meanwhile
-                code = "suggested_blocker" if c.suggested_blocker and c.suggested_blocker != c.blocker_code else c.blocker_code or "unknown"
+                code = ("suggested_blocker" if c.suggested_blocker and c.blocker_code in SUGGESTION_DECIDES else c.blocker_code or "unknown")
                 label = "A suggested blocker awaiting a person's review" if code == "suggested_blocker" else WHY_NOT.get(code, code.replace("_", " ").capitalize())
                 groups.setdefault(code, Group(code, label)).items.append({"id": c.target_id, "description": descriptions.get(c.target_id, "")})
     elif cmp is not None:

@@ -140,6 +140,7 @@ def test_a_reason_is_kept_only_while_the_target_is_left_out_and_never_for_a_manu
     assert client.post(P + "/targets/runs", json={"extraction": "ex-paper-tei"}).status_code == 201
     assert client.patch(f"{P}/targets/T001", json={"disabled": True, "disabled_reason": "  not a finding  "}).json()["origin"]["disabled_reason"] == "not a finding"
     assert client.patch(f"{P}/targets/T001", json={"disabled": False}).json()["origin"]["disabled_reason"] is None
+    problem(client.patch(f"{P}/targets/T001", json={"disabled_reason": "kept anyway"}), 422, "reason_without_disable")
     assert client.patch(f"{P}/targets/T001", json={"disabled": True}).json()["origin"].get("disabled_reason") is None
     r = client.patch(f"{P}/targets/runs/run1", json={"disabled": True, "disabled_reason": "wrong section"})
     assert r.status_code == 200 and r.json()["disabled_reason"] == "wrong section"
@@ -271,6 +272,59 @@ def test_refreezing_the_same_targets_keeps_an_older_file_and_its_run_current(con
     assert confined.put(url + "/archive").status_code == 201  # the report is still current
 
 
+def test_a_changed_reason_is_frozen_again_and_the_run_stays_current(confined, pkg_a, tmp_path):
+    """The selection is not launched (evidence.NOT_LAUNCHED): a corrected reason or a paraphrased description is written
+    without making the run stale; the report, which shows it, has to be made again."""
+    url = f"/v1/packages/{pkg_a.id}"
+    for t in (target("42"), target("7")):
+        assert confined.post(url + "/targets", json=t).status_code == 201
+    _left_out_llm_target(pkg_a, "T003", "first reason")
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n,m\n42,7\n")}, entrypoints=[py()],
+                       mappings=[cell("T001", confirmed_by="Reviewer")], targets=[])
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    report(confined, url)
+    with pkg_a.locked():
+        cur = Curation(pkg_a, "targets")
+        f = cur.load()
+        f.llm_runs[0].entries[0].disabled_reason = "second reason"
+        cur._save(f)
+    assert confined.post(url + "/targets:freeze").status_code == 200
+    assert json.loads(pkg_a.path("results_schema.json").read_text())["selection"]["left_out"][0]["reason"] == "second reason"
+    assert confined.get(url + "/evidence").json()["stale"] == []
+    report(confined, url)
+    assert "Reason: second reason" in section(pkg_a.path("report.html").read_text())
+
+
+def test_one_rule_says_why_an_item_is_left_out():
+    from types import SimpleNamespace as NS
+    from reprocrowd.curation import left_out_reason
+
+    run, entry = NS(disabled=True, disabled_reason=None), NS(disabled=True, disabled_reason="robustness check")
+    assert left_out_reason(run, entry) == "robustness check"  # the run gave none
+    assert left_out_reason(NS(disabled=True, disabled_reason="wrong section"), entry) == "wrong section"
+    assert left_out_reason(NS(disabled=False, disabled_reason="old"), NS(disabled=False, disabled_reason=None)) is None
+
+
+def test_a_suggestion_counts_as_awaiting_a_person_only_where_it_would_decide():
+    from types import SimpleNamespace as NS
+    from reprocrowd import coverage
+    from reprocrowd.schemas.exports import ResultsSchema
+
+    frozen = ResultsSchema.model_construct(results=[], selection=None, disabled_targets=[])
+    claim = lambda tid, code: NS(target_id=tid, status="unverifiable_blocked", blocker_code=code, suggested_blocker="private_data")
+    c = coverage.build(frozen, None, NS(claims=[claim("T001", "no_mapping"), claim("T002", "entrypoint_failed")]))
+    assert [g.key for g in c.awaiting_person] == ["suggested_blocker"] and [g.key for g in c.not_computed] == ["entrypoint_failed"]
+
+
+def test_table_cells_count_as_the_comparison_counts_them():
+    from types import SimpleNamespace as NS
+    from reprocrowd import coverage
+
+    label = NS(status="not_produced", reason="a label"), NS(status="match", reason=None)
+    row = NS(target="T001", description="t", status="match", cells=[list(label)], not_produced=0)
+    assert coverage._cells(NS(rows=[row])) == []  # only a label is not produced: no printed number left out
+
+
 def test_long_titles_are_shortened_so_the_record_never_quotes_the_paper(client, pkg, tmp_path):
     long = "Results of the preregistered confirmatory analysis of response times across all three experimental conditions"
     src = tmp_path / "paper.tei.xml"
@@ -295,4 +349,5 @@ def test_the_cli_sends_a_reason_only_with_a_disable(monkeypatch):
     assert sent == [("PATCH", "/packages/p/targets/T005", {"disabled": True, "disabled_reason": "a robustness check"}),
                     ("PATCH", "/packages/p/targets/runs/run1", {"disabled": True, "disabled_reason": "wrong section"})]
     assert runner.invoke(cli.app, ["target", "runs", "p", "--reason", "x"]).exit_code != 0  # not silently dropped
+    assert runner.invoke(cli.app, ["target", "edit", "p", "T005", "--enable", "--reason", "x"]).exit_code != 0
     assert len(sent) == 2

@@ -160,7 +160,7 @@ class Curation:
                     continue
                 item = self.spec.item.model_validate(e.base.model_dump() | (e.edit or {}))
                 origin = {"source": "llm", "run": run.id, "edited": bool(e.edit), "disabled": disabled}
-                if disabled and (reason := e.disabled_reason if e.disabled else run.disabled_reason):
+                if disabled and (reason := left_out_reason(run, e)):
                     origin["disabled_reason"] = reason
                 out.append((item, origin))
         return out
@@ -311,6 +311,8 @@ class Curation:
                     if "disabled_reason" in patch:
                         entry.disabled_reason = _reason(patch["disabled_reason"])
                     if not entry.disabled:
+                        if _reason(patch.get("disabled_reason")):
+                            raise invalid("reason_without_disable", f"{item_id} is used; a reason is given only when leaving it out")
                         entry.disabled_reason = None  # a reason describes a current exclusion only
             except ValidationError as e:
                 raise invalid("target_contradiction" if any(x["type"] == "target_contradiction" for x in e.errors()) else "schema_invalid", f"{item_id}: the edited item is invalid", {"errors": pydantic_errors(e)})
@@ -478,6 +480,11 @@ class Curation:
         return "\n".join(rows) or "(no targets defined yet)"
 
 
+def left_out_reason(run, entry) -> str | None:
+    """Why an extracted item is left out: its run's reason when the whole run is, else (or when the run gave none) its own."""
+    return (run.disabled_reason if run.disabled else None) or (entry.disabled_reason if entry.disabled else None)
+
+
 def _reason(text: str | None) -> str | None:
     """A reason for leaving an item out, trimmed; empty means none."""
     return (text or "").strip() or None
@@ -632,7 +639,7 @@ def target_selection(pkg: Package) -> TargetSelection:
                 t = Target.model_validate(e.base.model_dump() | (e.edit or {}))
                 left_out.append(LeftOutTarget(id=t.id, type=t.type, description=t.description, refs=t.refs, where=where(t.refs), run=r.id,
                                               left_out="run" if r.disabled else "entry",
-                                              reason=r.disabled_reason if r.disabled else e.disabled_reason))
+                                              reason=left_out_reason(r, e)))
         scope = Scope(list((r.request.get("scope") or {}).get("sections") or []), list((r.request.get("scope") or {}).get("items") or []))
         extraction = r.request.get("extraction")
         if isinstance(extraction, str):
@@ -659,9 +666,11 @@ def freeze_targets(pkg: Package) -> ResultsSchema:
         except (OSError, ValueError):  # unreadable or not a valid results schema: rewritten below
             before = None
         same = ("paper", "results", "target_set_sha256", "disabled_targets")
-        if before is not None and all(getattr(before, k) == getattr(frozen, k) for k in same):
+        if before is not None and all(getattr(before, k) == getattr(frozen, k) for k in same) and (
+                before.selection is None or before.selection == frozen.selection):
             # The same targets and exclusions: the file stays as it is, so a run and a verdict made from it stay current, also
-            # when a newer version would record more (a file frozen before the selection was kept) or a reason changed since.
+            # when a newer version would record more (a file frozen before the selection was kept: a run recorded from it holds
+            # the hash of its bytes). A changed selection (a reason, a paraphrased description) is written: no run reads it.
             frozen = before
         else:
             with pkg.edit() as m:
