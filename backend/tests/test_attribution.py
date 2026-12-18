@@ -4,6 +4,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
+import respx
 
 from reprocrowd import evidence, pilot_copy
 from reprocrowd.package import Registry
@@ -130,6 +131,15 @@ def test_preview_report_release_and_deposit_say_the_same(client, pkg, gh, varian
     assert client.post(P + "/deposits", json={"zenodo_token": "t", "creators": ME}).status_code in (200, 201)
     description = json.loads(routes["create"].calls.last.request.content)["metadata"]["description"]
     public = [statement, notes, issue, description]
+    import base64
+    import httpx
+    from test_submit import UPLOAD
+    upload = respx.post("http://db.test/api/uploads").mock(return_value=httpx.Response(201, json=UPLOAD))
+    assert client.post(P + "/submissions", json={}).status_code == 201
+    meta = json.loads(base64.b64decode(upload.calls.last.request.headers["x-package-metadata"]))
+    # the package database gets the same facts as the other channels, from the same evidence
+    assert meta["summary"]["code_origin"] == ("coding_agent_job" if variant == "agent" else "not_recorded")
+    assert meta["summary"].get("track") == (None if variant == "no_track" else "recreation")
     if variant == "agent":
         assert all(AGENT in t for t in public), public
         assert "A code-generation job (job-20200101-000000-c0de) succeeded before this run" in html

@@ -171,7 +171,9 @@ def submit(pkg: Package, note: str = "", token: str | None = None) -> Submission
         "authors": ", ".join(p.authors),
         "year": p.year,
         "venue": p.venue,
-        "summary": {"statuses": p.cmp.summary if p.cmp else {}} | ({"track": "original_code", "verdict": verdict.summary(p.verdict)} if p.verdict else {}),
+        # how the run was made, as the archived evidence records it (pilot_copy.disclaimer reads the same): never implied by a template
+        "summary": {"statuses": p.cmp.summary if p.cmp else {}, "code_origin": p.code_origin}
+                   | ({"track": m.reprocrowd.track} if m.reprocrowd.track else {}) | ({"verdict": verdict.summary(p.verdict)} if p.verdict else {}),
         "template": tpl.label if tpl else None,
         "command": tpl.command if tpl else None,
         "note": note or None,

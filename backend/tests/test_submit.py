@@ -46,7 +46,7 @@ def test_submit(client, pkg):
     req = upload.calls.last.request
     meta = json.loads(base64.b64decode(req.headers["x-package-metadata"]))
     assert meta["doi"] == "10.1371/journal.pbio.1002106" and meta["title"] == WORK["title"] and meta["authors"] == "M. L. Head"
-    assert meta["summary"] == {"statuses": {"match": 3, "missing": 1}} and meta["template"] == "Monolithic Python script" and meta["note"] == "first try"
+    assert meta["summary"] == {"statuses": {"match": 3, "missing": 1}, "code_origin": "not_recorded", "track": "recreation"} and meta["template"] == "Monolithic Python script" and meta["note"] == "first try"
     assert req.headers["content-type"] == "application/zip" and req.content[:2] == b"PK"
     with zipfile.ZipFile(io.BytesIO(req.content)) as z:
         assert "evidence/paper.json" in z.namelist()
