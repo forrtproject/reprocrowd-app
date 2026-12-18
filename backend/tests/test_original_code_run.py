@@ -360,17 +360,22 @@ def test_input_hash_is_checked_at_staging(portable, pkg_a, tmp_path):
     assert pkg_a.path("inputs/proj/a.py").read_text() == changed
 
 
-def test_an_edit_between_request_and_preparation_stops_the_run(portable, pkg_a, tmp_path, monkeypatch):
+@pytest.mark.parametrize("edited", ["original_code.json", "results_schema.json", "repairs.json", "inputs"])
+def test_an_edit_between_request_and_preparation_stops_the_run(portable, pkg_a, tmp_path, monkeypatch, edited):
     """#130: preparation runs after the request released the lock; a configuration edited in between is never run."""
-    from reprocrowd import jobs
+    from reprocrowd import jobs, original_code
 
     url, _ = configure(portable, pkg_a, tmp_path, {"a.py": "open('res.csv', 'w').write('n\\n42\\n')\n"})
     real = jobs.start_custom
 
     def edited_meanwhile(pkg, *, prepare, **kwargs):
         def late():
-            path = pkg.path("original_code.json")
-            path.write_text(path.read_text() + "\n")
+            if edited == "inputs":  # an input replaced: the manifest names another version
+                with pkg.edit() as m:
+                    next(r for r in m.resources if r.path in {u.path for u in original_code.used_inputs(m)}).hash = "sha256:" + "0" * 64
+            else:
+                path = pkg.path(edited)
+                path.write_text((path.read_text() if path.exists() else "{}") + "\n")
             prepare()
         return real(pkg, prepare=late, **kwargs)
 
@@ -388,7 +393,8 @@ def test_a_run_cancelled_while_preparing_keeps_the_last_outputs(portable, pkg_a,
     from reprocrowd.validation import validate_package
 
     url, _ = configure(portable, pkg_a, tmp_path, {"a.py": "open('res.csv', 'w').write('n\\n42\\n')\n"})
-    assert run_job(portable, pkg_a, url)["status"] == "succeeded" and pkg_a.path("outputs/results.json").is_file()
+    assert run_job(portable, pkg_a, url)["status"] == "succeeded"
+    before = pkg_a.path("outputs/results.json").read_bytes()
     preparing, release, real = threading.Event(), threading.Event(), jobs.start_custom
 
     def slow(pkg, *, prepare, **kwargs):
@@ -401,7 +407,9 @@ def test_a_run_cancelled_while_preparing_keeps_the_last_outputs(portable, pkg_a,
     monkeypatch.setattr(jobs, "start_custom", slow)
     jid = start(portable, url)
     assert preparing.wait(30)
-    assert portable.delete(f"{url}/jobs/{jid}").status_code == 202
-    release.set()
+    try:
+        assert portable.delete(f"{url}/jobs/{jid}").status_code == 202
+    finally:
+        release.set()
     assert wait(portable, pkg_a.id, jid)["status"] == "cancelled"
-    assert pkg_a.path("outputs/results.json").is_file() and validate_package(Registry().get(pkg_a.id)).valid
+    assert pkg_a.path("outputs/results.json").read_bytes() == before and validate_package(Registry().get(pkg_a.id)).valid
