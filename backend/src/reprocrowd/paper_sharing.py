@@ -169,9 +169,10 @@ def status(pkg: Package) -> dict[str, Any]:
             "declaration": d.model_dump(mode="json") if d else None, "current": bool(d) and bool(names) and not stale, "stale_reason": stale}
 
 
-def declare(pkg: Package, *, results_permission: bool, mismatch_confirmed: bool = False, source: PaperSource | None = None) -> PaperSharing:
-    """Record the submitter's declaration. With a DOI, the file is checked against it first; without one, the source must be
-    given. A mismatch needs ``mismatch_confirmed``."""
+def declare(pkg: Package, *, results_permission: bool, mismatch_confirmed: bool = False, source: PaperSource | None = None,
+            version: str | None = None) -> PaperSharing:
+    """Record the submitter's declaration. With a DOI, the file is checked against it first and ``version`` says which version
+    of the paper the file is; without one, the source (with its version) must be given. A mismatch needs ``mismatch_confirmed``."""
     if results_permission is not True:
         raise invalid("results_permission_missing", "declare that you have permission to share the reproduction's results")
     with pkg.locked():
@@ -190,11 +191,17 @@ def declare(pkg: Package, *, results_permission: bool, mismatch_confirmed: bool 
             if c.status == "mismatch" and not mismatch_confirmed:
                 raise conflict("paper_doi_mismatch", _mismatch_text(c) + " Correct the DOI, or confirm that the file is this paper "
                                "(mismatch_confirmed)", {"check": c.model_dump()})
+            if not (version or "").strip():
+                raise invalid("paper_version_missing", "say which version of the paper your file is (e.g. version of record, accepted "
+                                                       "manuscript, preprint): the record shows it")
+        elif version is not None:
+            raise invalid("paper_version_missing", "the package has no DOI: give the file's version as part of the source")
         elif source is None:
             raise invalid("paper_source_missing", "the package has no DOI: add it (a lookup by title can find it), or name the paper's "
                                                   "source and version (source) if it has none")
         d = PaperSharing(results_permission=True, fulltexts=_hashes(pkg, names), doi=doi, check=c,
-                         mismatch_confirmed=bool(c and c.status == "mismatch" and mismatch_confirmed), source=source, declared_at=now())
+                         mismatch_confirmed=bool(c and c.status == "mismatch" and mismatch_confirmed), source=source,
+                         version=version.strip() if doi and version else None, declared_at=now())
         with pkg.edit() as m:
             m.reprocrowd.paper_sharing = d
         return d
@@ -284,8 +291,9 @@ def disclosure(d: PaperSharing) -> str:
         ident = "An automatic check did not match the file with the DOI's record; the submitter confirmed that the file is this paper."
     else:
         ident = "An automatic check could not confirm that the file is the DOI's paper; the submitter linked it to this DOI."
+    copy = f" Version of the submitter's copy: {d.version}." if d.version else ""
     return ("The paper's text came from the submitter's own copy, which is not part of this record. "
-            f"The submitter declared permission to share these results. {ident}")
+            f"The submitter declared permission to share these results. {ident}{copy}")
 
 
 def source_work(src: PaperSource) -> dict[str, Any]:

@@ -465,11 +465,13 @@ def get_paper_sharing(pkg: Pkg):
          description="For a paper whose text came from a local file: the submitter declares permission to share the reproduction's results "
                      "(not the paper file, which is never uploaded, nor the inputs, which keep their licences). With a DOI, the file is "
                      "checked against the DOI's OpenAlex record first; a mismatch needs `mismatch_confirmed`. Without a DOI, `source` names "
-                     "the paper and the version of the file; such a paper can be deposited on Zenodo only.",
-         responses=errors("results_permission_missing", "paper_not_local", "paper_source_with_doi", "paper_source_missing",
+                     "the paper and the version of the file; such a paper can be deposited on Zenodo only. With a DOI, `version` says which version "
+                     "of the paper the file is. Both are shown on the published record.",
+         responses=errors("results_permission_missing", "paper_not_local", "paper_source_with_doi", "paper_source_missing", "paper_version_missing",
                           "openalex_record_missing", "paper_doi_mismatch"))
 def put_paper_sharing(pkg: Pkg, body: M.PaperSharingDeclare):
-    return paper_sharing.declare(pkg, results_permission=body.results_permission, mismatch_confirmed=body.mismatch_confirmed, source=body.source)
+    return paper_sharing.declare(pkg, results_permission=body.results_permission, mismatch_confirmed=body.mismatch_confirmed, source=body.source,
+                                 version=body.version)
 
 
 @api.delete("/packages/{pkg}/paper-sharing", tags=["metadata"], status_code=204, summary="Withdraw the declaration")

@@ -1167,6 +1167,21 @@
           ],
           "default": null
         },
+        "version": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "with a DOI: which version of the paper the file is, in the submitter's words (e.g. accepted manuscript); without one it is part of ``source``",
+          "title": "Version"
+        },
         "declared_at": {
           "format": "date-time",
           "title": "Declared At",

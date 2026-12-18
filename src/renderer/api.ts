@@ -127,7 +127,7 @@ export interface PaperSource { title: string; authors: string[]; year: number | 
 /** For a paper from a local file: the declaration publishing needs (#131), and the file's check against its DOI (#76). */
 export interface PaperSharingStatus {
   required: boolean; fulltexts: string[]; doi: string | null; metadata: boolean; check: DoiCheck | null;
-  declaration: { results_permission: true; doi: string | null; check: DoiCheck | null; mismatch_confirmed: boolean; source: PaperSource | null; declared_at: string } | null;
+  declaration: { results_permission: true; doi: string | null; check: DoiCheck | null; mismatch_confirmed: boolean; source: PaperSource | null; version: string | null; declared_at: string } | null;
   current: boolean; stale_reason: string | null;
 }
 export interface DepositPreview {

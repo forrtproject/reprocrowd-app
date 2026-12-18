@@ -783,6 +783,8 @@ class PaperSharingDeclare(Req):
     results_permission: bool = Field(description="I have permission to share this reproduction's results (must be true)")
     mismatch_confirmed: bool = Field(default=False, description="the file is the DOI's paper although the check found a mismatch")
     source: PaperSource | None = Field(default=None, description="only for a paper without a DOI: what it is and which version the file is")
+    version: str | None = Field(default=None, max_length=200, description="only for a paper with a DOI (required then): which version "
+                                                                          "of the paper the file is, e.g. accepted manuscript")
 
 
 class WorkSearch(Req):

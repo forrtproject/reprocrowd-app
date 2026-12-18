@@ -27,6 +27,7 @@ export class PaperSharingPanel {
   /** What the user typed into the search and source fields, kept across redraws. */
   private query: { title?: string; year?: string; author?: string } = {};
   private draft?: Record<string, string>;
+  private version?: string;
 
   constructor(private w: Wizard) {}
 
@@ -73,10 +74,11 @@ export class PaperSharingPanel {
       <h3>Paper source</h3>
       <p class="hint">The paper's text comes from a file on your computer. Local work needs nothing more. To publish on Zenodo or as a GitHub pilot, declare that you may share this reproduction's results. The paper file itself is never uploaded; the inputs follow their own licences, and you choose below whether to include them.</p>
       ${doiPart}
-      ${d ? `<p class="ok small">✓ You declared permission to share the results ${d.doi ? `for DOI <code>${esc(d.doi)}</code>` : `for “${esc(d.source?.title ?? "")}” (${esc(d.source?.version ?? "")})`}${d.mismatch_confirmed ? ", confirming the file is this paper although the check disagreed" : ""}.</p>
+      ${d ? `<p class="ok small">✓ You declared permission to share the results ${d.doi ? `for DOI <code>${esc(d.doi)}</code>` : `for “${esc(d.source?.title ?? "")}” (${esc(d.source?.version ?? "")})`}${d.version ? ` (your file: ${esc(d.version)})` : ""}${d.mismatch_confirmed ? ", confirming the file is this paper although the check disagreed" : ""}.</p>
         <div class="actions"><button id="ps-withdraw" ${busy}>Withdraw</button></div>`
       : `${s.stale_reason ? `<p class="warn-inline small">Your earlier declaration is out of date: ${esc(s.stale_reason)}.</p>` : ""}
         ${check?.status === "mismatch" ? `<label class="inline"><input type="checkbox" id="ps-mismatch" /> The file is this DOI's paper, although the check disagrees</label>` : ""}
+        ${s.doi ? `<label>Which version of the paper is your file? <input id="ps-version" value="${esc(this.version ?? "")}" placeholder="e.g. version of record, accepted manuscript, preprint" /></label>` : ""}
         <label class="inline"><input type="checkbox" id="ps-permission" /> I have permission to share this reproduction's results</label>
         <div class="actions"><button id="ps-declare" class="primary" ${busy} ${s.doi && !s.metadata ? "disabled" : ""}>Save the declaration</button></div>`}
     </section>`;
@@ -127,6 +129,7 @@ export class PaperSharingPanel {
         return;
       }
       const val = (id: string) => q(id)?.value.trim() ?? "";
+      this.version = val("#ps-version") || undefined;
       if (!this.status?.doi && this.noDoi)  // kept if the save is refused and the card is redrawn
         this.draft = Object.fromEntries(["title", "authors", "year", "venue", "url", "version"].map((k) => [k, val(`#ps-s-${k}`)]));
       const source = !this.status?.doi && this.noDoi ? {
@@ -134,7 +137,7 @@ export class PaperSharingPanel {
         year: Number(val("#ps-s-year")) || null, venue: val("#ps-s-venue") || null, url: val("#ps-s-url") || null,
       } : undefined;
       void act("Saving the declaration", async () => {
-        const r = await pkg.put("/paper-sharing", { results_permission: true, mismatch_confirmed: !!q("#ps-mismatch")?.checked, ...(source ? { source } : {}) });
+        const r = await pkg.put("/paper-sharing", { results_permission: true, mismatch_confirmed: !!q("#ps-mismatch")?.checked, ...(source ? { source } : { version: this.version }) });
         this.draft = undefined;  // saved: show the declaration as stored
         return r;
       });

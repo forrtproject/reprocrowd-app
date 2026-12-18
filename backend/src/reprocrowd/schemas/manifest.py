@@ -372,12 +372,17 @@ class PaperSharing(Model):
     mismatch_confirmed: bool = Field(default=False, description="the submitter confirmed the file is the DOI's paper although the check "
                                                                 "found a mismatch")
     source: PaperSource | None = None
+    version: str | None = Field(default=None, min_length=1, max_length=200,
+                                description="with a DOI: which version of the paper the file is, in the submitter's words (e.g. accepted "
+                                            "manuscript); without one it is part of ``source``")
     declared_at: datetime
 
     @model_validator(mode="after")
     def _identified(self):
         if (self.doi is None) == (self.source is None):
             raise ValueError("a declaration names either the DOI or the paper's source")
+        if (self.doi is not None) != (self.version is not None):
+            raise ValueError("a declaration for a DOI names the file's version; one by source names it in the source")
         if self.doi is not None and (self.check is None or self.check.doi != self.doi):
             raise ValueError("a declaration for a DOI records the file's check against that DOI")
         if self.check is not None and self.check.status == "mismatch" and not self.mismatch_confirmed:

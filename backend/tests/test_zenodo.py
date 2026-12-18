@@ -242,7 +242,8 @@ def test_local_paper_needs_the_submitters_declaration(client, pkg, tmp_path):
     problem(client.put(P + "/paper-sharing", json={"results_permission": False}), 422, "results_permission_missing")
     assert problem(client.put(P + "/paper-sharing", json={"results_permission": True}), 409, "paper_doi_mismatch")["check"]["status"] == "mismatch"
     problem(client.put(P + "/paper-sharing", json={"results_permission": True, "source": {"title": "T", "version": "v"}}), 422, "paper_source_with_doi")
-    d = client.put(P + "/paper-sharing", json={"results_permission": True, "mismatch_confirmed": True})
+    problem(client.put(P + "/paper-sharing", json={"results_permission": True, "mismatch_confirmed": True}), 422, "paper_version_missing")
+    d = client.put(P + "/paper-sharing", json={"results_permission": True, "mismatch_confirmed": True, "version": "accepted manuscript"})
     assert d.status_code == 200, d.text
     assert d.json()["mismatch_confirmed"] and d.json()["doi"] == "10.1371/journal.pbio.1002106"
     assert client.get(P + "/paper-sharing").json()["current"]
@@ -250,7 +251,7 @@ def test_local_paper_needs_the_submitters_declaration(client, pkg, tmp_path):
     # a draft uploaded before the declaration is made again is refused at publishing: it describes the earlier one
     early = client.post(P + "/deposits", json={"zenodo_token": "t", "creators": ME})
     assert early.status_code == 201, early.text
-    assert client.put(P + "/paper-sharing", json={"results_permission": True, "mismatch_confirmed": True}).status_code == 200
+    assert client.put(P + "/paper-sharing", json={"results_permission": True, "mismatch_confirmed": True, "version": "accepted manuscript"}).status_code == 200
     with Registry().get(pkg).edit() as m:  # declared again later (the API stamps whole seconds)
         m.reprocrowd.paper_sharing.declared_at = m.reprocrowd.paper_sharing.declared_at.replace(year=2099)
     problem(client.post(f"{P}/deposits/{early.json()['id']}:publish", json={"zenodo_token": "t"}), 409, "paper_sharing_changed")
@@ -262,6 +263,7 @@ def test_local_paper_needs_the_submitters_declaration(client, pkg, tmp_path):
     pv = pv.json()
     desc = pv["metadata"]["description"]
     assert "Paper source:" in desc and "declared permission to share these results" in desc and "confirmed that the file is this paper" in desc
+    assert "copy: accepted manuscript." in desc
     assert pv["metadata"]["related_identifiers"][0]["scheme"] == "doi"
     r = client.post(P + "/deposits", json={"zenodo_token": "t", "creators": ME, "publish": True})
     assert r.status_code == 201, r.text
@@ -322,7 +324,7 @@ def test_doi_check_finds_the_paper(client, tmp_path):
     assert client.post(P + "/metadata", json={}).status_code == 201
     c = client.get(P + "/paper-sharing").json()["check"]
     assert c["status"] == "match" and c["title_found"] and c["authors_found"] == 1 == c["authors_checked"]
-    d = client.put(P + "/paper-sharing", json={"results_permission": True}).json()
+    d = client.put(P + "/paper-sharing", json={"results_permission": True, "version": "version of record"}).json()
     assert d["check"]["status"] == "match" and not d["mismatch_confirmed"]
 
     other = _local_package(client, tmp_path / "b", f"# {WORK['title']}\n\nhttps://doi.org/10.5555/another.1\n\nHead\n", doi)
@@ -415,10 +417,11 @@ def test_a_declaration_records_its_check():
     from pydantic import ValidationError
     from reprocrowd.schemas.manifest import DoiCheck, PaperSharing
 
-    base = {"results_permission": True, "fulltexts": {"f": "sha256:" + "0" * 64}, "doi": "10.1/x", "declared_at": "2026-01-01T00:00:00Z"}
+    base = {"results_permission": True, "fulltexts": {"f": "sha256:" + "0" * 64}, "doi": "10.1/x", "version": "preprint",
+            "declared_at": "2026-01-01T00:00:00Z"}
     c = lambda status, doi="10.1/x": DoiCheck(status=status, doi=doi, doi_in_file="none", title_found=False, authors_found=0,  # noqa: E731
                                               authors_checked=0, fulltexts=["f"])
-    for bad in ({}, {"check": c("match", "10.1/other")}, {"check": c("mismatch")}, {"check": c("match"), "fulltexts": {}},
+    for bad in ({}, {"check": c("match", "10.1/other")}, {"check": c("mismatch")}, {"check": c("match"), "fulltexts": {}}, {"check": c("match"), "version": None},
                 {"check": c("match"), "fulltexts": {"f": "abc"}}):
         with pytest.raises(ValidationError):
             PaperSharing(**{**base, **bad})
@@ -429,7 +432,8 @@ def test_disclosure_claims_only_what_the_submitter_confirmed():
     from reprocrowd.paper_sharing import disclosure
     from reprocrowd.schemas.manifest import DoiCheck, PaperSharing
 
-    base = {"results_permission": True, "fulltexts": {"f": "sha256:" + "0" * 64}, "doi": "10.1/x", "declared_at": "2026-01-01T00:00:00Z"}
+    base = {"results_permission": True, "fulltexts": {"f": "sha256:" + "0" * 64}, "doi": "10.1/x", "version": "preprint",
+            "declared_at": "2026-01-01T00:00:00Z"}
     for status in ("uncertain", "unavailable"):
         c = DoiCheck(status=status, doi="10.1/x", doi_in_file="none", title_found=False, authors_found=0, authors_checked=0, fulltexts=["f"])
         text = disclosure(PaperSharing(**base, check=c))
