@@ -35,6 +35,7 @@ export class CurationStep implements Step {
   private marked = new Set<string>();
   /** The reader view's active card, kept across redraws so an edit doesn't lose your place. */
   private activeCard: string | null = null;
+  private headSize?: ResizeObserver;
 
   constructor(private w: Wizard, private kind: Kind) {
     this.title = kind === "targets" ? "Targets" : "Analysis plan";
@@ -280,6 +281,11 @@ export class CurationStep implements Step {
       cls: [r.entry?.disabled || r.run?.disabled ? "off" : "", r.manual ? "manual" : ""].join(" "),
     }));
     const noun = NOUN[this.kind];
+    // The card list's Prev/Next bar sticks just below the step's sticky header, whose height changes when it wraps.
+    const head = host.closest(".cur-reader")?.querySelector<HTMLElement>(":scope > .card-head");
+    this.headSize?.disconnect();
+    this.headSize = head ? new ResizeObserver(() => (head.parentElement as HTMLElement).style.setProperty("--al-nav-top", `${head.offsetHeight - 10}px`)) : undefined;
+    if (head) this.headSize!.observe(head);
     new AlignedView(host, {
       doc: this.doc,
       meta: this.w.app.meta(),
@@ -606,7 +612,7 @@ export class CurationStep implements Step {
         <p class="hint">Command (configured in the backend): <code class="argv"></code></p><p class="hint availability"></p>
         <div class="form-row"><button type="button" class="show-prompt">Show prompt</button></div>
         <label>Extra instructions <textarea name="instructions" rows="4" placeholder="optional, e.g. only the main analyses"></textarea></label>
-        <p class="hint">The backend builds the prompt from its template, the marked text with ids, and the JSON Schema of the answer. The full prompt and the raw answer are kept with the run (Call details).</p>
+        <p class="hint">The selected provider receives the prompt, including paper text and source IDs. Check <b>Show prompt</b> before sending. You can review the prompt and answer later in Call details.</p>
       </section></div>
       <menu><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Generate</button></menu></form>`);
     const form = dlg.querySelector("form")!;

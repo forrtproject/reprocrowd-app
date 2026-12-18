@@ -40,6 +40,11 @@ export interface AlignedOptions {
 
 const GAP = 8;
 
+/** Whether the last input was a key or a pointer, to tell focus by Tab from focus by a click. */
+let lastInput: "keyboard" | "pointer" = "pointer";
+globalThis.addEventListener?.("keydown", () => (lastInput = "keyboard"), true); // absent where the contract tests load this module
+globalThis.addEventListener?.("pointerdown", () => (lastInput = "pointer"), true);
+
 export class AlignedView {
   private grid!: HTMLElement;
   private side!: HTMLElement;
@@ -173,15 +178,16 @@ export class AlignedView {
       const c = (e.target as HTMLElement).closest<HTMLElement>(".al-card");
       if (!c) return;
       const act = (e.target as HTMLElement).closest<HTMLElement>("[data-act]");
+      // A card's own buttons leave the layout alone: moving the card to its passage would take it out of view.
       if (act && act.tagName !== "INPUT") return this.o.onCard(c.dataset.id!, act.dataset.act!, act);
       if (!act) this.activate(c.dataset.id!, { reveal: true });
     });
     // Keyboard: Tab reaches each card; Enter shows its passage; j/k (or ↓/↑ on a card) step through the cards.
-    // Only keyboard focus moves the layout: on a mouse press, the card would shift before the click lands.
+    // Only focus that follows a key moves the layout. After a pointer press the card would shift before the click lands
+    // (a click on the card itself activates it afterwards), and focus a closing dialog hands back isn't a choice either.
     this.side.addEventListener("focusin", (e) => {
-      const t = e.target as HTMLElement;
-      const c = t.closest<HTMLElement>(".al-card");
-      if (c && c.closest(".al-cards") && t.matches(":focus-visible")) this.activate(c.dataset.id!);
+      const c = (e.target as HTMLElement).closest<HTMLElement>(".al-card");
+      if (c && c.closest(".al-cards") && lastInput === "keyboard") this.activate(c.dataset.id!);
     });
     this.root.addEventListener("keydown", (e) => {
       const t = e.target as HTMLElement;
