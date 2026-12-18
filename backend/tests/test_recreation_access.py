@@ -8,6 +8,7 @@ import pytest
 
 from reprocrowd import sandbox
 from reprocrowd.config import AgentProfile, LlmProfile, settings
+from reprocrowd.errors import ApiError
 from test_api import problem
 from test_jobs import ready_package, wait
 
@@ -161,6 +162,70 @@ def test_registered_author_package_blocks_unconfined_agent(client, pkg, monkeypa
     assert client.post(f"/v1/packages/{other}/inputs", json={"path": str(source)}).is_success
     monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "test"))
     problem(client.post(url + "/jobs", json={"type": "codegen"}), 409, "isolation_unavailable")
+
+
+def _unconfined(monkeypatch):
+    monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "test"))
+
+
+def _example(tmp_path):
+    import shutil
+    from pathlib import Path
+
+    from reprocrowd.package import Registry
+
+    source = Path(__file__).resolve().parents[2] / "resources/examples/geers-lassiter-2003"
+    root = shutil.copytree(source, tmp_path / "example", ignore=shutil.ignore_patterns("example.json"))
+    return Registry().create(root, None, adopt=True), root
+
+
+def test_a_registered_example_doesnt_block_an_unconfined_run(client, pkg, monkeypatch, tmp_path):
+    """#115/#126: without an OS sandbox, a project holding only the selected data of its own Track B run (the bundled
+    example) exposes nothing more than this run may see, so it no longer blocks; one holding anything else does."""
+    from reprocrowd import recreation
+    from reprocrowd.package import Registry
+
+    ready_package(client, pkg)
+    _example(tmp_path)
+    _unconfined(monkeypatch)
+    package = Registry().get(pkg)
+    assert recreation.access(package).backend == "data_only"
+    _, root = _example(tmp_path / "second")
+    (root / "inputs/analysis.R").write_text("original analysis")  # an author script, even unregistered
+    with pytest.raises(ApiError) as refused:
+        recreation.access(package)
+    assert refused.value.code == "isolation_unavailable" and str(root) in refused.value.message
+    assert refused.value.details["projects"][0]["reason"].startswith("holds inputs Track B wouldn't use")
+    (root / "inputs/analysis.R").unlink()
+    (root / "original.R").write_text("original analysis")  # beside the inputs
+    with pytest.raises(ApiError) as refused:
+        recreation.access(package)
+    assert refused.value.details["projects"][0]["reason"] == "holds files ReproCrowd doesn't track"
+    (root / "original.R").unlink()
+    assert recreation.access(package).backend == "data_only"
+    (root / "archive").mkdir(exist_ok=True)
+    (root / "archive/old.zip").write_bytes(b"PK")
+    with pytest.raises(ApiError):
+        recreation.access(package)
+
+
+def test_a_nested_or_unreadable_project_blocks_an_unconfined_run(client, pkg, monkeypatch, tmp_path):
+    from reprocrowd import recreation
+    from reprocrowd.package import Registry
+
+    root = ready_package(client, pkg)
+    _unconfined(monkeypatch)
+    package = Registry().get(pkg)
+    nested = Registry().create(root / "notes", None)
+    with pytest.raises(ApiError) as refused:
+        recreation.access(package)
+    assert refused.value.details["projects"] == [{"path": str(nested.root), "reason": "is nested with this project"}]
+    Registry().remove(nested.id)
+    _, other = _example(tmp_path)
+    (other / "datapackage.json").write_text("{")
+    with pytest.raises(ApiError) as refused:
+        recreation.access(package)
+    assert refused.value.details["projects"][0]["reason"] == "can't be checked"
 
 
 def test_bundled_example_contains_only_independent_inputs(client, tmp_path):

@@ -13,7 +13,7 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import gitrepo, sandbox
+from . import files, gitrepo, sandbox
 from .errors import conflict
 from .inputs import DATA_EXT, guess_role
 from .package import Package, Registry
@@ -149,6 +149,42 @@ def _paper_siblings(root: Path) -> list[Path]:
     return [f.resolve() for f in folders if f is not None and f.is_dir() and f.resolve() != root]
 
 
+def _holds_more_than_selected_inputs(pkg: Package, folder: Path, visible: set[Path]) -> bool:
+    """Without a filesystem mask: could this project hold material Track B must not see? Inputs it wouldn't use, archived
+    material, or earlier versions of its inputs in its history. Never inferred from archive member names or manifests."""
+    for p in folder.rglob("*"):
+        if p.is_symlink() or (p.is_file() and (p.stat().st_nlink != 1 or p not in visible)):
+            return True
+    if any((pkg.root / "archive").glob("*")):
+        return True
+    return (pkg.root / ".git").exists() and not gitrepo.only_current_inputs(pkg, visible)
+
+
+def _blocks_unconfined(other: Package, current: Path) -> str | None:
+    """Why another registered project keeps an unconfined Track B run from starting, or None if it holds nothing more than
+    the selected data a Track B run of its own could use (the same test this project passes)."""
+    try:
+        root = other.root.resolve()
+        if root.is_relative_to(current) or current.is_relative_to(root):
+            return "is nested with this project"
+        m = other.load()
+        if m.reprocrowd.track == "original_code":
+            return "holds authors' code (Track A)"
+        if _paper_siblings(root):
+            return "is part of a paper folder"
+        folder = root / "inputs"
+        visible = {other.path(r.path) for r in m.by_kind("input") if selected(other, r)}
+        if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+            return "has an unusual inputs folder"
+        if _holds_more_than_selected_inputs(other, folder, visible):
+            return "holds inputs Track B wouldn't use, archived material or earlier input versions"
+        if files.untracked(other, m):  # an author script dropped beside the inputs, say
+            return "holds files ReproCrowd doesn't track"
+    except Exception:  # unreadable: assume the worst
+        return "can't be checked"
+    return None
+
+
 def access(pkg: Package) -> Access:
     m = pkg.load()
     if m.reprocrowd.track == "original_code":
@@ -189,15 +225,19 @@ def access(pkg: Package) -> Access:
             if not any(path.is_relative_to(parent) for parent in hidden):
                 hidden.append(path)
         return Access(cap.backend, allowed, hidden)
-    # Without a filesystem mask, never infer safe contents from archive
-    # member names or a sibling project's manifest.
-    if any((root / "archive").glob("*")):
-        excluded = True
-    if (root / ".git").exists() and not excluded:
-        excluded = not gitrepo.only_current_inputs(pkg, visible)
-    if siblings or any(other.root.resolve() != root and other.root.is_dir() for other in Registry().list()):
-        raise conflict("isolation_unavailable", "Other registered projects, or the other track of this paper folder, cannot be isolated. "
-                       "Enable the OS sandbox.")
+    # Without a filesystem mask, never infer safe contents from archive member names.
+    excluded = excluded or _holds_more_than_selected_inputs(pkg, folder, visible)
+    if siblings:
+        raise conflict("isolation_unavailable", "The other track of this paper folder cannot be isolated. Enable the OS sandbox.")
+    # Another registered project is readable too. One holding only the selected data of its own Track B (an example, say)
+    # exposes nothing a Track B run may not see; any other one stops the run.
+    blocking = [(other, why) for other in Registry().list()
+                if other.root.resolve() != root and other.root.is_dir() and (why := _blocks_unconfined(other, root))]
+    if blocking:
+        names = "; ".join(f"{other.root} {why}" for other, why in blocking[:5])
+        raise conflict("isolation_unavailable", f"Other registered projects cannot be isolated without an OS sandbox: {names}. "
+                       "Enable the OS sandbox, or unregister those projects (rc package rm; their files stay).",
+                       {"projects": [{"path": str(other.root), "reason": why} for other, why in blocking]})
     if excluded:
         raise conflict("isolation_unavailable", "Track B cannot isolate excluded files on this system. "
                        "Use a fresh project with only the paper and data, or enable the OS sandbox.")
