@@ -204,6 +204,43 @@ def metadata_show(pkg: str):
     out(call("GET", f"/packages/{pkg}/metadata"))
 
 
+@meta.command("search")
+def metadata_search(title: str = typer.Option(..., "--title", help="sent to OpenAlex"),
+                    year: Optional[int] = typer.Option(None, "--year", help="sent to OpenAlex"),
+                    author: Optional[str] = typer.Option(None, "--author", help="not sent; only ranks the results")):
+    """Look for a paper's DOI by its title (only the title and year are sent to OpenAlex). Use one with `metadata fetch --id DOI --overwrite`."""
+    out(call("POST", "/works:search", {"title": title, "year": year, "author": author}))
+
+
+sharing_cli = typer.Typer(help="Publishing a reproduction made from your own copy of the paper (a local file).", no_args_is_help=True)
+app.add_typer(sharing_cli, name="sharing")
+
+
+@sharing_cli.command("show")
+def sharing_show(pkg: str):
+    """Whether publishing needs a declaration, the file's check against its DOI, and the declaration."""
+    out(call("GET", f"/packages/{pkg}/paper-sharing"))
+
+
+@sharing_cli.command("declare")
+def sharing_declare(pkg: str,
+                    permission: bool = typer.Option(False, "--permission", help="I have permission to share this reproduction's results"),
+                    confirm_mismatch: bool = typer.Option(False, "--confirm-mismatch", help="the file is the DOI's paper although the check disagrees"),
+                    title: Optional[str] = typer.Option(None, "--title", help="no DOI: the paper's title"),
+                    version: Optional[str] = typer.Option(None, "--version", help="no DOI: which version the file is (e.g. accepted manuscript)"),
+                    author: Optional[list[str]] = typer.Option(None, "--author", help="no DOI: an author (repeatable)"),
+                    year: Optional[int] = typer.Option(None, "--year"), venue: Optional[str] = typer.Option(None, "--venue"),
+                    url: Optional[str] = typer.Option(None, "--url", help="no DOI: where the paper is available")):
+    """Declare that the reproduction's results may be shared (not the paper file, which is never uploaded)."""
+    source = {"title": title, "version": version, "authors": author or [], "year": year, "venue": venue, "url": url} if title or version else None
+    out(call("PUT", f"/packages/{pkg}/paper-sharing", {"results_permission": permission, "mismatch_confirmed": confirm_mismatch, "source": source}))
+
+
+@sharing_cli.command("withdraw")
+def sharing_withdraw(pkg: str):
+    call("DELETE", f"/packages/{pkg}/paper-sharing")
+
+
 # ---------- full texts ----------
 
 ft = typer.Typer(help="Full-text files.", no_args_is_help=True)

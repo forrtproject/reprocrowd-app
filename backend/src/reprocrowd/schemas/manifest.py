@@ -318,6 +318,55 @@ class GithubPilot(Model):
     checked_at: datetime | None = Field(default=None, description="when the pilots repository was last asked about this run")
 
 
+class DoiCheck(Model):
+    """How the paper file a reproduction was made from compares with its DOI's OpenAlex record (#76): the DOI the file
+    names, the title and the authors' family names in its opening text. A check, not proof: the submitter confirms."""
+
+    status: Literal["match", "uncertain", "mismatch", "unavailable"] = Field(
+        description="match: the file names the DOI, or shows the title and an author and no other DOI; mismatch: it names another DOI "
+                    "and not this one (perhaps another version, such as a preprint), or shows neither the title nor any author; uncertain: in between; unavailable: the file's text couldn't be read")
+    doi: str
+    doi_in_file: Literal["same", "other", "none"] = Field(description="the DOI in the file's metadata or opening text")
+    other_doi: str | None = None
+    title_found: bool
+    authors_found: int = Field(ge=0)
+    authors_checked: int = Field(ge=0, description="family names of up to the first ten authors")
+    fulltexts: list[str] = Field(description="the local full texts checked")
+
+
+class PaperSource(Model):
+    """A paper that has no DOI, as the submitter identified and confirmed it. No DOI is made up for it."""
+
+    title: str = Field(min_length=1, max_length=1000)
+    authors: list[str] = Field(default_factory=list, max_length=200)
+    year: int | None = Field(default=None, ge=1000, le=9999)
+    venue: str | None = Field(default=None, max_length=500)
+    url: str | None = Field(default=None, pattern=r"^https?://\S+$", max_length=2000, description="where the paper is available")
+    version: str = Field(min_length=1, max_length=200, description="which version the file is, in the submitter's words "
+                                                                   "(e.g. version of record, accepted manuscript)")
+
+
+class PaperSharing(Model):
+    """The submitter's declaration for a reproduction made from their own copy of the paper (a local file, #131): they
+    have permission to share its results. It covers the results only: the paper file is never uploaded, and the inputs
+    follow their own licences. Bound to the full texts and the DOI it was made for; a change makes it out of date."""
+
+    results_permission: Literal[True] = Field(description="the submitter declared permission to share the reproduction's results")
+    fulltexts: dict[str, str] = Field(description="local full text name → its hash when declared")
+    doi: str | None = Field(default=None, description="the DOI the file was checked against; null: identified by source instead")
+    check: DoiCheck | None = Field(default=None, description="the DOI check at the time of the declaration")
+    mismatch_confirmed: bool = Field(default=False, description="the submitter confirmed the file is the DOI's paper although the check "
+                                                                "found a mismatch")
+    source: PaperSource | None = None
+    declared_at: datetime
+
+    @model_validator(mode="after")
+    def _identified(self):
+        if (self.doi is None) == (self.source is None):
+            raise ValueError("a declaration names either the DOI or the paper's source")
+        return self
+
+
 class PackageMeta(Model):
     track: Literal["recreation", "original_code"] | None = Field(default=None, description="None: older package with unspecified workflow; recreation is not certified blinding")
     version: Literal["1.0"] = "1.0"
@@ -335,6 +384,8 @@ class PackageMeta(Model):
     reproduction_id: str | None = Field(default=None, pattern=r"^repro-[0-9a-f]{10}$",
                                         description="identity of this reproduction on pilot destinations (one GitHub issue); set on the first pilot submission")
     pilots: list[GithubPilot] = Field(default_factory=list, description="GitHub pilot submissions, one per run key")
+    paper_sharing: PaperSharing | None = Field(default=None, description="for a paper from a local file: the submitter's declaration "
+                                               "that its results may be shared (needed to publish)")
 
 
 class Manifest(Model):

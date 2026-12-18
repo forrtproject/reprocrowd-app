@@ -117,6 +117,19 @@ export const JATS_ONLY = "Starting from a DOI requires JATS XML full text from E
 export interface Work { doi: string; title: string | null; authors: string[]; year: number | null; venue: string | null; license: string | null; open_access: boolean | null }
 export interface ZenodoRecord { id: number | string | null; doi: string | null; title: string | null; creators: string[]; published: string | null; url: string }
 export interface ZenodoAccount { sandbox: boolean; hasToken: boolean; creator: Creator; community: string }
+export interface WorkCandidate { doi: string; title: string | null; year: number | null; authors: string[]; venue: string | null; score: number }
+export interface DoiCheck {
+  status: "match" | "uncertain" | "mismatch" | "unavailable";
+  doi: string; doi_in_file: "same" | "other" | "none"; other_doi: string | null;
+  title_found: boolean; authors_found: number; authors_checked: number; fulltexts: string[];
+}
+export interface PaperSource { title: string; authors: string[]; year: number | null; venue: string | null; url: string | null; version: string }
+/** For a paper from a local file: the declaration publishing needs (#131), and the file's check against its DOI (#76). */
+export interface PaperSharingStatus {
+  required: boolean; fulltexts: string[]; doi: string | null; metadata: boolean; check: DoiCheck | null;
+  declaration: { results_permission: true; doi: string | null; check: DoiCheck | null; mismatch_confirmed: boolean; source: PaperSource | null; declared_at: string } | null;
+  current: boolean; stale_reason: string | null;
+}
 export interface DepositPreview {
   metadata: Record<string, any>;
   contents: {
@@ -216,6 +229,7 @@ export const host = {
   openExample: (id: string) => call<string>("openExample", id),
   packageDeposits: (id: string) => call<ZenodoDeposit[]>("packageDeposits", id),
   lookupDoi: (doi: string) => call<Work>("lookupDoi", doi),
+  searchWorks: (opts: { title: string; year?: number; author?: string }) => call<WorkCandidate[]>("searchWorks", opts),
   zenodoRecords: (doi: string) => call<ZenodoRecord[]>("zenodoRecords", doi),
   pilotRecords: (doi: string) => call<PilotRecord[]>("pilotRecords", doi),
   suggestFolder: (name: string) => call<string>("suggestFolder", name),

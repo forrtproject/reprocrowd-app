@@ -15,7 +15,7 @@ from ..schemas.descriptive import Descriptive
 from ..schemas.interpretation import Interpretation
 from ..schemas.manifest import DocumentRole
 from ..schemas.jobs import Job, TodoStatus
-from ..schemas.manifest import Resource, Role, Submitter, ZenodoCreator
+from ..schemas.manifest import DoiCheck, PaperSharing, PaperSource, Resource, Role, Submitter, ZenodoCreator
 from ..schemas.original_code import SHA256, ClaimStatus, ExtractionMapping, LineEdit, OriginalCodeSpec, PackageStatus, PatchCategory
 
 
@@ -766,6 +766,38 @@ class DepositCreate(DepositOptions, ZenodoAuth):
     sandbox: bool | None = Field(default=None, description="deposit to Zenodo's sandbox; default from the config")
     publish: bool = Field(default=False, description="publish at once (registers the DOI; the record can't be deleted afterwards). "
                                                      "Default: leave a draft to look at on Zenodo first")
+
+
+class PaperSharingStatus(BaseModel):
+    required: bool = Field(description="the paper's text came from a local file, so publishing needs a declaration")
+    fulltexts: list[str] = Field(description="the local full texts")
+    doi: str | None
+    metadata: bool = Field(description="the OpenAlex record of the DOI has been fetched (the check needs it)")
+    check: DoiCheck | None = Field(description="the file compared with the DOI's record, now")
+    declaration: PaperSharing | None
+    current: bool = Field(description="the declaration is for the current full texts and DOI")
+    stale_reason: str | None = None
+
+
+class PaperSharingDeclare(Req):
+    results_permission: bool = Field(description="I have permission to share this reproduction's results (must be true)")
+    mismatch_confirmed: bool = Field(default=False, description="the file is the DOI's paper although the check found a mismatch")
+    source: PaperSource | None = Field(default=None, description="only for a paper without a DOI: what it is and which version the file is")
+
+
+class WorkSearch(Req):
+    title: str = Field(min_length=1, max_length=1000, description="sent to OpenAlex")
+    year: int | None = Field(default=None, ge=1000, le=9999, description="sent to OpenAlex as a filter")
+    author: str | None = Field(default=None, max_length=300, description="not sent: only ranks the results")
+
+
+class WorkCandidate(BaseModel):
+    doi: str
+    title: str | None
+    year: int | None
+    authors: list[str]
+    venue: str | None
+    score: float = Field(description="how well the title (and author) agree, 0–1.2")
 
 
 class DepositPublish(ZenodoAuth):

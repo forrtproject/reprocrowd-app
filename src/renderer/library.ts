@@ -13,10 +13,10 @@ import type { DoclingStatus } from "./api";
 import sticker from "../../resources/hex-sticker.gif";
 
 const STEPS: [string, string][] = [
-  ["Choose an article", "Start from a DOI (fetches metadata and JATS XML from Europe PMC or PLOS) or a local PDF, DOCX, or Markdown file. Pick either Recreation or Original code."],
+  ["Choose an article", "Start from a DOI (fetches metadata and JATS XML from Europe PMC or PLOS) or a local PDF, DOCX, or Markdown file (published only with your declaration that you may share the results). Pick either Recreation or Original code."],
   ["Run the check", "Extract reported results, then either run the authors' scripts in an OS sandbox where available or rebuild the analysis with a coding agent, and compare outputs."],
-  ["Review the report", "Inspect every target, its provenance, and any caveats or repairs in report.html. Zenodo lists your name and, if supplied, your ORCID."],
-  ["Share the reproduction", "For published DOI papers, submit a public pilot on GitHub for feedback or deposit the reproduction package on Zenodo."],
+  ["Review the report", "Inspect every target, its provenance, and any caveats or repairs in report.html. Publishing on Zenodo names you, with your ORCID iD, as the responsible submitter."],
+  ["Share the reproduction", "Submit a public pilot on GitHub for feedback, or deposit the reproduction package on Zenodo. A paper from a local file needs your declaration first; GitHub pilots need its DOI."],
 ];
 
 export const openPackage = (id: string) => {
@@ -728,7 +728,7 @@ function newFileDialog(initial?: { doi?: string; track?: PackageTrack }) {
   const dlg = modal("dlg-new", `<form method="dialog">
     <h3>New from file</h3>
     <p class="hint">Extract text from a local PDF, DOCX, or Markdown file (no JATS XML required).</p>
-    <p class="warn-soft small">You can’t submit a local-file reproduction to Zenodo or GitHub pilots. A DOI lets the app fetch metadata from OpenAlex. If you use AI features, your provider may receive paper text and other project material.</p>
+    <p class="hint small">Add the paper's DOI if it has one: it fetches the bibliographic metadata from OpenAlex, is checked against the file, and links a published reproduction to the paper. To publish the reproduction later (Zenodo, GitHub pilots), you declare that you may share its results; the paper file itself is never uploaded. If you use AI features, your provider may receive paper text and other project material.</p>
     <label>Paper file <span class="row"><input name="file" placeholder="paper.pdf, paper.docx, or paper.md" spellcheck="false" /><button type="button" id="nf-file">Choose…</button></span></label>
     <label>Paper DOI <span class="muted">(optional; auto-detected when present)</span> <span class="row"><input name="doi" placeholder="10.1371/journal.pbio.1002106 or https://doi.org/…" spellcheck="false" /><button type="button" id="nf-lookup">Look up</button></span></label>
     <p id="nf-doi-note" class="hint" hidden></p>

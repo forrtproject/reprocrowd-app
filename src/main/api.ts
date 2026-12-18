@@ -393,6 +393,9 @@ export function makeApi(wc: WebContents) {
     },
     packageDeposits: async (id: string) => get<any[]>(`/v1/packages/${enc(id)}/deposits`),
     lookupDoi,
+    /** Works in OpenAlex that may be a paper without a known DOI: only the title and year are sent (the author only ranks). */
+    searchWorks: async (opts: { title: string; year?: number; author?: string }) =>
+      post("/v1/works:search", { title: String(opts.title), ...(opts.year ? { year: Number(opts.year) } : {}), ...(opts.author ? { author: String(opts.author) } : {}) }, 30_000),
     jatsAvailability: async (doi: string) => get<any>("/v1/jats", { doi }, 60_000),
     /** Whether a local PDF will be converted with Docling (tables keep their structure) or read as plain text, and
      * the state of the app's own Docling install (made on request: installDocling). */

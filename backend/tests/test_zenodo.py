@@ -6,7 +6,7 @@ import httpx
 import respx
 
 from test_api import WORK, mock_openalex, problem
-from test_submit import ready
+from test_submit import as_retrieved, ready
 
 Z = "http://zenodo.test"
 SB = "http://sandbox.zenodo.test"
@@ -37,16 +37,10 @@ def mock_zenodo(server=Z, dep_id=101):
 
 
 def ready_published(client, pkg):
-    """A package ready to deposit: as ``ready``, with its full text retrieved for the DOI (as the app fetches the JATS
-    XML from Europe PMC) rather than added from a local file, which Zenodo deposits refuse."""
-    from reprocrowd.package import Registry
-    from reprocrowd.schemas.manifest import UrlOrigin
-
+    """A package ready to deposit: as ``ready``, with its full text retrieved for the DOI rather than added from a local
+    file, which deposits take only with the submitter's declaration."""
     ready(client, pkg)
-    with Registry().get(pkg).edit() as m:
-        for r in m.by_kind("fulltext"):
-            r.reprocrowd.origin = UrlOrigin(url=f"https://www.ebi.ac.uk/europepmc/{r.name}", candidate="c1", label="Europe PMC")
-    assert client.put(f"/v1/packages/{pkg}/archive").status_code == 200  # replaces the one ready() made
+    as_retrieved(client, pkg)
 
 
 def uploaded_zip(route) -> zipfile.ZipFile:
@@ -216,9 +210,10 @@ def test_zenodo_service(client):
 
 
 @respx.mock
-def test_local_paper_is_not_deposited(client, pkg, tmp_path):
+def test_local_paper_needs_the_submitters_declaration(client, pkg, tmp_path):
     """A package whose paper text came from the user's disk (New from file, an upload, or a conversion of such a file)
-    may be unpublished research: it can't be deposited, whatever DOI it has."""
+    is published only with the submitter's declaration that its results may be shared (#131), after the file is
+    checked against the DOI (#76). The declaration is bound to the text and the DOI."""
     from reprocrowd.package import Registry
     from reprocrowd.schemas.manifest import ConvertedOrigin, UrlOrigin
 
@@ -226,31 +221,144 @@ def test_local_paper_is_not_deposited(client, pkg, tmp_path):
 
     mock_openalex()
     P = f"/v1/packages/{pkg}"
-    ready(client, pkg)  # ft-paper-tei added from a local file, though the package has a DOI
+    ready(client, pkg)  # ft-paper-tei added from a local file; the package has a DOI and its OpenAlex record
     z = mock_zenodo()
-    body = problem(client.post(P + "/deposits:preview", json={}), 409, "local_paper_text")
-    assert body["fulltexts"] == ["ft-paper-tei"]
-    problem(client.post(P + "/deposits", json={"zenodo_token": "t", "creators": ME}), 409, "local_paper_text")
+    body = problem(client.post(P + "/deposits:preview", json={}), 409, "paper_sharing_undeclared")
+    assert body["fulltexts"] == ["ft-paper-tei"] and "never uploaded" in body["detail"]
+    problem(client.post(P + "/deposits", json={"zenodo_token": "t", "creators": ME}), 409, "paper_sharing_undeclared")
     assert not z["create"].called
+
+    st = client.get(P + "/paper-sharing").json()
+    assert st["required"] and st["check"] is None and not st["metadata"]  # checked against the stored OpenAlex record
+    problem(client.put(P + "/paper-sharing", json={"results_permission": True}), 409, "openalex_record_missing")
+    assert client.post(P + "/metadata", json={}).status_code == 201
+    assert client.put(P + "/archive").status_code == 200  # the package's metadata changed
+    st = client.get(P + "/paper-sharing").json()
+    assert st["required"] and st["doi"] == "10.1371/journal.pbio.1002106" and st["declaration"] is None and not st["current"]
+    # the fixture's title ("A Test Paper") isn't the DOI's, and no author is named: a mismatch
+    assert st["check"]["status"] == "mismatch" and not st["check"]["title_found"] and st["check"]["doi_in_file"] == "none"
+    problem(client.put(P + "/paper-sharing", json={"results_permission": False}), 422, "results_permission_missing")
+    assert problem(client.put(P + "/paper-sharing", json={"results_permission": True}), 409, "paper_doi_mismatch")["check"]["status"] == "mismatch"
+    problem(client.put(P + "/paper-sharing", json={"results_permission": True, "source": {"title": "T", "version": "v"}}), 422, "paper_source_with_doi")
+    d = client.put(P + "/paper-sharing", json={"results_permission": True, "mismatch_confirmed": True})
+    assert d.status_code == 200, d.text
+    assert d.json()["mismatch_confirmed"] and d.json()["doi"] == "10.1371/journal.pbio.1002106"
+    assert client.get(P + "/paper-sharing").json()["current"]
+
+    pv = client.post(P + "/deposits:preview", json={"creators": ME})
+    assert pv.status_code == 200, pv.text
+    pv = pv.json()
+    desc = pv["metadata"]["description"]
+    assert "Paper source:" in desc and "declared permission to share these results" in desc and "confirmed that the file is this paper" in desc
+    assert pv["metadata"]["related_identifiers"][0]["scheme"] == "doi"
+    r = client.post(P + "/deposits", json={"zenodo_token": "t", "creators": ME, "publish": True})
+    assert r.status_code == 201, r.text
+    names = uploaded_zip(z["upload"]).namelist()
+    assert not {x["path"] for x in client.get(P + "/manifest").json()["resources"] if x["name"] == "ft-paper-tei"} & set(names)  # never the paper file
+
+    # changed text: the declaration is out of date
+    with Registry().get(pkg).edit() as m:
+        m.get("ft-paper-tei").hash = "sha256:" + "0" * 64
+    assert "text changed" in problem(client.post(P + "/deposits:preview", json={}), 409, "paper_sharing_stale")["detail"]
+    assert client.get(P + "/paper-sharing").json()["stale_reason"]
+    assert client.delete(P + "/paper-sharing").status_code == 204
 
     # a conversion of a local PDF is local too
     with Registry().get(pkg).edit() as m:
         m.get("ft-paper-tei").reprocrowd.origin = ConvertedOrigin(source="ft-paper-pdf", converter="grobid")
-    assert problem(client.post(P + "/deposits:preview", json={}), 409, "local_paper_text")["fulltexts"] == ["ft-paper-tei"]  # source gone
+    assert problem(client.post(P + "/deposits:preview", json={}), 409, "paper_sharing_undeclared")["fulltexts"] == ["ft-paper-tei"]  # source gone
     with Registry().get(pkg).edit() as m:
         m.get("ft-paper-tei").reprocrowd.origin = UrlOrigin(url="https://example.org/paper.tei.xml", candidate="c1", label="OpenAlex")
     assert client.post(P + "/fulltexts", json={"path": str(FIXTURES / "paper.pdf")}).status_code == 201
     with Registry().get(pkg).edit() as m:
         m.get("ft-paper-tei").reprocrowd.origin = ConvertedOrigin(source="ft-paper-pdf", converter="grobid")
-    assert sorted(problem(client.post(P + "/deposits:preview", json={}), 409, "local_paper_text")["fulltexts"]) == ["ft-paper-pdf", "ft-paper-tei"]
+    assert sorted(problem(client.post(P + "/deposits:preview", json={}), 409, "paper_sharing_undeclared")["fulltexts"]) == ["ft-paper-pdf", "ft-paper-tei"]
+    # a full text retrieved for the DOI needs no declaration
+    with Registry().get(pkg).edit() as m:
+        m.resources = [x for x in m.resources if x.name != "ft-paper-pdf"]
+        m.get("ft-paper-tei").reprocrowd.origin = UrlOrigin(url="https://example.org/paper.tei.xml", candidate="c1", label="OpenAlex")
+    problem(client.put(P + "/paper-sharing", json={"results_permission": True}), 409, "paper_not_local")
 
-    # a package without a DOI (New from file) is refused for its local text, not just for the missing DOI
-    r = client.post("/v1/packages", json={"path": str(tmp_path / "local")})
+
+def _local_package(client, tmp_path, text, doi=None):
+    r = client.post("/v1/packages", json={"path": str(tmp_path / "local"), **({"identifier": doi} if doi else {})})
     local = r.json()["id"]
     md = tmp_path / "paper.md"
-    md.write_text("# A paper\n\n## Methods\n\nWe ran a test.\n", encoding="utf-8")
+    md.write_text(text, encoding="utf-8")
     assert client.post(f"/v1/packages/{local}/fulltexts", json={"path": str(md)}).status_code == 201
-    problem(client.post(f"/v1/packages/{local}/deposits:preview", json={}), 409, "local_paper_text")
+    return local
+
+
+@respx.mock
+def test_doi_check_finds_the_paper(client, tmp_path):
+    """#76: the DOI the file names, or the title and an author, make a match; another DOI is a mismatch."""
+    from test_api import WORK
+
+    mock_openalex()
+    doi = "10.1371/journal.pbio.1002106"
+    local = _local_package(client, tmp_path, f"# {WORK['title']}\n\nMegan L. Head, Luke Holman\n\n## Methods\n\nWe ran a test.\n", doi)
+    P = f"/v1/packages/{local}"
+    problem(client.put(P + "/paper-sharing", json={"results_permission": True}), 409, "openalex_record_missing")
+    assert client.post(P + "/metadata", json={}).status_code == 201
+    c = client.get(P + "/paper-sharing").json()["check"]
+    assert c["status"] == "match" and c["title_found"] and c["authors_found"] == 1 == c["authors_checked"]
+    d = client.put(P + "/paper-sharing", json={"results_permission": True}).json()
+    assert d["check"]["status"] == "match" and not d["mismatch_confirmed"]
+
+    other = _local_package(client, tmp_path / "b", f"# {WORK['title']}\n\nhttps://doi.org/10.5555/another.1\n\nHead\n", doi)
+    assert client.post(f"/v1/packages/{other}/metadata", json={}).status_code == 201
+    c = client.get(f"/v1/packages/{other}/paper-sharing").json()["check"]
+    assert c["status"] == "mismatch" and c["doi_in_file"] == "other" and c["other_doi"] == "10.5555/another.1"
+    assert "names the DOI 10.5555/another.1" in problem(client.put(f"/v1/packages/{other}/paper-sharing", json={"results_permission": True}),
+                                                       409, "paper_doi_mismatch")["detail"]
+
+
+@respx.mock
+def test_paper_without_a_doi_goes_to_zenodo_by_its_source(client, pkg):
+    """A paper with no DOI is identified by the source the submitter confirms; no DOI is made up. Destinations that
+    identify papers by DOI (pilots, the package database) refuse it with that reason."""
+    from reprocrowd.package import Registry
+
+    mock_openalex()
+    P = f"/v1/packages/{pkg}"
+    ready(client, pkg)
+    with Registry().get(pkg).edit() as m:  # as a package made with New from file and no DOI
+        m.reprocrowd.identifier = None
+        m.reprocrowd.identifiers = {}
+    assert client.put(P + "/archive").status_code == 200
+    assert client.get(P + "/paper-sharing").json()["check"] is None
+    assert "lookup by title" in problem(client.put(P + "/paper-sharing", json={"results_permission": True}), 422, "paper_source_missing")["detail"]
+    problem(client.put(P + "/paper-sharing", json={"results_permission": True, "source": {"title": "A Test Paper"}}), 422, "request_invalid")
+    src = {"title": "A Test Paper", "authors": ["Roe, R"], "year": 2019, "venue": "Proc. Testing", "url": "https://example.org/proc/12",
+           "version": "published conference version"}
+    d = client.put(P + "/paper-sharing", json={"results_permission": True, "source": src})
+    assert d.status_code == 200, d.text and d.json()["doi"] is None
+    pv = client.post(P + "/deposits:preview", json={"creators": ME}).json()
+    md = pv["metadata"]
+    assert md["title"] == "Computational reproduction of: A Test Paper" and "doi.org" not in md["description"]
+    assert md["related_identifiers"] == [{"identifier": "https://example.org/proc/12", "relation": "reviews", "resource_type": "publication-article", "scheme": "url"}]
+    assert "has no DOI" in md["description"] and "published conference version" in md["description"]
+    assert "pilots identify a paper by its DOI" in problem(client.post(P + "/pilots:preview", json={}), 409, "no_doi")["detail"]
+    assert "package database identify" in problem(client.post(P + "/submissions", json={}), 409, "no_doi")["detail"]
+
+
+@respx.mock
+def test_work_search_sends_only_the_title_and_year(client):
+    seen = []
+
+    def answer(request):
+        seen.append(dict(request.url.params))
+        return httpx.Response(200, json={"results": [
+            {"doi": "https://doi.org/10.1/x", "title": "Another paper", "publication_year": 2019, "authorships": []},
+            {"doi": "https://doi.org/10.1/y", "title": "A Test Paper on things", "publication_year": 2019,
+             "authorships": [{"author": {"display_name": "R. Roe"}}]},
+            {"doi": None, "title": "A Test Paper", "authorships": []}]})
+    respx.get(url__regex=r"https://api\.openalex\.org/works\?.*").mock(side_effect=answer)
+    problem(client.post("/v1/works:search", json={"title": "short"}), 422, "title_too_short")
+    r = client.post("/v1/works:search", json={"title": "A Test Paper on things", "year": 2019, "author": "Roe"}).json()
+    assert [w["doi"] for w in r] == ["10.1/y", "10.1/x"]  # works without a DOI are left out
+    assert seen[0]["search"] == "A Test Paper on things" and seen[0]["filter"] == "publication_year:2019"
+    assert "Roe" not in str(seen[0])
 
 
 def test_file_flags(tmp_path):
