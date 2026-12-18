@@ -1100,6 +1100,15 @@ def test_warning_threshold_setting(tmp_path):
     cfg = tmp_path / "config.toml"
     cfg.write_text("[downloads]\nwarn_download_mb = 5\n")
     assert load_settings(cfg).warn_download_mb == 5
+    cfg.write_text("[downloads]\nwarn_download_mb = 0\n")  # 0: no warning
+    assert load_settings(cfg).warn_download_mb == 0
+    cfg.write_text("[downloads]\nwarn_download_mb = -1\n")
+    with pytest.raises(Exception):
+        load_settings(cfg)
+
+
+def test_size_from_metadata():
+    assert [acquire._bytes(v) for v in (12, "12", 0, None, "", -3, True, float("inf"), "x")] == [12, 12, 0, None, None, None, None, None, None]
 
 @respx.mock
 def test_github_percent_encoded_subtree(tmp_path):

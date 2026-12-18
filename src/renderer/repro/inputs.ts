@@ -137,19 +137,20 @@ function fetchDialog(p: AcquirePreview): Promise<FetchChoice | null> {
         el.innerHTML = el.hidden ? "" : savedNote(f, as);
       });
       const bytes = on.reduce((n, c) => n + Number(c.dataset.size), 0);
-      dlg.querySelector("#rp-fetch-sum")!.textContent = `Selected: ${on.length} of ${fresh.length}${present ? " new" : ""} ${fresh.length === 1 ? "file" : "files"}, ${sizeText(bytes)}`;
       const sel = dlg.querySelector<HTMLButtonElement>('button[value="selected"]');
       if (sel) sel.disabled = !on.length;
       const every = dlg.querySelector<HTMLInputElement>("#rp-fetch-every");
       if (every) { every.checked = on.length === fresh.length; every.indeterminate = !every.checked && on.length > 0; }
       boxes().forEach((c) => { c.parentElement!.querySelector<HTMLElement>(".rp-large")!.hidden = !(warn > 0 && c.dataset.size !== "" && Number(c.dataset.size) > warn); });
       const unknownOn = on.filter((c) => c.dataset.size === "").length;
+      dlg.querySelector("#rp-fetch-sum")!.textContent = `Selected: ${on.length} of ${fresh.length}${present ? " new" : ""} ${fresh.length === 1 ? "file" : "files"}, ${sizeText(bytes)}${unknownOn ? ` + ${unknownOn} of unknown size` : ""}`;
       const big = dlg.querySelector<HTMLElement>("#rp-fetch-big")!;
       const over = warn > 0 && bytes > warn;
-      big.hidden = !over && !unknownOn;
+      const warnUnknown = warn > 0 && unknownOn > 0;  // 0 turns the warning off, for unknown sizes too
+      big.hidden = !over && !warnUnknown;
       big.textContent = [
         over && `The selection is ${sizeText(bytes)}, more than ${sizeText(warn)}.`,
-        unknownOn && `${plural(unknownOn, "selected file")} ${unknownOn === 1 ? "has an" : "have"} unknown size and could be large; the ${sizeText(p.limit_bytes)} download limit per link still applies.`,
+        warnUnknown && `${plural(unknownOn, "selected file")} ${unknownOn === 1 ? "has an" : "have"} unknown size and could be large; the ${sizeText(p.limit_bytes)} download limit per link still applies.`,
       ].filter(Boolean).join(" ");
       const allBtn = dlg.querySelector<HTMLButtonElement>("#rp-fetch-all");
       if (allBtn) allBtn.textContent = `Download all${present ? " new" : ""} (${sizeText(p.total_bytes)}${unknown ? ` + ${unknown} of unknown size` : ""})`;

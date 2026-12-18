@@ -196,9 +196,11 @@ def _download(url: str | None, dest: Path, max_bytes: int) -> None:
 
 def _bytes(v: object) -> int | None:
     """A size from a repository's metadata: None when it is missing or unusable (unknown, which is not 0 bytes)."""
+    if isinstance(v, bool):
+        return None
     try:
         n = int(v)  # type: ignore[call-overload]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return n if n >= 0 else None
 
