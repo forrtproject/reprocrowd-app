@@ -239,7 +239,7 @@ print(json.dumps(result))
 """
             installed = _probe(ctx, [*python, "-I", "-S", "-c", code, json.dumps([
                 names["python"], list(map(str, attempt.python_paths)), [str(attempt.libs["python"])] if "python" in attempt.libs else [],
-                {n: lint._PY_IMPORT_TO_DIST[n] for n in names["python"] if n in lint._PY_IMPORT_TO_DIST}])],
+                {n: d for n in names["python"] if (d := lint._PY_IMPORT_TO_DIST.get(n) or lint._PY_IMPORT_TO_DIST.get(n.lower()))}])],
                                scratch, env) if names["python"] else None
             if installed:
                 versions["python"] = json.loads(installed)
