@@ -1,7 +1,7 @@
 // Track B attempts: the blinded first attempt (coded before the comparison is revealed) and the informed revisions after it.
 // Shown in step 5 (what the next agent run will be), step 6 (revealing the comparison freezes the first attempt) and step 7.
 import { pkg } from "../api";
-import type { AttemptsSummary, AttemptsView, BlindingStatus, RevisionBasis } from "../types";
+import type { AttemptsSummary, AttemptsView, BlindingStatus, RevisionBasis, TargetChange } from "../types";
 import { esc, modal, showError } from "../util";
 
 export const BLINDING_LABEL: Record<BlindingStatus, string> = {
@@ -28,16 +28,18 @@ export function stageHtml(view: AttemptsView | undefined): string {
   }
   const open = view.summary?.attempts.at(-1);
   const next = open && open.kind === "revision" && open.run_status === null ? open.number - 1 : (view.summary?.revisions ?? 0) + 1;
-  return `<p class="hint"><b>Informed revision ${next}.</b> The comparison has been revealed, so the agent may see the expected values. Record why this revision is made, especially which ambiguity in the paper supports it.</p>`;
+  return `<p class="hint"><b>Informed revision ${next}</b> (agent work and changed code from now on). The comparison has been revealed, so the agent may see the expected values. Record why this revision is made, especially which ambiguity in the paper supports it.</p>`;
 }
 
 /** The headline and what changed per target. */
 export function summaryHtml(s: AttemptsSummary | null | undefined): string {
   if (!s) return "";
+  // Regressions besides the latest status change: a loss a later revision undid, or an earlier one.
+  const earlier = (c: TargetChange) => c.lost_in.filter((n) => !(c.change === "lost" && n === c.changed_in));
   const moved = s.changes.filter((c) => c.change !== "unchanged" || c.lost_in.length);
   return `<p><b>${esc(s.headline)}</b></p>
     ${s.rationale_missing.length ? `<p class="hint warn-inline">No rationale recorded for revision ${s.rationale_missing.map((n) => n - 1).join(", ")}.</p>` : ""}
-    ${moved.length ? `<ul class="small">${moved.map((c) => `<li><code>${esc(c.target)}</code> ${esc(c.description)}: ${esc(c.first ?? "—")} → ${esc(c.latest ?? "—")} (${c.change === "lost" ? `<span class="warn-inline">${CHANGE.lost}</span>` : esc(CHANGE[c.change] ?? c.change)}${c.changed_in ? `, revision ${c.changed_in - 1}` : ""}${c.lost_in.length ? `; <span class="warn-inline">stopped matching in revision ${c.lost_in.map((n) => n - 1).join(", ")}</span>` : ""})</li>`).join("")}</ul>` : ""}`;
+    ${moved.length ? `<ul class="small">${moved.map((c) => `<li><code>${esc(c.target)}</code> ${esc(c.description)}: ${esc(c.first ?? "—")} → ${esc(c.latest ?? "—")} (${c.change === "lost" ? `<span class="warn-inline">${CHANGE.lost}</span>` : esc(CHANGE[c.change] ?? c.change)}${c.changed_in ? `, revision ${c.changed_in - 1}` : ""}${earlier(c).length ? `; <span class="warn-inline">also stopped matching in revision ${earlier(c).map((n) => n - 1).join(", ")}</span>` : ""})</li>`).join("")}</ul>` : ""}`;
 }
 
 /** Ask for a revision's rationale and the basis of its change, then open it. Resolves true when opened. */
