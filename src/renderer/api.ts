@@ -90,6 +90,7 @@ export interface Config {
   backendCmd: string;
   checkUpdates: boolean;
   autoUpdate: boolean;
+  theme: "system" | "light" | "dark";
   tokens: { zenodo: boolean; sandbox: boolean };
   /** The GitHub CLI, whose login submits pilots: logged in, logged out, or not installed. */
   ghLogin: "ok" | "logged-out" | "missing";
@@ -260,8 +261,9 @@ export const host = {
   openUrl: (url: string) => call<void>("openUrl", url),
   // settings and backend
   getConfig: () => call<Config>("getConfig"),
+  getTheme: () => call<Config["theme"]>("getTheme"),
     confirmSettings: (patch: { editorCmd?: string; backendCmd?: string }, backendConfig?: string) => call<void>("confirmSettings", patch, backendConfig),
-    setConfig: (patch: { packagesRoot?: string; editorCmd?: string; backendCmd?: string; checkUpdates?: boolean; autoUpdate?: boolean; zenodo?: { sandbox?: boolean; community?: string; creator?: Partial<Creator> }; github?: { repo?: string } }) => call<void>("setConfig", patch),
+    setConfig: (patch: { packagesRoot?: string; editorCmd?: string; backendCmd?: string; checkUpdates?: boolean; autoUpdate?: boolean; theme?: Config["theme"]; zenodo?: { sandbox?: boolean; community?: string; creator?: Partial<Creator> }; github?: { repo?: string } }) => call<void>("setConfig", patch),
     llmModels: (refresh?: boolean) => call<LlmModels>("llmModels", refresh),
     setLlmModels: (disabled: string[]) => call<void>("setLlmModels", disabled),
     claudeLogin: () => call<string>("claudeLogin"),

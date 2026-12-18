@@ -1,7 +1,7 @@
 // App settings (userData/settings.json) and secrets (userData/secrets.json, encrypted with the OS keychain through
 // Electron's safeStorage). The Zenodo tokens are secrets; one per server, since zenodo.org and its sandbox have
 // separate accounts.
-import { app, safeStorage } from "electron";
+import { app, nativeTheme, safeStorage } from "electron";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -31,6 +31,16 @@ export interface Settings {
   checkUpdates: boolean;
   /** Where ReproCrowd can update itself: download new versions in the background, and install them on quit too. */
   autoUpdate: boolean;
+  /** Light or dark appearance, or follow the system's. */
+  theme: Theme;
+}
+
+export type Theme = "system" | "light" | "dark";
+const THEMES: Theme[] = ["system", "light", "dark"];
+
+/** Sets the appearance of every window: prefers-color-scheme in the UI (and the report preview) follows it. */
+export function applyTheme(theme: Theme) {
+  nativeTheme.themeSource = theme;
 }
 
 export const userData = () => app.getPath("userData");
@@ -46,6 +56,7 @@ export const DEFAULTS: Settings = {
   llmDisabled: [],
   checkUpdates: true,
   autoUpdate: false,
+  theme: "system",
 };
 
 function readJson(file: string): any {
@@ -92,6 +103,7 @@ export function loadSettings(): Settings {
     llmDisabled: Array.isArray(s.llmDisabled) ? s.llmDisabled.map(String) : [],
     checkUpdates: typeof s.checkUpdates === "boolean" ? s.checkUpdates : DEFAULTS.checkUpdates,
     autoUpdate: typeof s.autoUpdate === "boolean" ? s.autoUpdate : DEFAULTS.autoUpdate,
+    theme: THEMES.includes(s.theme) ? s.theme : DEFAULTS.theme,
   };
 }
 
@@ -103,6 +115,8 @@ export function saveSettings(patch: Partial<Omit<Settings, "zenodo" | "github">>
     zenodo: { ...cur.zenodo, ...patch.zenodo, creator: { ...cur.zenodo.creator, ...patch.zenodo?.creator } },
     github: { ...cur.github, ...patch.github },
   };
+  if (!THEMES.includes(next.theme)) next.theme = cur.theme;
+
   next.github.repo = next.github.repo.trim() || DEFAULTS.github.repo;
   next.packagesRoot = next.packagesRoot.trim().replace(/^~(?=$|\/)/, os.homedir()) || DEFAULTS.packagesRoot;
   next.llmDisabled = Array.isArray(next.llmDisabled) ? next.llmDisabled.filter(Boolean) : [];

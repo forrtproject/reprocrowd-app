@@ -324,8 +324,9 @@ export class ReportStep implements Step {
   private interpretationCard() {
     const view = this.interpretation;
     const it = view?.interpretation;
-    const busy = this.w.running.has("interpretation");
-    const disabled = !this.report || busy ? "disabled" : "";
+    const busy = this.w.running.has("interpretation"); // generating (removing is local, and only disables)
+    const removing = this.w.running.has("interpretation-rm");
+    const disabled = !this.report || busy || removing ? "disabled" : "";
     const counts = it
       ? [
           `${it.claim_assessments.length} claim assessment${it.claim_assessments.length === 1 ? "" : "s"}`,
@@ -344,9 +345,9 @@ export class ReportStep implements Step {
         <p class="small muted">${esc(counts)} · Profile <code>${esc(it.provenance.profile)}</code> · ${esc(modelLabel(it.provenance.model, it.provenance.model_used))} · ${esc(when(it.provenance.generated_at))}</p>
       </div>` : ""}
       <div class="actions">
-        <button id="rp-interp-run" ${view?.stale ? `class="primary" ` : ""}${disabled}>${busy ? "Generating…" : it ? "Regenerate interpretation…" : "Generate interpretive assessment…"}</button>
+        <button id="rp-interp-run" class="llm-action${view?.stale ? " primary" : ""}" ${busy ? `aria-busy="true"` : ""} ${disabled}>${busy ? "Generating…" : it ? "Regenerate interpretation…" : "Generate interpretive assessment…"}</button>
         ${it ? `<button id="rp-interp-prompt" title="The prompt saved with this assessment, including any custom instructions">View prompt used</button>` : ""}
-        ${it || this.interpretationError ? `<button id="rp-interp-show">Show JSON</button><button id="rp-interp-rm" ${busy ? "disabled" : ""}>Remove</button>` : ""}
+        ${it || this.interpretationError ? `<button id="rp-interp-show">Show JSON</button><button id="rp-interp-rm" ${busy || removing ? "disabled" : ""}>Remove</button>` : ""}
       </div>
       ${!this.report ? `<p class="hint">Create the deterministic report first.</p>` : ""}
     </section>`;
@@ -356,7 +357,8 @@ export class ReportStep implements Step {
   private descriptiveCard() {
     const view = this.descriptive;
     const d = view?.descriptive;
-    const busy = this.w.running.has("descriptive");
+    const busy = this.w.running.has("descriptive"); // checking (removing is local, and only disables)
+    const removing = this.w.running.has("descriptive-rm");
     const counts = d
       ? [
           `${d.counts.consistent ?? 0} consistent`,
@@ -401,8 +403,8 @@ export class ReportStep implements Step {
         <p class="small muted">${esc(counts)} · code quotes ${esc(d.basis.code_quotes)} · Profile <code>${esc(d.provenance.profile)}</code> · ${esc(modelLabel(d.provenance.model, d.provenance.model_used))} · ${esc(when(d.provenance.generated_at))}</p>
       </div>` : ""}
       <div class="actions">
-        <button id="rp-desc-run" ${view?.stale ? `class="primary" ` : ""}${busy ? "disabled" : ""}>${busy ? "Checking…" : d ? "Regenerate descriptive check…" : "Run descriptive check…"}</button>
-        ${d || this.descriptiveError ? `<button id="rp-desc-show">Show JSON</button><button id="rp-desc-rm" ${busy ? "disabled" : ""}>Remove</button>` : ""}
+        <button id="rp-desc-run" class="llm-action${view?.stale ? " primary" : ""}" ${busy ? `aria-busy="true" disabled` : removing ? "disabled" : ""}>${busy ? "Checking…" : d ? "Regenerate descriptive check…" : "Run descriptive check…"}</button>
+        ${d || this.descriptiveError ? `<button id="rp-desc-show">Show JSON</button><button id="rp-desc-rm" ${busy || removing ? "disabled" : ""}>Remove</button>` : ""}
       </div>
     </section>`;
   }
@@ -435,7 +437,7 @@ export class ReportStep implements Step {
       <menu>
         <button type="button" class="show-prompt">Show prompt</button>
         <button value="cancel" formnovalidate>Cancel</button>
-        <button value="ok" class="primary">${esc(opts.submitLabel)}</button>
+        <button value="ok" class="primary llm-action">${esc(opts.submitLabel)}</button>
       </menu>
     </form>`);
     const form = dlg.querySelector("form")!;
@@ -550,7 +552,7 @@ export class ReportStep implements Step {
       true,
     );
     if (!ok) return;
-    await this.w.busy("interpretation", "Removing interpretive assessment", () => pkg.deleteInterpretation());
+    await this.w.busy("interpretation-rm", "Removing interpretive assessment", () => pkg.deleteInterpretation());
   }
 
   private async removeDescriptive() {
@@ -561,7 +563,7 @@ export class ReportStep implements Step {
       true,
     );
     if (!ok) return;
-    await this.w.busy("descriptive", "Removing descriptive reproducibility check", () => pkg.deleteDescriptive());
+    await this.w.busy("descriptive-rm", "Removing descriptive reproducibility check", () => pkg.deleteDescriptive());
   }
 
   /** Every file the upload would hold (#91), flagged ones first and named above the list. */

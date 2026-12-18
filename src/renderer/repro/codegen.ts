@@ -95,7 +95,7 @@ export class CodegenStep implements Step {
             <div class="form-row"><button id="rp-prompt" ${ready ? "" : "disabled"}>Show prompt</button></div>
             <label>Extra instructions <textarea id="rp-instr" rows="2" ${running ? "disabled" : ""} placeholder="optional">${esc(st.agentInstructions)}</textarea></label>
           </div>
-          <button id="rp-gen" class="primary" ${running || !ready || (unsupported && !st.allowExec) ? "disabled" : ""}>${running ? "Working…" : "Run agent…"}</button>
+          <button id="rp-gen" class="primary llm-action" ${running ? `aria-busy="true"` : ""} ${running || !ready || (unsupported && !st.allowExec) ? "disabled" : ""}>${running ? "Working…" : "Run agent…"}</button>
           <button id="rp-stop" ${running ? "" : "disabled"}>Stop</button>
         </div>
         <div class="log-head"><h4>Agent activity</h4><span class="muted small">${j ? `${statusBadge(j)} · started ${esc(when(j.created_at))}` : ""}</span></div>
@@ -238,7 +238,7 @@ export class CodegenStep implements Step {
           ${env ? `<span>Environment</span><code>${esc(env)}</code>` : ""}
           <span>Execution restriction</span><span>${esc(allowExec ? "none: the agent may run the analysis" : RESTRICTION_LABELS[pv.exec_restriction] ?? pv.exec_restriction)}</span>
           <span>Attempt</span><span>${!this.attempts ? "unknown: the record of attempts could not be read" : this.attempts.stage === "first" ? (this.blind ? "first attempt, expected values withheld (the record says whether the blinding was verified)" : "first attempt, not blinded (recorded)") : "informed revision: the comparison has been revealed"}</span></div>
-        <form method="dialog"><menu><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Run</button></menu></form>`);
+        <form method="dialog"><menu><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary llm-action">Run</button></menu></form>`);
       dlg.addEventListener("close", () => resolve(dlg.returnValue === "ok"));
     });
     if (!ok) return;

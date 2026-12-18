@@ -24,11 +24,24 @@ export const openPackage = (id: string) => {
   location.reload();
 };
 
+/** The appearance switch: the main process stores it in settings.json and applies it to every window. */
+function bindTheme() {
+  const sel = $<HTMLSelectElement>("#theme-select");
+  let picked = false;
+  host.getTheme().then((t) => { if (!picked) sel.value = t; }).catch(() => {}); // a choice made meanwhile wins
+  sel.addEventListener("change", () => {
+    picked = true;
+    host.setConfig({ theme: sel.value as "system" | "light" | "dark" }).catch((e) => showError("Changing the appearance", e));
+  });
+}
+
 export async function start() {
   document.title = "ReproCrowd";
   document.querySelector("#app")!.innerHTML = `
   <header class="lib-header">${brandHtml()}<span class="spacer"></span>
     <a href="#" id="about-link" class="navlink">About ReproCrowd</a>
+    <label class="theme-pick" title="Appearance: follow the system, or always light or dark (kept for next time)"><span aria-hidden="true">◐</span>
+      <select id="theme-select" aria-label="Appearance"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
     <button id="settings-btn" class="ghost" title="Settings">⚙ Settings</button></header>
   <div id="ribbon" class="ribbon" hidden>Zenodo sandbox</div>
   <div id="update-banner" class="update-banner" hidden></div>
@@ -51,6 +64,7 @@ export async function start() {
     e.preventDefault();
     host.openUrl("https://forrt.org/reprocrowd/");
   });
+  bindTheme();
   $("#new-btn").addEventListener("click", () => newDialog());
   $("#file-btn").addEventListener("click", () => newFileDialog());
   $("#examples-btn").addEventListener("click", async () => {

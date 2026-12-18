@@ -511,7 +511,7 @@ export class OriginalCodeStep implements Step {
       <label>Extra instructions <textarea id="oc-agent-instructions" rows="2" ${disabled} placeholder="optional">${esc(this.instructions)}</textarea></label>
       <div class="actions">
         <button id="oc-agent-prompt" ${disabled || !p || editingUnsupported ? "disabled" : ""}>Show prompt</button>
-        <button id="oc-agent-run" class="primary" ${disabled || !p?.available || editingUnsupported ? "disabled" : ""}>Run agent…</button>
+        <button id="oc-agent-run" class="primary llm-action" ${this.assist.running ? `aria-busy="true"` : ""} ${disabled || !p?.available || editingUnsupported ? "disabled" : ""}>${this.assist.running ? "Agent running…" : "Run agent…"}</button>
         <button id="oc-agent-stop" ${updating || !this.assist.running ? "disabled" : ""}>Stop</button>
       </div>
       ${j ? `<div class="log-head"><h4>Agent activity</h4>${statusBadge(j)}</div>
@@ -553,12 +553,12 @@ export class OriginalCodeStep implements Step {
       return this.w.busy("original-code", "Starting the original-code assistant", async () => {
         const p = await preview(req);
         const access = req.allow_install ? commandAccess : RESTRICTION_LABELS[p.exec_restriction];
-        const ok = await confirmDialog("Run the original-code assistant?", `
+        const ok = (await choose("Run the original-code assistant?", `
           <div class="kv">
             <span>Profile</span><span>${esc(p.profile)} · ${esc(p.model || "default")}</span>
             <span>Command</span><code>${esc(commandLine(p.argv))}</code>
             <span>Permissions</span><span>${esc(access)}</span>
-          </div>`, "Run agent");
+          </div>`, [["cancel", "Cancel"], ["ok", "Run agent", "primary llm-action"]])) === "ok";
         if (ok) await this.assist.start(req);
       });
     });
