@@ -202,7 +202,10 @@ class AgyEvents:
             if body.get("status") == "SUCCESS":
                 yield ("result", f"finished ({u.get('input_tokens', '?')} input, {u.get('output_tokens', '?')} output tokens)", None, False)
             else:
-                yield ("result", str(body.get("error") or body.get("status") or "failed")[:TOOL_RESULT_MAX], None, True)
+                err = body.get("error") or body.get("finished_reason")  # a string or {"message": …}, as providers.terminal_error reads it
+                if isinstance(err, dict):
+                    err = err.get("message") or err.get("text") or err.get("error")
+                yield ("result", str(err or body.get("status") or "failed")[:TOOL_RESULT_MAX], None, True)
 
 
 PARSERS: dict[str, Callable[[str], Iterable[Raw]]] = {"claude-stream-json": parse_claude, "opencode-json": parse_opencode, "codex-json": parse_codex,

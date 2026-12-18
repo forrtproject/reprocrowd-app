@@ -81,6 +81,8 @@ def test_agy_events_join_text_pieces_per_step():
     ]
     failed = '{"event":"result","result":{"status":"ERROR","error":"quota exhausted"}}'
     assert list(AgyEvents()(failed)) == [("result", "quota exhausted", None, True)]
+    nested = '{"event":"result","result":{"status":"ERROR","error":{"code":429,"message":"quota exhausted"}}}'
+    assert list(AgyEvents()(nested)) == [("result", "quota exhausted", None, True)]
     odd = '{"event":"step_update","step_update":{"step_index":[1],"state":"DONE","step_type":"tool","tool_name":"x"}}'
     assert list(AgyEvents()(odd)) == [("log", odd, None, None)]  # an unusable step index, not a TypeError
 
