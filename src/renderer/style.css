@@ -537,8 +537,6 @@ body.view-library .lib-header { padding-right: 96px; }
 .original-hashes { margin-bottom: 10px; }
 pre.port-review-code { padding-inline: 8px; max-height: 50vh; }
 .original-verdict { border-left: 3px solid var(--accent); }
-.prelim-box { border: 1px dashed var(--caution, #b98a2e); border-radius: 6px; padding: 4px 10px 8px; margin: 8px 0; }
-.prelim-box h4 { margin: 4px 8px 4px 0; }
 .verdict-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(85px, 1fr)); gap: 6px 12px; margin: 8px 0; }
 .verdict-counts div { display: flex; flex-direction: column; justify-content: space-between; border-top: 1px solid var(--border); padding-top: 4px; }
 .verdict-counts dt { font-size: 12px; color: var(--muted); }

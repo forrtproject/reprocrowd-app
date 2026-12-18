@@ -219,7 +219,7 @@ def test_report_text_helpers():
     assert str(prose("")) == "" and str(prose(None)) == ""
     assert id_ranges(["T003", "T001", "T002", "T007", "T009", "T010", "X"]) == ["T001–T003", "T007", "T009–T010", "X"]
     assert status_groups({"T1": "unverifiable_blocked (comparison: missing)", "T2": "unverifiable_blocked", "T3": "match"}) == [
-        ("unverifiable_blocked", "∅ unverifiable / blocked", 2), ("match", "✓ match", 1)]
+        ("unverifiable_blocked", "∅ not checked", 2), ("match", "✓ match", 1)]
     assert shortdate("2026-12-04T12:25:27.704681+00:00") == "4 Dec 2026, 12:25 UTC" and shorthash("sha256:abcdef0123456789") == "abcdef012345"
 
 

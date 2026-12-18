@@ -8,7 +8,7 @@
       "description": "Stored citation, checked by the backend against the context the model was sent.",
       "properties": {
         "source": {
-          "description": "which artifact this evidence comes from",
+          "description": "which artifact this evidence comes from; verdict: the verdict the report leads with (the machine-generated one, provisional.json, while a model's unreviewed work decides some result, else verdict.json)",
           "enum": [
             "paper",
             "run_log",
@@ -316,7 +316,7 @@
             }
           ],
           "default": null,
-          "description": "canonical hash of verdict.json excluding basis timestamps",
+          "description": "canonical hash of verdict.json excluding basis timestamps, together with provisional.json while the report leads with that machine-generated verdict",
           "title": "Verdict Content Sha256"
         },
         "original_code_sha256": {

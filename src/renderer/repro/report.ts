@@ -6,7 +6,7 @@ import { ApiError, cliModel, DepositPreview, host, LlmModel, LlmModels, modelCom
 import { settingsDialog } from "../settings";
 import type { ArchiveInfo, DescriptiveBudgets, DescriptiveRequest, DescriptiveView, GithubPilot, InterpretationPrompt, InterpretationView, Job, LlmProfile, OverallAssessment, PackageSummary, PackageVerdict, PromptPreview, ProvisionalVerdict, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
 import { confirmDialog, dataUrl, esc, modal, modelLabel, pilotLabel, showError, showPrompt, sizeText, when } from "../util";
-import { claimCountsHtml, claimsRest, provenanceLabel, verdictBadge } from "./original-code";
+import { claimCountsHtml, claimsRest, machineCaveat, provenanceLabel, verdictBadge, verdictLabel } from "./original-code";
 import { packageImage, STATUS_LABEL, tableCellsText } from "./run";
 import type { Step, Wizard } from "./wizard";
 
@@ -178,6 +178,9 @@ export class ReportStep implements Step {
     // The preliminary layer the report recorded (provisional.json), or the one just created in this session.
     const prelimStatus = this.recordedProvisional?.package_status ?? this.reportResult?.provisional_status;
     const machineConfirmed = this.recordedProvisional?.machine_confirmed ?? this.reportResult?.machine_confirmed;
+    const prelimCounts = this.recordedProvisional?.counts ?? this.reportResult?.provisional_counts;
+    // a report that rests on a model's unconfirmed work leads with the machine-generated verdict
+    const machine = !!(prelimStatus && machineConfirmed);
     const provenance = Object.entries(verdict?.provenance_counts ?? {}).filter(([, count]) => count > 0);
     const comparison = original && verdict ? this.hasRecordedComparison : this.reportResult?.comparison != null;
     const local = localFulltexts(this.manifest?.resources ?? []);
@@ -219,10 +222,10 @@ export class ReportStep implements Step {
           <p class="hint">${original ? "Builds report.html with the verification verdict, provenance, blockers, and exploratory comparison." : `Builds report.html with the comparison (rounding ${c.rounding === "reported" ? "as reported" : `${c.rounding} decimals`}, tolerance ±${c.threshold}%), target provenance, plan, and file hashes.`}</p>
           <div class="actions"><button id="rp-report" class="primary" ${this.w.running.has("report") ? "disabled" : ""}>${this.report ? "Regenerate report" : "Create report"}</button>${this.report ? `<button id="rp-report-show">Show file</button>` : ""}</div>
           ${interpStale ? `<p class="warn-inline">The interpretive assessment is out of date (${esc(reportStale!.message.split(";")[0])}). Regenerate or remove it, then recreate the ZIP, before depositing or submitting a pilot.</p>` : descStale ? `<p class="warn-inline">The descriptive reproducibility check is out of date (${esc(reportStale!.message.split(";")[0])}). Regenerate or remove it, then recreate the ZIP, before depositing or submitting a pilot.</p>` : reportStale ? `<p class="warn-inline">The package or its results changed since this report was generated (${esc(reportStale.message.split(";")[0])}). Regenerate the report, then recreate the ZIP, before depositing or submitting a pilot.</p>` : ""}
-          ${original && packageStatus ? `<div class="original-note">${verdictBadge(packageStatus)}
-            ${verdict?.reason ? `<p>${esc(verdict.reason)}</p>` : ""}
-            ${counts ? claimCountsHtml(counts) : ""}
-            ${prelimStatus && machineConfirmed ? `<p class="small warn-inline">Preliminary — machine-confirmed (not certified; archived and submitted as such): ${verdictBadge(prelimStatus)} · ${claimsRest(machineConfirmed)} on a model's unconfirmed work.</p>` : ""}
+          ${original && packageStatus ? `<div class="original-note">${verdictBadge(machine ? prelimStatus! : packageStatus)}
+            ${machine ? (this.recordedProvisional?.reason ? `<p>${esc(this.recordedProvisional.reason)}</p>` : "") : verdict?.reason ? `<p>${esc(verdict.reason)}</p>` : ""}
+            ${machine ? `<p class="small warn-inline">${esc(this.recordedProvisional ? machineCaveat(this.recordedProvisional) : `Machine-generated: ${claimsRest(machineConfirmed!)} on a model's work no person has reviewed. Certified verdict until a person reviews ${machineConfirmed === 1 ? "it" : "them"}: ${verdictLabel(packageStatus).toLowerCase()}.`)} Archived and submitted as machine-generated.</p>` : ""}
+            ${machine && prelimCounts ? claimCountsHtml(prelimCounts) : counts ? claimCountsHtml(counts) : ""}
             ${provenance.length ? `<p class="small">Target provenance · ${provenance.map(([kind, count]) => `${esc(provenanceLabel(kind))} (${count})`).join(" · ")}</p>` : ""}
             ${comparison ? "" : `<p class="hint">This report has no reproduced results to compare.${packageStatus === "blocked" && this.lastRun?.status !== "succeeded" ? " You can still create a local ZIP." : ""}</p>`}
           </div>` : ""}
@@ -270,6 +273,13 @@ export class ReportStep implements Step {
       const r = await this.w.busy("report", "Creating the report", () => pkg.put<ReportResult>("/report", { rounding: c.rounding, threshold: c.threshold }));
       if (r) {
         this.reportResult = r.data;
+        if (this.w.originalCode) {  // the verdicts and comparison the report just recorded: their reasons and the caveat's details
+          this.hasRecordedComparison = r.data.comparison != null;
+          [this.recordedVerdict, this.recordedProvisional] = await Promise.all([
+            pkg.get<PackageVerdict>("/files/verdict.json").catch(() => undefined),
+            pkg.get<ProvisionalVerdict>("/files/provisional.json").catch(() => undefined),
+          ]);
+        }
         this.w.draw();
       }
     });
