@@ -373,7 +373,8 @@ class Curation:
     def _prompt(self, extraction: str, scope: Scope, *, instructions: str, prompt: str | None) -> tuple[str, set[str], str]:
         """The prompt, the ids of the passages it shows (the only ones the model's answer may cite) and the hash of the
         extraction it was made from."""
-        resource, doc = get_extraction(self.pkg, extraction)
+        with self.pkg.locked():  # the hash and the text read together
+            resource, doc = get_extraction(self.pkg, extraction)
         check_scope(doc, scope)
         document, supplied = listing_with_ids(doc, scope)
         values = {
@@ -405,7 +406,7 @@ class Curation:
             if cancel is not None and cancel.is_set():
                 raise ApiError(409, "llm_call_cancelled", "The LLM call was cancelled.", {"call": call.id})
             now_there = self.pkg.load().get(extraction)
-            if now_there is None or now_there.hash != source_hash:
+            if now_there is None or now_there.reprocrowd.kind != "extraction" or now_there.hash != source_hash:
                 # The model cited passage ids of the text it was shown; under other text they would point at other words.
                 raise conflict("extraction_changed", f"{extraction} changed while the model read it; nothing was added. Run the "
                                "extraction again", {"call": call.id, "extraction": extraction})

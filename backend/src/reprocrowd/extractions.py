@@ -26,6 +26,9 @@ def users(pkg: Package, name: str) -> list[str]:
 
     out = [i.id for kind in CURATIONS for i, _ in Curation(pkg, kind).effective(include_disabled=True)
            if any(ref.extraction == name for ref in i.refs)]
+    # a model's item keeps the refs it was extracted with under a person's edit, and dropping the edit restores them
+    out += [e.base.id for kind in CURATIONS for run in Curation(pkg, kind).load().llm_runs for e in run.entries
+            if any(ref.extraction == name for ref in e.base.refs)]
     for rel, key in (("results_schema.json", "results"), ("analysis_plan.json", "steps")):
         if not pkg.path(rel).is_file():
             continue
@@ -41,6 +44,7 @@ def replaced_after_freezing(pkg: Package) -> list[str]:
     """Cited extractions written after the targets or the plan that cite them were frozen: their passage ids may now point at
     other text. Packages from before extractions were protected (#172) can be in this state; they can't be shared."""
     m = pkg.load()
+    order = {r.name: i for i, r in enumerate(m.resources)}  # Package.put moves a rewritten resource to the end
     out: list[str] = []
     for rel, key in (("results_schema.json", "results"), ("analysis_plan.json", "steps")):
         frozen = next((r for r in m.resources if r.path == rel), None)
@@ -50,8 +54,17 @@ def replaced_after_freezing(pkg: Package) -> list[str]:
         cited = {ref.get("extraction") for item in (data.get(key) if isinstance(data, dict) else None) or [] if isinstance(item, dict)
                  for ref in item.get("refs") or [] if isinstance(ref, dict)}
         out += [n for n in sorted(c for c in cited if isinstance(c, str))
-                if (r := m.get(n)) is not None and r.reprocrowd.kind == "extraction" and r.reprocrowd.added_at > frozen.reprocrowd.added_at]
+                if (r := m.get(n)) is not None and r.reprocrowd.kind == "extraction"
+                and (r.reprocrowd.added_at, order[r.name]) > (frozen.reprocrowd.added_at, order[frozen.name])]  # times have whole seconds
     return list(dict.fromkeys(out))
+
+
+def refuse_replaced_extractions(pkg: Package) -> None:
+    """Archiving and sharing refuse a package whose frozen citations may point at other text."""
+    if moved := replaced_after_freezing(pkg):
+        raise conflict("extraction_replaced", f"{', '.join(moved)} changed after the targets or the plan citing it were frozen, so "
+                       "their citations may point at other text. Check the citations, then recreate the script (Track B) or the "
+                       "package", {"extractions": moved})
 
 
 def _store(pkg: Package, name: str, doc: Document, meta: ExtractionMeta, replace: bool) -> Resource:
@@ -110,6 +123,14 @@ def reconcile_prompt(pkg: Package, sources: list[str], *, prompt: str | None, in
 def reconcile(pkg: Package, sources: list[str], *, prompt: str | None, instructions: str, profile: str | None,
               name: str | None = None, replace: bool = False, model: str | None = None) -> Resource:
     fts, text = reconcile_prompt(pkg, sources, prompt=prompt, instructions=instructions)
+    if name is not None:  # refuse before paying for the call; _store checks again under the lock of the write
+        with pkg.locked():
+            existing = pkg.load().get(name)
+            if existing and not replace:
+                raise conflict("extraction_exists", f"extraction {name} exists; replace it explicitly (PUT)")
+            if existing and existing.reprocrowd.kind == "extraction" and (used := users(pkg, name)):
+                raise conflict("in_use", f"{name} is cited by {', '.join(used[:20])}; its text can't be replaced. Create a new "
+                               "extraction instead, or remove the references first", {"used_by": used})
     call = llm.run(pkg, "reconcile", text, profile_name=profile, template="custom" if prompt is not None else "default",
                    instructions=instructions, read_files=True, schema=RECONCILE_SCHEMA, model=model)
     # From here on the call succeeded; anything wrong is the output's fault (llm_output_invalid).

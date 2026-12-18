@@ -18,7 +18,7 @@ from .providers import model_label
 from .run import RESULTS, comparison, frozen_targets
 from .schemas.common import now
 from . import provenance
-from .extractions import Passages, replaced_after_freezing
+from .extractions import Passages, refuse_replaced_extractions
 from .extractions import get as get_extraction
 from .schemas.attempts import BLINDING_LABELS, REVISION_BASIS_LABELS
 from .schemas.comparison import STATUS_LABEL, CompareSettings, Comparison
@@ -701,14 +701,11 @@ def write_archive(pkg: Package) -> ArchiveInfo:
             shown = shown_block(html_on_disk, kind)
             if shown and (current is None or current.provenance.llm_call_id != shown):
                 raise conflict("report_stale", f"report.html shows a {label} that isn't the current {filename}; regenerate the report before archiving")
-        if moved := replaced_after_freezing(pkg):
-            raise conflict("extraction_changed", f"{', '.join(moved)} changed after the targets or the plan citing it were frozen, so their "
-                           "citations may point at other text. Check the citations, then recreate the script (Track B) or the package",
-                           {"extractions": moved})
         report = validate_package(pkg)
         if not report.valid:
             raise conflict("package_invalid", "the package doesn't validate; fix it before archiving",
                            {"errors": [e.model_dump(exclude_none=True) for e in report.errors][:50]})
+        refuse_replaced_extractions(pkg)
         with pkg.edit() as m:  # inputs.json: the input list in the package database's format
             entries = [InputEntry(path=r.path, role=r.reprocrowd.role, note=r.reprocrowd.note, used=r.reprocrowd.used,
                                   archive=m.get(r.reprocrowd.archive).path if r.reprocrowd.archive and m.get(r.reprocrowd.archive) else None)
