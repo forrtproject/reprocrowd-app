@@ -58,10 +58,11 @@ export interface AcquireFile {
   commit?: string | null; saved_as?: string; conflict?: string; duplicate_of?: string;
 }
 /** What an acquire would download (`size` null: unknown); `limit_bytes` is the download limit, per link; downloads above
- *  `warn_bytes` (0: none) are flagged. */
+ *  `warn_bytes` (0: none) are flagged; `taken`: the paths already used in inputs/ (a file's `saved_as` assumes every file
+ *  is chosen). */
 export interface AcquirePreview {
   links: AcquireLink[]; files: AcquireFile[]; total_bytes: number; present_bytes?: number; unknown_size?: number;
-  limit_bytes: number; warn_bytes?: number; failures: AcquireFailure[];
+  limit_bytes: number; warn_bytes?: number; failures: AcquireFailure[]; taken?: string[];
 }
 export interface AcquireResult { links: AcquireLink[]; resources: Resource[]; existing: Resource[]; failures: AcquireFailure[] }
 
@@ -127,6 +128,8 @@ export interface LlmCall {
   exit_code: number | null;
 }
 /** What a call would send (POST …:preview); nothing was run. */
+/** GET …/interpretation/prompt: the prompt saved with the stored assessment's own LLM call. */
+export interface InterpretationPrompt { call_id: string; path: string; template: "default" | "custom"; instructions: string; profile: string; model: string; effort: string; argv: string[]; started_at: string; prompt: string }
 export interface PromptPreview { available: boolean; output_protocol: string; exec_restriction: "tool_allowlist" | "cli_settings" | "unsupported" | "not_applicable"; timeout_s: number; structured_output: boolean; prompt: string; argv: string[]; profile: string; model: string; effort: string; output_schema?: string | null; env?: Record<string, string> }
 export interface LlmEntry<T> { base: T; edit?: Partial<T> | null; disabled?: boolean }
 export interface LlmRun<T> {
@@ -401,6 +404,7 @@ export interface Interpretation {
     effort: string;
     template: "default" | "custom";
     instructions: string;
+    prompt_sha256?: string | null;
     generated_at: string;
     duration_ms: number;
     sources_consulted: string[];
@@ -421,7 +425,7 @@ export type CodeQuotesPolicy = "included" | "withheld";
 export interface DescriptiveSummary {
   basis: { code_quotes: CodeQuotesPolicy };
   provenance: { profile: string; model: string; model_used?: string | null; generated_at: string };
-  coverage: { paper_complete: boolean; scripts: { path: string }[]; omitted: { path: string; reason: string }[]; complete: boolean; budgets?: DescriptiveBudgets | null };
+  coverage: { paper_sources: string[]; paper_complete: boolean; scripts: { path: string }[]; omitted: { path: string; reason: string }[]; complete: boolean; budgets?: DescriptiveBudgets | null };
   summary: string;
   counts: Record<DescriptiveRowStatus, number>;
   code_only: { id: string }[];

@@ -1,21 +1,27 @@
 // Step 7: the report, the package archive, and the deposit on Zenodo. A deposit is uploaded as a draft (with a
 // reserved DOI) that you can look at on Zenodo; publishing registers the DOI for good and is a separate step here or
-// on Zenodo. What goes into the upload can be chosen: the paper's own material only when its license allows.
+// on Zenodo. The archive applies the paper access policy. Inputs can be omitted from the upload.
 // A GitHub pilot is the lighter, unreviewed alternative: an issue per reproduction, the files of each run in a release.
 import { ApiError, cliModel, DepositPreview, host, LlmModel, LlmModels, modelCompatible, PilotAccount, PilotPreview, PilotRecord, pkg, ZenodoAccount, ZenodoRecord } from "../api";
 import { settingsDialog } from "../settings";
-import type { ArchiveInfo, DescriptiveBudgets, DescriptiveRequest, DescriptiveView, GithubPilot, InterpretationView, Job, LlmProfile, OverallAssessment, PackageSummary, PackageVerdict, PromptPreview, ProvisionalVerdict, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
+import type { ArchiveInfo, DescriptiveBudgets, DescriptiveRequest, DescriptiveView, GithubPilot, InterpretationPrompt, InterpretationView, Job, LlmProfile, OverallAssessment, PackageSummary, PackageVerdict, PromptPreview, ProvisionalVerdict, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
 import { confirmDialog, dataUrl, esc, modal, modelLabel, pilotLabel, showError, showPrompt, sizeText, when } from "../util";
-import { claimCountsHtml, claimsRest, provenanceLabel, verdictBadge } from "./original-code";
+import { claimCountsHtml, claimsRest, machineCaveat, provenanceLabel, verdictBadge, verdictLabel } from "./original-code";
 import { packageImage, STATUS_LABEL, tableCellsText } from "./run";
 import type { Step, Wizard } from "./wizard";
 
 /**
  * The report links its figures relative to the package folder, but the preview is a sandboxed srcdoc frame, where
  * they would resolve against the UI's own address. So the images go into the previewed HTML; report.html stays as is.
+ * The saved prompt of the interpretive assessment (llm-calls/, which the files API doesn't serve) opens from its card instead.
  */
 async function inlineImages(html: string): Promise<string> {
   const doc = new DOMParser().parseFromString(html, "text/html");
+  doc.querySelectorAll<HTMLAnchorElement>('a[href^="llm-calls/"]').forEach((a) => {
+    const note = doc.createElement("b");
+    note.textContent = "View prompt used: use the button in the Interpretive assessment card";
+    a.replaceWith(note);
+  });
   const local = [...doc.images].filter((img) => !/^[a-z][a-z0-9+.-]*:/i.test(img.getAttribute("src") ?? ""));
   await Promise.all(
     local.map(async (img) => {
@@ -48,7 +54,7 @@ const LOCAL_PAPER = {
   zenodo: "The paper's text comes from a file on your computer. Only reproductions of published papers, started from their DOI, can be deposited on Zenodo; the report and the ZIP are yours to keep.",
   github: "The paper's text comes from a file on your computer. Only reproductions of published papers, started from their DOI, can be submitted as GitHub pilots; the report and the ZIP are yours to keep.",
 };
-const GROUP_LABEL: Record<string, string> = { inputs: "The input files (the original data and code)" };
+const GROUP_LABEL: Record<string, string> = { inputs: "All registered inputs, including unused files and author code" };
 const OVERALL_LABEL: Record<OverallAssessment, string> = {
   conclusions_supported: "Conclusions supported",
   conclusions_supported_with_caveats: "Conclusions supported with caveats",
@@ -172,6 +178,9 @@ export class ReportStep implements Step {
     // The preliminary layer the report recorded (provisional.json), or the one just created in this session.
     const prelimStatus = this.recordedProvisional?.package_status ?? this.reportResult?.provisional_status;
     const machineConfirmed = this.recordedProvisional?.machine_confirmed ?? this.reportResult?.machine_confirmed;
+    const prelimCounts = this.recordedProvisional?.counts ?? this.reportResult?.provisional_counts;
+    // a report that rests on a model's unconfirmed work leads with the machine-generated verdict
+    const machine = !!(prelimStatus && machineConfirmed);
     const provenance = Object.entries(verdict?.provenance_counts ?? {}).filter(([, count]) => count > 0);
     const comparison = original && verdict ? this.hasRecordedComparison : this.reportResult?.comparison != null;
     const local = localFulltexts(this.manifest?.resources ?? []);
@@ -184,7 +193,7 @@ export class ReportStep implements Step {
       [this.lastRun?.status === "succeeded", runCheck],
       [!!this.report, "Report created"],
       [!!archive, archive ? `ZIP created ${when(archive.created_at)}` : "ZIP created"],
-      [!!a?.creator.name, a?.creator.name ? `Signed as ${a.creator.name}${a.creator.orcid ? ` (ORCID ${a.creator.orcid})` : ""}` : "Your name for the record (Settings)", "you"],
+      [!!a?.creator.name, a?.creator.name ? `Creator ${a.creator.name}${a.creator.orcid ? ` (ORCID ${a.creator.orcid})` : ""}` : "Your name for the record (Settings)", "you"],
       [!!a?.hasToken, a?.hasToken ? `Zenodo token for ${a.sandbox ? "the sandbox" : "zenodo.org"}` : `A Zenodo token for ${a?.sandbox ? "the sandbox" : "zenodo.org"} (Settings)`, "zenodo"],
     ];
     const pv = this.preview instanceof Error ? undefined : this.preview;
@@ -198,10 +207,11 @@ export class ReportStep implements Step {
     // The same archive with the same files left out is already on Zenodo (the backend would refuse it).
     const exclusions = new Set(this.excludeList());
     const exNow = [...exclusions].sort().join();
-    const already = archive && this.deposits.find((d) => (d.status === "draft" || d.status === "published") && d.archive_sha256 === archive.sha256 && [...d.exclude].sort().join() === exNow);
+    const depositsHere = this.deposits.filter((d) => d.sandbox === a?.sandbox);
+    const already = archive && depositsHere.find((d) => (d.status === "draft" || d.status === "published") && d.archive_sha256 === archive.sha256 && [...d.exclude].sort().join() === exNow);
     const ready = checks.every(([ok]) => ok) && !!pv && !already && !this.w.running.has("deposit");
     const c = st.compare;
-    const others = Array.isArray(this.records) ? this.records.filter((r) => !this.deposits.some((d) => d.deposition_id === Number(r.id))) : [];
+    const others = Array.isArray(this.records) ? this.records.filter((r) => !depositsHere.some((d) => d.deposition_id === Number(r.id))) : [];
     const groups = pv ? Object.entries(pv.contents.groups).filter(([, g]) => g.resources.length) : [];
     const lic = pv?.contents.paper_license;
     body.innerHTML = `
@@ -212,10 +222,10 @@ export class ReportStep implements Step {
           <p class="hint">${original ? "Builds report.html with the verification verdict, provenance, blockers, and exploratory comparison." : `Builds report.html with the comparison (rounding ${c.rounding === "reported" ? "as reported" : `${c.rounding} decimals`}, tolerance ±${c.threshold}%), target provenance, plan, and file hashes.`}</p>
           <div class="actions"><button id="rp-report" class="primary" ${this.w.running.has("report") ? "disabled" : ""}>${this.report ? "Regenerate report" : "Create report"}</button>${this.report ? `<button id="rp-report-show">Show file</button>` : ""}</div>
           ${interpStale ? `<p class="warn-inline">The interpretive assessment is out of date (${esc(reportStale!.message.split(";")[0])}). Regenerate or remove it, then recreate the ZIP, before depositing or submitting a pilot.</p>` : descStale ? `<p class="warn-inline">The descriptive reproducibility check is out of date (${esc(reportStale!.message.split(";")[0])}). Regenerate or remove it, then recreate the ZIP, before depositing or submitting a pilot.</p>` : reportStale ? `<p class="warn-inline">The package or its results changed since this report was generated (${esc(reportStale.message.split(";")[0])}). Regenerate the report, then recreate the ZIP, before depositing or submitting a pilot.</p>` : ""}
-          ${original && packageStatus ? `<div class="original-note">${verdictBadge(packageStatus)}
-            ${verdict?.reason ? `<p>${esc(verdict.reason)}</p>` : ""}
-            ${counts ? claimCountsHtml(counts) : ""}
-            ${prelimStatus && machineConfirmed ? `<p class="small warn-inline">Preliminary — machine-confirmed (not certified; archived and submitted as such): ${verdictBadge(prelimStatus)} · ${claimsRest(machineConfirmed)} on a model's unconfirmed work.</p>` : ""}
+          ${original && packageStatus ? `<div class="original-note">${verdictBadge(machine ? prelimStatus! : packageStatus)}
+            ${machine ? (this.recordedProvisional?.reason ? `<p>${esc(this.recordedProvisional.reason)}</p>` : "") : verdict?.reason ? `<p>${esc(verdict.reason)}</p>` : ""}
+            ${machine ? `<p class="small warn-inline">${esc(this.recordedProvisional ? machineCaveat(this.recordedProvisional) : `Machine-generated: ${claimsRest(machineConfirmed!)} on a model's work no person has reviewed. Certified verdict until a person reviews ${machineConfirmed === 1 ? "it" : "them"}: ${verdictLabel(packageStatus).toLowerCase()}.`)} Archived and submitted as machine-generated.</p>` : ""}
+            ${machine && prelimCounts ? claimCountsHtml(prelimCounts) : counts ? claimCountsHtml(counts) : ""}
             ${provenance.length ? `<p class="small">Target provenance · ${provenance.map(([kind, count]) => `${esc(provenanceLabel(kind))} (${count})`).join(" · ")}</p>` : ""}
             ${comparison ? "" : `<p class="hint">This report has no reproduced results to compare.${packageStatus === "blocked" && this.lastRun?.status !== "succeeded" ? " You can still create a local ZIP." : ""}</p>`}
           </div>` : ""}
@@ -244,11 +254,11 @@ export class ReportStep implements Step {
           <p class="hint">A Zenodo record is public and permanent. ${original ? "The ZIP includes the targets, verdict and report, with outputs and comparison when available." : "The ZIP always holds the targets, plan, script, outputs, comparison and report."}</p>
           <div class="groups">${groups.map(([g, info]) => `<label class="inline"><input type="checkbox" data-group="${esc(g)}" ${exclusions.has(g) ? "" : "checked"} ${g === "inputs" && this.inputsRestricted ? "disabled" : ""} /> ${esc(GROUP_LABEL[g] ?? info.description)} <span class="muted small">(${info.resources.length} file${info.resources.length === 1 ? "" : "s"}, ${sizeText(info.bytes)})</span></label>`).join("") || `<span class="muted small">Nothing optional in this package.</span>`}</div>
           ${lic ? `<p class="small">Annotated PDF source licence · <b>${esc(lic)}</b></p>` : ""}
-          ${pv.contents.groups.inputs?.resources.length && !this.inputsRestricted ? `<p class="hint">Include inputs only if their licence permits redistribution (e.g. CC-BY or CC0).</p>` : ""}
+          ${pv.contents.groups.inputs?.resources.length ? `<p class="hint">${this.inputsRestricted ? "" : "Only include inputs you can redistribute. "}Excluding files can still leave their names, hashes and notes in the ZIP.</p>` : ""}
           ${this.fileList(pv)}
           <label>Note for the record (optional) <textarea id="rp-note" rows="2" placeholder="e.g. what didn't reproduce and why">${esc(this.note)}</textarea></label>
           <div class="actions"><button id="rp-deposit" class="primary big" ${ready ? "" : "disabled"}>${this.w.running.has("deposit") ? "Uploading…" : `Upload to ${server} as a draft`}</button><button id="rp-metadata">Show metadata</button></div>
-          ${already ? `<p class="hint">This ZIP is already on Zenodo (${already.status === "draft" ? "as a draft" : "published"}). A changed package (new run or report, then a new ZIP) or another choice of files makes a new deposit.</p>` : ""}
+          ${already ? `<p class="hint">This ZIP is already on ${server} (${already.status === "draft" ? "as a draft" : "published"}). A changed package (new run or report, then a new ZIP) or another choice of files makes a new deposit.</p>` : ""}
           ` : this.preview instanceof Error && !stale && !reportStale && !local.length ? `<p class="hint">${esc(this.preview.message)}</p>` : ""}
           ${this.deposits.length ? `<h4>Deposits of this package</h4><ul class="deposits">${this.deposits.map((d) => this.depositRow(d)).join("")}</ul>` : ""}
           ${others.length ? `<h4>Other ReproCrowd records for this paper</h4><ul class="small">${others.map((r) => `<li><a href="#" data-open="${esc(r.url)}">${esc(r.creators.join("; ") || "unknown")}, ${esc(r.published ?? "")}</a>${r.doi ? ` · <code>${esc(r.doi)}</code>` : ""}</li>`).join("")}</ul>` : this.records instanceof Error ? `<p class="warn-soft small">Couldn't search ${server} for other records of this paper.</p>` : ""}
@@ -263,12 +273,20 @@ export class ReportStep implements Step {
       const r = await this.w.busy("report", "Creating the report", () => pkg.put<ReportResult>("/report", { rounding: c.rounding, threshold: c.threshold }));
       if (r) {
         this.reportResult = r.data;
+        if (this.w.originalCode) {  // the verdicts and comparison the report just recorded: their reasons and the caveat's details
+          this.hasRecordedComparison = r.data.comparison != null;
+          [this.recordedVerdict, this.recordedProvisional] = await Promise.all([
+            pkg.get<PackageVerdict>("/files/verdict.json").catch(() => undefined),
+            pkg.get<ProvisionalVerdict>("/files/provisional.json").catch(() => undefined),
+          ]);
+        }
         this.w.draw();
       }
     });
     body.querySelector("#rp-report-show")?.addEventListener("click", () => host.reveal("report.html"));
     body.querySelector("#rp-interp-run")?.addEventListener("click", () => this.interpretationDialog());
     body.querySelector("#rp-interp-show")?.addEventListener("click", () => host.reveal("interpretation.json"));
+    body.querySelector("#rp-interp-prompt")?.addEventListener("click", () => void this.showInterpretationPrompt());
     body.querySelector("#rp-interp-rm")?.addEventListener("click", () => this.removeInterpretation());
     body.querySelector("#rp-desc-run")?.addEventListener("click", () => void this.descriptiveDialog());
     body.querySelector("#rp-desc-show")?.addEventListener("click", () => host.reveal("descriptive.json"));
@@ -337,6 +355,7 @@ export class ReportStep implements Step {
       </div>` : ""}
       <div class="actions">
         <button id="rp-interp-run" ${view?.stale ? `class="primary" ` : ""}${disabled}>${busy ? "Generating…" : it ? "Regenerate interpretation…" : "Generate interpretive assessment…"}</button>
+        ${it ? `<button id="rp-interp-prompt" title="The prompt saved with this assessment, including any custom instructions">View prompt used</button>` : ""}
         ${it || this.interpretationError ? `<button id="rp-interp-show">Show JSON</button><button id="rp-interp-rm" ${busy ? "disabled" : ""}>Remove</button>` : ""}
       </div>
       ${!this.report ? `<p class="hint">Create the deterministic report first.</p>` : ""}
@@ -381,8 +400,9 @@ export class ReportStep implements Step {
       ${d && !view?.stale ? `<div class="original-note">
         <span class="badge ${badgeCls}">${badgeLabel}</span>
         ${nUnclear ? `<p class="small">“Unclear” means the evidence leaves a stated method unresolved. Each unclear dimension names the missing fact in its note.</p>` : ""}
-        <p class="${d.coverage.complete ? "small muted" : "warn-inline"}">${d.coverage.complete ? "Full coverage." : "<b>Partial coverage.</b>"}
+        <p class="${d.coverage.complete ? "small muted" : "warn-inline"}">${d.coverage.complete ? "Full coverage of the selected sources." : "<b>Partial coverage.</b>"}
           ${inspected} script${inspected === 1 ? "" : "s"} inspected, ${omitted} omitted.
+          ${d.coverage.paper_sources?.length ? `Paper sources: ${esc(d.coverage.paper_sources.join(", "))}.` : ""}
           ${d.coverage.paper_complete ? "" : `Only excerpts of the paper were inspected${d.coverage.budgets ? ` (paper budget ${d.coverage.budgets.paper.toLocaleString("en")} characters)` : ""}. Some reported analyses may be missing.`}
           ${omitted ? "An analysis marked “not found” may be in an omitted script." : ""}
         </p>
@@ -507,6 +527,29 @@ export class ReportStep implements Step {
       run: (req) => pkg.runDescriptive(req),
       budgets,
     });
+  }
+
+  /** The prompt the stored assessment was made with, as saved with its LLM call: never a preview from today's settings. */
+  private async showInterpretationPrompt() {
+    let p: InterpretationPrompt;
+    try {
+      p = await pkg.interpretationPrompt();
+    } catch (e) {
+      return showError("Showing the prompt used", e);
+    }
+    modal("dlg-wide", `<h3>Prompt used for this interpretive assessment</h3>
+    <p class="hint">Saved on this computer with the assessment's LLM call. It stays out of the shareable ZIP.</p>
+    <div class="kv">
+      <span>Call</span><span><code>${esc(p.call_id)}</code> · ${esc(when(p.started_at))}</span>
+      <span>Profile</span><span>${esc(p.profile)} · model ${esc(p.model || "default")} · effort ${esc(p.effort || "default")}</span>
+      <span>Template</span><span>${p.template === "custom" ? "Custom prompt template" : "Default prompt template"}</span>
+      <span>Instructions</span><span>${p.instructions ? esc(p.instructions) : "None"}</span>
+      <span>File</span><code>${esc(p.path)}</code>
+    </div>
+    <h4>Prompt</h4><textarea class="mono big" readonly>${esc(p.prompt)}</textarea>
+    <form method="dialog"><menu><button id="rp-prompt-reveal" type="button">Show file</button><button class="primary">Close</button></menu></form>`)
+      .querySelector("#rp-prompt-reveal")!
+      .addEventListener("click", () => host.reveal(p.path).catch((e) => showError("Showing the file", e)));
   }
 
   private async removeInterpretation() {

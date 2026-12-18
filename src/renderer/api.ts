@@ -3,7 +3,7 @@
 // problems.
 import type {
   AcquirePreview, AcquireResult, AttestationCreate, DependencyInstallScope, DescriptiveRequest, DescriptiveView, DiscoveryReport, EntrypointSpec, FigureAttestation,
-  GithubPilot, InterpretationRequest, InterpretationView, OriginalCodeSpec, PackageSummary, PackageTrack, PackageVerdict, PortApproval, ProvisionalVerdict, PromptPreview, RepairApproval, RepairPatch, RepairsFile, ResultsSchema, RunIsolationStatus,
+  GithubPilot, InterpretationPrompt, InterpretationRequest, InterpretationView, OriginalCodeSpec, PackageSummary, PackageTrack, PackageVerdict, PortApproval, ProvisionalVerdict, PromptPreview, RepairApproval, RepairPatch, RepairsFile, ResultsSchema, RunIsolationStatus,
   ZenodoDeposit,
 } from "./types";
 
@@ -188,6 +188,7 @@ export const pkg = {
     if (e instanceof ApiError && e.code === "not_found") return undefined;
     throw e;
   }),
+  interpretationPrompt: () => pkg.get<InterpretationPrompt>("/interpretation/prompt"),
   previewInterpretation: (req: InterpretationRequest = {}) => pkg.post<PromptPreview>("/interpretation:preview", req),
   runInterpretation: (req: InterpretationRequest = {}) => data(pkg.put<InterpretationView>("/interpretation", req)),
   deleteInterpretation: () => pkg.del("/interpretation"),

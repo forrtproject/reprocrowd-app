@@ -350,7 +350,7 @@
             }
           ],
           "default": null,
-          "description": "git repositories: the branch, tag or commit the manuscript's link named (/tree/<ref>); null: the repository's default branch",
+          "description": "git repositories: the branch, tag or commit the manuscript's link named (/tree/<ref>, /commit/<sha>, /releases/tag/<tag>); null: the repository's default branch",
           "title": "Ref"
         },
         "subtree": {

@@ -11,6 +11,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "report_stale": (409, "Results or targets changed; regenerate the report and archive"),
     "interpretation_invalid": (409, "interpretation.json can't be read; regenerate or remove it"),
     "doi_changed": (409, "The package's DOI changed while it was being submitted; try again"),
+    "interpretation_prompt_unavailable": (409, "The prompt saved with this interpretive assessment is missing or no longer matches it"),
     "interpretation_changed": (409, "The interpretive assessment was removed or replaced while another was being generated"),
     "descriptive_inputs_missing": (409, "A Track A descriptive check requires readable paper text and at least one readable author script in inputs/"),
     "descriptive_invalid": (409, "descriptive.json can't be read; regenerate or remove it"),
@@ -29,6 +30,8 @@ CATALOG: dict[str, tuple[int, str]] = {
     "package_exists": (409, "A package is already registered or present at this path"),
     "folder_not_empty": (409, "The folder exists and is not empty"),
     "package_missing": (410, "The registered package folder no longer exists"),
+    "paper_exists": (409, "The folder is already a paper folder (paper.json)"),
+    "paper_invalid": (409, "The folder's paper.json can't be read"),
     "invalid_filename": (400, "Unusable upload file name"),
     "upload_too_large": (413, "The upload exceeds the configured size limit"),
     "directory_too_large": (422, "Too many files in the directory"),
@@ -174,6 +177,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "acquire_not_found": (404, "The repository has no such record or file"),
     "acquire_too_large": (413, "The repository file exceeds the download budget"),
     "acquire_ambiguous": (409, "The link could name more than one branch, tag or folder of the repository"),
+    "acquire_unsupported": (422, "The link names a release asset, archive or other revision the app can't fetch as repository files"),
     "acquire_failed": (502, "The repository could not be reached or returned an error"),
 }
 

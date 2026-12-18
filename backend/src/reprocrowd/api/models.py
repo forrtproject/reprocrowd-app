@@ -84,6 +84,12 @@ class PackageCreate(Req):
     adopt: bool = Field(default=False, description="register a folder that already contains a package")
 
 
+class PaperCreate(Req):
+    path: str = Field(description="paper folder on the service's machine; created if missing, must be empty")
+    identifier: str | None = Field(default=None, description="DOI, OpenAlex id (W…), pmid:…, or pmcid:…, recorded in paper.json and both packages")
+    fetch_metadata: bool = Field(default=False, description="query OpenAlex with the identifier right away, for both packages")
+
+
 class PackageSummary(BaseModel):
     track: Literal["recreation", "original_code"] | None = None
     id: str
@@ -244,7 +250,8 @@ class AcquireFile(BaseModel):
     repo: str
     id: str
     source: str = Field(description="what the link points to: the id, or id/tree/<ref>[/<subtree>] for a branch, tag, commit or folder "
-                                    "of a git repository; links to different branches or folders are different sources")
+                                    "of a git repository (id/tag/<tag> for a release link, id/commit/<sha> for a commit link, id/<path> "
+                                    "for a link the app can't fetch); links to different branches or folders are different sources")
     path: str
     name: str
     size: int | None = Field(description="bytes, from the repository's metadata; null when the repository doesn't say (GitLab never does)")
@@ -253,7 +260,8 @@ class AcquireFile(BaseModel):
     present: bool = Field(default=False, description="already in the package: fetched before from the same repository record and "
                                                      "download URL, so acquire skips it (it is listed in `existing`)")
     commit: str | None = Field(default=None, description="git repositories: the commit the file would be taken from")
-    saved_as: str = Field(default="", description="package path the file would be stored at; empty for files acquire skips")
+    saved_as: str = Field(default="", description="package path the file would be stored at if every listed file is chosen (see "
+                                                  "`taken`); empty for files acquire skips")
     conflict: str = Field(default="", description="a file already in the package that holds the plain name; nothing is overwritten, "
                                                   "the new file is stored under `saved_as` instead")
     duplicate_of: str = Field(default="", description="key of the same download (same file at the same commit) listed under an earlier "
@@ -273,6 +281,8 @@ class AcquirePreview(BaseModel):
     warn_bytes: int = Field(default=0, description="downloads larger than this deserve a warning, and single files larger than this "
                                                    "start unchosen (warn_download_mb); 0: no warning")
     failures: list[dict[str, Any]] = Field(default_factory=list, description="per-link failures: repo, id, source, url, code, error")
+    taken: list[str] = Field(default_factory=list, description="the package paths already used in inputs/: a file's `saved_as` assumes "
+                                                               "every listed file is chosen, and these give the names of a smaller choice")
 
 
 class AcquireResult(BaseModel):
@@ -287,7 +297,7 @@ class AcquireResult(BaseModel):
                                           "couldn't be read, or per file (the same plus file and file_url) when one file couldn't be downloaded "
                                           "or was skipped; the link's other files are still added. code: acquire_too_large (skipped for the "
                                           "download limit, max_download_mb per link), acquire_not_found, acquire_ambiguous (a git link that could name "
-                                          "several branches, tags or folders), acquire_failed, unknown_repository "
+                                          "several branches, tags or folders), acquire_unsupported (a git link to a release asset, archive or comparison), acquire_failed, unknown_repository "
                                           "or unexpected")
 
 
@@ -629,6 +639,21 @@ class InterpretationView(BaseModel):
     interpretation: Interpretation
     stale: bool = Field(default=False, description="true if targets, results, run, verdict, or comparison settings changed since this interpretation")
     stale_reason: str | None = None
+
+
+class InterpretationPrompt(BaseModel):
+    """The prompt saved with the stored interpretive assessment: what was actually sent, not a preview from today's settings."""
+
+    call_id: str = Field(description="the assessment's LLM call (llm-calls/<id>/, local only)")
+    path: str = Field(description="package-relative path of the saved prompt")
+    template: Literal["default", "custom"]
+    instructions: str = Field(description="custom instructions included in the prompt; empty if none")
+    profile: str
+    model: str = Field(description='model passed to the CLI; "" = the CLI default')
+    effort: str
+    argv: list[str]
+    started_at: datetime
+    prompt: str = Field(description="the full prompt sent")
 
 
 class DescriptiveRequest(LlmPassRequest):

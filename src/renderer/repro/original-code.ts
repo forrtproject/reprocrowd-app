@@ -5,8 +5,8 @@ const CLAIM_LABELS: Record<ClaimStatus, string> = {
   verified: "Verified",
   verified_within_rounding: "Verified within rounding",
   different_specification: "Different specification",
-  unverifiable_blocked: "Unverifiable (blocked)",
-  failed_verification: "Failed verification",
+  unverifiable_blocked: "Not checked",
+  failed_verification: "Did not reproduce",
 };
 const PACKAGE_LABELS: Record<PackageStatus, string> = {
   reproduced_original: "Reproduced (unmodified author code)",
@@ -74,9 +74,12 @@ export function infoPopup(title: string, bodyHtml: string) {
 /** "1 claim rests" or "3 claims rest": the subject and verb of the preliminary texts. */
 export const claimsRest = (n: number) => `${n} claim${n === 1 ? " rests" : "s rest"}`;
 
-/** The preliminary layer in plain text: what it counted, and where a person confirms each kind of item (a model's mappings in
- * Lookup mappings, the assistant's suggested blockers in Original code). */
-export function preliminaryText(p: Pick<ProvisionalVerdict, "machine_confirmed" | "machine_mappings" | "machine_blockers">): string {
+export const verdictLabel = (status: PackageStatus) => PACKAGE_LABELS[status] ?? status;
+
+/** The one caveat of a machine-generated verdict: what rests on a model's unreviewed work, the certified verdict until a person
+ * reviews it, and where a person confirms each kind of item (a model's mappings in Lookup mappings, the assistant's suggested
+ * blockers in Original code). */
+export function machineCaveat(p: Pick<ProvisionalVerdict, "machine_confirmed" | "machine_mappings" | "machine_blockers" | "official_status">): string {
   const maps = p.machine_mappings.length, blocks = p.machine_blockers.length;
   const counted = [
     ...(maps ? [`${maps} model mapping${maps === 1 ? "" : "s"} counted as confirmed`] : []),
@@ -86,8 +89,9 @@ export function preliminaryText(p: Pick<ProvisionalVerdict, "machine_confirmed" 
     ...(maps ? [`confirm the mapping${maps === 1 ? "" : "s"} in Lookup mappings`] : []),
     ...(blocks ? [`accept the suggested blocker${blocks === 1 ? "" : "s"} in Original code`] : []),
   ].join(" and ");
-  return `Not certified. ${claimsRest(p.machine_confirmed)} on a model's work no person has confirmed${counted ? ` (${counted})` : ""}.` +
-    (steps ? ` To make ${p.machine_confirmed === 1 ? "it" : "them"} count officially, ${steps}.` : "");
+  return `Machine-generated: ${claimsRest(p.machine_confirmed)} on a model's work no person has reviewed${counted ? ` (${counted})` : ""}. ` +
+    `Certified verdict until a person reviews ${p.machine_confirmed === 1 ? "it" : "them"}: ${verdictLabel(p.official_status).toLowerCase()}.` +
+    (steps ? ` To review, ${steps} if correct.${maps ? " Run the authors’ code again after confirming mappings." : ""} Then regenerate the report.` : "");
 }
 
 export function claimCountsHtml(counts: ClaimCounts) {
