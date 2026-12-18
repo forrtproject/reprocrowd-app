@@ -86,6 +86,8 @@ export interface PackageSummary {
 export interface PackageActivity {
   created_at: string;
   last_run: { status: JobStatus; at: string } | null;
+  /** Some job records couldn't be read: a later run may be missing from last_run. */
+  runs_unreadable?: boolean;
   compared: { matched: number; total: number } | null;
   verdict: PackageStatus | null;
   report_at: string | null;

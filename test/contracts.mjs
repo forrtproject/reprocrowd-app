@@ -246,6 +246,7 @@ console.log('Model scoping, profile validation, sandbox and dependency settings,
   const act = (o = {}) => ({ created_at: '2026-01-10T10:00:00Z', last_run: null, compared: null, verdict: null, report_at: null, deposit: null, ...o });
   assert.equal(stageOf(undefined), 'unknown');
   assert.equal(stageOf(act()), 'not-run');
+  assert.equal(stageOf(act({ runs_unreadable: true })), 'unknown'); // an unreadable job record may be a run
   assert.equal(stageOf(act({ compared: { matched: 1, total: 2 } })), 'ran'); // results recorded without a run record
   assert.equal(stageOf(act({ last_run: { status: 'timeout', at: '2026-02-01T00:00:00Z' }, report_at: '2026-01-20T00:00:00Z' })), 'failed');
   assert.equal(stageOf(act({ last_run: { status: 'succeeded', at: '2026-02-01T00:00:00Z' }, report_at: '2026-02-02T00:00:00Z' })), 'reported');
@@ -257,7 +258,7 @@ console.log('Model scoping, profile validation, sandbox and dependency settings,
   const e = (id, a) => ({ id, path: `/x/${id}`, title: id, missing: !a, activity: a });
   const list = [
     e('a', act({ last_run: { status: 'succeeded', at: '2026-02-01T00:00:00Z' } })),
-    e('b', act({ created_at: '2026-03-05T12:00:00Z' })),
+    e('b', act({ created_at: new Date(2026, 2, 5, 12).toISOString() })), // noon local time: the same day in every time zone
     e('c', act({ last_run: { status: 'failed', at: '2026-04-01T00:00:00Z' } })),
     e('gone', undefined),
   ];

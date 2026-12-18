@@ -389,7 +389,13 @@ def list_packages(page: Paged):
             out.append((p, p.summary()))
         except ApiError:
             continue  # folder gone; still registered
-    return [{**summary, "activity": package_activity(p)} for p, summary in page(out)]  # only the requested page reads its records
+    listed = []
+    for p, summary in page(out):  # only the requested page reads its records
+        try:
+            listed.append({**summary, "activity": package_activity(p)})
+        except ApiError:
+            continue  # gone since its summary was read
+    return listed
 
 
 @api.get("/packages/{pkg}", tags=["packages"], response_model=M.PackageSummary, summary="Get a package", responses=errors("not_found", "package_missing"))

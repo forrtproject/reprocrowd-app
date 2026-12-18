@@ -322,7 +322,7 @@ function libToolbar(p: LibPrefs): string {
     <span class="lib-dates small" title="Reproductions never run have no last-run date and are left out while a last-run range is set">
       <select data-lib="date-field" aria-label="Which date the range applies to">${opt("created", "Created", p.dateField === "created")}${opt("run", "Last run", p.dateField === "run")}</select>
       <input data-lib="from" type="date" value="${esc(p.from)}" aria-label="From (inclusive)" /> – <input data-lib="to" type="date" value="${esc(p.to)}" aria-label="To (inclusive)" />
-      ${dated ? `<button type="button" class="ghost small-btn" data-lib="clear-dates">Any date</button>` : ""}</span>
+      <button type="button" class="ghost small-btn" data-lib="clear-dates" ${dated ? "" : "hidden"}>Any date</button></span>
     <label class="small"><input data-lib="hide-missing" type="checkbox" ${p.hideMissing ? "checked" : ""} /> Hide missing folders</label>
   </div>`;
 }
@@ -335,11 +335,12 @@ function statusLine(p: LibraryEntry): string {
   const a = p.activity;
   const st = stageOf(a);
   const badge = `<span class="badge stage st-${st}" title="${esc(STAGE_LABEL[st])}"><span aria-hidden="true">${STAGE_ICON[st]}</span> ${esc(STAGE_LABEL[st])}</span>`;
-  if (!a) return `<p class="small">${badge}</p>`;
+  if (!a) return `<p class="small pkg-status">${badge}</p>`;
   const run = a.last_run;
   const facts = [
-    run ? `Last run ${RUN_ENDED[run.status] ?? run.status} ${day(run.at)}` : "Never run in ReproCrowd",
-    a.verdict || a.compared ? `${reportOutdated(a) ? `<span class="warn-inline" title="Regenerate the report to compare the latest run">report predates the last run:</span> ` : ""}${a.verdict ? verdictBadge(a.verdict) : `${a.compared!.matched} of ${a.compared!.total} targets match`}` : "",
+    run ? `Last run ${RUN_ENDED[run.status] ?? run.status} ${day(run.at)}` : a.runs_unreadable ? "" : "Never run in ReproCrowd",
+    a.runs_unreadable ? `<span class="warn-inline" title="A job record in the package's jobs folder couldn't be read">some run records are unreadable</span>` : "",
+    a.verdict || a.compared?.total ? `${reportOutdated(a) ? `<span class="warn-inline" title="Regenerate the report to compare the latest run">report predates the last run:</span> ` : ""}${a.verdict ? verdictBadge(a.verdict) : `${a.compared!.matched} of ${a.compared!.total} targets match`}` : "",
   ].filter(Boolean);
   return `<p class="small pkg-status">${badge} <span class="muted">${facts.join(" · ")}</span></p>`;
 }
@@ -356,7 +357,7 @@ function card(p: LibraryEntry) {
     ${doi ? `<p class="small"><a href="#" data-doi="${esc(doi)}">doi:${esc(doi)}</a></p>` : `<p class="small muted">No DOI</p>`}
     <p class="small muted mono path" title="${esc(p.path)}">${esc(p.path)}</p>
     <p class="small">${trackBadge(p.track)} ${p.missing ? `<span class="warn-inline">Folder missing</span>` : esc(counts || "No files yet")}</p>
-    ${p.missing ? "" : statusLine(p)}
+    ${statusLine(p)}
     <p class="small deposit-line" data-dep-for="${esc(p.id)}"></p>
     <div class="actions">${p.missing ? "" : `<button class="btn-primary small-btn" data-open="${esc(p.id)}">Open</button><button data-reveal="${esc(p.id)}">Show folder</button>`}<button data-remove="${esc(p.id)}" title="Remove from the list (the files stay on disk)">Remove</button></div>
   </article>`;
@@ -448,26 +449,25 @@ function bindLibToolbar(body: HTMLElement, redraw: () => void) {
   const bar = body.querySelector<HTMLElement>(".lib-toolbar");
   if (!bar) return;
   const field = (name: string) => bar.querySelector<HTMLInputElement & HTMLSelectElement>(`[data-lib="${name}"]`)!;
-  const set = (change: Partial<LibPrefs>, redrawToolbar = false) => {
+  const set = (change: Partial<LibPrefs>) => {
     saveLibPrefs({ ...libPrefs(), ...change });
-    if (redrawToolbar) {
-      bar.outerHTML = libToolbar(libPrefs());
-      bindLibToolbar(body, redraw);
-    }
     redraw();
   };
   field("sort").addEventListener("change", (e) => set({ sort: (e.target as HTMLSelectElement).value as LibSort }));
   field("stage").addEventListener("change", (e) => set({ stage: (e.target as HTMLSelectElement).value as LibPrefs["stage"] }));
   field("date-field").addEventListener("change", (e) => set({ dateField: (e.target as HTMLSelectElement).value as DateField }));
-  // Redrawing the toolbar shows or hides "Any date"; focus stays in the date field that changed.
+  // The date fields stay in place while they change (redrawing them would reset the segment being typed in).
+  const clear = field("clear-dates");
   for (const k of ["from", "to"] as const)
     field(k).addEventListener("change", (e) => {
-      set({ [k]: (e.target as HTMLInputElement).value }, true);
-      body.querySelector<HTMLElement>(`.lib-toolbar [data-lib="${k}"]`)?.focus(); // the redrawn field
+      set({ [k]: (e.target as HTMLInputElement).value });
+      clear.hidden = !(field("from").value || field("to").value);
     });
-  bar.querySelector("[data-lib=clear-dates]")?.addEventListener("click", () => {
-    set({ from: "", to: "" }, true);
-    body.querySelector<HTMLElement>(`.lib-toolbar [data-lib="from"]`)?.focus();
+  clear.addEventListener("click", () => {
+    field("from").value = field("to").value = "";
+    clear.hidden = true;
+    set({ from: "", to: "" });
+    field("from").focus();
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const q = field("query");

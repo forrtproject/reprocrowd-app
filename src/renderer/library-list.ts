@@ -25,7 +25,7 @@ export const STAGE_ICON: Record<Stage, string> = {
   published: "✓", draft: "◐", sandbox: "◇", running: "↻", failed: "✕", reported: "▤", ran: "●", "not-run": "○", unknown: "?",
 };
 
-/** The recorded report (and its comparison and verdict) predates the last run, so it may not describe it. */
+/** The recorded report (and its comparison and verdict) predates the last readable run, so it may not describe it. */
 export const reportOutdated = (a: PackageActivity) => !!(a.report_at && a.last_run && Date.parse(a.last_run.at) > Date.parse(a.report_at));
 
 export function stageOf(a: PackageActivity | null | undefined): Stage {
@@ -36,7 +36,7 @@ export function stageOf(a: PackageActivity | null | undefined): Stage {
   if (run && run !== "succeeded") return "failed"; // failed, timed out, cancelled or interrupted
   if (a.report_at && !reportOutdated(a)) return "reported";
   if (run === "succeeded" || a.compared) return "ran";
-  return "not-run";
+  return a.runs_unreadable ? "unknown" : "not-run"; // an unreadable record may be a run
 }
 
 export type LibSort = "newest" | "oldest" | "name-asc" | "name-desc" | "run-new" | "run-old" | "status";
