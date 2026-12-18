@@ -79,6 +79,17 @@ export interface PackageSummary {
   resources: Record<string, number>;
   metadata_error?: string;
   text_notes?: string[];
+  /** In the package list only: where the package stands, from what is recorded (null: not recorded). */
+  activity?: PackageActivity | null;
+}
+
+export interface PackageActivity {
+  created_at: string;
+  last_run: { status: JobStatus; at: string } | null;
+  compared: { matched: number; total: number } | null;
+  verdict: PackageStatus | null;
+  report_at: string | null;
+  deposit: { status: "draft" | "published"; sandbox: boolean } | null;
 }
 
 export interface Ref { extraction: string; id: string }
