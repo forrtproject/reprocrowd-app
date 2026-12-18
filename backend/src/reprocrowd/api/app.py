@@ -31,7 +31,7 @@ from ..schemas.evidence import ExecutionEvidence
 from ..schemas.exports import ResultsSchema
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, ProvisionalVerdict, RepairPatch, RepairsFile
 from .. import attestations, automation, evidence, extractor, lint, providers, sandbox, usage, verdict
-from .. import __version__, acquire, papers, converters, openalex, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
+from .. import __version__, acquire, papers, converters, openalex, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
 from ..config import settings
 from ..activity import activity as package_activity
 from ..errors import ApiError, not_found
@@ -43,7 +43,7 @@ from ..schemas.descriptive import DescriptiveBudgets
 from ..schemas.document import Document
 from ..schemas.comparison import Comparison, CompareSettings
 from ..schemas.jobs import Job, JobEvent
-from ..schemas.manifest import ArchiveInfo, GithubPilot, Resource, Submission, ZenodoDeposit
+from ..schemas.manifest import ArchiveInfo, GithubPilot, PaperSharing, Resource, Submission, ZenodoDeposit
 from ..validation import ValidationReport, validate_package
 from . import models as M
 from .problems import CATALOG, STATUS_CODES, Problem, ProblemType, problem_types
@@ -450,6 +450,41 @@ def post_metadata(pkg: Pkg, response: Response, body: M.MetadataRequest = Body(d
          responses=errors("no_identifier", "invalid_identifier", "openalex_not_found", "openalex_failed"))
 def put_metadata(pkg: Pkg, body: M.MetadataRequest = Body(default_factory=M.MetadataRequest)):
     return metadata.fetch(pkg, body.identifier, overwrite=True)
+
+
+# ---------- sharing a reproduction made from a local paper file ----------
+
+
+@api.get("/packages/{pkg}/paper-sharing", tags=["metadata"], response_model=M.PaperSharingStatus,
+         summary="Whether publishing needs a declaration for the paper file, and the file's DOI check")
+def get_paper_sharing(pkg: Pkg):
+    return paper_sharing.status(pkg)
+
+
+@api.put("/packages/{pkg}/paper-sharing", tags=["metadata"], response_model=PaperSharing, summary="Declare that the results may be shared",
+         description="For a paper whose text came from a local file: the submitter declares permission to share the reproduction's results "
+                     "(not the paper file, which is never uploaded, nor the inputs, which keep their licences). With a DOI, the file is "
+                     "checked against the DOI's OpenAlex record first; a mismatch needs `mismatch_confirmed`. Without a DOI, `source` names "
+                     "the paper and the version of the file; such a paper can be deposited on Zenodo only. With a DOI, `version` says which version "
+                     "of the paper the file is. Both are shown on the published record.",
+         responses=errors("results_permission_missing", "paper_not_local", "paper_source_with_doi", "paper_source_missing", "paper_version_missing", "paper_version_without_doi",
+                          "openalex_record_missing", "paper_doi_mismatch", "paper_sharing_stale"))
+def put_paper_sharing(pkg: Pkg, body: M.PaperSharingDeclare):
+    return paper_sharing.declare(pkg, results_permission=body.results_permission, mismatch_confirmed=body.mismatch_confirmed, source=body.source,
+                                 version=body.version)
+
+
+@api.delete("/packages/{pkg}/paper-sharing", tags=["metadata"], status_code=204, summary="Withdraw the declaration")
+def delete_paper_sharing(pkg: Pkg):
+    paper_sharing.withdraw(pkg)
+    return Response(status_code=204)
+
+
+@api.post("/works:search", tags=["metadata"], response_model=list[M.WorkCandidate], summary="Look for a paper's DOI by its title",
+          description="Sends only the title, and the year if given, to OpenAlex; the author only ranks the results. Up to five works with a DOI.",
+          responses=errors("title_too_short", "openalex_failed"))
+def search_works(body: M.WorkSearch):
+    return paper_sharing.search(body.title, body.year, body.author)
 
 
 # ---------- full texts ----------
@@ -1438,7 +1473,7 @@ def database_packages(doi: Annotated[str, Query(min_length=3)]):
                       "run that succeeded and an up-to-date archive, whose inputs may be redistributed. With `database_token` (the user's token for the database) "
                       "the package is published at once (`status: submitted`). Without it, the submission waits for the user "
                       "to sign in and confirm at `finish_url`; `GET …/submissions/{id}` reports whether that happened.",
-          responses=errors("database_not_configured", "no_doi", "run_not_succeeded", "archive_missing", "archive_stale", "report_stale", "openalex_record_missing",
+          responses=errors("database_not_configured", "no_doi", "paper_sharing_undeclared", "paper_sharing_stale", "run_not_succeeded", "archive_missing", "archive_stale", "report_stale", "openalex_record_missing",
                            "redistribution_restricted", "paper_access_changed", "paper_scan_failed", "verbatim_overlap", "doi_changed", "duplicate_submission", "submission_rejected", "database_token_invalid", "database_forbidden",
                            "database_unreachable", "database_error", "job_running"))
 def submit(pkg: Pkg, response: Response, body: M.SubmissionCreate = Body(default_factory=M.SubmissionCreate)):
@@ -1460,7 +1495,7 @@ def get_submission(pkg: Pkg, sub: str):
 
 # ---------- Zenodo ----------
 
-DEPOSIT_PRECONDITIONS = ("local_paper_text", "no_doi", "run_not_succeeded", "archive_missing", "archive_stale", "report_stale", "openalex_record_missing", "job_running",
+DEPOSIT_PRECONDITIONS = ("paper_sharing_undeclared", "paper_sharing_stale", "no_doi", "run_not_succeeded", "archive_missing", "archive_stale", "report_stale", "openalex_record_missing", "job_running",
                          "redistribution_restricted", "paper_access_changed", "paper_scan_failed", "verbatim_overlap")
 
 
@@ -1499,10 +1534,10 @@ def preview_deposit(pkg: Pkg, body: M.DepositOptions = Body(default_factory=M.De
 @api.post("/packages/{pkg}/deposits", tags=["zenodo"], status_code=201, response_model=ZenodoDeposit, summary="Deposit the package on Zenodo",
           description="Creates a draft on Zenodo with the metadata (from OpenAlex, looked up now) and the package ZIP, without the excluded "
                       "groups of files, and reserves a DOI. With `publish: true` it is published at once; otherwise publish it on Zenodo "
-                      "or with `…/deposits/{id}:publish`. Same preconditions as a database submission, and the paper's "
-                      "text must have been retrieved for its DOI, not added from a local file or uploaded (`local_paper_text`).",
+                      "or with `…/deposits/{id}:publish`. Same preconditions as a database submission; a paper whose text came from a local "
+                      "file also needs the submitter's declaration (`PUT …/paper-sharing`, else `paper_sharing_undeclared`).",
           responses=errors(*DEPOSIT_PRECONDITIONS, "doi_changed", "duplicate_submission", "zenodo_token_missing", "zenodo_token_invalid",
-                           "zenodo_creators_missing", "zenodo_rejected", "zenodo_unreachable", "zenodo_error"))
+                           "zenodo_creators_missing", "submitter_orcid_missing", "orcid_invalid", "zenodo_rejected", "zenodo_unreachable", "zenodo_error"))
 def create_deposit(pkg: Pkg, response: Response, body: M.DepositCreate = Body(default_factory=M.DepositCreate)):
     d = zenodo.create(pkg, token=_tok(body), sandbox=body.sandbox, exclude=body.exclude, note=body.note, creators=body.creators,
                       community=body.community, publish=body.publish)
@@ -1525,13 +1560,16 @@ def refresh_deposit(pkg: Pkg, dep: str, body: M.ZenodoAuth = Body(default_factor
 
 
 @api.post("/packages/{pkg}/deposits/{dep}:publish", tags=["zenodo"], response_model=ZenodoDeposit, summary="Publish a draft deposit",
-          description="Registers the DOI for a draft of the current shareable ZIP. Rechecks the source licence of an included annotated PDF.",
+          description="Registers the DOI for a draft of the current shareable ZIP. Rechecks the source licence of an included annotated PDF. "
+                      "The responsible submitter (`submitter`, else the draft's first creator) needs an ORCID iD with a valid check digit; "
+                      "they become the record's first creator and are named in its description as having supplied the iD themselves.",
           responses=errors("not_found", "deposit_not_draft", "deposit_server_unknown", "archive_missing", "archive_stale", "report_stale",
+                           "paper_sharing_undeclared", "paper_sharing_stale", "paper_sharing_changed",
                            "paper_access_changed", "job_running", "no_doi", "run_not_succeeded", "doi_changed", "interpretation_invalid",
-                           "openalex_record_missing", "zenodo_token_missing", "zenodo_token_invalid",
+                           "openalex_record_missing", "zenodo_token_missing", "zenodo_token_invalid", "submitter_orcid_missing", "orcid_invalid",
                            "zenodo_rejected", "zenodo_unreachable", "zenodo_error"))
-def publish_deposit(pkg: Pkg, dep: str, body: M.ZenodoAuth = Body(default_factory=M.ZenodoAuth)):
-    return zenodo.publish_deposit(pkg, dep, _tok(body))
+def publish_deposit(pkg: Pkg, dep: str, body: M.DepositPublish = Body(default_factory=M.DepositPublish)):
+    return zenodo.publish_deposit(pkg, dep, _tok(body), body.submitter)
 
 
 @api.post("/packages/{pkg}/deposits/{dep}:discard", tags=["zenodo"], response_model=ZenodoDeposit, summary="Delete a draft deposit on Zenodo",

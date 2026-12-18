@@ -5,8 +5,9 @@
 import { ApiError, cliModel, DepositPreview, host, LlmModel, LlmModels, modelCompatible, PilotAccount, PilotPreview, PilotRecord, pkg, ZenodoAccount, ZenodoRecord } from "../api";
 import { settingsDialog } from "../settings";
 import type { ArchiveInfo, DescriptiveBudgets, DescriptiveRequest, DescriptiveView, GithubPilot, InterpretationPrompt, InterpretationView, Job, LlmProfile, OverallAssessment, PackageSummary, PackageVerdict, PromptPreview, ProvisionalVerdict, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
-import { confirmDialog, dataUrl, esc, modal, modelLabel, pilotLabel, showError, showPrompt, sizeText, when } from "../util";
+import { choose, confirmDialog, dataUrl, esc, modal, modelLabel, orcidProblem, pilotLabel, showError, showPrompt, sizeText, when } from "../util";
 import { claimCountsHtml, claimsRest, machineCaveat, provenanceLabel, verdictBadge, verdictLabel } from "./original-code";
+import { PaperSharingPanel } from "./paper-sharing";
 import { packageImage, STATUS_LABEL, tableCellsText } from "./run";
 import { scriptFreeReport } from "./report-preview";
 import type { Step, Wizard } from "./wizard";
@@ -35,27 +36,7 @@ async function inlineImages(html: string): Promise<string> {
   return `<!doctype html>${doc.documentElement.outerHTML}`;
 }
 
-/**
- * The full texts that came from the user's disk (a local file, an upload, or a conversion of one), as the backend
- * judges them for `local_paper_text`: such a package may be unpublished research and isn't deposited on Zenodo.
- */
-function localFulltexts(resources: any[]): string[] {
-  const fts = new Map<string, any>(resources.filter((r) => r.reprocrowd?.kind === "fulltext").map((r) => [r.name, r]));
-  const local = (r: any, seen: Set<string>): boolean => {
-    const o = r.reprocrowd.origin;
-    if (o?.type === "local" || o?.type === "upload") return true;
-    if (o?.type !== "conversion") return false;
-    const src = fts.get(o.source);
-    return !src || seen.has(src.name) || local(src, new Set([...seen, r.name]));
-  };
-  return [...fts.values()].filter((r) => local(r, new Set())).map((r) => r.name);
-}
-
 const DEPOSIT_STATUS: Record<ZenodoDeposit["status"], string> = { draft: "Draft", published: "Published", discarded: "Discarded", gone: "Deleted on Zenodo" };
-const LOCAL_PAPER = {
-  zenodo: "The paper's text comes from a file on your computer. Only reproductions of published papers, started from their DOI, can be deposited on Zenodo; the report and the ZIP are yours to keep.",
-  github: "The paper's text comes from a file on your computer. Only reproductions of published papers, started from their DOI, can be submitted as GitHub pilots; the report and the ZIP are yours to keep.",
-};
 const GROUP_LABEL: Record<string, string> = { inputs: "All registered inputs, including unused files and author code" };
 const OVERALL_LABEL: Record<OverallAssessment, string> = {
   conclusions_supported: "Conclusions supported",
@@ -100,8 +81,12 @@ export class ReportStep implements Step {
   /** The pilot preview follows the choice of files (#rp-pilot waits for it); only the latest request's answer counts. */
   private pilotSeq = 0;
   private pilotPending = false;
+  /** A paper from a local file: the declaration publishing needs, and the file's check against its DOI. */
+  private sharing: PaperSharingPanel;
 
-  constructor(private w: Wizard) {}
+  constructor(private w: Wizard) {
+    this.sharing = new PaperSharingPanel(w);
+  }
 
   async load() {
     const [manifest, deposits, pilots, jobs, validation, report, spec, interp, desc] = await Promise.all([
@@ -133,6 +118,7 @@ export class ReportStep implements Step {
         recorded("provisional.json") ? pkg.get<ProvisionalVerdict>("/files/provisional.json").catch(() => undefined) : undefined,
       ]);
     }
+    await this.sharing.load();
     const doi = this.doi();
     // A preview for an earlier choice of files that is still on its way is superseded by this one.
     const seq = ++this.pilotSeq;
@@ -185,17 +171,17 @@ export class ReportStep implements Step {
     const machine = !!(prelimStatus && machineConfirmed);
     const provenance = Object.entries(verdict?.provenance_counts ?? {}).filter(([, count]) => count > 0);
     const comparison = original && verdict ? this.hasRecordedComparison : this.reportResult?.comparison != null;
-    const local = localFulltexts(this.manifest?.resources ?? []);
+    const local = this.sharing.required;
     const runCheck = this.lastRun ? `Last run: ${this.lastRun.status}${this.lastRun.status === "succeeded" ? "" : " (step 6)"}` :
       original ? "The authors' scripts ran successfully (step 6)" : "The master script ran successfully (step 6)";
     const checks: [boolean, string, string?][] = [
-      local.length
-        ? [false, LOCAL_PAPER.zenodo]
+      local
+        ? this.sharing.check("zenodo")
         : [!!doi, doi ? `DOI ${doi}` : "The paper has a DOI (the record links to it, and OpenAlex provides its metadata)"],
       [this.lastRun?.status === "succeeded", runCheck],
       [!!this.report, "Report created"],
       [!!archive, archive ? `ZIP created ${when(archive.created_at)}` : "ZIP created"],
-      [!!a?.creator.name, a?.creator.name ? `Creator ${a.creator.name}${a.creator.orcid ? ` (ORCID ${a.creator.orcid})` : ""}` : "Your name for the record (Settings)", "you"],
+      [!!a?.creator.name, a?.creator.name ? `Responsible submitter ${a.creator.name}${a.creator.orcid ? ` (ORCID iD ${a.creator.orcid}, entered by you)` : " (no ORCID iD: enough for a draft; publishing needs one)"}` : "Your name for the record (Settings)", "you"],
       [!!a?.hasToken, a?.hasToken ? `Zenodo token for ${a.sandbox ? "the sandbox" : "zenodo.org"}` : `A Zenodo token for ${a?.sandbox ? "the sandbox" : "zenodo.org"} (Settings)`, "zenodo"],
     ];
     const pv = this.preview instanceof Error ? undefined : this.preview;
@@ -248,6 +234,7 @@ export class ReportStep implements Step {
           ${original ? this.licenseHint() : ""}
           ${interpStale ? `<p class="warn-inline small">The interpretive assessment is out of date: regenerate or remove it, then recreate the ZIP.</p>` : descStale ? `<p class="warn-inline small">The descriptive reproducibility check is out of date: regenerate or remove it, then recreate the ZIP.</p>` : reportStale ? `<p class="warn-inline small">The report is out of date: regenerate it first, then recreate the ZIP.</p>` : stale ? `<p class="warn-inline small">The package changed since the ZIP was made; recreate it before depositing.</p>` : ""}
         </section>
+        ${this.sharing.html()}
         <section class="card submit-card">
           <h3>Deposit on Zenodo ${a?.sandbox ? `<span class="badge sandbox" title="sandbox.zenodo.org: for testing, DOIs aren't real">Sandbox</span>` : `<span class="badge live">zenodo.org</span>`}</h3>
           <ul class="checklist">${checks.map(([ok, label, fix]) => `<li class="${ok ? "ok" : "no"}">${ok ? "✓" : "✗"} ${esc(label)}${!ok && fix ? ` <a href="#" data-settings="${fix}">Settings…</a>` : ""}</li>`).join("")}</ul>
@@ -261,11 +248,11 @@ export class ReportStep implements Step {
           <label>Note for the record (optional) <textarea id="rp-note" rows="2" placeholder="e.g. what didn't reproduce and why">${esc(this.note)}</textarea></label>
           <div class="actions"><button id="rp-deposit" class="primary big" ${ready ? "" : "disabled"}>${this.w.running.has("deposit") ? "Uploading…" : `Upload to ${server} as a draft`}</button><button id="rp-metadata">Show metadata</button></div>
           ${already ? `<p class="hint">This ZIP is already on ${server} (${already.status === "draft" ? "as a draft" : "published"}). A changed package (new run or report, then a new ZIP) or another choice of files makes a new deposit.</p>` : ""}
-          ` : this.preview instanceof Error && !stale && !reportStale && !local.length ? `<p class="hint">${esc(this.preview.message)}</p>` : ""}
+          ` : this.preview instanceof Error && !stale && !reportStale && !(local && !this.sharing.status?.current) ? `<p class="hint">${esc(this.preview.message)}</p>` : ""}
           ${this.deposits.length ? `<h4>Deposits of this package</h4><ul class="deposits">${this.deposits.map((d) => this.depositRow(d)).join("")}</ul>` : ""}
           ${others.length ? `<h4>Other ReproCrowd records for this paper</h4><ul class="small">${others.map((r) => `<li><a href="#" data-open="${esc(r.url)}">${esc(r.creators.join("; ") || "unknown")}, ${esc(r.published ?? "")}</a>${r.doi ? ` · <code>${esc(r.doi)}</code>` : ""}</li>`).join("")}</ul>` : this.records instanceof Error ? `<p class="warn-soft small">Couldn't search ${server} for other records of this paper.</p>` : ""}
         </section>
-        ${this.pilotCard([local.length ? [false, LOCAL_PAPER.github] : checks[0], ...checks.slice(1, 4)], exNow)}
+        ${this.pilotCard([local ? this.sharing.check("github") : checks[0], ...checks.slice(1, 4)], exNow)}
       </div>
       <iframe id="rp-preview" class="preview" sandbox="allow-popups" title="Report preview"></iframe>
     </div>`;
@@ -317,6 +304,7 @@ export class ReportStep implements Step {
       }),
     );
     body.querySelector("#rp-pilot")?.addEventListener("click", () => this.submitPilot());
+    this.sharing.bind(body);
     body.querySelectorAll<HTMLElement>("[data-open]").forEach((el) =>
       el.addEventListener("click", (e) => {
         e.preventDefault();
@@ -742,9 +730,19 @@ export class ReportStep implements Step {
     const d = this.deposits.find((x) => x.id === id);
     if (!d) return;
     if (action === "publish") {
+      const me = this.account?.creator;
+      const problem = me?.name ? orcidProblem(me.orcid ?? "") : "Add your name in Settings.";
+      if (problem) {
+        if ((await choose("Your ORCID iD is needed to publish", `<p>The person who publishes a record takes responsibility for it and is named with their ORCID iD. ${esc(problem)}</p><p class="hint">Add it in Settings → Creator details. Drafts and local work don't need one.</p>`, [["close", "Close"], ["settings", "Open Settings", "primary"]])) === "settings") {
+          settingsDialog(() => void this.w.render(), "zenodo");
+        }
+        return;
+      }
       const ok = await confirmDialog(
         "Publish on Zenodo",
-        `<p>Publishing makes the record public${d.sandbox ? " on the sandbox" : ""} and registers its DOI${d.doi ? ` <code>${esc(d.doi)}</code>` : ""}.</p>
+        `<p>Record: <b>${esc(d.title)}</b>. Review the draft on Zenodo before publishing it.</p>
+         <p>Responsible submitter: <b>${esc(me!.name)}</b>, ORCID iD <code>${esc(me!.orcid)}</code> <span class="muted">(entered by you; not confirmed by ORCID sign-in)</span>. You become the record's first creator and take responsibility for publishing it. This doesn't mark any result as reviewed by a person.</p>
+         <p>Publishing makes the record public${d.sandbox ? " on the sandbox" : ""} and registers its DOI${d.doi ? ` <code>${esc(d.doi)}</code>` : ""}.</p>
          <p><b>${d.sandbox ? "Sandbox records are for testing only." : "A published record can't be deleted; later changes become new versions."}</b></p>`,
         "Publish",
         !d.sandbox,

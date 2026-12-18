@@ -5,11 +5,10 @@ import { Config, host, UpdateStatus } from "./api";
 import { sandboxControls, sandboxPlatform } from "./isolation";
 import { infoPopup } from "./repro/original-code";
 import type { DependencyInstallScope, RunIsolationStatus } from "./types";
-import { confirmDialog, esc, modal, showError } from "./util";
+import { confirmDialog, esc, modal, orcidCanonical, orcidProblem, showError } from "./util";
 
 const ZENODO = { zenodo: "https://zenodo.org", sandbox: "https://sandbox.zenodo.org" } as const;
 const tokenPage = (server: keyof typeof ZENODO) => `${ZENODO[server]}/account/settings/applications/tokens/new/`;
-const ORCID = /^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$/;
 
 export async function settingsDialog(onSaved: (changed: boolean) => void, focus?: "zenodo" | "backend" | "github") {
   let cfg: Config;
@@ -32,10 +31,10 @@ export async function settingsDialog(onSaved: (changed: boolean) => void, focus?
   const dlg = modal("dlg-settings", `<form method="dialog">
     <h3>Settings</h3>
     <fieldset id="set-you"><legend>Creator details (Zenodo)</legend>
-      <p class="hint">Used as the creator metadata when depositing a record on Zenodo.</p>
+      <p class="hint">Used as the creator metadata when depositing a record on Zenodo. You are the responsible submitter of the records you publish: publishing needs your ORCID iD (drafts and local work don't). ReproCrowd checks the iD's form and check digit, but can't confirm it is yours: there is no ORCID sign-in, so the record says you entered it.</p>
       <div class="grid3">
         <label>Name <input name="cr_name" value="${esc(z.creator.name)}" placeholder="Family, Given" /></label>
-        <label>ORCID <input name="cr_orcid" value="${esc(z.creator.orcid)}" placeholder="0000-0000-0000-0000" spellcheck="false" /></label>
+        <label>ORCID iD <span class="muted">(to publish)</span> <input name="cr_orcid" value="${esc(z.creator.orcid)}" placeholder="0000-0000-0000-0000" spellcheck="false" /></label>
         <label>Affiliation <input name="cr_affil" value="${esc(z.creator.affiliation)}" placeholder="optional" /></label>
       </div>
     </fieldset>
@@ -413,12 +412,14 @@ export async function settingsDialog(onSaved: (changed: boolean) => void, focus?
     if ((e.submitter as HTMLButtonElement | null)?.value !== "save") return;
     e.preventDefault();
     saveError.hidden = true;
-    const orcid = q<HTMLInputElement>("[name=cr_orcid]").value.trim().replace(/^https?:\/\/orcid\.org\//, "");
-    if (orcid && !ORCID.test(orcid)) {
-      saveError.textContent = `“${orcid}” isn't an ORCID iD (0000-0000-0000-0000).`;
+    const rawOrcid = q<HTMLInputElement>("[name=cr_orcid]").value.trim();
+    const orcidError = rawOrcid ? orcidProblem(rawOrcid) : null;
+    if (orcidError) {
+      saveError.textContent = orcidError;
       saveError.hidden = false;
       return;
     }
+    const orcid = rawOrcid ? orcidCanonical(rawOrcid) : "";
     try {
       // Every check before the first write, so a refused Save changes nothing.
       const repo = q<HTMLInputElement>("[name=ghrepo]").value.trim();
