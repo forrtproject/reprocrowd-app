@@ -443,7 +443,7 @@ def test_plos_and_archive_figures_share_the_temp_folder():
     from reprocrowd.formats.base import Graphic
     from reprocrowd.published import Gallery
 
-    plos("original").mock(return_value=httpx.Response(200, content=image((90, 60), "PNG")))
+    original = plos("original").mock(return_value=httpx.Response(200, content=image((90, 60), "PNG")))
     respx.get(ARCHIVE).mock(return_value=httpx.Response(200, content=archive({"pub.g002.jpg": image((30, 20))})))
     gallery = Gallery.__new__(Gallery)
     gallery.graphics = {
@@ -455,3 +455,4 @@ def test_plos_and_archive_figures_share_the_temp_folder():
         assert gallery.image(fig("Fig 1", ""))[0].size == (90, 60)
         assert gallery.image(fig("Fig 2", ""))[0].size == (30, 20)
         assert gallery.image(fig("Fig 1", ""))[0].size == (90, 60)  # from the file downloaded first
+    assert original.call_count == 1
