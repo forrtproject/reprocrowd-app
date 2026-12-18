@@ -117,6 +117,7 @@ export class PaperSharingPanel {
       this.searching = false;
       this.w.draw();
     });
+    q("#ps-version")?.addEventListener("input", (e) => { this.version = (e.target as HTMLInputElement).value; });  // kept across redraws
     q("#ps-nodoi")?.addEventListener("change", (e) => {
       this.noDoi = (e.target as HTMLInputElement).checked;
       this.w.draw();

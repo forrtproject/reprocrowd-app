@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import secrets
 import shutil
 import tempfile
@@ -452,11 +453,16 @@ def _release_body(plan: Plan, assets: list[Asset]) -> str:
                  f"{_evidence_line(plan)}\n{_assets_table(assets)}\n\n{_licence_lines(plan)}\n\n{release_mark(plan.tag)}\n")
 
 
+def _md_text(text: str) -> str:
+    """Text the submitter wrote (such as the version of their paper file), as literal Markdown on one line."""
+    return re.sub(r"([\\`*_{}\[\]()<>#+!|~])", r"\\\1", " ".join(text.split()))
+
+
 def _comment_body(plan: Plan, rec: GithubPilot) -> str:
     s = _summary(plan)
     policy = f" Policy `{s['policy']}`, rounding `{plan.p.cmp.rounding_mode}`." if plan.p.cmp else ""
     note = f"\n**Submitter's note:** {' '.join(plan.note.split())[:2000]}\n" if plan.note else ""
-    note += f"\n**Paper source:** {paper_sharing.disclosure(plan.sharing)}\n" if plan.sharing else ""
+    note += f"\n**Paper source:** {_md_text(paper_sharing.disclosure(plan.sharing))}\n" if plan.sharing else ""
     return _clip(f"{run_mark(plan.reproduction_id, plan.run_key)}\n{files_mark(rec.files_repo)}\n### Run `{plan.run_key}`\n\n"
                  f"{summary_line(s)}.{policy}\n\n{_evidence_line(plan)}{note}\n"
                  f"Files: [release {rec.tag}]({rec.files_url}) in {rec.files_repo}. This repository's Action checks them, copies them "
