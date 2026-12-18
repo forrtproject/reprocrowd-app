@@ -233,6 +233,32 @@ def manifest(pkg: Package, path: Path) -> Manifest:
     return exported
 
 
+def require_comparison_matches(pkg: Package, path: Path, exported: Manifest) -> None:
+    """The recorded comparison is published three times: the working comparison.json (what previews and submission
+    metadata describe), its entry in the package's file list, and the copy in the ZIP. Refuse unless all three agree, or
+    the package and the ZIP both legitimately have none (a blocked original-code package)."""
+    rel = "comparison.json"
+    listed = next((r for r in pkg.load().resources if r.path == rel), None)
+    archived = next((r for r in exported.resources if r.path == rel), None)
+    file = pkg.path(rel)
+    if not file.exists():
+        if listed or archived:
+            raise conflict("report_stale", f"{rel} is missing; regenerate the report and recreate the ZIP")
+        return
+    digest = "sha256:" + sha256_file(file)
+    if listed is None or listed.hash != digest:
+        raise conflict("report_stale", f"{rel} changed since the report was made; regenerate the report and recreate the ZIP")
+    if archived is None or archived.hash != digest:
+        raise conflict("archive_stale", f"the ZIP's {rel} isn't the recorded comparison; recreate the ZIP")
+    try:
+        with zipfile.ZipFile(path) as z:
+            member = "sha256:" + hashlib.sha256(z.read(rel)).hexdigest()
+    except (KeyError, OSError, ValueError, RuntimeError, NotImplementedError, zipfile.BadZipFile) as exc:  # encrypted, unsupported
+        raise conflict("archive_stale", f"the ZIP's {rel} can't be read; recreate the ZIP") from exc
+    if member != digest:
+        raise conflict("archive_stale", f"the ZIP's {rel} isn't the recorded comparison; recreate the ZIP")
+
+
 def verify_bytes(pkg: Package, path: Path) -> None:
     """Check the actual bytes before handing out a ZIP or taking an upload snapshot."""
     info = pkg.load().reprocrowd.archive

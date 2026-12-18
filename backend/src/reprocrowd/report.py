@@ -681,7 +681,7 @@ def require_archive_matches(pkg: Package) -> Path:
     recorded(pkg)
     interpretation.require_publishable(pkg)
     descriptive.require_current(pkg)
-    publication_archive.manifest(pkg, path)
+    publication_archive.require_comparison_matches(pkg, path, publication_archive.manifest(pkg, path))
     publication_archive.verify_bytes(pkg, path)
     return path
 
