@@ -273,7 +273,8 @@ export class ReportStep implements Step {
       const r = await this.w.busy("report", "Creating the report", () => pkg.put<ReportResult>("/report", { rounding: c.rounding, threshold: c.threshold }));
       if (r) {
         this.reportResult = r.data;
-        if (this.w.originalCode) {  // the verdicts the report just recorded: their reasons and the caveat's details
+        if (this.w.originalCode) {  // the verdicts and comparison the report just recorded: their reasons and the caveat's details
+          this.hasRecordedComparison = r.data.comparison != null;
           [this.recordedVerdict, this.recordedProvisional] = await Promise.all([
             pkg.get<PackageVerdict>("/files/verdict.json").catch(() => undefined),
             pkg.get<ProvisionalVerdict>("/files/provisional.json").catch(() => undefined),
