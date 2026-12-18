@@ -414,7 +414,9 @@ def _write_original_code(pkg: Package, st: CompareSettings) -> dict[str, Any]:
     cmp = None
     if pkg.path(RESULTS).is_file():
         cmp = comparison(pkg, st)
-    elif v.package_status != "blocked" and not _finished_attempt(pkg):
+    elif (not _finished_attempt(pkg)) if evidence.latest_run(pkg) else v.package_status != "blocked":
+        # a blocked package that was never run gets its report; once there is a run, only a finished attempt does (a cancelled
+        # run blocks every target, but it reports nothing)
         raise conflict("results_missing", f"{RESULTS} doesn't exist; run the authors’ code first")
     try:
         spec = original_code.load_spec(pkg)

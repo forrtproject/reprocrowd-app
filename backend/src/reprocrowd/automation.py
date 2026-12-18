@@ -419,9 +419,12 @@ class _Pass:
             claims = v.claims if v else []
             outcome.figures_pending = [c.target_id for c in claims if c.blocker_code == "figure_pending_visual"]
             outcome.unmapped = [c.target_id for c in claims if c.blocker_code == "no_mapping"]
-            outcome.not_extracted = [MissingOutput(target_id=c.target_id, entrypoint=c.entrypoint, artifact_relpath=c.artifact_relpath)
+            # the mapped file when the run didn't produce it; a compound mapping's missing log is named in the verdict's reason instead
+            outcome.not_extracted = [MissingOutput(target_id=c.target_id, entrypoint=c.entrypoint,
+                                                   artifact_relpath=None if c.artifact_sha256 else c.artifact_relpath)
                                      for c in claims if c.blocker_code == "artifact_missing"]
-            if outcome.unmapped or outcome.not_extracted:
+            no_results = v is not None and v.basis.results_sha256 is None and v.package_status != "blocked"
+            if outcome.unmapped or outcome.not_extracted or no_results:
                 outcome.hint = ("Some targets have no results, so the verdict can't check them. Add or correct their extraction mappings, or "
                                 "make the scripts write the mapped files (step 4 and 5, or rc original-code set), then run again: "
                                 f"rc automation start {self.pkg.id} --allow-execution")
