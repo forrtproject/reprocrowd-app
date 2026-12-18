@@ -138,6 +138,7 @@ def write(pkg: Package, template_id: str, on_modified: OnModified = "refuse") ->
         m = pkg.load()
         plan = resolve_plan(pkg)
         paper = paper_of(m)
+        selection = target_selection(pkg)  # before any file is written
         dests = {f["dest"] for f in tpl.files} | {"README.md"}
 
         dests.add(AGENT_PROMPT)
@@ -173,7 +174,7 @@ def write(pkg: Package, template_id: str, on_modified: OnModified = "refuse") ->
                 pkg.put(m, pkg.describe(f"script-{_rname(dest)}", dest, type="file", format=dest.rsplit(".", 1)[-1].lower() if "." in dest else "txt",
                                         mediatype="text/plain", meta=ScriptMeta(added_at=now(), template=tpl.id, generated_hash=digest)))
             meta = OtherMeta(kind="export", added_at=now())
-            pkg.write_json(m, "results-schema", "results_schema.json", ResultsSchema(paper=paper, results=targets, selection=target_selection(pkg)), schema="results-schema", meta=meta)
+            pkg.write_json(m, "results-schema", "results_schema.json", ResultsSchema(paper=paper, results=targets, selection=selection), schema="results-schema", meta=meta)
             pkg.write_json(m, "analysis-plan", "analysis_plan.json", plan, schema="analysis-plan", meta=meta)
     return {"created": created, "template": tpl.id, "command": tpl.command, "master": tpl.master,
             "files": sorted(rendered) + ["analysis_plan.json", "results_schema.json"], "kept": kept}

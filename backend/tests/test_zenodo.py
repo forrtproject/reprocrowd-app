@@ -367,7 +367,7 @@ def test_output_bounds_excluded_from_live_report_and_deposit_counts(client, pkg,
     path = f"/v1/packages/{pkg}"
     live = client.get(path + "/comparison").json()
     assert live["summary"] == {"match": 1, "unparsable": 2, "missing": 1}
-    assert "1 of 3 selected results match" in client.get(path + "/report").text
+    assert "1 of 3 selected results compared automatically match" in client.get(path + "/report").text
     z = mock_zenodo()
     r = client.post(path + "/deposits", json={"zenodo_token": "fixture", "creators": ME})
     assert r.status_code == 201, r.text

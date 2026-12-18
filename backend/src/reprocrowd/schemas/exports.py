@@ -26,7 +26,7 @@ class LeftOutTarget(Model):
     type: Literal["number", "categorical", "table", "figure"]
     description: str
     refs: list[Ref] = Field(default_factory=list)
-    where: list[str] = Field(default_factory=list, description="titles of the sections, figures or tables its refs are in, as the extraction gave them")
+    where: list[str] = Field(default_factory=list, description="titles of the sections, figures or tables its refs are in, cut to their first eight words")
     left_out: Literal["entry", "run"] = Field(description="entry: this target was left out; run: its whole LLM run was")
     run: str = Field(description="the LLM run that extracted it")
     reason: str | None = Field(default=None, description="why it was left out, as the person gave it; null: no reason given")
@@ -45,9 +45,15 @@ class ExtractionScope(Model):
     whole_document: bool = Field(description="the run was shown the whole extraction")
     sections: list[str] = Field(default_factory=list, description="sections chosen for the run (empty for the whole document)")
     items: list[str] = Field(default_factory=list, description="single sentences, figures or tables chosen for the run")
-    not_shown: list[PassageRef] | None = Field(default=None, description="sections, figures and tables of the extraction the run was not "
-                                                                          "shown; null: not known (the extraction can no longer be read)")
+    not_shown: list[PassageRef] | None = Field(default=None, description="sections (not shown in full), figures and tables of the extraction "
+                                                                          "the run was not shown; null: not known (the extraction can no longer be read)")
     left_out: bool = Field(default=False, description="the whole run was left out")
+
+    @model_validator(mode="after")
+    def _whole_means_no_choice(self):
+        if self.whole_document != (not self.sections and not self.items):
+            raise ValueError("whole_document is true exactly when no sections or items were chosen")
+        return self
 
 
 class TargetSelection(Model):

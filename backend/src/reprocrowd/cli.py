@@ -403,6 +403,8 @@ def curation_commands(kind: str) -> typer.Typer:
     def runs(pkg: str, run: Optional[str] = typer.Argument(None), disabled: Optional[bool] = typer.Option(None, "--disable/--enable"),
              reason: Optional[str] = typer.Option(None, help="with --disable: why the run is left out (shown in the report)")):
         """List LLM runs, show one, or enable/disable a whole run."""
+        if reason is not None and not (run and disabled):
+            raise typer.BadParameter("--reason needs a RUN and --disable")
         if run and disabled is not None:
             out(call("PATCH", f"/packages/{pkg}/{kind}/runs/{run}", {"disabled": disabled, "disabled_reason": reason}))
         else:
