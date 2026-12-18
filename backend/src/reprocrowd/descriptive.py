@@ -570,7 +570,11 @@ def load(pkg: Package) -> Descriptive | None:
     p = pkg.path(FILE)
     if not p.is_file():
         return None
-    return Descriptive.model_validate(pkg.read_json(FILE))
+    saved = Descriptive.model_validate(pkg.read_json(FILE))
+    rows = [*saved.reported_analyses, *(dc for a in saved.reported_analyses for dc in a.dimensions)]
+    if any(q.quote is None for row in rows for q in row.paper_evidence):
+        raise ValueError("a paper citation has no quote; only the shareable ZIP's copy leaves quotes out")
+    return saved
 
 
 def get(pkg: Package) -> Descriptive:

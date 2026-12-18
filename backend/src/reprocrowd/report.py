@@ -629,7 +629,8 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         figures=figures, validation=validation, code_checks=code_checks, resources=sorted(inventory.resources, key=lambda r: r.path),
         interpretation_prompt_problem=interpretation.saved_prompt(pkg, interp)[1] if interp is not None else None,
         interp_labels=_INTERP_LABELS, desc_labels=_DESC_LABELS, desc_dims=DIMENSION_ORDER,
-        css=Markup((Path(__file__).parent / "templates" / "_report.css").read_text(encoding="utf-8")), passage_list=passage_list, paper_export=paper, inventory=_inventory(inventory), checked_claims=checked, figure_claims=figure_claims,
+        css=Markup((Path(__file__).parent / "templates" / "_report.css").read_text(encoding="utf-8")), passage_list=passage_list,
+        passage_anchors={f"{d['extraction']}:{d['id']}" for d in passage_list}, paper_export=paper, inventory=_inventory(inventory), checked_claims=checked, figure_claims=figure_claims,
         blocked_groups=sorted(blocked_groups.items(), key=lambda kv: -len(kv[1])), disclosure=disclosure, **context)
 
 

@@ -78,6 +78,8 @@ def _decode_text(rel: str, raw: bytes) -> tuple[str, str]:
 
 def _check_file(check: paper_export.VerbatimCheck, rel: str, text: str) -> None:
     suffix = Path(rel).suffix.lower()
+    # the model's free-text summaries are what can repeat the paper here; the person can't paraphrase them in place
+    kw = {"next_action": "Regenerate or remove the descriptive check (rc descriptive run / rc descriptive rm), then create the ZIP again."} if rel == descriptive.FILE else {}
     if suffix in {".json", ".ipynb"}:
         try:
             data = json.loads(text.lstrip("\ufeff"))
@@ -85,9 +87,9 @@ def _check_file(check: paper_export.VerbatimCheck, rel: str, text: str) -> None:
             pass
         else:
             for field, value in _json_text(data, rel, _FACT_FIELDS.get(rel, set()), join_lines=suffix == ".ipynb"):
-                check.check(field, value)
+                check.check(field, value, **kw)
             return
-    check.check(rel, text)
+    check.check(rel, text, **kw)
 
 
 def _write_verified(z: zipfile.ZipFile, path: Path, r: Resource) -> None:

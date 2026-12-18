@@ -1,11 +1,13 @@
 """Tests for the opt-in Track A descriptive reproducibility check (descriptive.json)."""
 import hashlib
 import json
+import re
 import sys
 import zipfile
 from pathlib import Path
 
 import pytest
+from markupsafe import escape
 from pydantic import ValidationError
 from typer.testing import CliRunner
 
@@ -13,6 +15,7 @@ from reprocrowd import cli, descriptive, report, zenodo
 from reprocrowd.config import LlmProfile, settings
 from reprocrowd.errors import ApiError
 from reprocrowd.package import Package
+from reprocrowd.schemas import schema_path
 from test_api import problem
 from test_jobs import wait
 from test_original_code_e2e import confined, one, pkg_a  # noqa: F401
@@ -330,14 +333,21 @@ def test_full_track_a_run_coexistence_with_interpretation_and_isolation(pkg_a, t
     with zipfile.ZipFile(root / arc.json()["path"]) as z:
         shared = json.loads(z.read("descriptive.json"))
         html = z.read("report.html").decode()
-        assert "schemas/descriptive.schema.json" in z.namelist() or any(n.endswith("descriptive.schema.json") for n in z.namelist())
+        assert schema_path("descriptive") in z.namelist()
     quotes = lambda d: [q for a in d["reported_analyses"] for q in a["paper_evidence"] + [q for dc in a["dimensions"] for q in dc["paper_evidence"]]]  # noqa: E731
     assert quotes(working) and all(q["quote"] for q in quotes(working))
     assert [(q["extraction"], q["passage"]) for q in quotes(shared)] == [(q["extraction"], q["passage"]) for q in quotes(working)]
     assert all(q.get("quote") is None for q in quotes(shared))  # left out
     assert shared["counts"] == working["counts"] and shared["reported_analyses"][0]["code_evidence"] == working["reported_analyses"][0]["code_evidence"]
     assert 'id="descriptive-reproducibility"' in html and "quote left out of the shareable copy" in html
-    assert not any(q["quote"] in html for q in quotes(working))
+    assert not any(str(escape(q["quote"])) in html for q in quotes(working))
+    # every passage link in the ZIP's report points at a passage that report lists
+    assert set(re.findall(r'href="#(passage-[^"]+)"', html)) <= set(re.findall(r'id="(passage-[^"]+)"', html))
+    # only the ZIP's copy may leave quotes out: the same file as the working copy is invalid
+    (root / "descriptive.json").write_text(json.dumps(shared))
+    with pytest.raises(ValueError, match="no quote"):
+        descriptive.load(pkg_a)
+    (root / "descriptive.json").write_text(json.dumps(working))
     working_lic = json.loads((root / "licenses.json").read_text())
     assert "opt-in assessments" in working_lic["rules"]["quotes"]
     desc_lic = next(f for f in working_lic["files"] if f["path"] == "descriptive.json")
@@ -1210,3 +1220,18 @@ def test_descriptive_budget_settings(client, tmp_path):
     too_big.write_text("[descriptive]\npaper_budget = 6000000\n")
     with pytest.raises(ValidationError, match="paper_budget|descriptive_paper_budget"):
         load_settings(too_big)
+
+
+def test_archive_scan_says_how_to_fix_a_descriptive_summary_that_repeats_the_paper():
+    """The model's free-text summaries can't be paraphrased in place, so the refusal names the descriptive commands."""
+    from reprocrowd import paper_export, publication_archive
+    sentence = "participants who reported higher income were more likely to endorse the redistribution items in every wave"
+    check = object.__new__(paper_export.VerbatimCheck)
+    check.windows = {w for w, *_ in paper_export._windows(sentence)}
+    doc = json.dumps({"reported_analyses": [{"paper_description": f"The paper says {sentence}."}]})
+    with pytest.raises(ApiError) as e:
+        publication_archive._check_file(check, descriptive.FILE, doc)
+    assert e.value.code == "verbatim_overlap" and "rc descriptive rm" in e.value.message
+    with pytest.raises(ApiError) as e:
+        publication_archive._check_file(check, "results.json", doc)
+    assert "Paraphrase it" in e.value.message
