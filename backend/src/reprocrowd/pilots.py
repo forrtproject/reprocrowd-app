@@ -272,7 +272,7 @@ def _plan(pkg: Package, repo: str | None, exclude: list[str] | None, note: str, 
 def _build_files(plan: Plan, tmp: Path) -> None:
     """Snapshot the checked ZIP and the standalone files drawn from it."""
     archive = archive_path(plan.pkg)
-    built, left_out = _publication_zip(plan.p, archive, set(plan.exclude), tmp)
+    built, left_out = _publication_zip(plan.pkg, plan.p, archive, set(plan.exclude), tmp)
     if built == archive:
         built = Path(shutil.copyfile(archive, tmp / archive.name))
     plan.excluded = [r.name for r in left_out]

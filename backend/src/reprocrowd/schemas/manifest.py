@@ -172,6 +172,16 @@ class Resource(Model):
         return v
 
 
+class ArchiveCopy(Model):
+    """A copy of the ZIP that leaves a group of files out, made with it: its own file list, licences and report."""
+
+    path: str = Field(description="package-relative, under archive/ (not itself a resource)")
+    bytes: int
+    sha256: str
+    manifest_sha256: str = Field(description="hash of the datapackage.json inside the copy")
+    files: int
+
+
 class ArchiveInfo(Model):
     """The last ZIP of the package (PUT …/archive)."""
 
@@ -202,6 +212,8 @@ class ArchiveInfo(Model):
     paper_access: Literal["open", "closed"] | None = Field(default=None, description="null for older archives that must be recreated")
     pdf_status: Literal["annotated", "no_licensed_pdf", "pdf_unavailable"] | None = None
     annotated_passages: int | None = Field(default=None, ge=0)
+    without_inputs: ArchiveCopy | None = Field(default=None, description="the copy uploaded when the inputs are left out (none if the "
+                                                                          "package has no inputs, or the ZIP predates such copies)")
 
     @model_validator(mode="after")
     def _paper_access_status(self):

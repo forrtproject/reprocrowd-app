@@ -984,3 +984,20 @@ def test_doi_search_is_cached_and_reports_the_rate_limit(client, pkg, gh):
     assert gh.calls["search"] == 2 and reads() == 1  # the releases are read once a minute for all papers
     gh.search_limited = True
     problem(client.get("/v1/github-pilots/records", params={"doi": "10.1000/b"}), 429, "github_rate_limited")
+
+
+def test_a_pilot_without_the_inputs_describes_only_what_it_holds(client, pkg, gh, tmp_path):
+    from test_zenodo import NOTE, consistent, local_state, with_input
+    P, data = with_input(client, pkg, tmp_path)
+    before = local_state(pkg)
+    rec = client.post(P + "/pilots", json=body(exclude=["inputs"])).json()
+    assert rec["status"] == "submitted", rec
+    assert "is copied" in gh.run_action()[0]
+    rel = gh.releases[REPO][0]
+    asset = next(a for a in rel["assets"] if a["name"].endswith(".zip"))
+    z = zipfile.ZipFile(io.BytesIO(gh.blob(REPO, rel["tag_name"], asset["name"])))
+    consistent(z)
+    assert data not in z.namelist() and "excluded-files.json" in z.namelist()
+    assert [n for n in z.namelist() if NOTE in z.read(n).decode("utf-8", "replace")] == []
+    assert NOTE not in gh.blob(REPO, rel["tag_name"], "report.html").decode()
+    assert local_state(pkg) == before

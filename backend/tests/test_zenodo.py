@@ -375,3 +375,98 @@ def test_output_bounds_excluded_from_live_report_and_deposit_counts(client, pkg,
     assert archived["summary"] == live["summary"]
     assert archived["policy"] == archived["basis"]["policy"] == live["policy"]
     assert "1 of 3 match" in json.loads(z["create"].calls.last.request.content)["metadata"]["description"]
+
+
+# ---------- uploads without the inputs (#175) ----------
+
+NOTE = "Synthetic private note 175: collected from the lab server"
+
+
+def with_input(client, pkg, tmp_path):
+    """A ready package with one input that has a distinctive note, run again, with a new report and ZIP."""
+    from test_jobs import wait
+    P = f"/v1/packages/{pkg}"
+    ready_published(client, pkg)
+    src = tmp_path / "data.csv"
+    src.write_text("rt\n512\n")
+    r = client.post(P + "/inputs", json={"path": str(src), "note": NOTE})
+    assert r.status_code == 201, r.text
+    assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
+    assert client.put(P + "/report", json={}).status_code == 200
+    assert client.put(P + "/archive").status_code == 200
+    return P, r.json()[0]["path"]
+
+
+def local_state(pkg):
+    from reprocrowd.package import Registry
+    p = Registry().get(pkg)
+    info = p.load().reprocrowd.archive
+    state = {rel: p.path(rel).read_bytes() for rel in ("inputs.json", "licenses.json", "report.html", info.path, info.without_inputs.path)}
+    return state | {"resources": json.dumps(json.loads(p.path("datapackage.json").read_bytes())["resources"]).encode()}  # deposits are recorded
+
+
+def consistent(z: zipfile.ZipFile):
+    """The ZIP's file list, hashes and licences describe exactly its members."""
+    import hashlib
+    listed = {r["path"]: r for r in json.loads(z.read("datapackage.json"))["resources"]}
+    assert set(z.namelist()) == {"datapackage.json", *listed}
+    assert all("sha256:" + hashlib.sha256(z.read(p)).hexdigest() == r["hash"] and len(z.read(p)) == r["bytes"] for p, r in listed.items())
+    licensed = {f["path"] for f in json.loads(z.read("licenses.json"))["files"]}
+    assert licensed == set(z.namelist())
+    return listed
+
+
+@respx.mock
+def test_an_upload_without_the_inputs_describes_only_what_it_holds(client, pkg, tmp_path):
+    mock_openalex()
+    P, data = with_input(client, pkg, tmp_path)
+    before = local_state(pkg)
+    full = zipfile.ZipFile(io.BytesIO(before[next(k for k in before if k.endswith("-reproduction.zip"))]))
+    assert data in full.namelist() and NOTE in full.read("inputs.json").decode() and NOTE in full.read("report.html").decode()
+
+    pv = client.post(P + "/deposits:preview", json={"exclude": ["inputs"]}).json()["contents"]
+    shown = {f["path"] for f in pv["files_without_inputs"]}
+    assert data not in shown and "excluded-files.json" in shown and "excluded-files.json" in pv["retained_without_inputs"]
+    z = mock_zenodo()
+    r = client.post(P + "/deposits", json={"creators": ME, "zenodo_token": "t", "exclude": ["inputs"]})
+    assert r.status_code == 201, r.text
+    up = uploaded_zip(z["upload"])
+    listed = consistent(up)
+    assert data not in up.namelist() and shown == set(up.namelist())
+    assert [n for n in up.namelist() if NOTE in up.read(n).decode("utf-8", "replace")] == []
+    assert json.loads(up.read("inputs.json")) == {"inputs": []}
+    excluded = json.loads(up.read("excluded-files.json"))
+    assert [(f["path"], f["kind"]) for f in excluded["files"]] == [(data, "input")] and "note" not in excluded["files"][0]
+    assert listed["excluded-files.json"]["reprocrowd"]["kind"] == "export"
+    licences = {f["path"]: f for f in json.loads(up.read("licenses.json"))["files"]}
+    assert licences["excluded-files.json"]["license"] == "CC0-1.0" and data not in licences
+    html = up.read("report.html").decode()
+    assert "This copy leaves out 1 input file" in html and f"<td>{data}</td>" not in html
+    assert local_state(pkg) == before  # the package and its ZIP are as they were
+
+
+@respx.mock
+def test_an_upload_with_the_inputs_is_the_archive_itself(client, pkg, tmp_path):
+    mock_openalex()
+    P, data = with_input(client, pkg, tmp_path)
+    before = local_state(pkg)
+    z = mock_zenodo()
+    r = client.post(P + "/deposits", json={"creators": ME, "zenodo_token": "t", "exclude": []})
+    assert r.status_code == 201, r.text
+    archive = next(v for k, v in before.items() if k.endswith("-reproduction.zip"))
+    assert z["upload"].calls.last.request.content == archive and local_state(pkg) == before
+    up = uploaded_zip(z["upload"])
+    consistent(up)
+    assert data in up.namelist() and "excluded-files.json" not in up.namelist()
+
+
+@respx.mock
+def test_a_changed_copy_is_never_uploaded(client, pkg, tmp_path):
+    from reprocrowd.package import Registry
+    mock_openalex()
+    P, _ = with_input(client, pkg, tmp_path)
+    copy = Registry().get(pkg).path(Registry().get(pkg).load().reprocrowd.archive.without_inputs.path)
+    copy.write_bytes(copy.read_bytes() + b"\0")
+    z = mock_zenodo()
+    problem(client.post(P + "/deposits", json={"creators": ME, "zenodo_token": "t", "exclude": ["inputs"]}), 409, "archive_stale")
+    assert not z["create"].called

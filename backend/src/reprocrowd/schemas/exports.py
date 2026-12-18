@@ -108,9 +108,29 @@ class InputEntry(Model):
 
 
 class InputsList(Model):
-    """inputs.json: the input files (also in datapackage.json), in the package database's format."""
+    """inputs.json: the input files (also in datapackage.json), in the package database's format. A copy that leaves the
+    inputs out lists none: excluded-files.json identifies them."""
 
     inputs: list[InputEntry]
+
+
+class ExcludedFile(Model):
+    name: str
+    path: str
+    kind: str
+    group: str = Field(description="the group of files it was left out with (inputs)")
+    bytes: int
+    hash: str
+    origin: dict | None = Field(default=None, description="where the file came from, as the package records it")
+
+
+class ExcludedFiles(Model):
+    """excluded-files.json: in a copy of the ZIP that leaves files out, the files of the package it doesn't hold. Their contents
+    and notes are not in the copy; their paths and hashes still appear where the reproduction describes how it was made
+    (evidence/execution.json, original_code.json, repairs/patch.json, report.html)."""
+
+    note: str
+    files: list[ExcludedFile]
 
 
 class LicenseEntry(Model):

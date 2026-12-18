@@ -10,7 +10,7 @@ from pydantic import BaseModel
 
 from .curation import ActionLlmOutput, ActionsFile, TargetLlmOutput, TargetsFile
 from .document import Document, DocumentDraft
-from .exports import AnalysisPlan, InputsList, LicenseMap, ReproducedOutput, ResultsSchema
+from .exports import AnalysisPlan, ExcludedFiles, InputsList, LicenseMap, ReproducedOutput, ResultsSchema
 from .comparison import Comparison
 from .evidence import ExecutionEvidence
 from .descriptive import Descriptive, DescriptiveLlmOutput
@@ -34,6 +34,7 @@ SCHEMAS: dict[str, tuple[type[BaseModel], str]] = {
     "results-schema": (ResultsSchema, "results_schema.json"),
     "analysis-plan": (AnalysisPlan, "analysis_plan.json"),
     "inputs": (InputsList, "inputs.json (written with the archive)"),
+    "excluded-files": (ExcludedFiles, "excluded-files.json (in the copy of the archive that leaves out the inputs)"),
     "licenses": (LicenseMap, "licenses.json (written with the archive)"),
     "results-output": (ReproducedOutput, "outputs/results.json"),
     "job": (Job, "jobs/<id>.json (including original-code entrypoint records)"),

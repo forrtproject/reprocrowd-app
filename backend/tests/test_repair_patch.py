@@ -18,7 +18,7 @@ from test_original_code_e2e import DOI, confined, report, writes  # noqa: F401
 from test_original_code_run import approve, configure, run_job
 from test_original_code_stage1 import entry, mapping, pkg_a, propose, target  # noqa: F401
 from test_pilots import REPO, TOKEN, gh  # noqa: F401
-from test_zenodo import ME, mock_zenodo, uploaded_zip
+from test_zenodo import ME, consistent, mock_zenodo, uploaded_zip
 
 # ---------- the format ----------
 
@@ -269,9 +269,7 @@ def test_without_the_inputs_the_upload_keeps_the_patch(confined, published, tmp_
     up = uploaded_zip(z["upload"])
     names = set(up.namelist())
     assert not any(n.startswith("inputs/") for n in names) and {"repairs/patch.json", "repairs/apply_patch.py", "REPRODUCTION-NOTES.txt"} <= names
-    listed = {r["path"] for r in json.loads(up.read("datapackage.json"))["resources"]}
-    licensed = {f["path"] for f in json.loads(up.read("licenses.json"))["files"]}
-    assert names - {"datapackage.json", "excluded-files.json"} <= listed and names - {"excluded-files.json"} <= licensed
+    consistent(up)  # file list, hashes and licences: exactly the members, excluded-files.json included
     no_original_lines(up)
     clean = unpack(up, tmp_path / "from-zenodo")
     done = apply(clean, "--source", str(tmp_path / "src"), "--out", "staged")

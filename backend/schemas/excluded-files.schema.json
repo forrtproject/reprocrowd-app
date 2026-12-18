@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/excluded-files.schema.json",
+  "title": "ExcludedFiles (excluded-files.json (in the copy of the archive that leaves out the inputs))",
+  "$defs": {
+    "ExcludedFile": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "group": {
+          "description": "the group of files it was left out with (inputs)",
+          "title": "Group",
+          "type": "string"
+        },
+        "bytes": {
+          "title": "Bytes",
+          "type": "integer"
+        },
+        "hash": {
+          "title": "Hash",
+          "type": "string"
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "where the file came from, as the package records it",
+          "title": "Origin"
+        }
+      },
+      "required": [
+        "name",
+        "path",
+        "kind",
+        "group",
+        "bytes",
+        "hash"
+      ],
+      "title": "ExcludedFile",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "excluded-files.json: in a copy of the ZIP that leaves files out, the files of the package it doesn't hold. Their contents\nand notes are not in the copy; their paths and hashes still appear where the reproduction describes how it was made\n(evidence/execution.json, original_code.json, repairs/patch.json, report.html).",
+  "properties": {
+    "note": {
+      "title": "Note",
+      "type": "string"
+    },
+    "files": {
+      "items": {
+        "$ref": "#/$defs/ExcludedFile"
+      },
+      "title": "Files",
+      "type": "array"
+    }
+  },
+  "required": [
+    "note",
+    "files"
+  ],
+  "type": "object"
+}

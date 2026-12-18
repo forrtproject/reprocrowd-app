@@ -550,6 +550,8 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
     work: dict[str, Any] = pkg.read_json("metadata/openalex.json") if m.get("metadata-openalex") else {}
     inventory = exported if exported is not None else m
     files = {r.path for r in inventory.resources}
+    # the copy uploaded without the inputs (publication_archive): its report says so instead of listing them
+    inputs_left_out = sum(r.path not in files for r in m.by_kind("input")) if exported is not None else 0
     # original crops (targets/figures/, see figures.py) and the reproduction's files, linked by relative path
     originals = {f["target"]: f for f in figure_listing(pkg)}
     figures = {t.id: {"original": f"targets/figures/{t.id}.png" if f"targets/figures/{t.id}.png" in files else None, "reproduced": None,
@@ -631,7 +633,7 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         interp_labels=_INTERP_LABELS, desc_labels=_DESC_LABELS, desc_dims=DIMENSION_ORDER,
         css=Markup((Path(__file__).parent / "templates" / "_report.css").read_text(encoding="utf-8")), passage_list=passage_list,
         passage_anchors={f"{d['extraction']}:{d['id']}" for d in passage_list}, paper_export=paper, inventory=_inventory(inventory), checked_claims=checked, figure_claims=figure_claims,
-        blocked_groups=sorted(blocked_groups.items(), key=lambda kv: -len(kv[1])), disclosure=disclosure, **context)
+        blocked_groups=sorted(blocked_groups.items(), key=lambda kv: -len(kv[1])), disclosure=disclosure, inputs_left_out=inputs_left_out, **context)
 
 
 def _inventory(m) -> list[dict[str, Any]]:
