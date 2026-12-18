@@ -435,3 +435,23 @@ def test_only_plos_figure_dois_are_fetched_from_plos(client, pkg, tmp_path):
     add(client, P, tmp_path, "paper.pdf", pdf_with("no figure here", CAPTION))
     out = client.put(f"{P}/figures/{t}", json={}).json()
     assert out["method"] == "page" and "no PMCID" in out["note"]
+
+
+@respx.mock
+def test_plos_and_archive_figures_share_the_temp_folder():
+    """Opening Europe PMC's archive after a PLOS figure must not throw away the PLOS figure's downloaded file."""
+    from reprocrowd.formats.base import Graphic
+    from reprocrowd.published import Gallery
+
+    plos("original").mock(return_value=httpx.Response(200, content=image((90, 60), "PNG")))
+    respx.get(ARCHIVE).mock(return_value=httpx.Response(200, content=archive({"pub.g002.jpg": image((30, 20))})))
+    gallery = Gallery.__new__(Gallery)
+    gallery.graphics = {
+        "p": Graphic("Fig 1", "Reaction times of the participants by group", "info:doi/10.1371/journal.pbio.1234567.g001"),
+        "a": Graphic("Fig 2", "Accuracy of the participants over all sessions", "pub.g002.jpg"),
+    }
+    gallery.pmcid, gallery._folder, gallery._archive, gallery._failed, gallery._plos_images = "PMC123", None, None, None, {}
+    with gallery:
+        assert gallery.image(fig("Fig 1", ""))[0].size == (90, 60)
+        assert gallery.image(fig("Fig 2", ""))[0].size == (30, 20)
+        assert gallery.image(fig("Fig 1", ""))[0].size == (90, 60)  # from the file downloaded first

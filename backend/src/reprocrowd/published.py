@@ -107,7 +107,7 @@ class Gallery:
         try:
             if not self.pmcid:
                 raise Unavailable("the JATS full text has no PMCID")
-            self._folder = tempfile.TemporaryDirectory(prefix="reprocrowd-figures-")
+            self._folder = self._folder or tempfile.TemporaryDirectory(prefix="reprocrowd-figures-")  # PLOS's may be in it
             dest = Path(self._folder.name) / "article.zip"
             candidate = openalex.Candidate("published", f"Europe PMC files of {self.pmcid}", self.url, "zip", dest.name)
             try:
@@ -149,7 +149,10 @@ class Gallery:
         if isinstance(found, Unavailable):
             raise Unavailable(str(found))
         path, url = found
-        return _read(path), url
+        try:
+            return _read(path), url
+        except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as e:
+            raise Unavailable(f"PLOS's image of {doi} can't be read: {e}")
 
     def _fetch_plos(self, doi: str) -> tuple[Path, str]:
         if self._folder is None:
