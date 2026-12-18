@@ -232,7 +232,7 @@
             }
           ],
           "default": null,
-          "description": "tables: numeric cells compared (cells the code doesn't produce are not counted)",
+          "description": "tables: numeric cells compared, all missing if the output has no table (cells the code doesn't produce are not counted)",
           "title": "Total"
         },
         "not_produced": {
@@ -368,7 +368,7 @@
       "description": "Numeric cells over every table target, next to the per-target counts in ``summary``.",
       "properties": {
         "tables": {
-          "description": "table targets with cells compared",
+          "description": "table targets with cells to compare, including tables missing from the output",
           "minimum": 0,
           "title": "Tables",
           "type": "integer"
@@ -380,7 +380,7 @@
           "type": "integer"
         },
         "total": {
-          "description": "numeric cells compared",
+          "description": "numeric cells compared; a table missing from the output counts all its numeric cells as missing",
           "minimum": 0,
           "title": "Total",
           "type": "integer"

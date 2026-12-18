@@ -70,6 +70,19 @@ def test_report_and_archive(client, pkg, tmp_path):
     assert e["errors"]
 
 
+def test_a_table_left_out_of_the_results_counts_in_the_report(client, pkg):
+    root = package_with_targets(client, pkg)
+    P = f"/v1/packages/{pkg}"
+    (root / "analysis.py").write_text(SCRIPT.replace('    {"id": "T003", "table": [["A", 512.38]]},\n', ""))
+    assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
+    r = client.put(P + "/report", json={})
+    assert r.status_code == 201, r.text
+    assert r.json()["table_cells"] == {"tables": 1, "matched": 0, "total": 1, "not_produced": 0}
+    text = client.get(P + "/report").text
+    assert "2 of 3 results match the paper · 0 of 1 table cells" in text
+    assert "Not in the output: 0/1 numeric cells match" in text
+
+
 def test_report_names_added_files_and_survives_an_unknown_template(client, pkg):
     """Files added after the run are reported apart from changed ones; the provenance legend has every status; a script
     whose template this version doesn't know (none to name its command) still gets a report that says so."""

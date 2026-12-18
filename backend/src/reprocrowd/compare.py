@@ -325,6 +325,16 @@ def not_produced_text(absent: int, cells: int) -> str:
     return f"{absent} of {cells} cell{'' if cells == 1 else 's'} not produced by the code"
 
 
+def _absent_table(t: Target, base: dict, st: CompareSettings, table_layout: TableCellsSelector | None) -> CompareRow:
+    """A table the output doesn't give: its numeric cells count as missing, as in an empty table, so leaving a table out can't
+    raise the cell match rate. Cells the mapping declares not produced stay out of the total, as for a table that is there."""
+    cells, _, total = _compare_table(t.expected, [], st, table_layout)
+    absent = sum(c.status == "not_produced" and prints_number(c.expected) for row in cells for c in row)
+    text = f"Not in the output: 0/{total} numeric cells match" + (f"; {not_produced_text(absent, total + absent)}" if absent else "")
+    return CompareRow(**base, status="missing", reproduced_text=text, matched=0, total=total,
+                      not_produced=absent if table_layout is not None else None)
+
+
 def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, root: Path | None = None,
                    *, table_layout: TableCellsSelector | None = None) -> CompareRow:
     if t.type == "table":
@@ -342,13 +352,11 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
             base["note"] = f"{out.note}; {problem}" if out.note else problem
             return CompareRow(**base, status="missing", reproduced_text=out.file)
         return CompareRow(**base, status="figure", reproduced_text=out.file)
-    if out is None:
-        return CompareRow(**base, status="missing", reproduced_text="—")
     if t.type == "table":
         if not any(cell.strip() for row in t.expected for cell in row):
             return CompareRow(**base, status="missing", reproduced_text="No reported cells to compare")
-        if out.table is None:
-            return CompareRow(**base, status="missing", reproduced_text="—")
+        if out is None or out.table is None:
+            return _absent_table(t, base, st, table_layout)
         cells, matched, total = _compare_table(t.expected, out.table, st, table_layout)
         flat = [c.status for row in cells for c in row]
         if st.rounding == "reported" and any(c.printed is not None and c.quantum != parse_printed(c.printed, c.comparator).quantum
@@ -366,6 +374,8 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
         text = f"{matched}/{total} numeric cells match" + (f"; {not_produced_text(absent, total + absent)}" if absent else "")
         return CompareRow(**base, status=status, reproduced_text=text, cells=cells, matched=matched, total=total,
                           not_produced=absent if table_layout is not None else None)
+    if out is None:
+        return CompareRow(**base, status="missing", reproduced_text="—")
     if out.value is None:
         return CompareRow(**base, status="missing", reproduced_text="—")
     if t.type == "categorical":
@@ -502,7 +512,7 @@ def _evaluate(targets: list[Target], raw_output: Any, st: CompareSettings, root:
 
 
 def table_cell_counts(rows: Sequence[CompareRow]) -> TableCellCounts | None:
-    """Numeric cells over every table target that was compared cell by cell; None without table targets."""
+    """Numeric cells over every table target, those missing from the output included; None without table targets."""
     tables = [r for r in rows if r.type == "table"]
     if not tables:
         return None

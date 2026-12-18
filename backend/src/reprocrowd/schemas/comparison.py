@@ -62,7 +62,7 @@ class CompareRow(Model):
     deviation: float | None = Field(default=None, description="% deviation (numbers)")
     cells: list[list[Cell]] | None = Field(default=None, description="table targets: cell by cell")
     matched: int | None = Field(default=None, description="tables: numeric cells that match")
-    total: int | None = Field(default=None, description="tables: numeric cells compared (cells the code doesn't produce are not counted)")
+    total: int | None = Field(default=None, description="tables: numeric cells compared, all missing if the output has no table (cells the code doesn't produce are not counted)")
     not_produced: int | None = Field(default=None, description="tables: manuscript cells that print a number and that the mapping declares the code doesn't produce; not in total")
     note: str | None = Field(default=None, description="the reproduction's note on this result")
 
@@ -70,9 +70,9 @@ class CompareRow(Model):
 class TableCellCounts(Model):
     """Numeric cells over every table target, next to the per-target counts in ``summary``."""
 
-    tables: int = Field(ge=0, description="table targets with cells compared")
+    tables: int = Field(ge=0, description="table targets with cells to compare, including tables missing from the output")
     matched: int = Field(ge=0, description="numeric cells that match")
-    total: int = Field(ge=0, description="numeric cells compared")
+    total: int = Field(ge=0, description="numeric cells compared; a table missing from the output counts all its numeric cells as missing")
     not_produced: int = Field(default=0, ge=0, description="manuscript cells that print a number, declared not produced by the code; not in total")
 
 
