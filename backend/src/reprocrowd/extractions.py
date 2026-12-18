@@ -32,7 +32,10 @@ def users(pkg: Package, name: str) -> list[str]:
     for rel, key in (("results_schema.json", "results"), ("analysis_plan.json", "steps")):
         if not pkg.path(rel).is_file():
             continue
-        data = pkg.read_json(rel)
+        try:
+            data = pkg.read_json(rel)
+        except (OSError, ValueError):  # unreadable: package validation reports it
+            continue
         for item in (data.get(key) if isinstance(data, dict) else None) or []:
             refs = item.get("refs") if isinstance(item, dict) else None
             if any(isinstance(r, dict) and r.get("extraction") == name for r in refs or []):
@@ -50,7 +53,10 @@ def replaced_after_freezing(pkg: Package) -> list[str]:
         frozen = next((r for r in m.resources if r.path == rel), None)
         if frozen is None or not pkg.path(rel).is_file():
             continue
-        data = pkg.read_json(rel)
+        try:
+            data = pkg.read_json(rel)
+        except (OSError, ValueError):  # unreadable: package validation reports it
+            continue
         cited = {ref.get("extraction") for item in (data.get(key) if isinstance(data, dict) else None) or [] if isinstance(item, dict)
                  for ref in item.get("refs") or [] if isinstance(ref, dict)}
         out += [n for n in sorted(c for c in cited if isinstance(c, str))
@@ -128,7 +134,9 @@ def reconcile(pkg: Package, sources: list[str], *, prompt: str | None, instructi
             existing = pkg.load().get(name)
             if existing and not replace:
                 raise conflict("extraction_exists", f"extraction {name} exists; replace it explicitly (PUT)")
-            if existing and existing.reprocrowd.kind == "extraction" and (used := users(pkg, name)):
+            if existing and existing.reprocrowd.kind != "extraction":
+                raise conflict("name_taken", f"{name} is not an extraction")
+            if existing and (used := users(pkg, name)):
                 raise conflict("in_use", f"{name} is cited by {', '.join(used[:20])}; its text can't be replaced. Create a new "
                                "extraction instead, or remove the references first", {"used_by": used})
     call = llm.run(pkg, "reconcile", text, profile_name=profile, template="custom" if prompt is not None else "default",
