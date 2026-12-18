@@ -749,7 +749,7 @@ def curation_routes(kind: str, fields: type, view: type, patch_model: type, blin
     @api.patch(base + "/{item_id}", tags=[kind], response_model=view, summary=f"Edit or disable a {noun} (JSON merge patch)",
                description="Manual items are changed in place. LLM entries keep the LLM's version; the change is stored as an "
                            "edit on top of it (restore with `DELETE …/edit`). `disabled` applies to LLM entries only.",
-               responses=errors("not_found", "schema_invalid", "target_contradiction", "invalid_reference", "manual_item"))
+               responses=errors("not_found", "schema_invalid", "target_contradiction", "invalid_reference", "manual_item", "reason_without_disable"))
     def patch_item(pkg: Pkg, item_id: str, body: patch_model):  # type: ignore[valid-type]
         i, o = curation.Curation(pkg, kind).patch(item_id, body.model_dump(exclude_unset=True))
         return {"item": i, "origin": o}
