@@ -253,7 +253,7 @@ def require_comparison_matches(pkg: Package, path: Path, exported: Manifest) -> 
     try:
         with zipfile.ZipFile(path) as z:
             member = "sha256:" + hashlib.sha256(z.read(rel)).hexdigest()
-    except (KeyError, OSError, ValueError, zipfile.BadZipFile) as exc:
+    except (KeyError, OSError, ValueError, RuntimeError, NotImplementedError, zipfile.BadZipFile) as exc:  # encrypted, unsupported
         raise conflict("archive_stale", f"the ZIP's {rel} can't be read; recreate the ZIP") from exc
     if member != digest:
         raise conflict("archive_stale", f"the ZIP's {rel} isn't the recorded comparison; recreate the ZIP")

@@ -102,7 +102,9 @@ def test_a_zip_whose_comparison_differs_is_refused(client, pkg):
                 if item.filename == "comparison.json":
                     c = json.loads(data)
                     c["summary"]["match"] = 1
-                    data = json.dumps(c).encode()[:len(data)].ljust(len(data))  # same size, other counts
+                    changed = json.dumps(c).encode()  # compact, so shorter than the indented original
+                    assert len(changed) <= len(data)
+                    data = changed.ljust(len(data))  # same size, other counts, still valid JSON
                 dst.writestr(item.filename, data)
         tmp.replace(archive)
         with p.edit() as m:  # as if the app had made this ZIP
