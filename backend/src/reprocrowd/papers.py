@@ -7,7 +7,7 @@
 The paper folder is not a package, and each package stays an ordinary, separately registered package with its own
 manifest, targets, runs, report and archive. ``paper.json`` is the only link: packages are never paired by their DOI.
 ``other_track(pkg)`` gives the other track's package for the same paper and whether its recorded result is current;
-reports use it to show both tracks. Nothing here changes either package.
+``snapshot(pkg)`` turns it into the badges a report shows for that track (other_track.json). Nothing here changes either package.
 """
 from __future__ import annotations
 
@@ -20,11 +20,15 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from . import descriptive, metadata, report, verdict
+from . import badges, descriptive, metadata, report, verdict
 from .config import settings
 from .errors import ApiError, conflict, not_found
 from .package import MANIFEST, Package, Registry, Track, atomic_write, dump_json, sha256_file, slug
+from .schemas.badges import OtherTrack
 from .schemas.common import Identifier, now
+from .schemas.comparison import Comparison
+from .schemas.descriptive import Descriptive
+from .schemas.original_code import PackageVerdict, ProvisionalVerdict
 from .schemas.manifest import unsafe_parts
 
 log = logging.getLogger("reprocrowd.papers")
@@ -168,6 +172,62 @@ def other_track(pkg: Package) -> TrackResult | None:
         return result(other) if other is not None else None
     except (ApiError, OSError, ValueError):  # removed or broken since it was found
         return None
+
+
+def snapshot(pkg: Package) -> OtherTrack | None:
+    """The other track's badges for this package's report, or None when there is no other track. Reads the other package
+    (and takes its lock), so call it before taking this package's lock: two reports written at once could otherwise deadlock."""
+    other = other_track(pkg)
+    if other is None:
+        return None
+    folder = Path(other.path).name
+    if other.track == "original_code":
+        bs = [badges.not_assessed("computational", "Its recorded verdict isn't current."), badges.not_assessed("descriptive", "Not run.")]
+        if other.current and other.verdict:
+            try:
+                v = PackageVerdict.model_validate_json(Path(other.verdict).read_bytes())
+                prov = ProvisionalVerdict.model_validate_json(Path(other.provisional).read_bytes()) if other.provisional else None
+                bs[0] = badges.computational(v, prov)
+                if other.descriptive:
+                    bs[1] = badges.descriptive(Descriptive.model_validate_json(Path(other.descriptive).read_bytes()))
+            except (OSError, ValueError):
+                log.warning("result of %s unreadable", other.id, exc_info=True)
+                bs = [badges.not_assessed("computational", "Its recorded verdict can't be read."), bs[1]]
+    else:
+        bs = [badges.not_assessed("recreation", "Its recorded comparison isn't current.")]
+        if other.current and other.comparison:
+            try:
+                bs = [badges.recreation(Comparison.model_validate_json(Path(other.comparison).read_bytes()))]
+            except (OSError, ValueError):
+                log.warning("comparison of %s unreadable", other.id, exc_info=True)
+                bs = [badges.not_assessed("recreation", "Its recorded comparison can't be read.")]
+    return OtherTrack(package_id=other.id, track=other.track, folder=folder, taken_at=now(), current=other.current, badges=bs)
+
+
+def update_other(pkg: Package) -> None:
+    """After this package's result changed (its report, its descriptive check): if the other track's report shows other badges
+    for it than it now has, record and show the new ones there. Call it without holding this package's lock. Never raises: a
+    report that can't be re-rendered (out of date itself) is left as it is."""
+    try:
+        other = other_track(pkg)
+        if other is None or other.report is None:
+            return
+        sibling = Registry().get(other.id)
+        fresh = snapshot(sibling)  # reads this package
+        if fresh is None:
+            return
+        with sibling.locked():
+            stored = report.stored_other_track(sibling)
+            if stored is not None and stored.model_dump(exclude={"taken_at"}) == fresh.model_dump(exclude={"taken_at"}):
+                return
+            html = report.render_html(sibling, other=fresh)
+            with sibling.edit() as m:
+                report._put_report(sibling, m, html)
+                report._put_other_track(sibling, m, fresh)
+    except ApiError as e:
+        log.info("the other track's report of %s was left as it is: %s", pkg.id, e.message)
+    except Exception:
+        log.warning("could not update the other track's report of %s", pkg.id, exc_info=True)
 
 
 def summary(root: Path) -> PaperSummary:

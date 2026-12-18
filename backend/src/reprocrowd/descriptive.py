@@ -1080,6 +1080,9 @@ def generate(
                             report.strip_block(html, "descriptive", "A newer descriptive reproducibility check was generated; regenerate the report to include it."),
                         )
                     m.reprocrowd.descriptive_revision += 1
+    from . import papers
+
+    papers.update_other(pkg)  # the recreation's report shows this check's badge
     return desc, created, in_report
 
 
@@ -1094,3 +1097,6 @@ def delete(pkg: Package) -> None:
         revision_attr="descriptive_revision",
         withdrawn_reason="The descriptive reproducibility check was removed.",
     )
+    from . import papers
+
+    papers.update_other(pkg)

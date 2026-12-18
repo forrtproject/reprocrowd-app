@@ -299,6 +299,52 @@ def test_unpaired_tracks_and_unsafe_folder_names(client, tmp_path):
     assert client.get(f"/v1/packages/{b}/other-track").json() is None
 
 
+def test_each_report_shows_the_three_checks_of_both_tracks(client, tmp_path, sandboxed, unmasked, rc):
+    """Each report heads with three badges and gives the other track's check a short section; other_track.json records the
+    other track as it stood. The ZIP keeps it without links out of the package, and the descriptive badge leaves with its check."""
+    import zipfile
+
+    from reprocrowd import report
+    from reprocrowd.validation import validate_package
+
+    root = tmp_path / "smith-2020"
+    ids = {t: p["id"] for t, p in json.loads(rc("paper", "create", str(root), "--id", DOI).stdout)["packages"].items()}
+    assert rc("paper", "fulltext", str(root), str(FIXTURES / "scenario.jats.xml")).exit_code == 0
+    assert rc("paper", "input", str(root), str(FIXTURES / "data.csv")).exit_code == 0
+    configure_track_a(client, ids["original_code"], tmp_path)
+    r = rc("paper", "run", str(root), "--allow-execution", "--descriptive")
+    assert r.exit_code == 0, r.output
+    a, b = Registry().get(ids["original_code"]), Registry().get(ids["recreation"])
+    # A's report was written before B had one, B's before the descriptive check: each later result updated the other's report
+    report.recorded(a), report.recorded(b)  # which is no change to the recorded result
+    assert validate_package(a).valid and validate_package(b).valid
+    assert client.get(f"/v1/packages/{a.id}/other-track").json()["current"] and client.get(f"/v1/packages/{b.id}/other-track").json()["current"]
+
+    other_a, other_b = (json.loads(p.path("other_track.json").read_text()) for p in (a, b))
+    assert (other_a["package_id"], other_a["track"], other_a["folder"], other_a["current"]) == (b.id, "recreation", "recreation", True)
+    assert [(x["kind"], x["level"], x["machine"]) for x in other_a["badges"]] == [("recreation", "earned", True)]
+    assert (other_b["package_id"], other_b["folder"]) == (a.id, "original_code")
+    assert [(x["kind"], x["level"]) for x in other_b["badges"]][0] == ("computational", "earned")
+    assert other_b["badges"][1]["kind"] == "descriptive" and other_b["badges"][1]["level"] != "not_assessed"
+
+    html_a, html_b = (p.path("report.html").read_text() for p in (a, b))
+    for html in (html_a, html_b):  # summary, then the sections in a fixed order
+        assert html.count('<li class="check">') == 3
+        assert html.index('<section id="summary">') < html.index('<section id="computational"') < html.index('id="descriptive') < html.index('<section id="recreation"')
+    assert '<section id="recreation" class="check-stub">' in html_a and 'href="../recreation/report.html"' in html_a and b.id in html_a
+    assert '<section id="computational" class="check-stub">' in html_b and '<section id="descriptive" class="check-stub">' in html_b
+    assert 'href="../original_code/report.html"' in html_b and "<!--rc:descriptive" not in html_b  # never this package's check
+    stripped = report.strip_block(html_a, "descriptive", "Removed.")
+    assert 'aria-label="Descriptive' not in stripped and stripped.count('<li class="check">') == 2
+
+    arc = client.put(f"/v1/packages/{a.id}/archive", json={})
+    assert arc.status_code == 201, arc.text
+    with zipfile.ZipFile(a.root / arc.json()["path"]) as z:
+        assert json.loads(z.read("other_track.json")) == other_a and "schemas/other-track.schema.json" in z.namelist()
+        shared = z.read("report.html").decode()
+    assert 'aria-label="Recreation — earned"' in shared and "../" not in shared
+
+
 def test_an_edited_comparison_is_not_current(client, tmp_path, sandboxed):
     paper = make_paper(client, tmp_path)
     a, b = paper["packages"]["original_code"]["id"], paper["packages"]["recreation"]["id"]
