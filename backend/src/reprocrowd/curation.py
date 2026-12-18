@@ -667,12 +667,18 @@ def producer() -> Producer:
 def item_origins(pkg: Package, kind: Kind, ids: list[str]) -> list[ItemOrigin]:
     """Where each item came from, as the curation says now: call when freezing them, so the record stays with the frozen item."""
     f = Curation(pkg, kind).load()
+    want = set(ids)
     found = {i.id: ItemOrigin(id=i.id, source="manual") for i in f.manual}
     for r in f.llm_runs:
         c = r.call
         extraction = r.request.get("extraction")
         for e in r.entries:
-            edited = bool(e.edit) and type(e.base).model_validate(e.base.model_dump() | e.edit) != e.base  # an edit put back is none
+            if e.base.id not in want:
+                continue
+            try:
+                edited = bool(e.edit) and type(e.base).model_validate(e.base.model_dump() | e.edit) != e.base  # an edit put back is none
+            except ValidationError:
+                edited = True
             found[e.base.id] = ItemOrigin(id=e.base.id, source="model_edited" if edited else "model", run=r.id,
                                           extraction=extraction if isinstance(extraction, str) else None, llm_call=c.id, task=c.task,
                                           template=c.template, profile=c.profile, model_requested=c.model or None, model_reported=c.model_used)
