@@ -700,7 +700,7 @@ def comparison(pkg: Package, st: CompareSettings) -> Comparison:
     except ValueError as e:
         raise conflict("package_invalid", f"{original_code.FILE} can't be read: {e}")
     plan = None if track_a else load_plan(pkg)
-    result = compare(targets, raw, st, root=pkg.root, table_layouts=layouts, plan=plan)
+    result = compare(targets, raw, st, root=pkg.root, table_layouts=layouts, plan=plan, trusted_intervals=track_a)
     result.basis = ComparisonBasis(policy=CURRENT_POLICY, results_sha256=evidence.digest(pkg, RESULTS), results_schema_sha256=evidence.digest(pkg, "results_schema.json"), created_at=now())
     if not plan and not track_a:
         result.output_warnings.append(NO_PLAN)
