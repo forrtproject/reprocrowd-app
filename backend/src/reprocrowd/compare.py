@@ -459,16 +459,19 @@ def _parse_output(raw: Any, targets: list[Target], plan=None, root: Path | None 
     False: any file but the one Track A writes from its recorded extractions); warnings: targets not covered, unknown ids,
     figure files that aren't non-empty files in the package folder (checked only if ``root`` is given). An interval that
     isn't trusted is dropped, so the value is compared as written: a script can't widen its own precision."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    rows = raw.get("results") if isinstance(raw, dict) else None
+    if not trusted_intervals and isinstance(rows, list):
+        # dropped before validation, so a malformed interval can't discard the value it came with
+        for i, r in enumerate(rows):
+            if isinstance(r, dict) and r.get("interval") is not None:
+                errors.append(f"results[{i}] ({r.get('id')}): {INTERVAL_NOTE}")
+        raw = {**raw, "results": [{k: v for k, v in r.items() if k != "interval"} if isinstance(r, dict) else r for r in rows]}
     try:
         output = ReproducedOutput.model_validate(raw)
     except ValidationError as e:
-        return pydantic_errors(e), [], None
-    errors, warnings = [], []
-    if not trusted_intervals:
-        for i, r in enumerate(output.results):
-            if r.interval is not None:
-                errors.append(f"results[{i}] ({r.id}): {INTERVAL_NOTE}")
-        output = ReproducedOutput(results=[r.model_copy(update={"interval": None}) for r in output.results])
+        return errors + pydantic_errors(e), [], None
     by_id = {t.id: t for t in targets}
     seen: set[str] = set()
     for i, r in enumerate(output.results):

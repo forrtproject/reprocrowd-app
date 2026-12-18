@@ -30,6 +30,12 @@ def test_a_declared_interval_does_not_upgrade_a_deviation():
     assert compare(ONE, CLAIMED, CompareSettings(), trusted_intervals=True).rows[0].status == "match"
 
 
+def test_a_malformed_declared_interval_keeps_the_value():
+    for interval in (["a", "b"], "wide", [1]):
+        c = compare(ONE, {"results": [{"id": "T001", "value": 1, "interval": interval}]}, CompareSettings())
+        assert c.output_errors == [f"results[0] (T001): {INTERVAL_NOTE}"] and c.rows[0].status == "match"
+
+
 @pytest.mark.parametrize("st", [CompareSettings(), CompareSettings(threshold=0)])
 def test_the_paper_s_approximation_keeps_the_nearest_ten_and_both_ties(st):
     targets = [Target(id=f"T00{i}", expected="~60", **PROPS) for i in range(1, 6)]
@@ -109,6 +115,11 @@ def test_recreation_interval_through_run_report_and_reload(client, pkg):
     saved = json.loads(pkg2.path("comparison.json").read_text())
     report.recorded_comparison(pkg2)  # the current one is
     saved["policy"] = "reprocrowd-compare/7"
+    pkg2.path("comparison.json").write_text(json.dumps(saved))
+    with pytest.raises(ApiError) as e:
+        report.recorded_comparison(pkg2)
+    assert e.value.code == "report_stale" and "interval" in e.value.message
+    saved["policy"], saved["basis"]["policy"] = None, "reprocrowd-compare/7"  # an older file: the basis records the policy
     pkg2.path("comparison.json").write_text(json.dumps(saved))
     with pytest.raises(ApiError) as e:
         report.recorded_comparison(pkg2)
