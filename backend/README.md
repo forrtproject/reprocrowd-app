@@ -90,6 +90,26 @@ To use the same commands from an agent, copy or link the
 [reprocrowd skill folder](../.agents/skills/reprocrowd/) into your agent's skills folder.
 See the [workflow contract](../docs/contracts.md#automated-workflow).
 
+### One paper, both tracks
+
+A paper folder holds a paper's Track A and Track B packages side by side, so that one command runs every check, also
+over many papers:
+
+```sh
+rc paper create papers/smith-2020 --id 10.1234/abcd          # paper.json + original_code/ (Track A) + recreation/ (Track B)
+rc paper fulltext papers/smith-2020 smith-2020.jats.xml      # into both packages, parsed in both (a PDF: --convert docling)
+rc paper input papers/smith-2020 data.csv                    # into both packages
+rc paper input papers/smith-2020 code/ --role code           # Track A only
+rc original-code discover smith-2020-original-code           # set up Track A as usual (rc original-code …)
+rc paper run papers/* --allow-execution --descriptive        # Track A, Track B, descriptive check; one JSON entry per paper
+rc paper show papers/smith-2020                              # both packages, and whether each recorded result is current
+```
+
+`rc paper run` skips a track whose result is current, and resumes a paused pass. It exits 0 when everything is
+completed or current, 3 when something paused, and 1 when something failed. Track B in a paper folder needs the OS sandbox
+(macOS or Linux); without it, as on Windows, it pauses with `isolation_unavailable`.
+See the [paper folder contract](../docs/contracts.md#one-paper-both-tracks-paper-folders).
+
 `rc --help` lists all commands. `REPROCROWD_URL` and `REPROCROWD_TOKEN` point the client at another service; with a service on
 another machine, `rc fulltext add … --upload` and `rc input add … --upload` send the file's content.
 

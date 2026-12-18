@@ -1,0 +1,341 @@
+"""Paper folders (POST/GET /papers, GET …/other-track, rc paper): one paper's Track A and Track B packages side by side.
+Offline: the fake LLM and agent of the automation tests, synthetic author code."""
+import json
+from pathlib import Path
+
+import pytest
+import typer
+from typer.testing import CliRunner
+
+from reprocrowd import cli, papers, recreation, sandbox
+from reprocrowd.errors import ApiError
+from reprocrowd.package import Registry
+from test_automation import FIXTURES, client, new_package, original, post, sandboxed, settle  # noqa: F401 (fixtures)
+from test_original_code_e2e import cell, py, writes
+from test_original_code_stage1 import add_inputs, spec, target
+
+DOI = "10.1371/journal.pbio.1002106"
+
+
+def make_paper(client, tmp_path, name="smith-2020") -> dict:
+    r = client.post("/v1/papers", json={"path": str(tmp_path / name), "identifier": DOI})
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+@pytest.fixture
+def unmasked(monkeypatch):
+    """Track B runs without the OS mask here; that a registered sibling is hidden from it is tested in test_recreation_access."""
+    real = recreation.access
+    monkeypatch.setattr(recreation, "access", lambda pkg: real(pkg) if pkg.load().reprocrowd.track == "original_code"
+                        else recreation.Access("data_only", [], []))
+
+
+@pytest.fixture
+def rc(client, monkeypatch):
+    """rc against the test service."""
+    def call(method, path, body=None, params=None, **kw):
+        r = client.request(method, "/v1" + path, json=body, params=params)
+        if r.status_code >= 400:
+            typer.echo(f"error {r.status_code} {r.json()['code']}", err=True)
+            raise cli.ProblemExit(r.json())
+        return r.json() if r.status_code != 204 else None
+
+    monkeypatch.setattr(cli, "call", call)
+    runner = CliRunner()
+    return lambda *args: runner.invoke(cli.app, list(args))
+
+
+def configure_track_a(client, pid, tmp_path):
+    """The authors' code, a target and a confirmed mapping, as a person would set them up (rc original-code set)."""
+    pkg = Registry().get(pid)
+    add_inputs(client, pkg, tmp_path, {"a.py": writes(res__csv="n\n1.23\n")}, name="orig")
+    url = f"/v1/packages/{pid}"
+    assert client.post(url + "/targets", json=target("1.23")).status_code == 201
+    put = client.put(url + "/original-code", json=spec(author_root="inputs/orig", entrypoints=[py()], mappings=[cell(author="llm", confirmed_by="Tester")]))
+    assert put.status_code == 201, put.text
+    return url, pkg
+
+
+# ---------- layout and creation ----------
+
+
+def test_create_makes_two_linked_packages(client, tmp_path):
+    paper = make_paper(client, tmp_path)
+    root = tmp_path / "smith-2020"
+    assert paper["path"] == str(root.resolve()) and paper["identifier"] == {"scheme": "doi", "value": DOI}
+    a, b = paper["packages"]["original_code"], paper["packages"]["recreation"]
+    assert (a["id"], a["track"], a["path"]) == ("smith-2020-original-code", "original_code", str((root / "original_code").resolve()))
+    assert (b["id"], b["track"], b["path"]) == ("smith-2020-recreation", "recreation", str((root / "recreation").resolve()))
+    assert not a["current"] and a["stale_reason"] == "there is no report yet" and a["comparison"] is None
+    stored = json.loads((root / "paper.json").read_text())
+    assert stored["packages"] == {"original_code": "original_code", "recreation": "recreation"}
+    for pid, track in ((a["id"], "original_code"), (b["id"], "recreation")):
+        got = client.get(f"/v1/packages/{pid}").json()
+        assert got["track"] == track and got["identifier"] == {"scheme": "doi", "value": DOI}
+    assert client.get("/v1/papers", params={"path": str(root)}).json() == paper
+    # the paper folder is not a package, and a second paper there is refused
+    assert not (root / "datapackage.json").exists()
+    assert client.post("/v1/papers", json={"path": str(root)}).json()["code"] == "paper_exists"
+    (tmp_path / "busy").mkdir()
+    (tmp_path / "busy" / "x").write_text("")
+    assert client.post("/v1/papers", json={"path": str(tmp_path / "busy")}).json()["code"] == "folder_not_empty"
+    assert client.get("/v1/papers", params={"path": str(tmp_path / "busy")}).status_code == 404
+
+
+def test_a_failed_second_package_leaves_no_half_paper(client, tmp_path, monkeypatch):
+    real = Registry.create
+
+    def create(self, root, *a, track=None, **kw):
+        if track == "recreation":
+            raise RuntimeError("disk full")
+        return real(self, root, *a, track=track, **kw)
+
+    monkeypatch.setattr(Registry, "create", create)
+    with pytest.raises(RuntimeError):
+        papers.create(tmp_path / "p", None)
+    assert Registry().list() == [] and not (tmp_path / "p" / "original_code").exists() and not (tmp_path / "p" / "paper.json").exists()
+
+
+def test_long_folder_names_keep_the_track_in_the_id(client, tmp_path):
+    paper = make_paper(client, tmp_path, name="a-very-long-paper-folder-name-for-a-study-from-2020")
+    ids = {t: p["id"] for t, p in paper["packages"].items()}
+    assert ids == {"original_code": "a-very-long-paper-folder-name-for-original-code", "recreation": "a-very-long-paper-folder-name-for-recreation"}
+
+
+def test_failed_metadata_fetch_keeps_the_paper_and_says_how_to_retry(client, tmp_path, monkeypatch):
+    from reprocrowd import metadata
+    from reprocrowd.errors import ApiError
+
+    def fail(*a, **kw):
+        raise ApiError(502, "openalex_failed", "OpenAlex is down")
+
+    monkeypatch.setattr(metadata, "fetch", fail)
+    r = client.post("/v1/papers", json={"path": str(tmp_path / "p"), "identifier": DOI, "fetch_metadata": True})
+    body = r.json()
+    assert body["code"] == "openalex_failed" and "rc metadata fetch p-original-code; rc metadata fetch p-recreation" in body["detail"]
+    assert body["packages"] == ["p-original-code", "p-recreation"]
+    assert client.get("/v1/papers", params={"path": str(tmp_path / "p")}).json()["packages"]["recreation"]["id"] == "p-recreation"
+
+
+def test_location_and_allowed_roots(client, tmp_path, monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+
+    from reprocrowd.config import settings
+
+    r = client.post("/v1/papers", json={"path": str(tmp_path / "a&b #1+ü")})
+    assert r.status_code == 201, r.text
+    assert parse_qs(urlsplit(r.headers["location"]).query)["path"] == [r.json()["path"]]
+    monkeypatch.setattr(type(settings()), "path_allowed", lambda self, p: False)
+    assert client.get("/v1/papers", params={"path": r.json()["path"]}).json()["code"] == "path_not_allowed"
+
+
+def test_rollback_keeps_a_package_created_meanwhile(client, tmp_path, monkeypatch):
+    """Another request registers an ordinary package where Track B was going: refused, and that package is left alone."""
+    real = Registry.create
+
+    def create(self, root, *a, track=None, **kw):
+        made = real(self, root, *a, track=track, **kw)
+        if track == "original_code":
+            real(self, root.parent / "recreation", None, track="recreation")
+        return made
+
+    monkeypatch.setattr(Registry, "create", create)
+    r = client.post("/v1/papers", json={"path": str(tmp_path / "p")})
+    assert r.json()["code"] == "folder_not_empty"
+    assert [p.root.name for p in Registry().list()] == ["recreation"] and (tmp_path / "p" / "recreation" / "datapackage.json").is_file()
+    assert not (tmp_path / "p" / "original_code").exists() and not (tmp_path / "p" / "paper.json").exists()
+
+
+# ---------- the other track ----------
+
+
+def test_other_track_is_null_outside_a_paper(client, tmp_path):
+    url = new_package(client, tmp_path, name="alone")
+    assert client.get(url + "/other-track").json() is None
+    # sibling folders with the right names but no paper.json are not paired
+    for track in ("original_code", "recreation"):
+        assert client.post("/v1/packages", json={"path": str(tmp_path / "loose" / track), "track": track}).status_code == 201
+    assert client.get("/v1/packages/original-code/other-track").json() is None
+
+
+def test_other_track_null_when_the_sibling_is_gone_or_mislabelled(client, tmp_path):
+    paper = make_paper(client, tmp_path)
+    a, b = paper["packages"]["original_code"]["id"], paper["packages"]["recreation"]["id"]
+    assert client.get(f"/v1/packages/{a}/other-track").json()["id"] == b
+    assert client.get(f"/v1/packages/{b}/other-track").json()["id"] == a
+    assert client.delete(f"/v1/packages/{b}").status_code == 204  # unregistered: files stay, no pairing
+    assert client.get(f"/v1/packages/{a}/other-track").json() is None
+    assert client.get("/v1/papers", params={"path": paper["path"]}).json()["packages"]["recreation"] is None
+    # paper.json that lists this package under the other track pairs nothing
+    root = Path(paper["path"])
+    (root / "paper.json").write_text(json.dumps({"schema_version": "1", "created_at": "2026-01-01T00:00:00Z",
+                                                 "packages": {"recreation": "original_code", "original_code": "recreation"}}))
+    assert client.get(f"/v1/packages/{a}/other-track").json() is None
+    # a paper.json listing one track still gives both in the summary
+    (root / "paper.json").write_text(json.dumps({"schema_version": "1", "created_at": "2026-01-01T00:00:00Z", "packages": {"original_code": "original_code"}}))
+    listed = client.get("/v1/papers", params={"path": str(root)}).json()["packages"]
+    assert set(listed) == {"original_code", "recreation"} and listed["original_code"]["id"] == a and listed["recreation"] is None
+    assert client.get(f"/v1/packages/{a}/other-track").json() is None
+    (root / "paper.json").write_text("not json")
+    assert client.get(f"/v1/packages/{a}/other-track").json() is None
+    assert client.get("/v1/papers", params={"path": str(root)}).json()["code"] == "paper_invalid"
+
+
+def test_other_track_is_current_after_the_report_and_stale_after_an_edit(client, tmp_path, sandboxed):
+    paper = make_paper(client, tmp_path)
+    a, b = paper["packages"]["original_code"]["id"], paper["packages"]["recreation"]["id"]
+    url, pkg = configure_track_a(client, a, tmp_path)
+    post(client, url, action="start", allow_execution=True)
+    assert settle(client, url)["status"] == "completed"
+    other = client.get(f"/v1/packages/{b}/other-track").json()
+    assert (other["id"], other["track"], other["current"], other["stale_reason"]) == (a, "original_code", True, None)
+    assert other["verdict"] == str(pkg.path("verdict.json")) and other["comparison"] == str(pkg.path("comparison.json"))
+    assert other["report"] == str(pkg.path("report.html")) and other["descriptive"] is None
+    assert json.loads(Path(other["verdict"]).read_text())["package_status"] == "reproduced_original"
+    # the run's launch basis changes: the recorded verdict is no longer what the package gives
+    pkg.path("inputs/orig/a.py").write_text(writes(res__csv="n\n9.99\n"))
+    other = client.get(f"/v1/packages/{b}/other-track").json()
+    assert other["current"] is False and other["stale_reason"] and other["verdict"] == str(pkg.path("verdict.json"))
+
+
+def test_track_b_in_a_paper_needs_the_os_sandbox(client, tmp_path, monkeypatch):
+    """The sibling Track A package (the authors' code) can only be kept from Track B by the OS mask: without it, Track B pauses."""
+    paper = make_paper(client, tmp_path)
+    b = paper["packages"]["recreation"]["id"]
+    url = f"/v1/packages/{b}"
+    assert client.post(url + "/fulltexts", json={"path": str(FIXTURES / "scenario.jats.xml")}).status_code == 201
+    assert client.post(url + "/extractions", json={"method": "parse", "fulltext": "ft-scenario-jats"}).status_code == 201
+    assert client.post(url + "/inputs", json={"path": str(FIXTURES / "data.csv")}).status_code == 201
+    monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "test"))
+    post(client, url, action="start", allow_execution=True)
+    s = settle(client, url)
+    assert (s["status"], s["problem"]["code"]) == ("paused", "isolation_unavailable"), s
+
+
+# ---------- rc paper ----------
+
+
+def test_rc_paper_runs_both_tracks_and_the_descriptive_check(client, tmp_path, sandboxed, unmasked, rc):
+    root = tmp_path / "smith-2020"
+    r = rc("paper", "create", str(root), "--id", DOI)
+    assert r.exit_code == 0, r.output
+    ids = {t: p["id"] for t, p in json.loads(r.stdout)["packages"].items()}
+    r = rc("paper", "fulltext", str(root), str(FIXTURES / "scenario.jats.xml"))
+    assert r.exit_code == 0, r.output
+    added = json.loads(r.stdout)
+    assert {t: e["extraction"] for t, e in added.items()} == {"original_code": "ex-scenario-jats", "recreation": "ex-scenario-jats"}
+    r = rc("paper", "input", str(root), str(FIXTURES / "data.csv"))
+    assert r.exit_code == 0 and set(json.loads(r.stdout)) == {"original_code", "recreation"}
+    code = tmp_path / "extra.py"
+    code.write_text("print('authors')\n")
+    r = rc("paper", "input", str(root), str(code), "--role", "code")
+    assert r.exit_code == 0 and set(json.loads(r.stdout)) == {"original_code"}  # author code never goes to Track B
+    assert [i["path"] for i in client.get(f"/v1/packages/{ids['recreation']}/inputs").json()] == ["inputs/data.csv"]
+    configure_track_a(client, ids["original_code"], tmp_path)
+
+    # without consent both tracks pause before running anything; the descriptive check needs none
+    r = rc("paper", "run", str(root), "--descriptive")
+    assert r.exit_code == 3, r.output
+    [res] = json.loads(r.stdout)
+    assert res["paper"] == str(root.resolve())
+    assert {t: (res[t]["status"], res[t]["problem"]["code"]) for t in ("original_code", "recreation")} == {
+        "original_code": ("paused", "execution_consent_required"), "recreation": ("paused", "execution_consent_required")}
+    assert res["descriptive"]["status"] == "completed"
+    assert "original_code paused [execution_consent_required]" in r.stderr
+
+    # with consent the paused passes resume to their reports
+    r = rc("paper", "run", str(root), "--allow-execution", "--descriptive")
+    assert r.exit_code == 0, r.output
+    [res] = json.loads(r.stdout)
+    assert (res["original_code"]["status"], res["original_code"]["outcome"]["package_status"]) == ("completed", "reproduced_original")
+    assert (res["recreation"]["status"], res["recreation"]["outcome"]["matched"]) == ("completed", 3)
+    assert res["descriptive"]["status"] == "current"
+    shown = json.loads(rc("paper", "show", str(root)).stdout)["packages"]
+    assert shown["original_code"]["current"] and shown["recreation"]["current"] and shown["original_code"]["descriptive"]
+    assert client.get(f"/v1/packages/{ids['original_code']}/other-track").json()["comparison"] == shown["recreation"]["comparison"]
+
+    # nothing current is run again; a missing folder is reported per paper and the batch goes on
+    r = rc("paper", "run", str(root), str(tmp_path / "nowhere"), "--descriptive")
+    assert r.exit_code == 1, r.output
+    first, missing = json.loads(r.stdout)
+    assert [first[k]["status"] for k in ("original_code", "recreation", "descriptive")] == ["current", "current", "current"]
+    assert missing["error"]["code"] == "not_found"
+    assert [j["type"] for j in client.get(f"/v1/packages/{ids['recreation']}/jobs").json()] == ["codegen", "run"]
+
+
+def test_track_b_never_sees_the_other_folder_of_its_paper_registered_or_not(client, tmp_path, monkeypatch):
+    paper = make_paper(client, tmp_path)
+    a, b = paper["packages"]["original_code"], paper["packages"]["recreation"]
+    assert client.delete(f"/v1/packages/{a['id']}").status_code == 204  # unregistered: its files stay next to Track B
+    pkg_b = Registry().get(b["id"])
+    assert recreation._paper_siblings(pkg_b.root.resolve()) == [Path(a["path"])]
+    monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "test"))
+    with pytest.raises(ApiError) as e:
+        recreation.access(pkg_b)
+    assert e.value.code == "isolation_unavailable"
+    monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("linux", "linux_bwrap", True, True, "test"))
+    monkeypatch.setattr(recreation.shutil, "which", lambda name: "/usr/bin/" + name)
+    assert Path(a["path"]) in recreation.access(pkg_b).hidden
+
+
+def test_unpaired_tracks_and_unsafe_folder_names(client, tmp_path):
+    paper = make_paper(client, tmp_path)
+    a, b = paper["packages"]["original_code"]["id"], paper["packages"]["recreation"]["id"]
+    root = Path(paper["path"])
+    for name in ("..", "a/b", "C:x", "x\u0000y"):
+        (root / "paper.json").write_text(json.dumps({"schema_version": "1", "created_at": "2026-01-01T00:00:00Z",
+                                                     "packages": {"original_code": name, "recreation": "recreation"}}))
+        assert client.get(f"/v1/packages/{b}/other-track").json() is None, name
+    (root / "paper.json").write_text(json.dumps({"schema_version": "1", "created_at": "2026-01-01T00:00:00Z",
+                                                 "packages": {"original_code": "original_code", "recreation": "recreation"}}))
+    with Registry().get(a).edit() as m:  # a package without a track is never paired
+        m.reprocrowd.track = None
+    assert client.get(f"/v1/packages/{b}/other-track").json() is None
+    assert client.get(f"/v1/packages/{a}/other-track").json() is None
+    (Path(paper["packages"]["original_code"]["path"]) / "datapackage.json").write_text("{broken")
+    assert client.get(f"/v1/packages/{b}/other-track").json() is None
+
+
+def test_an_edited_comparison_is_not_current(client, tmp_path, sandboxed):
+    paper = make_paper(client, tmp_path)
+    a, b = paper["packages"]["original_code"]["id"], paper["packages"]["recreation"]["id"]
+    url, pkg = configure_track_a(client, a, tmp_path)
+    post(client, url, action="start", allow_execution=True)
+    assert settle(client, url)["status"] == "completed"
+    assert client.get(f"/v1/packages/{b}/other-track").json()["current"] is True
+    cmp = json.loads(pkg.path("comparison.json").read_text())
+    cmp["summary"] = {"edited": True}
+    pkg.path("comparison.json").write_text(json.dumps(cmp))
+    other = client.get(f"/v1/packages/{b}/other-track").json()
+    assert other["current"] is False and "comparison.json changed" in other["stale_reason"]
+
+
+def test_rc_paper_reports_missing_tracks_and_refuses_descriptive_without_track_a(client, tmp_path, rc):
+    paper = make_paper(client, tmp_path)
+    root = paper["path"]
+    r = rc("paper", "run", root, "--only", "recreation", "--descriptive")
+    assert r.exit_code == 2 and "Track A" in r.output
+    assert client.delete(f"/v1/packages/{paper['packages']['original_code']['id']}").status_code == 204
+    code = tmp_path / "a.py"
+    code.write_text("print(1)\n")
+    r = rc("paper", "input", root, str(code), "--role", "code")
+    assert r.exit_code == 1 and "no registered original_code package" in r.stderr
+    r = rc("paper", "input", root, str(FIXTURES / "data.csv"))
+    assert r.exit_code == 0 and set(json.loads(r.stdout)) == {"recreation"} and "no registered original_code" in r.stderr
+    r = rc("paper", "run", root, "--only", "original_code")
+    assert r.exit_code == 1 and json.loads(r.stdout)[0]["original_code"]["status"] == "missing"
+
+
+def test_rc_paper_waits_for_a_running_pass_before_trusting_a_current_report(monkeypatch):
+    states = iter([{"status": "running", "stage": "run"}, None])  # discarded while it was being waited for
+    calls = []
+
+    def call(method, path, body=None, **kw):
+        calls.append((method, path))
+        return next(states)
+
+    monkeypatch.setattr(cli, "call", call)
+    monkeypatch.setattr(cli.time, "sleep", lambda s: None)
+    got = cli._paper_track("p", {"current": True, "report": "/r"}, {"action": "start"})
+    assert got["status"] == "discarded" and calls == [("GET", "/packages/p/automation")] * 2

@@ -14,6 +14,38 @@ Without a working OS backend, the data_only fallback applies no filesystem mask.
 
 Codegen and run job requests record `code_context` (`macos_sandbox_exec`, `linux_bwrap` or `data_only`). Codegen also records `code_files_on_disk`. These controls apply to package inputs and app-managed processes. They cannot certify prior work, identify source pasted into ordinary data or research text, or control personal editors and independently obtained copies. Review generated code and research assumptions before interpreting results.
 
+### One paper, both tracks (paper folders)
+
+A paper folder holds one paper's two packages side by side. `POST /papers` (`rc paper create PATH --id DOI`) creates it:
+
+```
+<paper>/paper.json       {"schema_version": "1", "identifier": {...} | null, "created_at": ..., "packages": {"original_code": "original_code", "recreation": "recreation"}}
+<paper>/original_code/   Track A package, registered as <slug>-original-code
+<paper>/recreation/      Track B package, registered as <slug>-recreation
+```
+
+`<slug>` is the paper folder's name as a package id (lower case, at most 34 characters).
+
+Creation is refused unless the folder is new or empty. If a package or `paper.json` cannot be made, what the request made is removed again. A failed metadata fetch (`fetch_metadata`) keeps the paper: its error names the packages, so `rc metadata fetch ID` can retry.
+
+- **Ordinary packages.** The paper folder is not a package. Each package keeps its own manifest, targets, runs, report, archive and submissions, and every per-package route and `rc` command works on it by id. Target ids are per package and are not comparable across the tracks.
+- **The link is `paper.json`.** It maps each track to a sub-folder of the paper folder, one path component each. Packages are never paired by DOI, by folder names without `paper.json`, or across the registry. Packages without a track (`null`) are never paired. Existing packages are not moved or paired retroactively.
+- **Lookup.** `reprocrowd.papers.other_track(pkg) -> TrackResult | None` (`GET /packages/{pkg}/other-track`) returns the other track's package for the same paper. It returns `None` (`null`) when there is no paper: no `paper.json` in the parent folder, `paper.json` does not list the package under its own track, it lists no other track, or that folder holds no registered package of the other track. It is read-only and does not raise for a missing, incomplete or stale sibling. `TrackResult` gives:
+  - `id`, `path` and `track`.
+  - `current`: the recorded `comparison.json` and, for Track A, `verdict.json` and `provisional.json` are still the files the report registered (manifest hashes), and the checks archiving makes (`report.recorded`) pass, so they are what the package gives now.
+  - `stale_reason`: why the result is not current, for example `there is no report yet`, a newer run, or changed inputs.
+  - Absolute paths of the files that exist: `report`, `comparison` (absent for a blocked Track A package, which has no results), `verdict` and `provisional` (Track A only), and `descriptive` (Track A, given only while present and current).
+- **Summary.** `papers.result(pkg)` gives the same `TrackResult` for a package itself. `GET /papers?path=` (`rc paper show`) always gives both tracks; a track that `paper.json` doesn't list, or whose folder holds no registered package of that track, is `null`. It refuses a path outside `allowed_roots` (`path_not_allowed`) and an unreadable `paper.json` (409 `paper_invalid`), for which `other_track` returns `None`.
+- **Inputs.** `rc paper fulltext PATH FILE` adds the full text to both packages and parses it in both. A PDF is parsed only with `--convert grobid|docling`. `rc paper input PATH FILE` adds an input to both packages, or only to Track A with `--role code`. Both name a track without a registered package on stderr and fail when neither package is registered. Each package converts and parses its own copy, so after a partial failure finish the remaining package with the per-package commands (`rc fulltext …`, `rc extract parse`). Author code inside an archive or directory added to Track B is not visible to Track B (see the Track B access controls above).
+- **Running.** `rc paper run PATH...` runs each paper's checks in order: Track A's automated workflow (`POST …/automation`), then Track B's, then, with `--descriptive`, the opt-in descriptive check on Track A (`PUT …/descriptive`; refused with `--only recreation`). For each track:
+  - A running pass is waited for (asking for consent in a terminal, as `rc automation` does).
+  - A paused, failed, cancelled or interrupted pass is resumed.
+  - Otherwise a track whose result is current is skipped, and a new pass starts for one that isn't.
+  - `--allow-execution` is consent for this request only, as with `rc automation`.
+
+  The command prints a JSON list with one entry per paper; a paper that cannot be read is reported in its entry, and the remaining papers still run. Exit codes: 0 when everything is completed or current; 3 when something paused (`problem.code`, `problem.hint`); 1 when something failed; 2 when the service is unreachable. The command adds no coordinator of its own: pauses, consent and reuse are the automated workflow's.
+- **Isolation.** The Track A sibling holds the authors' code, so Track B in a paper folder needs a working OS sandbox (`macos_sandbox_exec` or `linux_bwrap`). The mask hides every other folder `paper.json` lists, registered or not, as it hides other registered projects. Without a sandbox, Track B pauses with `isolation_unavailable`. On Windows, recreate such a paper by hand in a separate Track B project, outside any paper folder, while no other project is registered (unregister the paper's packages with `rc package rm` first; their files stay).
+
 ## Printed values and comparison
 
 For a new numerical target, send `expected` as a string, e.g. `"0.1700"` or `"< .001"`. `rc target add phacking -f type=number -f description="Mean RT" -f expected=0.1700 --unreferenced --note …` and `rc target edit phacking T001 --set expected=0.170` send the typed token unchanged. The server derives numeric `expected`, the number-only `printed` token, separate `comparator`, and `decimals` where applicable. Contradictory supplied values or precision return 422 `target_contradiction`. Table cells retain their original strings and use the same parser. Commas are accepted only as well-formed thousands grouping: `"1,234"` means 1234, while decimal commas such as `"1,5"` or `"0,512"` are rejected.
