@@ -180,7 +180,7 @@ def _original_code(pkg: Package, ev: ExecutionEvidence, run) -> None:
             artifact_relpath=m.artifact_relpath if m else None,
             artifact_sha256=x.get("artifact_sha256") if x and isinstance(x.get("artifact_sha256"), str) else None,
             copied_from_workspace=x.get("copied_from_workspace") if x and isinstance(x.get("copied_from_workspace"), bool) else None,
-            provenance=(provenance.get(x["entrypoint"]) if x.get("entrypoint") in provenance else x.get("provenance"))
+            provenance=(provenance[x["entrypoint"]] if isinstance(x.get("entrypoint"), str) and x["entrypoint"] in provenance else x.get("provenance"))
             if x and isinstance(x.get("provenance"), str) else None,
             error_code=x.get("error_code") if x and isinstance(x.get("error_code"), str) else None))
 

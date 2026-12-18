@@ -1070,6 +1070,9 @@ def test_the_action_reads_track_and_verdict_from_the_zip():
     with pytest.raises(Refused, match="regenerate the report"):
         _from_zip(pilot_zip(v={"policy": "reprocrowd-verdict/1", "package_status": "reproduced_with_code_corrections",
                                "claims": [{"status": "verified", "provenance": "translated"}]}))
+    for policy in ([], {}, 1):  # an unhashable or odd policy is refused, never a crash of the Action
+        with pytest.raises(Refused):
+            _from_zip(pilot_zip(v=mixed | {"policy": policy}))
     # runs copied under that policy keep their notes; the table of runs says their status doesn't tell the two apart
     old = {"verdict": {"policy": "reprocrowd-verdict/1", "package_status": "reproduced_with_code_corrections", "total": 1,
                        "counts": {"verified": 1, "verified_within_rounding": 0, "different_specification": 0, "unverifiable_blocked": 0, "failed_verification": 0}}}

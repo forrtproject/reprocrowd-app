@@ -531,7 +531,7 @@ def _differ(c: dict[str, Any], official: dict[str, Any]) -> set[str]:
 
 def _verdict(v: Any) -> dict[str, Any]:
     """The status and counts of verdict.json, refused unless they follow from its claims. Nothing else of it reaches the notes."""
-    if isinstance(v, dict) and v.get("policy") in OLD_POLICIES:
+    if isinstance(v, dict) and isinstance(v.get("policy"), str) and v["policy"] in OLD_POLICIES:
         raise Refused(f"the archived `verdict.json` follows `{v['policy']}`; update ReproCrowd, regenerate the report and submit the run again")
     if not (isinstance(v, dict) and v.get("policy") == VERDICT_POLICY and _follows(v, v)):
         raise Refused("the archived `verdict.json` has values this repository doesn't accept")
