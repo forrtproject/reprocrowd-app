@@ -30,6 +30,8 @@ rc fulltext add phacking ~/Downloads/paper.pdf   # optional local paper, see sha
 rc fulltext candidates phacking                  # URLs found through OpenAlex / Europe PMC
 rc fulltext fetch phacking c-6226b070            # download one (integrity-checked)
 rc fulltext convert phacking ft-paper-pdf --converter grobid   # PDF → TEI (or docling → Docling JSON)
+rc fulltext add phacking ~/Downloads/S1_Text.pdf --role supplement   # article, supplement, codebook, preregistration, other
+rc fulltext role phacking ft-paper-pdf article   # change it later (conversions follow); none clears it
 rc extract parse phacking ft-europepmc-jats      # → ex-europepmc-jats (common document schema)
 rc extract show phacking ex-europepmc-jats --outline
 rc extract reconcile phacking ft-europepmc-jats ft-paper-pdf --profile claude   # only with both sources

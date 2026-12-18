@@ -12,6 +12,7 @@ from ..schemas.comparison import TableCellCounts
 from ..schemas.curation import Action, ActionFields, Comparator, Ref, Target, TargetFields, TargetType
 from ..schemas.descriptive import Descriptive
 from ..schemas.interpretation import Interpretation
+from ..schemas.manifest import DocumentRole
 from ..schemas.jobs import Job, TodoStatus
 from ..schemas.manifest import ZenodoCreator, Resource, Role
 from ..schemas.original_code import SHA256, ClaimStatus, ExtractionMapping, LineEdit, OriginalCodeSpec, PackageStatus, PatchCategory
@@ -120,6 +121,8 @@ class MetadataSummary(BaseModel):
 class FulltextFromPath(Req):
     path: str = Field(description="local file (pdf, TEI/JATS XML, Docling JSON) on the service's machine")
     name: str | None = Field(default=None, description="resource name; default ft-<file stem>-<format>")
+    document_role: DocumentRole | None = Field(default=None, description="what the document is (the main article, a supplement, ...); "
+                                                                         "null: not stated")
 
 
 class DetectDoiRequest(Req):
@@ -134,12 +137,14 @@ class DetectDoiResponse(BaseModel):
 class FulltextFromCandidate(Req):
     candidate: str = Field(description="id from GET …/fulltexts/candidates")
     name: str | None = None
+    document_role: DocumentRole | None = Field(default=None, description="what the document is; null: not stated")
 
 
 class FulltextFromConversion(Req):
     source: str = Field(description="PDF full text to convert")
     converter: str = Field(description="converter name from GET /converters (grobid → TEI, docling → Docling JSON)")
     name: str | None = None
+    document_role: DocumentRole | None = Field(default=None, description="what the document is; default: the source's role")
 
 
 FulltextCreate = Union[FulltextFromPath, FulltextFromCandidate, FulltextFromConversion]
@@ -201,6 +206,14 @@ class FulltextUploadForm(Req):
     """multipart/form-data fields of an upload (the file is the `file` part)."""
 
     name: str | None = None
+    document_role: DocumentRole | None = Field(default=None, description="what the document is; null: not stated")
+
+
+class FulltextPatch(Req):
+    """JSON merge patch (RFC 7396)."""
+
+    document_role: DocumentRole | None = Field(default=None, description="what the document is (article, supplement, codebook, "
+                                                                         "preregistration, other); null clears it")
 
 
 class InputUploadForm(Req):

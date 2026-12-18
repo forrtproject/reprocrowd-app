@@ -81,11 +81,15 @@ class CheckResult(Model):
     notes: list[str] = Field(default_factory=list, description="non-fatal observations (e.g. page count)")
 
 
+DocumentRole = Literal["article", "supplement", "codebook", "preregistration", "other"]
+
+
 class FulltextMeta(Model):
     kind: Literal["fulltext"] = "fulltext"
     added_at: datetime
     flavor: Flavor
-    document_role: Literal["article", "supplement", "codebook", "preregistration", "other"] | None = Field(default=None, description="what the document is; null: not stated")
+    document_role: DocumentRole | None = Field(default=None, description="what the document is: the main article or a supplement, "
+                                                                     "codebook, preregistration or other document; null: not stated")
     origin: Annotated[Union[LocalOrigin, UrlOrigin, ConvertedOrigin, UploadOrigin], Field(discriminator="type")]
     check: CheckResult
 

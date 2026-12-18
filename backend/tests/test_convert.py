@@ -69,3 +69,32 @@ def test_converter_not_configured(client, pkg):
     settings().grobid_url = ""
     client.post(f"/v1/packages/{pkg}/fulltexts", json={"path": str(FIXTURES / "paper.pdf")})
     problem(client.post(f"/v1/packages/{pkg}/fulltexts", json={"source": "ft-paper-pdf", "converter": "grobid"}), 409, "converter_not_configured")
+
+
+@respx.mock
+def test_document_role(client, pkg):
+    """#130: a full text says what it is (article, supplement, ...) when added, uploaded or converted, and can be changed
+    later; a conversion is the same document, so it inherits the role and follows changes."""
+    P = f"/v1/packages/{pkg}"
+    respx.post("http://grobid.test/api/processFulltextDocument").mock(
+        return_value=httpx.Response(200, content=(FIXTURES / "paper.tei.xml").read_bytes()))
+    role = lambda name: client.get(f"{P}/fulltexts/{name}").json()["reprocrowd"]["document_role"]  # noqa: E731
+
+    pdf = client.post(P + "/fulltexts", json={"path": str(FIXTURES / "paper.pdf"), "document_role": "article"}).json()
+    assert pdf["reprocrowd"]["document_role"] == "article"
+    with open(FIXTURES / "paper.jats.xml", "rb") as f:
+        up = client.post(P + "/fulltexts", data={"document_role": "supplement"}, files={"file": ("supp.jats.xml", f)})
+    assert up.status_code == 201 and up.json()["reprocrowd"]["document_role"] == "supplement"
+    docling = client.post(P + "/fulltexts", json={"path": str(FIXTURES / "paper.docling.json")}).json()
+    assert docling["reprocrowd"]["document_role"] is None
+    problem(client.post(P + "/fulltexts", json={"path": str(FIXTURES / "paper.tei.xml"), "document_role": "appendix"}), 422, "request_invalid")
+
+    tei = client.post(P + "/fulltexts", json={"source": pdf["name"], "converter": "grobid"}).json()
+    assert tei["reprocrowd"]["document_role"] == "article"
+
+    r = client.patch(f"{P}/fulltexts/{pdf['name']}", json={"document_role": "preregistration"})
+    assert r.status_code == 200 and r.json()["reprocrowd"]["document_role"] == "preregistration"
+    assert role(tei["name"]) == "preregistration" and role(up.json()["name"]) == "supplement"
+    assert client.patch(f"{P}/fulltexts/{pdf['name']}", json={}).json()["reprocrowd"]["document_role"] == "preregistration"
+    assert client.patch(f"{P}/fulltexts/{pdf['name']}", json={"document_role": None}).json()["reprocrowd"]["document_role"] is None
+    problem(client.patch(f"{P}/fulltexts/ft-nope", json={"document_role": "other"}), 404, "not_found")
