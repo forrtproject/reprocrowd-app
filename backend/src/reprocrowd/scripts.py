@@ -198,8 +198,13 @@ def write(pkg: Package, template_id: str, on_modified: OnModified = "refuse") ->
                                         mediatype="text/plain", meta=ScriptMeta(added_at=now(), template=tpl.id, generated_hash=digest)))
             meta = OtherMeta(kind="export", added_at=now())
             # Unchanged targets or steps keep their file, with the version and the origins recorded when they were first written:
-            # a rewrite would make a recorded run stale and fill in origins from today's curation.
-            if not (before and before.paper == paper and before.results == targets):
+            # a rewrite would make a recorded run stale and fill in origins from today's curation. Only a changed selection is
+            # written into a kept file (as freeze_targets does): no run reads it.
+            if before and before.paper == paper and before.results == targets:
+                if before.selection is not None and before.selection != selection:
+                    pkg.write_json(m, "results-schema", "results_schema.json", before.model_copy(update={"selection": selection}),
+                                   schema="results-schema", meta=meta)
+            else:
                 pkg.write_json(m, "results-schema", "results_schema.json", ResultsSchema(paper=paper, results=targets, selection=selection, producer=producer(),
                                                                       origins=item_origins(pkg, "targets", [t.id for t in targets])),
                                schema="results-schema", meta=meta)
