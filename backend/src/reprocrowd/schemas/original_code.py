@@ -72,6 +72,8 @@ class InputDisclosure(Model):
     @field_validator("path")
     @classmethod
     def _path(cls, v: str | None) -> str | None:
+        if v is not None and re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", v):  # a URL is not a path in the bundle
+            raise ValueError(f"not a path relative to the authors' bundle: {v!r}")
         return None if v is None else safe_relative(v)
 
 

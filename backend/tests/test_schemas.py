@@ -82,7 +82,7 @@ def test_inputs_that_could_never_be_used_are_refused_when_saved():
     from reprocrowd.schemas.original_code import EntrypointSpec, InputDisclosure
 
     assert InputDisclosure(kind="private_data", path="data/raw.csv", detail="d").path == "data/raw.csv"
-    for path in ("/home/me/raw.csv", "~/raw.csv", "../raw.csv", "data/\x07raw.csv"):
+    for path in ("/home/me/raw.csv", "~/raw.csv", "../raw.csv", "data/\x07raw.csv", "https://example.org/raw.csv", "file:/raw.csv"):
         with pytest.raises(ValidationError):
             InputDisclosure(kind="private_data", path=path, detail="d")
     assert EntrypointSpec(id="E01", path="inputs/a.py", runner="python_script", args=["x"]).args == ["x"]
