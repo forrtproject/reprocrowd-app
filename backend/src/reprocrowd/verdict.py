@@ -628,7 +628,7 @@ def _claim(c: _Context, t: Target, invalid: str | None) -> tuple[ClaimVerdict, D
     if t.type == "number" and d.tier > 6 and out is not None and (outcome := coarse_outcome(t, out, target_exponent(t))):
         note = f"{outcome[1][0].upper()}{outcome[1][1:]}."  # compared at the precision the output prints
         reason = note if outcome[0] == "within_rounding" else f"{reason} {note}"
-    if t.type == "table" and row is not None and row.not_produced and d.tier > 2:
+    if t.type == "table" and row is not None and row.cells is not None and row.not_produced and d.tier > 2:  # not for a table the output lacks
         reason = f"{reason} {not_produced_text(row.not_produced, (row.total or 0) + row.not_produced).capitalize()}."
     if derivation and d.status != "unverifiable_blocked":
         reason = f"{reason} Derived from the authors' output: {derivation}."

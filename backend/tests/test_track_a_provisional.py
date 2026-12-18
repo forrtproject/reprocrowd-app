@@ -122,6 +122,76 @@ def test_a_table_whose_numbers_are_all_left_out_compares_nothing(confined, pkg_a
     assert report(confined, url)["table_cells"] == {"tables": 1, "matched": 0, "total": 0, "not_produced": 2}
 
 
+# ---------- tables missing from the output ----------
+
+PARTIAL = [["", "M1", "M2"], ["b", "0.10", "0.20"], ["c", "0.30", "0.40"]]
+
+
+def compare_tables(results, layouts=None):
+    from reprocrowd.compare import compare
+    targets = [Target.model_validate({"id": "T001", **table_target()}), Target.model_validate({"id": "T002", **table_target(expected=PARTIAL)})]
+    return compare(targets, {"results": results}, CompareSettings(rounding="reported", threshold=0), table_layouts=layouts)
+
+
+@pytest.mark.parametrize("second", [None, {"id": "T002"}, {"id": "T002", "table": []}])
+def test_a_table_left_out_of_the_output_counts_its_cells_as_missing(second):
+    first = {"id": "T001", "table": [["", "M1"], ["b", 0.53], ["N", 120]]}
+    cmp = compare_tables([first] + ([second] if second else []))
+    assert cmp.table_cells.model_dump() == {"tables": 2, "matched": 2, "total": 6, "not_produced": 0}  # never 2 of 2
+    row = cmp.rows[1]
+    assert (row.matched, row.total, row.not_produced) == (0, 4, None)
+    if second is None or "table" not in second:  # left out: missing, with what it leaves uncompared; an empty table deviates
+        assert (row.status, row.reproduced_text, row.cells) == ("missing", "Not in the output: 0/4 numeric cells match", None)
+    else:
+        assert (row.status, row.reproduced_text) == ("deviation", "0/4 numeric cells match")
+    assert cmp.summary == {"match": 1, row.status: 1}  # per-target counts unchanged
+
+
+def test_tables_all_missing_count_every_cell():
+    cmp = compare_tables([])
+    assert cmp.table_cells.model_dump() == {"tables": 2, "matched": 0, "total": 6, "not_produced": 0}
+    assert cmp.summary == {"missing": 2}
+
+
+def test_a_missing_table_keeps_cells_the_code_doesnt_produce_apart():
+    layouts = {"T001": TableCellsSelector.model_validate(layout(not_produced=[N_ROW]))}
+    cmp = compare_tables([], layouts)
+    row = cmp.rows[0]
+    assert (row.status, row.matched, row.total, row.not_produced) == ("missing", 0, 1, 1)
+    assert row.reproduced_text == "Not in the output: 0/1 numeric cells match; 1 of 2 cells not produced by the code"
+    assert cmp.table_cells.model_dump() == {"tables": 2, "matched": 0, "total": 5, "not_produced": 1}
+    blank = compare_one(Target.model_validate({"id": "T001", **table_target(expected=[["", ""]])}), None)
+    assert (blank.total, blank.reproduced_text) == (None, "No reported cells to compare")  # nothing printed, nothing to count
+
+
+def test_a_missing_table_counts_a_parenthesized_number():
+    t = Target.model_validate({"id": "T001", **table_target(expected=[["", "M1"], ["b", "0.53"], ["", "(0.07)"], ["Model", "(1)"]])})
+    row = compare_one(t, None)
+    assert (row.status, row.matched, row.total) == ("missing", 0, 2)  # the standard error counts, the label "(1)" doesn't
+    present = compare_one(t, OutputResult(id="T001", table=[["", "M1"], ["b", 0.53], ["", "(0.068)"], ["Model", "(1)"]]))
+    assert (present.matched, present.total) == (2, 2)  # the same denominator as when the table is there
+
+
+def compare_one(t, out):
+    return compare_target(t, out, CompareSettings())
+
+
+def test_a_failed_table_extraction_counts_in_the_report(confined, pkg_a, tmp_path):
+    ok = mapping(kind="table_cells", artifact_relpath="t.csv", selector=layout(not_produced=[N_ROW]), confirmed_by="LW")
+    gone = mapping("T002", kind="table_cells", artifact_relpath="gone.csv", selector=layout(not_produced=[N_ROW]), confirmed_by="LW")
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(t__csv=CSV)}, entrypoints=[py()], mappings=[ok, gone],
+                       targets=[table_target(), table_target()])
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    c = claim(verdict_of(confined, url), "T002")
+    assert c["status"] == "unverifiable_blocked" and "not produced" not in c["reason"], c  # the verdict's reason stays as it was
+    r = report(confined, url)
+    assert r["table_cells"] == {"tables": 2, "matched": 1, "total": 2, "not_produced": 2}  # not 1 of 1
+    html = pkg_a.path("report.html").read_text()
+    assert "1 of 2 numeric cells match across 2 tables; 2 cells not produced by the code" in html
+    exploratory = html[html.index('<section id="exploratory"'):]
+    assert "Not in the output: 0/1 numeric cells match; 1 of 2 cells not produced by the code" in exploratory
+
+
 # ---------- console predicates ----------
 
 
