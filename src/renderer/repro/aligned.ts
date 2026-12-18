@@ -10,6 +10,9 @@ import { paperHtml } from "../paper";
 import type { Document } from "../types";
 import { esc } from "../util";
 
+/** Whether `a` comes before `b` in the document. */
+const before = (a: HTMLElement, b: HTMLElement) => a !== b && !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+
 export interface AlignedItem {
   id: string;
   /** Ids of the elements of the text the item refers to (sentences, paragraphs, sections, figures, tables). */
@@ -113,11 +116,9 @@ export class AlignedView {
   private readingOrder() {
     const box = this.side.querySelector(".al-cards");
     if (!box) return;
-    const before = (a: HTMLElement, b: HTMLElement) => a !== b && !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
-    // By earliest passage in the text; one whose passages aren't in the text goes first, as layout() places it. Both
-    // orders follow the text alone, so they agree however the page is laid out (collapsed sections, a hidden view).
-    const first = (c: HTMLElement) => this.o.items.find((i) => i.id === c.dataset.id)?.anchors.flatMap((a) => this.els(a)).reduce<HTMLElement | undefined>((m, e) => (!m || before(e, m) ? e : m), undefined);
-    const cards = [...box.querySelectorAll<HTMLElement>(":scope > .al-card")].map((c) => ({ c, el: first(c) }));
+    // By earliest passage in the text; one whose passages aren't in the text goes first. layout() keeps this order, so
+    // Tab, Prev/Next and the placement agree however the page is laid out (collapsed sections, a hidden view).
+    const cards = [...box.querySelectorAll<HTMLElement>(":scope > .al-card")].map((c) => ({ c, el: this.firstPassage(c.dataset.id!) }));
     cards.sort((a, b) => (!a.el || !b.el ? (a.el ? 1 : b.el ? -1 : 0) : a.el === b.el ? 0 : before(a.el, b.el) ? -1 : 1));
     box.append(...cards.map((x) => x.c));
   }
@@ -289,9 +290,15 @@ export class AlignedView {
   }
 
   /** Scroll the item's first passage into view and flash it. */
-  private reveal(id: string) {
+  /** The item's passage that comes first in the text, if any is in it. */
+  private firstPassage(id: string) {
     const item = this.o.items.find((i) => i.id === id);
-    const el = item?.anchors.flatMap((a) => this.els(a)).map((e) => this.visible(e))[0];
+    return item?.anchors.flatMap((a) => this.els(a)).reduce<HTMLElement | undefined>((m, e) => (!m || before(e, m) ? e : m), undefined);
+  }
+
+  private reveal(id: string) {
+    const first = this.firstPassage(id);
+    const el = first && this.visible(first);
     if (!el) return void this.cardEl(id)?.scrollIntoView({ block: "nearest", behavior: "smooth" }); // no passage to show: the card itself
     el.scrollIntoView({ block: "center", behavior: "smooth" });
     el.classList.add("flash");
@@ -323,9 +330,8 @@ export class AlignedView {
       .map((c) => {
         const item = this.o.items.find((i) => i.id === c.dataset.id)!;
         const tops = item.anchors.flatMap((a) => this.els(a)).map((e) => this.visible(e).getBoundingClientRect().top - g.top);
-        return { c, id: item.id, anchor: tops.length ? Math.min(...tops) : base, free: !tops.length };
-      })
-      .sort((a, b) => (a.free !== b.free ? (a.free ? -1 : 1) : a.anchor - b.anchor));
+        return { c, id: item.id, anchor: tops.length ? Math.min(...tops) : base };
+      });
     const order = placed.map((p) => p.id);
     if (order.join("\n") !== this.order.join("\n")) {
       this.order = order;
@@ -351,7 +357,7 @@ export class AlignedView {
 }
 
 /**
- * Tops of cards sorted by anchor: each at its anchor or below the card before it. With an active card (index
+ * Tops of cards in reading order: each at its anchor or below the card before it. With an active card (index
  * `active`), that card stays at its anchor and the cards before it stack upward from it, as far as the top (`base`)
  * allows; only if they don't fit above is it pushed down.
  */
