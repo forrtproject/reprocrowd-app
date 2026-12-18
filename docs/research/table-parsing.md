@@ -11,7 +11,7 @@ These are research notes, not policy. They check the [table-parsing survey in #3
 | The app is `UNLICENSED`/proprietary | MIT | `LICENSE`, `package.json` |
 | GROBID is Apache-2.0; Docling, Tabula, pdfplumber are MIT | Confirmed | [grobidOrg/grobid](https://github.com/grobidOrg/grobid), [docling-project/docling](https://github.com/docling-project/docling), [tabulapdf/tabula-java](https://github.com/tabulapdf/tabula-java), [jsvine/pdfplumber](https://github.com/jsvine/pdfplumber) |
 
-With Camelot's licence corrected, licence is no longer a reason to exclude it. The other reasons still stand: it is PDF-only, cannot read JATS, adds Ghostscript/OpenCV dependencies, and Docling already covers PDF tables.
+With Camelot's licence corrected, licence is no longer a reason to exclude it. The other reasons still stand: it is PDF-only, cannot read JATS, adds further PDF-rendering and image-processing dependencies, and Docling already covers PDF tables.
 
 ## Gaps that remain in the JATS path
 

@@ -61,6 +61,6 @@ Candidates came from the #2 comments and from a [PLOS search API](https://api.pl
 
 ## Redistribution
 
-The article text is CC BY 4.0, which permits redistribution with attribution. Two repositories carry an explicit licence: CC BY 4.0 (Vieira, Marx) and CC0 (Upshaw). The other OSF projects set no licence. Their data and code can be used for local test runs, but they should not be copied into this repository or into published packages unless the licence is clarified.
+The article text is CC BY 4.0, which permits redistribution with attribution. Two repositories carry an explicit licence: CC BY 4.0 (Vieira, Marx) and CC0 (Upshaw). The other OSF projects set no licence. Without a licence, even local test runs rely on the authors' sharing statement or an applicable legal basis, such as a text-and-data-mining or research exception. Their data and code should not be copied into this repository or into published packages unless the authors grant a licence.
 
 `contracts.md` already makes the ZIP and the descriptive check's code quotes depend on the recorded licence. Committing a real article as a fixture (#5's last criterion) needs a team decision: whether CC BY XML may be committed with an attribution file.
