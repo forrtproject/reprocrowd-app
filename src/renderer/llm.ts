@@ -40,7 +40,7 @@ function profileRowsHtml(rows: ProfileRow[], cli: string): string {
       <td><span class="llm-profile-name">${esc(r.name)}</span>${(r.llm ?? r.agent)?.available === false ? ` <span class="warn-inline">command not found</span>` : ""}</td>
       <td>${r.model ? `<code>${esc(cliModel(r.model))}</code>` : `<span class="muted">CLI default model</span>`}${r.effort ? ` <span class="muted">· ${esc(r.effort)} effort</span>` : ""}</td>
       <td class="llm-defaults">${box(r, "llm")}${box(r, "agent")}</td>
-      <td><button type="button" class="ghost small-btn" data-edit="${esc(r.name)}" data-kind="${r.llm ? "llm" : "agent"}">Edit…</button></td>
+      <td><button type="button" class="ghost small-btn" data-edit="${esc(r.name)}" data-kind="${r.llm ? "llm" : "agent"}"${r.llm && r.agent ? ` title="Opens the text-parsing profile; switch Operation in the form for the code-generation one"` : ""}>Edit…</button></td>
     </tr>`).join("") + `<tr class="llm-profile llm-profile-add" data-for="${esc(cli)}"><td colspan="4">
       ${add}
       <span class="hint llm-profile-msg" aria-live="polite"></span></td></tr>`;
@@ -125,7 +125,7 @@ async function llmDialog(closed: (changed: boolean) => void) {
       <table class="tbl-list small llm-clis"><thead><tr><th>Tool · profile</th><th>Status · model</th><th>Default for</th><th></th></tr></thead><tbody>${clis.map((c) => {
         const open = expanded.has(c.cli);
         return `<tr class="llm-cli${open ? " open" : ""}" data-cli="${esc(c.cli)}">
-        <td><button type="button" class="llm-expand" data-expand="${esc(c.cli)}" aria-expanded="${open}" ${s.profiles ? "" : "disabled"} title="${open ? "Hide" : "Show"} its profiles">${open ? "▾" : "▸"}</button>
+        <td><button type="button" class="llm-expand" data-expand="${esc(c.cli)}" aria-expanded="${open}" ${s.profiles ? "" : "disabled"} title="${open ? "Hide" : "Show"} its profiles" aria-label="${open ? "Hide" : "Show"} ${esc(label(c.cli))} profiles">${open ? "▾" : "▸"}</button>
           ${light(!c.installed ? "none" : c.problem ? "warn" : "ok")} <b>${esc(label(c.cli))}</b></td>
         <td>${esc(!c.installed ? "not installed" : c.problem ? `installed, ${c.problem}` : "installed and signed in")}
 ${!s.profiles ? `<span class="muted"> · profiles unknown</span>` : c.profiles.length ? `<span class="muted"> · ${c.profiles.length} profile${c.profiles.length === 1 ? "" : "s"}</span>` : ""}${c.listOnly && c.installed ? `<span class="muted"> · ${c.models} model${c.models === 1 ? "" : "s"} listed</span>` : ""}</td>

@@ -103,7 +103,10 @@ export async function profileEditor(saved: (text: string) => void, start: Editor
   const refresh = () => {
     protocols();
     el("existing").innerHTML = `<option value="">Add a profile…</option>` + Object.keys(profiles[kind()]).map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join("");
-    const first = Object.keys(profiles[kind()])[0];
+    // Switching the operation keeps the profile open if the other task has one of the same name (the shipped Claude
+    // profiles serve both); otherwise the first one.
+    const keep = value("existing");
+    const first = profiles[kind()][keep] ? keep : Object.keys(profiles[kind()])[0];
     if (first) { set("existing", first); load(first, profiles[kind()][first]); status(); }
     else preset();
   };
