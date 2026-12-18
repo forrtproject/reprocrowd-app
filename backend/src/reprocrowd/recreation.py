@@ -90,7 +90,7 @@ class Access:
                 runtime.extend(p for p in adapter.parent.glob("*.py") if p.is_file() and not p.is_symlink())
         else:
             state = [scratch.resolve()]
-        runtime = [p.resolve() for p in runtime if p.exists() and p.resolve() not in (home, Path("/"))]
+        runtime = [p.resolve() for p in runtime if p.exists() and not home.is_relative_to(p.resolve())]  # not home, nor above it
         if self.backend == "macos_sandbox_exec":
             rules = ["(version 1)", "(allow default)"]
             if scratch is not None:

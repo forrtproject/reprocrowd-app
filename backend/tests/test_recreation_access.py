@@ -342,12 +342,12 @@ def test_macos_python_launchers_run_confined(tmp_path, launcher):
     scratch = (tmp_path / "scratch").resolve()
     scratch.mkdir()
     home_secret = Path.home() / f".reprocrowd-test-{os.getpid()}"
-    home_secret.write_text("private")
+    log = root / "jobs/stdout.log"
     code = f"""
 import sys
 from pathlib import Path
 print("out"); print("err", file=sys.stderr)
-for p in ({str(root / 'inputs/secret.R')!r}, {str(home_secret)!r}):
+for p in ({str(root / 'inputs/secret.R')!r}, {str(home_secret)!r}, {str(log)!r}):  # its own log too: only stat is allowed
     try:
         Path(p).read_text()
     except OSError:
@@ -358,15 +358,15 @@ nested = subprocess.run(["python3", "-c", "print('nested')"], capture_output=Tru
 assert nested.returncode == 0 and nested.stdout.strip() == "nested", nested.stderr
 Path("results.txt").write_text("ok")
 """
-    log = root / "jobs/stdout.log"
     wrapped = Access("macos_sandbox_exec", [], hidden).wrap([*argv, "-c", code], scratch=scratch, libraries=tuple(prefixes),
                                                            logs=(log,))
     try:
+        home_secret.write_text("private")
         with log.open("wb") as out:
             r = subprocess.run(wrapped, cwd=root, stdout=out, stderr=subprocess.STDOUT, timeout=60,
                                env={"PATH": run.interpreter_first("/usr/bin:/bin", argv[0]), "HOME": str(scratch), "TMPDIR": str(scratch)})
     finally:
-        home_secret.unlink()
+        home_secret.unlink(missing_ok=True)
     assert r.returncode == 0, log.read_text()
     assert sorted(log.read_text().split()) == ["err", "out"] and (root / "results.txt").read_text() == "ok"
 
@@ -387,6 +387,41 @@ def test_python_shim_without_developer_tools_is_skipped(monkeypatch, tmp_path):
         (str(p) for d in (path or "").split(os.pathsep) if (p := __import__("pathlib").Path(d) / prog).name == "python3"
          and (d == "/usr/bin" or p.exists())), None))
     assert run.find_program("python3") == [str(other / "python3")]
+
+
+def test_a_failed_probe_is_not_remembered_and_home_is_never_granted(monkeypatch, tmp_path):
+    """A launcher that fails once (a licence not yet accepted) is asked again; a prefix holding the home folder isn't granted."""
+    import subprocess
+    from types import SimpleNamespace
+    from reprocrowd import run
+
+    launcher = tmp_path / "python3"
+    launcher.write_text("")
+    exe = tmp_path / "bin/python3"
+    exe.parent.mkdir()
+    exe.write_text("")
+    answers = [SimpleNamespace(returncode=69, stdout=""),
+               SimpleNamespace(returncode=0, stdout=json.dumps([str(exe), str(tmp_path), "/"]))]
+    monkeypatch.setattr(run.subprocess, "run", lambda *a, **k: answers.pop(0))
+    run._cached_python_info.cache_clear()
+    assert run.python_runtime([str(launcher)]) == ([str(launcher)], [])
+    argv, paths = run.python_runtime([str(launcher)])
+    assert argv == [str(exe)] and paths == [tmp_path] and not answers  # "/" holds the home folder
+    assert run.interpreter_first("/usr/bin", "python3") == "/usr/bin"  # a bare name never puts the working folder first
+    run._cached_python_info.cache_clear()
+
+
+def test_a_python_3_9_venv_grants_its_own_folder(monkeypatch, tmp_path):
+    """Before 3.11, sys.prefix under -S is the base: the venv's folder is found from pyvenv.cfg beside the interpreter."""
+    from reprocrowd import run
+
+    venv, base = tmp_path / "venv", tmp_path / "base"
+    (venv / "bin").mkdir(parents=True)
+    base.mkdir()
+    (venv / "pyvenv.cfg").write_text("home = x\n")
+    (venv / "bin/python3").write_text("")
+    monkeypatch.setattr(run, "_python_info", lambda argv, stamp: (str(venv / "bin/python3"), (str(base), str(base))))
+    assert run.python_runtime([str(venv / "bin/python3")])[1] == [base, venv]
 
 
 def test_a_virtual_environment_keeps_its_own_site_packages(tmp_path):

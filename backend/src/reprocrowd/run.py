@@ -654,25 +654,39 @@ def _xcrun_shim(path: str) -> bool:
 
 
 def _developer_tools() -> bool:
-    try:
-        r = subprocess.run(["xcode-select", "-p"], capture_output=True, text=True, timeout=5)
+    try:  # with the run's environment: the service's DEVELOPER_DIR doesn't reach a run
+        r = subprocess.run(["xcode-select", "-p"], capture_output=True, text=True, timeout=5, env=jobs.job_env(base=childenv.for_script()))
     except (OSError, subprocess.SubprocessError):
         return False
-    return r.returncode == 0 and Path(r.stdout.strip()).is_dir()
+    out = r.stdout.strip()
+    return r.returncode == 0 and bool(out) and Path(out).is_dir()
+
+
+class _NoAnswer(Exception):
+    pass
 
 
 @functools.lru_cache(maxsize=16)
-def _python_info(argv: tuple[str, ...], stamp: int) -> tuple[str, list[str]] | None:
-    """(sys.executable, [sys.prefix, sys.base_prefix]) of the interpreter a launcher starts, asked outside any sandbox:
-    ``stamp`` (the launcher's mtime) drops the answer when the interpreter is replaced."""
+def _cached_python_info(argv: tuple[str, ...], stamp: int) -> tuple[str, tuple[str, ...]]:
     code = "import json, sys; print(json.dumps([sys.executable, sys.prefix, sys.base_prefix]))"
     try:
         r = subprocess.run([*argv, "-I", "-S", "-c", code], capture_output=True, text=True, timeout=15,
                            env=jobs.job_env(base=childenv.for_script()))
-        exe, *prefixes = json.loads(r.stdout) if r.returncode == 0 else [None]
+        data = json.loads(r.stdout) if r.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, ValueError):
+        data = None
+    if not (isinstance(data, list) and data and all(isinstance(x, str) and x for x in data)):
+        raise _NoAnswer  # not cached: a launcher that fails now (a licence not yet accepted, a busy machine) may work later
+    return data[0], tuple(data[1:])
+
+
+def _python_info(argv: tuple[str, ...], stamp: int) -> tuple[str, tuple[str, ...]] | None:
+    """(sys.executable, (sys.prefix, sys.base_prefix)) of the interpreter a launcher starts, asked outside any sandbox:
+    ``stamp`` (the launcher's mtime) drops the answer when the interpreter is replaced."""
+    try:
+        return _cached_python_info(argv, stamp)
+    except _NoAnswer:
         return None
-    return (exe, prefixes) if isinstance(exe, str) and exe else None
 
 
 def python_runtime(argv: list[str]) -> tuple[list[str], list[Path]]:
@@ -690,7 +704,10 @@ def python_runtime(argv: list[str]) -> tuple[list[str], list[Path]]:
     venv = Path(exe).parent.parent
     if Path(exe).is_absolute() and (venv / "pyvenv.cfg").is_file():
         prefixes = [*prefixes, str(venv)]
-    paths = list(dict.fromkeys(Path(p) for p in prefixes if Path(p).is_absolute() and Path(p).is_dir()))
+    home = Path.home().resolve()
+    # Never the home folder or a folder holding it: the sandbox's home denial must stay in force.
+    paths = list(dict.fromkeys(Path(p) for p in prefixes
+                               if Path(p).is_absolute() and Path(p).is_dir() and not home.is_relative_to(Path(p).resolve())))
     # Windows: a Store Python's sys.executable lies in a folder users can't start programs from; keep its alias.
     if os.name != "nt" and Path(exe).is_absolute() and Path(exe).is_file():
         return [exe], paths
@@ -700,6 +717,8 @@ def python_runtime(argv: list[str]) -> tuple[list[str], list[Path]]:
 def interpreter_first(path: str | None, interpreter: str) -> str:
     """The search path with the interpreter's own folder first: a script that starts ``python3`` by name gets the same
     interpreter, not a launcher (macOS's /usr/bin stub) the OS sandbox can't run."""
+    if not Path(interpreter).is_absolute():  # never the working folder
+        return path or ""
     return os.pathsep.join([str(Path(interpreter).parent), *(path or "").split(os.pathsep)]).rstrip(os.pathsep)
 
 
@@ -708,8 +727,9 @@ def find_program(name: str) -> list[str] | None:
     options = ALTERNATIVES.get(name, [[name]])
     path = jobs.job_env(base=childenv.for_script()).get("PATH")  # the run's own PATH, without ReproCrowd's virtualenv
     found = [[exe, *rest] for prog, *rest in options if (exe := shutil.which(prog, path=path))]
-    if name == "python3" and found and _xcrun_shim(found[0][0]) and not _developer_tools():
-        # Look further along the PATH (a desktop launch puts /usr/bin first) rather than open the installer dialog.
+    if name == "python3" and found and _xcrun_shim(found[0][0]) and (not _developer_tools() or _xcrun_shim(python_runtime(found[0])[0][0])):
+        # Look further along the PATH (a desktop launch puts /usr/bin first) rather than open the installer dialog, or run a
+        # stub that can't say which Python it starts (an Xcode licence not yet accepted).
         rest = os.pathsep.join(d for d in (path or "").split(os.pathsep) if d and Path(d) != Path("/usr/bin"))
         found = [[exe, *more] for prog, *more in options if (exe := shutil.which(prog, path=rest))]
     if name == "Rscript":
