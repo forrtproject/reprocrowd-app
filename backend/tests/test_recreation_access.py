@@ -384,3 +384,17 @@ def test_python_shim_without_developer_tools_is_skipped(monkeypatch, tmp_path):
         (str(p) for d in (path or "").split(os.pathsep) if (p := __import__("pathlib").Path(d) / prog).name == "python3"
          and (d == "/usr/bin" or p.exists())), None))
     assert run.find_program("python3") == [str(other / "python3")]
+
+
+def test_a_virtual_environment_keeps_its_own_site_packages(tmp_path):
+    """The probe runs with -S, so a venv reports its base prefix; the venv's folder is granted as well."""
+    import subprocess
+    from pathlib import Path
+    from reprocrowd import run
+
+    venv = tmp_path / "venv"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True, timeout=120)
+    python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    _, paths = run.python_runtime([str(python)])
+    assert venv.resolve() in {p.resolve() for p in paths}
+    assert Path(sys.base_prefix).resolve() in {p.resolve() for p in paths}

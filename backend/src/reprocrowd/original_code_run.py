@@ -223,10 +223,11 @@ def _environment(ctx: jobs.JobContext, runtime: dict[str, list[str] | None], pan
             # execute code outside the author script's sandbox.
             code = """
 import importlib.metadata as m, json, site, sys
-names, paths, libs = json.loads(sys.argv[1])
+names, paths, libs, aliases = json.loads(sys.argv[1])
 sys.path[:0] = libs
 sys.path.extend([*site.getsitepackages(), *paths])
-owners = m.packages_distributions() if hasattr(m, "packages_distributions") else {}  # Python 3.10+
+# Python 3.10+; before, the import names ReproCrowd knows to differ from their distribution's (sklearn: scikit-learn)
+owners = m.packages_distributions() if hasattr(m, "packages_distributions") else {k: [v] for k, v in aliases.items()}
 result = {}
 for name in names:
     for distribution in owners.get(name, [name]):
@@ -237,7 +238,8 @@ for name in names:
 print(json.dumps(result))
 """
             installed = _probe(ctx, [*python, "-I", "-S", "-c", code, json.dumps([
-                names["python"], list(map(str, attempt.python_paths)), [str(attempt.libs["python"])] if "python" in attempt.libs else []])],
+                names["python"], list(map(str, attempt.python_paths)), [str(attempt.libs["python"])] if "python" in attempt.libs else [],
+                {n: lint._PY_IMPORT_TO_DIST[n] for n in names["python"] if n in lint._PY_IMPORT_TO_DIST}])],
                                scratch, env) if names["python"] else None
             if installed:
                 versions["python"] = json.loads(installed)

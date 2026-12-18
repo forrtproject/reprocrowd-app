@@ -684,6 +684,10 @@ def python_runtime(argv: list[str]) -> tuple[list[str], list[Path]]:
     if info is None:
         return argv, []
     exe, prefixes = info
+    # Probed with -S, a virtual environment reports its base: its own site-packages live beside pyvenv.cfg.
+    venv = Path(exe).parent.parent
+    if Path(exe).is_absolute() and (venv / "pyvenv.cfg").is_file():
+        prefixes = [*prefixes, str(venv)]
     paths = list(dict.fromkeys(Path(p) for p in prefixes if Path(p).is_absolute() and Path(p).is_dir()))
     # Windows: a Store Python's sys.executable lies in a folder users can't start programs from; keep its alias.
     if os.name != "nt" and Path(exe).is_absolute() and Path(exe).is_file():
