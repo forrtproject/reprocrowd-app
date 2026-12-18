@@ -156,8 +156,8 @@ def test_other_track_null_when_the_sibling_is_gone_or_mislabelled(client, tmp_pa
     assert client.get(f"/v1/packages/{a}/other-track").json() is None
     # a paper.json listing one track still gives both in the summary
     (root / "paper.json").write_text(json.dumps({"schema_version": "1", "created_at": "2026-01-01T00:00:00Z", "packages": {"original_code": "original_code"}}))
-    assert client.get("/v1/papers", params={"path": str(root)}).json()["packages"] == {
-        "original_code": client.get("/v1/papers", params={"path": str(root)}).json()["packages"]["original_code"], "recreation": None}
+    listed = client.get("/v1/papers", params={"path": str(root)}).json()["packages"]
+    assert set(listed) == {"original_code", "recreation"} and listed["original_code"]["id"] == a and listed["recreation"] is None
     assert client.get(f"/v1/packages/{a}/other-track").json() is None
     (root / "paper.json").write_text("not json")
     assert client.get(f"/v1/packages/{a}/other-track").json() is None
