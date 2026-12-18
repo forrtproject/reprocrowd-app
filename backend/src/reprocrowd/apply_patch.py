@@ -81,6 +81,9 @@ def _files(patch: dict) -> list[dict]:
         if dest.casefold() in staged:
             raise PatchError(f"{dest} is patched twice")
         staged.add(dest.casefold())
+    folders = {"/".join(PurePosixPath(d).parts[:i]) for d in staged for i in range(1, len(PurePosixPath(d).parts))}
+    if clash := sorted(staged & folders):
+        raise PatchError(f"{clash[0]} is both a patched file and the folder of another")
     return files
 
 
@@ -94,6 +97,15 @@ def _digest(path: Path) -> str:
 
 def _regular(path: Path) -> bool:
     return path.is_file() and not path.is_symlink()
+
+
+def _named(root: Path, names: set) -> list:
+    """The files below ``root`` with one of ``names``, in a stable order."""
+    found = []
+    for folder, dirs, files in os.walk(root):
+        dirs.sort()
+        found += [Path(folder) / f for f in sorted(files) if f in names]
+    return found
 
 
 def locate(entry: dict, sources: list[Path]) -> tuple[Path | None, list[str]]:
@@ -116,9 +128,9 @@ def locate(entry: dict, sources: list[Path]) -> tuple[Path | None, list[str]]:
                 if got == want:
                     return p, []
                 others.append(f"{p} is {got}")
-    name = PurePosixPath(entry.get("staged_path") or "").name
+    names = {PurePosixPath(h).name for h in hints}  # literal names (no glob), the original's and the staged one
     for root in sources:
-        for p in sorted(root.rglob(name)) if name else []:
+        for p in _named(root, names):
             if not _regular(p):
                 continue
             if p.stat().st_size == size and _digest(p) == want:
@@ -183,7 +195,7 @@ def main(argv: list[str] | None = None) -> int:
         patch = json.loads(args.patch.read_bytes())
         if not isinstance(patch, dict):
             raise PatchError(f"not a {POLICY} patch")
-        if patch.get("status") == "none":
+        if patch.get("status") == "none" and patch.get("policy") == POLICY and not patch.get("files"):
             print("No repairs: the run executed the authors' files unchanged; there is nothing to apply.")
             return 0
         results = replay(patch, args.source or [here.parent])

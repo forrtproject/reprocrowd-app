@@ -68,13 +68,28 @@ def test_only_inserted_text_is_quoted():
     assert [e.replacement for e in out][:2] == ["# ", "3"] and [e.line for e in out][:2] == [2, 3]
     inserted = "".join(e.replacement for e in out)
     assert not any(w in inserted for w in ("keep_this", "input(", "compute_secret", "readline_secret", "z = 1"))
-    assert repairs.quoted_lines(data, out) == []
+    assert repairs.quoted_lines(data, out, edits) == []
 
 
 def test_a_repeated_original_line_is_found():
     data = b"first_private_line()\nsecond = 2\n"
     _, out = repairs.byte_edits(data, [edit(data, 2, 2, "second = 2", "first_private_line()")])
     assert repairs.quoted_lines(data, out) == ["first_private_line()"]
+
+
+def test_a_moved_line_is_found_although_the_diff_splits_it():
+    data = b"model <- lm(outcome ~ treatment + age, data = df)\nx <- 1\n"
+    moved = [edit(data, 2, 2, "model <- lm(outcome ~ treatment + age, data = df)")]
+    _, out = repairs.byte_edits(data, moved)
+    assert len(out) > 1 and repairs.quoted_lines(data, out) == []  # split where both lines share " <- "
+    assert repairs.quoted_lines(data, out, moved) == ["model <- lm(outcome ~ treatment + age, data = df)"]
+    suffixed = [edit(data, 2, 2, "model <- lm(outcome ~ treatment + age, data = df)  # moved")]
+    assert repairs.quoted_lines(data, repairs.byte_edits(data, suffixed)[1], suffixed) == ["model <- lm(outcome ~ treatment + age, data = df)"]
+    other = b"secret_helper_function(alpha, beta)\n"
+    copied = [edit(data, 2, 2, "secret_helper_function(alpha, beta)")]
+    assert repairs.quoted_lines(data, repairs.byte_edits(data, copied)[1], copied, [other]) == ["secret_helper_function(alpha, beta)"]
+    kept = [edit(data, 1, 1, "if (TRUE) model <- lm(outcome ~ treatment + age, data = df)")]  # a line wrapped where it is
+    assert repairs.quoted_lines(data, repairs.byte_edits(data, kept)[1], kept) == []
 
 
 def record(tmp_path, data=b"x = 1\ny = 2\n", edits=None):
@@ -110,7 +125,7 @@ def test_tampered_paths_are_refused(tmp_path, bad):
         apply_patch.replay(patch, [tmp_path])
 
 
-@pytest.mark.parametrize("damage", [[], None, "edits"])
+@pytest.mark.parametrize("damage", [[], None, "edits", {"status": "none"}])
 def test_a_damaged_patch_is_refused_without_a_traceback(tmp_path, capsys, damage):
     patch, _ = record(tmp_path)
     if damage == "edits":
@@ -120,6 +135,24 @@ def test_a_damaged_patch_is_refused_without_a_traceback(tmp_path, capsys, damage
     (tmp_path / "patch.json").write_text(json.dumps(patch))
     assert apply_patch.main(["--patch", str(tmp_path / "patch.json"), "--source", str(tmp_path), "--check"]) == 1
     assert "Not applied" in capsys.readouterr().err
+
+
+def test_originals_are_found_by_their_literal_names_and_after_a_rename(tmp_path):
+    data = b"x = 1\ny = 2\n"
+    patch, result = record(tmp_path, data)
+    entry = patch["files"][0]
+    entry.update(path="inputs/proj/Study 1 [final].R", source={"path": "code/Study 1 [final].R"}, staged_path="run.R")
+    deposit = tmp_path / "deposit" / "another layout"
+    deposit.mkdir(parents=True)
+    (deposit / "Study 1 [final].R").write_bytes(data)
+    assert apply_patch.replay(patch, [tmp_path / "deposit"]) == {"run.R": result}
+
+
+def test_a_file_that_is_also_a_folder_is_refused(tmp_path):
+    patch, _ = record(tmp_path)
+    patch["files"].append({**patch["files"][0], "staged_path": patch["files"][0]["staged_path"] + "/b.py"})
+    with pytest.raises(apply_patch.PatchError, match="folder of another"):
+        apply_patch.replay(patch, [tmp_path])
 
 
 def test_the_script_writes_only_into_a_new_folder(tmp_path):
@@ -295,6 +328,13 @@ def test_without_the_inputs_the_upload_keeps_the_patch(confined, published, tmp_
 
 
 @respx.mock
+def test_the_preview_warns_before_the_inputs_are_left_out(confined, published):  # noqa: F811
+    mock_openalex()
+    _, url = published("yes")  # inputs included by default, no locator
+    c = confined.post(url + "/deposits:preview", json={}).json()["contents"]
+    assert c["default_exclude"] == [] and "doesn't say where the authors' original files can be obtained" in c["unusable_without_inputs"]
+
+
 def test_without_the_inputs_or_a_locator_nothing_is_uploaded(confined, published, gh):  # noqa: F811
     mock_openalex()
     pkg, url = published("restricted")

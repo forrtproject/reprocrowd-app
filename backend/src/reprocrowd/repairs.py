@@ -116,12 +116,20 @@ def _code_line(line: str) -> str:
     return re.sub(r"\s+", " ", line).strip()
 
 
-def quoted_lines(data: bytes, edits: list[ByteEdit]) -> list[str]:
-    """Whole lines of the original (six characters or more, ignoring whitespace) that the inserted text repeats: a line moved
-    or duplicated by a repair, which no diff can leave out."""
-    lines = {c for line in decode(data)[0].splitlines() if len(c := _code_line(line)) >= 6}
-    inserted = [_code_line(part) for e in edits for part in e.replacement.splitlines()]
-    return sorted({part for part in inserted if part in lines})
+def quoted_lines(data: bytes, edits: list[ByteEdit], line_edits: list[LineEdit] = (), originals: list[bytes] = ()) -> list[str]:
+    """Lines of the original (six characters or more, ignoring whitespace) that the patch would publish: a whole line the
+    inserted text repeats, or a line a repair brings in from elsewhere (``line_edits``: moved or copied from another line of
+    this file or of ``originals``, alone or, at twenty characters or more, inside a new line). The diff splits such a line
+    wherever it shares characters with the line it replaces, so the repair's own lines are checked too. Lines a repair keeps
+    where they are (its expected lines) aren't quoted: the diff leaves them out."""
+    lines = {c for raw in (data, *originals) for line in decode(raw)[0].splitlines() if len(c := _code_line(line)) >= 6}
+    found = {part for e in edits for p in e.replacement.splitlines() if (part := _code_line(p)) in lines}
+    for e in line_edits:
+        kept = {_code_line(line) for line in e.expected_lines}
+        for new in {_code_line(line) for line in e.replacement_lines} - kept:
+            found |= {new} & lines
+            found |= {line for line in lines - kept if len(line) >= 20 and line in new}
+    return sorted(found)
 
 
 # ---------- the stored file ----------
@@ -596,8 +604,10 @@ def patch_record(pkg: Package) -> RepairPatchRecord:
     for path in sorted({p.target_file for p in approved}):
         data = pkg.path(path).read_bytes()
         patches = [p for p in approved if p.target_file == path]
-        encoding, edits = byte_edits(data, [e for p in patches for e in p.edits])
-        if quoted_lines(data, edits) and not redistributable:
+        line_edits = [e for p in patches for e in p.edits]
+        encoding, edits = byte_edits(data, line_edits)
+        others = [pkg.path(t).read_bytes() for t in sorted({p.target_file for p in approved} - {path})]
+        if quoted_lines(data, edits, line_edits, others) and not redistributable:
             raise _unavailable(f"a repair of {path} ({', '.join(p.id for p in patches)}) inserts a whole line of the original, which the "
                                "patch would publish although the source's licence doesn't allow redistributing it",
                                "Rewrite the repair so it doesn't repeat the authors' line (for example, edit the line where it is), approve it and run again.")
