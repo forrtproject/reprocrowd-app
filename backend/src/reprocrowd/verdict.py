@@ -42,7 +42,7 @@ PROVISIONAL_RESOURCE = "provisional"
 STATUSES: tuple[ClaimStatus, ...] = get_args(ClaimStatus)
 STATUS_LABEL: dict[str, str] = {
     "verified": "✓ verified", "verified_within_rounding": "✓ verified within rounding", "different_specification": "≠ different specification",
-    "unverifiable_blocked": "∅ unverifiable / blocked", "failed_verification": "✗ failed verification"}
+    "unverifiable_blocked": "∅ not checked", "failed_verification": "✗ did not reproduce"}
 PACKAGE_LABEL: dict[str, str] = {
     "reproduced_original": "Reproduced (unmodified author code)", "reproduced_with_technical_adaptations": "Reproduced (technical adaptations only)",
     "reproduced_with_code_corrections": "Reproduced (code corrections or translations)",
@@ -105,7 +105,7 @@ def decide_claim(f: ClaimFacts) -> Decision:
     if f.shipped_intermediate:
         return Decision("different_specification", 4, "The value depends on an intermediate file shipped by the authors.")
     if f.different:
-        return Decision("different_specification", 5, f"Attested specification difference: {f.different}")
+        return Decision("different_specification", 5, f"Computed differently from the paper: {f.different}")
     if f.provenance not in _VALID_PROVENANCE:
         return blocked(3, "provenance_unknown", "The run records no usable provenance.")
     if f.row == "figure":
@@ -119,7 +119,7 @@ def decide_claim(f: ClaimFacts) -> Decision:
     if f.row == "match" and f.basis in ("rounded", "tie"):
         return Decision("verified_within_rounding", 8, "Equal at the printed precision.", basis=f.basis)
     if f.row == "match" and f.basis == "categorical_predicate":
-        return Decision("verified", 8, "The reviewed predicate matches the reported category.", basis=f.basis)
+        return Decision("verified", 8, "The code's output gives the reported finding.", basis=f.basis)
     if f.row == "match" and f.basis == "categorical_exact":
         return Decision("verified", 8, "Text matches ignoring case and extra whitespace.", basis=f.basis)
     if f.row == "match" and f.basis in ("exact", "bound_satisfied"):
@@ -160,7 +160,7 @@ def decide_package(f: PackageFacts) -> tuple[PackageStatus, str]:
         return "blocked", f.no_code
     if f.total > 0 and f.blocked == f.total:
         return "blocked", "Every target is blocked; none of the authors' results could be computed."
-    noun = "target" if f.total == 1 else "targets"
+    noun = "reported result" if f.total == 1 else "reported results"
     if f.failed:
         return "failed_reproduction", f"{f.failed} of {f.total} {noun} {NOT_REPRODUCED}."
     ok = f.verified + f.rounded
@@ -595,7 +595,7 @@ def _claim(c: _Context, t: Target, invalid: str | None) -> tuple[ClaimVerdict, D
     blocker, declared = found_blocker or (None, False)
     # a suggestion never overrides a mapping: it could hide a claim the mapping shows failing
     if blocker is None and c.machine and m is None and (suggested := _suggestion(c, t, entrypoints, declarable=True)):
-        blocker = (suggested.code, f"Suggested by the assistant, counted as accepted (provisional): {public_text(c.pkg, suggested.detail)}")
+        blocker = (suggested.code, public_text(c.pkg, suggested.detail))
     unverified, confirmed = _unverified(c, t)
     facts = ClaimFacts(blocker=blocker, unverified=unverified, provenance=provenance,
                        spec_changing_patch=spec_changing,

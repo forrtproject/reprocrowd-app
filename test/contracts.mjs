@@ -15,17 +15,17 @@ assert.match(statusBadge({ ...agent, type: 'codegen' }), /requested sonnet/);
 assert.match(statusBadge({ ...agent, model_used: '<model>', request: {} }), /&lt;model&gt; \(requested CLI default\)/);
 assert.doesNotMatch(statusBadge({ ...agent, type: 'run' }), /sonnet|model/);
 // the preliminary layer's texts: a verb that agrees with one claim, and the step where each kind of item is confirmed
-const { claimsRest, preliminaryText } = await load('src/renderer/repro/original-code.ts');
+const { claimsRest, machineCaveat } = await load('src/renderer/repro/original-code.ts');
 assert.equal(claimsRest(1), '1 claim rests');
 assert.equal(claimsRest(2), '2 claims rest');
 const suggested = { code: 'not_computed_by_code', origin: 'assistant', detail: 'never computed', target_ids: ['T4'] };
-assert.equal(preliminaryText({ machine_confirmed: 1, machine_mappings: [], machine_blockers: [suggested] }),
-  "Not certified. 1 claim rests on a model's work no person has confirmed (1 suggested blocker counted as accepted). " +
-  'After review, accept the suggested blocker in Original code if correct. Regenerate the report.');
-assert.equal(preliminaryText({ machine_confirmed: 3, machine_mappings: ['T1', 'T2'], machine_blockers: [suggested] }),
-  "Not certified. 3 claims rest on a model's work no person has confirmed (2 model mappings counted as confirmed, 1 suggested blocker counted as accepted). " +
-  'After review, confirm the mappings in Lookup mappings and accept the suggested blocker in Original code if correct. Run the authors’ code again after confirming mappings. Regenerate the report.');
-assert.match(preliminaryText({ machine_confirmed: 1, machine_mappings: ['T1'], machine_blockers: [] }), /\(1 model mapping counted as confirmed\)\. After review, confirm the mapping in Lookup mappings if correct\. Run the authors’ code again after confirming mappings\. Regenerate the report\.$/);
+assert.equal(machineCaveat({ machine_confirmed: 1, machine_mappings: [], machine_blockers: [suggested], official_status: 'inconclusive' }),
+  "Machine-generated: 1 claim rests on a model's work no person has reviewed (1 suggested blocker counted as accepted). " +
+  'Certified verdict until a person reviews it: inconclusive. To review, accept the suggested blocker in Original code. Then regenerate the report.');
+assert.equal(machineCaveat({ machine_confirmed: 3, machine_mappings: ['T1', 'T2'], machine_blockers: [suggested], official_status: 'partial_reproduction' }),
+  "Machine-generated: 3 claims rest on a model's work no person has reviewed (2 model mappings counted as confirmed, 1 suggested blocker counted as accepted). " +
+  'Certified verdict until a person reviews them: partially reproduced. To review, confirm the mappings in Lookup mappings and accept the suggested blocker in Original code. Run the authors’ code again after confirming mappings. Then regenerate the report.');
+assert.match(machineCaveat({ machine_confirmed: 1, machine_mappings: ['T1'], machine_blockers: [], official_status: 'inconclusive' }), /\(1 model mapping counted as confirmed\)\. Certified verdict until a person reviews it: inconclusive\. To review, confirm the mapping in Lookup mappings\. Run the authors’ code again after confirming mappings\. Then regenerate the report\.$/);
 const { parseTableRows, parseOptions } = await load('src/renderer/repro/curation.ts');
 assert.throws(() => parseTableRows('\t\n\t'), /non-blank cell/);
 assert.deepEqual(parseTableRows('A\t1\n\t'), [['A', '1'], ['', '']]);

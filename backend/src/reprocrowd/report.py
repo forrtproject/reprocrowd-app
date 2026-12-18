@@ -593,8 +593,11 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         passage_list = sorted(passage_list + [{"extraction": e, "id": i, "text": passages.text(r), "used_by": []} for (e, i), r in extra.items()],
                               key=lambda d: (d["extraction"], d["id"]))
     v = context.get("verdict")
+    prov = context.get("provisional")
+    # a report that rests on a model's unconfirmed work lists the machine verdict's claims; the certified ones are in verdict.json
+    shown = prov if prov is not None and prov.machine_confirmed else v
     checked, figure_claims, blocked_groups = [], [], {}
-    for c in v.claims if v is not None else []:
+    for c in shown.claims if shown is not None else []:
         if c.type == "figure":
             figure_claims.append(c)
         elif c.status == "unverifiable_blocked":

@@ -238,10 +238,22 @@ def test_the_preliminary_layer_counts_what_a_model_did_and_says_so(confined, pkg
     got = {c["target_id"]: (c["status"], c["confirmation"]) for c in p["claims"]}
     assert got == {"T001": ("verified", "machine"), "T002": ("failed_verification", "machine"), "T003": ("verified", "person"),
                    "T004": ("unverifiable_blocked", "machine"), "T005": ("verified", "machine")}
-    assert "counted as accepted" in claim(p, "T004")["reason"] and claim(p, "T004")["blocker_code"] == "not_computed_by_code"
+    assert claim(p, "T004")["reason"] == "not_computed_by_code: the scripts never compute it" and claim(p, "T004")["blocker_code"] == "not_computed_by_code"
     assert (p["machine_confirmed"], p["person_confirmed"], p["machine_mappings"], p["machine_exclusions"]) == (4, 1, ["T001", "T002", "T005"], ["T005"])
     assert [b["code"] for b in p["machine_blockers"]] == ["not_computed_by_code"]
     assert p["basis"] | {"created_at": None} == v["basis"] | {"created_at": None}
+
+
+def test_a_report_on_a_persons_work_leads_with_the_certified_verdict(confined, pkg_a, tmp_path):
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n")}, entrypoints=[py()],
+                       mappings=[mapping(artifact_relpath="res.csv", selector={"row": 1, "col": "n"})], targets=[target("42")],
+                       suggested_blockers=[NOT_COMPUTED | {"target_ids": ["T001"]}])
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    assert report(confined, url)["machine_confirmed"] == 0
+    html = pkg_a.path("report.html").read_text()
+    assert "This verdict concerns computational reproducibility" in html and "Machine-generated" not in html
+    # a suggestion for a mapped target never counts: the report names it as awaiting review
+    assert "<dt>Suggested blockers</dt><dd>1 suggested by the assistant, awaiting review by a person; they don't count in this verdict" in html
 
 
 def test_nobody_stands_behind_a_claim_that_stops_before_its_mapping_is_confirmed(confined, pkg_a, tmp_path):
@@ -314,10 +326,15 @@ def test_the_preliminary_layer_is_archived_and_labelled(confined, pkg_a, tmp_pat
     assert statuses(saved) == statuses(official)
     assert "confirmation" not in json.dumps(saved) and json.loads(pkg_a.path("provisional.json").read_text())["package_status"] == "failed_reproduction"
     html = pkg_a.path("report.html").read_text()
-    for text in ("Preliminary — machine-confirmed", "machine-confirmed</span>", "person-confirmed</span>", "1 suggested blocker counted as accepted",
-                 "4 of 5 claims rest on a model's work", "1 rests on a person's mapping",
-                 "After confirming mappings, run the authors' code again", "Only the preliminary verdict can count these"):
+    # a machine-generated report: the machine verdict leads, with one caveat that names the certified verdict; only the
+    # exception (the person-confirmed claim) is marked
+    for text in ("Machine-generated reproduction report · not reviewed by a person", "Machine-generated, not reviewed by a person.",
+                 "the 1 result a person confirmed is marked", "the certified verdict is <b>partially reproduced</b>", "person-confirmed</span>",
+                 "Not computed by the authors&#39; code", "the scripts never compute it"):
         assert text in html, text
+    assert html.index("Did not reproduce") < html.index("partially reproduced")
+    for text in ("machine-confirmed</span>", "Preliminary", "change no verdict"):
+        assert text not in html, text
     after = verdict_of(confined, url)  # writing the report and provisional.json changes no verdict, nor its basis
     for v in (after, official):
         v["basis"].pop("created_at")
@@ -331,7 +348,7 @@ def test_the_preliminary_layer_is_archived_and_labelled(confined, pkg_a, tmp_pat
     licences = {f["path"]: f["license"] for f in json.loads(z.read("licenses.json"))["files"]}
     assert licences["provisional.json"] == "CC-BY-4.0"
     shared = z.read("report.html").decode()
-    for text in ("Preliminary — machine-confirmed", "not reviewed by a person", "provisional.json", "Partially reproduced"):
+    for text in ("Machine-generated, not reviewed by a person.", "provisional.json", "partially reproduced"):
         assert text in shared, text
     # the pilots repository's Action checks it against verdict.json and labels the run
     summary, _ = pilot_copy._from_zip(zipped)
