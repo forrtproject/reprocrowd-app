@@ -525,10 +525,15 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
 
     scratch = Path(tempfile.mkdtemp(prefix="reprocrowd-run-"))
     clean_env, isolation = _prepare_clean_env(argv, scratch)
+    if Path(argv[0]).name.lower().startswith("python"):
+        clean_env["PATH"] = interpreter_first(jobs.job_env(base=childenv.for_script()).get("PATH"), argv[0])
     if boundary.backend in ("macos_sandbox_exec", "linux_bwrap"):
         libraries = tuple(Path(p) for key in ("R_LIBS", "PYTHONUSERBASE")
                           for p in clean_env.get(key, "").split(os.pathsep) if p)
-        exec_argv = boundary.wrap(argv, scratch=scratch, libraries=libraries)
+        if Path(argv[0]).name.lower().startswith("python"):
+            libraries += tuple(python_runtime(argv[:1])[1])  # the interpreter's own standard library
+        exec_argv = boundary.wrap(argv, scratch=scratch, libraries=libraries,
+                                  logs=tuple(pkg.path(f"jobs/{jid}/{name}.log") for name in ("stdout", "stderr")))
         isolation.network_denied_by = "namespace" if boundary.backend == "linux_bwrap" else "sandbox"
     else:
         exec_argv = _wrap_network(argv, isolation.network_denied_by)
@@ -610,7 +615,7 @@ def start_original_code(pkg: Package, *, runs: int = 1, allow_unconfined: bool =
 # may be only the Microsoft Store's stand-in, which asks to install Python instead of running the script.
 ALTERNATIVES: dict[str, list[list[str]]] = {"python3": [["python3"], ["python"], ["py", "-3"]]}
 INSTALL_HINTS = {
-    "python3": "Python isn't installed, or ReproCrowd can't find it. Install it from https://www.python.org/downloads/, then run again.",
+    "python3": "Python isn't installed, or ReproCrowd can't find it. Install it from https://www.python.org/downloads/ (on a Mac, `xcode-select --install` also provides one), then run again.",
     "Rscript": "R isn't installed, or ReproCrowd can't find it. Install it from https://cloud.r-project.org/, then run again.",
 }
 
@@ -642,15 +647,102 @@ def _r_installs() -> list[str]:
     return sorted(found, key=version, reverse=True)
 
 
+def _xcrun_shim(path: str) -> bool:
+    """macOS's /usr/bin/python3: a stub that asks xcrun for the developer tools' Python. Without the Command Line Tools it
+    opens an installer dialog, and in the OS sandbox xcrun cannot load its own library."""
+    return sys.platform == "darwin" and Path(path).parent == Path("/usr/bin") and Path(path).name.startswith("python")
+
+
+def _developer_tools() -> bool:
+    try:  # with the run's environment: the service's DEVELOPER_DIR doesn't reach a run
+        r = subprocess.run(["xcode-select", "-p"], capture_output=True, text=True, timeout=5, env=jobs.job_env(base=childenv.for_script()))
+    except (OSError, subprocess.SubprocessError):
+        return False
+    out = r.stdout.strip()
+    return r.returncode == 0 and bool(out) and Path(out).is_dir()
+
+
+class _NoAnswer(Exception):
+    pass
+
+
+@functools.lru_cache(maxsize=16)
+def _cached_python_info(argv: tuple[str, ...], stamp: tuple[int, int]) -> tuple[str, tuple[str, ...]]:
+    code = "import json, sys; print(json.dumps([sys.executable, sys.prefix, sys.base_prefix]))"
+    try:
+        r = subprocess.run([*argv, "-I", "-S", "-c", code], capture_output=True, text=True, timeout=15,
+                           env=jobs.job_env(base=childenv.for_script()))
+        data = json.loads(r.stdout) if r.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        data = None
+    if not (isinstance(data, list) and len(data) == 3 and all(isinstance(x, str) and x for x in data)):
+        raise _NoAnswer  # not cached: a launcher that fails now (a licence not yet accepted, a busy machine) may work later
+    return data[0], tuple(data[1:])
+
+
+def _python_info(argv: tuple[str, ...], stamp: tuple[int, int]) -> tuple[str, tuple[str, ...]] | None:
+    """(sys.executable, (sys.prefix, sys.base_prefix)) of the interpreter a launcher starts, asked outside any sandbox:
+    ``stamp`` (the launcher's mtime and the current minute) drops the answer when the interpreter is replaced or retargeted."""
+    try:
+        info = _cached_python_info(argv, stamp)
+        if not Path(info[0]).is_file():  # a shim retargeted, or the tools it pointed at removed: ask again
+            _cached_python_info.cache_clear()
+            info = _cached_python_info(argv, stamp)
+        return info
+    except _NoAnswer:
+        return None
+
+
+def python_runtime(argv: list[str]) -> tuple[list[str], list[Path]]:
+    """The interpreter a Python launcher starts, and the folders it reads at startup. An OS sandbox grants exactly these, so a
+    launcher that only forwards to another interpreter (macOS's xcrun stub, a pyenv shim) can't fail inside it."""
+    try:
+        stamp = Path(argv[0]).stat().st_mtime_ns
+    except OSError:
+        return argv, []
+    # The minute is part of the key: a launcher that retargets (pyenv global, xcode-select -s) keeps its own mtime.
+    info = _python_info(tuple(argv), (stamp, int(time.monotonic() // 60)))
+    if info is None:
+        return argv, []
+    exe, prefixes = info
+    # Probed with -S, a virtual environment reports its base: its own site-packages live beside pyvenv.cfg.
+    venv = Path(exe).parent.parent
+    if Path(exe).is_absolute() and (venv / "pyvenv.cfg").is_file():
+        prefixes = [*prefixes, str(venv)]
+    home = Path.home().resolve()
+    # Never the home folder or a folder holding it: the sandbox's home denial must stay in force.
+    paths = list(dict.fromkeys(Path(p) for p in prefixes
+                               if Path(p).is_absolute() and Path(p).is_dir() and not home.is_relative_to(Path(p).resolve())))
+    # Windows: a Store Python's sys.executable lies in a folder users can't start programs from; keep its alias.
+    if os.name != "nt" and Path(exe).is_absolute() and Path(exe).is_file():
+        return [exe], paths
+    return argv, paths
+
+
+def interpreter_first(path: str | None, interpreter: str) -> str:
+    """The search path with the interpreter's own folder first: a script that starts ``python3`` by name gets the same
+    interpreter, not a launcher (macOS's /usr/bin stub) the OS sandbox can't run."""
+    if not Path(interpreter).is_absolute():  # never the working folder
+        return path or ""
+    return os.pathsep.join([str(Path(interpreter).parent), *(path or "").split(os.pathsep)]).rstrip(os.pathsep)
+
+
 def find_program(name: str) -> list[str] | None:
     """The command line that starts the template's program, or None if it isn't installed."""
     options = ALTERNATIVES.get(name, [[name]])
     path = jobs.job_env(base=childenv.for_script()).get("PATH")  # the run's own PATH, without ReproCrowd's virtualenv
     found = [[exe, *rest] for prog, *rest in options if (exe := shutil.which(prog, path=path))]
+    if name == "python3" and found and _xcrun_shim(found[0][0]) and (not _developer_tools() or _xcrun_shim(python_runtime(found[0])[0][0])):
+        # Look further along the PATH (a desktop launch puts /usr/bin first) rather than open the installer dialog, or run a
+        # stub that can't say which Python it starts (an Xcode licence not yet accepted).
+        rest = os.pathsep.join(d for d in (path or "").split(os.pathsep) if d and Path(d) != Path("/usr/bin"))
+        found = [[exe, *more] for prog, *more in options if (exe := shutil.which(prog, path=rest))]
     if name == "Rscript":
         found += [[p] for p in _r_installs()]
     # Store aliases last, and only if they really start (a Store-installed Python does; the stand-in doesn't).
     found = [f for f in found if not _store_stub(f[0])] + [f for f in found if _store_stub(f[0]) and _runs(f)]
+    if name == "python3" and found:
+        return python_runtime(found[0])[0]
     return found[0] if found else None
 
 
@@ -700,7 +792,7 @@ def comparison(pkg: Package, st: CompareSettings) -> Comparison:
     except ValueError as e:
         raise conflict("package_invalid", f"{original_code.FILE} can't be read: {e}")
     plan = None if track_a else load_plan(pkg)
-    result = compare(targets, raw, st, root=pkg.root, table_layouts=layouts, plan=plan)
+    result = compare(targets, raw, st, root=pkg.root, table_layouts=layouts, plan=plan, trusted_intervals=track_a)
     result.basis = ComparisonBasis(policy=CURRENT_POLICY, results_sha256=evidence.digest(pkg, RESULTS), results_schema_sha256=evidence.digest(pkg, "results_schema.json"), created_at=now())
     if not plan and not track_a:
         result.output_warnings.append(NO_PLAN)

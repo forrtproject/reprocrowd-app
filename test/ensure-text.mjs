@@ -49,6 +49,7 @@ async function run(answers) {
     if (method === 'GET' && /\/(fulltexts|extractions)$/.test(p)) return { data: [] };
     if (p.endsWith('/fulltexts/candidates')) return { data: { candidates: [EPMC, PLOS], notes: [] } };
     if (method === 'POST' && p.endsWith('/fulltexts')) {
+      if (opts.json.document_role !== 'article') throw new Error(`the paper is added without document_role "article": ${JSON.stringify(opts.json)}`);
       const a = answers[opts.json.candidate];
       if (a.download) fail(a.download);
       return { data: { name: `ft-jats${n++ ? `-${n}` : ''}`, candidate: opts.json.candidate } };

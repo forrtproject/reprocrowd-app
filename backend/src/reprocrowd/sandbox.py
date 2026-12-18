@@ -67,8 +67,10 @@ def build_macos_profile(
     allow_localhost: bool = False,
     restrict_reads: bool = False,
     output_file: Path | None = None,
+    stream_files: list[Path] | tuple[Path, ...] = (),
 ) -> str:
-    """Seatbelt applies the last matching path rule, so narrow read grants come last."""
+    """Seatbelt applies the last matching path rule, so narrow read grants come last. ``stream_files``: the log the child
+    inherits as stdout/stderr, which it may stat but not read (Python before 3.10 drops a standard stream it can't fstat)."""
     rules = ["(version 1)", "(allow default)", "(deny network*)"]
     if allow_localhost:
         rules.extend([
@@ -103,6 +105,7 @@ def build_macos_profile(
     ancestors = dict.fromkeys(parent for path in allowed for parent in _real(path).parents
                              if any(parent.is_relative_to(p) for p in denied))
     rules.extend(f"(allow file-read-metadata file-test-existence {_path_rule(p)})" for p in ancestors)
+    rules.extend(f"(allow file-read-metadata {_path_rule(p)})" for p in stream_files)
     rules.extend([
         "(deny signal)",
         "(allow signal (target same-sandbox))",
@@ -181,11 +184,12 @@ def _backend_command(
     allow_localhost: bool = False,
     restrict_reads: bool = False,
     output_file: Path | None = None,
+    stream_files: list[Path] | tuple[Path, ...] = (),
 ) -> list[str]:
     if backend == "macos_sandbox_exec":
         profile = build_macos_profile(
             scratch, read_allow, read_deny, allow_localhost=allow_localhost, restrict_reads=restrict_reads,
-            output_file=output_file,
+            output_file=output_file, stream_files=stream_files,
         )
         return [program, "-p", profile, *argv]
     return _linux_command(program, argv, scratch, read_allow, read_deny, output_file)
@@ -277,6 +281,7 @@ def wrap_command(
     allow_unconfined: bool = False,
     restrict_reads: bool = False,
     output_file: Path | None = None,
+    stream_files: list[Path] | tuple[Path, ...] = (),
 ) -> tuple[list[str], dict[str, Any]]:
     capability = probe_sandbox()
     executable = {"macos_sandbox_exec": "sandbox-exec", "linux_bwrap": "bwrap"}.get(capability.backend)
@@ -312,6 +317,7 @@ def wrap_command(
         argv = _backend_command(
             capability.backend, program, argv, _real(scratch), read_allow, read_deny,
             allow_localhost=localhost_allowed, restrict_reads=restrict_reads, output_file=output_file,
+            stream_files=stream_files,
         )
     return argv, meta
 

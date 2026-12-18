@@ -455,7 +455,7 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   assert.equal(await win.locator("[data-lib=sort]").inputValue(), "name-desc", "the sort select shows the choice");
   await win.click("[data-lib=query]");
   await win.keyboard.type("zzz-no-such-package", { delay: 60 });
-  await win.waitForSelector("#lib-cards >> text=No reproductions match your filter.");
+  await win.waitForSelector("#lib-count >> text=No reproductions match your filter");
   assert.equal(await win.evaluate(() => document.activeElement?.getAttribute("data-lib")), "query", "the filter box keeps focus while typing");
   assert.equal(await win.locator("[data-lib=query]").inputValue(), "zzz-no-such-package");
   await win.fill("[data-lib=query]", "");

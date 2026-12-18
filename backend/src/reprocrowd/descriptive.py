@@ -555,12 +555,26 @@ def same_basis(a: DescriptiveBasis, b: DescriptiveBasis) -> bool:
     return a.model_dump(exclude={"created_at"}) == b.model_dump(exclude={"created_at"})
 
 
+def for_export(d: Descriptive) -> Descriptive:
+    """The copy the shareable ZIP carries, and its report shows: the paper's words are left out of every paper citation (the
+    ZIP doesn't redistribute the paper's text; extraction and passage still locate each one). Code quotes follow
+    ``code_quotes_policy`` already."""
+    def rows(items):
+        return [row.model_copy(update={"paper_evidence": [q.model_copy(update={"quote": None}) for q in row.paper_evidence],
+                                       **({"dimensions": rows(row.dimensions)} if hasattr(row, "dimensions") else {})}) for row in items]
+    return d.model_copy(update={"reported_analyses": rows(d.reported_analyses)})
+
+
 def load(pkg: Package) -> Descriptive | None:
     """Stored descriptive.json; None if absent, ValueError if unreadable."""
     p = pkg.path(FILE)
     if not p.is_file():
         return None
-    return Descriptive.model_validate(pkg.read_json(FILE))
+    saved = Descriptive.model_validate(pkg.read_json(FILE))
+    rows = [*saved.reported_analyses, *(dc for a in saved.reported_analyses for dc in a.dimensions)]
+    if any(q.quote is None for row in rows for q in row.paper_evidence):
+        raise ValueError("a paper citation has no quote; only the shareable ZIP's copy leaves quotes out")
+    return saved
 
 
 def get(pkg: Package) -> Descriptive:

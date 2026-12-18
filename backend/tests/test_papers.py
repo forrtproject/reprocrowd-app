@@ -225,6 +225,8 @@ def test_rc_paper_runs_both_tracks_and_the_descriptive_check(client, tmp_path, s
     assert r.exit_code == 0, r.output
     added = json.loads(r.stdout)
     assert {t: e["extraction"] for t, e in added.items()} == {"original_code": "ex-scenario-jats", "recreation": "ex-scenario-jats"}
+    assert {client.get(f"/v1/packages/{e['package']}/fulltexts/{e['fulltext']}").json()["reprocrowd"]["document_role"]
+            for e in added.values()} == {"article"}
     r = rc("paper", "input", str(root), str(FIXTURES / "data.csv"))
     assert r.exit_code == 0 and set(json.loads(r.stdout)) == {"original_code", "recreation"}
     code = tmp_path / "extra.py"

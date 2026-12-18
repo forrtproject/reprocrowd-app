@@ -21,7 +21,7 @@ from . import provenance
 from .extractions import Passages
 from .extractions import get as get_extraction
 from .schemas.comparison import STATUS_LABEL, CompareSettings, Comparison
-from .compare import table_cell_counts
+from .compare import declared_intervals, table_cell_counts
 from .schemas.curation import Ref
 from .schemas.descriptive import (
     CODE_ONLY_KIND_LABEL,
@@ -452,7 +452,9 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None, descr
         if paper:
             execution = execution.model_copy(update={"log_path": None})
         if v is not None:
-            desc, desc_stale = (None, None) if paper else ((descriptive_check, None) if descriptive_check is not None else _descriptive_context(pkg))
+            desc, desc_stale = (descriptive_check, None) if descriptive_check is not None else _descriptive_context(pkg)
+            if paper:  # the shareable ZIP's report: the current check only, without the paper's words, as the ZIP's descriptive.json
+                desc, desc_stale = (descriptive.for_export(desc) if desc is not None else None), None
             try:
                 spec = original_code.load_spec(pkg)
             except ValueError as e:
@@ -627,7 +629,8 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         figures=figures, validation=validation, code_checks=code_checks, resources=sorted(inventory.resources, key=lambda r: r.path),
         interpretation_prompt_problem=interpretation.saved_prompt(pkg, interp)[1] if interp is not None else None,
         interp_labels=_INTERP_LABELS, desc_labels=_DESC_LABELS, desc_dims=DIMENSION_ORDER,
-        css=Markup((Path(__file__).parent / "templates" / "_report.css").read_text(encoding="utf-8")), passage_list=passage_list, paper_export=paper, inventory=_inventory(inventory), checked_claims=checked, figure_claims=figure_claims,
+        css=Markup((Path(__file__).parent / "templates" / "_report.css").read_text(encoding="utf-8")), passage_list=passage_list,
+        passage_anchors={f"{d['extraction']}:{d['id']}" for d in passage_list}, paper_export=paper, inventory=_inventory(inventory), checked_claims=checked, figure_claims=figure_claims,
         blocked_groups=sorted(blocked_groups.items(), key=lambda kv: -len(kv[1])), disclosure=disclosure, **context)
 
 
@@ -771,5 +774,15 @@ def recorded_comparison(pkg: Package) -> Comparison:
     if (saved.basis.results_sha256 != evidence.digest(pkg, RESULTS) or
             saved.basis.results_schema_sha256 != evidence.digest(pkg, "results_schema.json")):
         raise conflict("report_stale", "results or targets changed; regenerate the report and archive")
+    if min(int(p.rsplit("/", 1)[1]) for p in (saved.policy, saved.basis.policy) if p) < 8 and pkg.load().reprocrowd.track != "original_code" and _recreation_intervals(pkg):
+        # earlier policies let a recreation script's own interval upgrade a deviation to a match
+        raise conflict("report_stale", "the recorded comparison accepted an interval the recreation script declared; regenerate the report and archive")
     return saved
+
+
+def _recreation_intervals(pkg: Package) -> list[str]:
+    try:
+        return declared_intervals(pkg.read_json(RESULTS))
+    except (OSError, ValueError):
+        return []
 
