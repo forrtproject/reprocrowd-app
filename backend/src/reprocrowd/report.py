@@ -367,6 +367,7 @@ def write_report(pkg: Package, st: CompareSettings) -> dict[str, Any]:
 def _write_recreation(pkg: Package, st: CompareSettings) -> dict[str, Any]:
     tpl = current_template(pkg)
     cmp = comparison(pkg, st, "report")  # raises script_missing / results_missing; freezes the first attempt before comparing
+    attempts.refilter(pkg)
     execution = evidence.write(pkg)
     targets = frozen_targets(pkg)
     plan = AnalysisPlan.model_validate(pkg.read_json("analysis_plan.json"))
@@ -793,7 +794,7 @@ def recorded_comparison(pkg: Package) -> Comparison:
             raise conflict("report_stale", "scripts or inputs changed since the report; regenerate the report and archive")
     if saved.basis is None:
         raise conflict("report_stale", "this report predates recorded comparisons; regenerate the report and archive")
-    if pkg.path(REPORT).is_file() and shown_attempts(pkg.path(REPORT).read_text(encoding="utf-8")) != evidence.digest(pkg, attempts.FILE):
+    if pkg.load().reprocrowd.track != "original_code" and pkg.path(REPORT).is_file() and shown_attempts(pkg.path(REPORT).read_text(encoding="utf-8")) != evidence.digest(pkg, attempts.FILE):
         raise conflict("report_stale", "the record of attempts changed since the report; regenerate the report and archive")
     if (saved.basis.results_sha256 != evidence.digest(pkg, RESULTS) or
             saved.basis.results_schema_sha256 != evidence.digest(pkg, "results_schema.json")):

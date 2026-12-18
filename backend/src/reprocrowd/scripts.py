@@ -154,11 +154,21 @@ def write(pkg: Package, template_id: str, on_modified: OnModified = "refuse") ->
         # While the first attempt is open, the script's source-text comments are what its agent reads of the article: passages
         # that report results are withheld and expected values replaced (blinding.py). Informed revisions get the full text.
         from . import attempts
+        from . import blinding
         from .blinding import BlindView
 
         blind = attempts.stage(pkg) == "first"
-        env.globals["passage_text"] = BlindView(pkg, targets=targets).passage if blind else Passages(pkg).text
-        ctx = {"paper": paper, "plan": plan, "tpl": tpl, "marker": TODO_MARK, "steps_by_id": {s.id: s for s in plan.steps}}
+        shown_paper, shown_plan = paper, plan
+        if blind:  # step summaries, notes and the title too: a planner that read the results can echo them
+            view = BlindView(pkg, targets=targets)
+            env.globals["passage_text"] = view.passage
+            shown_paper = paper.model_copy(update={"title": view.redact(paper.title or "") or paper.title})
+            shown_plan = plan.model_copy(update={"steps": [s.model_copy(update={"summary": view.redact(s.summary),
+                                                                                "note": view.redact(s.note) if s.note else s.note})
+                                                           for s in plan.steps]})
+        else:
+            env.globals["passage_text"] = Passages(pkg).text
+        ctx = {"paper": shown_paper, "plan": shown_plan, "tpl": tpl, "marker": TODO_MARK, "steps_by_id": {s.id: s for s in shown_plan.steps}}
         with pkg.edit() as m:
             created = not m.by_kind("script")
             for r in m.by_kind("script"):  # files of a previously chosen template
@@ -171,7 +181,7 @@ def write(pkg: Package, template_id: str, on_modified: OnModified = "refuse") ->
                     r.reprocrowd = r.reprocrowd.model_copy(update={"template": tpl.id})  # keeps it marked as edited
             rendered = {f["dest"]: env.get_template(f"{tpl.id}/{f['src']}").render(ctx) for f in tpl.files}
             rendered["README.md"] = env.get_template("_README.md.j2").render(ctx)
-            rendered[AGENT_PROMPT] = agent_prompt(pkg, tpl)
+            rendered[AGENT_PROMPT] = agent_prompt(pkg, tpl, blind=blind)
             rendered = {d: t for d, t in rendered.items() if d not in kept}
             for dest, text in rendered.items():
                 atomic_write(pkg.path(dest), text.encode())
@@ -181,6 +191,8 @@ def write(pkg: Package, template_id: str, on_modified: OnModified = "refuse") ->
             meta = OtherMeta(kind="export", added_at=now())
             pkg.write_json(m, "results-schema", "results_schema.json", ResultsSchema(paper=paper, results=targets), schema="results-schema", meta=meta)
             pkg.write_json(m, "analysis-plan", "analysis_plan.json", plan, schema="analysis-plan", meta=meta)
+    if blind:
+        blinding.write_files(pkg)  # what AGENT_PROMPT.md points an external editor's agent at
     return {"created": created, "template": tpl.id, "command": tpl.command, "master": tpl.master,
             "files": sorted(rendered) + ["analysis_plan.json", "results_schema.json"], "kept": kept}
 

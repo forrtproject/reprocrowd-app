@@ -138,7 +138,7 @@ class Attempt(Model):
     agent_jobs: list[AgentJob] = Field(default_factory=list)
     runs: list[AttemptRun] = Field(default_factory=list)
     edited_outside_agent: bool | None = Field(default=None, description=(
-        "first attempt: the analysis code that was frozen differs from what the last agent job left (a person edited it)"))
+        "first attempt: the analysis code that was frozen is not the code any of its agent jobs left (a person edited it)"))
     outcome: AttemptOutcome | None = None
 
 
@@ -175,6 +175,7 @@ class AttemptBrief(Model):
     rationale: str | None
     changes: list[RevisionChange] = Field(default_factory=list)
     repeat_runs: int = 0
+    edited_outside_agent: bool | None = None
 
 
 class AttemptsSummary(Model):

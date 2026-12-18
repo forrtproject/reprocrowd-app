@@ -26,7 +26,7 @@ from typing import Any, Iterable
 
 from . import recreation
 from .curation import Curation
-from .errors import conflict
+from .errors import ApiError, conflict
 from .extractions import Passages
 from .numbers import parse_printed
 from .package import Package, atomic_write, sha256_file
@@ -101,9 +101,11 @@ def withheld_values(targets: Iterable[Target]) -> list[Value]:
         if t.type == "number" and t.expected is not None:
             found.append(_number_value(t.printed or repr(t.expected), t.id, t.comparator))
         elif t.type == "table" and isinstance(t.expected, list):
-            found.extend(_number_value(c, t.id) for row in t.expected[1:] for c in row[1:] if str(c).strip())
-            found.extend(_number_value(c, t.id) for row in t.expected[:1] for c in row if str(c).strip())  # numbers in a header row
-            found.extend(_number_value(row[0], t.id) for row in t.expected[1:] if row and str(row[0]).strip())
+            cells = [c for row in t.expected for c in row if str(c).strip()]  # header row and labels too: they can hold numbers
+            for c in cells:
+                v = _number_value(c, t.id)
+                # A compound cell ("512.4 (12.3)", "[0.12, 0.45]") is not one value: each number in it is.
+                found.extend([v] if v is not None else [_number_value(m.group(), t.id) for m in _NUMBER.finditer(str(c))])
         for v in found:  # one entry per value; a distinctive printing (1.00) wins over a short one (1)
             if v is not None and ((v.target, v.value) not in out or v.distinctive and not out[(v.target, v.value)].distinctive):
                 out[(v.target, v.value)] = v
@@ -156,6 +158,7 @@ class BlindView:
     redact: Redactor = field(init=False)
     cited: dict[str, list[str]] = field(default_factory=dict)  # passage key → target ids
     sections: list[str] = field(default_factory=list)
+    _results: dict[str, set[str]] = field(default_factory=dict, init=False, repr=False)
 
     def __post_init__(self):
         if not self.targets:
@@ -166,13 +169,26 @@ class BlindView:
             for r in t.refs:
                 self.cited.setdefault(_key(r), []).append(t.id)
 
+    def results_sections(self, extraction: str) -> set[str]:
+        """Sections whose titles say they report results, with their subsections (Results › Study 1)."""
+        if extraction not in self._results:
+            doc, out, level = self.passages.doc(extraction), set(), None
+            for sec in doc.sections if doc else []:
+                if level is not None and sec.level <= level:
+                    level = None
+                if level is None and RESULTS_SECTION.search(sec.title or ""):
+                    level = sec.level
+                if level is not None:
+                    out.add(sec.id)
+            self._results[extraction] = out
+        return self._results[extraction]
+
     def _withheld_section(self, extraction: str, item_id: str) -> bool:
         doc = self.passages.doc(extraction)
         if doc is None:
             return False
         sid = doc.section_of(item_id) if not item_id.startswith("sec") else item_id.split(".")[0]
-        sec = next((s for s in doc.sections if s.id == sid), None)
-        return bool(sec and RESULTS_SECTION.search(sec.title or ""))
+        return sid in self.results_sections(extraction)
 
     def withheld(self, ref: Ref) -> str | None:
         """Why a passage is withheld, or None."""
@@ -204,7 +220,7 @@ class BlindView:
             lines += [f"# {self.redact(doc.title or '(untitled)')} ({name})", ""]
             for sec in doc.sections:
                 lines.append(f"{'#' * min(sec.level + 1, 6)} {self.redact(sec.title or '(untitled section)')} [{sec.id}]")
-                if RESULTS_SECTION.search(sec.title or ""):
+                if sec.id in self.results_sections(name):
                     self.sections.append(f"{name}#{sec.id} {sec.title}")
                     lines += ["[withheld: this section reports results]", ""]
                     continue
@@ -229,7 +245,7 @@ class BlindView:
 
     def blind_targets(self) -> dict[str, Any]:
         out, seen = [], set()
-        for t in self.targets:
+        for t in _output_targets(self.pkg):  # what to compute; disabled targets are only withheld
             if t.id in seen:
                 continue
             seen.add(t.id)
@@ -271,7 +287,7 @@ def _layout(rows: list[list[str]], redact) -> list[list[str | None]]:
         for j, c in enumerate(row):
             text = str(c)
             is_label = j == 0 and text.strip() and _number_value(text, "") is None
-            cells.append(text if is_label else None)
+            cells.append(redact(text) if is_label else None)
         out.append(cells)
     return out
 
@@ -290,10 +306,21 @@ def _targets(pkg: Package) -> list[Target]:
     return frozen + [t for t in current if t.id not in ids] + [t for t in current if t.id in ids and t not in frozen]
 
 
-def planner_saw_results(pkg: Package) -> bool:
+def _output_targets(pkg: Package) -> list[Target]:
+    """What the agent is asked to compute: the frozen targets, or before they are frozen the enabled ones."""
+    from .run import frozen_targets
+
     try:
-        return any(not r.disabled for r in Curation(pkg, "actions").load().runs)
-    except Exception:  # noqa: BLE001
+        return list(frozen_targets(pkg))
+    except Exception:  # noqa: BLE001 - no frozen targets yet
+        return [t for t, _ in Curation(pkg, "targets").effective()]
+
+
+def planner_saw_results(pkg: Package) -> bool:
+    """A model extracted the plan from the article (results sections included); the plan steps may echo what it read."""
+    try:
+        return any(not r.disabled for r in Curation(pkg, "actions").load().llm_runs)
+    except (OSError, ValueError, ApiError):
         return False
 
 
@@ -346,6 +373,21 @@ def _readable(pkg: Package, hidden: list[Path]) -> tuple[list[Path], list[str]]:
     return files, not_scanned
 
 
+def _texts(pkg: Package) -> tuple[BlindView, dict[str, str]]:
+    view = BlindView(pkg)
+    return view, {"targets": json.dumps(view.blind_targets(), indent=1, ensure_ascii=False) + "\n",
+                  "plan": json.dumps(view.blind_plan(), indent=1, ensure_ascii=False) + "\n",
+                  "paper": view.paper()}
+
+
+def write_files(pkg: Package) -> None:
+    """The blinded copies, for an external editor's agent pointed at AGENT_PROMPT.md (no search: such work is recorded as
+    ``not_recorded``)."""
+    for key, text in _texts(pkg)[1].items():
+        pkg.path(FILES[key]).parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(pkg.path(FILES[key]), text.encode())
+
+
 def prepare(pkg: Package, boundary: recreation.Access, prompt: str, *, blind: bool) -> tuple[recreation.Access, Blinding]:
     """Write the blinded files, mask the boundary, search what the agent can read. Raises 409 ``blinding_leak`` if the prompt
     or a blinded file holds a withheld value (the person can remove it, or start without blinding)."""
@@ -353,10 +395,7 @@ def prepare(pkg: Package, boundary: recreation.Access, prompt: str, *, blind: bo
         return boundary, Blinding(status="not_blinded", file_mask=boundary.backend,
                                   summary="Started without blinding: the agent could read the expected values.",
                                   planner_saw_results=planner_saw_results(pkg))
-    view = BlindView(pkg)
-    texts = {"targets": json.dumps(view.blind_targets(), indent=1, ensure_ascii=False) + "\n",
-             "plan": json.dumps(view.blind_plan(), indent=1, ensure_ascii=False) + "\n",
-             "paper": view.paper()}
+    view, texts = _texts(pkg)
     leaks = [Leak(where="prompt", target=v.target, value=v.printed) for v in view.redact.find(prompt)]
     for key, text in texts.items():
         leaks += [Leak(where=FILES[key], target=v.target, value=v.printed) for v in view.redact.find(text)]

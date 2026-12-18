@@ -163,7 +163,7 @@
             }
           ],
           "default": null,
-          "description": "first attempt: the analysis code that was frozen differs from what the last agent job left (a person edited it)",
+          "description": "first attempt: the analysis code that was frozen is not the code any of its agent jobs left (a person edited it)",
           "title": "Edited Outside Agent"
         },
         "outcome": {

@@ -1,5 +1,6 @@
 {#- Track B: the blinded first attempt and the informed revisions (attempts.json). Context: attempts (AttemptsSummary),
 attempts_file (AttemptsFile), attempts_blinding (the first attempt's weakest agent job's record), attempts_sha (digest of attempts.json, checked by report.recorded_comparison). -#}
+{% if not attempts and attempts_sha %}<!--rc:attempts {{ attempts_sha }}-->{% endif %}
 {% if attempts %}
 {% set first_rec = attempts_file.attempts[0] %}
 {% set blind = attempts_blinding %}
@@ -8,7 +9,7 @@ attempts_file (AttemptsFile), attempts_blinding (the first attempt's weakest age
 <p class="verdict-line">{{ attempts.headline }}</p>
 <p class="prose">The first attempt is what was coded from the article's methods, the data and the target descriptions before the comparison with the paper was revealed; revealing it froze the attempt. Each later run of changed code, inputs, plan or targets is an informed revision, made after seeing the comparison. Running unchanged code again is a repeat run of the same attempt. Together they show how far the article's description goes on its own and how much a best-effort reading recovers.</p>
 {% if not attempts_file.recorded_from_start %}<p class="prose warn">Code generation or runs happened before ReproCrowd recorded attempts, so the first attempt's blinding is not recorded.</p>{% endif %}
-{% if first_rec.edited_outside_agent %}<p class="prose warn">The frozen first-attempt code differs from what the last coding-agent job left: a person edited it before the comparison was revealed.</p>{% endif %}
+{% if first_rec.edited_outside_agent %}<p class="prose warn">The frozen first-attempt code is not the code any of its coding-agent jobs left: a person edited it before the comparison was revealed.</p>{% endif %}
 {% if attempts.scope_changed %}<p class="prose warn">The targets changed between the first attempt and the latest: {% if attempts.added %}added {{ rm.tid_links(attempts.added) }}{% endif %}{% if attempts.added and attempts.removed %}; {% endif %}{% if attempts.removed %}removed {{ attempts.removed|join(", ") }}{% endif %}. The two counts have different denominators.</p>{% endif %}
 <table class="results"><thead><tr><th>Attempt</th><th>Blinding</th><th>Run</th><th>Matched</th><th>Rationale</th></tr></thead><tbody>
 {% for b in attempts.attempts %}<tr><td>{{ "First" if b.kind == "first" else "Revision " ~ (b.number - 1) }}{% if not b.frozen and b.kind == "first" %} <span class="sub">(open)</span>{% endif %}{% if b.repeat_runs %}<div class="sub">{{ b.repeat_runs }} repeat run{{ "s" if b.repeat_runs != 1 }}</div>{% endif %}</td>
@@ -25,7 +26,7 @@ attempts_file (AttemptsFile), attempts_blinding (the first attempt's weakest age
 {% endfor %}</tbody></table>{% elif attempts.revisions %}<p>No result changed its status between the first attempt and the latest.</p>{% endif %}
 {% for a in attempts_file.attempts if a.kind == "revision" and (a.changes or (a.outcome and a.outcome.script_diff)) %}
 <div class="ep"><h4>Revision {{ a.number - 1 }}</h4>
-{% if a.changes %}<ul>{% for ch in a.changes %}<li><b>{{ basis_labels[ch.basis]|capitalize }}</b>{% if ch.targets %} · {{ rm.tid_links(ch.targets) }}{% endif %}: {{ ch.note }}{% if ch.refs %} · source {% for ref in ch.refs %}{{ rm.passage_link(ref) }}{{ ", " if not loop.last }}{% endfor %}{% endif %}</li>{% endfor %}</ul>{% endif %}
+{% if a.changes %}<ul>{% for ch in a.changes %}<li><b>{{ basis_labels[ch.basis]|capitalize }}</b>{% if ch.targets %} · {{ rm.tid_links(ch.targets) }}{% endif %}: {{ ch.note }}{% if ch.refs %} · source {% for ref in ch.refs %}<code>{{ ref.id }}</code> ({{ ref.extraction }}){{ ", " if not loop.last }}{% endfor %}{% endif %}</li>{% endfor %}</ul>{% endif %}
 {% if a.outcome and a.outcome.script_diff %}<details class="print-collapse"><summary>Code changes from the attempt before{% if a.outcome.script_diff_truncated %} (shortened){% endif %}</summary><pre class="diff">{{ a.outcome.script_diff }}</pre></details>{% endif %}
 </div>
 {% endfor %}

@@ -1192,7 +1192,7 @@ def post_attempt(pkg: Pkg, body: M.RevisionCreate, response: Response):
 
 
 @api.put("/packages/{pkg}/attempts/{number}/rationale", tags=["comparison"], response_model=Attempt, summary="Record a revision's rationale",
-         responses=errors("not_found", "first_attempt", "invalid_reference"))
+         responses=errors("not_found", "first_attempt", "invalid_reference", "track_mismatch"))
 def put_rationale(pkg: Pkg, number: int, body: M.RevisionCreate):
     return attempts.set_rationale(pkg, number, body.rationale, body.changes)
 

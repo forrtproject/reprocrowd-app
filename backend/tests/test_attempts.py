@@ -99,6 +99,17 @@ def test_reveal_freezes_the_first_attempt_and_repeat_runs_stay_in_it(client, pkg
     run(client, pkg)
     rec = attempts(client, pkg)["record"]
     assert len(rec["attempts"]) == 1 and rec["attempts"][0]["runs"][-1]["repeat"]
+    # Going back to a draft the first attempt ran before the freeze is a revision, not a repeat of the frozen attempt.
+    script = root / "analysis.py"
+    frozen_code = script.read_text()
+    script.write_text(frozen_code + "\n# draft\n")
+    run(client, pkg)
+    script.write_text(frozen_code + "\n# draft\n# again\n")
+    run(client, pkg)
+    script.write_text(frozen_code + "\n# draft\n")
+    run(client, pkg)
+    kinds = [(a["kind"], len(a["runs"])) for a in attempts(client, pkg)["record"]["attempts"]]
+    assert kinds == [("first", 3), ("revision", 1), ("revision", 1), ("revision", 1)]
 
 
 def test_revisions_show_gains_losses_scope_and_rationale(client, pkg):
@@ -153,6 +164,9 @@ def test_revisions_show_gains_losses_scope_and_rationale(client, pkg):
     with zipfile.ZipFile(root / archive.json()["path"]) as z:
         shared = json.loads(z.read("attempts.json"))
         assert len(shared["attempts"]) == 4 and "First attempt and revisions" in z.read("report.html").decode()
+        # The shared diffs show analysis code only: never the local agent prompt, notes or data the agent left.
+        diffs = "".join(a["outcome"].get("script_diff") or "" for a in shared["attempts"] if a.get("outcome"))
+        assert "analysis.py" in diffs and "probe.json" not in diffs and "AGENT_PROMPT.md" not in diffs
     # The record changed after the report: the report must be regenerated first.
     client.put(P(pkg) + "/attempts/2/rationale", json={"rationale": "edited later"})
     problem(client.put(P(pkg) + "/archive"), 409, "report_stale")
@@ -194,9 +208,37 @@ def test_code_written_without_the_agent_is_not_recorded_as_blinded(client, pkg):
     root = package_with_targets(client, pkg)
     (root / "analysis.py").write_text((Path(__file__).with_name("probe_analysis.py")).read_text())
     run(client, pkg)
+    assert attempts(client, pkg)["record"]["recorded_from_start"]  # the run being recorded is not earlier history
     client.get(P(pkg) + "/comparison")
     s = attempts(client, pkg)["summary"]
     assert s["first"]["blinding_status"] == "not_recorded" and "blinding not recorded" in s["headline"]
+
+
+def test_any_comparison_freezes_the_first_attempt_even_without_recorded_work(client, pkg):
+    root = package_with_targets(client, pkg)
+    (root / "outputs").mkdir(exist_ok=True)
+    (root / "outputs" / "results.json").write_text(json.dumps({"results": [{"id": "T001", "value": 2.31}]}))
+    assert client.get(P(pkg) + "/comparison").is_success  # results written by hand, no job at all
+    rec = attempts(client, pkg)
+    assert rec["stage"] == "revision" and rec["record"]["attempts"][0]["frozen"]
+    assert rec["record"]["attempts"][0]["blinding_status"] == "not_recorded"
+    # A coding agent after it is informed, never a blinded first attempt.
+    job = wait(client, pkg, client.post(P(pkg) + "/jobs", json={"type": "codegen", "profile": "probe"}).json()["id"])
+    rec = attempts(client, pkg)["record"]
+    assert rec["attempts"][-1]["kind"] == "revision" and rec["attempts"][-1]["agent_jobs"][0]["job"] == job["id"]
+    assert rec["attempts"][-1]["blinding_status"] == "not_blinded"
+
+
+def test_results_subsections_are_withheld():
+    from types import SimpleNamespace as NS
+
+    doc = NS(sections=[NS(id="sec1", level=1, title="Methods"), NS(id="sec2", level=1, title="Results"),
+                       NS(id="sec3", level=2, title="Study 1"), NS(id="sec4", level=3, title="Primary outcome"),
+                       NS(id="sec5", level=1, title="General Discussion"), NS(id="sec6", level=2, title="Implications"),
+                       NS(id="sec7", level=1, title="Data availability")])
+    view = blinding.BlindView.__new__(blinding.BlindView)
+    view.passages, view._results = NS(doc=lambda name: doc), {}
+    assert view.results_sections("ex") == {"sec2", "sec3", "sec4", "sec5", "sec6"}
 
 
 def test_values_are_matched_as_printed_numbers():
@@ -215,6 +257,10 @@ def test_values_are_matched_as_printed_numbers():
     # The same value printed twice: the distinctive printing decides (1 alone would stay visible).
     same = blinding.withheld_values([Target(id="T004", type="table", description="t", expected=[["G", "M"], ["A", "1"], ["B", "1.00"]], refs=ref)])
     assert [(v.printed, v.distinctive) for v in same] == [("1.00", True)]
+    # Each number of a compound cell, and of a row label, is withheld.
+    compound = blinding.withheld_values([Target(id="T005", type="table", description="t",
+                                                expected=[["G", "M (SD)"], ["A (n = 123)", "512.4 (12.3)"]], refs=ref)])
+    assert {v.printed for v in compound if v.distinctive} == {"123", "512.4", "12.3"}
 
 
 def test_a_cited_caption_withholds_its_table(client, pkg):

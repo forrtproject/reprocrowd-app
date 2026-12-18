@@ -58,6 +58,7 @@ export class RunStep implements Step {
   /** Track B: the first attempt is still open, so the comparison waits until the person reveals it (which freezes the attempt). */
   private held = false;
   private attemptsError: string | undefined;
+  private revealed = false;
 
   constructor(private w: Wizard) {}
 
@@ -105,20 +106,21 @@ export class RunStep implements Step {
     try {
       this.attempts = await pkg.attempts();
       this.attemptsError = undefined;
-      this.held = this.attempts.stage === "first" && !!this.attempts.record;
+      // Any comparison shown freezes the first attempt, hand-written code included: it waits for an explicit reveal.
+      this.held = this.attempts.stage === "first";
     } catch (e) {
       this.attempts = undefined;
       this.attemptsError = (e as Error).message;
-      this.held = true;
+      this.held = !this.revealed;
     }
   }
 
+  /** Errors (run_required, results_missing, job_running) leave the attempt open and are shown; the wizard redraws after. */
   private async reveal() {
-    this.held = false;
     await this.loadComparison();
-    await this.loadAttempts();
-    if (this.attemptsError) this.held = false;  // revealed: the comparison above is already shown
-    this.w.render();
+    if (this.cmpError) throw new Error(this.cmpError);
+    this.revealed = true;
+    this.held = false;
   }
 
   private async loadComparison() {

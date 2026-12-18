@@ -14,6 +14,7 @@ import difflib
 import hashlib
 import json
 import shutil
+from pathlib import Path
 from typing import Literal
 
 from . import jobs
@@ -47,17 +48,26 @@ def _save(pkg: Package, f: AttemptsFile) -> None:
         pkg.write_json(m, "attempts", FILE, f, schema="attempts", meta=OtherMeta(kind="export", added_at=now()))
 
 
-def _new_file(pkg: Package) -> AttemptsFile:
-    prior = [j for j in jobs.list_jobs(pkg) if j.type in ("codegen", "run")]
-    return AttemptsFile(recorded_from_start=not prior)
+def _new_file(pkg: Package, ignore: str | None = None) -> AttemptsFile:
+    """``recorded_from_start``: no code generation or run (other than ``ignore``, the job being recorded) and no comparison
+    written before this record began."""
+    prior = [j for j in jobs.list_jobs(pkg) if j.type in ("codegen", "run") and j.id != ignore]
+    shown = any(pkg.path(p).exists() for p in ("comparison.json", "report.html"))
+    return AttemptsFile(recorded_from_start=not prior and not shown)
+
+
+def _agent_jobs(a: Attempt) -> list[AgentJob]:
+    """The agent jobs that started (one that failed to start never touched the code)."""
+    return [j for j in a.agent_jobs if j.status != "not_started"]
 
 
 def _blinding_status(a: Attempt, f: AttemptsFile) -> str:
     if a.kind == "revision":
         return "not_blinded"
-    if not f.recorded_from_start or not a.agent_jobs:
+    started = _agent_jobs(a)
+    if not f.recorded_from_start or not started:
         return "not_recorded"
-    return min((j.blinding.status for j in a.agent_jobs), key=BLINDING_ORDER.index)
+    return min((j.blinding.status for j in started), key=BLINDING_ORDER.index)
 
 
 def _attempt(f: AttemptsFile, kind: Literal["first", "revision"]) -> Attempt:
@@ -89,6 +99,16 @@ def _joining(f: AttemptsFile) -> Attempt:
 
 def scripts(snapshot: dict[str, str]) -> dict[str, str]:
     return {p: h for p, h in snapshot.items() if p not in ("results_schema.json", "analysis_plan.json") and not p.startswith("inputs/")}
+
+
+#: Files whose changes the shareable diff shows: analysis code only, never notes, data or the local agent prompt.
+_CODE_SUFFIXES = {".py", ".r", ".rmd", ".qmd", ".smk", ".jl", ".do", ".ado", ".sh", ".m", ".sas", ".sql", ".stan"}
+_CODE_NAMES = {"Snakefile", "Makefile"}
+
+
+def _diffable(rel: str) -> bool:
+    p = Path(rel)
+    return not rel.startswith(("jobs/", "outputs/")) and (p.suffix.lower() in _CODE_SUFFIXES or p.name in _CODE_NAMES)
 
 
 def snapshot_sha256(snapshot: dict[str, str]) -> str:
@@ -137,17 +157,22 @@ def record_run(pkg: Package, job, result) -> None:
     status = _run_status(job.status, result.output_errors, result.results_file)
     run = AttemptRun(job=job.id, status=status, runs=result.runs, snapshot_sha256=sha, results_sha256=result.results_sha256)
     with pkg.locked():
-        f = load(pkg) or _new_file(pkg)
+        f = load(pkg) or _new_file(pkg, ignore=job.id)
         if not f.attempts or not f.attempts[0].frozen:
             a = f.attempts[0] if f.attempts else _attempt(f, "first")
+            _keep_copy(pkg, a.number, snap)  # the first attempt's code as this run used it
         else:
             last = f.attempts[-1]
-            same = any(r.snapshot_sha256 == sha for r in last.runs) or (last.outcome is not None and last.outcome.snapshot
-                                                                         and snapshot_sha256(last.outcome.snapshot) == sha)
+            if last.kind == "first":  # frozen: only its frozen code repeats it, not a draft it ran before the freeze
+                same = bool(last.outcome and last.outcome.snapshot) and snapshot_sha256(last.outcome.snapshot) == sha
+            else:
+                same = any(r.snapshot_sha256 == sha for r in last.runs)
             a = last if same or (last.kind == "revision" and not last.runs) else _attempt(f, "revision")
         run.repeat = any(r.snapshot_sha256 == sha for r in a.runs)
         a.runs.append(run)
-        if a.kind == "revision" and not run.repeat:
+        # A revision's outcome is its run's; a repeat run replaces it when the earlier one gave no results (a missing package
+        # installed since, say).
+        if a.kind == "revision" and (not run.repeat or a.outcome is None or a.outcome.run_status != "succeeded"):
             a.outcome = _outcome(pkg, f, a, "run", run, snap)
         _save(pkg, f)
 
@@ -205,16 +230,25 @@ def _code_text(pkg: Package, rel: str) -> list[str]:
         return []
 
 
-def _diff(pkg: Package, f: AttemptsFile, a: Attempt, snap: dict[str, str]) -> tuple[str | None, bool]:
-    """Keep a copy of this attempt's code (local) and diff it against the previous attempt's copy."""
-    code = scripts(snap)
-    here = pkg.path(f"{COPIES}/{a.number}")
+def _keep_copy(pkg: Package, number: int, snap: dict[str, str]) -> None:
+    """A local copy (jobs/, never archived) of an attempt's analysis code, generated source comments left out."""
+    here = pkg.path(f"{COPIES}/{number}")
     shutil.rmtree(here, ignore_errors=True)
-    for rel in code:
-        lines = _code_text(pkg, rel)
+    for rel in scripts(snap):
+        if not _diffable(rel):
+            continue
         dest = here / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text("".join(lines), encoding="utf-8")
+        dest.write_text("".join(_code_text(pkg, rel)), encoding="utf-8")
+
+
+def _diff(pkg: Package, f: AttemptsFile, a: Attempt, snap: dict[str, str]) -> tuple[str | None, bool]:
+    """Diff this attempt's analysis code against the previous attempt's copy. The first attempt's copy is the one its latest run
+    kept (the code on disk only when it froze without a run)."""
+    code = [rel for rel in scripts(snap) if _diffable(rel)]
+    here = pkg.path(f"{COPIES}/{a.number}")
+    if a.number != 1 or not here.is_dir():
+        _keep_copy(pkg, a.number, snap)
     if a.number == 1:
         return None, False
     prev = pkg.path(f"{COPIES}/{a.number - 1}")
@@ -239,8 +273,8 @@ def _without_quotes(pkg: Package, text: str) -> str:
         return text
     try:
         check = VerbatimCheck(pkg)
-    except ApiError:
-        return text  # the archive's own check reports an unreadable paper
+    except ApiError:  # unchecked text never goes into the shareable record
+        return "[The code changes are left out: the article could not be read to check them for quoted text.]\n"
     kept = []
     for line in text.splitlines(keepends=True):
         try:
@@ -263,17 +297,13 @@ def reveal(pkg: Package, reason: Literal["comparison_revealed", "report"]) -> No
     if not applies(pkg):
         return
     with pkg.locked():
-        f = load(pkg)
-        if f is None:
-            if not any(j.type in ("codegen", "run") for j in jobs.list_jobs(pkg)):
-                return  # nothing the app recorded; nothing to freeze
-            f = _new_file(pkg)
+        f = load(pkg) or _new_file(pkg)  # even code written outside the app: no later agent may count as a blinded first attempt
         if f.attempts and f.attempts[0].frozen:
             return
         jobs.ensure_idle(pkg)  # a run still going would land after the freeze, as a revision
         first = f.attempts[0] if f.attempts else _attempt(f, "first")
         run = _latest_run(first)
-        if f.recorded_from_start and first.agent_jobs:
+        if f.recorded_from_start and _agent_jobs(first):
             from . import evidence
 
             if run is None or run.results_sha256 != evidence.digest(pkg, RESULTS):
@@ -286,7 +316,7 @@ def reveal(pkg: Package, reason: Literal["comparison_revealed", "report"]) -> No
 def _freeze(pkg: Package, f: AttemptsFile, first: Attempt, reason: str, run: AttemptRun | None) -> None:
     first.outcome = _outcome(pkg, f, first, reason, run)
     first.frozen, first.frozen_at = True, now()
-    done = [j for j in first.agent_jobs if j.status is not None]
+    done = [j for j in _agent_jobs(first) if j.status is not None]
     if done:  # the code that was run is one the agent left behind (an earlier agent job's code counts too)
         ran = scripts(first.outcome.snapshot) if first.outcome.snapshot else None
         first.edited_outside_agent = None if ran is None else all(ran != j.scripts_after for j in done)
@@ -302,6 +332,11 @@ def _check_changes(pkg: Package, changes: list[RevisionChange]) -> None:
     unknown = sorted({t for c in changes for t in c.targets if t not in known})
     if unknown:
         raise invalid("invalid_reference", f"unknown targets: {', '.join(unknown)}", {"targets": unknown})
+    from .curation import Context
+
+    bad = Context(pkg).ref_errors([r for c in changes for r in c.refs])
+    if bad:
+        raise invalid("invalid_reference", "; ".join(bad), {"refs": bad})
 
 
 def open_revision(pkg: Package, rationale: str | None, changes: list[RevisionChange]) -> Attempt:
@@ -323,6 +358,8 @@ def open_revision(pkg: Package, rationale: str | None, changes: list[RevisionCha
 
 
 def set_rationale(pkg: Package, number: int, rationale: str | None, changes: list[RevisionChange]) -> Attempt:
+    if not applies(pkg):
+        raise conflict("track_mismatch", "attempts are recorded for recreation packages")
     _check_changes(pkg, changes)
     with pkg.locked():
         f = load(pkg)
@@ -344,7 +381,11 @@ def _brief(a: Attempt) -> AttemptBrief:
     return AttemptBrief(number=a.number, kind=a.kind, blinding_status=a.blinding_status, run_status=o.run_status if o else None,
                         matched=o.matched if o and o.statuses else None, within=o.within if o and o.statuses else None,
                         total=o.total if o else None, frozen=a.frozen, rationale=a.rationale, changes=a.changes,
-                        repeat_runs=sum(r.repeat for r in a.runs))
+                        repeat_runs=sum(r.repeat for r in a.runs), edited_outside_agent=a.edited_outside_agent)
+
+
+def _first_label(b: AttemptBrief) -> str:
+    return BLINDING_LABELS[b.blinding_status] + ("; code edited outside the agent" if b.edited_outside_agent else "")
 
 
 _RUN_WORDS = {"run_failed": "the run failed", "outputs_invalid": "the outputs were invalid", "no_run": "not run"}
@@ -367,9 +408,9 @@ def summarize(pkg: Package, f: AttemptsFile | None = None, descriptions: dict[st
     revisions = sum(a.kind == "revision" and a.outcome is not None for a in f.attempts)
     fb = briefs[0]
     if not first.frozen:
-        headline = f"First attempt ({BLINDING_LABELS[fb.blinding_status]}): in progress; the comparison has not been revealed."
+        headline = f"First attempt ({_first_label(fb)}): in progress; the comparison has not been revealed."
     else:
-        headline = f"First attempt ({BLINDING_LABELS[fb.blinding_status]}): {_result_words(fb)}."
+        headline = f"First attempt ({_first_label(fb)}): {_result_words(fb)}."
     changes: list[TargetChange] = []
     added: list[str] = []
     removed: list[str] = []
@@ -418,3 +459,18 @@ def _scope_words(added: list[str], removed: list[str]) -> str:
     if removed:
         parts.append(f"{len(removed)} removed")
     return ", ".join(parts)
+
+
+def refilter(pkg: Package) -> None:
+    """Before a report: check the recorded diffs again against the article as the package now holds it (a full text added
+    since, say), so the shareable record never quotes it."""
+    with pkg.locked():
+        f = load(pkg)
+        if f is None:
+            return
+        changed = False
+        for a in f.attempts:
+            if a.outcome and a.outcome.script_diff and (new := _without_quotes(pkg, a.outcome.script_diff)) != a.outcome.script_diff:
+                a.outcome.script_diff, changed = new, True
+        if changed:
+            _save(pkg, f)

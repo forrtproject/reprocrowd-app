@@ -1190,9 +1190,11 @@ def attempts_show(pkg: str, as_json: bool = typer.Option(False, "--json", help="
         why = "" if b["kind"] == "first" else f" · {b['rationale'] or 'no rationale recorded'}"
         typer.echo(f"  {b['number']}. {label} ({b['blinding_status']}): {counts}{why}")
     for c in s["changes"]:
-        if c["change"] != "unchanged":
+        if c["change"] != "unchanged" or c["lost_in"]:
+            lost = ", ".join(str(n - 1) for n in c["lost_in"])
             typer.echo(f"  {c['target']}: {c['first'] or '—'} → {c['latest'] or '—'} ({c['change']}"
-                       f"{', revision ' + str(c['changed_in'] - 1) if c['changed_in'] else ''})")
+                       f"{', revision ' + str(c['changed_in'] - 1) if c['changed_in'] else ''}"
+                       f"{'; stopped matching in revision ' + lost if lost else ''})")
 
 
 @attempts_cli.command("revise")
