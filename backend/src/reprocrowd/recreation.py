@@ -75,7 +75,10 @@ class Access:
             raise conflict("isolation_unavailable", f"{name} keeps its sign-in in the system keyring, which Track B's sandbox does not "
                            f"expose. Set {key} to use it in Track B, or choose another profile.")
 
-    def wrap(self, argv: list[str], *, scratch: Path | None = None, libraries: tuple[Path, ...] = ()) -> list[str]:
+    def wrap(self, argv: list[str], *, scratch: Path | None = None, libraries: tuple[Path, ...] = (),
+             logs: tuple[Path, ...] = ()) -> list[str]:
+        """``logs``: the files under jobs/ the child inherits as stdout and stderr. They stay unreadable; the child may only
+        stat them, which an older Python needs to keep its standard streams."""
         if self.backend not in ("macos_sandbox_exec", "linux_bwrap"):
             return argv
         root = self.hidden[0].parent
@@ -106,7 +109,7 @@ class Access:
                 runtime.extend(p for p in adapter.parent.glob("*.py") if p.is_file() and not p.is_symlink())
         else:
             state = [scratch.resolve()]
-        runtime = [p.resolve() for p in runtime if p.exists() and p.resolve() not in (home, Path("/"))]
+        runtime = [p.resolve() for p in runtime if p.exists() and not home.is_relative_to(p.resolve())]  # not home, nor above it
         if self.backend == "macos_sandbox_exec":
             rules = ["(version 1)", "(allow default)"]
             if scratch is not None:
@@ -125,6 +128,8 @@ class Access:
                 rules.append(f"(deny file-read* file-read-data file-write* (subpath {json.dumps(str(p), ensure_ascii=False)}))")
             for p in self.allowed:
                 rules.append(f"(allow file-read* file-read-data (literal {json.dumps(str(p), ensure_ascii=False)}))")
+            for p in logs:
+                rules.append(f"(allow file-read-metadata (literal {json.dumps(str(p.resolve()), ensure_ascii=False)}))")
             return ["sandbox-exec", "-p", "\n".join(rules), *argv]
 
         cmd = ["bwrap", "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--proc", "/proc",
@@ -145,12 +150,24 @@ class Access:
         for p in self.hidden:
             if p.is_dir():
                 cmd += ["--tmpfs", str(p)]
+            elif p.exists():  # a hidden file (results_schema.json, say) reads as empty
+                cmd += ["--ro-bind", "/dev/null", str(p)]
         for p in self.allowed:
             cmd += ["--ro-bind", str(p), str(p)]
         for p in self.hidden:
             if p.is_dir():
                 cmd += ["--remount-ro", str(p)]
         return [*cmd, "--chdir", str(root), "--", *argv]
+
+
+def _paper_siblings(root: Path) -> list[Path]:
+    from . import papers  # papers reads reports, which import this module's callers
+
+    paper = papers.read(root.parent)
+    if paper is None:
+        return []
+    folders = (paper.folder(root.parent, track) for track in paper.packages)
+    return [f.resolve() for f in folders if f is not None and f.is_dir() and f.resolve() != root]
 
 
 def access(pkg: Package) -> Access:
@@ -176,9 +193,12 @@ def access(pkg: Package) -> Access:
             raise conflict("package_invalid", "Recreation cannot use linked inputs. Import a regular copy instead.")
         if p.is_file() and p not in visible:
             excluded = True
+    # The other folders of a paper folder (Track A's holds the authors' code), registered or not.
+    siblings = _paper_siblings(root)
     cap = sandbox.probe_sandbox()
     program = {"macos_sandbox_exec": "sandbox-exec", "linux_bwrap": "bwrap"}.get(cap.backend)
     if cap.available and program and shutil.which(program):
+        hidden.extend(p for p in siblings if p not in hidden)
         # A separate registered package (e.g. Track A for the same paper)
         # must not become a back door to the authors' scripts.
         for other in Registry().list():
@@ -196,8 +216,9 @@ def access(pkg: Package) -> Access:
         excluded = True
     if (root / ".git").exists() and not excluded:
         excluded = not gitrepo.only_current_inputs(pkg, visible)
-    if any(other.root.resolve() != root and other.root.is_dir() for other in Registry().list()):
-        raise conflict("isolation_unavailable", "Other registered projects cannot be isolated. Enable the OS sandbox.")
+    if siblings or any(other.root.resolve() != root and other.root.is_dir() for other in Registry().list()):
+        raise conflict("isolation_unavailable", "Other registered projects, or the other track of this paper folder, cannot be isolated. "
+                       "Enable the OS sandbox.")
     if excluded:
         raise conflict("isolation_unavailable", "Track B cannot isolate excluded files on this system. "
                        "Use a fresh project with only the paper and data, or enable the OS sandbox.")

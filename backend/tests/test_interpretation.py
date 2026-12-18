@@ -115,7 +115,8 @@ def test_track_b_interpretation_lifecycle_isolation_and_archive(client, pkg, tmp
 
     # Report HTML embeds the clearly labeled opt-in section and escapes HTML in LLM output.
     html = (root / "report.html").read_text()
-    assert "<h2><span class=\"num\">2</span>Interpretive assessment</h2>" in html
+    assert "<h2><span class=\"num\">2</span>Interpretive assessment</h2>" in html  # right after the headline, ahead of the full results
+    assert '<a href="#summary">Results at a glance</a>' in html
     assert "Opt-in · LLM-assisted" in html
     assert "interpretation.json" in html
     assert 'href="#target-T001"' in html
@@ -274,6 +275,12 @@ def test_interpretation_cli_commands(client, pkg, monkeypatch):
     assert show_json.exit_code == 0, show_json.output
     assert json.loads(show_json.stdout)["interpretation"]["policy"] == "reprocrowd-interpretation/2"
 
+    prompt_res = runner.invoke(cli.app, ["interpret", "prompt", pkg])
+    assert prompt_res.exit_code == 0, prompt_res.output
+    saved = client.get(f"/v1/packages/{pkg}/interpretation/prompt").json()
+    on_disk = (Path(client.get(f"/v1/packages/{pkg}").json()["path"]) / saved["path"]).read_text(encoding="utf-8")
+    assert prompt_res.stdout.strip() == on_disk.strip()  # the prompt saved with the assessment's call, not a fresh preview
+
     rm_res = runner.invoke(cli.app, ["interpret", "rm", pkg])
     assert rm_res.exit_code == 0, rm_res.output
     assert runner.invoke(cli.app, ["interpret", "show", pkg]).exit_code == 1
@@ -373,7 +380,7 @@ def test_context_includes_table_cell_diffs_notes_and_rerun_staleness(client, pkg
 
 
 def test_interpretation_placement_and_title_fallback(client, pkg, confined, pkg_a, tmp_path, monkeypatch):
-    """Interpretive summary renders high in both Track B and Track A reports, and report title falls back cleanly."""
+    """The interpretive assessment follows the headline of both Track B and Track A reports, separate from the deterministic results, and the report title falls back cleanly."""
     from types import SimpleNamespace
     from reprocrowd.report import _report_title
 
@@ -390,13 +397,23 @@ def test_interpretation_placement_and_title_fallback(client, pkg, confined, pkg_
     assert _report_title(mk(name="schenk-pkg"), {}, {}) == "schenk-pkg"
     assert _report_title(mk(name="package"), {}, {}) == "(untitled)"
 
-    # Track B: the interpretive assessment comes right after the deterministic headline, before the full results and the method.
+    # Track B: the interpretive assessment follows the headline and comes ahead of the full results; so does its contents entry.
     root, p = _track_b_with_report(client, pkg, threshold=5)
+    deterministic_b = (root / "report.html").read_text(encoding="utf-8")
     assert client.put(p + "/interpretation", json={}).status_code == 201
     html_b = (root / "report.html").read_text(encoding="utf-8")
-    assert html_b.index('<section id="summary">') < html_b.index('id="interpretive-assessment"') < html_b.index('<section id="results">') < html_b.index('<section id="method"')
+    assert html_b.index("</header>") < html_b.index('<section id="summary">') < html_b.index('id="interpretive-assessment"') < html_b.index('<section id="results">') < html_b.index('<section id="method"')
+    assert html_b.index('href="#summary"') < html_b.index('href="#interpretive-assessment"') < html_b.index('href="#results"')
 
-    # Track A: the interpretive assessment comes right after the verdict, before the verdict per target and the code.
+    def body(html: str, first: str) -> str:  # the deterministic sections, without the assessment, numbers, generation time and blank lines
+        import re
+        html = re.sub(r"<!--rc:interpretation[^>]*-->.*?<!--/rc:interpretation-->", "", html, flags=re.S)
+        html = re.sub(r'<span class="num">\d+</span>|Generated [^<]*', "", html[html.index(first):html.index('<section id="provenance"')])
+        return re.sub(r"\n\s*\n", "\n", html)  # blank lines are not content
+
+    assert body(html_b, '<section id="summary">') == body(deterministic_b, '<section id="summary">')
+
+    # Track A: the interpretive assessment follows the verdict and comes ahead of the results and the code.
     from test_original_code_e2e import configure, run_job, target
     from test_original_code_stage1 import mapping
 
@@ -410,14 +427,21 @@ def test_interpretation_placement_and_title_fallback(client, pkg, confined, pkg_
     )
     assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
     assert confined.put(url + "/report", json={}).status_code == 201
+    kept = [f for f in ("verdict.json", "provisional.json", "comparison.json", "evidence/execution.json") if pkg_a.path(f).is_file()]
+    hashes = {f: _sha(pkg_a.path(f)) for f in kept}
     assert confined.put(url + "/interpretation", json={}).status_code == 201
+    assert "verdict.json" in kept and {f: _sha(pkg_a.path(f)) for f in kept} == hashes
     html_a = pkg_a.path("report.html").read_text(encoding="utf-8")
     assert (
-        html_a.index('<section id="summary">')
+        html_a.index("</header>")
+        < html_a.index('<section id="summary">')
         < html_a.index('id="interpretive-assessment"')
         < html_a.index('<section id="targets">')
         < html_a.index('<section id="code"')
     )
+    assert html_a.index('href="#summary"') < html_a.index('href="#interpretive-assessment"') < html_a.index('href="#targets"')
+    assert '<a href="#summary">Verdict</a>' in html_a
+    assert f'href="llm-calls/{json.loads(pkg_a.path("interpretation.json").read_text())["provenance"]["llm_call_id"]}/prompt.txt"' in html_a
 
 
 def test_evidence_change_makes_it_stale_and_served_report_drops_it(client, pkg, monkeypatch):
@@ -695,3 +719,82 @@ def test_citation_preserves_gap_before_surviving_target_header(client, pkg, monk
     items = [EvidenceExcerpt(source="comparison", locator="T001, T002", quote="first result" + sep + second)
              for sep in (" ", " … ")]
     assert [e.verbatim for e in interpretation._cite(package, items, parts)] == [False, True]
+
+
+def test_report_links_the_prompt_saved_with_its_own_assessment(client, pkg, monkeypatch):
+    """"View prompt used" opens the prompt of the assessment's own call (custom instructions included), never another or a fresh preview;
+    a missing or edited prompt shows as unavailable; the shareable ZIP holds neither the prompt nor the assessment; deterministic files stay."""
+    root, p = _track_b_with_report(client, pkg, threshold=5)
+    deterministic = ("comparison.json", "evidence/execution.json", "outputs/results.json", "targets.json", "results_schema.json", "analysis_plan.json")
+    before = {f: _sha(root / f) for f in deterministic}
+
+    def link(html: str) -> str | None:
+        import re
+        m = re.search(r'<a href="(llm-calls/[^"]+/prompt.txt)">View prompt used</a>', html)
+        return m and m[1]
+
+    first = client.put(p + "/interpretation", json={"instructions": "PRIVATE-MARKER-ONE: check units."}).json()["interpretation"]
+    html = (root / "report.html").read_text(encoding="utf-8")
+    assert link(html) == f"llm-calls/{first['provenance']['llm_call_id']}/prompt.txt"
+    assert "Default prompt template, with custom instructions" in html
+    assert "PRIVATE-MARKER-ONE" in (root / link(html)).read_text(encoding="utf-8")
+    assert first["provenance"]["prompt_sha256"].startswith("sha256:")
+    got = client.get(p + "/interpretation/prompt").json()
+    assert got["call_id"] == first["provenance"]["llm_call_id"] and got["path"] == link(html)
+    assert got["instructions"] == "PRIVATE-MARKER-ONE: check units." and "PRIVATE-MARKER-ONE" in got["prompt"] and got["template"] == "default"
+    assert link(client.get(p + "/report").text) == link(html)
+
+    # A later custom prompt and new instructions: the report links the new call's prompt, not the earlier one or today's preview.
+    template = "Custom interpretive assessment prompt.\n$instructions\n$schema\n$context"
+    second = client.put(p + "/interpretation", json={"prompt": template, "instructions": "PRIVATE-MARKER-TWO"}).json()["interpretation"]
+    assert second["provenance"]["llm_call_id"] != first["provenance"]["llm_call_id"]
+    html = (root / "report.html").read_text(encoding="utf-8")
+    assert link(html) == f"llm-calls/{second['provenance']['llm_call_id']}/prompt.txt"
+    assert "Custom prompt template, with custom instructions" in html
+    got = client.get(p + "/interpretation/prompt").json()
+    assert got["template"] == "custom" and got["prompt"].startswith("Custom interpretive assessment prompt.")
+    assert "PRIVATE-MARKER-TWO" in got["prompt"] and "PRIVATE-MARKER-ONE" not in got["prompt"]
+    assert "PRIVATE-MARKER-ONE" not in client.post(p + "/interpretation:preview", json={}).json()["prompt"]
+
+    # The shareable ZIP holds no prompt, no call record, no assessment and no custom instructions.
+    arc = client.put(p + "/archive")
+    assert arc.status_code == 201, arc.text
+    with zipfile.ZipFile(root / arc.json()["path"]) as z:
+        names = z.namelist()
+        assert not [n for n in names if n.startswith("llm-calls/") or n.endswith("prompt.txt") or n == "interpretation.json"]
+        for n in names:
+            data = z.read(n)
+            assert b"PRIVATE-MARKER" not in data and b"View prompt used" not in data and b"Custom interpretive assessment prompt" not in data, n
+
+    # An edited prompt never stands in for the one sent: the API refuses and the served report says it is unavailable.
+    saved = root / link(html)
+    saved.write_text(saved.read_text(encoding="utf-8") + "\nedited later", encoding="utf-8")
+    problem(client.get(p + "/interpretation/prompt"), 409, "interpretation_prompt_unavailable")
+    served = client.get(p + "/report").text
+    assert link(served) is None and "Prompt used: not available." in served and "no longer matches this assessment" in served
+    assert 'id="interpretive-assessment" class="ai"' in served  # the assessment itself stays
+
+    # A missing prompt: the same, also once the report is rendered again.
+    import shutil
+    shutil.rmtree(saved.parent)
+    problem(client.get(p + "/interpretation/prompt"), 409, "interpretation_prompt_unavailable")
+    assert {f: _sha(root / f) for f in deterministic} == before  # two assessments, an archive and two prompt failures changed none of them
+    assert client.put(p + "/report", json={"threshold": 5}).status_code == 200  # records the comparison again
+    before = {f: _sha(root / f) for f in deterministic}
+    html = (root / "report.html").read_text(encoding="utf-8")
+    assert link(html) is None and "is no longer in llm-calls/" in html
+
+    # Regenerating saves a new prompt and links it again, also when it holds carriage returns (text mode translates them on disk).
+    third = client.put(p + "/interpretation", json={"instructions": "line one\r\nline two\rthree"}).json()["interpretation"]
+    assert link((root / "report.html").read_text(encoding="utf-8")) == f"llm-calls/{third['provenance']['llm_call_id']}/prompt.txt"
+    assert client.get(p + "/interpretation/prompt").json()["instructions"] == "line one\r\nline two\rthree"
+    fourth = client.put(p + "/interpretation", json={}).json()["interpretation"]
+    assert link((root / "report.html").read_text(encoding="utf-8")) == f"llm-calls/{fourth['provenance']['llm_call_id']}/prompt.txt"
+    assert "with custom instructions" not in (root / "report.html").read_text(encoding="utf-8")
+    assert client.get(p + "/interpretation/prompt").json()["instructions"] == ""
+
+    # Removed: no assessment, no prompt link; the deterministic files never changed.
+    assert client.delete(p + "/interpretation").status_code == 204
+    problem(client.get(p + "/interpretation/prompt"), 404, "not_found")
+    assert "View prompt used" not in (root / "report.html").read_text(encoding="utf-8")
+    assert {f: _sha(root / f) for f in deterministic} == before

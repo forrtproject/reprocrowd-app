@@ -75,6 +75,10 @@ class DeterminismCheck(Model):
     run2_results_sha256: str | None = None
     differences: list[DeterminismDiff] = Field(default_factory=list)
     summary: str
+    invalid_runs: list[int] | None = Field(default=None, description="recreation: runs whose outputs/results.json was missing or failed "
+                                           "validation; such runs are not compared (status failed)")
+    run1_output_errors: list[str] | None = Field(default=None, description="recreation: outputs/results.json problems of run 1, checked "
+                                                 "before run 2 replaced its outputs; run 2's are the result's output_errors (or, with no file, results_file false)")
 
 
 class RunIsolation(Model):
@@ -112,7 +116,10 @@ class EntrypointRunRecord(Model):
     log_path: str | None = None
     artifacts: dict[str, str] = Field(default_factory=dict)
     copied_from_workspace: list[str] = Field(default_factory=list)
-    provenance: Literal["unmodified_author_code", "technical_adaptation", "code_correction", "translated"] | None = None
+    provenance: Literal["unmodified_author_code", "technical_adaptation", "approved_change", "translated", "translated_with_approved_change",
+                        "code_correction"] | None = Field(default=None, description=(
+        "the entrypoint's provenance, ProvenanceClass of the verdict; code_correction: approved_change, as runs recorded it before "
+        "reprocrowd-verdict/2"))
     applied_patch_ids: list[str] = Field(default_factory=list)
 
 
@@ -182,7 +189,7 @@ class OriginalCodeAssistResult(Model):
     changed_files: list[str] = Field(default_factory=list)
     ports_created: list[str] = Field(default_factory=list, description="new files under ports/; each needs a person's approval before it can run")
     repairs_proposed: list[str] = Field(default_factory=list, description="ids of the repairs the agent proposed; none is approved")
-    rejected: list[str] = Field(default_factory=list, description="proposals and settings that didn't pass the server's checks, and why")
+    rejected: list[str] = Field(default_factory=list, description="proposals and settings that weren't admitted, and why: those that failed the server's checks, removals only a person may make (a stored mapping left out, or the entrypoint it reads), which keep the stored version, and confirmations cleared because the agent changed the script a mapping reads")
     violations: list[str] = Field(default_factory=list, description="changes the agent may not make, undone by the server; any makes the job fail")
     allow_install: bool
     git_note: str | None = None

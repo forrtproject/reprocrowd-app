@@ -1,11 +1,13 @@
 """Tests for the opt-in Track A descriptive reproducibility check (descriptive.json)."""
 import hashlib
 import json
+import re
 import sys
 import zipfile
 from pathlib import Path
 
 import pytest
+from markupsafe import escape
 from pydantic import ValidationError
 from typer.testing import CliRunner
 
@@ -13,6 +15,7 @@ from reprocrowd import cli, descriptive, report, zenodo
 from reprocrowd.config import LlmProfile, settings
 from reprocrowd.errors import ApiError
 from reprocrowd.package import Package
+from reprocrowd.schemas import schema_path
 from test_api import problem
 from test_jobs import wait
 from test_original_code_e2e import confined, one, pkg_a  # noqa: F401
@@ -322,15 +325,29 @@ def test_full_track_a_run_coexistence_with_interpretation_and_isolation(pkg_a, t
     assert rep2.status_code == 200 and rep2.json()["descriptive"] == "descriptive.json" and rep2.json()["descriptive_stale"] is False
     assert client.get(p + "/descriptive").json()["in_report"] is True
 
-    # Shareable archive leaves out local-only descriptive.json and omits the descriptive section from archived report.html,
-    # while keeping the working descriptive.json and working report.html (and recording CC-BY-4.0 in working licenses.json).
+    # The shareable archive keeps the current descriptive.json and its report section, labelled advisory, without the paper's
+    # words: each paper citation keeps its passage, its quote is null; the working copies keep the quotes (CC-BY-4.0 in licenses.json).
     arc = client.put(p + "/archive", json={})
     assert arc.status_code == 201, arc.text
+    working = json.loads((root / "descriptive.json").read_text())
     with zipfile.ZipFile(root / arc.json()["path"]) as z:
-        assert "descriptive.json" not in z.namelist()
-        assert b"LLM-assisted descriptive reproducibility check" not in z.read("report.html")
-        assert b'id="descriptive-reproducibility"' not in z.read("report.html")
-    assert (root / "descriptive.json").is_file()
+        shared = json.loads(z.read("descriptive.json"))
+        html = z.read("report.html").decode()
+        assert schema_path("descriptive") in z.namelist()
+    quotes = lambda d: [q for a in d["reported_analyses"] for q in a["paper_evidence"] + [q for dc in a["dimensions"] for q in dc["paper_evidence"]]]  # noqa: E731
+    assert quotes(working) and all(q["quote"] for q in quotes(working))
+    assert [(q["extraction"], q["passage"]) for q in quotes(shared)] == [(q["extraction"], q["passage"]) for q in quotes(working)]
+    assert all(q.get("quote") is None for q in quotes(shared))  # left out
+    assert shared["counts"] == working["counts"] and shared["reported_analyses"][0]["code_evidence"] == working["reported_analyses"][0]["code_evidence"]
+    assert 'id="descriptive-reproducibility"' in html and "quote left out of the shareable copy" in html
+    assert not any(str(escape(q["quote"])) in html for q in quotes(working))
+    # every passage link in the ZIP's report points at a passage that report lists
+    assert set(re.findall(r'href="#(passage-[^"]+)"', html)) <= set(re.findall(r'id="(passage-[^"]+)"', html))
+    # only the ZIP's copy may leave quotes out: the same file as the working copy is invalid
+    (root / "descriptive.json").write_text(json.dumps(shared))
+    with pytest.raises(ValueError, match="no quote"):
+        descriptive.load(pkg_a)
+    (root / "descriptive.json").write_text(json.dumps(working))
     working_lic = json.loads((root / "licenses.json").read_text())
     assert "opt-in assessments" in working_lic["rules"]["quotes"]
     desc_lic = next(f for f in working_lic["files"] if f["path"] == "descriptive.json")
@@ -1053,7 +1070,8 @@ def test_table_coverage_and_citations_include_last_row_or_disclose_omission(clie
 @pytest.mark.parametrize("paper_complete", [False, True])
 @pytest.mark.parametrize("omitted", [[], [{"path": "inputs/model.R", "reason": "budget"}]])
 def test_cli_descriptive_coverage_before_report(monkeypatch, paper_complete, omitted):
-    coverage = {"scripts": [{"path": "inputs/main.R"}], "omitted": omitted, "paper_complete": paper_complete,
+    coverage = {"paper_sources": ["extractions/paper.json"], "scripts": [{"path": "inputs/main.R"}],
+                "omitted": omitted, "paper_complete": paper_complete,
                 "complete": paper_complete and not omitted}
     view = {"stale": False, "in_report": False, "descriptive": {
         "coverage": coverage, "counts": {"consistent": 1, "differs": 0, "not_found_in_code": 0, "unclear": 0},
@@ -1067,6 +1085,7 @@ def test_cli_descriptive_coverage_before_report(monkeypatch, paper_complete, omi
     result = runner.invoke(cli.app, args)
     assert result.exit_code == 0
     assert f"1 script inspected, {len(omitted)} omitted" in result.stdout
+    assert "extractions/paper.json" in result.stdout
     assert ("Partial coverage" in result.stdout) is not coverage["complete"]
     assert ("Only excerpts" in result.stdout) is not paper_complete
     assert ("may be in an omitted script" in result.stdout) is bool(omitted)
@@ -1201,3 +1220,18 @@ def test_descriptive_budget_settings(client, tmp_path):
     too_big.write_text("[descriptive]\npaper_budget = 6000000\n")
     with pytest.raises(ValidationError, match="paper_budget|descriptive_paper_budget"):
         load_settings(too_big)
+
+
+def test_archive_scan_says_how_to_fix_a_descriptive_summary_that_repeats_the_paper():
+    """The model's free-text summaries can't be paraphrased in place, so the refusal names the descriptive commands."""
+    from reprocrowd import paper_export, publication_archive
+    sentence = "participants who reported higher income were more likely to endorse the redistribution items in every wave"
+    check = object.__new__(paper_export.VerbatimCheck)
+    check.windows = {w for w, *_ in paper_export._windows(sentence)}
+    doc = json.dumps({"reported_analyses": [{"paper_description": f"The paper says {sentence}."}]})
+    with pytest.raises(ApiError) as e:
+        publication_archive._check_file(check, descriptive.FILE, doc)
+    assert e.value.code == "verbatim_overlap" and "rc descriptive rm" in e.value.message
+    with pytest.raises(ApiError) as e:
+        publication_archive._check_file(check, "results.json", doc)
+    assert "Paraphrase it" in e.value.message

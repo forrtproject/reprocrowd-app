@@ -234,6 +234,83 @@
       "title": "ConvertedOrigin",
       "type": "object"
     },
+    "DoiCheck": {
+      "additionalProperties": false,
+      "description": "How the paper file a reproduction was made from compares with its DOI's OpenAlex record (#76): the DOI the file\nnames, the title and the authors' family names in its opening text. A check, not proof: the submitter confirms.",
+      "properties": {
+        "status": {
+          "description": "match: the file names the DOI, or shows the title and an author and no other DOI; mismatch: it names another DOI and not this one (perhaps another version, such as a preprint), or shows neither the title nor any author; uncertain: in between; unavailable: the file's text couldn't be read",
+          "enum": [
+            "match",
+            "uncertain",
+            "mismatch",
+            "unavailable"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "doi": {
+          "title": "Doi",
+          "type": "string"
+        },
+        "doi_in_file": {
+          "description": "the DOI in the file's metadata or opening text",
+          "enum": [
+            "same",
+            "other",
+            "none"
+          ],
+          "title": "Doi In File",
+          "type": "string"
+        },
+        "other_doi": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Other Doi"
+        },
+        "title_found": {
+          "title": "Title Found",
+          "type": "boolean"
+        },
+        "authors_found": {
+          "minimum": 0,
+          "title": "Authors Found",
+          "type": "integer"
+        },
+        "authors_checked": {
+          "description": "family names of up to the first ten authors",
+          "minimum": 0,
+          "title": "Authors Checked",
+          "type": "integer"
+        },
+        "fulltexts": {
+          "description": "the local full texts checked",
+          "items": {
+            "type": "string"
+          },
+          "title": "Fulltexts",
+          "type": "array"
+        }
+      },
+      "required": [
+        "status",
+        "doi",
+        "doi_in_file",
+        "title_found",
+        "authors_found",
+        "authors_checked",
+        "fulltexts"
+      ],
+      "title": "DoiCheck",
+      "type": "object"
+    },
     "ExtractionMeta": {
       "additionalProperties": false,
       "properties": {
@@ -339,6 +416,32 @@
           "default": null,
           "description": "commit the file was fetched at (git repositories): the files of one fetch all come from the same commit, whatever is pushed meanwhile",
           "title": "Commit"
+        },
+        "ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "git repositories: the branch, tag or commit the manuscript's link named (/tree/<ref>, /commit/<sha>, /releases/tag/<tag>); null: the repository's default branch",
+          "title": "Ref"
+        },
+        "subtree": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "git repositories: the folder or file the manuscript's link named (/tree/<ref>/<subtree>); null: the whole repository",
+          "title": "Subtree"
         }
       },
       "required": [
@@ -393,7 +496,7 @@
             }
           ],
           "default": null,
-          "description": "what the document is; null: not stated",
+          "description": "what the document is: the main article or a supplement, codebook, preregistration or other document; null: not stated",
           "title": "Document Role"
         },
         "origin": {
@@ -982,12 +1085,190 @@
           },
           "title": "Pilots",
           "type": "array"
+        },
+        "paper_sharing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PaperSharing"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "for a paper from a local file: the submitter's declaration that its results may be shared (needed to publish)"
         }
       },
       "required": [
         "created_at"
       ],
       "title": "PackageMeta",
+      "type": "object"
+    },
+    "PaperSharing": {
+      "additionalProperties": false,
+      "description": "The submitter's declaration for a reproduction made from their own copy of the paper (a local file, #131): they\nhave permission to share its results. It covers the results only: the paper file is never uploaded, and the inputs\nfollow their own licences. Bound to the full texts and the DOI it was made for; a change makes it out of date.",
+      "properties": {
+        "results_permission": {
+          "const": true,
+          "description": "the submitter declared permission to share the reproduction's results",
+          "title": "Results Permission",
+          "type": "boolean"
+        },
+        "fulltexts": {
+          "additionalProperties": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "description": "local full text name → its hash when declared",
+          "minProperties": 1,
+          "title": "Fulltexts",
+          "type": "object"
+        },
+        "doi": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the DOI the file was checked against; null: identified by source instead",
+          "title": "Doi"
+        },
+        "check": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DoiCheck"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the DOI check at the time of the declaration"
+        },
+        "mismatch_confirmed": {
+          "default": false,
+          "description": "the submitter confirmed the file is the DOI's paper although the check found a mismatch",
+          "title": "Mismatch Confirmed",
+          "type": "boolean"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PaperSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "version": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "with a DOI: which version of the paper the file is, in the submitter's words (e.g. accepted manuscript); without one it is part of ``source``",
+          "title": "Version"
+        },
+        "declared_at": {
+          "format": "date-time",
+          "title": "Declared At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "results_permission",
+        "fulltexts",
+        "declared_at"
+      ],
+      "title": "PaperSharing",
+      "type": "object"
+    },
+    "PaperSource": {
+      "additionalProperties": false,
+      "description": "A paper that has no DOI, as the submitter identified and confirmed it. No DOI is made up for it.",
+      "properties": {
+        "title": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "authors": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 200,
+          "title": "Authors",
+          "type": "array"
+        },
+        "year": {
+          "anyOf": [
+            {
+              "maximum": 9999,
+              "minimum": 1000,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Year"
+        },
+        "venue": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Venue"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "pattern": "^https?://\\S+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "where the paper is available",
+          "title": "Url"
+        },
+        "version": {
+          "description": "which version the file is, in the submitter's words (e.g. version of record, accepted manuscript)",
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "version"
+      ],
+      "title": "PaperSource",
       "type": "object"
     },
     "PilotAsset": {
@@ -1276,6 +1557,36 @@
       "title": "Submission",
       "type": "object"
     },
+    "Submitter": {
+      "additionalProperties": false,
+      "description": "The person who takes responsibility for publishing the record: the first creator. Responsibility for the\nsubmission, not a review: it doesn't mark any output, mapping or figure as checked by a person.",
+      "properties": {
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "orcid": {
+          "description": "checksum verified",
+          "pattern": "^[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]$",
+          "title": "Orcid",
+          "type": "string"
+        },
+        "identity": {
+          "const": "supplied",
+          "default": "supplied",
+          "description": "supplied: the submitter entered the ORCID iD; no ORCID sign-in confirmed that it is theirs (ReproCrowd has no ORCID sign-in, which needs a registered ORCID client)",
+          "title": "Identity",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "orcid"
+      ],
+      "title": "Submitter",
+      "type": "object"
+    },
     "UploadOrigin": {
       "additionalProperties": false,
       "properties": {
@@ -1342,7 +1653,7 @@
         "orcid": {
           "anyOf": [
             {
-              "pattern": "^\\d{4}-\\d{4}-\\d{4}-\\d{3}[\\dX]$",
+              "pattern": "^[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]$",
               "type": "string"
             },
             {
@@ -1350,6 +1661,7 @@
             }
           ],
           "default": null,
+          "description": "checked for its form here; publishing also checks the check digit of the responsible submitter's",
           "title": "Orcid"
         },
         "affiliation": {
@@ -1494,6 +1806,30 @@
           },
           "title": "Creators",
           "type": "array"
+        },
+        "submitter": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Submitter"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "who took responsibility for publishing the record; set when it is published (null: a draft, or a record published before this was recorded)"
+        },
+        "paper_sharing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PaperSharing"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the declaration for a paper from a local file that the draft describes; publishing refuses the draft if the declaration has changed since"
         },
         "note": {
           "default": "",

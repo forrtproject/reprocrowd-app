@@ -321,7 +321,7 @@ def test_output_thresholds_are_not_measurements(observed):
         {"id": "T002", "table": [[observed, "=.05"]]},
         {"id": "T003", "value": observed},
     ]}, CompareSettings())
-    assert result.policy == "reprocrowd-compare/7"
+    assert result.policy == "reprocrowd-compare/8"
     assert result.summary == {"unparsable": 2, "match": 1}
     assert len(result.output_errors) == 2
     assert all("bound or approximation" in error for error in result.output_errors)

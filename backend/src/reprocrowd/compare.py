@@ -325,6 +325,18 @@ def not_produced_text(absent: int, cells: int) -> str:
     return f"{absent} of {cells} cell{'' if cells == 1 else 's'} not produced by the code"
 
 
+def _absent_table(t: Target, base: dict, st: CompareSettings, table_layout: TableCellsSelector | None) -> CompareRow:
+    """A table the output doesn't give: its numeric cells count as missing, as in an empty table, so leaving a table out can't
+    raise the cell match rate. Every printed number counts, a standard error "(0.07)" included, as it would if the output gave it
+    in parentheses; cells the mapping declares not produced stay out of the total, as for a table that is there."""
+    cells, _, _ = _compare_table(t.expected, [], st, table_layout)
+    total = sum(c.status != "not_produced" and prints_number(c.expected) for row in cells for c in row)
+    absent = sum(c.status == "not_produced" and prints_number(c.expected) for row in cells for c in row)
+    text = f"Not in the output: 0/{total} numeric cells match" + (f"; {not_produced_text(absent, total + absent)}" if absent else "")
+    return CompareRow(**base, status="missing", reproduced_text=text, matched=0, total=total,
+                      not_produced=absent if table_layout is not None else None)
+
+
 def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, root: Path | None = None,
                    *, table_layout: TableCellsSelector | None = None) -> CompareRow:
     if t.type == "table":
@@ -342,13 +354,11 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
             base["note"] = f"{out.note}; {problem}" if out.note else problem
             return CompareRow(**base, status="missing", reproduced_text=out.file)
         return CompareRow(**base, status="figure", reproduced_text=out.file)
-    if out is None:
-        return CompareRow(**base, status="missing", reproduced_text="—")
     if t.type == "table":
         if not any(cell.strip() for row in t.expected for cell in row):
             return CompareRow(**base, status="missing", reproduced_text="No reported cells to compare")
-        if out.table is None:
-            return CompareRow(**base, status="missing", reproduced_text="—")
+        if out is None or out.table is None:
+            return _absent_table(t, base, st, table_layout)
         cells, matched, total = _compare_table(t.expected, out.table, st, table_layout)
         flat = [c.status for row in cells for c in row]
         if st.rounding == "reported" and any(c.printed is not None and c.quantum != parse_printed(c.printed, c.comparator).quantum
@@ -366,6 +376,8 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
         text = f"{matched}/{total} numeric cells match" + (f"; {not_produced_text(absent, total + absent)}" if absent else "")
         return CompareRow(**base, status=status, reproduced_text=text, cells=cells, matched=matched, total=total,
                           not_produced=absent if table_layout is not None else None)
+    if out is None:
+        return CompareRow(**base, status="missing", reproduced_text="—")
     if out.value is None:
         return CompareRow(**base, status="missing", reproduced_text="—")
     if t.type == "categorical":
@@ -431,14 +443,35 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
 
 
 
-def _parse_output(raw: Any, targets: list[Target], plan=None, root: Path | None = None) -> tuple[list[str], list[str], ReproducedOutput | None]:
-    """Errors: the file doesn't have the required format; warnings: targets not covered, unknown ids, figure files
-    that aren't non-empty files in the package folder (checked only if ``root`` is given)."""
+INTERVAL_NOTE = ("\"interval\" is set only by the app, for a value Track A reads from a console or derives from rounded values; "
+                 "write the unrounded value without it. The value is compared as written")
+
+
+def declared_intervals(raw: Any) -> list[str]:
+    """Ids of the results in a raw outputs/results.json that declare an ``interval``."""
+    rows = raw.get("results") if isinstance(raw, dict) else None
+    return [str(r.get("id")) for r in rows if isinstance(r, dict) and r.get("interval") is not None] if isinstance(rows, list) else []
+
+
+def _parse_output(raw: Any, targets: list[Target], plan=None, root: Path | None = None,
+                  trusted_intervals: bool = False) -> tuple[list[str], list[str], ReproducedOutput | None]:
+    """Errors: the file doesn't have the required format, or declares an ``interval`` it may not (``trusted_intervals`` is
+    False: any file but the one Track A writes from its recorded extractions); warnings: targets not covered, unknown ids,
+    figure files that aren't non-empty files in the package folder (checked only if ``root`` is given). An interval that
+    isn't trusted is dropped, so the value is compared as written: a script can't widen its own precision."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    rows = raw.get("results") if isinstance(raw, dict) else None
+    if not trusted_intervals and isinstance(rows, list):
+        # dropped before validation, so a malformed interval can't discard the value it came with
+        for i, r in enumerate(rows):
+            if isinstance(r, dict) and r.get("interval") is not None:
+                errors.append(f"results[{i}] ({r.get('id')}): {INTERVAL_NOTE}")
+        raw = {**raw, "results": [{k: v for k, v in r.items() if k != "interval"} if isinstance(r, dict) else r for r in rows]}
     try:
         output = ReproducedOutput.model_validate(raw)
     except ValidationError as e:
-        return pydantic_errors(e), [], None
-    errors, warnings = [], []
+        return errors + pydantic_errors(e), [], None
     by_id = {t.id: t for t in targets}
     seen: set[str] = set()
     for i, r in enumerate(output.results):
@@ -473,20 +506,23 @@ def _parse_output(raw: Any, targets: list[Target], plan=None, root: Path | None 
 
 
 def check_output(raw: Any, targets: list[Target], plan=None, root: Path | None = None, *,
-                 table_layouts: dict[str, TableCellsSelector] | None = None) -> tuple[list[str], list[str], ReproducedOutput | None]:
-    """Run validation shares the comparison's handling of numeric cells, including mapped layouts."""
-    result, output = _evaluate(targets, raw, CompareSettings(), root, table_layouts, plan)
+                 table_layouts: dict[str, TableCellsSelector] | None = None,
+                 trusted_intervals: bool = False) -> tuple[list[str], list[str], ReproducedOutput | None]:
+    """Run validation shares the comparison's handling of numeric cells, including mapped layouts. ``trusted_intervals``
+    only for the results Track A writes from its recorded extractions, never for a recreation script's."""
+    result, output = _evaluate(targets, raw, CompareSettings(), root, table_layouts, plan, trusted_intervals)
     return result.output_errors, result.output_warnings, output
 
 
 def compare(targets: list[Target], raw_output: Any, st: CompareSettings, root: Path | None = None,
-            *, table_layouts: dict[str, TableCellsSelector] | None = None, plan=None) -> Comparison:
-    return _evaluate(targets, raw_output, st, root, table_layouts, plan)[0]
+            *, table_layouts: dict[str, TableCellsSelector] | None = None, plan=None, trusted_intervals: bool = False) -> Comparison:
+    return _evaluate(targets, raw_output, st, root, table_layouts, plan, trusted_intervals)[0]
 
 
 def _evaluate(targets: list[Target], raw_output: Any, st: CompareSettings, root: Path | None,
-              table_layouts: dict[str, TableCellsSelector] | None, plan) -> tuple[Comparison, ReproducedOutput | None]:
-    errors, warnings, output = _parse_output(raw_output, targets, plan, root)
+              table_layouts: dict[str, TableCellsSelector] | None, plan,
+              trusted_intervals: bool = False) -> tuple[Comparison, ReproducedOutput | None]:
+    errors, warnings, output = _parse_output(raw_output, targets, plan, root, trusted_intervals)
     results = output.results if output else []
     ids = [r.id for r in results]
     outs = {r.id: r for r in results if ids.count(r.id) == 1}  # duplicates are an output error, not a choice
@@ -502,7 +538,7 @@ def _evaluate(targets: list[Target], raw_output: Any, st: CompareSettings, root:
 
 
 def table_cell_counts(rows: Sequence[CompareRow]) -> TableCellCounts | None:
-    """Numeric cells over every table target that was compared cell by cell; None without table targets."""
+    """Numeric cells over every table target, those missing from the output included; None without table targets."""
     tables = [r for r in rows if r.type == "table"]
     if not tables:
         return None

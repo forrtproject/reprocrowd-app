@@ -2,6 +2,8 @@
 // opened from disk. Opening one switches the window to its numbered workflow (package.ts).
 import { ApiError, host, isBackendDown, JATS_ONLY, JatsAvailability, LibraryEntry, PilotRecord, UpdateInfo, Work, ZenodoRecord } from "./api";
 import { backendProblem } from "./backend";
+import { DateField, filterLib, LibFilter, LibSort, LIB_SORT_LABEL, LIB_SORTS, reportOutdated, sortLib, STAGE_ICON, STAGE_LABEL, STAGES, stageOf } from "./library-list";
+import { verdictBadge } from "./repro/original-code";
 import { brandHtml } from "./brand";
 import { llmButton } from "./llm";
 import { withProgress } from "./progress";
@@ -12,10 +14,10 @@ import type { DoclingStatus } from "./api";
 import sticker from "../../resources/hex-sticker.gif";
 
 const STEPS: [string, string][] = [
-  ["Choose an article", "Start from a DOI (fetches metadata and JATS XML from Europe PMC or PLOS) or a local PDF, DOCX, or Markdown file (stays local). Pick either Recreation or Original code."],
+  ["Choose an article", "Start from a DOI (fetches metadata and JATS XML from Europe PMC or PLOS) or a local PDF, DOCX, or Markdown file (published only with your declaration that you may share the results). Pick either Recreation or Original code."],
   ["Run the check", "Extract reported results, then either run the authors' scripts in an OS sandbox where available or rebuild the analysis with a coding agent, and compare outputs."],
-  ["Review the report", "Inspect every target, its provenance, and any caveats or repairs in report.html. The deposit carries your name and ORCID."],
-  ["Share the reproduction", "For published DOI papers, submit a public pilot on GitHub for feedback or deposit the signed reproduction package on Zenodo."],
+  ["Review the report", "Inspect every target, its provenance, and any caveats or repairs in report.html. Publishing on Zenodo names you, with your ORCID iD, as the responsible submitter."],
+  ["Share the reproduction", "Submit a public pilot on GitHub for feedback, or deposit the reproduction package on Zenodo. A paper from a local file needs your declaration first; GitHub pilots need its DOI."],
 ];
 
 export const openPackage = (id: string) => {
@@ -199,52 +201,73 @@ function bindExamples(body: HTMLElement) {
 
 // ---------- sort & filter the list ----------
 
-type LibSort = "newest" | "oldest" | "name-asc" | "name-desc";
-interface LibPrefs { sort: LibSort; query: string; hideMissing: boolean }
-const LIB_PREFS_KEY = "reprocrowd.lib.prefs"; // sort + hide-missing, kept across launches
-const LIB_QUERY_KEY = "reprocrowd.lib.query"; // filter text, kept only for this session (survives opening a package and coming back)
-const libSorts: LibSort[] = ["newest", "oldest", "name-asc", "name-desc"];
+interface LibPrefs extends LibFilter { sort: LibSort }
+const LIB_PREFS_KEY = "reprocrowd.lib.prefs"; // sort, status and hide-missing, kept across launches
+const LIB_QUERY_KEY = "reprocrowd.lib.query"; // filter text and dates, kept only for this session (survives opening a package and coming back)
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 const libPrefs = (): LibPrefs => {
-  const query = sessionStorage.getItem(LIB_QUERY_KEY) ?? "";
-  try {
-    const p = JSON.parse(localStorage.getItem(LIB_PREFS_KEY) ?? "{}");
-    return { sort: libSorts.includes(p.sort) ? p.sort : "newest", query, hideMissing: !!p.hideMissing };
-  } catch {
-    return { sort: "newest", query, hideMissing: false };
-  }
+  const read = (store: Storage, key: string) => {
+    try {
+      const v = JSON.parse(store.getItem(key) ?? "{}");
+      return v && typeof v === "object" ? v : {};
+    } catch {
+      return {};
+    }
+  };
+  const p = read(localStorage, LIB_PREFS_KEY);
+  // The session's filter: an object now; a plain string (the text alone) from before dates were added.
+  const raw = sessionStorage.getItem(LIB_QUERY_KEY) ?? "";
+  const s = raw.startsWith("{") ? read(sessionStorage, LIB_QUERY_KEY) : { query: raw };
+  return {
+    sort: LIB_SORTS.includes(p.sort) ? p.sort : "newest",
+    hideMissing: !!p.hideMissing,
+    stage: STAGES.includes(p.stage) ? p.stage : "",
+    query: typeof s.query === "string" ? s.query : "",
+    dateField: s.dateField === "run" ? "run" : "created",
+    from: DAY.test(s.from) ? s.from : "",
+    to: DAY.test(s.to) ? s.to : "",
+  };
 };
-const saveLibPrefs = ({ query, ...rest }: LibPrefs) => {
+const saveLibPrefs = ({ query, dateField, from, to, ...rest }: LibPrefs) => {
   localStorage.setItem(LIB_PREFS_KEY, JSON.stringify(rest));
-  sessionStorage.setItem(LIB_QUERY_KEY, query);
+  sessionStorage.setItem(LIB_QUERY_KEY, JSON.stringify({ query, dateField, from, to }));
 };
-const pkgName = (p: LibraryEntry) => p.title ?? p.path.split(/[\\/]/).pop() ?? p.id;
 
-function sortLib(list: LibraryEntry[], sort: LibSort): LibraryEntry[] {
-  switch (sort) {
-    case "oldest": return [...list]; // registration order (oldest first)
-    case "name-asc": return [...list].sort((a, b) => pkgName(a).localeCompare(pkgName(b)));
-    case "name-desc": return [...list].sort((a, b) => pkgName(b).localeCompare(pkgName(a)));
-    default: return [...list].reverse(); // newest first
-  }
-}
-
-function filterLib(list: LibraryEntry[], p: LibPrefs): LibraryEntry[] {
-  let out = p.hideMissing ? list.filter((x) => !x.missing) : list;
-  const q = p.query.trim().toLowerCase();
-  if (q) out = out.filter((x) => pkgName(x).toLowerCase().includes(q) || x.path.toLowerCase().includes(q));
-  return out;
-}
-
-const libSortLabels: Record<LibSort, string> = { newest: "Newest first", oldest: "Oldest first", "name-asc": "Name (A–Z)", "name-desc": "Name (Z–A)" };
+const opt = (v: string, label: string, on: boolean) => `<option value="${esc(v)}"${on ? " selected" : ""}>${esc(label)}</option>`;
 
 function libToolbar(p: LibPrefs): string {
+  const dated = !!(p.from || p.to);
   return `<div class="lib-toolbar">
     <label class="small">Sort
-      <select data-lib="sort">${libSorts.map((v) => `<option value="${v}"${p.sort === v ? " selected" : ""}>${libSortLabels[v]}</option>`).join("")}</select></label>
+      <select data-lib="sort">${LIB_SORTS.map((v) => opt(v, LIB_SORT_LABEL[v], p.sort === v)).join("")}</select></label>
+    <label class="small">Status
+      <select data-lib="stage" title="Where each reproduction stands, from what is recorded in its folder">${opt("", "All", !p.stage)}${STAGES.map((v) => opt(v, `${STAGE_ICON[v]} ${STAGE_LABEL[v]}`, p.stage === v)).join("")}</select></label>
     <input data-lib="query" type="search" placeholder="Filter by title or folder…" value="${esc(p.query)}" aria-label="Filter reproductions" />
+    <span class="lib-dates small" title="Reproductions never run have no last-run date and are left out while a last-run range is set">
+      <select data-lib="date-field" aria-label="Which date the range applies to">${opt("created", "Created", p.dateField === "created")}${opt("run", "Last run", p.dateField === "run")}</select>
+      <input data-lib="from" type="date" value="${esc(p.from)}" aria-label="From (inclusive)" /> – <input data-lib="to" type="date" value="${esc(p.to)}" aria-label="To (inclusive)" />
+      <button type="button" class="ghost small-btn" data-lib="clear-dates" ${dated ? "" : "hidden"}>Any date</button></span>
     <label class="small"><input data-lib="hide-missing" type="checkbox" ${p.hideMissing ? "checked" : ""} /> Hide missing folders</label>
   </div>`;
+}
+
+const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+const RUN_ENDED: Record<string, string> = { succeeded: "finished", failed: "failed", timeout: "timed out", cancelled: "cancelled", interrupted: "interrupted", running: "running since" };
+
+/** Where the package stands: its stage, and the recorded facts behind it. */
+function statusLine(p: LibraryEntry): string {
+  const a = p.activity;
+  const st = stageOf(a);
+  const badge = `<span class="badge stage st-${st}" title="${esc(STAGE_LABEL[st])}"><span aria-hidden="true">${STAGE_ICON[st]}</span> ${esc(STAGE_LABEL[st])}</span>`;
+  if (!a) return `<p class="small pkg-status">${badge}</p>`;
+  const run = a.last_run;
+  const facts = [
+    run ? `Last run ${RUN_ENDED[run.status] ?? run.status} ${day(run.at)}` : a.runs_unreadable ? "" : "Never run in ReproCrowd",
+    a.runs_unreadable ? `<span class="warn-inline" title="A job record in the package's jobs folder couldn't be read, so the last run may be newer than shown">some job records are unreadable</span>` : "",
+    a.verdict || a.compared?.total ? `${reportOutdated(a) ? `<span class="warn-inline" title="Regenerate the report to compare the latest run">report predates the last run:</span> ` : ""}${a.verdict ? verdictBadge(a.verdict) : `${a.compared!.matched} of ${a.compared!.total} targets match`}` : "",
+  ].filter(Boolean);
+  return `<p class="small pkg-status">${badge} <span class="muted">${facts.join(" · ")}</span></p>`;
 }
 
 function card(p: LibraryEntry) {
@@ -259,6 +282,7 @@ function card(p: LibraryEntry) {
     ${doi ? `<p class="small"><a href="#" data-doi="${esc(doi)}">doi:${esc(doi)}</a></p>` : `<p class="small muted">No DOI</p>`}
     <p class="small muted mono path" title="${esc(p.path)}">${esc(p.path)}</p>
     <p class="small">${trackBadge(p.track)} ${p.missing ? `<span class="warn-inline">Folder missing</span>` : esc(counts || "No files yet")}</p>
+    ${statusLine(p)}
     <p class="small deposit-line" data-dep-for="${esc(p.id)}"></p>
     <div class="actions">${p.missing ? "" : `<button class="btn-primary small-btn" data-open="${esc(p.id)}">Open</button><button data-reveal="${esc(p.id)}">Show folder</button>`}<button data-remove="${esc(p.id)}" title="Remove from the list (the files stay on disk)">Remove</button></div>
   </article>`;
@@ -267,7 +291,9 @@ function card(p: LibraryEntry) {
 function depositLine(ds: ZenodoDeposit[]) {
   const live = ds.filter((d) => d.status === "published" || d.status === "draft");
   if (!live.length) return "";
-  const d = live[live.length - 1];
+  // As the status badge ranks them: a record on zenodo.org first (published, then draft), else the latest on the sandbox.
+  const rank = (x: ZenodoDeposit) => (x.sandbox ? 1 : x.status === "published" ? 3 : 2);
+  const d = live.reduce((best, x) => (rank(x) >= rank(best) ? x : best));
   return `<span class="badge st-${d.status}">${d.status === "published" ? "On Zenodo" : "Zenodo draft"}</span>${d.sandbox ? ` <span class="badge sandbox">Sandbox</span>` : ""}${d.doi ? ` <code>${esc(d.doi)}</code>` : ""}`;
 }
 
@@ -293,7 +319,7 @@ async function render() {
     bindExamples(body);
     return;
   }
-  body.innerHTML = `<h2 class="section-title">Your reproductions</h2>${libToolbar(libPrefs())}<div id="lib-cards"></div>${examplesHtml(examples)}`;
+  body.innerHTML = `<h2 class="section-title">Your reproductions</h2>${libToolbar(libPrefs())}<p class="small muted lib-count" id="lib-count" role="status"></p><div id="lib-cards"></div>${examplesHtml(examples)}`;
   bindExamples(body);
   const wrap = $("#lib-cards", body);
   // Deposits are fetched once per list load; sorting/filtering only redraws the cards.
@@ -315,7 +341,10 @@ async function render() {
 function renderCards(wrap: HTMLElement, all: LibraryEntry[], deposits: Map<string, ZenodoDeposit[]>) {
   const prefs = libPrefs();
   const list = sortLib(filterLib(all, prefs), prefs.sort);
-  wrap.innerHTML = list.length ? `<div class="cards">${list.map(card).join("")}</div>` : `<p class="muted">No reproductions match your filter.</p>`;
+  // One live region that stays in place, so a changed count is announced.
+  const count = wrap.parentElement!.querySelector<HTMLElement>("#lib-count")!;
+  count.textContent = !list.length ? `No reproductions match your filter (${all.length} saved).` : list.length === all.length ? "" : `${list.length} of ${all.length} reproductions shown`;
+  wrap.innerHTML = list.length ? `<div class="cards">${list.map(card).join("")}</div>` : "";
   wrap.querySelectorAll<HTMLElement>("[data-dep-for]").forEach((el) => {
     const ds = deposits.get(el.dataset.depFor!);
     if (ds) el.innerHTML = depositLine(ds);
@@ -344,24 +373,37 @@ function renderCards(wrap: HTMLElement, all: LibraryEntry[], deposits: Map<strin
 }
 
 function bindLibToolbar(body: HTMLElement, redraw: () => void) {
-  const sel = body.querySelector<HTMLSelectElement>("[data-lib=sort]");
-  const q = body.querySelector<HTMLInputElement>("[data-lib=query]");
-  const hm = body.querySelector<HTMLInputElement>("[data-lib=hide-missing]");
-  if (!sel || !q || !hm) return;
-  sel.addEventListener("change", () => {
-    saveLibPrefs({ ...libPrefs(), sort: sel.value as LibSort });
+  const bar = body.querySelector<HTMLElement>(".lib-toolbar");
+  if (!bar) return;
+  const field = (name: string) => bar.querySelector<HTMLInputElement & HTMLSelectElement>(`[data-lib="${name}"]`)!;
+  const set = (change: Partial<LibPrefs>) => {
+    saveLibPrefs({ ...libPrefs(), ...change });
     redraw();
+  };
+  field("sort").addEventListener("change", (e) => set({ sort: (e.target as HTMLSelectElement).value as LibSort }));
+  field("stage").addEventListener("change", (e) => set({ stage: (e.target as HTMLSelectElement).value as LibPrefs["stage"] }));
+  field("date-field").addEventListener("change", (e) => set({ dateField: (e.target as HTMLSelectElement).value as DateField }));
+  // The date fields stay in place while they change (redrawing them would reset the segment being typed in).
+  const clear = field("clear-dates");
+  for (const k of ["from", "to"] as const)
+    field(k).addEventListener("change", (e) => {
+      set({ [k]: (e.target as HTMLInputElement).value });
+      clear.hidden = !(field("from").value || field("to").value);
+    });
+  clear.addEventListener("click", () => {
+    field("from").value = field("to").value = "";
+    clear.hidden = true;
+    set({ from: "", to: "" });
+    field("from").focus();
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const q = field("query");
   q.addEventListener("input", () => {
     saveLibPrefs({ ...libPrefs(), query: q.value });
     clearTimeout(timer);
     timer = setTimeout(redraw, 150);
   });
-  hm.addEventListener("change", () => {
-    saveLibPrefs({ ...libPrefs(), hideMissing: hm.checked });
-    redraw();
-  });
+  field("hide-missing").addEventListener("change", (e) => set({ hideMissing: (e.target as HTMLInputElement).checked }));
 }
 
 // ---------- a new reproduction ----------
@@ -611,7 +653,7 @@ function newFileDialog(initial?: { doi?: string; track?: PackageTrack }) {
   const dlg = modal("dlg-new", `<form method="dialog">
     <h3>New from file</h3>
     <p class="hint">Extract text from a local PDF, DOCX, or Markdown file (no JATS XML required).</p>
-    <p class="warn-soft small">Local-file reproductions stay on your computer: they can't be deposited on Zenodo or submitted as GitHub pilots. Adding a DOI still fetches bibliographic metadata from OpenAlex.</p>
+    <p class="hint small">Add the paper's DOI if it has one: it fetches the bibliographic metadata from OpenAlex, is checked against the file, and links a published reproduction to the paper. To publish the reproduction later (Zenodo, GitHub pilots), you declare that you may share its results; the paper file itself is never uploaded. If you use AI features, your provider may receive paper text and other project material.</p>
     <label>Paper file <span class="row"><input name="file" placeholder="paper.pdf, paper.docx, or paper.md" spellcheck="false" /><button type="button" id="nf-file">Choose…</button></span></label>
     <label>Paper DOI <span class="muted">(optional; auto-detected when present)</span> <span class="row"><input name="doi" placeholder="10.1371/journal.pbio.1002106 or https://doi.org/…" spellcheck="false" /><button type="button" id="nf-lookup">Look up</button></span></label>
     <p id="nf-doi-note" class="hint" hidden></p>

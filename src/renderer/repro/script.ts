@@ -110,7 +110,7 @@ export class ScriptStep implements Step {
         const choice = await choose(
           "Files were edited",
           `<p>${esc(e.message)}</p>${files.length ? `<ul>${files.map((f) => `<li><code>${esc(f)}</code></li>`).join("")}</ul>` : ""}
-           <p><b>Keep</b> leaves the edited files as they are and regenerates everything else (e.g. after targets changed). <b>Overwrite</b> replaces them with the template's placeholders; the edited versions stay in the package's git history.</p>`,
+           <p><b>Keep</b> leaves the edited files as they are and regenerates everything else (e.g. after targets changed). <b>Overwrite</b> replaces them with the template's placeholders. Copy any edits you want to keep first. They may be lost.</p>`,
           [["cancel", "Cancel"], ["overwrite", "Overwrite", "danger"], ["keep", "Keep edited files", "primary"]],
         );
         if (choice !== "keep" && choice !== "overwrite") return;
@@ -395,7 +395,7 @@ export class OriginalCodeStep implements Step {
     if (!suggested.length) return "";
     return `<section class="card">
       <h3>Suggested blockers</h3>
-      <p class="hint">The assistant suggests that these targets can't be checked. A suggestion changes no verdict: until you accept it, the targets stay unmapped. Accepting declares the blocker, which stops the targets it covers. Accepting or dismissing changes the configuration, so run the authors' code again afterwards.</p>
+      <p class="hint">The machine-generated verdict can count a suggestion of a blocker a person may declare, for an unmapped target, and only such a suggestion can be accepted. Accept it only if the blocker really prevents verification. An accepted blocker stops official checks for the targets it covers. After either decision, regenerate the report. Older runs may need repeating if marked stale.</p>
       ${suggested.map((b, i) => `<div class="map-row"><div>${blockersHtml([b])}</div><div class="actions">
         <button data-suggestion="${i}" data-action="accept" ${busy}>Accept…</button>
         <button data-suggestion="${i}" data-action="dismiss" ${busy}>Dismiss</button></div></div>`).join("")}
@@ -574,8 +574,8 @@ export class OriginalCodeStep implements Step {
   private async approve(patch: RepairPatch) {
     const composed = patch.composed_plan_fingerprint;
     if (!composed) return;
-    const reviewer = await reviewDecision(`Approve ${patch.output_changing ? "code correction" : "technical adaptation"} ${patch.id}`, patchDetails(patch),
-      [["approve", patch.output_changing ? "Approve code correction" : "Approve technical adaptation"]]);
+    const reviewer = await reviewDecision(`Approve ${patch.output_changing ? "change that may affect results" : "technical adaptation"} ${patch.id}`, patchDetails(patch),
+      [["approve", patch.output_changing ? "Approve change" : "Approve technical adaptation"]]);
     if (!reviewer) return;
     await this.w.busy("original-code", "Approving repair", () => pkg.approveRepair(patch.id, {
       expected_plan_fingerprint: patch.plan_fingerprint,
@@ -685,7 +685,7 @@ const PATCH_CATEGORY_LABELS: Record<string, string> = {
 
 function patchDetails(p: RepairPatch) {
   const cat = PATCH_CATEGORY_LABELS[p.category] ?? p.category.replaceAll("_", " ");
-  return `<p><code>${esc(p.target_file)}</code> · ${esc(cat)} · ${p.output_changing ? "Code correction (may change outputs)" : "Technical adaptation"}</p>
+  return `<p><code>${esc(p.target_file)}</code> · ${esc(cat)} · ${p.output_changing ? "Change that may affect results" : "Technical adaptation"}</p>
     <p>${esc(p.rationale)}</p>
     ${p.edits.map((e) => `<p class="small">Lines ${e.start_line}–${e.end_line}</p><pre class="code-view"><code>${
       esc([...e.expected_lines.map((line) => `- ${line}`), ...e.replacement_lines.map((line) => `+ ${line}`)].join("\n"))
@@ -699,7 +699,7 @@ function patchHtml(p: RepairPatch, disabled: string) {
     <summary><b>${esc(p.id)}</b> <code>${esc(p.target_file)}</code> <span class="badge">${esc(badge)}</span></summary>
     ${patchDetails(p)}
     ${p.attested_by ? `<p class="small">${autoApproved ? "Auto-approved technical adaptation" : `Reviewed by ${esc(p.attested_by)}`} · ${esc(when(p.attested_at))}</p>` : ""}
-    <div class="actions">${p.status === "proposed" ? `<button data-repair="${esc(p.id)}" data-action="approve" ${disabled || !p.composed_plan_fingerprint ? "disabled" : ""}>${p.output_changing ? "Approve code correction…" : "Approve technical adaptation…"}</button>` : ""}
+    <div class="actions">${p.status === "proposed" ? `<button data-repair="${esc(p.id)}" data-action="approve" ${disabled || !p.composed_plan_fingerprint ? "disabled" : ""}>${p.output_changing ? "Approve change…" : "Approve technical adaptation…"}</button>` : ""}
       <button data-repair="${esc(p.id)}" data-action="reject" ${disabled}>${p.status === "approved" ? "Withdraw approval" : "Reject"}</button></div>
     ${p.status === "proposed" && !p.composed_plan_fingerprint ? `<p class="hint">This proposal no longer applies to the current file and approved repairs.</p>` : ""}
   </details>`;

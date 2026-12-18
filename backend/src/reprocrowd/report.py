@@ -10,7 +10,7 @@ from typing import Any
 from jinja2 import Environment, PackageLoader, StrictUndefined
 from markupsafe import Markup, escape
 
-from . import descriptive, evidence, interpretation, jobs, licensing, lint, original_code, publication_archive, repairs, verdict
+from . import attempts, descriptive, evidence, interpretation, jobs, licensing, lint, original_code, publication_archive, repairs, verdict
 from .errors import conflict
 from .figures import listing as figure_listing
 from .package import Package, atomic_write
@@ -20,8 +20,9 @@ from .schemas.common import now
 from . import provenance
 from .extractions import Passages
 from .extractions import get as get_extraction
+from .schemas.attempts import BLINDING_LABELS, REVISION_BASIS_LABELS
 from .schemas.comparison import STATUS_LABEL, CompareSettings, Comparison
-from .compare import table_cell_counts
+from .compare import declared_intervals, table_cell_counts
 from .schemas.curation import Ref
 from .schemas.descriptive import (
     CODE_ONLY_KIND_LABEL,
@@ -296,13 +297,27 @@ def _withdrawal(pkg: Package, kind: str, shown: str) -> str | None:
     return _withdrawal_interpretation(pkg, shown) if kind == "interpretation" else _withdrawal_descriptive(pkg, shown)
 
 
+_PROMPT_LINK = re.compile(r"<!--rc:prompt-->(.*?)<!--/rc:prompt-->", re.S)
+
+
+def _without_prompt_link(html: str, reason: str) -> str:
+    """report.html whose "View prompt used" link says the prompt is unavailable (as _report_interpretation.html.j2 renders it)."""
+    notice = (f'<!--rc:prompt--><span class="warn">Prompt used: not available.</span> <span>{escape(reason[:1].upper() + reason[1:])}. '
+              "Regenerate the assessment to save its prompt again.</span><!--/rc:prompt-->")
+    return _PROMPT_LINK.sub(lambda m: notice if "<a " in m[1] else m[0], html)
+
+
 def served_html(pkg: Package) -> str:
     """report.html as served: any opt-in section (interpretive or descriptive) that was removed or no longer matches the
-    package is left out in this response."""
+    package is left out in this response, and the shown assessment's prompt link only stays while its saved prompt does."""
     html = pkg.path(REPORT).read_text(encoding="utf-8")
     for kind in ("interpretation", "descriptive"):
         if (shown := shown_block(html, kind)) and (why := _withdrawal(pkg, kind, shown)):
             html = strip_block(html, kind, why)
+    if shown_block(html, "interpretation") and (saved := interpretation.load(pkg)) is not None:
+        _, why = interpretation.saved_prompt(pkg, saved)
+        if why:
+            html = _without_prompt_link(html, why)
     return html
 
 
@@ -325,6 +340,18 @@ def reconcile(pkg: Package) -> None:
         log.exception("could not reconcile report.html with opt-in assessments")
 
 
+_ATTEMPTS_MARK = re.compile(r"<!--rc:attempts (\S+)-->")
+_CHANGE_LABELS = {"gained": "now matches", "lost": "stopped matching", "added": "added to the targets", "removed": "removed from the targets",
+                  "unchanged": "unchanged"}
+_RUN_LABELS = {"succeeded": "succeeded", "run_failed": "failed", "outputs_invalid": "invalid outputs", "no_run": "not run"}
+
+
+def shown_attempts(html: str) -> str | None:
+    """The attempts.json digest a report shows (None: it shows none)."""
+    m = _ATTEMPTS_MARK.search(html)
+    return None if m is None or m.group(1) == "none" else m.group(1)
+
+
 def _last_run(pkg: Package):
     return evidence.latest_run(pkg)
 
@@ -339,7 +366,8 @@ def write_report(pkg: Package, st: CompareSettings) -> dict[str, Any]:
 
 def _write_recreation(pkg: Package, st: CompareSettings) -> dict[str, Any]:
     tpl = current_template(pkg)
-    cmp = comparison(pkg, st)  # raises script_missing / results_missing
+    cmp = comparison(pkg, st, "report")  # raises script_missing / results_missing; freezes the first attempt before comparing
+    attempts.refilter(pkg)
     execution = evidence.write(pkg)
     targets = frozen_targets(pkg)
     plan = AnalysisPlan.model_validate(pkg.read_json("analysis_plan.json"))
@@ -355,7 +383,9 @@ def _write_recreation(pkg: Package, st: CompareSettings) -> dict[str, Any]:
     with pkg.edit() as m:
         _put_report(pkg, m, html)
         pkg.write_json(m, "comparison", COMPARISON, cmp, schema="comparison", meta=OtherMeta(kind="report", added_at=now()))
-    return _result(cmp, numeric, interp=interp, interp_stale=interp_stale)
+    out = _result(cmp, numeric, interp=interp, interp_stale=interp_stale)
+    out["attempts"] = attempts.summarize(pkg)
+    return out
 
 
 def _result(cmp: Comparison | None, numeric: list, *, interp: Interpretation | None = None, interp_stale: str | None = None,
@@ -390,10 +420,7 @@ def _write_original_code(pkg: Package, st: CompareSettings) -> dict[str, Any]:
     plan = AnalysisPlan(steps=[])
     if spec:
         plan = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec))
-    rows = [provenance.TargetNode(t.id, t.description, c.status, verdict.STATUS_LABEL[c.status]) for t, c in zip(targets, v.claims)]
-    original = {"spec": spec, "status_label": verdict.STATUS_LABEL, "package_label": verdict.PACKAGE_LABEL, "claims": {c.target_id: c for c in v.claims},
-                "rows": {r.target: r for r in cmp.rows} if cmp else {}, "strict_tables": verdict.strict_table_text(pkg, targets, spec),
-                "ports": [e for e in spec.entrypoints if e.ported_from and e.port_approved_by] if spec else []}
+    rows, original = _original_context(pkg, targets, spec, v, prov)
     numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
     interp, interp_stale = _interpretation_context(pkg, cmp, v)
     desc, desc_stale = _descriptive_context(pkg)
@@ -441,18 +468,17 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None, descr
         if paper:
             execution = execution.model_copy(update={"log_path": None})
         if v is not None:
-            desc, desc_stale = (None, None) if paper else ((descriptive_check, None) if descriptive_check is not None else _descriptive_context(pkg))
+            desc, desc_stale = (descriptive_check, None) if descriptive_check is not None else _descriptive_context(pkg)
+            if paper:  # the shareable ZIP's report: the current check only, without the paper's words, as the ZIP's descriptive.json
+                desc, desc_stale = (descriptive.for_export(desc) if desc is not None else None), None
             try:
                 spec = original_code.load_spec(pkg)
             except ValueError as e:
                 raise conflict("package_invalid", f"{original_code.FILE} can't be read: {e}")
             plan = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec)) if spec else AnalysisPlan(steps=[])
-            rows = [provenance.TargetNode(t.id, t.description, c.status, verdict.STATUS_LABEL[c.status]) for t, c in zip(targets, v.claims)]
-            original = {"spec": spec, "status_label": verdict.STATUS_LABEL, "package_label": verdict.PACKAGE_LABEL, "claims": {c.target_id: c for c in v.claims},
-                        "rows": {r.target: r for r in cmp.rows} if cmp else {}, "strict_tables": verdict.strict_table_text(pkg, targets, spec),
-                        "ports": [e for e in spec.entrypoints if e.ported_from and e.port_approved_by] if spec else []}
+            prov = _provisional_context(pkg)  # in the shareable ZIP's report too, labelled as machine-generated
+            rows, original = _original_context(pkg, targets, spec, v, prov)
             numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
-            prov = _provisional_context(pkg)  # in the shareable ZIP's report too, labelled as preliminary
             html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, reproduced=0, numeric=len(numeric),
                            verdict=v, provisional=prov, original=original, interpretation=interp, interpretation_stale=interp_stale, descriptive=desc,
                            descriptive_stale=desc_stale, paper=paper, exported=exported)
@@ -509,6 +535,18 @@ def _report_title(m, work: dict[str, Any], docs: dict[str, Any], pkg: Package | 
     if m.name and m.name.strip() and m.name.strip().lower() != "package":
         return m.name.strip()
     return "(untitled)"
+
+
+def _original_context(pkg: Package, targets: list, spec, v: PackageVerdict, prov: ProvisionalVerdict | None) -> tuple[list, dict[str, Any]]:
+    """The provenance diagram's target nodes and the Track A template's lookups, by the verdict the report leads with: the
+    machine-generated one while a model's work decides some result, else the certified one. Tables are compared as the verdict
+    compares them (reported rounding, no tolerance), not with the exploratory comparison's settings."""
+    shown = prov if prov is not None and prov.machine_confirmed else v
+    nodes = [provenance.TargetNode(t.id, t.description, c.status, verdict.STATUS_LABEL[c.status]) for t, c in zip(targets, shown.claims)]
+    strict = verdict.strict_table_rows(pkg, targets, spec)
+    return nodes, {"spec": spec, "status_label": verdict.STATUS_LABEL, "package_label": verdict.PACKAGE_LABEL, "provenance_label": verdict.PROVENANCE_LABEL,
+                   "strict_tables": strict, "strict_cells": table_cell_counts(list(strict.values())) if strict else None,
+                   "ports": [e for e in spec.entrypoints if e.ported_from and e.port_approved_by] if spec else []}
 
 
 def _provisional_context(pkg: Package) -> ProvisionalVerdict | None:
@@ -579,8 +617,11 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         passage_list = sorted(passage_list + [{"extraction": e, "id": i, "text": passages.text(r), "used_by": []} for (e, i), r in extra.items()],
                               key=lambda d: (d["extraction"], d["id"]))
     v = context.get("verdict")
+    prov = context.get("provisional")
+    # a report that rests on a model's unconfirmed work lists the machine verdict's claims; the certified ones are in verdict.json
+    shown = prov if prov is not None and prov.machine_confirmed else v
     checked, figure_claims, blocked_groups = [], [], {}
-    for c in v.claims if v is not None else []:
+    for c in shown.claims if shown is not None else []:
         if c.type == "figure":
             figure_claims.append(c)
         elif c.status == "unverifiable_blocked":
@@ -591,6 +632,11 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
     disclosure = repairs.disclosure(pkg, spec) if v is not None else {"patches": [], "ports": []}
     code_checks = lint.check_package(pkg)
     validation = validate_package(pkg, code_checks=code_checks)
+    attempts_file = attempts.load(pkg) if v is None else None
+    attempts_summary = attempts.summarize(pkg, attempts_file, {t.id: t.description for t in targets}) if attempts_file else None
+    first_jobs = [j for j in attempts_file.attempts[0].agent_jobs if j.status != "not_started"] if attempts_summary else []
+    attempts_blinding = next((j.blinding for j in first_jobs if j.blinding.status == attempts_file.attempts[0].blinding_status),
+                             first_jobs[-1].blinding if first_jobs else None)
     env = Environment(loader=PackageLoader("reprocrowd", "templates"), undefined=StrictUndefined, autoescape=True, trim_blocks=True, lstrip_blocks=True)
     env.filters.update(model_label=model_label, plain_reason=plain_reason, prose=prose, id_ranges=id_ranges, status_groups=status_groups, shortdate=shortdate, shorthash=shorthash, filesize=_filesize)
     return env.get_template("_report.html.j2").render(
@@ -602,9 +648,13 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         assistants=[j for j in jobs.list_jobs(pkg) if j.type == "original_code_assist"] if v is not None and not paper else [],
         inputs=m.by_kind("input"), extractions=m.by_kind("extraction"), fulltexts=m.by_kind("fulltext"), llm_runs=llm_runs,
         figures=figures, validation=validation, code_checks=code_checks, resources=sorted(inventory.resources, key=lambda r: r.path),
+        interpretation_prompt_problem=interpretation.saved_prompt(pkg, interp)[1] if interp is not None else None,
         interp_labels=_INTERP_LABELS, desc_labels=_DESC_LABELS, desc_dims=DIMENSION_ORDER,
-        css=Markup((Path(__file__).parent / "templates" / "_report.css").read_text(encoding="utf-8")), passage_list=passage_list, paper_export=paper, inventory=_inventory(inventory), checked_claims=checked, figure_claims=figure_claims,
-        blocked_groups=sorted(blocked_groups.items(), key=lambda kv: -len(kv[1])), disclosure=disclosure, **context)
+        css=Markup((Path(__file__).parent / "templates" / "_report.css").read_text(encoding="utf-8")), passage_list=passage_list,
+        passage_anchors={f"{d['extraction']}:{d['id']}" for d in passage_list}, paper_export=paper, inventory=_inventory(inventory), checked_claims=checked, figure_claims=figure_claims,
+        blocked_groups=sorted(blocked_groups.items(), key=lambda kv: -len(kv[1])), disclosure=disclosure,
+        attempts=attempts_summary, attempts_file=attempts_file, attempts_blinding=attempts_blinding, attempts_sha=evidence.digest(pkg, attempts.FILE),
+        blinding_labels=BLINDING_LABELS, basis_labels=REVISION_BASIS_LABELS, change_labels=_CHANGE_LABELS, run_labels=_RUN_LABELS, **context)
 
 
 def _inventory(m) -> list[dict[str, Any]]:
@@ -681,7 +731,7 @@ def require_archive_matches(pkg: Package) -> Path:
     recorded(pkg)
     interpretation.require_publishable(pkg)
     descriptive.require_current(pkg)
-    publication_archive.manifest(pkg, path)
+    publication_archive.require_comparison_matches(pkg, path, publication_archive.manifest(pkg, path))
     publication_archive.verify_bytes(pkg, path)
     return path
 
@@ -744,8 +794,20 @@ def recorded_comparison(pkg: Package) -> Comparison:
             raise conflict("report_stale", "scripts or inputs changed since the report; regenerate the report and archive")
     if saved.basis is None:
         raise conflict("report_stale", "this report predates recorded comparisons; regenerate the report and archive")
+    if pkg.load().reprocrowd.track != "original_code" and pkg.path(REPORT).is_file() and shown_attempts(pkg.path(REPORT).read_text(encoding="utf-8")) != evidence.digest(pkg, attempts.FILE):
+        raise conflict("report_stale", "the record of attempts changed since the report; regenerate the report and archive")
     if (saved.basis.results_sha256 != evidence.digest(pkg, RESULTS) or
             saved.basis.results_schema_sha256 != evidence.digest(pkg, "results_schema.json")):
         raise conflict("report_stale", "results or targets changed; regenerate the report and archive")
+    if min(int(p.rsplit("/", 1)[1]) for p in (saved.policy, saved.basis.policy) if p) < 8 and pkg.load().reprocrowd.track != "original_code" and _recreation_intervals(pkg):
+        # earlier policies let a recreation script's own interval upgrade a deviation to a match
+        raise conflict("report_stale", "the recorded comparison accepted an interval the recreation script declared; regenerate the report and archive")
     return saved
+
+
+def _recreation_intervals(pkg: Package) -> list[str]:
+    try:
+        return declared_intervals(pkg.read_json(RESULTS))
+    except (OSError, ValueError):
+        return []
 

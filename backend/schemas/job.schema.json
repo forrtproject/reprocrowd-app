@@ -121,6 +121,38 @@
         "summary": {
           "title": "Summary",
           "type": "string"
+        },
+        "invalid_runs": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "recreation: runs whose outputs/results.json was missing or failed validation; such runs are not compared (status failed)",
+          "title": "Invalid Runs"
+        },
+        "run1_output_errors": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "recreation: outputs/results.json problems of run 1, checked before run 2 replaced its outputs; run 2's are the result's output_errors (or, with no file, results_file false)",
+          "title": "Run1 Output Errors"
         }
       },
       "required": [
@@ -326,8 +358,10 @@
               "enum": [
                 "unmodified_author_code",
                 "technical_adaptation",
-                "code_correction",
-                "translated"
+                "approved_change",
+                "translated",
+                "translated_with_approved_change",
+                "code_correction"
               ],
               "type": "string"
             },
@@ -336,6 +370,7 @@
             }
           ],
           "default": null,
+          "description": "the entrypoint's provenance, ProvenanceClass of the verdict; code_correction: approved_change, as runs recorded it before reprocrowd-verdict/2",
           "title": "Provenance"
         },
         "applied_patch_ids": {
@@ -538,7 +573,7 @@
           "type": "array"
         },
         "rejected": {
-          "description": "proposals and settings that didn't pass the server's checks, and why",
+          "description": "proposals and settings that weren't admitted, and why: those that failed the server's checks, removals only a person may make (a stored mapping left out, or the entrypoint it reads), which keep the stored version, and confirmations cleared because the agent changed the script a mapping reads",
           "items": {
             "type": "string"
           },

@@ -71,9 +71,13 @@ def load_prompt(name: str) -> str:
 def render(template: str, values: dict[str, str], required: tuple[str, ...] = ()) -> str:
     """Fill $placeholders. Required placeholders missing from a custom template are appended as sections,
     so the model always gets the material it must work on."""
-    text = Template(template).safe_substitute(values)
+    prompt = Template(template)
+    text = prompt.safe_substitute(values)
+    identifiers = prompt.get_identifiers()
+    if values.get("instructions", "").strip() and "instructions" not in identifiers:
+        text += "\n" + values["instructions"]
     for key in required:
-        if f"${key}" not in template and "${" + key + "}" not in template:
+        if key not in identifiers:
             text += f"\n\n## {key}\n\n{values[key]}"
     return text
 

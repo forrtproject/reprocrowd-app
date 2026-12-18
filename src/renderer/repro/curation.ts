@@ -33,6 +33,10 @@ export class CurationStep implements Step {
   private doc?: Document;
   /** Passages marked in the reader view (sentence, figure and table ids), for the next new item or LLM run. */
   private marked = new Set<string>();
+  /** The reader view's active card, kept across redraws so an edit doesn't lose your place. */
+  private activeCard: string | null = null;
+  private headSize?: ResizeObserver;
+  private view?: AlignedView;
 
   constructor(private w: Wizard, private kind: Kind) {
     this.title = kind === "targets" ? "Targets" : "Analysis plan";
@@ -187,6 +191,10 @@ export class CurationStep implements Step {
   }
 
   draw(body: HTMLElement) {
+    this.headSize?.disconnect(); // both set again by the reader view
+    this.headSize = undefined;
+    this.view?.destroy();
+    this.view = undefined;
     if (!this.file) return;
     const { manual, runs } = this.rows();
     const ncol = this.head().length + 3;
@@ -216,7 +224,7 @@ export class CurationStep implements Step {
         <button id="rp-add">+ Add ${NOUN[this.kind]}…</button>
         <button id="rp-llm" class="primary" ${generating || !sources.length ? "disabled" : ""}>${generating ? "Generating…" : "Generate with LLM…"}</button></div>
       <p class="hint">${isT ? "The reported results to check against the paper." : this.w.originalCode ? "Not used by the original-code verdict: the authors' scripts are configured in step 4 and run in step 6." : "Analysis steps from the paper, linked to inputs (step 1) and targets (step 2). Load and results-writing steps are added automatically when you create the master script."}
-        ${view === "reader" ? `Each ${NOUN[this.kind]} sits next to the passage it comes from. Click sentences, figures or tables to mark them, then add a ${NOUN[this.kind]} or let the LLM read just those.` : "Rows from an LLM run are grouped under it."} Your changes to LLM entries are stored on top of the LLM's version and can be restored. Unticked ${NOUN[this.kind]}s are not used.</p>
+        ${view === "reader" ? `Each ${NOUN[this.kind]} sits next to the passage it comes from. Click sentences, figures or tables to mark them, then add a ${NOUN[this.kind]} or let the LLM read just those. Click a card, or step through them with Prev/Next or the j and k keys, to line it up with its passage.` : "Rows from an LLM run are grouped under it."} Your changes to LLM entries are stored on top of the LLM's version and can be restored. Unticked ${NOUN[this.kind]}s are not used.</p>
       <datalist id="rp-input-names">${this.inputs.map((i) => `<option value="${esc(i.name)}">${esc(i.path)}</option>`).join("")}</datalist>
       ${view === "reader" ? `<div class="al-host"></div>` : `<table class="tbl-list rp-items"><thead><tr><th>Use</th><th>ID</th>${this.head().map((h) => `<th>${h}</th>`).join("")}<th></th></tr></thead>
         <tbody>${tbody || `<tr><td colspan="${ncol}" class="muted">No ${NOUN[this.kind]}s yet. Generate them with the LLM or add them by hand.</td></tr>`}</tbody></table>`}
@@ -276,13 +284,25 @@ export class CurationStep implements Step {
       anchors: r.value.refs.filter((x) => x.extraction === jats).map((x) => x.id),
       html: this.cardHtml(r),
       cls: [r.entry?.disabled || r.run?.disabled ? "off" : "", r.manual ? "manual" : ""].join(" "),
+      label: [r.value.id, this.kind === "targets" ? (r.value as Target).type : (r.value as Action).kind, r.entry?.disabled || r.run?.disabled ? "not used" : ""].filter(Boolean).join(", "),
     }));
     const noun = NOUN[this.kind];
-    new AlignedView(host, {
+    // The card list's Prev/Next bar sticks just below the step's sticky header, whose height changes when it wraps.
+    const head = host.closest(".cur-reader")?.querySelector<HTMLElement>(":scope > .card-head");
+    this.headSize = head
+      ? new ResizeObserver(() => {
+          if (!head.isConnected) return this.headSize?.disconnect(); // another step replaced it
+          (head.parentElement as HTMLElement).style.setProperty("--al-nav-top", `${Math.max(0, head.offsetHeight - 10)}px`);
+        })
+      : undefined;
+    if (head) this.headSize!.observe(head);
+    this.view = new AlignedView(host, {
       doc: this.doc,
       meta: this.w.app.meta(),
       items,
       marked: this.marked,
+      active: this.activeCard,
+      onActive: (id) => (this.activeCard = id),
       unlinkedLabel: `Not linked to a passage of the text`,
       onMark: () => {},
       barHtml: (n) => `<span><b>${n}</b> marked</span><span class="spacer"></span>
@@ -602,7 +622,7 @@ export class CurationStep implements Step {
         <p class="hint">Command (configured in the backend): <code class="argv"></code></p><p class="hint availability"></p>
         <div class="form-row"><button type="button" class="show-prompt">Show prompt</button></div>
         <label>Extra instructions <textarea name="instructions" rows="4" placeholder="optional, e.g. only the main analyses"></textarea></label>
-        <p class="hint">The backend builds the prompt from its template, the marked text with ids, and the JSON Schema of the answer. The full prompt and the raw answer are kept with the run (Call details).</p>
+        <p class="hint">The selected provider receives the prompt, including paper text and source IDs. Check <b>Show prompt</b> before sending. You can review the prompt and answer later in Call details.</p>
       </section></div>
       <menu><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Generate</button></menu></form>`);
     const form = dlg.querySelector("form")!;

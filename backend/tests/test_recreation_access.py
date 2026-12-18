@@ -330,3 +330,163 @@ for path in [Path(__file__).with_name("private.txt"), Path("jobs/private.txt")]:
     raise AssertionError(path)
 """)
         subprocess.run(access.wrap([sys.executable, str(adapter)]), cwd=root, check=True)
+
+
+MAC_PYTHONS = ["/usr/bin/python3", "/Library/Developer/CommandLineTools/usr/bin/python3", "/opt/homebrew/bin/python3",
+               "/usr/local/bin/python3"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="requires live macOS Seatbelt")
+@pytest.mark.parametrize("launcher", MAC_PYTHONS)
+def test_macos_python_launchers_run_confined(tmp_path, launcher):
+    """#177: the xcrun stub, the Command Line Tools' Python and a standalone one all run in the Track B sandbox, print to a
+    job log under the hidden jobs/ folder, start python3 by name, and still can't read inputs or the home folder."""
+    from pathlib import Path
+    import subprocess
+    from reprocrowd import run
+    from reprocrowd.recreation import Access
+
+    if not os.path.isfile(launcher) or (run._xcrun_shim(launcher) and not run._developer_tools()):
+        pytest.skip(f"{launcher} is not installed here")
+    if not sandbox.probe_sandbox().available:
+        pytest.skip("no OS sandbox on this machine")
+    argv, prefixes = run.python_runtime([launcher])
+    assert not run._xcrun_shim(argv[0]) and prefixes  # the stub is replaced by the interpreter it starts
+    root = (tmp_path / "pkg").resolve()
+    hidden = [root / name for name in ("inputs", ".git", "archive", "jobs", "llm-calls")]
+    for p in hidden:
+        p.mkdir(parents=True)
+    (root / "inputs/secret.R").write_text("original analysis")
+    scratch = (tmp_path / "scratch").resolve()
+    scratch.mkdir()
+    home_secret = Path.home() / f".reprocrowd-test-{os.getpid()}"
+    log = root / "jobs/stdout.log"
+    code = f"""
+import sys
+from pathlib import Path
+print("out"); print("err", file=sys.stderr)
+for p in ({str(root / 'inputs/secret.R')!r}, {str(home_secret)!r}, {str(log)!r}):  # its own log too: only stat is allowed
+    try:
+        Path(p).read_text()
+    except OSError:
+        continue
+    raise SystemExit("readable: " + p)
+import subprocess
+nested = subprocess.run(["python3", "-c", "print('nested')"], capture_output=True, text=True)
+assert nested.returncode == 0 and nested.stdout.strip() == "nested", nested.stderr
+Path("results.txt").write_text("ok")
+"""
+    wrapped = Access("macos_sandbox_exec", [], hidden).wrap([*argv, "-c", code], scratch=scratch, libraries=tuple(prefixes),
+                                                           logs=(log,))
+    try:
+        home_secret.write_text("private")
+        with log.open("wb") as out:
+            r = subprocess.run(wrapped, cwd=root, stdout=out, stderr=subprocess.STDOUT, timeout=60,
+                               env={"PATH": run.interpreter_first("/usr/bin:/bin", argv[0]), "HOME": str(scratch), "TMPDIR": str(scratch)})
+    finally:
+        home_secret.unlink(missing_ok=True)
+    assert r.returncode == 0, log.read_text()
+    assert sorted(log.read_text().split()) == ["err", "out"] and (root / "results.txt").read_text() == "ok"
+
+
+def test_python_shim_without_developer_tools_is_skipped(monkeypatch, tmp_path):
+    """Without the Command Line Tools, /usr/bin/python3 opens an installer dialog: look further along the PATH instead."""
+    from reprocrowd import run
+
+    other = tmp_path / "bin"
+    other.mkdir()
+    (other / "python3").write_text("#!/bin/sh\n")
+    (other / "python3").chmod(0o755)
+    monkeypatch.setattr(run.sys, "platform", "darwin")
+    monkeypatch.setattr(run, "_developer_tools", lambda: False)
+    monkeypatch.setattr(run, "python_runtime", lambda argv: (argv, []))
+    monkeypatch.setattr(run.jobs, "job_env", lambda **_: {"PATH": os.pathsep.join(["/usr/bin", str(other)])})
+    monkeypatch.setattr(run.shutil, "which", lambda prog, path=None: next(
+        (str(p) for d in (path or "").split(os.pathsep) if (p := __import__("pathlib").Path(d) / prog).name == "python3"
+         and (d == "/usr/bin" or p.exists())), None))
+    assert run.find_program("python3") == [str(other / "python3")]
+
+
+def test_a_failed_probe_is_not_remembered_and_home_is_never_granted(monkeypatch, tmp_path):
+    """A launcher that fails once (a licence not yet accepted) is asked again; a prefix holding the home folder isn't granted."""
+    from pathlib import Path
+    from types import SimpleNamespace
+    from reprocrowd import run
+
+    launcher = tmp_path / "python3"
+    launcher.write_text("")
+    exe = tmp_path / "bin/python3"
+    exe.parent.mkdir()
+    exe.write_text("")
+    answers = [SimpleNamespace(returncode=69, stdout=""), SimpleNamespace(returncode=0, stdout=json.dumps([str(exe)])),  # no prefixes
+               SimpleNamespace(returncode=0, stdout=json.dumps([str(exe), str(tmp_path), str(Path.home().parent)]))]
+    monkeypatch.setattr(run.subprocess, "run", lambda *a, **k: answers.pop(0))
+    run._cached_python_info.cache_clear()
+    assert run.python_runtime([str(launcher)]) == ([str(launcher)], [])
+    assert run.python_runtime([str(launcher)]) == ([str(launcher)], [])  # an answer without prefixes is no answer
+    argv, paths = run.python_runtime([str(launcher)])
+    # Windows keeps the launcher (a Store alias); the folder above home is never granted.
+    assert argv == ([str(launcher)] if os.name == "nt" else [str(exe)]) and paths == [tmp_path] and not answers
+    assert run.interpreter_first("/usr/bin", "python3") == "/usr/bin"  # a bare name never puts the working folder first
+    exe.unlink()  # the interpreter it started is gone: asked again, not remembered
+    answers.append(SimpleNamespace(returncode=0, stdout=json.dumps([str(launcher), str(tmp_path), str(tmp_path)])))
+    run.python_runtime([str(launcher)])
+    assert not answers
+    run._cached_python_info.cache_clear()
+
+
+def test_a_python_3_9_venv_grants_its_own_folder(monkeypatch, tmp_path):
+    """Before 3.11, sys.prefix under -S is the base: the venv's folder is found from pyvenv.cfg beside the interpreter."""
+    from reprocrowd import run
+
+    venv, base = tmp_path / "venv", tmp_path / "base"
+    (venv / "bin").mkdir(parents=True)
+    base.mkdir()
+    (venv / "pyvenv.cfg").write_text("home = x\n")
+    (venv / "bin/python3").write_text("")
+    monkeypatch.setattr(run, "_python_info", lambda argv, stamp: (str(venv / "bin/python3"), (str(base), str(base))))
+    assert run.python_runtime([str(venv / "bin/python3")])[1] == [base, venv]
+
+
+def test_a_virtual_environment_keeps_its_own_site_packages(tmp_path):
+    """The probe runs with -S, so a venv reports its base prefix; the venv's folder is granted as well."""
+    import subprocess
+    from pathlib import Path
+    from reprocrowd import run
+
+    venv = tmp_path / "venv"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True, timeout=120)
+    python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    _, paths = run.python_runtime([str(python)])
+    assert venv.resolve() in {p.resolve() for p in paths}
+    assert Path(sys.base_prefix).resolve() in {p.resolve() for p in paths}
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="requires live macOS Seatbelt")
+def test_a_virtual_environment_is_importable_when_confined(tmp_path):
+    """Confined reads are limited to granted folders, so the venv's own site-packages must be among them."""
+    import subprocess
+    from pathlib import Path
+    from reprocrowd import run
+    from reprocrowd.recreation import Access
+
+    if not sandbox.probe_sandbox().available:
+        pytest.skip("no OS sandbox on this machine")
+    venv = (tmp_path / "venv").resolve()
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True, timeout=120)
+    python = venv / "bin/python"
+    site = Path(subprocess.run([str(python), "-c", "import site; print(site.getsitepackages()[0])"], capture_output=True,
+                               text=True, check=True).stdout.strip())
+    (site / "rc_venv_probe.py").write_text("VALUE = 7\n")
+    argv, prefixes = run.python_runtime([str(python)])
+    root = (tmp_path / "pkg").resolve()
+    hidden = [root / name for name in ("inputs", ".git", "archive", "jobs", "llm-calls")]
+    for p in hidden:
+        p.mkdir(parents=True)
+    scratch = (tmp_path / "scratch").resolve()
+    scratch.mkdir()
+    wrapped = Access("macos_sandbox_exec", [], hidden).wrap([*argv, "-c", "import rc_venv_probe; print(rc_venv_probe.VALUE)"],
+                                                           scratch=scratch, libraries=tuple(prefixes))
+    r = subprocess.run(wrapped, cwd=root, capture_output=True, text=True, timeout=60,
+                       env={"PATH": "/usr/bin:/bin", "HOME": str(scratch), "TMPDIR": str(scratch)})
+    assert (r.returncode, r.stdout.strip()) == (0, "7"), r.stderr

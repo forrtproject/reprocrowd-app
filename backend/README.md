@@ -16,17 +16,25 @@ cp config.example.toml ~/.config/reprocrowd/config.toml   # optional: LLM profil
 uv run rc serve                                            # http://127.0.0.1:8770/docs
 ```
 
-In another terminal:
+In another terminal with the same environment activated, the commands below illustrate individual steps.
+AI commands can send paper text or other project material to the configured provider. Check permission
+before using them. Review the report and ZIP before any submission. A locally added paper file prevents
+Zenodo and GitHub pilot submission even if the package has a DOI. For those routes, use the full text
+retrieved for the DOI and skip the local paper example. The optional package database has a separate
+submission path. The standalone service defaults to production Zenodo unless configured otherwise.
+Use `--sandbox` for tests.
 
 ```sh
 rc package create ~/papers/phacking --id 10.1371/journal.pbio.1002106 --fetch
-rc fulltext add phacking ~/Downloads/paper.pdf
+rc fulltext add phacking ~/Downloads/paper.pdf   # optional local paper, see sharing limits above
 rc fulltext candidates phacking                  # URLs found through OpenAlex / Europe PMC
 rc fulltext fetch phacking c-6226b070            # download one (integrity-checked)
 rc fulltext convert phacking ft-paper-pdf --converter grobid   # PDF → TEI (or docling → Docling JSON)
+rc fulltext add phacking ~/Downloads/S1_Text.pdf --role supplement   # article, supplement, codebook, preregistration, other (same sharing limits)
+rc fulltext role phacking ft-paper-pdf article   # change it later (conversions follow); none clears it
 rc extract parse phacking ft-europepmc-jats      # → ex-europepmc-jats (common document schema)
 rc extract show phacking ex-europepmc-jats --outline
-rc extract reconcile phacking ft-europepmc-jats ft-paper-pdf --profile claude
+rc extract reconcile phacking ft-europepmc-jats ft-paper-pdf --profile claude   # only with both sources
 rc input add phacking ~/Downloads/replication.zip
 rc target generate phacking ex-europepmc-jats --section sec6
 rc target add phacking -f type=number -f description="Mean RT" -f expected=512.4 --ref ex-europepmc-jats:sec3.p1.s2
@@ -45,7 +53,7 @@ rc figures phacking                              # original figures: as publishe
 rc report phacking --open                        # report.html with provenance of every target
 rc interpret run phacking                        # optional LLM-assisted interpretive assessment
 rc archive phacking --download phacking.zip      # shareable ZIP with passage hashes and an annotated PDF when available and licensed
-rc pilot submit phacking                         # submit a public GitHub pilot
+rc pilot preview phacking                        # preview only. Use rc pilot submit for a public GitHub pilot
 rc submit phacking                               # upload to the package database; confirm in the browser
 REPROCROWD_ZENODO_TOKEN=… rc zenodo deposit phacking --sandbox --creator "Doe, Jane"   # or: a draft on Zenodo
 rc validate phacking                             # validate package integrity, schemas, and references
@@ -83,6 +91,26 @@ configured author scripts twice and writes the report and verdict. Interpretatio
 To use the same commands from an agent, copy or link the
 [reprocrowd skill folder](../.agents/skills/reprocrowd/) into your agent's skills folder.
 See the [workflow contract](../docs/contracts.md#automated-workflow).
+
+### One paper, both tracks
+
+A paper folder holds a paper's Track A and Track B packages side by side, so that one command runs every check, also
+over many papers:
+
+```sh
+rc paper create papers/smith-2020 --id 10.1234/abcd          # paper.json + original_code/ (Track A) + recreation/ (Track B)
+rc paper fulltext papers/smith-2020 smith-2020.jats.xml      # into both packages, parsed in both (a PDF: --convert docling)
+rc paper input papers/smith-2020 data.csv                    # into both packages
+rc paper input papers/smith-2020 code/ --role code           # Track A only
+rc original-code discover smith-2020-original-code           # set up Track A as usual (rc original-code …)
+rc paper run papers/* --allow-execution --descriptive        # Track A, Track B, descriptive check; one JSON entry per paper
+rc paper show papers/smith-2020                              # both packages, and whether each recorded result is current
+```
+
+`rc paper run` skips a track whose result is current, and resumes a paused pass. It exits 0 when everything is
+completed or current, 3 when something paused, and 1 when something failed. Track B in a paper folder needs the OS sandbox
+(macOS or Linux); without it, as on Windows, it pauses with `isolation_unavailable`.
+See the [paper folder contract](../docs/contracts.md#one-paper-both-tracks-paper-folders).
 
 `rc --help` lists all commands. `REPROCROWD_URL` and `REPROCROWD_TOKEN` point the client at another service; with a service on
 another machine, `rc fulltext add … --upload` and `rc input add … --upload` send the file's content.

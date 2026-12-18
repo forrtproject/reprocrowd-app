@@ -21,9 +21,9 @@ export type Origin =
   | { type: "url"; url: string; candidate: string; label: string }
   | { type: "conversion"; source: string; converter: string; detail: string }
   | { type: "upload"; filename: string }
-  | { type: "fetched"; url: string; repo: string; id: string; label: string };
+  | { type: "fetched"; url: string; repo: string; id: string; label: string; path?: string | null; commit?: string | null; ref?: string | null; subtree?: string | null };
 export type ResourceMeta =
-  | { kind: "fulltext"; added_at: string; flavor: "pdf" | "tei" | "jats" | "docling" | "docx" | "md"; origin: Origin; check: CheckResult }
+  | { kind: "fulltext"; added_at: string; flavor: "pdf" | "tei" | "jats" | "docling" | "docx" | "md"; origin: Origin; check: CheckResult; document_role?: DocumentRole | null }
   | { kind: "extraction"; added_at: string; method: "parse" | "reconcile"; fulltexts: string[]; llm_call?: string | null }
   | { kind: "input"; added_at: string; role: Role; note: string; used: boolean; archive?: string | null; origin: Origin }
   | { kind: "script"; added_at: string; template: string; generated_hash: string }
@@ -41,14 +41,31 @@ export interface Resource {
 }
 export type Role = "data" | "code" | "other";
 export const ROLES: Role[] = ["data", "code", "other"];
+/** What a full text is (#130); null or absent when not stated. */
+export type DocumentRole = "article" | "supplement" | "codebook" | "preregistration" | "other";
 
-export interface AcquireLink { repo: string; id: string; kind: string; label: string; url: string }
+/** A detected link. `source` tells links to different branches or folders of one repository apart; git links carry the
+ *  ref, subtree and commit they resolved to, and after a fetch the names of the resources they added or found present. */
+export interface AcquireLink {
+  repo: string; id: string; source: string; kind: string; label: string; url: string; tree?: string;
+  ref?: string | null; subtree?: string | null; commit?: string; added?: string[]; existing?: string[];
+}
 /** A link whose repository couldn't be read (no `file`), or one file of it that couldn't be downloaded. */
-export interface AcquireFailure { repo: string; id: string; url: string; code: string; error: string; file?: string; file_url?: string }
-/** One file of a detected link; `present`: fetched before (same record and download URL), so a fetch skips it. */
-export interface AcquireFile { repo: string; id: string; path: string; name: string; size: number; key: string; download_url: string; present?: boolean }
-/** What an acquire would download (`size` 0: unknown); `limit_bytes` is the download limit, per link. */
-export interface AcquirePreview { links: AcquireLink[]; files: AcquireFile[]; total_bytes: number; present_bytes?: number; limit_bytes: number; failures: AcquireFailure[] }
+export interface AcquireFailure { repo: string; id: string; source: string; url: string; code: string; error: string; file?: string; file_url?: string }
+/** One file of a detected link; `present`: fetched before (same record and download URL), so a fetch skips it;
+ *  `duplicate_of`: the same download listed under an earlier link; `saved_as`/`conflict`: the package path it would get,
+ *  and the file in the package already holding its plain name. */
+export interface AcquireFile {
+  repo: string; id: string; source: string; path: string; name: string; size: number | null; key: string; download_url: string; present?: boolean;
+  commit?: string | null; saved_as?: string; conflict?: string; duplicate_of?: string;
+}
+/** What an acquire would download (`size` null: unknown); `limit_bytes` is the download limit, per link; downloads above
+ *  `warn_bytes` (0: none) are flagged; `taken`: the paths already used in inputs/ (a file's `saved_as` assumes every file
+ *  is chosen). */
+export interface AcquirePreview {
+  links: AcquireLink[]; files: AcquireFile[]; total_bytes: number; present_bytes?: number; unknown_size?: number;
+  limit_bytes: number; warn_bytes?: number; failures: AcquireFailure[]; taken?: string[];
+}
 export interface AcquireResult { links: AcquireLink[]; resources: Resource[]; existing: Resource[]; failures: AcquireFailure[] }
 
 export interface Identifier { scheme: string; value: string }
@@ -64,6 +81,19 @@ export interface PackageSummary {
   resources: Record<string, number>;
   metadata_error?: string;
   text_notes?: string[];
+  /** In the package list only: where the package stands, from what is recorded (null: not recorded). */
+  activity?: PackageActivity | null;
+}
+
+export interface PackageActivity {
+  created_at: string;
+  last_run: { status: JobStatus; at: string } | null;
+  /** Some job records couldn't be read: a later run may be missing from last_run. */
+  runs_unreadable?: boolean;
+  compared: { matched: number; total: number } | null;
+  verdict: PackageStatus | null;
+  report_at: string | null;
+  deposit: { status: "draft" | "published"; sandbox: boolean } | null;
 }
 
 export interface Ref { extraction: string; id: string }
@@ -113,6 +143,8 @@ export interface LlmCall {
   exit_code: number | null;
 }
 /** What a call would send (POST …:preview); nothing was run. */
+/** GET …/interpretation/prompt: the prompt saved with the stored assessment's own LLM call. */
+export interface InterpretationPrompt { call_id: string; path: string; template: "default" | "custom"; instructions: string; profile: string; model: string; effort: string; argv: string[]; started_at: string; prompt: string }
 export interface PromptPreview { available: boolean; output_protocol: string; exec_restriction: "tool_allowlist" | "cli_settings" | "unsupported" | "not_applicable"; timeout_s: number; structured_output: boolean; prompt: string; argv: string[]; profile: string; model: string; effort: string; output_schema?: string | null; env?: Record<string, string> }
 export interface LlmEntry<T> { base: T; edit?: Partial<T> | null; disabled?: boolean }
 export interface LlmRun<T> {
@@ -150,6 +182,8 @@ export interface DeterminismCheck {
   run2_results_sha256?: string | null;
   differences: DeterminismDiff[];
   summary: string;
+  invalid_runs?: number[] | null;
+  run1_output_errors?: string[] | null;
 }
 export interface RunIsolation {
   network_denied_by: "namespace" | "sandbox" | "proxy";
@@ -279,7 +313,7 @@ export interface CompareRow {
 }
 export interface CompareSettings { rounding: "reported" | number; threshold: number }
 export interface ComparisonBasis { results_sha256: string; results_schema_sha256: string; created_at: string; policy: ComparePolicy }
-export type ComparePolicy = "reprocrowd-compare/7" | "reprocrowd-compare/6" | "reprocrowd-compare/5" | "reprocrowd-compare/4" | "reprocrowd-compare/3" | "reprocrowd-compare/2";
+export type ComparePolicy = "reprocrowd-compare/8" | "reprocrowd-compare/7" | "reprocrowd-compare/6" | "reprocrowd-compare/5" | "reprocrowd-compare/4" | "reprocrowd-compare/3" | "reprocrowd-compare/2";
 export interface Comparison { policy: ComparePolicy | null; rounding_mode: "either_direction_at_ties" | "half_even_exact_binary" | null; basis?: ComparisonBasis | null; settings: CompareSettings; summary: Record<string, number>; table_cells?: TableCellCounts | null; rows: CompareRow[]; output_errors: string[]; output_warnings: string[] }
 
 export interface FileEntry { path: string; size: number; modified: number; resource: string | null; kind: string | null }
@@ -304,6 +338,76 @@ export interface ReportResult {
   interpretation_stale?: boolean;
   descriptive?: string | null;
   descriptive_stale?: boolean;
+  /** Recreation: the first attempt and the informed revisions (attempts.json). */
+  attempts?: AttemptsSummary | null;
+}
+
+// ---------- Track B attempts (attempts.json) ----------
+
+export type BlindingStatus = "blinded" | "partial" | "unverified" | "not_blinded" | "not_recorded";
+export type RevisionBasis = "ambiguity" | "departure" | "correction";
+
+export interface RevisionChange {
+  basis: RevisionBasis;
+  targets: string[];
+  note: string;
+  refs?: Ref[];
+}
+
+export interface Blinding {
+  status: BlindingStatus;
+  summary: string;
+  file_mask: string | null;
+  withheld_files: string[];
+  redacted_values: string[];
+  short_values_visible: string[];
+  leaks: { where: string; target: string; value: string }[];
+  limits: string[];
+}
+
+export interface AttemptBrief {
+  number: number;
+  kind: "first" | "revision";
+  blinding_status: BlindingStatus;
+  run_status: "succeeded" | "run_failed" | "outputs_invalid" | "no_run" | null;
+  matched: number | null;
+  within: number | null;
+  total: number | null;
+  frozen: boolean;
+  rationale: string | null;
+  changes: RevisionChange[];
+  repeat_runs: number;
+  edited_outside_agent: boolean | null;
+}
+
+export interface TargetChange {
+  target: string;
+  description: string;
+  first: string | null;
+  latest: string | null;
+  change: "gained" | "lost" | "unchanged" | "added" | "removed";
+  changed_in: number | null;
+  lost_in: number[];
+}
+
+export interface AttemptsSummary {
+  headline: string;
+  first: AttemptBrief | null;
+  latest: AttemptBrief | null;
+  revisions: number;
+  attempts: AttemptBrief[];
+  scope_changed: boolean;
+  added: string[];
+  removed: string[];
+  changes: TargetChange[];
+  rationale_missing: number[];
+  stage: "first" | "revision";
+}
+
+export interface AttemptsView {
+  record: { recorded_from_start: boolean; attempts: { number: number; kind: string; frozen: boolean; runs: { job: string }[]; agent_jobs: { job: string; blinding: Blinding }[] }[] } | null;
+  summary: AttemptsSummary | null;
+  stage: "first" | "revision";
 }
 
 export type OverallAssessment =
@@ -385,6 +489,7 @@ export interface Interpretation {
     effort: string;
     template: "default" | "custom";
     instructions: string;
+    prompt_sha256?: string | null;
     generated_at: string;
     duration_ms: number;
     sources_consulted: string[];
@@ -405,7 +510,7 @@ export type CodeQuotesPolicy = "included" | "withheld";
 export interface DescriptiveSummary {
   basis: { code_quotes: CodeQuotesPolicy };
   provenance: { profile: string; model: string; model_used?: string | null; generated_at: string };
-  coverage: { paper_complete: boolean; scripts: { path: string }[]; omitted: { path: string; reason: string }[]; complete: boolean; budgets?: DescriptiveBudgets | null };
+  coverage: { paper_sources: string[]; paper_complete: boolean; scripts: { path: string }[]; omitted: { path: string; reason: string }[]; complete: boolean; budgets?: DescriptiveBudgets | null };
   summary: string;
   counts: Record<DescriptiveRowStatus, number>;
   code_only: { id: string }[];
@@ -415,7 +520,7 @@ export interface DescriptiveBudgets { paper: number; code: number; script: numbe
 export interface DescriptiveRequest extends InterpretationRequest { paper_budget?: number; code_budget?: number }
 export interface DescriptiveView { descriptive: DescriptiveSummary; stale: boolean; stale_reason: string | null; in_report: boolean }
 
-export type ProvenanceClass = "unmodified_author_code" | "technical_adaptation" | "code_correction" | "translated" | "reconstructed";
+export type ProvenanceClass = "unmodified_author_code" | "technical_adaptation" | "approved_change" | "translated" | "translated_with_approved_change" | "reconstructed";
 export type BlockerCode = "no_author_code" | "unsupported_language" | "missing_runtime" | "missing_dependency" | "missing_input" |
   "private_data" | "license_restricted" | "entrypoint_failed" | "inaccessible_output" | "isolation_unavailable" |
   "rds_requires_sandbox" | "unverified_extraction" | "not_computed_by_code";
@@ -604,7 +709,8 @@ export interface FigureAttestation {
 }
 export type ClaimStatus = "verified" | "verified_within_rounding" | "different_specification" | "unverifiable_blocked" | "failed_verification";
 export type ClaimCounts = Record<ClaimStatus, number>;
-export type PackageStatus = "reproduced_original" | "reproduced_with_technical_adaptations" | "reproduced_with_code_corrections" | "partial_reproduction" |
+export type PackageStatus = "reproduced_original" | "reproduced_with_technical_adaptations" | "reproduced_with_translation" | "reproduced_with_approved_changes" |
+  "reproduced_with_translation_and_approved_changes" | "partial_reproduction" |
   "blocked" | "failed_reproduction" | "inconclusive" | "stale_or_invalid";
 export interface ClaimVerdict {
   target_id: string;
@@ -628,12 +734,12 @@ export interface ClaimVerdict {
 }
 export interface PackageVerdict {
   schema_version: "1.0";
-  policy: "reprocrowd-verdict/1";
+  policy: "reprocrowd-verdict/2";
   track: "original_code";
   package_status: PackageStatus;
   reason: string;
   basis: {
-    policy: "reprocrowd-verdict/1";
+    policy: "reprocrowd-verdict/2";
     compare_policy: string;
     results_schema_sha256: string | null;
     target_set_sha256: string | null;
@@ -660,7 +766,7 @@ export interface ProvisionalClaim extends ClaimVerdict { confirmation: Confirmat
 /** provisional.json / GET …/verdict/provisional: preliminary, machine-confirmed; never certified. */
 export interface ProvisionalVerdict {
   schema_version: "1.0";
-  policy: "reprocrowd-provisional/1";
+  policy: "reprocrowd-provisional/2";
   track: "original_code";
   package_status: PackageStatus;
   reason: string;
@@ -704,6 +810,10 @@ export interface ZenodoDeposit {
   excluded: string[];
   community: string | null;
   creators: { name: string; orcid?: string | null; affiliation?: string | null }[];
+  /** Who took responsibility for publishing (set when published). identity "supplied": entered by them, not confirmed by ORCID sign-in. */
+  submitter?: { name: string; orcid: string; identity: "supplied" } | null;
+  /** The submitter's declaration for a paper from a local file, as it stood when the files were uploaded. */
+  paper_sharing?: import("./api").PaperSharing | null;
   note: string;
   created_at: string;
   published_at: string | null;

@@ -13,6 +13,7 @@ import os
 import re
 import secrets
 import uuid
+from urllib.parse import urlencode
 from dataclasses import asdict
 from pathlib import Path as FsPath
 from typing import Annotated, Any, Literal
@@ -26,13 +27,15 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from ..schemas.attempts import Attempt
 from ..schemas.evidence import ExecutionEvidence
 from ..schemas.exports import ResultsSchema
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, ProvisionalVerdict, RepairPatch, RepairsFile
-from .. import attestations, automation, evidence, extractor, lint, providers, sandbox, usage, verdict
-from .. import __version__, acquire, converters, openalex, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
+from .. import attempts, attestations, automation, evidence, extractor, lint, providers, sandbox, usage, verdict
+from .. import __version__, acquire, papers, converters, openalex, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
 from ..config import settings
-from ..errors import ApiError, not_found
+from ..activity import activity as package_activity
+from ..errors import ApiError, conflict, not_found
 from ..extractions import Scope
 from ..identifiers import parse_identifier
 from ..package import MANIFEST, Package, Registry
@@ -41,7 +44,7 @@ from ..schemas.descriptive import DescriptiveBudgets
 from ..schemas.document import Document
 from ..schemas.comparison import Comparison, CompareSettings
 from ..schemas.jobs import Job, JobEvent
-from ..schemas.manifest import ArchiveInfo, GithubPilot, Resource, Submission, ZenodoDeposit
+from ..schemas.manifest import ArchiveInfo, GithubPilot, PaperSharing, Resource, Submission, ZenodoDeposit
 from ..validation import ValidationReport, validate_package
 from . import models as M
 from .problems import CATALOG, STATUS_CODES, Problem, ProblemType, problem_types
@@ -51,6 +54,7 @@ log = logging.getLogger("reprocrowd")
 TAGS = [
     {"name": "service", "description": "Health, configured LLM profiles, script templates, problem types."},
     {"name": "packages", "description": "Create, list and validate packages. A package is a folder with a Frictionless `datapackage.json`."},
+    {"name": "papers", "description": "A paper folder: one paper's Track A and Track B packages side by side, linked by `paper.json`."},
     {"name": "metadata", "description": "OpenAlex metadata of the package's work."},
     {"name": "fulltexts", "description": "Full-text files (PDF, TEI, JATS, Docling JSON), accepted after an integrity check."},
     {"name": "extractions", "description": "Full texts in the common document schema: parsed, or reconciled by an LLM."},
@@ -343,15 +347,56 @@ def create_package(body: M.PackageCreate, response: Response):
     return pkg.summary()
 
 
+@api.post("/papers", tags=["papers"], status_code=201, response_model=papers.PaperSummary, summary="Create a paper folder with both tracks",
+          description="Creates `<path>/paper.json` and two registered packages, `<path>/original_code` (Track A, id `<slug>-original-code`) and "
+                      "`<path>/recreation` (Track B, id `<slug>-recreation`), `<slug>` being the folder's name as a package id (at most 34 characters), for the same paper. Each stays an ordinary package; `paper.json` "
+                      "links them (see `GET …/other-track`). With `fetch_metadata`, OpenAlex is queried for both.",
+          responses=errors("paper_exists", "package_exists", "folder_not_empty", "path_not_allowed", "invalid_identifier", "no_identifier",
+                           "openalex_not_found", "openalex_failed"))
+def create_paper(body: M.PaperCreate, response: Response):
+    ident = parse_identifier(body.identifier) if body.identifier else None
+    if body.fetch_metadata and ident is None:
+        raise ApiError(400, "no_identifier", "fetch_metadata needs an identifier")
+    out = papers.create(FsPath(body.path), ident, fetch_metadata=body.fetch_metadata)
+    created(response, "/v1/papers?" + urlencode({"path": out.path}))
+    return out
+
+
+@api.get("/papers", tags=["papers"], response_model=papers.PaperSummary, summary="A paper folder and the result of each track",
+         description="Reads `<path>/paper.json`. Per track: the registered package and whether its recorded result is current "
+                     "(null when the folder holds no registered package of that track).", responses=errors("not_found", "paper_invalid", "path_not_allowed"))
+def get_paper(path: Annotated[str, Query(min_length=1, description="paper folder on the service's machine")]):
+    root = FsPath(path).expanduser().resolve()
+    if not settings().path_allowed(root):
+        raise ApiError(403, "path_not_allowed", f"{root} is outside the configured allowed_roots")
+    return papers.summary(root)
+
+
+@api.get("/packages/{pkg}/other-track", tags=["papers"], response_model=papers.TrackResult | None,
+         summary="The other track's package for the same paper",
+         description="For a package in a paper folder: the package of the other track (Track B for Track A and vice versa), with "
+                     "whether its recorded `comparison.json` / `verdict.json` are current and where they are. `null` when the package isn't "
+                     "in a paper folder or the paper has no registered package of the other track. Changes nothing.")
+def get_other_track(pkg: Pkg):
+    return papers.other_track(pkg)
+
+
 @api.get("/packages", tags=["packages"], response_model=list[M.PackageSummary], summary="List packages")
 def list_packages(page: Paged):
+    """Each package with its `activity` (last run, recorded comparison and verdict, report, latest Zenodo deposit), for sorting and filtering the list."""
     out = []
     for p in Registry().list():
         try:
-            out.append(p.summary())
+            out.append((p, p.summary()))
         except ApiError:
             continue  # folder gone; still registered
-    return page(out)
+    listed = []
+    for p, summary in page(out):  # only the requested page reads its records
+        try:
+            listed.append({**summary, "activity": package_activity(p)})
+        except ApiError:
+            continue  # gone since its summary was read
+    return listed
 
 
 @api.get("/packages/{pkg}", tags=["packages"], response_model=M.PackageSummary, summary="Get a package", responses=errors("not_found", "package_missing"))
@@ -406,6 +451,41 @@ def post_metadata(pkg: Pkg, response: Response, body: M.MetadataRequest = Body(d
          responses=errors("no_identifier", "invalid_identifier", "openalex_not_found", "openalex_failed"))
 def put_metadata(pkg: Pkg, body: M.MetadataRequest = Body(default_factory=M.MetadataRequest)):
     return metadata.fetch(pkg, body.identifier, overwrite=True)
+
+
+# ---------- sharing a reproduction made from a local paper file ----------
+
+
+@api.get("/packages/{pkg}/paper-sharing", tags=["metadata"], response_model=M.PaperSharingStatus,
+         summary="Whether publishing needs a declaration for the paper file, and the file's DOI check")
+def get_paper_sharing(pkg: Pkg):
+    return paper_sharing.status(pkg)
+
+
+@api.put("/packages/{pkg}/paper-sharing", tags=["metadata"], response_model=PaperSharing, summary="Declare that the results may be shared",
+         description="For a paper whose text came from a local file: the submitter declares permission to share the reproduction's results "
+                     "(not the paper file, which is never uploaded, nor the inputs, which keep their licences). With a DOI, the file is "
+                     "checked against the DOI's OpenAlex record first; a mismatch needs `mismatch_confirmed`. Without a DOI, `source` names "
+                     "the paper and the version of the file; such a paper can be deposited on Zenodo only. With a DOI, `version` says which version "
+                     "of the paper the file is. Both are shown on the published record.",
+         responses=errors("results_permission_missing", "paper_not_local", "paper_source_with_doi", "paper_source_missing", "paper_version_missing", "paper_version_without_doi",
+                          "openalex_record_missing", "paper_doi_mismatch", "paper_sharing_stale"))
+def put_paper_sharing(pkg: Pkg, body: M.PaperSharingDeclare):
+    return paper_sharing.declare(pkg, results_permission=body.results_permission, mismatch_confirmed=body.mismatch_confirmed, source=body.source,
+                                 version=body.version)
+
+
+@api.delete("/packages/{pkg}/paper-sharing", tags=["metadata"], status_code=204, summary="Withdraw the declaration")
+def delete_paper_sharing(pkg: Pkg):
+    paper_sharing.withdraw(pkg)
+    return Response(status_code=204)
+
+
+@api.post("/works:search", tags=["metadata"], response_model=list[M.WorkCandidate], summary="Look for a paper's DOI by its title",
+          description="Sends only the title, and the year if given, to OpenAlex; the author only ranks the results. Up to five works with a DOI.",
+          responses=errors("title_too_short", "openalex_failed"))
+def search_works(body: M.WorkSearch):
+    return paper_sharing.search(body.title, body.year, body.author)
 
 
 # ---------- full texts ----------
@@ -468,13 +548,13 @@ async def add_fulltext(pkg: Pkg, request: Request, response: Response):
     body, form = await json_or_upload(request, M.FulltextCreate, M.FulltextUploadForm)
     if form is not None:
         upload, fields = form
-        r = await run_in_threadpool(fulltexts.add_upload, pkg, upload.filename, upload.file, fields.name)
+        r = await run_in_threadpool(fulltexts.add_upload, pkg, upload.filename, upload.file, fields.name, fields.document_role)
     elif isinstance(body, M.FulltextFromPath):
-        r = await run_in_threadpool(fulltexts.add_local, pkg, body.path, body.name)
+        r = await run_in_threadpool(fulltexts.add_local, pkg, body.path, body.name, body.document_role)
     elif isinstance(body, M.FulltextFromConversion):
-        r = await run_in_threadpool(fulltexts.convert, pkg, body.source, body.converter, body.name)
+        r = await run_in_threadpool(fulltexts.convert, pkg, body.source, body.converter, body.name, body.document_role)
     else:
-        r = await run_in_threadpool(fulltexts.add_candidate, pkg, body.candidate, body.name)
+        r = await run_in_threadpool(fulltexts.add_candidate, pkg, body.candidate, body.name, body.document_role)
     created(response, f"/v1/packages/{pkg.id}/fulltexts/{r.name}")
     return r
 
@@ -482,6 +562,15 @@ async def add_fulltext(pkg: Pkg, request: Request, response: Response):
 @api.get("/packages/{pkg}/fulltexts/{name}", tags=["fulltexts"], response_model=Resource, summary="Get a full text's resource", responses=errors("not_found"))
 def get_fulltext(pkg: Pkg, name: str):
     return fulltexts.get(pkg, name)
+
+
+@api.patch("/packages/{pkg}/fulltexts/{name}", tags=["fulltexts"], response_model=Resource, summary="Say what a full text is",
+           description="Sets `document_role` (article, supplement, codebook, preregistration, other; null clears it). Conversions of "
+                       "the full text that had its role follow; one given a role of its own keeps it.", responses=errors("not_found"))
+def patch_fulltext(pkg: Pkg, name: str, body: M.FulltextPatch):
+    if "document_role" not in body.model_fields_set:
+        return fulltexts.get(pkg, name)
+    return fulltexts.set_role(pkg, name, body.document_role)
 
 
 @api.get("/packages/{pkg}/fulltexts/{name}/content", tags=["fulltexts"], summary="Download the file", response_class=FileResponse, responses=errors("not_found"))
@@ -612,10 +701,11 @@ def delete_inputs(pkg: Pkg, body: M.InputsDelete):
 @api.post("/packages/{pkg}/acquire", tags=["inputs"], response_model=M.AcquireResult, summary="Fetch data & code from the manuscript",
           description="Scans a full text for links to data/code repositories (Zenodo, OSF, GitHub, GitLab, Figshare) and downloads "
                       "the files as inputs, so users don't have to upload anything by hand (metacheck-style). "
-                      "`selected` restricts the download to those file keys (`repo:id:path`); use `…/acquire:preview` first to see sizes.",
+                      "`selected` restricts the download to those file keys (`repo:source:path`) and `commits` pins git links to the "
+                      "commits the preview showed; use `…/acquire:preview` first to see sizes.",
           responses=errors("no_fulltext", "acquire_failed", "acquire_not_found", "acquire_too_large"))
 def acquire_inputs(pkg: Pkg, body: M.AcquireCreate):
-    return acquire.acquire(pkg, body.fulltext, body.role, body.note, body.unpack, body.repos, body.selected)
+    return acquire.acquire(pkg, body.fulltext, body.role, body.note, body.unpack, body.repos, body.selected, body.commits)
 
 
 @api.post("/packages/{pkg}/acquire:preview", tags=["inputs"], response_model=M.AcquirePreview, summary="Preview data & code fetching",
@@ -928,7 +1018,7 @@ def create_job(pkg: Pkg, body: Annotated[M.JobCreate, Body()], response: Respons
     elif isinstance(body, M.OriginalCodeAssistJobCreate):
         job = original_code_agent.start(pkg, **body.model_dump(exclude={"type"}))
     else:
-        job = codegen.start(pkg, profile=body.profile, allow_exec=body.allow_exec, instructions=body.instructions, model=body.model)
+        job = codegen.start(pkg, profile=body.profile, allow_exec=body.allow_exec, instructions=body.instructions, model=body.model, blind=body.blind)
     response.headers["Location"] = f"/v1/packages/{pkg.id}/jobs/{job.id}"
     return job
 
@@ -957,7 +1047,7 @@ def preview_job(pkg: Pkg, body: Annotated[M.AgentJobCreate, Body()]):
     if isinstance(body, M.OriginalCodeAssistJobCreate):
         p = original_code_agent.plan(pkg, **body.model_dump(exclude={"type"}))
     else:
-        p = codegen.plan(pkg, profile=body.profile, allow_exec=body.allow_exec, instructions=body.instructions, model=body.model)
+        p = codegen.plan(pkg, profile=body.profile, allow_exec=body.allow_exec, instructions=body.instructions, model=body.model, blind=body.blind)
     return M.PromptPreview(prompt=p.prompt, argv=p.argv, profile=p.name, model=body.model or p.profile.model, effort=p.profile.effort, env=p.env,
                            **providers.preview(p.profile, p.argv))
 
@@ -1072,11 +1162,39 @@ def delete_automation(pkg: Pkg):
          description="Reads `outputs/results.json` and compares it with the targets of `results_schema.json` (the ones the code "
                      "was written against). Numbers are rounded to the reported decimals (`rounding=reported`) or to a fixed "
                      "number; a deviation up to `threshold` % counts as within tolerance; tables are compared cell by cell.",
-         responses=errors("script_missing", "results_missing"))
+         responses=errors("script_missing", "results_missing", "run_required", "job_running"))
 def get_comparison(pkg: Pkg, rounding: Annotated[str, Query(pattern=r"^(reported|[0-9]|10)$")] = "reported",
                    threshold: Annotated[float, Query(ge=0, allow_inf_nan=False)] = 5):
     st = CompareSettings(rounding="reported" if rounding == "reported" else int(rounding), threshold=threshold)
     return run.comparison(pkg, st)
+
+
+@api.get("/packages/{pkg}/attempts", tags=["comparison"], response_model=M.AttemptsView, summary="The first attempt and the informed revisions",
+         description="Track B: `attempts.json` and a summary (first-attempt and latest counts, per-target changes, scope changes). The first "
+                     "attempt is frozen when the comparison is revealed (`GET …/comparison`, the report) or a revision is opened.",
+         responses=errors("track_mismatch"))
+def get_attempts(pkg: Pkg):
+    if not attempts.applies(pkg):
+        raise conflict("track_mismatch", "attempts are recorded for recreation packages")
+    rec = attempts.load(pkg)
+    return M.AttemptsView(record=rec, summary=attempts.summarize(pkg, rec) if rec else None, stage=attempts.stage(pkg))
+
+
+@api.post("/packages/{pkg}/attempts", tags=["comparison"], status_code=201, response_model=Attempt, summary="Open an informed revision",
+          description="Records why the next attempt is made and the basis of each change (`ambiguity`: the paper leaves it open; `departure`: "
+                      "departs from a method the paper states; `correction`: fixes a coding error). Freezes an open first attempt as it "
+                      "stands. Revisions also open by themselves when changed code is run; their rationale can be added later.",
+          responses=errors("track_mismatch", "job_running", "invalid_reference"))
+def post_attempt(pkg: Pkg, body: M.RevisionCreate, response: Response):
+    a = attempts.open_revision(pkg, body.rationale, body.changes)
+    created(response, f"/v1/packages/{pkg.id}/attempts")
+    return a
+
+
+@api.put("/packages/{pkg}/attempts/{number}/rationale", tags=["comparison"], response_model=Attempt, summary="Record a revision's rationale",
+         responses=errors("not_found", "first_attempt", "invalid_reference", "track_mismatch"))
+def put_rationale(pkg: Pkg, number: int, body: M.RevisionCreate):
+    return attempts.set_rationale(pkg, number, body.rationale, body.changes)
 
 
 @api.get("/packages/{pkg}/usage", tags=["jobs"], response_model=usage.UsageReport,
@@ -1095,7 +1213,7 @@ def get_evidence(pkg: Pkg):
 
 
 @api.get("/packages/{pkg}/verdict", tags=["original-code"], response_model=PackageVerdict, summary="The verdict on an original-code package, as it is now",
-         description="Policy `reprocrowd-verdict/1`: every target's status from the latest run of the authors' code, and the package's. Always "
+         description="Policy `reprocrowd-verdict/2`: every target's status from the latest run of the authors' code, and the package's. Always "
                      "compares strictly (reported rounding, no tolerance). `PUT …/report` writes it to `verdict.json`.",
          responses=errors("track_mismatch"))
 def get_verdict(pkg: Pkg):
@@ -1105,7 +1223,7 @@ def get_verdict(pkg: Pkg):
 
 @api.get("/packages/{pkg}/verdict/provisional", tags=["original-code"], response_model=ProvisionalVerdict,
          summary="The preliminary, machine-confirmed verdict, next to the official one",
-         description="Policy `reprocrowd-provisional/1`: computed by the same code as the verdict, but a model's mappings no person has "
+         description="Policy `reprocrowd-provisional/2`: computed by the same code as the verdict, but a model's mappings no person has "
                      "confirmed (with their table exclusions) count as confirmed and the assistant's suggested blockers as accepted. Each "
                      "claim says whether a person or a model stands behind it (`confirmation`). Never certified: it changes nothing in "
                      "`verdict.json`; `PUT …/report` writes it to `provisional.json`, which the shareable ZIP and submissions carry, labelled as machine-confirmed.",
@@ -1212,6 +1330,18 @@ def get_interpretation(pkg: Pkg):
     saved = interpretation.get(pkg)
     stale, reason = interpretation.status(pkg, saved)
     return M.InterpretationView(interpretation=saved, stale=stale, stale_reason=reason)
+
+
+@api.get("/packages/{pkg}/interpretation/prompt", tags=["report"], response_model=M.InterpretationPrompt,
+         summary="Show the prompt the stored interpretive assessment was made with",
+         description="Returns the prompt saved with the assessment's own LLM call (`llm-calls/<id>/prompt.txt`), custom instructions included. "
+                     "Refuses rather than fall back to another prompt when it is missing or no longer matches the assessment. Local only: "
+                     "`llm-calls/` is never archived.",
+         responses=errors("not_found", "interpretation_invalid", "interpretation_prompt_unavailable"))
+def get_interpretation_prompt(pkg: Pkg):
+    saved, call = interpretation.require_saved_prompt(pkg)
+    return M.InterpretationPrompt(call_id=call.id, path=interpretation.prompt_path(saved), template=call.template, instructions=call.instructions,
+                                  profile=call.profile, model=call.model, effort=call.effort, argv=call.argv, started_at=call.started_at, prompt=call.prompt)
 
 
 @api.post("/packages/{pkg}/interpretation:preview", tags=["report"], response_model=M.PromptPreview,
@@ -1372,7 +1502,7 @@ def database_packages(doi: Annotated[str, Query(min_length=3)]):
                       "run that succeeded and an up-to-date archive, whose inputs may be redistributed. With `database_token` (the user's token for the database) "
                       "the package is published at once (`status: submitted`). Without it, the submission waits for the user "
                       "to sign in and confirm at `finish_url`; `GET …/submissions/{id}` reports whether that happened.",
-          responses=errors("database_not_configured", "no_doi", "run_not_succeeded", "archive_missing", "archive_stale", "report_stale", "openalex_record_missing",
+          responses=errors("database_not_configured", "no_doi", "paper_sharing_undeclared", "paper_sharing_stale", "run_not_succeeded", "archive_missing", "archive_stale", "report_stale", "openalex_record_missing",
                            "redistribution_restricted", "paper_access_changed", "paper_scan_failed", "verbatim_overlap", "doi_changed", "duplicate_submission", "submission_rejected", "database_token_invalid", "database_forbidden",
                            "database_unreachable", "database_error", "job_running"))
 def submit(pkg: Pkg, response: Response, body: M.SubmissionCreate = Body(default_factory=M.SubmissionCreate)):
@@ -1394,7 +1524,7 @@ def get_submission(pkg: Pkg, sub: str):
 
 # ---------- Zenodo ----------
 
-DEPOSIT_PRECONDITIONS = ("local_paper_text", "no_doi", "run_not_succeeded", "archive_missing", "archive_stale", "report_stale", "openalex_record_missing", "job_running",
+DEPOSIT_PRECONDITIONS = ("paper_sharing_undeclared", "paper_sharing_stale", "no_doi", "run_not_succeeded", "archive_missing", "archive_stale", "report_stale", "openalex_record_missing", "job_running",
                          "redistribution_restricted", "paper_access_changed", "paper_scan_failed", "verbatim_overlap")
 
 
@@ -1433,10 +1563,10 @@ def preview_deposit(pkg: Pkg, body: M.DepositOptions = Body(default_factory=M.De
 @api.post("/packages/{pkg}/deposits", tags=["zenodo"], status_code=201, response_model=ZenodoDeposit, summary="Deposit the package on Zenodo",
           description="Creates a draft on Zenodo with the metadata (from OpenAlex, looked up now) and the package ZIP, without the excluded "
                       "groups of files, and reserves a DOI. With `publish: true` it is published at once; otherwise publish it on Zenodo "
-                      "or with `…/deposits/{id}:publish`. Same preconditions as a database submission, and the paper's "
-                      "text must have been retrieved for its DOI, not added from a local file or uploaded (`local_paper_text`).",
+                      "or with `…/deposits/{id}:publish`. Same preconditions as a database submission; a paper whose text came from a local "
+                      "file also needs the submitter's declaration (`PUT …/paper-sharing`, else `paper_sharing_undeclared`).",
           responses=errors(*DEPOSIT_PRECONDITIONS, "doi_changed", "duplicate_submission", "zenodo_token_missing", "zenodo_token_invalid",
-                           "zenodo_creators_missing", "zenodo_rejected", "zenodo_unreachable", "zenodo_error"))
+                           "zenodo_creators_missing", "submitter_orcid_missing", "orcid_invalid", "zenodo_rejected", "zenodo_unreachable", "zenodo_error"))
 def create_deposit(pkg: Pkg, response: Response, body: M.DepositCreate = Body(default_factory=M.DepositCreate)):
     d = zenodo.create(pkg, token=_tok(body), sandbox=body.sandbox, exclude=body.exclude, note=body.note, creators=body.creators,
                       community=body.community, publish=body.publish)
@@ -1459,13 +1589,16 @@ def refresh_deposit(pkg: Pkg, dep: str, body: M.ZenodoAuth = Body(default_factor
 
 
 @api.post("/packages/{pkg}/deposits/{dep}:publish", tags=["zenodo"], response_model=ZenodoDeposit, summary="Publish a draft deposit",
-          description="Registers the DOI for a draft of the current shareable ZIP. Rechecks the source licence of an included annotated PDF.",
+          description="Registers the DOI for a draft of the current shareable ZIP. Rechecks the source licence of an included annotated PDF. "
+                      "The responsible submitter (`submitter`, else the draft's first creator) needs an ORCID iD with a valid check digit; "
+                      "they become the record's first creator and are named in its description as having supplied the iD themselves.",
           responses=errors("not_found", "deposit_not_draft", "deposit_server_unknown", "archive_missing", "archive_stale", "report_stale",
+                           "paper_sharing_undeclared", "paper_sharing_stale", "paper_sharing_changed",
                            "paper_access_changed", "job_running", "no_doi", "run_not_succeeded", "doi_changed", "interpretation_invalid",
-                           "openalex_record_missing", "zenodo_token_missing", "zenodo_token_invalid",
+                           "openalex_record_missing", "zenodo_token_missing", "zenodo_token_invalid", "submitter_orcid_missing", "orcid_invalid",
                            "zenodo_rejected", "zenodo_unreachable", "zenodo_error"))
-def publish_deposit(pkg: Pkg, dep: str, body: M.ZenodoAuth = Body(default_factory=M.ZenodoAuth)):
-    return zenodo.publish_deposit(pkg, dep, _tok(body))
+def publish_deposit(pkg: Pkg, dep: str, body: M.DepositPublish = Body(default_factory=M.DepositPublish)):
+    return zenodo.publish_deposit(pkg, dep, _tok(body), body.submitter)
 
 
 @api.post("/packages/{pkg}/deposits/{dep}:discard", tags=["zenodo"], response_model=ZenodoDeposit, summary="Delete a draft deposit on Zenodo",

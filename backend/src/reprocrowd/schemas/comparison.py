@@ -15,8 +15,8 @@ Status = Literal["match", "within", "deviation", "missing", "figure", "unparsabl
 # no relative tolerance for bounds and likelihood-based criteria.
 # /3: decimal reading of reproduced values; a tie matches either neighbour.
 # /2 (recorded by earlier reports): exact binary value, half-even rounding.
-Policy = Literal["reprocrowd-compare/7", "reprocrowd-compare/6", "reprocrowd-compare/5", "reprocrowd-compare/4", "reprocrowd-compare/3", "reprocrowd-compare/2"]
-CURRENT_POLICY: Policy = "reprocrowd-compare/7"
+Policy = Literal["reprocrowd-compare/8", "reprocrowd-compare/7", "reprocrowd-compare/6", "reprocrowd-compare/5", "reprocrowd-compare/4", "reprocrowd-compare/3", "reprocrowd-compare/2"]
+CURRENT_POLICY: Policy = "reprocrowd-compare/8"
 RoundingMode = Literal["either_direction_at_ties", "half_even_exact_binary"]
 STATUS_LABEL: dict[str, str] = {
     "match": "✓ match",
@@ -62,7 +62,7 @@ class CompareRow(Model):
     deviation: float | None = Field(default=None, description="% deviation (numbers)")
     cells: list[list[Cell]] | None = Field(default=None, description="table targets: cell by cell")
     matched: int | None = Field(default=None, description="tables: numeric cells that match")
-    total: int | None = Field(default=None, description="tables: numeric cells compared (cells the code doesn't produce are not counted)")
+    total: int | None = Field(default=None, description="tables: numeric cells compared, all missing if the output has no table (cells the code doesn't produce are not counted)")
     not_produced: int | None = Field(default=None, description="tables: manuscript cells that print a number and that the mapping declares the code doesn't produce; not in total")
     note: str | None = Field(default=None, description="the reproduction's note on this result")
 
@@ -70,9 +70,9 @@ class CompareRow(Model):
 class TableCellCounts(Model):
     """Numeric cells over every table target, next to the per-target counts in ``summary``."""
 
-    tables: int = Field(ge=0, description="table targets with cells compared")
+    tables: int = Field(ge=0, description="table targets with cells to compare, including tables missing from the output")
     matched: int = Field(ge=0, description="numeric cells that match")
-    total: int = Field(ge=0, description="numeric cells compared")
+    total: int = Field(ge=0, description="numeric cells compared; a table missing from the output counts all its numeric cells as missing")
     not_produced: int = Field(default=0, ge=0, description="manuscript cells that print a number, declared not produced by the code; not in total")
 
 

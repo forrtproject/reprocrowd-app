@@ -359,7 +359,9 @@ def start_custom(
     profile: str | None, request: dict[str, Any], worker: Callable[[JobContext], tuple[JobStatus, int | None]],
     finish: Callable[[Job], BaseModel | None], prepare: Callable[[], None] | None = None,
 ) -> Job:
-    """Run a multi-step worker under the package job reservation."""
+    """Run a multi-step worker under the package job reservation. ``prepare`` (a sync, a snapshot, a commit: slow in a large
+    package) runs on the worker's thread too, under the package lock and before the timeout starts. A job cancelled or
+    stopped before or during it, or whose preparation fails, ends there without the worker or ``finish``."""
     folder = pkg.path(f"jobs/{jid}")
     job = Job(id=jid, type=type, status="running", profile=profile, argv=argv, request=request,
               created_at=datetime.now(timezone.utc), stdout=f"jobs/{jid}/stdout.log",
@@ -375,15 +377,27 @@ def start_custom(
         save(pkg, job)
         _procs[key] = None
 
-    try:
-        if prepare is not None:
-            prepare()
-    except Exception as e:
-        job.status, job.error = "failed", f"could not prepare: {e}"
-        _settle(pkg, key, job)
-        raise
-
     def watch() -> None:
+        if prepare is not None:
+            error = None
+            try:
+                with pkg.locked():
+                    with _guard:
+                        stopped = _stop_status(key)
+                    if not stopped:  # a job cancelled before it was prepared touches nothing
+                        prepare()
+            except Exception as e:
+                log.exception("job %s: preparing failed", jid)
+                error = e
+            with _guard:  # claimed like _finish, so a cancel can't be accepted and then lost
+                stopped = _stop_status(key)
+                if stopped or error:
+                    _finishing.add(key)
+            if stopped or error:
+                job.status = stopped or "failed"
+                job.error = None if stopped else f"could not prepare: {error}"
+                _settle(pkg, key, job)
+                return
         started = time.monotonic()
         try:
             with pkg.path(job.stdout).open("ab", buffering=0) as out:

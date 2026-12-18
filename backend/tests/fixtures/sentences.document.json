@@ -1,0 +1,260 @@
+{
+  "schema_version": "1.0",
+  "title": "Sentence identifiers in a synthetic article",
+  "source": {
+    "method": "parse",
+    "format": "jats",
+    "fulltexts": [
+      "paper"
+    ]
+  },
+  "sections": [
+    {
+      "id": "sec1",
+      "title": "Background",
+      "level": 1,
+      "paragraphs": [
+        {
+          "id": "sec1.p1",
+          "sentences": [
+            {
+              "id": "sec1.p1.s1",
+              "text": "Readers cite sentences."
+            },
+            {
+              "id": "sec1.p1.s2",
+              "text": "We test whether identifiers hold."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sec2",
+      "title": "Results",
+      "level": 1,
+      "paragraphs": [
+        {
+          "id": "sec2.p1",
+          "sentences": [
+            {
+              "id": "sec2.p1.s1",
+              "text": "Accuracy was high (M = 0.91, SD = 0.04)."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sec3",
+      "title": "Introduction",
+      "level": 1,
+      "paragraphs": [
+        {
+          "id": "sec3.p1",
+          "sentences": [
+            {
+              "id": "sec3.p1.s1",
+              "text": "Smith et al. (2020) reported a small effect [1, 2]."
+            },
+            {
+              "id": "sec3.p1.s2",
+              "text": "We test it again, i.e. with more participants, as in Fig. 2 of their report."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sec4",
+      "title": "Methods",
+      "level": 1,
+      "paragraphs": []
+    },
+    {
+      "id": "sec5",
+      "title": "Participants",
+      "level": 2,
+      "paragraphs": [
+        {
+          "id": "sec5.p1",
+          "sentences": [
+            {
+              "id": "sec5.p1.s1",
+              "text": "We recruited 120 adults (62 women)."
+            },
+            {
+              "id": "sec5.p1.s2",
+              "text": "Two were excluded:"
+            }
+          ]
+        },
+        {
+          "id": "sec5.p2",
+          "sentences": [
+            {
+              "id": "sec5.p2.s1",
+              "text": "one failed the attention check;"
+            }
+          ]
+        },
+        {
+          "id": "sec5.p3",
+          "sentences": [
+            {
+              "id": "sec5.p3.s1",
+              "text": "one did not finish."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sec6",
+      "title": "Analysis",
+      "level": 2,
+      "paragraphs": [
+        {
+          "id": "sec6.p1",
+          "sentences": [
+            {
+              "id": "sec6.p1.s1",
+              "text": "We fitted the model in Eq 1."
+            },
+            {
+              "id": "sec6.p1.s2",
+              "text": "Effects were tested at α = .05."
+            }
+          ]
+        },
+        {
+          "id": "sec6.p2",
+          "sentences": [
+            {
+              "id": "sec6.p2.s1",
+              "text": "(1)y=a+bx"
+            }
+          ]
+        },
+        {
+          "id": "sec6.p3",
+          "sentences": [
+            {
+              "id": "sec6.p3.s1",
+              "text": "Box text is read as a paragraph of its section."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sec7",
+      "title": "Results",
+      "level": 1,
+      "paragraphs": [
+        {
+          "id": "sec7.p1",
+          "sentences": [
+            {
+              "id": "sec7.p1.s1",
+              "text": "The effect was reliable, t(118) = 2.31, p = .023 (see Table 1)."
+            },
+            {
+              "id": "sec7.p1.s2",
+              "text": "It was larger than in Study 1 vs. Study 2."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sec8",
+      "title": "",
+      "level": 1,
+      "paragraphs": [
+        {
+          "id": "sec8.p1",
+          "sentences": [
+            {
+              "id": "sec8.p1.s1",
+              "text": "We thank the participants."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sec9",
+      "title": "Appendix A",
+      "level": 1,
+      "paragraphs": [
+        {
+          "id": "sec9.p1",
+          "sentences": [
+            {
+              "id": "sec9.p1.s1",
+              "text": "Full item wording is available online."
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "figures": [
+    {
+      "id": "fig1",
+      "label": "Fig 1",
+      "section": "sec6",
+      "caption": [
+        {
+          "id": "fig1.s1",
+          "text": "Design.Each panel shows one condition."
+        },
+        {
+          "id": "fig1.s2",
+          "text": "Error bars are 95% CIs."
+        }
+      ]
+    },
+    {
+      "id": "fig2",
+      "label": "Fig 2",
+      "caption": [
+        {
+          "id": "fig2.s1",
+          "text": "A float outside the text."
+        }
+      ]
+    }
+  ],
+  "tables": [
+    {
+      "id": "tab1",
+      "label": "Table 1",
+      "section": "sec7",
+      "caption": [
+        {
+          "id": "tab1.s1",
+          "text": "Descriptive statistics.Means by group."
+        }
+      ],
+      "rows": [
+        [
+          "Group",
+          "M",
+          "SD"
+        ],
+        [
+          "Control",
+          "0.88",
+          "0.05"
+        ],
+        [
+          "Treatment",
+          "0.93a",
+          "0.03"
+        ]
+      ]
+    }
+  ]
+}

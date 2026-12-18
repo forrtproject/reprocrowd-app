@@ -25,7 +25,7 @@ import zlib
 from pathlib import Path
 from typing import Any, Literal
 
-from . import childenv, files, gitrepo, jobs, evidence, original_code, recreation
+from . import attempts, blinding, childenv, files, gitrepo, jobs, evidence, original_code, recreation
 from .compare import check_output, compare
 from .config import settings
 from .errors import conflict
@@ -335,11 +335,44 @@ def _rel_diff(a: float, b: float) -> float:
     return abs(a - b) / max(abs(a), abs(b), 1e-300)
 
 
+def _strict(x: Any) -> Any:
+    """Parsed JSON in a form whose equality keeps booleans apart from numbers (but 1 equal to 1.0), and list order and duplicates."""
+    if isinstance(x, bool):
+        return ("bool", x)
+    if isinstance(x, (int, float)):
+        return float(x)  # 1 and 1.0 are the same number, as in the per-target comparison
+    if isinstance(x, dict):
+        return ("dict", tuple(sorted((k, _strict(v)) for k, v in x.items())))
+    if isinstance(x, list):
+        return ("list", tuple(_strict(v) for v in x))
+    return x
+
+
+def _strict_results(j: Any) -> Any:
+    """_strict, with the results in any order (as the per-target comparison treats them); duplicates still count."""
+    if isinstance(j, dict) and isinstance(j.get("results"), list):
+        return _strict({**j, "results": None}), sorted(repr(_strict(r)) for r in j["results"])
+    return _strict(j)
+
+
+def _sha(raw: bytes | None) -> str | None:
+    return "sha256:" + hashlib.sha256(raw).hexdigest() if raw is not None else None
+
+
+def _invalid_runs(invalid: list[int], run1_errors: list[str], run1_bytes: bytes | None, run2_bytes: bytes | None) -> DeterminismCheck:
+    """Runs that wrote no valid outputs/results.json are not compared: identical or different would mislead."""
+    missing = {1: run1_bytes is None, 2: run2_bytes is None}
+    parts = [f"{' and '.join(f'run {n}' for n in runs)} {verb} {RESULTS}" for verb, runs in
+             (("did not write", [n for n in invalid if missing[n]]), ("wrote an invalid", [n for n in invalid if not missing[n]])) if runs]
+    summary = "; ".join(parts) + ", so the runs were not compared."
+    return DeterminismCheck(runs=2, status="failed", run1_results_sha256=_sha(run1_bytes), run2_results_sha256=_sha(run2_bytes),
+                            invalid_runs=invalid, run1_output_errors=run1_errors, summary=summary[0].upper() + summary[1:])
+
+
 def _compare_runs(run1_bytes: bytes | None, run1_outputs: dict[str, str],
                   run2_bytes: bytes | None, run2_outputs: dict[str, str],
                   elapsed_s: float, run2_succeeded: bool) -> DeterminismCheck:
-    h1 = "sha256:" + hashlib.sha256(run1_bytes).hexdigest() if run1_bytes is not None else None
-    h2 = "sha256:" + hashlib.sha256(run2_bytes).hexdigest() if run2_bytes is not None else None
+    h1, h2 = _sha(run1_bytes), _sha(run2_bytes)
     if not run2_succeeded:
         return DeterminismCheck(runs=2, status="failed", run1_results_sha256=h1, run2_results_sha256=h2,
                                 summary="Run 2 failed before determinism could be verified.")
@@ -450,6 +483,9 @@ def _compare_runs(run1_bytes: bytes | None, run1_outputs: dict[str, str],
         elif run1_outputs[rel] != run2_outputs[rel]:
             diffs.append(DeterminismDiff(path=rel, kind="file_changed", detail=f"{rel} bytes differed between runs"))
 
+    if not diffs and run1_bytes != run2_bytes and _strict_results(j1) != _strict_results(j2):
+        # The per-target comparison collapses duplicate ids and equates true with 1; differing content is never identical.
+        diffs.append(DeterminismDiff(path=RESULTS, kind="value_changed", detail="results.json content differed between runs"))
     if not diffs:
         return DeterminismCheck(runs=2, status="identical", run1_results_sha256=h1, run2_results_sha256=h2,
                                 differences=[], summary="Two runs produced identical results and output files.")
@@ -471,7 +507,8 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
         raise conflict("script_missing", "create the master script first (PUT …/script)")
     jobs.ensure_idle(pkg)
     targets = frozen_targets(pkg)
-    boundary = recreation.access(pkg)
+    # An analysis never reads the expected values: the targets, the article, the comparison and the report are hidden too.
+    boundary = blinding.masked(recreation.access(pkg), pkg)
     argv = run_argv(tpl.command)  # before anything is cleaned up or committed: a missing program changes nothing
     jid = jobs.new_id(pkg)
     pkg.path(RESULTS).unlink(missing_ok=True)
@@ -489,10 +526,15 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
 
     scratch = Path(tempfile.mkdtemp(prefix="reprocrowd-run-"))
     clean_env, isolation = _prepare_clean_env(argv, scratch)
+    if Path(argv[0]).name.lower().startswith("python"):
+        clean_env["PATH"] = interpreter_first(jobs.job_env(base=childenv.for_script()).get("PATH"), argv[0])
     if boundary.backend in ("macos_sandbox_exec", "linux_bwrap"):
         libraries = tuple(Path(p) for key in ("R_LIBS", "PYTHONUSERBASE")
                           for p in clean_env.get(key, "").split(os.pathsep) if p)
-        exec_argv = boundary.wrap(argv, scratch=scratch, libraries=libraries)
+        if Path(argv[0]).name.lower().startswith("python"):
+            libraries += tuple(python_runtime(argv[:1])[1])  # the interpreter's own standard library
+        exec_argv = boundary.wrap(argv, scratch=scratch, libraries=libraries,
+                                  logs=tuple(pkg.path(f"jobs/{jid}/{name}.log") for name in ("stdout", "stderr")))
         isolation.network_denied_by = "namespace" if boundary.backend == "linux_bwrap" else "sandbox"
     else:
         exec_argv = _wrap_network(argv, isolation.network_denied_by)
@@ -502,6 +544,11 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
     def between_runs() -> None:
         res_path = pkg.path(RESULTS)
         run1_state["results_bytes"] = res_path.read_bytes() if res_path.is_file() else None
+        # Validate run 1 now, while its figures and other outputs still exist: run 2 replaces them.
+        try:
+            run1_state["errors"] = check_results(pkg, targets)[0] if res_path.is_file() else [NO_RESULTS]
+        except Exception as e:  # noqa: BLE001 - a failed check must not strand the job; it marks run 1 invalid
+            run1_state["errors"] = [f"could not be checked: {e}"]
         run1_state["outputs"] = _snapshot_outputs(pkg.root)
         run1_state["t_end"] = time.monotonic()
         run1_state["captured"] = True
@@ -516,12 +563,7 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
         warnings: list[str] = []
         exists = pkg.path(RESULTS).exists()
         if exists:
-            try:
-                plan = load_plan(pkg)
-                errors, warnings, _ = check_output(pkg.read_json(RESULTS), targets, plan, root=pkg.root)
-                warnings += [] if plan else [NO_PLAN]
-            except ValueError as e:
-                errors = [f"not valid JSON: {e}"]
+            errors, warnings = check_results(pkg, targets)
         new_caches = sorted(set(_runtime_caches(pkg.root)) - pre_caches)
         final_isolation = isolation.model_copy(update={"runtime_caches": new_caches})
         if new_caches:
@@ -544,13 +586,21 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
                 r2_bytes = pkg.path(RESULTS).read_bytes() if exists else None
                 r2_outputs = _snapshot_outputs(pkg.root)
                 elapsed = max(0.0, time.monotonic() - run1_state["t_end"])
-                det = _compare_runs(run1_state["results_bytes"], run1_state["outputs"], r2_bytes, r2_outputs,
-                                    elapsed, job.status == "succeeded")
-        after = gitrepo.commit(pkg, f"Run ({jid}, {job.status}, exit {job.exit_code})") if use_git else None
-        return RunResult(commit_before=before, snapshot=before_snapshot, results_sha256=evidence.digest(pkg, RESULTS),
-                         log_sha256=evidence.digest(pkg, job.stdout), command=tpl.command, log=job.stdout, results_file=exists,
-                         output_errors=errors, output_warnings=warnings, commit_after=after, runs=runs, determinism=det,
-                         isolation=final_isolation, failure_hints=hints)
+                run1_errors = run1_state["errors"]
+                invalid = [n for n, problems in ((1, run1_errors), (2, errors if exists else [NO_RESULTS])) if problems]
+                if job.status == "succeeded" and invalid:
+                    det = _invalid_runs(invalid, run1_errors, run1_state["results_bytes"], r2_bytes)
+                else:
+                    det = _compare_runs(run1_state["results_bytes"], run1_state["outputs"], r2_bytes, r2_outputs,
+                                        elapsed, job.status == "succeeded").model_copy(update={"invalid_runs": [], "run1_output_errors": run1_errors})
+        result = RunResult(commit_before=before, snapshot=before_snapshot, results_sha256=evidence.digest(pkg, RESULTS),
+                           log_sha256=evidence.digest(pkg, job.stdout), command=tpl.command, log=job.stdout, results_file=exists,
+                           output_errors=errors, output_warnings=warnings, runs=runs, determinism=det,
+                           isolation=final_isolation, failure_hints=hints)
+        if job.status in ("succeeded", "failed", "timeout"):  # a cancelled or interrupted run is no attempt's outcome
+            attempts.record_run(pkg, job, result)
+        result.commit_after = gitrepo.commit(pkg, f"Run ({jid}, {job.status}, exit {job.exit_code})") if use_git else None
+        return result
 
     return jobs.start(pkg, jid=jid, type="run", argv=argv, exec_argv=exec_argv, stdin="", timeout_s=settings().run_timeout_s,
                       events_format="text", profile=None, request={"template": tpl.id, "command": tpl.command, "runs": runs, "code_context": boundary.backend},
@@ -569,7 +619,7 @@ def start_original_code(pkg: Package, *, runs: int = 1, allow_unconfined: bool =
 # may be only the Microsoft Store's stand-in, which asks to install Python instead of running the script.
 ALTERNATIVES: dict[str, list[list[str]]] = {"python3": [["python3"], ["python"], ["py", "-3"]]}
 INSTALL_HINTS = {
-    "python3": "Python isn't installed, or ReproCrowd can't find it. Install it from https://www.python.org/downloads/, then run again.",
+    "python3": "Python isn't installed, or ReproCrowd can't find it. Install it from https://www.python.org/downloads/ (on a Mac, `xcode-select --install` also provides one), then run again.",
     "Rscript": "R isn't installed, or ReproCrowd can't find it. Install it from https://cloud.r-project.org/, then run again.",
 }
 
@@ -601,15 +651,102 @@ def _r_installs() -> list[str]:
     return sorted(found, key=version, reverse=True)
 
 
+def _xcrun_shim(path: str) -> bool:
+    """macOS's /usr/bin/python3: a stub that asks xcrun for the developer tools' Python. Without the Command Line Tools it
+    opens an installer dialog, and in the OS sandbox xcrun cannot load its own library."""
+    return sys.platform == "darwin" and Path(path).parent == Path("/usr/bin") and Path(path).name.startswith("python")
+
+
+def _developer_tools() -> bool:
+    try:  # with the run's environment: the service's DEVELOPER_DIR doesn't reach a run
+        r = subprocess.run(["xcode-select", "-p"], capture_output=True, text=True, timeout=5, env=jobs.job_env(base=childenv.for_script()))
+    except (OSError, subprocess.SubprocessError):
+        return False
+    out = r.stdout.strip()
+    return r.returncode == 0 and bool(out) and Path(out).is_dir()
+
+
+class _NoAnswer(Exception):
+    pass
+
+
+@functools.lru_cache(maxsize=16)
+def _cached_python_info(argv: tuple[str, ...], stamp: tuple[int, int]) -> tuple[str, tuple[str, ...]]:
+    code = "import json, sys; print(json.dumps([sys.executable, sys.prefix, sys.base_prefix]))"
+    try:
+        r = subprocess.run([*argv, "-I", "-S", "-c", code], capture_output=True, text=True, timeout=15,
+                           env=jobs.job_env(base=childenv.for_script()))
+        data = json.loads(r.stdout) if r.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        data = None
+    if not (isinstance(data, list) and len(data) == 3 and all(isinstance(x, str) and x for x in data)):
+        raise _NoAnswer  # not cached: a launcher that fails now (a licence not yet accepted, a busy machine) may work later
+    return data[0], tuple(data[1:])
+
+
+def _python_info(argv: tuple[str, ...], stamp: tuple[int, int]) -> tuple[str, tuple[str, ...]] | None:
+    """(sys.executable, (sys.prefix, sys.base_prefix)) of the interpreter a launcher starts, asked outside any sandbox:
+    ``stamp`` (the launcher's mtime and the current minute) drops the answer when the interpreter is replaced or retargeted."""
+    try:
+        info = _cached_python_info(argv, stamp)
+        if not Path(info[0]).is_file():  # a shim retargeted, or the tools it pointed at removed: ask again
+            _cached_python_info.cache_clear()
+            info = _cached_python_info(argv, stamp)
+        return info
+    except _NoAnswer:
+        return None
+
+
+def python_runtime(argv: list[str]) -> tuple[list[str], list[Path]]:
+    """The interpreter a Python launcher starts, and the folders it reads at startup. An OS sandbox grants exactly these, so a
+    launcher that only forwards to another interpreter (macOS's xcrun stub, a pyenv shim) can't fail inside it."""
+    try:
+        stamp = Path(argv[0]).stat().st_mtime_ns
+    except OSError:
+        return argv, []
+    # The minute is part of the key: a launcher that retargets (pyenv global, xcode-select -s) keeps its own mtime.
+    info = _python_info(tuple(argv), (stamp, int(time.monotonic() // 60)))
+    if info is None:
+        return argv, []
+    exe, prefixes = info
+    # Probed with -S, a virtual environment reports its base: its own site-packages live beside pyvenv.cfg.
+    venv = Path(exe).parent.parent
+    if Path(exe).is_absolute() and (venv / "pyvenv.cfg").is_file():
+        prefixes = [*prefixes, str(venv)]
+    home = Path.home().resolve()
+    # Never the home folder or a folder holding it: the sandbox's home denial must stay in force.
+    paths = list(dict.fromkeys(Path(p) for p in prefixes
+                               if Path(p).is_absolute() and Path(p).is_dir() and not home.is_relative_to(Path(p).resolve())))
+    # Windows: a Store Python's sys.executable lies in a folder users can't start programs from; keep its alias.
+    if os.name != "nt" and Path(exe).is_absolute() and Path(exe).is_file():
+        return [exe], paths
+    return argv, paths
+
+
+def interpreter_first(path: str | None, interpreter: str) -> str:
+    """The search path with the interpreter's own folder first: a script that starts ``python3`` by name gets the same
+    interpreter, not a launcher (macOS's /usr/bin stub) the OS sandbox can't run."""
+    if not Path(interpreter).is_absolute():  # never the working folder
+        return path or ""
+    return os.pathsep.join([str(Path(interpreter).parent), *(path or "").split(os.pathsep)]).rstrip(os.pathsep)
+
+
 def find_program(name: str) -> list[str] | None:
     """The command line that starts the template's program, or None if it isn't installed."""
     options = ALTERNATIVES.get(name, [[name]])
     path = jobs.job_env(base=childenv.for_script()).get("PATH")  # the run's own PATH, without ReproCrowd's virtualenv
     found = [[exe, *rest] for prog, *rest in options if (exe := shutil.which(prog, path=path))]
+    if name == "python3" and found and _xcrun_shim(found[0][0]) and (not _developer_tools() or _xcrun_shim(python_runtime(found[0])[0][0])):
+        # Look further along the PATH (a desktop launch puts /usr/bin first) rather than open the installer dialog, or run a
+        # stub that can't say which Python it starts (an Xcode licence not yet accepted).
+        rest = os.pathsep.join(d for d in (path or "").split(os.pathsep) if d and Path(d) != Path("/usr/bin"))
+        found = [[exe, *more] for prog, *more in options if (exe := shutil.which(prog, path=rest))]
     if name == "Rscript":
         found += [[p] for p in _r_installs()]
     # Store aliases last, and only if they really start (a Store-installed Python does; the stand-in doesn't).
     found = [f for f in found if not _store_stub(f[0])] + [f for f in found if _store_stub(f[0]) and _runs(f)]
+    if name == "python3" and found:
+        return python_runtime(found[0])[0]
     return found[0] if found else None
 
 
@@ -624,6 +761,17 @@ def run_argv(command: str) -> list[str]:
 
 
 NO_PLAN = "analysis_plan.json is missing or invalid; output steps were not checked against the plan"
+NO_RESULTS = f"did not write {RESULTS}"
+
+
+def check_results(pkg: Package, targets: list[Target]) -> tuple[list[str], list[str]]:
+    """Errors and warnings of the outputs/results.json now in the package, checked against the targets and plan."""
+    plan = load_plan(pkg)
+    try:
+        errors, warnings, _ = check_output(pkg.read_json(RESULTS), targets, plan, root=pkg.root)
+    except ValueError as e:
+        return [f"not valid JSON: {e}"], []
+    return errors, warnings + ([] if plan else [NO_PLAN])
 
 
 def load_plan(pkg: Package) -> AnalysisPlan | None:
@@ -634,7 +782,7 @@ def load_plan(pkg: Package) -> AnalysisPlan | None:
         return None
 
 
-def comparison(pkg: Package, st: CompareSettings) -> Comparison:
+def comparison(pkg: Package, st: CompareSettings, reveal: Literal["comparison_revealed", "report"] = "comparison_revealed") -> Comparison:
     targets = frozen_targets(pkg)
     track_a = pkg.load().reprocrowd.track == "original_code"
     if not pkg.path(RESULTS).exists():
@@ -647,8 +795,10 @@ def comparison(pkg: Package, st: CompareSettings) -> Comparison:
         layouts = original_code.table_layouts(original_code.load_spec(pkg)) if track_a else {}
     except ValueError as e:
         raise conflict("package_invalid", f"{original_code.FILE} can't be read: {e}")
+    if not track_a:
+        attempts.reveal(pkg, reveal)  # freezes the first attempt before anyone sees how it did
     plan = None if track_a else load_plan(pkg)
-    result = compare(targets, raw, st, root=pkg.root, table_layouts=layouts, plan=plan)
+    result = compare(targets, raw, st, root=pkg.root, table_layouts=layouts, plan=plan, trusted_intervals=track_a)
     result.basis = ComparisonBasis(policy=CURRENT_POLICY, results_sha256=evidence.digest(pkg, RESULTS), results_schema_sha256=evidence.digest(pkg, "results_schema.json"), created_at=now())
     if not plan and not track_a:
         result.output_warnings.append(NO_PLAN)

@@ -1,7 +1,7 @@
 """R/chunk scanner (used by discovery) and strict line-level verifier for auto-approved technical adaptations.
 
 Fails closed: any edit that does not match one of the four narrow syntactic rules requires explicit human approval
-as a code correction (``output_changing = True``).
+as an approved change that may affect results (``output_changing = True``).
 
 - ``path_portability``: single-line edit where everything outside the changed quoted path literal (or ``here(...)``
   arguments) is byte-for-byte identical, on a recognised file-reading or working-directory call (R, Python, Stata, Rmd/Qmd).

@@ -238,7 +238,7 @@ def approve_port(pkg: Package, entrypoint_id: str, *, expected_port_sha256: str,
 
 
 def load_spec(pkg: Package) -> OriginalCodeSpec | None:
-    return OriginalCodeSpec.model_validate(pkg.read_json(FILE)) if pkg.path(FILE).exists() else None
+    return OriginalCodeSpec.model_validate(pkg.read_json(FILE), context={"stored": True}) if pkg.path(FILE).exists() else None
 
 
 def table_layouts(spec: OriginalCodeSpec | None) -> dict[str, TableCellsSelector]:

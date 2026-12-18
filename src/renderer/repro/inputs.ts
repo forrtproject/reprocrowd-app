@@ -3,7 +3,7 @@
 //   Input files:      the study's published data (POST …/inputs; zip archives are unpacked).
 import { ApiError, host, pkg, type Work } from "../api";
 import { countSentences } from "../doc";
-import { ROLES, type AcquireFailure, type Action, type AcquirePreview, type AcquireResult, type Document, type Resource, type Role } from "../types";
+import { ROLES, type AcquireFailure, type AcquireFile, type AcquireLink, type Action, type AcquirePreview, type AcquireResult, type Document, type Resource, type Role } from "../types";
 import { confirmDialog, esc, modal, plural, sizeText } from "../util";
 import { AutomationPanel } from "./automation";
 import type { Step, Wizard } from "./wizard";
@@ -32,58 +32,128 @@ function fetchStatus(r: AcquireResult): [string, "info" | "error"] {
 type InputRes = Resource & { reprocrowd: Extract<Resource["reprocrowd"], { kind: "input" }> };
 
 
-/** A file's size for the fetch dialog; 0 means the repository didn't say. */
-const fileSize = (n: number) => (n ? sizeText(n) : "size unknown");
+/** A file's size for the fetch dialog; null means the repository didn't say (an empty file is 0 B). */
+const fileSize = (n: number | null) => (n === null ? "size unknown" : sizeText(n));
+const MB = 2 ** 20;
 
-/** Ask the user what to download: all files, only the checked ones, or nothing (null). Links that couldn't be
- *  read are listed with the reason; the download limit applies to each link, so a link whose chosen files add
+/** Which link a file or failure belongs to: links to different branches or folders of one repository are different sources. */
+const linkKey = (x: { repo: string; source: string }) => `${x.repo}:${x.source}`;
+
+/** What a git link resolved to, for the dialog: "branch or tag feature/x, folder data, commit 1a2b3c4". */
+function resolved(l: AcquireLink) {
+  if (!l.commit) return "";
+  const parts = [l.ref ? (/^[0-9a-f]{7,40}$/.test(l.ref) && l.commit.startsWith(l.ref) ? "" : `<code>${esc(l.ref)}</code>`) : "default branch", l.subtree ? `folder <code>${esc(l.subtree)}</code>` : "", `commit <code>${esc(l.commit.slice(0, 7))}</code>`];
+  return ` <span class="muted">· ${parts.filter(Boolean).join(", ")}</span>`;
+}
+
+/** ``rel``, or ``rel`` with -2, -3 … before the extension if ``used`` holds it (as the backend's Package.free_path). */
+function freePath(rel: string, used: Set<string>) {
+  if (!used.has(rel)) return rel;
+  const cut = rel.lastIndexOf("/"), head = rel.slice(0, cut + 1), name = rel.slice(cut + 1);
+  const dot = name.indexOf("."), stem = dot < 0 ? name : name.slice(0, dot), ext = dot < 0 ? "" : name.slice(dot);
+  let i = 2;
+  while (used.has(`${head}${stem}-${i}${ext}`)) i++;
+  return `${head}${stem}-${i}${ext}`;
+}
+
+/** The user's choice: the keys of the files to download (always explicit, so a repository that changed since the
+ *  preview can't add files nobody saw) and the commit each git link was shown at. */
+interface FetchChoice { keys: string[]; commits: Record<string, string> }
+
+/** Ask the user what to download: all files, only the checked ones, or nothing (null). Nothing is downloaded without
+ *  this choice. Files larger than the warning threshold (warn_download_mb, 50 MB by default; adjustable here for this
+ *  fetch) are flagged and start unticked, and the dialog warns when the selection exceeds the threshold or includes
+ *  files of unknown size. Links that couldn't be read are listed with the reason; the download limit applies to each link, so a link whose chosen files add
  *  up to more than it is flagged (files beyond the limit would be skipped). Files already in the package (fetched
- *  before) are shown as such, can't be chosen, and don't count towards the sizes; when every file is already
- *  there, the dialog says so and offers no download. */
-function fetchDialog(p: AcquirePreview): Promise<{ action: "all" } | { action: "selected"; keys: string[] } | null> {
+ *  before), and files an earlier link already lists, are shown as such, can't be chosen, and don't count towards the
+ *  sizes; when every file is already there, the dialog says so and offers no download. A file whose name a file in the
+ *  package already holds starts unticked and says which name it would get instead: nothing is overwritten. */
+function fetchDialog(p: AcquirePreview): Promise<FetchChoice | null> {
   return new Promise((resolve) => {
-    const linkKey = (x: { repo: string; id: string }) => `${x.repo}:${x.id}`;
     const groups = p.links.map((link) => ({
       link,
       files: p.files.filter((f) => linkKey(f) === linkKey(link)),
       failure: p.failures.find((x) => linkKey(x) === linkKey(link)),
     }));
-    const fresh = p.files.filter((f) => !f.present);
-    const present = p.files.length - fresh.length;
+    const labelOf = new Map(p.links.map((l) => [linkKey(l), l.label]));
+    const byKey = new Map(p.files.map((f) => [f.key, f]));
+    const listedUnder = (key: string) => { const f = byKey.get(key); return (f && labelOf.get(linkKey(f))) ?? "another link"; };
+    const skipped = (f: AcquireFile) => f.present || !!f.duplicate_of;
+    let warn = p.warn_bytes ?? 0; // 0: no warning
+    const large = (f: AcquireFile) => warn > 0 && f.size !== null && f.size > warn;
+    const fresh = p.files.filter((f) => !skipped(f));
+    const present = p.files.filter((f) => f.present && !f.duplicate_of).length;
+    const conflicts = fresh.filter((f) => f.conflict).length;
+    // Where each file lands is worked out again for the files ticked so far (as the backend stores them: in order, each
+    // under a free name), so leaving out the first of two same-named files shows the second under its plain name.
+    const saved = (f: AcquireFile) => f.saved_as ? ` <span class="rp-fetch-warn" data-saved="${esc(f.key)}" hidden></span>` : "";
+    const savedNote = (f: AcquireFile, as: string) => `saved as <code>${esc(as.replace(/^inputs\//, ""))}</code>${f.conflict
+      ? `: <code>${esc(f.conflict.replace(/^inputs\//, ""))}</code> is already in the package and is kept` : ""}`;
     const html = groups.map(({ link, files, failure }, g) => {
-      const mine = files.filter((f) => !f.present);
+      const mine = files.filter((f) => !skipped(f));
       const rows = files.map((f) => f.present
         ? `<label class="rp-file rp-present" title="Fetched before; fetching again skips it"><input type="checkbox" disabled /><code>${esc(f.path)}</code> <span class="muted">${fileSize(f.size)}</span> <span class="badge">already added</span></label>`
-        : `<label class="rp-file"><input type="checkbox" data-group="${g}" data-key="${esc(f.key)}" data-size="${f.size}" checked /><code>${esc(f.path)}</code> <span class="muted">${fileSize(f.size)}</span></label>`).join("");
+        : f.duplicate_of
+        ? `<label class="rp-file rp-present" title="The same file at the same commit; it is downloaded once"><input type="checkbox" disabled /><code>${esc(f.path)}</code> <span class="muted">${fileSize(f.size)}</span> <span class="badge">also under ${esc(listedUnder(f.duplicate_of))}</span></label>`
+        : `<label class="rp-file"><input type="checkbox" data-group="${g}" data-key="${esc(f.key)}" data-size="${f.size ?? ""}" ${f.conflict || large(f) ? "" : "checked"} /><code>${esc(f.path)}</code> <span class="muted">${fileSize(f.size)}</span> <span class="badge rp-large" hidden>large</span>${saved(f)}</label>`).join("");
       const note = failure ? `<p class="rp-fetch-warn">Could not be read: ${esc(failure.error)}</p>`
         : !files.length ? `<p class="muted">No files found.</p>`
-        : !mine.length ? `<p class="muted">All ${plural(files.length, "file")} already in the package.</p>` : "";
-      const all = mine.length ? `<label class="rp-file"><input type="checkbox" data-all="${g}" checked /> all ${mine.length}${mine.length < files.length ? " new" : ""} ${mine.length === 1 ? "file" : "files"}</label>` : "";
-      return `<div class="rp-group"><h4><a href="${esc(link.url)}" target="_blank" rel="noopener">${esc(link.label)}</a> <span class="muted">(${esc(link.kind)})</span></h4>
+        : !mine.length ? `<p class="muted">All ${plural(files.length, "file")} already in the package or listed above.</p>` : "";
+      const all = mine.length ? `<label class="rp-file"><input type="checkbox" data-all="${g}" /> all ${mine.length}${mine.length < files.length ? " new" : ""} ${mine.length === 1 ? "file" : "files"}</label>` : "";
+      return `<div class="rp-group"><h4><a href="${esc(link.url)}" target="_blank" rel="noopener">${esc(link.label)}</a> <span class="muted">(${esc(link.kind)})</span>${resolved(link)}</h4>
         ${note}${all}<div class="rp-group-files">${rows}</div><p class="rp-fetch-warn" data-over="${g}" hidden></p></div>`;
     }).join("");
-    const unknown = fresh.filter((f) => !f.size).length;
-    const found = `Found ${plural(p.links.length, "link")} with ${plural(p.files.length, "file")}`;
+    const unknown = fresh.filter((f) => f.size === null).length;
+    const bigStart = fresh.filter(large).length;
+    const found = `Found ${plural(p.links.length, "link")} with ${plural(fresh.length + present, "file")}`;  // a file two links list counts once
     const summary = !p.files.length ? `${found}.`
       : !fresh.length ? `${found}. All of them are already in the package, so there is nothing new to download.`
       : `${found}${present ? `, ${present} already in the package. The ${fresh.length} new ${fresh.length === 1 ? "file takes" : "files take"}` : ","} <b>${sizeText(p.total_bytes)}</b> in total${unknown ? ` (plus ${plural(unknown, "file")} of unknown size)` : ""}.
-        Files beyond the ${sizeText(p.limit_bytes)} download limit per link are skipped. Choose what to download:`;
+        Files beyond the ${sizeText(p.limit_bytes)} download limit per link are skipped.${bigStart ? ` ${plural(bigStart, "file")} larger than ${sizeText(warn)} ${bigStart === 1 ? "starts" : "start"} unticked.` : ""}${conflicts ? ` ${plural(conflicts, "file")} would be saved under another name because a file in the package already has the name; ${conflicts === 1 ? "it starts" : "they start"} unticked.` : ""} Choose what to download:`;
     const dlg = modal("dlg-fetch", `
       <h3>Fetch supplemental materials</h3>
       <p>${summary}</p>
+      ${fresh.length ? `<div class="rp-fetch-tools"><label class="rp-file"><input type="checkbox" id="rp-fetch-every" /> Select all ${fresh.length}${present ? " new" : ""} ${fresh.length === 1 ? "file" : "files"}</label>
+        <label class="rp-file" title="Downloads above this size are flagged, and so are single files larger than it. The default comes from warn_download_mb under [downloads] in the backend configuration (Settings); 0 turns the warning off.">Warn above <input type="number" id="rp-fetch-warn-mb" min="0" step="1" value="${Math.round(warn / MB)}" /> MB</label></div>` : ""}
       <div class="rp-fetch-list">${html}</div>
+      <p class="rp-fetch-warn" id="rp-fetch-big" hidden></p>
       <p class="muted" id="rp-fetch-sum" ${fresh.length ? "" : "hidden"}></p>
       <menu>
-        <button value="cancel">${fresh.length ? "Cancel" : "Close"}</button>
-        ${fresh.length ? `<button value="selected" class="primary">Download selected</button><button value="all" class="primary">Download all${present ? " new" : ""}</button>` : ""}
+        <button value="cancel">${fresh.length ? "Don't download" : "Close"}</button>
+        ${fresh.length ? `<button value="selected" class="primary">Download selected</button><button value="all" class="primary" id="rp-fetch-all">Download all${present ? " new" : ""}</button>` : ""}
       </menu>`);
     const boxes = (g?: number) => [...dlg.querySelectorAll<HTMLInputElement>(g === undefined ? "input[data-key]" : `input[data-group="${g}"]`)];
     const update = () => {
       const on = boxes().filter((c) => c.checked);
+      const ticked = new Set(on.map((c) => c.dataset.key!));
+      // a conflict counts as taken too: on a case-insensitive disk, Data.csv in the package holds the name data.csv
+      const used = new Set([...(p.taken ?? []), ...fresh.map((f) => f.conflict).filter((c): c is string => !!c)]);
+      fresh.forEach((f) => {
+        const el = dlg.querySelector<HTMLElement>(`[data-saved="${CSS.escape(f.key)}"]`);
+        if (!el) return;
+        const as = freePath(`inputs/${f.name}`, used);
+        if (ticked.has(f.key)) used.add(as);
+        el.hidden = as === `inputs/${f.name}`;
+        el.innerHTML = el.hidden ? "" : savedNote(f, as);
+      });
       const bytes = on.reduce((n, c) => n + Number(c.dataset.size), 0);
-      dlg.querySelector("#rp-fetch-sum")!.textContent = `Selected: ${on.length} of ${fresh.length}${present ? " new" : ""} ${fresh.length === 1 ? "file" : "files"}, ${sizeText(bytes)}`;
       const sel = dlg.querySelector<HTMLButtonElement>('button[value="selected"]');
       if (sel) sel.disabled = !on.length;
+      const every = dlg.querySelector<HTMLInputElement>("#rp-fetch-every");
+      if (every) { every.checked = on.length === fresh.length; every.indeterminate = !every.checked && on.length > 0; }
+      boxes().forEach((c) => { c.parentElement!.querySelector<HTMLElement>(".rp-large")!.hidden = !(warn > 0 && c.dataset.size !== "" && Number(c.dataset.size) > warn); });
+      const unknownOn = on.filter((c) => c.dataset.size === "").length;
+      dlg.querySelector("#rp-fetch-sum")!.textContent = `Selected: ${on.length} of ${fresh.length}${present ? " new" : ""} ${fresh.length === 1 ? "file" : "files"}, ${sizeText(bytes)}${unknownOn ? ` + ${unknownOn} of unknown size` : ""}`;
+      const big = dlg.querySelector<HTMLElement>("#rp-fetch-big")!;
+      const over = warn > 0 && bytes > warn;
+      const warnUnknown = warn > 0 && unknownOn > 0;  // 0 turns the warning off, for unknown sizes too
+      big.hidden = !over && !warnUnknown;
+      big.textContent = [
+        over && `The selection is ${sizeText(bytes)}, more than ${sizeText(warn)}.`,
+        warnUnknown && `${plural(unknownOn, "selected file")} ${unknownOn === 1 ? "has an" : "have"} unknown size and could be large; the ${sizeText(p.limit_bytes)} download limit per link still applies.`,
+      ].filter(Boolean).join(" ");
+      const allBtn = dlg.querySelector<HTMLButtonElement>("#rp-fetch-all");
+      if (allBtn) allBtn.textContent = `Download all${present ? " new" : ""} (${sizeText(p.total_bytes)}${unknown ? ` + ${unknown} of unknown size` : ""})`;
       groups.forEach((_, g) => {
         const mine = boxes(g);
         const all = dlg.querySelector<HTMLInputElement>(`input[data-all="${g}"]`);
@@ -97,19 +167,30 @@ function fetchDialog(p: AcquirePreview): Promise<{ action: "all" } | { action: "
     dlg.querySelectorAll<HTMLInputElement>("input[data-all]").forEach((all) =>
       all.addEventListener("change", () => { boxes(Number(all.dataset.all)).forEach((c) => (c.checked = all.checked)); update(); }));
     boxes().forEach((c) => c.addEventListener("change", update));
+    dlg.querySelector<HTMLInputElement>("#rp-fetch-every")?.addEventListener("change", (e) => {
+      const on = (e.target as HTMLInputElement).checked;
+      boxes().forEach((c) => (c.checked = on));
+      update();
+    });
+    // For this fetch only: it changes the flags and the warning, not what is ticked (the user's choices stay).
+    dlg.querySelector<HTMLInputElement>("#rp-fetch-warn-mb")?.addEventListener("input", (e) => {
+      const mb = Number((e.target as HTMLInputElement).value);
+      warn = Number.isFinite(mb) && mb > 0 ? mb * MB : 0;
+      update();
+    });
     update();
     let keys: string[] = [];
     dlg.querySelectorAll<HTMLButtonElement>("menu button").forEach((b) => {
       b.addEventListener("click", () => {
         // The files already in the package go along, so the fetch reports them as already present instead of not chosen.
-        if (b.value === "selected") keys = [...boxes().filter((c) => c.checked).map((c) => c.dataset.key!), ...p.files.filter((f) => f.present).map((f) => f.key)];
+        const chosen = b.value === "all" ? fresh.map((f) => f.key) : boxes().filter((c) => c.checked).map((c) => c.dataset.key!);
+        keys = [...chosen, ...p.files.filter((f) => f.present && !f.duplicate_of).map((f) => f.key)];
         dlg.close(b.value);
       });
     });
     dlg.addEventListener("close", () => {
-      if (dlg.returnValue === "all") resolve({ action: "all" });
-      else if (dlg.returnValue === "selected") resolve({ action: "selected", keys });
-      else resolve(null);
+      const commits = Object.fromEntries(p.links.filter((l) => l.commit).map((l) => [linkKey(l), l.commit!]));
+      resolve(dlg.returnValue === "all" || dlg.returnValue === "selected" ? { keys, commits } : null);
     });
   });
 }
@@ -121,7 +202,7 @@ export class InputsStep implements Step {
   private docs = new Map<string, Document | Error>();
   private fetch?: AcquireResult;
   /** Links ("repo:id") the user chose no files from in the last fetch, so the list doesn't call them empty. */
-  private unchosen = new Set<string>();
+  private unchosen = new Map<string, string>();
 
   private auto: AutomationPanel;
 
@@ -154,24 +235,18 @@ export class InputsStep implements Step {
       <p class="hint">If the data or code is elsewhere (another repository, the journal's supplementary files, or "available on request"), download it yourself and add it with <b>Add files…</b> or <b>Add a folder…</b>.</p>
     </div>`;
     const rows = f.links.map((l) => {
-      const mine = f.failures.filter((x) => x.repo === l.repo && x.id === l.id);
+      const mine = f.failures.filter((x) => linkKey(x) === linkKey(l));
       const linkErr = mine.find((x) => !x.file);
       const skipped = mine.filter((x) => x.file && x.code === SKIPPED);
       const fileErrs = mine.filter((x) => x.file && x.code !== SKIPPED);
-      const files = f.resources.filter((r) => {
-        const m = r.reprocrowd;
-        return m.kind === "input" && m.origin.type === "fetched" && m.origin.repo === l.repo && m.origin.id === l.id;
-      }).length;
-      const existing = f.existing.filter((r) => {
-        const m = r.reprocrowd;
-        return m.kind === "input" && m.origin.type === "fetched" && m.origin.repo === l.repo && m.origin.id === l.id;
-      }).length;
+      const files = l.added?.length ?? 0;
+      const existing = l.existing?.length ?? 0;
       const parts: string[] = [];
       if (files) parts.push(`<span class="ok small">✓ ${plural(files, "file")} added</span>`);
       if (existing) parts.push(`<span class="muted">${existing} already present</span>`);
       if (linkErr) parts.push(`<span class="warn-inline">${files ? "stopped early" : "could not be fetched"}: ${esc(linkErr.error)}</span>`);
       if (!files && !existing && !linkErr && !fileErrs.length && !skipped.length)
-        parts.push(`<span class="muted">${this.unchosen.has(`${l.repo}:${l.id}`) ? "no files chosen" : "no downloadable files in this record"}</span>`);
+        parts.push(`<span class="muted">${this.unchosen.get(linkKey(l)) ?? "no downloadable files in this record"}</span>`);
       const group = (list: AcquireFailure[], summary: (n: number) => string) =>
         list.length
           ? `<details><summary class="warn-inline">${summary(list.length)}</summary><ul>${list
@@ -179,7 +254,7 @@ export class InputsStep implements Step {
               .join("")}</ul></details>`
           : "";
       const details = group(skipped, (n) => `${plural(n, "file")} skipped: over the download limit`) + group(fileErrs, (n) => `${plural(n, "file")} could not be downloaded`);
-      return `<li><a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)}</a> <span class="muted">(${esc(l.kind)})</span> — ${parts.join("; ")}${details}</li>`;
+      return `<li><a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)}</a> <span class="muted">(${esc(l.kind)})</span>${resolved(l)} — ${parts.join("; ")}${details}</li>`;
     }).join("");
     return `<div class="card rp-fetch">
       <div class="card-head"><h3>Detected data &amp; code links</h3><span class="muted">${plural(f.links.length, "link")}</span></div>
@@ -307,11 +382,19 @@ export class InputsStep implements Step {
       }
       const choice = await fetchDialog(preview);
       if (!choice || this.auto.active) return;
-      const chosen = new Set(choice.action === "selected" ? choice.keys : preview.files.map((f) => f.key));
-      this.unchosen = new Set(preview.links.map((l) => `${l.repo}:${l.id}`)
-        .filter((k) => preview.files.some((f) => `${f.repo}:${f.id}` === k) && !preview.files.some((f) => `${f.repo}:${f.id}` === k && chosen.has(f.key))));
-      const r = await this.w.busy("fetch", "Fetching supplemental materials", async () =>
-        (this.fetch = await pkg.acquire(choice.action === "selected" ? { selected: choice.keys } : {})));
+      const chosen = new Set(choice.keys);
+      this.unchosen = new Map(preview.links.map(linkKey).flatMap((k) => {
+        const files = preview.files.filter((f) => linkKey(f) === k);
+        if (!files.length || files.some((f) => chosen.has(f.key))) return [];
+        return [[k, files.every((f) => f.duplicate_of) ? "its files are listed under another link" : "no files chosen"] as [string, string]];
+      }));
+      const r = await this.w.busy("fetch", "Fetching supplemental materials", async () => {
+        const res = await pkg.acquire({ selected: choice.keys, commits: choice.commits });
+        // A link nothing was chosen from isn't asked again, so what the preview found wrong with it is kept.
+        const asked = new Set(res.links.filter((l) => l.added !== undefined).map(linkKey));
+        res.failures.push(...preview.failures.filter((x) => !asked.has(linkKey(x))));
+        return (this.fetch = res);
+      });
       if (r) this.w.setStatus(...fetchStatus(r));
     });
 

@@ -19,7 +19,7 @@ from pydantic import BaseModel, ValidationError
 from . import llm, providers, recreation
 from .numbers import parse_printed
 from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
-from .extractions import Passages, Scope, check_scope, listing
+from .extractions import Passages, Scope, check_scope, listing_with_ids
 from .extractions import get as get_extraction
 from .package import Package, dump_json
 from .schemas import json_schema
@@ -368,21 +368,26 @@ class Curation:
 
     def render_prompt(self, extraction: str, scope: Scope, *, instructions: str, prompt: str | None) -> str:
         """The full prompt of a run; nothing is written."""
+        return self._prompt(extraction, scope, instructions=instructions, prompt=prompt)[0]
+
+    def _prompt(self, extraction: str, scope: Scope, *, instructions: str, prompt: str | None) -> tuple[str, set[str]]:
+        """The prompt and the ids of the passages it shows: the only ones the model's answer may cite."""
         _, doc = get_extraction(self.pkg, extraction)
         check_scope(doc, scope)
+        document, supplied = listing_with_ids(doc, scope)
         values = {
-            "document": listing(doc, scope),
+            "document": document,
             "schema": json.dumps(json_schema(self.output_schema), indent=1),
             "instructions": f"\nAdditional instructions:\n{instructions.strip()}\n" if instructions.strip() else "",
         }
         if self.spec.kind == "actions":
             values |= {"inputs": self._inputs_listing(), "targets": self._targets_listing()}
         required = ("document", "schema") + (("inputs", "targets") if self.spec.kind == "actions" else ())
-        return llm.render(prompt if prompt is not None else llm.load_prompt(self.spec.kind), values, required=required)
+        return llm.render(prompt if prompt is not None else llm.load_prompt(self.spec.kind), values, required=required), supplied
 
     def generate(self, extraction: str, scope: Scope, *, instructions: str, prompt: str | None, profile: str | None,
                  model: str | None = None, cancel: Event | None = None) -> LlmRun:
-        text = self.render_prompt(extraction, scope, instructions=instructions, prompt=prompt)
+        text, supplied = self._prompt(extraction, scope, instructions=instructions, prompt=prompt)
         call = llm.run(self.pkg, self.spec.kind, text, profile_name=profile, template="custom" if prompt is not None else "default",
                        instructions=instructions, schema=self.output_schema, model=model, cancel=cancel)
         # The call succeeded; problems from here on are the output's fault.
@@ -411,6 +416,9 @@ class Curation:
                     item = self._from_llm(raw_item, new_id, extraction, key_to_id, ctx)
                     accepted = existing_actions + [e.base for e in entries]
                     errors = ctx.item_errors(self.spec, item, accepted if self.spec.kind == "actions" else None)
+                    # A model can only cite what it was shown; another passage of the same extraction is a guess.
+                    errors += [f"refs: {r.id!r} is in {extraction} but not in the text supplied for this request"
+                               for r in item.refs if r.id not in supplied and r.id in ctx.passages.index(extraction)]
                     if self.spec.kind == "targets" and item.external_id in external:
                         errors.append(f"external_id: {item.external_id!r} is already used by another target")
                 except ValidationError as e:

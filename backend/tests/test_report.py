@@ -22,7 +22,7 @@ def test_an_older_package_without_a_track_isnt_said_to_be_machine_confirmed(clie
     assert client.put(P + "/report", json={}).status_code == 201
     text = client.get(P + "/report").text
     assert "Track unspecified (older package)" in text and "✓ match" in text
-    assert "no person has confirmed these matches" not in text and "recreation agent's code" not in text and 'who-machine">' not in text
+    assert "Machine-confirmed means" not in text and "recreation agent's code" not in text and 'who-machine">' not in text
 
 
 def test_report_and_archive(client, pkg, tmp_path):
@@ -44,14 +44,19 @@ def test_report_and_archive(client, pkg, tmp_path):
     text = html.text
     assert "3 of 4 results match the paper" in text and "at the precision printed in the paper. Text comparisons ignore case and extra whitespace" in text and "✓ match" in text and "<svg" in text and "local file" in text
     assert "<script>alert" not in text and "&lt;script&gt;alert(1)&lt;/script&gt;" in text  # paper/LLM text is escaped
-    # Track B: the recreation agent's code assigns every result to its target, so each match is machine-confirmed
-    assert "no person has confirmed these matches" in text and text.count('who-machine">machine-confirmed</span>') == 3 and "Preliminary" not in text
+    # This script was written manually. The comparison is automatic regardless of authorship.
+    assert "the recreation agent wrote" not in text and "recreation agent's code" not in text
+    assert "Machine-confirmed means" in text and text.count('who-machine">machine-confirmed</span>') == 3 and "Preliminary" not in text
 
     r = client.put(P + "/archive")
     assert r.status_code == 201, r.text
     info = r.json()
     z = root / info["path"]
-    names = set(zipfile.ZipFile(z).namelist())
+    with zipfile.ZipFile(z) as archive:
+        names = set(archive.namelist())
+        readme = archive.read("README.md").decode()
+        assert "Working package only" in readme and "evidence/paper.json" in readme
+        assert "evidence/paper.json" in names and "targets.json" not in names
     manifest = client.get(P + "/manifest").json()
     with zipfile.ZipFile(z) as archive:
         exported = json.loads(archive.read("datapackage.json"))
@@ -68,6 +73,19 @@ def test_report_and_archive(client, pkg, tmp_path):
     (root / "fulltext" / "paper.tei.xml").write_text("<TEI/>")  # tampered source
     e = problem(client.put(P + "/archive"), 409, "package_invalid")
     assert e["errors"]
+
+
+def test_a_table_left_out_of_the_results_counts_in_the_report(client, pkg):
+    root = package_with_targets(client, pkg)
+    P = f"/v1/packages/{pkg}"
+    (root / "analysis.py").write_text(SCRIPT.replace('    {"id": "T003", "table": [["A", 512.38]]},\n', ""))
+    assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
+    r = client.put(P + "/report", json={})
+    assert r.status_code == 201, r.text
+    assert r.json()["table_cells"] == {"tables": 1, "matched": 0, "total": 1, "not_produced": 0}
+    text = client.get(P + "/report").text
+    assert "2 of 3 results match the paper · 0 of 1 table cells" in text
+    assert "Not in the output: 0/1 numeric cells match" in text
 
 
 def test_report_names_added_files_and_survives_an_unknown_template(client, pkg):
@@ -201,7 +219,7 @@ def test_report_text_helpers():
     assert str(prose("")) == "" and str(prose(None)) == ""
     assert id_ranges(["T003", "T001", "T002", "T007", "T009", "T010", "X"]) == ["T001–T003", "T007", "T009–T010", "X"]
     assert status_groups({"T1": "unverifiable_blocked (comparison: missing)", "T2": "unverifiable_blocked", "T3": "match"}) == [
-        ("unverifiable_blocked", "∅ unverifiable / blocked", 2), ("match", "✓ match", 1)]
+        ("unverifiable_blocked", "∅ not checked", 2), ("match", "✓ match", 1)]
     assert shortdate("2026-12-04T12:25:27.704681+00:00") == "4 Dec 2026, 12:25 UTC" and shorthash("sha256:abcdef0123456789") == "abcdef012345"
 
 

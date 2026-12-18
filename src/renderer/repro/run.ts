@@ -3,11 +3,12 @@
 // side with crops of the originals.
 import { ApiError, host, pkg } from "../api";
 import { sandboxControls, sandboxPlatform } from "../isolation";
-import type { CodeCheckReport, Comparison, CompareRow, CropOutcome, DeterminismCheck, FailureHint, FigureAttestation, FigureOriginal, PackageVerdict, ProvisionalVerdict, RunIsolation, RunIsolationStatus, ScriptState, Status } from "../types";
+import type { AttemptsView, CodeCheckReport, Comparison, CompareRow, CropOutcome, DeterminismCheck, FailureHint, FigureAttestation, FigureOriginal, Blocker, PackageVerdict, ProvisionalVerdict, RunIsolation, RunIsolationStatus, ScriptState, Status } from "../types";
 import { FIGURE_HEIGHT } from "../state";
 import { blobUrl, dataUrl, esc, showError, trunc, when } from "../util";
+import { summaryHtml } from "./attempts";
 import { appendEvents, JobFollower, statusBadge } from "./jobs";
-import { blockersHtml, claimCountsHtml, claimLabel, infoPopup, preliminaryText, provenanceLabel, reviewDecision, verdictBadge } from "./original-code";
+import { blockersHtml, claimCountsHtml, claimLabel, infoPopup, machineCaveat, provenanceLabel, reviewDecision, verdictBadge } from "./original-code";
 import type { Step, Wizard } from "./wizard";
 
 const IMAGE_TYPES: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml", bmp: "image/bmp", avif: "image/avif" };
@@ -53,6 +54,11 @@ export class RunStep implements Step {
   private verdict?: PackageVerdict;
   private provisional?: ProvisionalVerdict;
   private hasEntrypoints = false;
+  private attempts?: AttemptsView;
+  /** Track B: the first attempt is still open, so the comparison waits until the person reveals it (which freezes the attempt). */
+  private held = false;
+  private attemptsError: string | undefined;
+  private revealed = false;
 
   constructor(private w: Wizard) {}
 
@@ -87,8 +93,34 @@ export class RunStep implements Step {
         if (this.w.steps[this.w.step] === this) this.w.draw();
       },
     );
-    await this.loadComparison();
+    await this.loadAttempts();
+    if (this.held) {
+      this.cmp = undefined;
+      this.cmpError = undefined;
+    } else await this.loadComparison();
     this.originals = await pkg.get<FigureOriginal[]>("/figures").catch(() => []);
+  }
+
+  /** An unknown stage holds the comparison: revealing it by accident would freeze the first attempt. */
+  private async loadAttempts() {
+    try {
+      this.attempts = await pkg.attempts();
+      this.attemptsError = undefined;
+      // Any comparison shown freezes the first attempt, hand-written code included: it waits for an explicit reveal.
+      this.held = this.attempts.stage === "first";
+    } catch (e) {
+      this.attempts = undefined;
+      this.attemptsError = (e as Error).message;
+      this.held = !this.revealed;
+    }
+  }
+
+  /** Errors (run_required, results_missing, job_running) leave the attempt open and are shown; the wizard redraws after. */
+  private async reveal() {
+    await this.loadComparison();
+    if (this.cmpError) throw new Error(this.cmpError);
+    this.revealed = true;
+    this.held = false;
   }
 
   private async loadComparison() {
@@ -100,6 +132,8 @@ export class RunStep implements Step {
       this.cmp = undefined;
       this.cmpError = e instanceof ApiError && e.code === "results_missing"
         ? this.w.originalCode ? "No reproduced results are available." : "No outputs/results.json yet: run the master script."
+        : e instanceof ApiError && e.code === "run_required"
+          ? "Run the master script first: the first attempt is compared on the results of its latest run."
         : e instanceof ApiError && e.code === "script_missing"
           ? this.w.originalCode ? "Freeze the targets in step 4 to compare results." : "No master script yet (step 4)."
           : (e as Error).message;
@@ -129,7 +163,9 @@ export class RunStep implements Step {
     const det = original ? res?.claim_determinism : res?.determinism;
     const attesting = original ? {
       disabled: !!running || busy,
-      recorded: new Map(this.verdict?.claims.flatMap((c) => c.figure_attestation ? [[c.target_id, c.figure_attestation] as const] : [])),
+      // from the verdict shown below: a person's attestation of a figure a model mapped counts in the machine-generated one
+      recorded: new Map((this.provisional?.machine_confirmed ? this.provisional : this.verdict)?.claims
+        .flatMap((c) => c.figure_attestation ? [[c.target_id, c.figure_attestation] as const] : []) ?? []),
     } : undefined;
     body.innerHTML = `
     <div class="card">
@@ -154,6 +190,8 @@ export class RunStep implements Step {
         <label>Rounding <select id="rp-round"><option value="reported" ${c.rounding === "reported" ? "selected" : ""}>as reported</option>${Array.from({ length: 11 }, (_, d) => `<option value="${d}" ${c.rounding === d ? "selected" : ""}>${d} decimal${d === 1 ? "" : "s"}</option>`).join("")}</select></label>
         <label>Exploratory tolerance ±<input id="rp-thr" type="number" min="0" step="0.5" value="${c.threshold}" style="width:5em" />%</label>
         <button id="rp-crop" title="Get the original figures of figure targets: as published where possible, otherwise from the PDF" ${original && (running || busy) ? "disabled" : ""}>Get original figures</button></div>
+      ${!original && this.held ? `<div class="gen-row"><div><b>First attempt still open</b><div class="hint">Revealing the comparison freezes the first attempt: its code, runs and results stay on record, and later changes count as informed revisions. Run the analysis as often as you like before that; an unchanged rerun is a repeat run of the same attempt.</div>${this.attemptsError ? `<div class="hint warn-inline">The record of attempts could not be read (${esc(this.attemptsError)}); the comparison stays hidden until you reveal it.</div>` : ""}</div><button id="rp-reveal-cmp" class="primary" ${running || this.w.running.has("reveal") ? "disabled" : ""}>Reveal the comparison</button></div>` : ""}
+      ${!original && !this.held && this.attempts?.summary ? summaryHtml(this.attempts.summary) : ""}
       ${this.cmpError ? `<p class="hint">${esc(this.cmpError)}</p>` : this.cmp ? compareHtml(this.cmp, this.originals, attesting) : ""}
     </div>`;
     const log = body.querySelector<HTMLElement>("#rp-log");
@@ -205,13 +243,16 @@ export class RunStep implements Step {
         <ul class="original-findings">
           <li><b>Reproduced (unmodified author code):</b> all targets verified from unmodified author scripts, sandboxed, and identical across 2 independent runs.</li>
           <li><b>Reproduced (technical adaptations only):</b> only auto-approved technical adaptations (paths, encoding, non-interactive calls, output folders).</li>
-          <li><b>Reproduced (code corrections or translations):</b> includes human-approved dependency workarounds, bug fixes, or translated scripts, all disclosed in <code>REPRODUCTION-NOTES.txt</code>.</li>
+          <li><b>Reproduced (approved translation of the authors' code):</b> a person approved a translated script (a Stata script ported to R, say); no approved change that may affect results.</li>
+          <li><b>Reproduced (with approved changes that may affect results):</b> a person approved changes such as a replacement for a package that no longer exists or a bug fix. A change does not show that the authors made an error.</li>
+          <li><b>Reproduced (approved translation, and approved changes that may affect results):</b> both, on different targets or on the same target. All are disclosed in <code>REPRODUCTION-NOTES.txt</code>.</li>
           <li><b>Blocked / Failed / Inconclusive:</b> any missing runtime, unapproved change, unconfined run, or numeric mismatch fails closed.</li>
         </ul>`);
     });
     body.querySelector("#rp-stop")!.addEventListener("click", () => this.w.busy("stop", "Stopping the run", () => this.job.cancel()));
     const recompare = async () => {
       this.w.app.save();
+      if (this.held) return;  // the settings apply once the comparison is revealed
       await this.loadComparison();
       if (!original || this.w.steps[this.w.step] === this) this.w.draw();
     };
@@ -231,6 +272,7 @@ export class RunStep implements Step {
       body.querySelector<HTMLElement>("#rp-compare")!.style.setProperty("--fig-h", `${st.figureHeight}px`);
     });
     figsize?.addEventListener("change", () => this.w.app.save());
+    body.querySelector("#rp-reveal-cmp")?.addEventListener("click", () => this.w.busy("reveal", "Revealing the comparison", () => this.reveal()));
     body.querySelector("#rp-crop")!.addEventListener("click", async () => {
       const out = await this.w.busy("crop", "Getting the original figures", () => pkg.put<CropOutcome[]>("/figures", {}));
       const bad = out?.data.filter((o) => !o.ok) ?? [];
@@ -316,37 +358,33 @@ async function reviewImage(path: string) {
 }
 
 function verdictHtml(v: PackageVerdict, p?: ProvisionalVerdict) {
-  // The preliminary layer is shown only while some claim rests on a model's unconfirmed work.
-  const prelim = p && p.machine_confirmed > 0 ? p : undefined;
+  // While some claim rests on a model's unconfirmed work, the machine-generated verdict leads, with one caveat; the certified
+  // verdict is named in it.
+  const machine = p && p.machine_confirmed > 0 ? p : undefined;
+  const shown = machine ?? v;
   const byTarget = new Map((p?.claims ?? []).map((c) => [c.target_id, c]));
-  const who = (id: string) => {
-    const c = byTarget.get(id);
-    if (!c?.confirmation) return "";
-    const pre = c.confirmation === "machine" && c.status !== v.claims.find((x) => x.target_id === id)?.status ? `Preliminary: ${claimLabel(c.status)}, ` : "";
-    return `<div class="small ${c.confirmation === "machine" ? "warn-inline" : "muted"}">${esc(pre)}${c.confirmation}-confirmed</div>`;
-  };
-  const prelimHtml = prelim ? `<div class="prelim-box">
-      <div class="card-head"><h4>Preliminary — machine-confirmed</h4>${verdictBadge(prelim.package_status)}</div>
-      <p class="small">${esc(preliminaryText(prelim))}</p>
-      <p>${esc(prelim.reason)}</p>
-      ${claimCountsHtml(prelim.counts)}
-    </div>` : "";
+  // the exceptions only: a person-confirmed claim (a machine-generated verdict says once that the rest is a model's work)
+  const who = (id: string) => machine && byTarget.get(id)?.confirmation === "person" ? `<div class="small muted">person-confirmed</div>` : "";
+  const key = (b: Blocker) => JSON.stringify([b.code, b.detail, b.entrypoint ?? null, b.target_ids]);
+  const counted = new Set((machine?.machine_blockers ?? []).map(key));
+  const otherSuggestions = (v.suggested_blockers ?? []).filter((b) => !counted.has(key(b)));
   const detLabel = v.claim_determinism_status === "identical" ? "Identical in 2 runs"
     : v.claim_determinism_status ? `Determinism check: ${v.claim_determinism_status.replaceAll("_", " ")}` : "Not yet repeated";
   return `<section class="card original-verdict">
-    <div class="card-head"><h3>Verification verdict</h3>${verdictBadge(v.package_status)}<span class="spacer"></span><a href="#" id="rp-verdict-info" class="small">How verdicts work…</a></div>
-    <p>${esc(v.reason)}</p>
-    ${claimCountsHtml(v.counts)}
-    ${prelimHtml}
+    <div class="card-head"><h3>${machine ? "Machine-generated verdict" : "Verification verdict"}</h3>${verdictBadge(shown.package_status)}<span class="spacer"></span><a href="#" id="rp-verdict-info" class="small">How verdicts work…</a></div>
+    <p>${esc(shown.reason)}</p>
+    ${machine ? `<p class="small warn-inline">${esc(machineCaveat(machine))}</p>` : ""}
+    ${claimCountsHtml(shown.counts)}
     <p class="summary">
       <span class="badge ${v.confined === true ? "ok-badge" : v.confined === false ? "warn-badge" : ""}">${v.confined === true ? "Sandboxed" : v.confined === false ? "Unconfined" : "Sandbox unverified"}</span>
       <span class="badge ${v.claim_determinism_status === "identical" ? "ok-badge" : ""}">${esc(detLabel)}</span>
     </p>
     ${v.blockers.length ? `<h4>Blockers</h4>${blockersHtml(v.blockers)}` : ""}
-    ${v.suggested_blockers?.length ? `<h4>Suggested blockers (not accepted; they change no verdict)</h4>${blockersHtml(v.suggested_blockers)}` : ""}
-    ${v.claims.length ? `<div class="tbl-wrap"><table class="tbl-list verdict-table">
+    ${machine?.machine_blockers.length ? `<h4>Blockers the assistant suggested (counted; not reviewed by a person)</h4>${blockersHtml(machine.machine_blockers)}` : ""}
+    ${otherSuggestions.length ? `<h4>Suggested blockers (not accepted; they change no verdict)</h4>${blockersHtml(otherSuggestions)}` : ""}
+    ${shown.claims.length ? `<div class="tbl-wrap"><table class="tbl-list verdict-table">
       <thead><tr><th>Target</th><th>Verdict</th><th>Provenance</th><th>Match</th><th>Output</th></tr></thead>
-      <tbody>${v.claims.map((c) => `<tr>
+      <tbody>${shown.claims.map((c) => `<tr>
         <td><b>${esc(c.target_id)}</b>${c.external_id ? `<div class="muted small">${esc(c.external_id)}</div>` : ""}</td>
         <td><b>${esc(claimLabel(c.status))}</b><div class="small">${esc(c.reason)}</div>${who(c.target_id)}</td>
         <td>${c.provenance ? esc(provenanceLabel(c.provenance)) : "—"}</td><td>${esc(c.match_basis === "categorical_exact" ? "Text ignoring case and extra whitespace" : c.match_basis?.replaceAll("_", " ") ?? "—")}</td>
@@ -373,8 +411,9 @@ function determinismHtml(det: DeterminismCheck, original: boolean): string {
   const cls = det.status === "identical" ? "ok-badge" : det.status === "numerically_close" ? "badge" : "warn-badge";
   const label = det.status.replace("_", " ");
   const header = `<span class="badge ${cls}">${original ? "Claim determinism" : "Determinism"}: ${esc(label)}</span> ${esc(det.summary)}`;
-  if (!det.differences.length) return `<p class="small">${header}</p>`;
-  const items = det.differences.map((d) => {
+  const run1 = (det.run1_output_errors ?? []).map((e) => `<li>Run 1: ${esc(e)}</li>`);
+  if (!det.differences.length && !run1.length) return `<p class="small">${header}</p>`;
+  const items = run1.join("") + det.differences.map((d) => {
     const loc = d.target ?? d.path ?? d.kind;
     const clock = d.looks_like_clock ? ` <span class="badge warn-badge">clock/timestamp</span>` : "";
     return `<li><code>${esc(loc)}</code>: ${esc(d.detail)}${clock}</li>`;

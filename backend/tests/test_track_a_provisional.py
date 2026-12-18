@@ -98,6 +98,8 @@ def test_a_tables_observed_cell_shows_the_verdicts_strict_tally(confined, pkg_a,
     row = html[html.index('<tr id="target-T001">'):]
     row = row[:row.index("</tr>")]
     assert "1/1 numeric cells match; 1 of 2 cells not produced by the code" in row and "0/1" not in row
+    results = html[html.index('<section id="targets">'):html.index('<section id="code"')]  # strict throughout: count and cell by cell
+    assert "Table cells: 1 of 1 numeric cells match" in results and 'class="st-within"' not in results
     assert "0/1 numeric cells match" in html  # the exploratory comparison keeps its own tally, in its own section
 
 
@@ -120,6 +122,76 @@ def test_a_table_whose_numbers_are_all_left_out_compares_nothing(confined, pkg_a
         assert "2 of 2 cells not produced by the code" in c["reason"], c["reason"]
         assert v["package_status"] != "reproduced_original"
     assert report(confined, url)["table_cells"] == {"tables": 1, "matched": 0, "total": 0, "not_produced": 2}
+
+
+# ---------- tables missing from the output ----------
+
+PARTIAL = [["", "M1", "M2"], ["b", "0.10", "0.20"], ["c", "0.30", "0.40"]]
+
+
+def compare_tables(results, layouts=None):
+    from reprocrowd.compare import compare
+    targets = [Target.model_validate({"id": "T001", **table_target()}), Target.model_validate({"id": "T002", **table_target(expected=PARTIAL)})]
+    return compare(targets, {"results": results}, CompareSettings(rounding="reported", threshold=0), table_layouts=layouts)
+
+
+@pytest.mark.parametrize("second", [None, {"id": "T002"}, {"id": "T002", "table": []}])
+def test_a_table_left_out_of_the_output_counts_its_cells_as_missing(second):
+    first = {"id": "T001", "table": [["", "M1"], ["b", 0.53], ["N", 120]]}
+    cmp = compare_tables([first] + ([second] if second else []))
+    assert cmp.table_cells.model_dump() == {"tables": 2, "matched": 2, "total": 6, "not_produced": 0}  # never 2 of 2
+    row = cmp.rows[1]
+    assert (row.matched, row.total, row.not_produced) == (0, 4, None)
+    if second is None or "table" not in second:  # left out: missing, with what it leaves uncompared; an empty table deviates
+        assert (row.status, row.reproduced_text, row.cells) == ("missing", "Not in the output: 0/4 numeric cells match", None)
+    else:
+        assert (row.status, row.reproduced_text) == ("deviation", "0/4 numeric cells match")
+    assert cmp.summary == {"match": 1, row.status: 1}  # per-target counts unchanged
+
+
+def test_tables_all_missing_count_every_cell():
+    cmp = compare_tables([])
+    assert cmp.table_cells.model_dump() == {"tables": 2, "matched": 0, "total": 6, "not_produced": 0}
+    assert cmp.summary == {"missing": 2}
+
+
+def test_a_missing_table_keeps_cells_the_code_doesnt_produce_apart():
+    layouts = {"T001": TableCellsSelector.model_validate(layout(not_produced=[N_ROW]))}
+    cmp = compare_tables([], layouts)
+    row = cmp.rows[0]
+    assert (row.status, row.matched, row.total, row.not_produced) == ("missing", 0, 1, 1)
+    assert row.reproduced_text == "Not in the output: 0/1 numeric cells match; 1 of 2 cells not produced by the code"
+    assert cmp.table_cells.model_dump() == {"tables": 2, "matched": 0, "total": 5, "not_produced": 1}
+    blank = compare_one(Target.model_validate({"id": "T001", **table_target(expected=[["", ""]])}), None)
+    assert (blank.total, blank.reproduced_text) == (None, "No reported cells to compare")  # nothing printed, nothing to count
+
+
+def test_a_missing_table_counts_a_parenthesized_number():
+    t = Target.model_validate({"id": "T001", **table_target(expected=[["", "M1"], ["b", "0.53"], ["", "(0.07)"], ["Model", "(1)"]])})
+    row = compare_one(t, None)
+    assert (row.status, row.matched, row.total) == ("missing", 0, 2)  # the standard error counts, the label "(1)" doesn't
+    present = compare_one(t, OutputResult(id="T001", table=[["", "M1"], ["b", 0.53], ["", "(0.068)"], ["Model", "(1)"]]))
+    assert (present.matched, present.total) == (2, 2)  # the same denominator as when the table is there
+
+
+def compare_one(t, out):
+    return compare_target(t, out, CompareSettings())
+
+
+def test_a_failed_table_extraction_counts_in_the_report(confined, pkg_a, tmp_path):
+    ok = mapping(kind="table_cells", artifact_relpath="t.csv", selector=layout(not_produced=[N_ROW]), confirmed_by="LW")
+    gone = mapping("T002", kind="table_cells", artifact_relpath="gone.csv", selector=layout(not_produced=[N_ROW]), confirmed_by="LW")
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(t__csv=CSV)}, entrypoints=[py()], mappings=[ok, gone],
+                       targets=[table_target(), table_target()])
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    c = claim(verdict_of(confined, url), "T002")
+    assert c["status"] == "unverifiable_blocked" and "not produced" not in c["reason"], c  # the verdict's reason stays as it was
+    r = report(confined, url)
+    assert r["table_cells"] == {"tables": 2, "matched": 1, "total": 2, "not_produced": 2}  # not 1 of 1
+    html = pkg_a.path("report.html").read_text()
+    assert "1 of 2 numeric cells match across 2 tables; 2 cells not produced by the code" in html
+    exploratory = html[html.index('<section id="exploratory"'):]
+    assert "Not in the output: 0/1 numeric cells match; 1 of 2 cells not produced by the code" in exploratory
 
 
 # ---------- console predicates ----------
@@ -163,15 +235,30 @@ def test_the_preliminary_layer_counts_what_a_model_did_and_says_so(confined, pkg
     assert v["package_status"] == "partial_reproduction", (v["reason"], [(c["target_id"], c["reason"]) for c in v["claims"]])  # only T003, a person's mapping, is checked officially
     assert [claim(v, t)["blocker_code"] for t in ("T001", "T002", "T004", "T005")] == ["unconfirmed_mapping", "unconfirmed_mapping", "no_mapping", "unconfirmed_mapping"]
     p = confined.get(url + "/verdict/provisional").json()
-    assert (p["policy"], p["official_status"], p["package_status"]) == ("reprocrowd-provisional/1", "partial_reproduction", "failed_reproduction")
+    assert (p["policy"], p["official_status"], p["package_status"]) == ("reprocrowd-provisional/2", "partial_reproduction", "failed_reproduction")
     assert p["counts"] == {"verified": 3, "verified_within_rounding": 0, "different_specification": 0, "unverifiable_blocked": 1, "failed_verification": 1}
     got = {c["target_id"]: (c["status"], c["confirmation"]) for c in p["claims"]}
     assert got == {"T001": ("verified", "machine"), "T002": ("failed_verification", "machine"), "T003": ("verified", "person"),
                    "T004": ("unverifiable_blocked", "machine"), "T005": ("verified", "machine")}
-    assert "counted as accepted" in claim(p, "T004")["reason"] and claim(p, "T004")["blocker_code"] == "not_computed_by_code"
+    assert claim(p, "T004")["reason"] == "not_computed_by_code: the scripts never compute it" and claim(p, "T004")["blocker_code"] == "not_computed_by_code"
     assert (p["machine_confirmed"], p["person_confirmed"], p["machine_mappings"], p["machine_exclusions"]) == (4, 1, ["T001", "T002", "T005"], ["T005"])
     assert [b["code"] for b in p["machine_blockers"]] == ["not_computed_by_code"]
     assert p["basis"] | {"created_at": None} == v["basis"] | {"created_at": None}
+
+
+def test_a_report_on_a_persons_work_leads_with_the_certified_verdict(confined, pkg_a, tmp_path):
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n")}, entrypoints=[py()],
+                       mappings=[mapping(artifact_relpath="res.csv", selector={"row": 1, "col": "n"})], targets=[target("42")],
+                       suggested_blockers=[NOT_COMPUTED | {"target_ids": ["T001"]}])
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    assert report(confined, url)["machine_confirmed"] == 0
+    html = pkg_a.path("report.html").read_text()
+    assert "This verdict concerns computational reproducibility" in html and "Machine-generated" not in html
+    summary = html[html.index('<section id="summary">'):]
+    assert summary.index('<span class="tag st-reproduced_original">') < summary.index("This verdict concerns computational reproducibility")
+    assert "Of 1 result reported in the paper, 1 reproduced" in html and "person-confirmed" not in html  # nothing to set apart
+    # a suggestion for a mapped target never counts: the report names it as awaiting review
+    assert "<dt>Blockers</dt><dd>1 more suggested and awaiting review, not counted in this verdict" in html
 
 
 def test_nobody_stands_behind_a_claim_that_stops_before_its_mapping_is_confirmed(confined, pkg_a, tmp_path):
@@ -221,7 +308,7 @@ def test_a_blocker_the_backend_found_is_nobodys_confirmation():
     t = Target.model_validate({"id": "T001", **target()})
     for s, records, who in ((OriginalCodeSpec.model_validate(spec(mappings=[mapping(author="llm")])), {"E01": blocked}, None),
                             (declared, {"E01": blocked.model_copy(update={"status": "succeeded", "blocker_code": None})}, "person")):
-        c = verdict._Context(None, s, None, object(), None, records, {}, {}, {}, [], set(), {}, True)
+        c = verdict._Context(None, s, None, object(), None, records, {}, {}, {}, [], set(), set(), {}, machine=True)
         v, d, (confirmation, counted) = verdict._claim(c, t, None)
         assert (v.blocker_code, d.tier, confirmation, counted) == ("missing_input", 2, who, None)
 
@@ -244,9 +331,19 @@ def test_the_preliminary_layer_is_archived_and_labelled(confined, pkg_a, tmp_pat
     assert statuses(saved) == statuses(official)
     assert "confirmation" not in json.dumps(saved) and json.loads(pkg_a.path("provisional.json").read_text())["package_status"] == "failed_reproduction"
     html = pkg_a.path("report.html").read_text()
-    for text in ("Preliminary — machine-confirmed", "machine-confirmed</span>", "person-confirmed</span>", "1 suggested blocker counted as accepted",
-                 "4 of 5 claims rest on a model's work", "1 rests on a person's mapping"):
+    # a machine-generated report: the machine verdict leads, with one caveat that names the certified verdict; only the
+    # exception (the person-confirmed claim) is marked
+    for text in ("Machine-generated reproduction report · not reviewed by a person", "Machine-generated, not reviewed by a person.",
+                 "4 of 5 results rest on an AI model's work (finding the result in the code's output; judging why a result can't be checked); "
+                 "the 1 a person confirmed is marked", "the certified verdict is <b>partially reproduced</b>", "person-confirmed</span>",
+                 "Not computed by the authors&#39; code", "the scripts never compute it", "(suggested by the AI model, not reviewed)"):
         assert text in html, text
+    assert html.index("Did not reproduce") < html.index("partially reproduced")
+    assert "<dt>Blockers</dt><dd>1 suggested by the AI model, not reviewed · <a href=\"#not-checked\">which results</a>" in html
+    for text in ("machine-confirmed</span>", "Preliminary", "not counted in this verdict"):  # the counted suggestion is a blocker here
+        assert text not in html, text
+    svg = html[html.index('<section id="provenance"'):]
+    assert "T002: " in svg and "✗ did not reproduce" in svg  # the diagram shows the verdict the report leads with
     after = verdict_of(confined, url)  # writing the report and provisional.json changes no verdict, nor its basis
     for v in (after, official):
         v["basis"].pop("created_at")
@@ -260,17 +357,17 @@ def test_the_preliminary_layer_is_archived_and_labelled(confined, pkg_a, tmp_pat
     licences = {f["path"]: f["license"] for f in json.loads(z.read("licenses.json"))["files"]}
     assert licences["provisional.json"] == "CC-BY-4.0"
     shared = z.read("report.html").decode()
-    for text in ("Preliminary — machine-confirmed", "not reviewed by a person", "provisional.json", "Partially reproduced"):
+    for text in ("Machine-generated, not reviewed by a person.", "provisional.json", "partially reproduced"):
         assert text in shared, text
     # the pilots repository's Action checks it against verdict.json and labels the run
     summary, _ = pilot_copy._from_zip(zipped)
     assert summary["verdict"]["package_status"] == "partial_reproduction"
-    assert summary["provisional"] == {"policy": "reprocrowd-provisional/1", "package_status": "failed_reproduction", "total": 5,
+    assert summary["provisional"] == {"policy": "reprocrowd-provisional/2", "package_status": "failed_reproduction", "total": 5,
                                       "counts": {"verified": 3, "verified_within_rounding": 0, "different_specification": 0,
                                                  "unverifiable_blocked": 1, "failed_verification": 1},
                                       "machine_confirmed": 4, "person_confirmed": 1}
     line = pilot_copy.summary_line(summary)
-    assert "verdict **partial_reproduction**" in line and "Preliminary, machine-confirmed — not reviewed by a person:** **failed_reproduction**" in line
+    assert "verdict **partially reproduced** (`partial_reproduction`)" in line and "Preliminary, machine-confirmed — not reviewed by a person:** **did not reproduce** (`failed_reproduction`)" in line
     assert "4 of 5 rest on a model's unconfirmed" in line
     one = summary | {"provisional": summary["provisional"] | {"machine_confirmed": 1}}
     assert "1 of 5 rests on a model's unconfirmed" in pilot_copy.summary_line(one)
@@ -402,3 +499,20 @@ def test_the_pilot_actions_declarable_codes_are_the_apps():
     from reprocrowd import verdict
 
     assert set(pilot_copy.DECLARABLE) == verdict.DECLARABLE
+
+
+def test_an_interpretation_reads_the_machine_verdict_the_report_leads_with(confined, pkg_a, tmp_path):
+    # a model's mapping no person confirmed: the report leads with the machine verdict, so the assessment reads that one
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n")}, entrypoints=[py()],
+                       mappings=[mapping(artifact_relpath="res.csv", selector={"row": 1, "col": "n"}, author="llm")], targets=[target("42")])
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    assert report(confined, url)["machine_confirmed"] == 1
+    prompt = confined.post(url + "/interpretation:preview", json={}).json()["prompt"]
+    assert "Track A verdict status (machine-generated, the verdict the report leads with): `reproduced_original`" in prompt
+    assert "Certified verdict (counts only what a person reviewed): `inconclusive`" in prompt and "rests_on=machine" in prompt
+    r = confined.put(url + "/interpretation", json={})
+    assert r.status_code == 201, r.text
+    it = r.json()["interpretation"]
+    assert it["claim_assessments"][0]["deterministic_statuses"] == {"T001": "verified (comparison: match)"}  # not the certified "unverifiable_blocked"
+    assert "provisional.json" in it["provenance"]["sources_consulted"]
+    assert confined.get(url + "/interpretation").json()["stale"] is False

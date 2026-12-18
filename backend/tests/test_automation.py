@@ -456,6 +456,91 @@ def test_run_failure_stops_without_a_report(client, tmp_path):
     assert (s["status"], s["problem"]["code"]) == ("failed", "run_failed") and not (root / "report.html").exists()
 
 
+FIRST_RUN_ONLY = """
+import json as _json, pathlib as _pl
+_marker = _pl.Path("scratch-first-run-done")
+if not _marker.exists():
+    _marker.write_text("1")
+    _res = _pl.Path("outputs/results.json")
+    _data = _json.loads(_res.read_text())
+    _rows = _data["results"]
+{change}
+"""
+
+
+@pytest.mark.parametrize("change,error", [
+    ('    _rows.insert(0, {"id": "T001", "value": 1.0})\n    _res.write_text(_json.dumps(_data))', "duplicate id"),
+    ('    _rows[0]["value"] = True\n    _res.write_text(_json.dumps(_data))', "results.0.value"),
+    ('    _rows[0]["value"] = "<512.40"\n    _res.write_text(_json.dumps(_data))', "bound or approximation"),
+    ("    _res.unlink()", "did not write outputs/results.json"),
+    ('    _res.write_text("{not json")', "not valid JSON"),
+], ids=["duplicate", "boolean", "bound", "missing", "malformed"])
+def test_an_invalid_first_run_stops_automation_even_if_the_second_is_valid(client, tmp_path, change, error):
+    url = new_package(client, tmp_path)
+    root = Path(client.get(url).json()["path"])
+    post(client, url, action="start")
+    assert settle(client, url)["stage"] == "consent"
+    script = root / "analysis.py"
+    script.write_text(script.read_text() + FIRST_RUN_ONLY.format(change=change))
+    client.post(url + ":sync")
+    post(client, url, action="resume", allow_execution=True)
+    s = settle(client, url)
+    assert (s["status"], s["problem"]["code"]) == ("failed", "outputs_invalid"), s
+    assert s["problem"]["detail"].startswith("Run 1 of the repeated analysis")
+    assert s["problem"]["data"]["runs"] == [1] and any(error in e and e.startswith("run 1: ") for e in s["problem"]["data"]["errors"])
+    assert not (root / "report.html").exists()
+    res = client.get(url + "/jobs").json()[-1]["result"]
+    det = res["determinism"]
+    assert det["status"] == "failed" and det["invalid_runs"] == [1] and "Run 1" in det["summary"]
+    assert any(error in e for e in det["run1_output_errors"]) and res["output_errors"] == []  # run 2 itself was valid
+    # run 2's valid file is still on disk; resuming must not report from the same repeated run
+    failed_job = s["problem"]["data"]["job"]
+    post(client, url, action="resume", allow_execution=True)
+    s = settle(client, url)
+    assert s["status"] == "completed" and s["outcome"]["run_job"] != failed_job  # a fresh pair, now valid both times
+
+
+SECOND_RUN_DELETES = """
+import pathlib as _pl
+_marker = _pl.Path("scratch-first-run-done")
+if _marker.exists():
+    _pl.Path("outputs/results.json").unlink()
+_marker.write_text("1")
+"""
+
+
+def test_an_invalid_second_run_is_named(client, tmp_path):
+    url = new_package(client, tmp_path)
+    root = Path(client.get(url).json()["path"])
+    post(client, url, action="start")
+    settle(client, url)
+    script = root / "analysis.py"
+    script.write_text(script.read_text() + SECOND_RUN_DELETES)
+    client.post(url + ":sync")
+    post(client, url, action="resume", allow_execution=True)
+    s = settle(client, url)
+    assert (s["status"], s["problem"]["code"], s["problem"]["data"]["runs"]) == ("failed", "outputs_invalid", [2]), s
+    assert s["problem"]["detail"].startswith("Run 2 of the repeated analysis")
+    assert s["problem"]["data"]["errors"] == ["run 2: did not write outputs/results.json"] and not (root / "report.html").exists()
+
+
+def test_a_valid_but_different_first_run_is_reported_as_different(client, tmp_path):
+    url = new_package(client, tmp_path)
+    root = Path(client.get(url).json()["path"])
+    post(client, url, action="start")
+    settle(client, url)
+    script = root / "analysis.py"
+    change = '    _rows[0]["value"] += 0.5\n    _res.write_text(_json.dumps(_data))'
+    script.write_text(script.read_text() + FIRST_RUN_ONLY.format(change=change))
+    client.post(url + ":sync")
+    post(client, url, action="resume", allow_execution=True)
+    s = settle(client, url)
+    assert s["status"] == "completed", s
+    det = client.get(url + "/jobs/" + s["outcome"]["run_job"]).json()["result"]["determinism"]
+    assert det["status"] == "different" and det["invalid_runs"] == [] and det["run1_output_errors"] == []
+    assert [d["target"] for d in det["differences"]] == ["T001"]
+
+
 # ---------- original code ----------
 
 

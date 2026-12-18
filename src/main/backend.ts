@@ -89,6 +89,7 @@ mailto = ""                # your e-mail for OpenAlex's polite pool (optional)
 
 [downloads]
 max_download_mb = 200
+warn_download_mb = 50      # the fetch dialog warns above this and leaves larger files unticked; 0: no warning
 max_upload_mb = 500
 max_unpack_mb = 20000      # a zip archive that unpacks to more is refused (zip bombs)
 max_unpack_files = 20000

@@ -16,7 +16,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal, get_args
 
-from pydantic import AliasChoices, ConfigDict, Field, StrictBool, field_validator, model_validator
+from pydantic import AliasChoices, ConfigDict, Field, StrictBool, ValidationInfo, field_validator, model_validator
 
 from ..numbers import parse_printed
 from .common import Model
@@ -24,7 +24,12 @@ from .manifest import CONTROL_CHARS, unsafe_parts
 
 SHA256 = r"^sha256:[0-9a-f]{64}$"
 
-ProvenanceClass = Literal["unmodified_author_code", "technical_adaptation", "code_correction", "translated", "reconstructed"]
+#: A claim's provenance: what was run to compute it, from the run and patch records of its entrypoint and everything upstream.
+#: ``approved_change``: a person approved a repair that may change the output (replacing a package that no longer exists, say);
+#: it records a change to the code, not an error by its authors. ``translated``: an approved translation (ported script).
+#: ``translated_with_approved_change``: both, for the same value. Technical adaptations alone are ``technical_adaptation``.
+ProvenanceClass = Literal["unmodified_author_code", "technical_adaptation", "approved_change", "translated", "translated_with_approved_change",
+                          "reconstructed"]
 BlockerCode = Literal[
     "no_author_code", "unsupported_language", "missing_runtime", "missing_dependency", "missing_input", "private_data",
     "license_restricted", "entrypoint_failed", "inaccessible_output", "isolation_unavailable", "rds_requires_sandbox",
@@ -40,6 +45,11 @@ RUNNER_SUFFIXES: dict[str, tuple[str, ...]] = {
 
 _CONTROL = re.compile(f"[{CONTROL_CHARS}]")
 _SHELL_META = re.compile(r"""[;&|<>$`"'\\(){}\[\]*?!~#^%]""")
+
+
+def _stored(info: ValidationInfo) -> bool:
+    """Reading a saved configuration (``context={"stored": True}``): checks added later apply when it is next saved."""
+    return bool(info.context and info.context.get("stored"))
 
 
 def safe_relative(value: str, *, allow_dot: bool = False) -> str:
@@ -65,9 +75,20 @@ class SourceLicenseInfo(Model):
 
 class InputDisclosure(Model):
     kind: Literal["private_data", "redaction", "missing_input", "inaccessible_output", "shipped_intermediate"]
-    path: str | None = None
+    path: str | None = Field(default=None, description="relative to the authors' bundle; never absolute")
     columns: list[str] = Field(default_factory=list)
     detail: str
+
+    @field_validator("path")
+    @classmethod
+    def _path(cls, v: str | None, info: ValidationInfo) -> str | None:
+        if v is None or _stored(info):  # checked when saved; a configuration saved before the check still opens
+            return v
+        out = safe_relative(v)
+        # A URL is not a path in the bundle. Checked on the cleaned path as well, so "./~/x" can't become "~/x".
+        if any(p != p.strip() or re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", p) for p in (v, out)) or out != safe_relative(out):
+            raise ValueError(f"not a path relative to the authors' bundle: {v!r}")
+        return out
 
 
 class SourceBundle(Model):
@@ -145,10 +166,12 @@ class EntrypointSpec(Model):
         return v
 
     @model_validator(mode="after")
-    def _runner_matches_file(self):
+    def _runner_matches_file(self, info: ValidationInfo):
         suffixes = RUNNER_SUFFIXES[self.runner]
         if not self.path.lower().endswith(suffixes):
             raise ValueError(f"{self.id}: runner {self.runner} starts {', '.join(suffixes)} files, not {self.path!r}")
+        if self.args and self.runner in {"quarto", "jupyter"} and not _stored(info):  # the driver refuses them at run time too
+            raise ValueError(f"{self.id}: {self.runner} renders with a fixed command and takes no args")
         return self
 
     @model_validator(mode="after")
@@ -656,11 +679,12 @@ class AttestationsFile(Model):
 
 # ---------- verdict ----------
 
-VerdictPolicy = Literal["reprocrowd-verdict/1"]
+VerdictPolicy = Literal["reprocrowd-verdict/2"]
 ClaimStatus = Literal["verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification"]
 MatchBasis = Literal["exact", "rounded", "tie", "bound_satisfied", "categorical_exact", "categorical_predicate", "figure_attested"]
-PackageStatus = Literal["reproduced_original", "reproduced_with_technical_adaptations", "reproduced_with_code_corrections", "partial_reproduction",
-                        "blocked", "failed_reproduction", "inconclusive", "stale_or_invalid"]
+PackageStatus = Literal["reproduced_original", "reproduced_with_technical_adaptations", "reproduced_with_translation", "reproduced_with_approved_changes",
+                        "reproduced_with_translation_and_approved_changes", "partial_reproduction", "blocked", "failed_reproduction",
+                        "inconclusive", "stale_or_invalid"]
 
 
 class ClaimVerdict(Model):
@@ -688,7 +712,7 @@ class ClaimVerdict(Model):
 class VerdictBasis(Model):
     """What the verdict was computed from. A verdict whose basis no longer matches the package is out of date."""
 
-    policy: VerdictPolicy = "reprocrowd-verdict/1"
+    policy: VerdictPolicy = "reprocrowd-verdict/2"
     compare_policy: str = "reprocrowd-compare/4"
     results_schema_sha256: str | None = None
     target_set_sha256: str | None = None
@@ -704,7 +728,7 @@ class PackageVerdict(Model):
     exploratory comparison is kept apart from it, in comparison.json."""
 
     schema_version: Literal["1.0"] = "1.0"
-    policy: VerdictPolicy = "reprocrowd-verdict/1"
+    policy: VerdictPolicy = "reprocrowd-verdict/2"
     track: Literal["original_code"] = "original_code"
     package_status: PackageStatus
     reason: str
@@ -726,7 +750,7 @@ class PackageVerdict(Model):
 
 # ---------- provisional verdict ----------
 
-ProvisionalPolicy = Literal["reprocrowd-provisional/1"]
+ProvisionalPolicy = Literal["reprocrowd-provisional/2"]
 #: Who stands behind what a claim's provisional status rests on: a person (who wrote, confirmed or declared it) or a model.
 Confirmation = Literal["person", "machine"]
 
@@ -748,7 +772,7 @@ class ProvisionalVerdict(Model):
     labelled as machine-confirmed and not reviewed by a person."""
 
     schema_version: Literal["1.0"] = "1.0"
-    policy: ProvisionalPolicy = "reprocrowd-provisional/1"
+    policy: ProvisionalPolicy = "reprocrowd-provisional/2"
     track: Literal["original_code"] = "original_code"
     package_status: PackageStatus = Field(description="the preliminary status, machine-confirmed items counted")
     reason: str

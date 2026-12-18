@@ -270,8 +270,10 @@ Targets and actions share one generic structure (`schemas/targets.schema.json`, 
   applied. Each item comes with its origin (`manual`, or `llm` + run + edited + disabled).
 - **Ids** (`T001…`, `A01…`) are assigned by the service in creation order and never reused.
 - **References**: `refs: [{extraction, id}]` where `id` is a sentence, table or figure id of that extraction.
-  They are checked against the document. With no refs, the item must set `unreferenced: true` and give a
-  `note`. The refs are an item's only link to the paper's text: the curation table, master-script step
+  They are checked against the document. An LLM run's items may cite only the passages its prompt showed:
+  the scope plus the figures and tables that text mentions, with their captions. Other ids of the extraction
+  reject the item with the reason (manual items and edits may cite the whole extraction). With no refs, the
+  item must set `unreferenced: true` and give a `note`. The refs are an item's only link to the paper's text: the curation table, master-script step
   headers and report show the referenced text by id. In the backend, `extractions.Passages` loads and
   indexes each extraction once, so a lookup is a dict access; the renderer uses its cached document index.
   An action's note goes into its plan step, the step header and the report's plan table.
@@ -473,9 +475,11 @@ flowchart TD
   ancestors: the passages with their text, the steps in order, the data files, extractions, full texts and
   the paper's identifier, readable without JavaScript and in print.
 
-`PUT …/archive` zips `datapackage.json` and every resource it lists into `archive/` (a Frictionless zipped data
-package; extracted, it validates on its own). It needs a package that validates and a report; the archive's
-size and hashes are recorded in the manifest (`reprocrowd.archive`). `GET …/archive` downloads it.
+`PUT …/archive` requires a valid package and a current report. It builds a separate Frictionless package
+with its own manifest and report in `archive/`. Raw paper files, extraction and curation histories, prompts,
+logs and advisory assessments stay in the working package. The ZIP includes passage fingerprints and may
+include an annotated PDF and licensed quotes. See the [archive contract](../../docs/contracts.md#shareable-archives).
+The working manifest records the ZIP size and hash. `GET …/archive` downloads it.
 
 > **Implemented in:** `report.py` (`write_report`, `write_archive`), `provenance.py` (`build`, `trace`, `svg`,
 > `Graph.lineage`), `templates/_report.html.j2`, `schemas/manifest.py` (`ArchiveInfo`), CLI `rc report`,
@@ -572,8 +576,8 @@ sequenceDiagram
 ## Deposits on Zenodo
 
 The successor of the package database for citable public deposits (the desktop app supports both
-GitHub pilots and Zenodo deposits). Same
-preconditions and the same OpenAlex-only bibliographic metadata (`database.Prepared`).
+GitHub pilots and Zenodo deposits). In addition to the package database checks and OpenAlex metadata
+(`database.Prepared`), Zenodo and GitHub pilots refuse locally supplied paper files, including conversions.
 
 ```mermaid
 sequenceDiagram
@@ -596,10 +600,10 @@ sequenceDiagram
 - **Token**: the user's personal access token (scopes `deposit:write`, `deposit:actions`), sent with each request
   and never stored; `[zenodo] token` is a fallback for local CLI use. zenodo.org and the sandbox have separate
   accounts and tokens; `sandbox` picks one per request (default `[zenodo] sandbox`).
-- **What is uploaded.** A Zenodo record is public, so two groups of files can be left out (`exclude`):
-  `paper` (full texts, extractions, original figures; by default left out unless OpenAlex reports a CC or
-  public-domain license for the paper) and `inputs` (the authors' data and code; included by default). The
-  copy's `datapackage.json` lists only what it contains, and `excluded-files.json` lists the rest with hashes.
+- **What is uploaded.** The shareable ZIP includes registered inputs by default, even unused ones.
+  The only optional group is `inputs`. When the original-code source prohibits or restricts redistribution,
+  the service requires its exclusion. When inputs are omitted, the upload copy lists those files and their hashes in `excluded-files.json`.
+  Input notes may remain in the report and `inputs.json`.
 - **Metadata**: title "Computational reproduction of: …", creators from the request (or `[zenodo] creators`),
   `publication`/`report`, the configured license (`cc-by-4.0`), keywords incl. `ReproCrowd`, the paper's DOI
   as related identifier with relation `reviews`, a description with the result counts, template and note,
