@@ -696,7 +696,8 @@ def _comparison_options(rounding: str, threshold: float) -> dict:
 @app.command("compare")
 def compare_cmd(pkg: str, rounding: str = typer.Option("reported", help='"reported" or 0–10 decimals'),
                 threshold: float = typer.Option(5, help="% deviation counted as within tolerance"), as_json: bool = typer.Option(False, "--json")):
-    """Compare the reproduced results with the targets."""
+    """Compare the reproduced results with the targets. For a recreation this reveals the comparison, which freezes the first
+    attempt (rc attempts show)."""
     c = call("GET", f"/packages/{pkg}/comparison", params=_comparison_options(rounding, threshold))
     if as_json:
         out(c)
