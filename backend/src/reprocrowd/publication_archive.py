@@ -288,8 +288,14 @@ def manifest(pkg: Package, path: Path, *, without_inputs: bool = False) -> Manif
                 raise ValueError("a member has a different size than the ZIP's file list records")
             if not {licensing.FILE, paper_export.FILE} <= set(sizes):
                 raise ValueError(f"the ZIP lacks {licensing.FILE} or {paper_export.FILE}")
-            if exported.reprocrowd.track == "original_code" and PATCH not in sizes:
-                raise ValueError(f"the ZIP lacks {PATCH}, the record of the changes made to the authors' code")
+            if exported.reprocrowd.track == "original_code":
+                if PATCH not in sizes or sizes[PATCH] > 20 * 2**20:
+                    raise ValueError(f"the ZIP lacks {PATCH}, the record of the changes made to the authors' code")
+                patch = json.loads(z.read(PATCH))
+                if not isinstance(patch, dict):
+                    raise ValueError(f"{PATCH} isn't a patch record")
+                if patch.get("status") == "patched" and APPLIER not in sizes:
+                    raise ValueError(f"the ZIP lacks {APPLIER}, the script that applies its patch")
             if without_inputs and (EXCLUDED not in sizes or any(r.reprocrowd.kind == "input" for r in exported.resources)):
                 raise ValueError(f"the copy without the inputs holds inputs or lacks {EXCLUDED}")
             paper_files = [r.path for r in exported.resources if r.reprocrowd.kind in _PAPER_KINDS]

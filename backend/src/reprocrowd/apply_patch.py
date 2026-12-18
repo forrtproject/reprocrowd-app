@@ -50,6 +50,8 @@ def splice(original: bytes, edits: list[dict], encoding: str) -> bytes:
         raise PatchError(f"unknown encoding {encoding!r}")
     out, at = [], 0
     for e in edits:
+        if not isinstance(e, dict):
+            raise PatchError("an edit isn't an object")
         offset, length, text = e.get("offset"), e.get("length"), e.get("replacement")
         if not (isinstance(offset, int) and isinstance(length, int) and isinstance(text, str)) or offset < at or length < 0:
             raise PatchError("the edits must be in order, without overlaps")
@@ -179,6 +181,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("give --out (or --check)")
     try:
         patch = json.loads(args.patch.read_bytes())
+        if not isinstance(patch, dict):
+            raise PatchError(f"not a {POLICY} patch")
         if patch.get("status") == "none":
             print("No repairs: the run executed the authors' files unchanged; there is nothing to apply.")
             return 0

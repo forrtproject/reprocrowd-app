@@ -110,6 +110,18 @@ def test_tampered_paths_are_refused(tmp_path, bad):
         apply_patch.replay(patch, [tmp_path])
 
 
+@pytest.mark.parametrize("damage", [[], None, "edits"])
+def test_a_damaged_patch_is_refused_without_a_traceback(tmp_path, capsys, damage):
+    patch, _ = record(tmp_path)
+    if damage == "edits":
+        patch["files"][0]["edits"] = [None]
+    else:
+        patch = damage
+    (tmp_path / "patch.json").write_text(json.dumps(patch))
+    assert apply_patch.main(["--patch", str(tmp_path / "patch.json"), "--source", str(tmp_path), "--check"]) == 1
+    assert "Not applied" in capsys.readouterr().err
+
+
 def test_the_script_writes_only_into_a_new_folder(tmp_path):
     patch, result = record(tmp_path)
     (tmp_path / "patch.json").write_text(json.dumps(patch))
@@ -221,6 +233,9 @@ def test_a_repaired_run_ships_a_patch_that_replays_from_a_clean_folder(confined,
     from typer.testing import CliRunner
     from reprocrowd.cli import app
     res = CliRunner().invoke(app, ["repairs", "replay", str(clean / "repairs/patch.json"), "--source", str(tmp_path / "src"), "--check"])
+    assert res.exit_code == 0 and "2 file(s) can be recreated exactly" in res.output
+    fresh = unpack(z, tmp_path / "fresh")
+    res = CliRunner().invoke(app, ["repairs", "replay", str(fresh / "repairs/patch.json"), "--check"])  # from the ZIP's own inputs/
     assert res.exit_code == 0 and "2 file(s) can be recreated exactly" in res.output
 
 
@@ -382,5 +397,11 @@ def test_the_patch_is_checked_against_what_the_run_staged(confined, pkg_a, tmp_p
     record = json.loads(path.read_text())
     record["result"]["staged_sha256"]["lib/b.py"] = "sha256:" + "0" * 64  # as if the run had staged another file
     path.write_text(json.dumps(record))
+    r = confined.put(url + "/archive")  # the job alone disagrees with the run's attempt record
+    assert r.status_code == 409 and r.json()["code"] == "report_stale", r.json()
+    attempt = pkg_a.path(run.result.attempt_file)
+    a = json.loads(attempt.read_text())
+    a["staged_sha256"] = record["result"]["staged_sha256"]
+    attempt.write_text(json.dumps(a))
     r = confined.put(url + "/archive")
     assert r.status_code == 409 and r.json()["code"] == "repair_patch_unavailable" and "latest run staged" in r.json()["detail"]

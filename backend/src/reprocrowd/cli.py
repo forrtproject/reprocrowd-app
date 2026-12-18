@@ -839,13 +839,15 @@ def repairs_reject(pkg: str, patch: str):
 
 @rp.command("replay")
 def repairs_replay(patch_file: Path = typer.Argument(..., help="repairs/patch.json from an unpacked reproduction ZIP"),
-                   source: list[Path] = typer.Option(..., "--source", help="folder with the original files (repeatable)"),
+                   source: Optional[list[Path]] = typer.Option(None, "--source", help="folder with the original files (repeatable; default: "
+                                                               "the unpacked ZIP above repairs/, with its inputs/)"),
                    out_dir: Optional[Path] = typer.Option(None, "--out", help="new, empty folder for the repaired files"),
                    check: bool = typer.Option(False, help="verify only; write nothing")):
     """Recreate the repaired scripts a published run executed, offline (no service needed): the same as python repairs/apply_patch.py."""
     from . import apply_patch
 
-    args = ["--patch", str(patch_file), *[a for s in source for a in ("--source", str(s))]]
+    sources = source or [patch_file.resolve().parent.parent]
+    args = ["--patch", str(patch_file), *[a for s in sources for a in ("--source", str(s))]]
     args += ["--check"] if check else ["--out", str(out_dir)] if out_dir else []
     raise typer.Exit(apply_patch.main(args))
 
