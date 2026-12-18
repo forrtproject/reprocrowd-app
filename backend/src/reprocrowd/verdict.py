@@ -136,6 +136,11 @@ def decide_claim(f: ClaimFacts) -> Decision:
     return blocked(3, "unverified_extraction", "The comparison has no usable basis.")
 
 
+def changing_patch_ids(applied: list[dict[str, Any]]) -> set[str]:
+    """The approved patches of a run that may change its output (any not recorded as mechanical)."""
+    return {p["id"] for p in applied if p.get("output_changing") is not False}
+
+
 def claim_provenance(rec: EntrypointRunRecord, output_changing_patch_ids: set[str]) -> str | None:
     """A claim's provenance (ProvenanceClass) from its entrypoint's run record, keeping both facts of a translation that also rests
     on an approved output-changing patch. Runs recorded before ``reprocrowd-verdict/2`` named an approved change
@@ -757,7 +762,7 @@ def _compute(pkg: Package, ev: ExecutionEvidence | None = None, *, machine: bool
             _check_copies(pkg, spec, attempt)
             if attempt["applied_patches"]:
                 spec_changing_patch_ids = {p["id"] for p in attempt["applied_patches"] if p.get("category") in _SPEC_CHANGING_PATCHES}
-                output_changing_patch_ids = {p["id"] for p in attempt["applied_patches"] if p.get("output_changing") is not False}
+                output_changing_patch_ids = changing_patch_ids(attempt["applied_patches"])
             runs = attempt["runs"]
             incomplete = _incomplete(spec, run, runs)
             records = {r.id: r for r in result.entrypoints}

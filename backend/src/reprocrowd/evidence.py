@@ -152,11 +152,16 @@ def _original_code(pkg: Package, ev: ExecutionEvidence, run) -> None:
 
     result = run.result if run and run.result and run.result.type == "run" else None
     entries: dict[str, dict] = {}
+    provenance: dict[str, str | None] = {}
     if result:
         ev.environment_snapshot, ev.claim_determinism = result.environment_snapshot, result.claim_determinism
         # without the rationales, which can quote the authors' code: REPRODUCTION-NOTES.txt discloses them with such lines removed
         ev.applied_patches = [{k: v for k, v in p.items() if k != "rationale"} for p in result.applied_patches]
-        ev.entrypoints = [e.model_copy(update={"error": verdict.public_text(pkg, e.error) if e.error else None}) for e in result.entrypoints]
+        changing = verdict.changing_patch_ids(result.applied_patches)
+        # provenance as the verdict names it: runs recorded before reprocrowd-verdict/2 used older names and let a translation hide a change
+        ev.entrypoints = [e.model_copy(update={"error": verdict.public_text(pkg, e.error) if e.error else None,
+                                               "provenance": verdict.claim_provenance(e, changing)}) for e in result.entrypoints]
+        provenance = {e.id: e.provenance for e in ev.entrypoints}
         try:
             entries = {x["target_id"]: x for x in pkg.read_json(result.extraction_file or "")["entries"]}
         except (ApiError, OSError, ValueError, KeyError, TypeError):
@@ -175,7 +180,8 @@ def _original_code(pkg: Package, ev: ExecutionEvidence, run) -> None:
             artifact_relpath=m.artifact_relpath if m else None,
             artifact_sha256=x.get("artifact_sha256") if x and isinstance(x.get("artifact_sha256"), str) else None,
             copied_from_workspace=x.get("copied_from_workspace") if x and isinstance(x.get("copied_from_workspace"), bool) else None,
-            provenance=x.get("provenance") if x and isinstance(x.get("provenance"), str) else None,
+            provenance=(provenance.get(x["entrypoint"]) if x.get("entrypoint") in provenance else x.get("provenance"))
+            if x and isinstance(x.get("provenance"), str) else None,
             error_code=x.get("error_code") if x and isinstance(x.get("error_code"), str) else None))
 
 

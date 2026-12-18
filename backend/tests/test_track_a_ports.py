@@ -203,6 +203,9 @@ def test_provenance_goes_downstream_and_keeps_both_facts(confined, pkg_a, tmp_pa
     v = verdict_of(confined, url)
     assert v["package_status"] == "reproduced_with_translation_and_approved_changes"
     assert v["provenance_counts"] == {"unmodified_author_code": 1, "translated": 1, "translated_with_approved_change": 1}
+    report(confined, url)
+    html = pkg_a.path("report.html").read_text()
+    assert "Reproduced (approved translation, and approved changes that may affect results)" in html and "correction" not in html.lower()
     # a run recorded before reprocrowd-verdict/2 let the translation hide the change: the verdict still finds it in the applied patches
     def as_before(x):
         if isinstance(x, dict):
@@ -215,6 +218,9 @@ def test_provenance_goes_downstream_and_keeps_both_facts(confined, pkg_a, tmp_pa
     assert "translated_with_approved_change" not in pkg_a.path(f"jobs/{jid}.json").read_text()
     old = verdict_of(confined, url)
     assert (old["package_status"], old["provenance_counts"]) == (v["package_status"], v["provenance_counts"]), old["reason"]
+    ev = confined.get(url + "/evidence").json()  # the published evidence names it as the verdict does
+    assert [e["provenance"] for e in ev["entrypoints"]] == ["unmodified_author_code", "translated", "translated_with_approved_change"]
+    assert [t["provenance"] for t in ev["targets"]] == ["translated", "translated_with_approved_change", "unmodified_author_code"]
 
 
 def test_all_enabled_by_default_order_taints_later_steps(confined, pkg_a, tmp_path):
