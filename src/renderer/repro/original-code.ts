@@ -87,7 +87,7 @@ export function preliminaryText(p: Pick<ProvisionalVerdict, "machine_confirmed" 
     ...(blocks ? [`accept the suggested blocker${blocks === 1 ? "" : "s"} in Original code`] : []),
   ].join(" and ");
   return `Not certified. ${claimsRest(p.machine_confirmed)} on a model's work no person has confirmed${counted ? ` (${counted})` : ""}.` +
-    (steps ? ` To make ${p.machine_confirmed === 1 ? "it" : "them"} count officially, ${steps}.` : "");
+    (steps ? ` After review, ${steps} if correct.${maps ? " Run the authors’ code again after confirming mappings." : ""} Regenerate the report.` : "");
 }
 
 export function claimCountsHtml(counts: ClaimCounts) {

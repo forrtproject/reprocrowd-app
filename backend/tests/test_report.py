@@ -22,7 +22,7 @@ def test_an_older_package_without_a_track_isnt_said_to_be_machine_confirmed(clie
     assert client.put(P + "/report", json={}).status_code == 201
     text = client.get(P + "/report").text
     assert "Track unspecified (older package)" in text and "✓ match" in text
-    assert "no person has confirmed these matches" not in text and "recreation agent's code" not in text and 'who-machine">' not in text
+    assert "Machine-confirmed means" not in text and "recreation agent's code" not in text and 'who-machine">' not in text
 
 
 def test_report_and_archive(client, pkg, tmp_path):
@@ -44,14 +44,19 @@ def test_report_and_archive(client, pkg, tmp_path):
     text = html.text
     assert "3 of 4 results match the paper" in text and "at the precision printed in the paper. Text comparisons ignore case and extra whitespace" in text and "✓ match" in text and "<svg" in text and "local file" in text
     assert "<script>alert" not in text and "&lt;script&gt;alert(1)&lt;/script&gt;" in text  # paper/LLM text is escaped
-    # Track B: the recreation agent's code assigns every result to its target, so each match is machine-confirmed
-    assert "no person has confirmed these matches" in text and text.count('who-machine">machine-confirmed</span>') == 3 and "Preliminary" not in text
+    # This script was written manually. The comparison is automatic regardless of authorship.
+    assert "the recreation agent wrote" not in text and "recreation agent's code" not in text
+    assert "Machine-confirmed means" in text and text.count('who-machine">machine-confirmed</span>') == 3 and "Preliminary" not in text
 
     r = client.put(P + "/archive")
     assert r.status_code == 201, r.text
     info = r.json()
     z = root / info["path"]
-    names = set(zipfile.ZipFile(z).namelist())
+    with zipfile.ZipFile(z) as archive:
+        names = set(archive.namelist())
+        readme = archive.read("README.md").decode()
+        assert "Working package only" in readme and "evidence/paper.json" in readme
+        assert "evidence/paper.json" in names and "targets.json" not in names
     manifest = client.get(P + "/manifest").json()
     with zipfile.ZipFile(z) as archive:
         exported = json.loads(archive.read("datapackage.json"))

@@ -41,7 +41,7 @@ Order: the deterministic headline, the opt-in interpretive assessment (if any), 
 <p class="prose">Numbers, text, and tables are compared automatically{% if n_fig %}; {{ n_fig }} figure{{ "s" if n_fig != 1 }} {{ "are" if n_fig != 1 else "is" }} compared visually (see <a href="#results">All results</a>){% endif %}. Numbers are compared {{ "at the precision printed in the paper" if settings.rounding == "reported" else "rounded to " ~ settings.rounding ~ " decimals" }}. Text comparisons ignore case and extra whitespace. {% if n_within %}Another {{ n_within }} {{ "is" if n_within == 1 else "are" }} within {{ settings.threshold }}% of the printed value (exploratory tolerance; does not count as a match).{% else %}Deviations above {{ settings.threshold }}% are flagged.{% endif %}</p>
 <ul class="caveats">
 {% if evidence.determinism %}<li>Determinism check ({{ evidence.determinism.runs }} runs): {{ evidence.determinism.status }}. {{ evidence.determinism.summary }}</li>{% endif %}
-{% if evidence.track == "recreation" %}<li>Machine-confirmed: the recreation agent wrote the code that computes each result and assigns it to its target; no person has confirmed these matches.</li>{% endif %}
+{% if evidence.track == "recreation" %}<li>Machine-confirmed means the app compared the submitted values with their targets. It records no human confirmation that each value belongs to the right target.</li>{% endif %}
 <li>{% if cmp.output_errors %}<span class="warn"><code>outputs/results.json</code> does not have the required format</span> (see below).{% else %}<code>outputs/results.json</code> has the required format.{% endif %}</li>
 <li>Package validation {% if validation.valid %}passed{% else %}<span class="warn">found {{ validation.errors|length }} error{{ "s" if validation.errors|length != 1 }}</span>{% endif %}{% if validation.warnings %}, with {{ validation.warnings|length }} warning{{ "s" if validation.warnings|length != 1 }}{% endif %}.</li>
 </ul>
@@ -57,7 +57,7 @@ Order: the deterministic headline, the opt-in interpretive assessment (if any), 
 {% include "_report_interpretation.html.j2" %}
 
 <section id="results"><h2>{{ rm.num(ns) }}All results</h2>
-<p class="src-note">Deterministic comparison · rounding {{ "as reported in the paper" if settings.rounding == "reported" else settings.rounding ~ " decimals" }} · deviations above {{ settings.threshold }}% flagged{% if evidence.track == "recreation" %} · every match machine-confirmed (made by the recreation agent's code, not confirmed by a person){% endif %}</p>
+<p class="src-note">Deterministic comparison · rounding {{ "as reported in the paper" if settings.rounding == "reported" else settings.rounding ~ " decimals" }} · deviations above {{ settings.threshold }}% flagged{% if evidence.track == "recreation" %} · matches are machine-confirmed{% endif %}</p>
 {% if cmp.rows %}{{ rm.cmp_table(cmp.rows, who="machine" if evidence.track == "recreation" else none) }}{% else %}<p>There are no results to compare.</p>{% endif %}
 </section>
 

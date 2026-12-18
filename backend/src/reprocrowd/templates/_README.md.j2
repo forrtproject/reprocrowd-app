@@ -7,9 +7,9 @@
 | `{{ tpl.master }}` | Master script: {{ tpl.label }} |
 | `analysis_plan.json` | Steps: load inputs, the paper's actions, collect results |
 | `results_schema.json` | Reproduction targets with expected values |
-| `targets.json`, `actions.json` | Curated targets and actions, with LLM provenance |
-| `extractions/` | The paper's text (sections > paragraphs > sentences, figures, tables) |
-| `inputs/` | Selected data and supporting materials. Track B excludes author scripts and archive containers. |
+| `targets.json`, `actions.json`, `extractions/` | Working package only. Curation history and parsed paper text |
+| `evidence/paper.json` | Shareable ZIP only. Passage fingerprints and any licensed quotes |
+| `inputs/` | Registered files, including unused materials. Track B excludes author scripts and archive containers from analysis. A published copy may omit inputs entirely. |
 | `schemas/` | JSON Schemas of every JSON file in the package |
 | `datapackage.json` | Manifest of all files, with sizes and SHA-256 hashes (Frictionless Data Package) |
 
