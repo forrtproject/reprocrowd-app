@@ -93,7 +93,7 @@ uv run --project backend python backend/tests/scenario.py --live --llm codex --a
 
 ## Pull request expectations
 
-- Keep PRs small, focused on a single issue/change, and reference the issue (e.g. `Closes #NNN`).
+- Keep PRs small, focused on a single issue/change, and reference the issue (e.g. `Closes #NNN`). Never negate GitHub closing keywords next to an issue number (e.g. `not closed: #NNN`, `does not close #NNN`, `doesn't fix #NNN`) — GitHub's parser ignores negation and auto-closes those issues on merge; use neutral phrasing like `Related: #NNN` instead.
 - Commit only source, docs, tests, and regenerated schema contracts (`backend/schemas/`). Keep local schema documentation and build outputs out of Git.
 - Describe **what was tested** and **what could not be tested locally** (such as other OSes, installers, or live LLM providers).
 - Add the **`build-all`** label on PRs that touch packaging, `package.json`/lock files, `src/main/`, `scripts/`, or backend dependencies so CI builds and smoke-tests Windows, macOS, and Linux installers before merge.
