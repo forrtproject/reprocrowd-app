@@ -225,3 +225,57 @@ def test_jobs_in_the_same_second_get_their_own_ids(tmp_path, monkeypatch):
     third = jobs.new_id(pkg)  # 9999 has a record, abcd and ef01 folders
     assert (first, second, third) == ("job-20260101-000000-abcd", "job-20260101-000000-ef01", "job-20260101-000000-2345")
     assert next(suffixes, None) is None  # every draw was needed
+
+
+def test_preparation_runs_after_the_request_returns(client, pkg):
+    """#130: a slow git snapshot of a large package doesn't hold up POST …/jobs; if it fails, the job fails."""
+    import threading
+
+    from reprocrowd import jobs
+    from reprocrowd.package import Registry
+
+    package = Registry().get(pkg)
+    release, finished = threading.Event(), []
+
+    def start(prepare):
+        return jobs.start_custom(package, jid=jobs.new_id(package), type="run", argv=[], stdin="", timeout_s=30, events_format="text",
+                                 profile=None, request={}, prepare=prepare, worker=lambda ctx: ("succeeded", 0),
+                                 finish=lambda job: finished.append(job.id))
+
+    job = start(lambda: release.wait(10))
+    assert job.status == "running" and not finished  # returned while preparing
+    release.set()
+    assert jobs.wait(package, job.id).status == "succeeded" and finished == [job.id]
+
+    def broken():
+        raise RuntimeError("git commit failed")
+
+    job = jobs.wait(package, start(broken).id)
+    assert (job.status, job.error) == ("failed", "could not prepare: git commit failed") and len(finished) == 1  # no finish after a failed preparation
+    assert jobs.active(package) is None
+
+    # Preparation holds the package lock, and a cancellation that arrives meanwhile is kept.
+    preparing, release = threading.Event(), threading.Event()
+
+    def interrupted():
+        preparing.set()
+        release.wait(10)
+        raise RuntimeError("stopped")
+
+    job = start(interrupted)
+    assert preparing.wait(10)
+    assert not package._lock.acquire(blocking=False)  # held by the preparing thread
+    jobs.cancel(package, job.id)
+    release.set()
+    job = jobs.wait(package, job.id)
+    assert (job.status, job.error) == ("cancelled", None) and len(finished) == 1
+
+    # A preparation that completes after a cancellation doesn't go on to the worker or finish.
+    preparing.clear()
+    release.clear()
+    job = start(lambda: (preparing.set(), release.wait(10)))
+    assert preparing.wait(10)
+    jobs.cancel(package, job.id)
+    release.set()
+    job = jobs.wait(package, job.id)
+    assert (job.status, job.error) == ("cancelled", None) and len(finished) == 1

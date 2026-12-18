@@ -33,6 +33,7 @@ from ..schemas.original_code import AttestationsFile, DiscoveryReport, Entrypoin
 from .. import attestations, automation, evidence, extractor, lint, providers, sandbox, usage, verdict
 from .. import __version__, acquire, papers, converters, openalex, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
 from ..config import settings
+from ..activity import activity as package_activity
 from ..errors import ApiError, not_found
 from ..extractions import Scope
 from ..identifiers import parse_identifier
@@ -381,13 +382,20 @@ def get_other_track(pkg: Pkg):
 
 @api.get("/packages", tags=["packages"], response_model=list[M.PackageSummary], summary="List packages")
 def list_packages(page: Paged):
+    """Each package with its `activity` (last run, recorded comparison and verdict, report, latest Zenodo deposit), for sorting and filtering the list."""
     out = []
     for p in Registry().list():
         try:
-            out.append(p.summary())
+            out.append((p, p.summary()))
         except ApiError:
             continue  # folder gone; still registered
-    return page(out)
+    listed = []
+    for p, summary in page(out):  # only the requested page reads its records
+        try:
+            listed.append({**summary, "activity": package_activity(p)})
+        except ApiError:
+            continue  # gone since its summary was read
+    return listed
 
 
 @api.get("/packages/{pkg}", tags=["packages"], response_model=M.PackageSummary, summary="Get a package", responses=errors("not_found", "package_missing"))
@@ -648,10 +656,11 @@ def delete_inputs(pkg: Pkg, body: M.InputsDelete):
 @api.post("/packages/{pkg}/acquire", tags=["inputs"], response_model=M.AcquireResult, summary="Fetch data & code from the manuscript",
           description="Scans a full text for links to data/code repositories (Zenodo, OSF, GitHub, GitLab, Figshare) and downloads "
                       "the files as inputs, so users don't have to upload anything by hand (metacheck-style). "
-                      "`selected` restricts the download to those file keys (`repo:id:path`); use `…/acquire:preview` first to see sizes.",
+                      "`selected` restricts the download to those file keys (`repo:source:path`) and `commits` pins git links to the "
+                      "commits the preview showed; use `…/acquire:preview` first to see sizes.",
           responses=errors("no_fulltext", "acquire_failed", "acquire_not_found", "acquire_too_large"))
 def acquire_inputs(pkg: Pkg, body: M.AcquireCreate):
-    return acquire.acquire(pkg, body.fulltext, body.role, body.note, body.unpack, body.repos, body.selected)
+    return acquire.acquire(pkg, body.fulltext, body.role, body.note, body.unpack, body.repos, body.selected, body.commits)
 
 
 @api.post("/packages/{pkg}/acquire:preview", tags=["inputs"], response_model=M.AcquirePreview, summary="Preview data & code fetching",

@@ -16,7 +16,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal, get_args
 
-from pydantic import AliasChoices, ConfigDict, Field, StrictBool, field_validator, model_validator
+from pydantic import AliasChoices, ConfigDict, Field, StrictBool, ValidationInfo, field_validator, model_validator
 
 from ..numbers import parse_printed
 from .common import Model
@@ -47,6 +47,11 @@ _CONTROL = re.compile(f"[{CONTROL_CHARS}]")
 _SHELL_META = re.compile(r"""[;&|<>$`"'\\(){}\[\]*?!~#^%]""")
 
 
+def _stored(info: ValidationInfo) -> bool:
+    """Reading a saved configuration (``context={"stored": True}``): checks added later apply when it is next saved."""
+    return bool(info.context and info.context.get("stored"))
+
+
 def safe_relative(value: str, *, allow_dot: bool = False) -> str:
     """A /-separated path that stays inside the folder it is relative to; normalized (no empty or ``.`` parts)."""
     parts = [p for p in value.split("/") if p not in ("", ".")]
@@ -70,9 +75,20 @@ class SourceLicenseInfo(Model):
 
 class InputDisclosure(Model):
     kind: Literal["private_data", "redaction", "missing_input", "inaccessible_output", "shipped_intermediate"]
-    path: str | None = None
+    path: str | None = Field(default=None, description="relative to the authors' bundle; never absolute")
     columns: list[str] = Field(default_factory=list)
     detail: str
+
+    @field_validator("path")
+    @classmethod
+    def _path(cls, v: str | None, info: ValidationInfo) -> str | None:
+        if v is None or _stored(info):  # checked when saved; a configuration saved before the check still opens
+            return v
+        out = safe_relative(v)
+        # A URL is not a path in the bundle. Checked on the cleaned path as well, so "./~/x" can't become "~/x".
+        if any(p != p.strip() or re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", p) for p in (v, out)) or out != safe_relative(out):
+            raise ValueError(f"not a path relative to the authors' bundle: {v!r}")
+        return out
 
 
 class SourceBundle(Model):
@@ -150,10 +166,12 @@ class EntrypointSpec(Model):
         return v
 
     @model_validator(mode="after")
-    def _runner_matches_file(self):
+    def _runner_matches_file(self, info: ValidationInfo):
         suffixes = RUNNER_SUFFIXES[self.runner]
         if not self.path.lower().endswith(suffixes):
             raise ValueError(f"{self.id}: runner {self.runner} starts {', '.join(suffixes)} files, not {self.path!r}")
+        if self.args and self.runner in {"quarto", "jupyter"} and not _stored(info):  # the driver refuses them at run time too
+            raise ValueError(f"{self.id}: {self.runner} renders with a fixed command and takes no args")
         return self
 
     @model_validator(mode="after")

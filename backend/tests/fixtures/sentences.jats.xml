@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic JATS article for sentence IDs and context (#5). Its text is invented; its tagging follows what PMC/Europe PMC
+     open-access XML from PLOS-style publishers contains: a structured abstract, nested sections, inline citations and
+     statistics, lists, display formulas, boxed text, a figure inside a paragraph, a table after one, table footnotes, a floats
+     group, acknowledgements, an appendix, footnotes and a reference list. -->
+<!DOCTYPE article PUBLIC "-//NLM//DTD JATS (Z39.96) Journal Publishing DTD v1.3 20210610//EN" "JATS-journalpublishing1-3.dtd">
+<article xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:mml="http://www.w3.org/1998/Math/MathML" article-type="research-article">
+  <front>
+    <journal-meta><journal-title-group><journal-title>Journal of Synthetic Fixtures</journal-title></journal-title-group></journal-meta>
+    <article-meta>
+      <article-id pub-id-type="doi">10.0000/synthetic.0001</article-id>
+      <title-group><article-title>Sentence identifiers in a synthetic article</article-title></title-group>
+      <abstract>
+        <sec><title>Background</title><p>Readers cite sentences. We test whether identifiers hold.</p></sec>
+        <sec><title>Results</title><p>Accuracy was high (<italic>M</italic> = 0.91, <italic>SD</italic> = 0.04).</p></sec>
+      </abstract>
+    </article-meta>
+  </front>
+  <body>
+    <sec id="sec001"><title>Introduction</title>
+      <p>Smith et al. (2020) reported a small effect [<xref ref-type="bibr" rid="r1">1</xref>, <xref ref-type="bibr" rid="r2">2</xref>]. We test it again, i.e. with more participants, as in Fig. 2 of their report.</p>
+    </sec>
+    <sec id="sec002"><title>Methods</title>
+      <sec id="sec003"><title>Participants</title>
+        <p>We recruited 120 adults (62 women). Two were excluded:</p>
+        <list list-type="bullet">
+          <list-item><p>one failed the attention check;</p></list-item>
+          <list-item><p>one did not finish.</p></list-item>
+        </list>
+      </sec>
+      <sec id="sec004"><title>Analysis</title>
+        <p>We fitted the model in <xref ref-type="disp-formula" rid="e1">Eq 1</xref>.<fig id="f1"><label>Fig 1</label><caption><title>Design.</title><p>Each panel shows one condition. Error bars are 95% CIs.</p></caption><graphic xlink:href="f1.tif"/></fig> Effects were tested at <italic>α</italic> = .05.</p>
+        <disp-formula id="e1"><label>(1)</label><mml:math><mml:mi>y</mml:mi><mml:mo>=</mml:mo><mml:mi>a</mml:mi><mml:mo>+</mml:mo><mml:mi>b</mml:mi><mml:mi>x</mml:mi></mml:math></disp-formula>
+        <boxed-text><p>Box text is read as a paragraph of its section.</p></boxed-text>
+      </sec>
+    </sec>
+    <sec id="sec005"><title>Results</title>
+      <p>The effect was reliable, <italic>t</italic>(118) = 2.31, <italic>p</italic> = .023 (see <xref ref-type="table" rid="t1">Table 1</xref>). It was larger than in Study 1 vs. Study 2.</p>
+      <table-wrap id="t1"><label>Table 1</label><caption><title>Descriptive statistics.</title><p>Means by group.</p></caption>
+        <table><thead><tr><th>Group</th><th>M</th><th>SD</th></tr></thead>
+          <tbody><tr><td>Control</td><td>0.88</td><td>0.05</td></tr><tr><td>Treatment</td><td>0.93<sup>a</sup></td><td>0.03</td></tr></tbody></table>
+        <table-wrap-foot><fn id="tf1"><p><sup>a</sup> Differs from control.</p></fn></table-wrap-foot>
+      </table-wrap>
+    </sec>
+  </body>
+  <back>
+    <ack><p>We thank the participants.</p></ack>
+    <app-group><app id="app1"><title>Appendix A</title><p>Full item wording is available online.</p></app></app-group>
+    <fn-group><fn id="fn1"><p>Footnote text is skipped.</p></fn></fn-group>
+    <ref-list><ref id="r1"><mixed-citation>Smith J. A study. 2020.</mixed-citation></ref><ref id="r2"><mixed-citation>Jones K. Another. 2021.</mixed-citation></ref></ref-list>
+  </back>
+  <floats-group>
+    <fig id="f2"><label>Fig 2</label><caption><p>A float outside the text.</p></caption><graphic xlink:href="f2.tif"/></fig>
+  </floats-group>
+</article>
