@@ -8,6 +8,7 @@ import type { ArchiveInfo, DescriptiveBudgets, DescriptiveRequest, DescriptiveVi
 import { confirmDialog, dataUrl, esc, modal, modelLabel, pilotLabel, showError, showPrompt, sizeText, when } from "../util";
 import { claimCountsHtml, claimsRest, machineCaveat, provenanceLabel, verdictBadge, verdictLabel } from "./original-code";
 import { packageImage, STATUS_LABEL, tableCellsText } from "./run";
+import { scriptFreeReport } from "./report-preview";
 import type { Step, Wizard } from "./wizard";
 
 /**
@@ -30,6 +31,7 @@ async function inlineImages(html: string): Promise<string> {
       img.src = await packageImage(`/files/${path}`).then((f) => dataUrl(f.data, f.type)).catch(() => "");
     }),
   );
+  scriptFreeReport(doc);
   return `<!doctype html>${doc.documentElement.outerHTML}`;
 }
 
