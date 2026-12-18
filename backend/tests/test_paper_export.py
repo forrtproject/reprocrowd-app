@@ -159,6 +159,9 @@ def test_cited_text_hashes_and_gate_at_archive_build(client, pkg, tmp_path):
     assert client.patch(path + "/targets/T003", json={"refs": [{"extraction": REF[0]["extraction"], "id": "tab1"}]}).is_success
     assert client.patch(path + "/actions/A01", json={"refs": ref}).is_success
     assert client.put(path + "/script", json={"template": "python"}).is_success
+    assert "[withheld: reports T001]" in (root / "analysis.py").read_text()  # the blinded first attempt's scaffold
+    assert client.post(path + "/attempts", json={"rationale": "hand-written revision"}).status_code == 201
+    assert client.put(path + "/script", json={"template": "python"}).is_success  # an informed revision quotes the passage
     generated = (root / "analysis.py").read_text()
     header = generated[generated.index("# Source text:"):].split("# Depends on:")[0]
     (root / "analysis.py").write_text(header + SCRIPT + f"\nprint({QUOTE!r})\n")
@@ -206,8 +209,7 @@ def test_cited_text_hashes_and_gate_at_archive_build(client, pkg, tmp_path):
         assert table["sha256"] == hashlib.sha256(json.dumps(canonical, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
         assert all(QUOTE.encode() not in z.read(member) for member in z.namelist())
         assert QUOTE.encode() in (root / "report.html").read_bytes()
-        # The scaffold quotes cited passages through the blinded view: a passage that reports a target stays withheld.
-        assert "[withheld: reports T001]" in (root / "analysis.py").read_text()
+        assert "Under the violet lamp" in (root / "analysis.py").read_text()
     pk = Registry().get(pkg)
     with pk.edit() as m:
         m.reprocrowd.archive = ArchiveInfo.model_validate(m.reprocrowd.archive.model_dump(

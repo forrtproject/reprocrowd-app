@@ -17,6 +17,7 @@ from jinja2 import Environment, PackageLoader, StrictUndefined
 from . import jobs, recreation
 from .curation import Curation, paper_of
 from .errors import ApiError, conflict, invalid
+from .extractions import Passages
 from .package import Package, atomic_write, sha256_file, slug
 from .schemas.common import now
 from .schemas.exports import AnalysisPlan, PlanStep, ResultsSchema
@@ -150,11 +151,13 @@ def write(pkg: Package, template_id: str, on_modified: OnModified = "refuse") ->
         kept = modified if on_modified == "keep" else []
 
         env = _env()
-        # The script's source-text comments are what the first attempt's agent reads of the article: passages that report
-        # results are withheld and expected values replaced (blinding.py).
+        # While the first attempt is open, the script's source-text comments are what its agent reads of the article: passages
+        # that report results are withheld and expected values replaced (blinding.py). Informed revisions get the full text.
+        from . import attempts
         from .blinding import BlindView
 
-        env.globals["passage_text"] = BlindView(pkg, targets=targets).passage
+        blind = attempts.stage(pkg) == "first"
+        env.globals["passage_text"] = BlindView(pkg, targets=targets).passage if blind else Passages(pkg).text
         ctx = {"paper": paper, "plan": plan, "tpl": tpl, "marker": TODO_MARK, "steps_by_id": {s.id: s for s in plan.steps}}
         with pkg.edit() as m:
             created = not m.by_kind("script")
