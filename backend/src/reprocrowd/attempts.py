@@ -428,35 +428,38 @@ def summarize(pkg: Package, f: AttemptsFile | None = None, descriptions: dict[st
     changes: list[TargetChange] = []
     added: list[str] = []
     removed: list[str] = []
-    if first.outcome and latest is not None and latest.number > 1:
+    if latest is not None and latest.number > 1:
         lb = briefs[latest.number - 1]
-        first_ids, latest_ids = first.outcome.targets, latest.outcome.targets
-        added = [t for t in latest_ids if t not in first_ids]
-        removed = [t for t in first_ids if t not in latest_ids]
-        scope = f" (scope changed: {_scope_words(added, removed)})" if added or removed else ""
         noun = "revision" if revisions == 1 else "revisions"
-        headline += f" After {revisions} informed {noun}: {_result_words(lb)}{scope}."
-        descriptions = descriptions or {}
-        for t in dict.fromkeys([*first_ids, *latest_ids]):
-            a_st, b_st = first.outcome.statuses.get(t), latest.outcome.statuses.get(t)
-            if t in added:
-                kind = "added"
-            elif t in removed:
-                kind = "removed"
-            elif (a_st == "match") != (b_st == "match"):
-                kind = "gained" if b_st == "match" else "lost"
-            else:
-                kind = "unchanged"
-            changed_in = None
-            if kind != "unchanged":  # the earliest attempt from which the latest status held without a break
-                for a in reversed(scored[1:]):
-                    if a.outcome.statuses.get(t) != b_st or (t in a.outcome.targets) != (t in latest_ids):
-                        break
-                    changed_in = a.number
-            lost_in = [b.number for a, b in zip(scored, scored[1:])
-                       if a.outcome.statuses.get(t) == "match" and b.outcome.statuses.get(t) != "match" and t in b.outcome.targets]
-            changes.append(TargetChange(target=t, description=descriptions.get(t, ""), first=a_st if t in first_ids else None,
-                                        latest=b_st if t in latest_ids else None, change=kind, changed_in=changed_in, lost_in=lost_in))
+        if first.outcome is None:  # frozen before this record began: no counts to compare against
+            headline += f" After {revisions} informed {noun}: {_result_words(lb)}."
+        else:
+            first_ids, latest_ids = first.outcome.targets, latest.outcome.targets
+            added = [t for t in latest_ids if t not in first_ids]
+            removed = [t for t in first_ids if t not in latest_ids]
+            scope = f" (scope changed: {_scope_words(added, removed)})" if added or removed else ""
+            headline += f" After {revisions} informed {noun}: {_result_words(lb)}{scope}."
+            descriptions = descriptions or {}
+            for t in dict.fromkeys([*first_ids, *latest_ids]):
+                a_st, b_st = first.outcome.statuses.get(t), latest.outcome.statuses.get(t)
+                if t in added:
+                    kind = "added"
+                elif t in removed:
+                    kind = "removed"
+                elif (a_st == "match") != (b_st == "match"):
+                    kind = "gained" if b_st == "match" else "lost"
+                else:
+                    kind = "unchanged"
+                changed_in = None
+                if kind != "unchanged":  # the earliest attempt from which the latest status held without a break
+                    for a in reversed(scored[1:]):
+                        if a.outcome.statuses.get(t) != b_st or (t in a.outcome.targets) != (t in latest_ids):
+                            break
+                        changed_in = a.number
+                lost_in = [b.number for a, b in zip(scored, scored[1:])
+                           if a.outcome.statuses.get(t) == "match" and b.outcome.statuses.get(t) != "match" and t in b.outcome.targets]
+                changes.append(TargetChange(target=t, description=descriptions.get(t, ""), first=a_st if t in first_ids else None,
+                                            latest=b_st if t in latest_ids else None, change=kind, changed_in=changed_in, lost_in=lost_in))
     elif first.frozen:
         headline += " No informed revisions."
     return AttemptsSummary(

@@ -307,3 +307,6 @@ def test_a_package_reported_before_the_record_has_no_blinded_first_attempt(clien
     assert first["frozen"] and first["blinding_status"] == "not_recorded" and not rec["record"]["recorded_from_start"]
     assert latest["kind"] == "revision" and latest["agent_jobs"][0]["job"] == job["id"]
     assert "comparisons were shown before this record began" in rec["summary"]["headline"]
+    run(client, pkg)  # the revision's outcome is reported, with no first-attempt counts to compare against
+    s = attempts(client, pkg)["summary"]
+    assert s["revisions"] == 1 and "After 1 informed revision: 3 of 3 matched." in s["headline"] and not s["changes"]
