@@ -60,7 +60,7 @@ The harness rejects inconsistent inputs instead of guessing. It refuses duplicat
   - `not_found_in_code`: the paired row says the analysis is missing from code
   - `not_inventoried`: the model listed no row for the item
 
-  Unpaired reference items therefore stay in every recall and agreement denominator, so scores are never limited to cases both sides found. A split item takes the strongest status of its rows: differs > unclear > consistent, the app's own precedence. It counts as found in code when any of its rows finds it; a sibling row that reports `not_found_in_code` then lowers no score.
+  Unpaired reference items therefore stay in every recall denominator, and in-code items also in dimension agreement, so scores are never limited to cases both sides found. A split item takes the strongest status of its rows: differs > unclear > consistent, the app's own precedence. It counts as found in code when any of its rows finds it; a sibling row that reports `not_found_in_code` then lowers no score.
 - **Precision is conditional.** Unpaired model rows lower only inventory precision (`D…` rows) or code-only precision (`C…` items). Missing-from-code precision counts predictions on paired reference items, and dimension precision counts predictions on paired, rated items that are in code. A model row the reference has no item for does not enter them.
 - **Accepted labels (#198).** A single label is the default. When the reference explicitly lists alternatives, a prediction agrees with an item when it is one of them. A single-label reference is scored exactly as before.
   - Confusion-matrix rows are the accepted label sets, such as `consistent|unclear`, so nothing is collapsed.
