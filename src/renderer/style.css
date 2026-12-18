@@ -633,3 +633,16 @@ pre.port-review-code { padding-inline: 8px; max-height: 50vh; }
 .oc-choice label { display: flex; gap: 5px; align-items: center; }
 .oc-choice label:first-child { flex: 1 1 180px; overflow-wrap: anywhere; }
 .oc-choice > div { width: 100%; }
+
+/* Library: where each reproduction stands. The icon and label carry the stage; the colour only repeats it. */
+.lib-dates { display: inline-flex; gap: 4px; align-items: center; }
+.lib-dates input[type=date] { width: auto; }
+.lib-count { margin: -.4rem 0 .6rem; }
+.lib-count:empty { margin: 0; }
+.pkg-status .badge.stage { text-transform: none; letter-spacing: 0; font-size: 11.5px; }
+.badge.st-running { background: var(--caution-soft); color: var(--caution); }
+.badge.st-failed { background: var(--warn-soft); color: var(--warn); }
+.badge.st-reported, .badge.st-ran { background: var(--accent-soft); color: var(--accent-dark); }
+.badge.st-sandbox { background: #fde7e4; color: #a12a1e; }
+.badge.st-not-run, .badge.st-unknown { background: var(--surface-3); color: var(--ink-soft); }
+@media (prefers-color-scheme: dark) { .badge.st-reported, .badge.st-ran { color: var(--accent); } .badge.st-sandbox { background: #4a2420; color: #f5b4aa; } }
