@@ -177,9 +177,11 @@ export class AlignedView {
       if (!act) this.activate(c.dataset.id!, { reveal: true });
     });
     // Keyboard: Tab reaches each card; Enter shows its passage; j/k (or ↓/↑ on a card) step through the cards.
+    // Only keyboard focus moves the layout: on a mouse press, the card would shift before the click lands.
     this.side.addEventListener("focusin", (e) => {
-      const c = (e.target as HTMLElement).closest<HTMLElement>(".al-card");
-      if (c && c.closest(".al-cards")) this.activate(c.dataset.id!);
+      const t = e.target as HTMLElement;
+      const c = t.closest<HTMLElement>(".al-card");
+      if (c && c.closest(".al-cards") && t.matches(":focus-visible")) this.activate(c.dataset.id!);
     });
     this.root.addEventListener("keydown", (e) => {
       const t = e.target as HTMLElement;
