@@ -218,7 +218,9 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
   const { upgradeShippedProfiles } = await load('src/main/profiles.ts');
   const llmArgv = '["claude", "-p", "--output-format", "json", "--model", "{model}", "--effort", "{effort}"]';
   const agentArgv = '["claude", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits", "--model", "{model}", "--effort", "{effort}", "--allowedTools", "{tools}"]';
-  const old = `# mine\n[openalex]\nmailto = "a@b.c"\n\n[llm]\ndefault_profile = "claude-fast"\n\n[llm.profiles.claude]\nargv = ${llmArgv}\noutput = "claude-json"\nmodel = "sonnet"\neffort = "medium"\ntimeout_s = 1800\n\n[llm.profiles.claude-fast]\nargv = ${llmArgv}\noutput = "claude-json"\nmodel = "haiku"\neffort = "low"\ntimeout_s = 600\n\n# agents\n[agent]\ndefault_profile = "claude"\n\n[agent.profiles.claude]\nargv = ${agentArgv}\nmodel = "sonnet"\neffort = "high"\ntimeout_s = 7200\nevents = "claude-stream-json"\n`;
+  const llmExtra = 'read_files_argv = ["--allowedTools", "Read"]\njson_schema_argv = ["--json-schema", "{schema}"]\n';
+  const agentTools = 'tools = ["Read", "Write", "Edit", "Glob", "Grep"]\nexec_tools = ["Bash(Rscript:*)", "Bash(R:*)", "Bash(python:*)", "Bash(python3:*)", "Bash(snakemake:*)", "Bash(pip:*)", "Bash(ls:*)"]\n';
+  const old = `# mine\n[openalex]\nmailto = "a@b.c"\n\n[llm]\ndefault_profile = "claude-fast"\n\n[llm.profiles.claude]\nargv = ${llmArgv}\n${llmExtra}output = "claude-json"\nmodel = "sonnet"\neffort = "medium"\ntimeout_s = 1800\n\n[llm.profiles.claude-fast]\nargv = ${llmArgv}\n${llmExtra}output = "claude-json"\nmodel = "haiku"\neffort = "low"\ntimeout_s = 600\n\n# agents\n[agent]\ndefault_profile = "claude"\n\n[agent.profiles.claude]\nargv = ${agentArgv}\nno_exec_argv = ["--disallowedTools", "Bash"]\n${agentTools}model = "sonnet"\neffort = "high"\ntimeout_s = 7200\nevents = "claude-stream-json"\n`;
   const up = upgradeShippedProfiles(old, DEFAULT_USER_CONFIG), cfg = parse(up);
   for (const kind of ['llm', 'agent']) assert.deepEqual(Object.keys(cfg[kind].profiles).sort(), ['claude-opus', 'claude-sonnet']);
   assert.deepEqual([cfg.llm.default_profile, cfg.agent.default_profile], ['claude-sonnet', 'claude-opus']);
@@ -228,6 +230,12 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
   const kept = parse(upgradeShippedProfiles(edited, DEFAULT_USER_CONFIG));
   assert.equal(kept.llm.profiles.claude.effort, 'max'); assert(!kept.llm.profiles['claude-fast']); assert(kept.llm.profiles['claude-opus']);
   assert.equal(upgradeShippedProfiles(DEFAULT_USER_CONFIG, DEFAULT_USER_CONFIG), null);
+  // an edit outside command, model, effort and timeout is an edit too: the profile stays
+  const tools = parse(upgradeShippedProfiles(old.replace('"Bash(pip:*)", ', ''), DEFAULT_USER_CONFIG));
+  assert(tools.agent.profiles.claude && !tools.agent.profiles.claude.exec_tools.includes('Bash(pip:*)'));
+  assert.equal(tools.agent.default_profile, 'claude');
+  // the agent profile as shipped before its no-analysis setting existed is unedited as well
+  assert(!parse(upgradeShippedProfiles(old.replace('no_exec_argv = ["--disallowedTools", "Bash"]\n', ''), DEFAULT_USER_CONFIG)).agent.profiles.claude);
 }
 // Setting a task's default changes only its default_profile line; comments and other tables stay.
 {

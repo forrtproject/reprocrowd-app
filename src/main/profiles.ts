@@ -114,13 +114,25 @@ function removeProfile(text: string, kind: ProfileKind, name: string): string | 
   return [...lines.slice(0, start), ...lines.slice(end)].join(eol).replace(/(\r?\n){3,}/g, eol + eol);
 }
 
-/** The Claude Code profiles earlier versions of the app shipped, unedited: same command, model, effort and timeout. */
-const OLD_SHIPPED: { kind: ProfileKind; name: string; models: string[]; effort: string; timeout_s: number; argv: string[] }[] = [
-  { kind: "llm", name: "claude", models: ["sonnet", "claude-sonnet-5-5"], effort: "medium", timeout_s: 1800, argv: ["claude", "-p", "--output-format", "json", "--model", "{model}", "--effort", "{effort}"] },
-  { kind: "llm", name: "claude-fast", models: ["haiku", "claude-haiku-5-5"], effort: "low", timeout_s: 600, argv: ["claude", "-p", "--output-format", "json", "--model", "{model}", "--effort", "{effort}"] },
-  { kind: "agent", name: "claude", models: ["sonnet", "claude-sonnet-5-5"], effort: "high", timeout_s: 7200,
-    argv: ["claude", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits", "--model", "{model}", "--effort", "{effort}", "--allowedTools", "{tools}"] },
+/** The Claude Code profiles earlier versions of the app shipped, field for field (every version's shape), with the
+ * models they may name: a profile counts as unedited only if it is exactly one of these. */
+const LLM_ARGV = ["claude", "-p", "--output-format", "json", "--model", "{model}", "--effort", "{effort}"];
+const AGENT_OLD = { argv: ["claude", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits", "--model", "{model}", "--effort", "{effort}", "--allowedTools", "{tools}"],
+  tools: ["Read", "Write", "Edit", "Glob", "Grep"], exec_tools: ["Bash(Rscript:*)", "Bash(R:*)", "Bash(python:*)", "Bash(python3:*)", "Bash(snakemake:*)", "Bash(pip:*)", "Bash(ls:*)"],
+  effort: "high", timeout_s: 7200, events: "claude-stream-json" };
+const LLM_OLD = { argv: LLM_ARGV, read_files_argv: ["--allowedTools", "Read"], json_schema_argv: ["--json-schema", "{schema}"], output: "claude-json" };
+const OLD_SHIPPED: { kind: ProfileKind; name: string; models: string[]; shapes: Record<string, unknown>[] }[] = [
+  { kind: "llm", name: "claude", models: ["sonnet", "claude-sonnet-5-5"], shapes: [{ ...LLM_OLD, effort: "medium", timeout_s: 1800 }] },
+  { kind: "llm", name: "claude-fast", models: ["haiku", "claude-haiku-5-5"], shapes: [{ ...LLM_OLD, effort: "low", timeout_s: 600 }] },
+  { kind: "agent", name: "claude", models: ["sonnet", "claude-sonnet-5-5"], shapes: [{ ...AGENT_OLD, no_exec_argv: ["--disallowedTools", "Bash"] }, AGENT_OLD] },
 ];
+/** Key order and object prototypes don't matter; values do. */
+const canonical = (v: unknown): unknown => Array.isArray(v) ? v.map(canonical)
+  : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonical((v as Record<string, unknown>)[k])])) : v;
+const unedited = (p: Record<string, unknown>, o: (typeof OLD_SHIPPED)[number]) => {
+  const { model, ...rest } = p;
+  return o.models.includes(model as string) && o.shapes.some((shape) => isDeepStrictEqual(canonical(rest), canonical(shape)));
+};
 
 /** Replace the Claude Code profiles an earlier version shipped, if still unedited, with the current ones (from
  * `shipped`, the app's starting configuration); a default that named a replaced profile moves to the current
@@ -129,7 +141,7 @@ export function upgradeShippedProfiles(text: string, shipped: string): string | 
   const data = parse(text) as Record<string, any>, now = parse(shipped) as Record<string, any>;
   const old = OLD_SHIPPED.filter((o) => {
     const p = data[o.kind]?.profiles?.[o.name];
-    return p && isDeepStrictEqual(p.argv, o.argv) && o.models.includes(p.model) && p.effort === o.effort && (p.timeout_s ?? o.timeout_s) === o.timeout_s;
+    return !!p && unedited(p, o);
   });
   if (!old.length) return null;
   let next = text;
