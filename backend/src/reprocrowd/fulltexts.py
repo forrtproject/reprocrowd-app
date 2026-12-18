@@ -28,7 +28,8 @@ def _stem(filename: str) -> str:
 
 def _accept(pkg: Package, tmp: Path, filename: str, origin, name: str | None, role: DocumentRole | None = None) -> Resource:
     """Check the file in ``tmp`` (inside the package) and register it, or delete it and raise. ``role`` is the
-    document's role (article, supplement, ...), None when not stated."""
+    document's role (article, supplement, ...), None when not stated; a conversion not given one takes its source's role,
+    read under the package lock so a role set while the converter ran isn't lost."""
     try:
         fmt, report = formats.check(tmp, filename)
         if not report.passed:
@@ -36,6 +37,8 @@ def _accept(pkg: Package, tmp: Path, filename: str, origin, name: str | None, ro
                           {"format": fmt.name if fmt else None, "problems": report.problems})
         digest = f"sha256:{sha256_file(tmp)}"
         with pkg.edit() as m:
+            if role is None and isinstance(origin, ConvertedOrigin) and (src := m.get(origin.source)) is not None:
+                role = src.reprocrowd.document_role
             dup = next((r for r in m.by_kind("fulltext") if r.hash == digest), None)
             if dup:
                 raise conflict("duplicate_fulltext", f"identical to {dup.name}", {"resource": dup.name})
@@ -99,8 +102,7 @@ def convert(pkg: Package, source: str, converter: str, name: str | None = None, 
         raise
     tag = "" if converter in conv.output else f".{converter}"  # x.grobid.tei.xml, but x.docling.json
     filename = f"{_stem(src.path)}{tag}{conv.output}"
-    return _accept(pkg, tmp, filename, ConvertedOrigin(source=src.name, converter=converter, detail=conv.detail()), name,
-                   role or src.reprocrowd.document_role)
+    return _accept(pkg, tmp, filename, ConvertedOrigin(source=src.name, converter=converter, detail=conv.detail()), name, role)
 
 
 def list_candidates(pkg: Package) -> dict:
@@ -132,13 +134,17 @@ def _work(pkg: Package) -> dict:
 
 def set_role(pkg: Package, name: str, role: DocumentRole | None) -> Resource:
     """Say what a full text is (article, supplement, ...), or clear it with None. Its conversions are the same document,
-    so they follow."""
+    so those that had its role follow; a conversion given a role of its own keeps it."""
     with pkg.edit() as m:
-        r = get(pkg, name)
+        r = m.get(name)
+        if r is None or r.reprocrowd.kind != "fulltext":
+            raise not_found("full text", name)
+        before = r.reprocrowd.document_role
         for x in m.by_kind("fulltext"):
-            if x.name == name or (x.reprocrowd.origin.type == "conversion" and x.reprocrowd.origin.source == name):
+            if x.reprocrowd.origin.type == "conversion" and x.reprocrowd.origin.source == name and x.reprocrowd.document_role == before:
                 x.reprocrowd.document_role = role
-        return m.get(r.name)
+        r.reprocrowd.document_role = role
+        return r
 
 
 def get(pkg: Package, name: str) -> Resource:

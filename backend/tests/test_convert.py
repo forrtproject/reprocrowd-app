@@ -96,5 +96,34 @@ def test_document_role(client, pkg):
     assert r.status_code == 200 and r.json()["reprocrowd"]["document_role"] == "preregistration"
     assert role(tei["name"]) == "preregistration" and role(up.json()["name"]) == "supplement"
     assert client.patch(f"{P}/fulltexts/{pdf['name']}", json={}).json()["reprocrowd"]["document_role"] == "preregistration"
-    assert client.patch(f"{P}/fulltexts/{pdf['name']}", json={"document_role": None}).json()["reprocrowd"]["document_role"] is None
+    assert client.patch(f"{P}/fulltexts/{pdf['name']}", json={"document_role": None}, headers={
+        "Content-Type": "application/merge-patch+json"}).json()["reprocrowd"]["document_role"] is None
+    assert role(tei["name"]) is None
+    # a conversion given a role of its own keeps it when its source's role changes
+    client.delete(f"{P}/fulltexts/{tei['name']}")
+    own = client.post(P + "/fulltexts", json={"source": pdf["name"], "converter": "grobid", "document_role": "other"}).json()
+    assert own["reprocrowd"]["document_role"] == "other"
+    client.patch(f"{P}/fulltexts/{pdf['name']}", json={"document_role": "article"})
+    assert role(own["name"]) == "other"
+    problem(client.patch(f"{P}/fulltexts/{own['name']}", json={"document_role": "codebook", "extra": 1}), 422, "request_invalid")
     problem(client.patch(f"{P}/fulltexts/ft-nope", json={"document_role": "other"}), 404, "not_found")
+
+
+def test_cli_document_role(monkeypatch, tmp_path):
+    """rc passes --role as document_role, and `rc fulltext role ... none` clears it."""
+    from typer.testing import CliRunner
+
+    from reprocrowd import cli
+
+    sent = []
+    monkeypatch.setattr(cli, "call", lambda method, path, body=None, **kw: sent.append((method, path, body, "upload" in kw)) or {})
+    f = tmp_path / "s1.pdf"
+    f.write_bytes(b"%PDF")
+    runner = CliRunner()
+    for args in (["fulltext", "add", "p", str(f), "--role", "supplement"], ["fulltext", "add", "p", str(f), "--upload", "--role", "codebook"],
+                 ["fulltext", "fetch", "p", "c-1", "--role", "article"], ["fulltext", "convert", "p", "ft-s1-pdf", "--converter", "grobid"],
+                 ["fulltext", "role", "p", "ft-s1-pdf", "preregistration"], ["fulltext", "role", "p", "ft-s1-pdf", "none"]):
+        assert runner.invoke(cli.app, args).exit_code == 0, args
+    assert [(m, b["document_role"], up) for m, _, b, up in sent] == [
+        ("POST", "supplement", False), ("POST", "codebook", True), ("POST", "article", False), ("POST", None, False),
+        ("PATCH", "preregistration", False), ("PATCH", None, False)]

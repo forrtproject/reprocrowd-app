@@ -997,10 +997,10 @@ def paper_show(path: str):
 @paper_app.command("fulltext")
 def paper_fulltext(path: str, file: str, name: Optional[str] = None, parse: bool = typer.Option(True, help="parse it into an extraction in both"),
                    convert: Optional[str] = typer.Option(None, help="a PDF: convert it first with this converter (grobid or docling; rc converters)")):
-    """Add the paper's full text to both packages, and parse it there (a PDF only with --convert)."""
+    """Add the paper's full text to both packages as the article, and parse it there (a PDF only with --convert)."""
     done: dict[str, dict] = {}
     for track, pid in _paper_ids(path).items():
-        r = call("POST", f"/packages/{pid}/fulltexts", {"path": abspath(file), "name": name})
+        r = call("POST", f"/packages/{pid}/fulltexts", {"path": abspath(file), "name": name, "document_role": "article"})
         entry = done[track] = {"package": pid, "fulltext": r["name"]}
         if r.get("format") == "pdf" and convert:
             r = call("POST", f"/packages/{pid}/fulltexts", {"source": r["name"], "converter": convert}, timeout=None)
