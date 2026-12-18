@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Synthetic JATS article for sentence IDs and context (#5). Its text is invented; its tagging follows what PMC/Europe PMC
      open-access XML from PLOS-style publishers contains: a structured abstract, nested sections, inline citations and
-     statistics, lists, display formulas, boxed text, figures and tables inside paragraphs, table footnotes, a floats
+     statistics, lists, display formulas, boxed text, a figure inside a paragraph, a table after one, table footnotes, a floats
      group, acknowledgements, an appendix, footnotes and a reference list. -->
 <!DOCTYPE article PUBLIC "-//NLM//DTD JATS (Z39.96) Journal Publishing DTD v1.3 20210610//EN" "JATS-journalpublishing1-3.dtd">
 <article xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:mml="http://www.w3.org/1998/Math/MathML" article-type="research-article">
@@ -18,7 +18,7 @@
   </front>
   <body>
     <sec id="sec001"><title>Introduction</title>
-      <p>Smith et al. reported a small effect [<xref ref-type="bibr" rid="r1">1</xref>, <xref ref-type="bibr" rid="r2">2</xref>]. We test it again, i.e. with more participants.</p>
+      <p>Smith et al. (2020) reported a small effect [<xref ref-type="bibr" rid="r1">1</xref>, <xref ref-type="bibr" rid="r2">2</xref>]. We test it again, i.e. with more participants, as in Fig. 2 of their report.</p>
     </sec>
     <sec id="sec002"><title>Methods</title>
       <sec id="sec003"><title>Participants</title>

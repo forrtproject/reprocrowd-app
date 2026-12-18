@@ -46,10 +46,11 @@ def sentences(d: Document) -> list[dict]:
 
 def test_sample_output_matches():
     data = dump_json(parse())
-    if os.environ.get("REPROCROWD_UPDATE_SAMPLES"):
+    if os.environ.get("REPROCROWD_UPDATE_SAMPLES") == "1" and not os.environ.get("CI"):
         SAMPLE.write_bytes(data)
-    assert data == SAMPLE.read_bytes(), "parser output changed: regenerate the sample (see module docstring) and review the diff"
-    Document.model_validate(json.loads(SAMPLE.read_text()))
+    sample = SAMPLE.read_text(encoding="utf-8")  # text mode, so a CRLF checkout compares equal
+    assert data.decode("utf-8") == sample, "parser output changed: regenerate the sample (see module docstring) and review the diff"
+    Document.model_validate(json.loads(sample))
 
 
 def test_parsing_is_deterministic():
@@ -58,6 +59,7 @@ def test_parsing_is_deterministic():
 
 def test_ids_are_unique_well_formed_and_nested():
     rows = sentences(parse())
+    assert {r["element"] for r in rows} == {"paragraph", "figure", "table"}
     ids = [r["id"] for r in rows]
     assert len(ids) == len(set(ids))
     assert all(ID.match(i) for i in ids), [i for i in ids if not ID.match(i)]
@@ -69,10 +71,10 @@ def test_ids_are_unique_well_formed_and_nested():
 
 
 def test_section_context_and_element_type():
-    by_id = {r["id"]: r for r in sentences(parse())}
+    d = parse()
+    by_id = {r["id"]: r for r in sentences(d)}
     assert {k: by_id["sec5.p1.s1"][k] for k in ("element", "section", "title")} == {
         "element": "paragraph", "section": "sec5", "title": "Participants"}
-    d = parse()
     assert [(s.id, s.title, s.level) for s in d.sections if s.id in {"sec4", "sec5", "sec6"}] == [
         ("sec4", "Methods", 1), ("sec5", "Participants", 2), ("sec6", "Analysis", 2)]
     # floats inside a paragraph belong to that paragraph's section, and the text around them stays one paragraph
@@ -87,7 +89,8 @@ def test_section_context_and_element_type():
 
 def test_segmentation_keeps_scholarly_abbreviations_and_statistics_together():
     texts = [r["text"] for r in sentences(parse())]
-    for s in ["Smith et al. reported a small effect [1, 2].", "We test it again, i.e. with more participants.",
+    for s in ["Smith et al. (2020) reported a small effect [1, 2].",
+              "We test it again, i.e. with more participants, as in Fig. 2 of their report.",
               "Accuracy was high (M = 0.91, SD = 0.04).", "The effect was reliable, t(118) = 2.31, p = .023 (see Table 1).",
               "It was larger than in Study 1 vs. Study 2."]:
         assert s in texts
@@ -97,8 +100,9 @@ def test_non_prose_elements():
     d = parse()
     texts = [r["text"] for r in sentences(d)]
     # list items and boxed text are paragraphs of their section; a display formula is one "sentence" of flattened MathML
-    assert ["one failed the attention check;", "one did not finish."] == [
-        p.sentences[0].text for p in d.sections[4].paragraphs[1:]]
+    participants = next(s for s in d.sections if s.title == "Participants")
+    assert [[t.text for t in p.sentences] for p in participants.paragraphs[1:]] == [
+        ["one failed the attention check;"], ["one did not finish."]]
     assert "Box text is read as a paragraph of its section." in texts
     assert "(1)y=a+bx" in texts
     # references, footnotes and table footnotes are not sentences; acknowledgements and appendices are

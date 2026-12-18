@@ -55,11 +55,11 @@
           "sentences": [
             {
               "id": "sec3.p1.s1",
-              "text": "Smith et al. reported a small effect [1, 2]."
+              "text": "Smith et al. (2020) reported a small effect [1, 2]."
             },
             {
               "id": "sec3.p1.s2",
-              "text": "We test it again, i.e. with more participants."
+              "text": "We test it again, i.e. with more participants, as in Fig. 2 of their report."
             }
           ]
         }
