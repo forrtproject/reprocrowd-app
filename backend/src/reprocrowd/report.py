@@ -452,7 +452,9 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None, descr
         if paper:
             execution = execution.model_copy(update={"log_path": None})
         if v is not None:
-            desc, desc_stale = (None, None) if paper else ((descriptive_check, None) if descriptive_check is not None else _descriptive_context(pkg))
+            desc, desc_stale = (descriptive_check, None) if descriptive_check is not None else _descriptive_context(pkg)
+            if paper:  # the shareable ZIP's report: the current check only, without the paper's words, as the ZIP's descriptive.json
+                desc, desc_stale = (descriptive.for_export(desc) if desc is not None else None), None
             try:
                 spec = original_code.load_spec(pkg)
             except ValueError as e:
@@ -627,7 +629,8 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         figures=figures, validation=validation, code_checks=code_checks, resources=sorted(inventory.resources, key=lambda r: r.path),
         interpretation_prompt_problem=interpretation.saved_prompt(pkg, interp)[1] if interp is not None else None,
         interp_labels=_INTERP_LABELS, desc_labels=_DESC_LABELS, desc_dims=DIMENSION_ORDER,
-        css=Markup((Path(__file__).parent / "templates" / "_report.css").read_text(encoding="utf-8")), passage_list=passage_list, paper_export=paper, inventory=_inventory(inventory), checked_claims=checked, figure_claims=figure_claims,
+        css=Markup((Path(__file__).parent / "templates" / "_report.css").read_text(encoding="utf-8")), passage_list=passage_list,
+        passage_anchors={f"{d['extraction']}:{d['id']}" for d in passage_list}, paper_export=paper, inventory=_inventory(inventory), checked_claims=checked, figure_claims=figure_claims,
         blocked_groups=sorted(blocked_groups.items(), key=lambda kv: -len(kv[1])), disclosure=disclosure, **context)
 
 
