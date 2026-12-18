@@ -22,7 +22,7 @@ from .compare import check_output
 from .config import config_path, settings
 from .errors import conflict
 from .package import Package, atomic_write, dump_json, sha256_file
-from .run import RESULTS, _prepare_clean_env, _preserve_user_libs, _RUNTIME_CACHE_NAMES, _RUNTIME_CACHE_DIRS, classify_failure, find_program, frozen_targets
+from .run import RESULTS, _prepare_clean_env, interpreter_first, _preserve_user_libs, _RUNTIME_CACHE_NAMES, _RUNTIME_CACHE_DIRS, classify_failure, find_program, frozen_targets
 from .schemas.curation import Target
 from .schemas.exports import OutputResult, ReproducedOutput
 from .schemas.jobs import EntrypointRunRecord, Job, JobStatus, RunIsolation, RunResult
@@ -223,10 +223,11 @@ def _environment(ctx: jobs.JobContext, runtime: dict[str, list[str] | None], pan
             # execute code outside the author script's sandbox.
             code = """
 import importlib.metadata as m, json, site, sys
-names, paths, libs = json.loads(sys.argv[1])
+names, paths, libs, aliases = json.loads(sys.argv[1])
 sys.path[:0] = libs
 sys.path.extend([*site.getsitepackages(), *paths])
-owners = m.packages_distributions()
+# Python 3.10+; before, the import names ReproCrowd knows to differ from their distribution's (sklearn: scikit-learn)
+owners = m.packages_distributions() if hasattr(m, "packages_distributions") else {k: [v] for k, v in aliases.items()}
 result = {}
 for name in names:
     for distribution in owners.get(name, [name]):
@@ -237,7 +238,8 @@ for name in names:
 print(json.dumps(result))
 """
             installed = _probe(ctx, [*python, "-I", "-S", "-c", code, json.dumps([
-                names["python"], list(map(str, attempt.python_paths)), [str(attempt.libs["python"])] if "python" in attempt.libs else []])],
+                names["python"], list(map(str, attempt.python_paths)), [str(attempt.libs["python"])] if "python" in attempt.libs else [],
+                {n: d for n in names["python"] if (d := lint._PY_IMPORT_TO_DIST.get(n) or lint._PY_IMPORT_TO_DIST.get(n.lower()))}])],
                                scratch, env) if names["python"] else None
             if installed:
                 versions["python"] = json.loads(installed)
@@ -467,10 +469,11 @@ def _run_repeat(
     if os.name == "nt":
         default_env.update(R_USER=str(scratch / "home"), APPDATA=str(scratch / "config"), LOCALAPPDATA=str(scratch / "cache"))
 
-    def wrap(argv: list[str], allow: list[Path]) -> tuple[list[str], RunIsolation]:
+    def wrap(argv: list[str], allow: list[Path], log: Path | None = None) -> tuple[list[str], RunIsolation]:
         wrapped, meta = sandbox.wrap_command(argv, scratch=scratch, read_allow=_read_allow(allow, read_deny, attempt.libs),
                                             read_deny=read_deny, allow_localhost=spec.allow_localhost,
-                                            enforce_sandbox=enforce, allow_unconfined=allow_unconfined)
+                                            enforce_sandbox=enforce, allow_unconfined=allow_unconfined,
+                                            stream_files=[sandbox._real(log)] if log else [])
         return wrapped, _isolation(meta, clean)
 
     script_paths = {path for _, path in ordered}
@@ -518,6 +521,8 @@ def _run_repeat(
                                        sentinel_path=sentinels / f"{ep.id}.nonce", python_paths=python_paths, python_libs=py_lib, runtime=program,
                                        script_args=ep.args)
             env = _with_r_lib(base | default_env | clean_envs.get(name, {}), attempt.libs) | cmd.env | {"PWD": str(cwd)}
+            if runtime["python3"]:
+                env["PATH"] = interpreter_first(env.get("PATH"), runtime["python3"][0])
             if py_lib:  # for the processes it starts (kernels of notebooks); the Python driver gets it as an argument
                 env["PYTHONPATH"] = os.pathsep.join(p for p in (str(py_lib[0]), env.get("PYTHONPATH", "")) if p)
             if not spec.allow_localhost:
@@ -528,12 +533,12 @@ def _run_repeat(
                 runtime_paths.append(runtime_paths[0].parent.parent)
             if attempt.python_prefix and ep.runner in {"python_script", "jupyter", "quarto"}:
                 runtime_paths.append(attempt.python_prefix)
-            argv, isolation = wrap(cmd.argv, [*cmd.read_allow, *runtime_paths, *r_libs, *py_lib, *python_paths])
+            log_path = run_dir / "logs" / f"run{repeat.number}_{ep.id}.log"
+            argv, isolation = wrap(cmd.argv, [*cmd.read_allow, *runtime_paths, *r_libs, *py_lib, *python_paths], log_path)
             isolation_by_step[ep.id] = isolation
             if repeat.isolation.confined or not isolation.confined:
                 repeat.isolation = isolation
 
-            log_path = run_dir / "logs" / f"run{repeat.number}_{ep.id}.log"
             record.log_path = log_path.relative_to(pkg.root).as_posix()
             ctx.stdout.write(f"\n=== Run {repeat.number} {ep.id}: {dest} ===\n".encode())
             record.exit_code, terminal = _run_step(ctx, cmd, argv, env, log_path, scratch)
