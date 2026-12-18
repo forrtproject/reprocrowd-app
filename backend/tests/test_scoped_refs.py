@@ -43,7 +43,8 @@ def test_scoped_targets_keep_only_citations_of_the_supplied_text(client, tmp_pat
     assert client.post(url + "/targets", json=manual).status_code == 201
     p = client.patch(f"{url}/targets/{T}", json={"refs": [{"extraction": "ex-scenario-jats", "id": "tab1"}]}, headers=PATCH)
     assert p.status_code == 200, p.text
-    assert client.delete(f"{url}/targets/{T}/edit").status_code == 200
+    restored = client.delete(f"{url}/targets/{T}/edit")
+    assert restored.status_code == 200 and [ref["id"] for ref in restored.json()["refs"]] == ["sec3.p1.s1"]
 
 
 def test_one_citation_outside_the_supplied_text_rejects_the_whole_item(client, tmp_path, monkeypatch):
