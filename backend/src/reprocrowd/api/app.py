@@ -1367,7 +1367,8 @@ def delete_descriptive(pkg: Pkg):
          description="Builds the shareable Frictionless ZIP from a validated working package and current report. Includes paper "
                      "passage hashes and, when the exact PDF source licence permits it, an annotated PDF.",
          responses={201: {"model": ArchiveInfo, "description": "created"}, **errors("package_invalid", "report_missing", "report_stale",
-                     "descriptive_invalid", "job_running", "verbatim_overlap", "paper_scan_failed")})
+                     "descriptive_invalid", "job_running", "verbatim_overlap", "paper_scan_failed",
+                     "results_missing")})
 def put_archive(pkg: Pkg, response: Response):
     first = pkg.load().reprocrowd.archive is None
     info = report.write_archive(pkg)

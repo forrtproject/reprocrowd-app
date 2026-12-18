@@ -387,6 +387,15 @@ def _put_report(pkg: Package, m, html: str) -> None:
     pkg.put(m, pkg.describe("report", REPORT, type="file", format="html", mediatype="text/html", meta=OtherMeta(kind="report", added_at=now())))
 
 
+def _finished_attempt(pkg: Package) -> bool:
+    """Whether the latest run is a finished attempt of the authors' code: some script ran, and it wasn't cancelled or interrupted
+    (those, and a run the runner refused before any script, get no report)."""
+    from .schemas.jobs import RunResult
+
+    run = evidence.latest_run(pkg)
+    return bool(run and run.status not in ("running", "cancelled", "interrupted") and isinstance(run.result, RunResult) and run.result.entrypoints)
+
+
 def _write_original_code(pkg: Package, st: CompareSettings) -> dict[str, Any]:
     """The verdict first: it never depends on the comparison's settings, nor on files written here.
 
@@ -405,7 +414,7 @@ def _write_original_code(pkg: Package, st: CompareSettings) -> dict[str, Any]:
     cmp = None
     if pkg.path(RESULTS).is_file():
         cmp = comparison(pkg, st)
-    elif v.basis.attempt_job_id is None and v.package_status != "blocked":
+    elif v.package_status != "blocked" and not _finished_attempt(pkg):
         raise conflict("results_missing", f"{RESULTS} doesn't exist; run the authors’ code first")
     try:
         spec = original_code.load_spec(pkg)

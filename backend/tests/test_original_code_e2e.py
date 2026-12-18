@@ -408,6 +408,10 @@ def test_results_are_needed_unless_blocked(confined, pkg_a, tmp_path):
     assert "The run did not produce res.csv, the file the mapping reads (from E01)." in pkg_a.path("report.html").read_text()
     assert read(pkg_a, "verdict.json")["basis"].get("results_sha256") is None
     problem(confined.put(url + "/archive"), 409, "results_missing")  # nothing to share
+    jid = latest(confined, url)
+    job = read(pkg_a, f"jobs/{jid}.json")
+    pkg_a.path(f"jobs/{jid}.json").write_text(json.dumps(job | {"status": "cancelled"}))  # a cancelled run gets no report
+    problem(confined.put(url + "/report", json={}), 409, "results_missing")
     assert pkg_a.path("evidence/execution.json").exists() and confined.get(url + "/evidence").json()["stale"] == []
 
 

@@ -603,7 +603,9 @@ def test_original_code_run_without_results_reports_what_is_missing(client, tmp_p
     assert (o["run_status"], o["package_status"], o["unmapped"]) == ("succeeded", "inconclusive", [])
     assert o["not_extracted"] == [{"target_id": "T001", "entrypoint": "E01", "artifact_relpath": "other.csv"}] and "run again" in o["hint"]
     assert pkg.path("report.html").exists() and not pkg.path("comparison.json").exists()
-    assert json.loads(pkg.path("verdict.json").read_text())["package_status"] == "inconclusive"
+    recorded = json.loads(pkg.path("verdict.json").read_text())
+    assert recorded["package_status"] == "inconclusive" and recorded["basis"].get("results_sha256") is None
+    assert (recorded["claims"][0]["entrypoint"], recorded["claims"][0]["artifact_relpath"]) == ("E01", "other.csv")
     archived = client.put(url + "/archive")  # an inconclusive report without results stays local: no ZIP, so no submission
     assert (archived.status_code, archived.json()["code"]) == (409, "results_missing")
 
