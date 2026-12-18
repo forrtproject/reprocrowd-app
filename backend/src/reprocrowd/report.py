@@ -366,8 +366,11 @@ def write_report(pkg: Package, st: CompareSettings) -> dict[str, Any]:
     other = papers.snapshot(pkg)  # before this package's lock: it takes the other package's
     with pkg.locked():  # also against a concurrent change of interpretation.json (generate, delete)
         if pkg.load().reprocrowd.track == "original_code":
-            return _write_original_code(pkg, st, other)
-        return _write_recreation(pkg, st, other)
+            result = _write_original_code(pkg, st, other)
+        else:
+            result = _write_recreation(pkg, st, other)
+    papers.update_other(pkg)  # its report shows this package's badges
+    return result
 
 
 def _codegen(pkg: Package, execution) -> Any:
@@ -387,7 +390,7 @@ def _put_other_track(pkg: Package, m, other: OtherTrack | None) -> None:
     pkg.path(OTHER_TRACK).unlink(missing_ok=True)
 
 
-def _other_context(pkg: Package) -> OtherTrack | None:
+def stored_other_track(pkg: Package) -> OtherTrack | None:
     """The other track as the last report recorded it; never reads the other package (this one is locked)."""
     if not pkg.path(OTHER_TRACK).is_file():
         return None
@@ -512,8 +515,8 @@ def refresh_html(pkg: Package) -> None:
 
 
 def render_html(pkg: Package, *, assessment: Interpretation | None = None, descriptive_check: Descriptive | None = None,
-                paper: PaperEvidence | None = None, exported: Manifest | None = None) -> str:
-    """report.html as refresh_html would write it; writes nothing. ``assessment`` / ``descriptive_check``: override the
+                paper: PaperEvidence | None = None, exported: Manifest | None = None, other: OtherTrack | None = None) -> str:
+    """report.html as refresh_html would write it; writes nothing. ``assessment`` / ``descriptive_check`` / ``other``: override the
     corresponding on-disk file while it is being saved."""
     from .schemas.evidence import ExecutionEvidence
 
@@ -539,7 +542,7 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None, descr
             numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
             html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, reproduced=0, numeric=len(numeric),
                            verdict=v, provisional=prov, original=original, interpretation=interp, interpretation_stale=interp_stale, descriptive=desc,
-                           descriptive_stale=desc_stale, other=_other_context(pkg), paper=paper, exported=exported)
+                           descriptive_stale=desc_stale, other=other if other is not None else stored_other_track(pkg), paper=paper, exported=exported)
         else:
             tpl = current_template(pkg)
             plan = AnalysisPlan.model_validate(pkg.read_json("analysis_plan.json"))
@@ -551,7 +554,7 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None, descr
             html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=cmp, outputs=outputs, tpl=tpl, codegen=codegen,
                            reproduced=sum(r.status in ("match", "within") for r in numeric), numeric=len(numeric), verdict=None, original=None,
                            interpretation=interp, interpretation_stale=interp_stale, descriptive=None, descriptive_stale=None,
-                           other=_other_context(pkg), paper=paper, exported=exported)
+                           other=other if other is not None else stored_other_track(pkg), paper=paper, exported=exported)
         return html
 
 
@@ -706,7 +709,7 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
     attempts_blinding = next((j.blinding for j in first_jobs if j.blinding.status == attempts_file.attempts[0].blinding_status),
                              first_jobs[-1].blinding if first_jobs else None)
     env = Environment(loader=PackageLoader("reprocrowd", "templates"), undefined=StrictUndefined, autoescape=True, trim_blocks=True, lstrip_blocks=True)
-    env.globals.update(badge_svg=badges.svg, badge_level=badges.LEVEL_LABEL, badge_kind=badges.KIND_LABEL)
+    env.globals.update(badge_svg=badges.svg, badge_level=badges.LEVEL_LABEL, badge_kind=badges.KIND_LABEL, package_label=verdict.PACKAGE_LABEL)
     env.filters.update(model_label=model_label, vetting_label=vetted_models.label, plain_reason=plain_reason, prose=prose, id_ranges=id_ranges, status_groups=status_groups, shortdate=shortdate, shorthash=shorthash, filesize=_filesize)
     return env.get_template("_report.html.j2").render(
         title=_report_title(m, work, docs, pkg), identifiers=m.reprocrowd.identifiers,

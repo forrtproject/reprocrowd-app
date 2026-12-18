@@ -201,8 +201,33 @@ def snapshot(pkg: Package) -> OtherTrack | None:
             except (OSError, ValueError):
                 log.warning("comparison of %s unreadable", other.id, exc_info=True)
                 bs = [badges.not_assessed("recreation", "Its recorded comparison can't be read.")]
-    return OtherTrack(package_id=other.id, track=other.track, folder=folder, taken_at=now(), current=other.current,
-                      stale_reason=other.stale_reason, badges=bs)
+    return OtherTrack(package_id=other.id, track=other.track, folder=folder, taken_at=now(), current=other.current, badges=bs)
+
+
+def update_other(pkg: Package) -> None:
+    """After this package's result changed (its report, its descriptive check): if the other track's report shows other badges
+    for it than it now has, record and show the new ones there. Call it without holding this package's lock. Never raises: a
+    report that can't be re-rendered (out of date itself) is left as it is."""
+    try:
+        other = other_track(pkg)
+        if other is None or other.report is None:
+            return
+        sibling = Registry().get(other.id)
+        fresh = snapshot(sibling)  # reads this package
+        if fresh is None:
+            return
+        with sibling.locked():
+            stored = report.stored_other_track(sibling)
+            if stored is not None and stored.model_dump(exclude={"taken_at"}) == fresh.model_dump(exclude={"taken_at"}):
+                return
+            html = report.render_html(sibling, other=fresh)
+            with sibling.edit() as m:
+                report._put_report(sibling, m, html)
+                report._put_other_track(sibling, m, fresh)
+    except ApiError as e:
+        log.info("the other track's report of %s was left as it is: %s", pkg.id, e.message)
+    except Exception:
+        log.warning("could not update the other track's report of %s", pkg.id, exc_info=True)
 
 
 def summary(root: Path) -> PaperSummary:

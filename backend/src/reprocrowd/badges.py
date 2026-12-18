@@ -54,7 +54,8 @@ def computational(v: PackageVerdict, prov: ProvisionalVerdict | None) -> Badge:
         if k.get("unverifiable_blocked"):
             parts.append(f"{k['unverifiable_blocked']} could not be checked")
         line = ", ".join(parts) + "."
-    return Badge(kind="computational", level=level, line=line, machine=shown is prov)
+    machine = shown is prov
+    return Badge(kind="computational", level=level, line=line, machine=machine, certified=v.package_status if machine else None)
 
 
 def recreation(cmp: Comparison | None) -> Badge:

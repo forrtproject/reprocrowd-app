@@ -36,6 +36,19 @@
           "description": "rests on an AI model's work that no person has reviewed",
           "title": "Machine",
           "type": "boolean"
+        },
+        "certified": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "computational, while machine-generated: the status of the certified verdict (verdict.json), which stands until a person reviews the model's work",
+          "title": "Certified"
         }
       },
       "required": [
@@ -83,18 +96,6 @@
       "description": "its recorded result was current then (the checks archiving makes passed)",
       "title": "Current",
       "type": "boolean"
-    },
-    "stale_reason": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "title": "Stale Reason"
     },
     "badges": {
       "description": "original_code: computational and descriptive; recreation: recreation. Not assessed while the result is not current",

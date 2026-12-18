@@ -305,6 +305,7 @@ def test_each_report_shows_the_three_checks_of_both_tracks(client, tmp_path, san
     import zipfile
 
     from reprocrowd import report
+    from reprocrowd.validation import validate_package
 
     root = tmp_path / "smith-2020"
     ids = {t: p["id"] for t, p in json.loads(rc("paper", "create", str(root), "--id", DOI).stdout)["packages"].items()}
@@ -314,9 +315,9 @@ def test_each_report_shows_the_three_checks_of_both_tracks(client, tmp_path, san
     r = rc("paper", "run", str(root), "--allow-execution", "--descriptive")
     assert r.exit_code == 0, r.output
     a, b = Registry().get(ids["original_code"]), Registry().get(ids["recreation"])
-    for pkg in (a, b, a):  # each report written again sees the other track's current result
-        assert client.put(f"/v1/packages/{pkg.id}/report", json={}).status_code in (200, 201)
-    report.recorded(a), report.recorded(b)  # the snapshot is no change to the recorded result
+    # A's report was written before B had one, B's before the descriptive check: each later result updated the other's report
+    report.recorded(a), report.recorded(b)  # which is no change to the recorded result
+    assert validate_package(a).valid and validate_package(b).valid
     assert client.get(f"/v1/packages/{a.id}/other-track").json()["current"] and client.get(f"/v1/packages/{b.id}/other-track").json()["current"]
 
     other_a, other_b = (json.loads(p.path("other_track.json").read_text()) for p in (a, b))
