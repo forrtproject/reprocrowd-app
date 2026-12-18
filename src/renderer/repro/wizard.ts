@@ -49,9 +49,10 @@ export class Wizard {
   private seq = 0;
   private drawnStep = -1;
   private started = false;
-  /** The route's step states, from the package's records (refreshed on every load and while a step polls). */
+  /** The route's step states, from the package's records (refreshed on every load and while any step is running). */
   private states: (StepState | undefined)[] = [];
   private statesSeq = 0;
+  private statesTimer?: number;
 
   /** Uses the page's #route (header), #rp-body, #rp-back and #rp-next (footer). */
   constructor(readonly app: AppContext) {
@@ -133,8 +134,9 @@ export class Wizard {
     this.managePolling();
   }
 
-  /** Reads what the route shows for each step; a failed read keeps the states shown before. */
+  /** Reads what the route shows for each step; a failed read keeps the states shown before. Reads again while a step runs. */
   async refreshStates() {
+    clearTimeout(this.statesTimer);
     const seq = ++this.statesSeq;
     try {
       const [manifest, jobs, targets, actions] = await Promise.all([
@@ -153,6 +155,7 @@ export class Wizard {
     } catch {
       /* keep what is shown */
     }
+    if (seq === this.statesSeq && this.states.includes("running")) this.statesTimer = window.setTimeout(() => void this.refreshStates(), 4000);
   }
 
   private drawNav() {
@@ -182,7 +185,6 @@ export class Wizard {
     this.pollTimer = window.setInterval(() => {
       if (this.step !== i) return;
       s.poll!().catch(() => {});
-      if (this.states.includes("running")) void this.refreshStates(); // a job's end shows in the route too
     }, ms);
   }
 
