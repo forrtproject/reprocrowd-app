@@ -137,12 +137,13 @@ function fragmentTarget(doc: Document, fragment: string): HTMLElement | null {
 function inPageLinks(doc: Document) {
   doc.querySelectorAll("a[href], area[href]").forEach((a) => {
     const href = a.getAttribute("href")!.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, ""); // as the browser trims it
-    if (href.startsWith("about:srcdoc#")) return; // set above
     if (/^https?:\/\//i.test(href)) {
       a.setAttribute("target", "_blank");
       a.setAttribute("rel", "noopener noreferrer");
       return;
     }
+    a.removeAttribute("target"); // anything else stays in the frame (a new window opens web pages only)
+    if (href.startsWith("about:srcdoc#")) return; // set above
     const target = href.startsWith("#") ? fragmentTarget(doc, href.slice(1)) : null;
     if (target && !target.closest("svg")) a.setAttribute("href", inFrame(target.id));
     else a.removeAttribute("href"); // a relative link would load the app's own address in the frame
