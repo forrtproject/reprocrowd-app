@@ -152,3 +152,17 @@ def test_running_the_script_step_again_keeps_unchanged_frozen_files(client, pkg,
     assert client.put(P + "/script", json={"template": "python", "on_modified": "overwrite"}).status_code in (200, 201)
     assert json.loads((root / "results_schema.json").read_text())["producer"]["version"] == "9.9.9"
     assert (root / "analysis_plan.json").read_bytes() == before["analysis_plan.json"]  # its steps did not change
+
+
+def test_a_changed_reason_keeps_the_version_and_origins_that_froze_the_targets(client, pkg, monkeypatch):
+    from reprocrowd import curation
+
+    root, ids = curated_package(client, pkg)
+    P = f"/v1/packages/{pkg}"
+    before = json.loads((root / "results_schema.json").read_text())
+    monkeypatch.setattr(curation, "__version__", "9.9.9")
+    assert client.patch(f"{P}/targets/{ids['second'][0]}", json={"disabled": True, "disabled_reason": "a new reason"}).status_code == 200
+    assert client.put(P + "/script", json={"template": "python", "on_modified": "overwrite"}).status_code in (200, 201)
+    after = json.loads((root / "results_schema.json").read_text())
+    assert after["selection"]["left_out"][0]["reason"] == "a new reason"
+    assert {k: v for k, v in after.items() if k != "selection"} == {k: v for k, v in before.items() if k != "selection"}
