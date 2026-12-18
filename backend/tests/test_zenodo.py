@@ -344,10 +344,13 @@ def test_doi_check_finds_the_paper(client, tmp_path):
     supp.write_text("# Supplement\n\nData: https://doi.org/10.5555/dataset.9\n", encoding="utf-8")
     plain = _local_package(client, tmp_path / "d", f"# {WORK['title']}\n\nMegan L. Head, Luke Holman\n", doi)
     assert client.post(f"/v1/packages/{plain}/metadata", json={}).status_code == 201
-    s = client.post(f"/v1/packages/{plain}/fulltexts", json={"path": str(supp), "document_role": "supplement"}).json()
+    s = client.post(f"/v1/packages/{plain}/fulltexts", json={"path": str(supp)}).json()
     c = client.get(f"/v1/packages/{plain}/paper-sharing").json()["check"]
-    assert c["status"] == "mismatch" and c["other_doi"] == "10.5555/dataset.9"  # no article marked: every local text is read
+    assert c["status"] == "mismatch" and c["other_doi"] == "10.5555/dataset.9"  # no roles: every local text is read
     article = next(n for n in c["fulltexts"] if n != s["name"])
+    client.patch(f"/v1/packages/{plain}/fulltexts/{s['name']}", json={"document_role": "supplement"})
+    c = client.get(f"/v1/packages/{plain}/paper-sharing").json()["check"]
+    assert (c["status"], c["fulltexts"]) == ("match", [article])  # the supplement marked: the unmarked text is read
     client.patch(f"/v1/packages/{plain}/fulltexts/{article}", json={"document_role": "article"})
     st = client.get(f"/v1/packages/{plain}/paper-sharing").json()
     assert (st["check"]["status"], st["check"]["fulltexts"]) == ("match", [article])
@@ -355,9 +358,17 @@ def test_doi_check_finds_the_paper(client, tmp_path):
     d = client.put(f"/v1/packages/{plain}/paper-sharing", json={"results_permission": True, "version": "version of record"}).json()
     assert d["check"]["fulltexts"] == [article] and set(d["fulltexts"]) == {article, s["name"]}
     # a role changed after declaring changes what the check reads, not the declaration (bound to hashes and the DOI)
-    client.patch(f"/v1/packages/{plain}/fulltexts/{article}", json={"document_role": None})
+    client.patch(f"/v1/packages/{plain}/fulltexts/{article}", json={"document_role": "other"})  # no article, nothing unmarked: all read
     st = client.get(f"/v1/packages/{plain}/paper-sharing").json()
     assert st["check"]["status"] == "mismatch" and st["current"] and st["stale_reason"] is None
+    # the paper retrieved for its DOI (not local) and only a local supplement: the retrieved article is what is checked
+    from reprocrowd.package import Registry
+    from reprocrowd.schemas.manifest import UrlOrigin
+    with Registry().get(plain).edit() as m:
+        a = m.get(article)
+        a.reprocrowd.origin, a.reprocrowd.document_role = UrlOrigin(url="https://example.org/paper.md", candidate="c-1", label="PMC"), "article"
+    st = client.get(f"/v1/packages/{plain}/paper-sharing").json()
+    assert (st["check"]["status"], st["check"]["fulltexts"], st["fulltexts"]) == ("match", [article], [s["name"]])
     assert "names the DOI 10.5555/another.1" in problem(client.put(f"/v1/packages/{other}/paper-sharing", json={"results_permission": True}),
                                                        409, "paper_doi_mismatch")["detail"]
 

@@ -108,10 +108,15 @@ def _work(pkg: Package) -> dict[str, Any] | None:
 
 
 def _checked(pkg: Package, names: list[str]) -> list[str]:
-    """The local full texts the DOI check reads: those marked as the article when any are (a supplement or codebook may
-    name another DOI, such as a dataset's), else all of them (#234)."""
-    m = pkg.load()
-    return [n for n in names if m.get(n).reprocrowd.document_role == "article"] or names
+    """The full texts the DOI check reads (#234), as a supplement or codebook may name another DOI (a dataset's): the local
+    ones marked as the article; else the article retrieved for the DOI, when the local files are only supplements; else the
+    local ones with no role; else every local one."""
+    fts = list(pkg.load().by_kind("fulltext"))
+    role = {r.name: r.reprocrowd.document_role for r in fts}
+    unmarked = [n for n in names if role[n] is None]
+    return ([n for n in names if role[n] == "article"]
+            or ([r.name for r in fts if r.reprocrowd.document_role == "article"] if not unmarked else [])
+            or unmarked or names)
 
 
 def check(pkg: Package) -> DoiCheck | None:
