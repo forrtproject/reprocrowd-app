@@ -607,11 +607,18 @@ def test_original_code_run_without_results_reports_what_is_missing(client, tmp_p
     assert o["not_extracted"] == [{"target_id": "T001", "entrypoint": "E01", "artifact_relpath": "other.csv"}] and "run again" in o["hint"]
     assert pkg.path("report.html").exists() and not pkg.path("comparison.json").exists()
     assert json.loads(pkg.path("verdict.json").read_text())["package_status"] == "inconclusive"
-    assert client.put(url + "/archive").status_code == 201
+    archived = client.put(url + "/archive")
+    assert archived.status_code == 201
+    from reprocrowd import pilot_copy
+    with pytest.raises(pilot_copy.Refused):  # nor does the pilot Action copy it
+        pilot_copy._from_zip(pkg.path(archived.json()["path"]).read_bytes())
     monkeypatch.setattr(database, "_doi", lambda m: "10.1234/x")
     with pytest.raises(ApiError) as e:  # an inconclusive report without results is not something to publish
         database.Prepared(pkg, local_only=True)
     assert e.value.code == "results_missing"
+
+    post(client, url, expect=409, action="resume")  # a completed pass isn't resumed: the hint says to start again
+    assert "rc automation start" in o["hint"]
 
     # no mapping at all: the outcome says so; after adding it, the workflow runs again (the old run is stale) and reports results
     put = client.put(url + "/original-code", json=spec(author_root="inputs/orig", entrypoints=[py()], mappings=[]))
@@ -628,6 +635,28 @@ def test_original_code_run_without_results_reports_what_is_missing(client, tmp_p
     assert (s["outcome"]["package_status"], s["outcome"]["unmapped"], s["outcome"]["not_extracted"], s["outcome"]["hint"]) == (
         "reproduced_original", [], [], None)
     assert s["outcome"]["run_job"] != first and pkg.path("comparison.json").exists()
+
+
+def test_a_pass_that_failed_reporting_a_run_without_results_resumes_to_its_report(client, tmp_path, sandboxed, monkeypatch):
+    """As before the fix: the pass failed at the report (results_missing). Resuming reuses the finished run and writes the report."""
+    from reprocrowd import report as report_mod
+
+    url, pkg = original(client, tmp_path)
+    put = client.put(url + "/original-code", json=spec(author_root="inputs/orig", entrypoints=[py()],
+                                                       mappings=[cell(file="other.csv", author="llm", confirmed_by="Tester")]))
+    assert put.status_code in (200, 201), put.text
+    real = report_mod.write_report
+    monkeypatch.setattr(report_mod, "write_report", lambda *a, **k: (_ for _ in ()).throw(conflict("results_missing", "outputs/results.json doesn't exist")))
+    post(client, url, action="start", allow_execution=True)
+    s = settle(client, url)
+    assert (s["status"], s["stage"], s["problem"]["code"]) == ("failed", "report", "results_missing"), s
+    first = s["problem"]["data"]["run_job"]
+    monkeypatch.setattr(report_mod, "write_report", real)
+    post(client, url, action="resume")
+    s = settle(client, url)
+    assert s["status"] == "completed", s
+    assert (s["outcome"]["run_job"], s["outcome"]["package_status"], [x["target_id"] for x in s["outcome"]["not_extracted"]]) == (first, "inconclusive", ["T001"])
+    assert pkg.path("report.html").exists() and len([j for j in client.get(url + "/jobs").json() if j["type"] == "run"]) == 1
 
 
 def test_original_code_run_that_never_started_scripts_gets_no_report(client, tmp_path, sandboxed):
