@@ -136,7 +136,8 @@ def _network_error(url: str, e: Exception) -> ApiError:
 def _status_error(r: httpx.Response, what: str) -> ApiError:
     """A non-200 answer as a message for the user. ``what`` is "record" or "file"."""
     host, s = _host(str(r.request.url)), r.status_code
-    if s == 404 or s == 410:
+    # GitHub answers 422 ("No commit found for SHA") for a commit id that isn't in the repository
+    if s == 404 or s == 410 or (s == 422 and host == "api.github.com" and "/commits/" in r.request.url.path):
         return ApiError(404, "acquire_not_found", f"{host} has no such {what} (it may have been removed or be private)")
     if s in (401, 403) and r.headers.get("x-ratelimit-remaining") == "0":
         return ApiError(502, "acquire_failed", f"{host}'s rate limit for anonymous requests is used up; try again in an hour")
@@ -339,10 +340,13 @@ class _Job:
         if self.selected is not None and key not in self.selected:
             return
         if self.preview:
+            present = bool(self.already_fetched(download_url, path))
+            # A duplicate is the same download in the same state: a file one link has (fetched before from that link) is
+            # still new for another link that doesn't, so it stays choosable there.
+            seen = ("present " if present else "") + download_url
             f = File(repo=self.link.repo, id=self.link.id, source=self.link.source, path=path, name=filename, size=size,
-                     download_url=download_url, present=bool(self.already_fetched(download_url, path)), commit=self.commit,
-                     duplicate_of=self.seen_urls.get(download_url, ""))
-            self.seen_urls.setdefault(download_url, key)
+                     download_url=download_url, present=present, commit=self.commit, duplicate_of=self.seen_urls.get(seen, ""))
+            self.seen_urls.setdefault(seen, key)
             if not f.present and not f.duplicate_of:
                 plain = f"inputs/{filename}"
                 try:
@@ -422,7 +426,7 @@ _SHA = re.compile(r"[0-9a-f]{40}")
 # What follows <host>/<owner>/<repo>: e.g. /tree/<ref>[/<path>], /-/blob/..., /commit/<sha>, /releases/tag/<tag>. Git refs
 # can't end in "." or "/", so those are sentence punctuation (".../tree/v1.0." at the end of a sentence).
 _REST = r"(?:(/(?:-/)?)([A-Za-z0-9_.+@%/-]+))?"
-_HEX = re.compile(r"[0-9a-f]{7,40}")
+_HEX = re.compile(r"[0-9a-fA-F]{7,40}")
 
 
 def _git_rev(host: str, segs: list[str]) -> tuple[str, str, str]:
@@ -433,11 +437,12 @@ def _git_rev(host: str, segs: list[str]) -> tuple[str, str, str]:
         return ("", "/".join(rest), "") if rest else ("", "", "")
     if view == "commit" and rest:
         if _HEX.fullmatch(rest[0]):
-            return "commit", rest[0], ""
+            return "commit", rest[0].lower(), ""
         return "", "/".join(segs), f"{'/'.join(segs)!r} doesn't name a commit id"
     if view == "releases" and rest[:1] == ["tag"] and rest[1:]:
         return "tag", "/".join(rest[1:]), ""
-    if host == "gitlab.com" and view in ("tags", "releases") and rest and rest[0] not in ("permalink", "new"):
+    if host == "gitlab.com" and view in ("tags", "releases") and rest and rest[0] not in ("permalink", "new") \
+            and not (view == "releases" and {"downloads", "evidences"} & set(rest[1:])):
         return "tag", "/".join(rest), ""
     if view == "releases" and rest:  # /releases/latest, /releases/download/<tag>/<asset>
         return "", "/".join(segs), ("release assets and the latest release aren't files of the repository; download them "
@@ -457,11 +462,22 @@ def _git_links(host: str, text: str) -> list[tuple[str, str, str, str, str, str]
     found = []
     for m in re.finditer(re.escape(host) + r"/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)" + _REST, text):
         owner, repo, raw = m.group(1), m.group(2).rstrip(".-"), (m.group(4) or "").rstrip("./")
+        if repo.lower().endswith(".git"):
+            repo = repo[:-4].rstrip(".-")
         if not repo:
             continue
         segs = [unquote(s) for s in raw.split("/") if s]
         rev, tree, unsupported = _git_rev(host, segs)
+        # The link goes on with a character the pattern doesn't read (main~1, a folder named "(appendix)"): what was read
+        # would name another revision or a larger folder, so the link is reported instead of fetched. Sentence punctuation,
+        # closing brackets, queries and fragments end a link.
+        after = text[m.end():m.end() + 1]
+        if tree and not unsupported and after and not after.isspace() and after not in "?#.,;:!)]}>\"'*_`|":
+            rev, tree = "", "/".join(segs) + after  # (its own source: not the link it would be cut short to)
+            unsupported = f"the link goes on with {after!r}, which the app can't read"
         url = f"https://{host}/{owner}/{repo}" + (f"{m.group(3)}{raw}" if tree else "")
+        if unsupported and after:  # show the whole link, not what was read of it
+            url = f"https://{host}/{owner}/{repo}{m.group(3) or ''}{m.group(4) or ''}" + re.match(r"\S*", text[m.end():]).group(0)
         found.append((owner, repo, rev, tree, unsupported, url))
     return found
 
@@ -652,9 +668,9 @@ def _gitlab_resolve(base: str, project: str, tree: str, rev: str = "") -> tuple[
         named: dict[str, list[tuple[str, str]]] = {}
         for kind in ("branches", "tags"):  # "^term" is a prefix search; a tag's commit is the one it points to (peeled)
             for item in _list_pages(f"{base}/repository/{kind}?search=%5E{urllib.parse.quote(first, safe='')}&per_page=100"):
-                if not isinstance(item, dict) or item.get("name") not in wanted:
+                if not isinstance(item, dict) or not isinstance(item.get("name"), str) or item["name"] not in wanted:
                     continue
-                sha = (item.get("commit") or {}).get("id")
+                sha = item["commit"].get("id") if isinstance(item.get("commit"), dict) else None
                 if isinstance(sha, str) and _SHA.fullmatch(sha):
                     named.setdefault(item["name"], []).append((kind.removesuffix("es").removesuffix("s"), sha))
         return named
@@ -908,7 +924,7 @@ def preview(pkg: Package, fulltext: str | None = None, repos: Iterable[str] | No
         "warn_bytes": settings().warn_download_mb * 2**20,
         "failures": failures,
         # the names already taken in inputs/, so a dialog can show where each chosen file lands when others are left out
-        "taken": sorted(f"inputs/{p.name}" for p in inputs.iterdir()) if inputs.is_dir() else [],
+        "taken": sorted(f"inputs/{p.relative_to(inputs).as_posix()}" for p in inputs.rglob("*")) if inputs.is_dir() else [],
     }
 
 
@@ -1006,7 +1022,7 @@ def acquire(pkg: Package, fulltext: str | None = None, role: str | None = None,
             continue
         job = _run(pkg, link, role, note, unpack, selected=chosen, pin=(commits or {}).get(f"{link.repo}:{link.source}"))
         resources += job.resources
-        existing += job.existing
+        existing += [r for r in job.existing if r.name not in {x.name for x in existing}]
         out_links.append(_link_out(link, job) | {"added": [r.name for r in job.resources], "existing": [r.name for r in job.existing]})
         where = _where(link)
         if job.error:

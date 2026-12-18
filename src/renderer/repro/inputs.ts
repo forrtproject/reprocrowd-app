@@ -42,7 +42,7 @@ const linkKey = (x: { repo: string; source: string }) => `${x.repo}:${x.source}`
 /** What a git link resolved to, for the dialog: "branch or tag feature/x, folder data, commit 1a2b3c4". */
 function resolved(l: AcquireLink) {
   if (!l.commit) return "";
-  const parts = [l.ref ? (/^[0-9a-f]{40}$/.test(l.ref) ? "" : `<code>${esc(l.ref)}</code>`) : "default branch", l.subtree ? `folder <code>${esc(l.subtree)}</code>` : "", `commit <code>${esc(l.commit.slice(0, 7))}</code>`];
+  const parts = [l.ref ? (/^[0-9a-f]{7,40}$/.test(l.ref) && l.commit.startsWith(l.ref) ? "" : `<code>${esc(l.ref)}</code>`) : "default branch", l.subtree ? `folder <code>${esc(l.subtree)}</code>` : "", `commit <code>${esc(l.commit.slice(0, 7))}</code>`];
   return ` <span class="muted">· ${parts.filter(Boolean).join(", ")}</span>`;
 }
 
@@ -82,7 +82,7 @@ function fetchDialog(p: AcquirePreview): Promise<FetchChoice | null> {
     let warn = p.warn_bytes ?? 0; // 0: no warning
     const large = (f: AcquireFile) => warn > 0 && f.size !== null && f.size > warn;
     const fresh = p.files.filter((f) => !skipped(f));
-    const present = p.files.filter((f) => f.present).length;
+    const present = p.files.filter((f) => f.present && !f.duplicate_of).length;
     const conflicts = fresh.filter((f) => f.conflict).length;
     // Where each file lands is worked out again for the files ticked so far (as the backend stores them: in order, each
     // under a free name), so leaving out the first of two same-named files shows the second under its plain name.
@@ -126,7 +126,8 @@ function fetchDialog(p: AcquirePreview): Promise<FetchChoice | null> {
     const update = () => {
       const on = boxes().filter((c) => c.checked);
       const ticked = new Set(on.map((c) => c.dataset.key!));
-      const used = new Set(p.taken ?? []);
+      // a conflict counts as taken too: on a case-insensitive disk, Data.csv in the package holds the name data.csv
+      const used = new Set([...(p.taken ?? []), ...fresh.map((f) => f.conflict).filter((c): c is string => !!c)]);
       fresh.forEach((f) => {
         const el = dlg.querySelector<HTMLElement>(`[data-saved="${CSS.escape(f.key)}"]`);
         if (!el) return;
@@ -182,7 +183,7 @@ function fetchDialog(p: AcquirePreview): Promise<FetchChoice | null> {
       b.addEventListener("click", () => {
         // The files already in the package go along, so the fetch reports them as already present instead of not chosen.
         const chosen = b.value === "all" ? fresh.map((f) => f.key) : boxes().filter((c) => c.checked).map((c) => c.dataset.key!);
-        keys = [...chosen, ...p.files.filter((f) => f.present).map((f) => f.key)];
+        keys = [...chosen, ...p.files.filter((f) => f.present && !f.duplicate_of).map((f) => f.key)];
         dlg.close(b.value);
       });
     });
