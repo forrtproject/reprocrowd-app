@@ -759,6 +759,25 @@ def test_detect_commit_tag_and_unsupported_git_links():
     ]
 
 
+def test_detect_git_link_edges():
+    """A .git suffix is the repository; queries, fragments and closing brackets end a link; a link that goes on with a
+    character the pattern doesn't read (main~1, a folder "(appendix)") is reported, never cut short to a larger folder or
+    another revision; GitLab release assets aren't tags; commit ids may be upper case."""
+    text = ("https://github.com/owner/repo.git [code](https://github.com/owner/repo/tree/main/code) "
+            "<https://github.com/owner/repo/blob/main/a.R#L10> https://gitlab.com/owner/repo/-/tree/main/s?ref_type=heads "
+            "https://github.com/owner/repo/tree/main~1 https://github.com/owner/repo/tree/main/(appendix)/x.csv "
+            "https://gitlab.com/owner/repo/-/releases/v1.0/downloads/data.zip https://github.com/owner/repo/commit/ABCDEF1")
+    got = [(l.repo, l.source, bool(l.unsupported)) for l in acquire.detect(text)]
+    assert got == [
+        ("github", "owner/repo", False), ("github", "owner/repo/tree/main/code", False), ("github", "owner/repo/tree/main/a.R", False),
+        ("github", "owner/repo/tree/main~", True), ("github", "owner/repo/tree/main(", True),  # read as far as main: reported
+        ("github", "owner/repo/commit/abcdef1", False),
+        ("gitlab", "owner/repo/tree/main/s", False), ("gitlab", "owner/repo/releases/v1.0/downloads/data.zip", True),
+    ]
+    assert [l.url for l in acquire.detect(text)][3:5] == [
+        "https://github.com/owner/repo/tree/main~1", "https://github.com/owner/repo/tree/main/(appendix)/x.csv"]
+
+
 @respx.mock
 def test_unsupported_git_link_is_reported_without_fetching(tmp_path, monkeypatch):
     monkeypatch.setattr(acquire, "manuscript_text", lambda pkg, fulltext=None: "https://github.com/owner/repo/releases/download/v1/d.zip")
@@ -779,7 +798,8 @@ def test_github_commit_url_fetches_that_commit(tmp_path):
     o = res[0].reprocrowd.origin
     assert (res[0].path, o.ref, o.subtree, o.commit) == ("inputs/run.py", SHA_B[:7], None, SHA_B)
     assert not any(r.called for r in default)
-    respx.get(f"{GH}/commits/{SHA_C}").mock(return_value=httpx.Response(404, json={"message": "Not Found"}))
+    # GitHub answers 422 for a commit id the repository doesn't have
+    respx.get(f"{GH}/commits/{SHA_C}").mock(return_value=httpx.Response(422, json={"message": f"No commit found for SHA: {SHA_C}"}))
     with pytest.raises(ApiError, match="no commit") as e:
         acquire.fetch(_make_pkg(tmp_path / "2"), acquire.detect(f"https://github.com/owner/repo/commit/{SHA_C}")[0])
     assert e.value.code == "acquire_not_found"
@@ -931,6 +951,39 @@ def test_preview_counts_a_download_two_links_share_once(tmp_path, monkeypatch):
     got = acquire.acquire(pkg)
     assert sorted(r.path for r in got["resources"]) == ["inputs/data.csv", "inputs/run.R"]
     assert [r.path for r in got["existing"]] == ["inputs/run.R"]
+
+
+@respx.mock
+def test_a_file_one_link_has_stays_choosable_under_a_link_that_has_not(tmp_path, monkeypatch):
+    """run.R was fetched from the bare link at SHA; main has moved on. The bare link has it (a later commit of the same
+    source), /tree/main doesn't: there it is new, not a duplicate of the file the bare link skips."""
+    monkeypatch.setattr(acquire, "manuscript_text", lambda pkg, fulltext=None:
+                        "https://github.com/owner/repo and https://github.com/owner/repo/tree/main/code")
+    pkg = _make_pkg(tmp_path)
+    _gh_default()
+    _gh_tree(SHA, ["code/run.R"])
+    acquire.fetch(pkg, _gh_link())
+    respx.get(f"{GH}/branches/main").mock(return_value=httpx.Response(200, json={"commit": {"sha": SHA_B}}))
+    _gh_refs(heads=[("main", {"type": "commit", "sha": SHA_B})], first="main")
+    _gh_tree(SHA_B, ["code/run.R"])
+    out = acquire.preview(pkg)
+    assert [(f["key"], f["present"], f["duplicate_of"]) for f in out["files"]] == [
+        ("github:owner/repo:code/run.R", True, ""), ("github:owner/repo/tree/main/code:code/run.R", False, "")]
+
+
+@respx.mock
+def test_a_file_present_under_two_links_is_reported_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(acquire, "manuscript_text", lambda pkg, fulltext=None:
+                        "https://github.com/owner/repo https://github.com/owner/repo/tree/main https://github.com/owner/repo/tree/main/code")
+    _gh_default()
+    _gh_refs(heads=[("main", {"type": "commit", "sha": SHA})], first="main")
+    _gh_tree(SHA, ["code/run.R"])
+    pkg = _make_pkg(tmp_path)
+    acquire.acquire(pkg)
+    out = acquire.preview(pkg)
+    assert [(f["present"], bool(f["duplicate_of"])) for f in out["files"]] == [(True, False), (True, True), (True, True)]
+    assert out["present_bytes"] == 2
+    assert [r.path for r in acquire.acquire(pkg)["existing"]] == ["inputs/run.R"]
 
 
 @respx.mock
