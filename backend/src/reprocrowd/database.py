@@ -106,6 +106,9 @@ class Prepared:
             what = "authors' code (a blocked package stays local)" if m.reprocrowd.track == "original_code" else "master script"
             raise conflict("run_not_succeeded", f"the last run of the {what} must have succeeded (POST …/jobs {{type: run}})")
         self.cmp, self.verdict = recorded(pkg)  # original code: a verdict, and no comparison if the package is blocked
+        if self.cmp is None and self.verdict is not None and self.verdict.package_status != "blocked":
+            raise conflict("results_missing", "the run extracted no results for the targets, so its report stays local; fix the scripts or the "
+                                              "mappings and run again")
         from . import descriptive as descriptive_mod, interpretation as interpretation_mod
 
         interpretation_mod.require_publishable(pkg)  # opt-in assessments in the working package must still be current
