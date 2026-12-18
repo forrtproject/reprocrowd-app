@@ -10,7 +10,7 @@ from typing import Any
 from jinja2 import Environment, PackageLoader, StrictUndefined
 from markupsafe import Markup, escape
 
-from . import descriptive, evidence, interpretation, jobs, licensing, lint, original_code, publication_archive, repairs, verdict
+from . import coverage as coverage_mod, descriptive, evidence, interpretation, jobs, licensing, lint, original_code, publication_archive, repairs, verdict
 from .errors import conflict
 from .figures import listing as figure_listing
 from .package import Package, atomic_write
@@ -612,6 +612,10 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
             blocked_groups.setdefault(c.reason, []).append(c)
         else:
             checked.append(c)
+    from .curation import load_frozen
+
+    frozen = load_frozen(pkg)
+    cov = coverage_mod.build(frozen, cmp, shown) if frozen is not None else None
     spec = (context.get("original") or {}).get("spec")
     disclosure = repairs.disclosure(pkg, spec) if v is not None else {"patches": [], "ports": []}
     code_checks = lint.check_package(pkg)
@@ -631,7 +635,7 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         interp_labels=_INTERP_LABELS, desc_labels=_DESC_LABELS, desc_dims=DIMENSION_ORDER,
         css=Markup((Path(__file__).parent / "templates" / "_report.css").read_text(encoding="utf-8")), passage_list=passage_list,
         passage_anchors={f"{d['extraction']}:{d['id']}" for d in passage_list}, paper_export=paper, inventory=_inventory(inventory), checked_claims=checked, figure_claims=figure_claims,
-        blocked_groups=sorted(blocked_groups.items(), key=lambda kv: -len(kv[1])), disclosure=disclosure, **context)
+        blocked_groups=sorted(blocked_groups.items(), key=lambda kv: -len(kv[1])), disclosure=disclosure, coverage=cov, why_not=coverage_mod.WHY_NOT, **context)
 
 
 def _inventory(m) -> list[dict[str, Any]]:

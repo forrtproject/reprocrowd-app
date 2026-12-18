@@ -232,3 +232,8 @@ td.n{white-space:normal;max-width:11rem}
 .who{display:inline-block;font:500 .7rem/1.2 var(--sans);padding:.1em .45em;border-radius:3px;border:1px solid currentColor;margin-left:.3em;vertical-align:.1em;white-space:nowrap}
 .who-machine{color:#8a6413;border-style:dashed}.who-person{color:#3f6a35}
 .cells td.st-not_produced{background:#f1f1f1;color:var(--muted)}
+
+/* scope of the check under the headline, and what it did not check */
+.scope-line{font:.9rem/1.45 var(--sans);margin:.3rem 0 .7rem}
+.left-out li{margin:.35rem 0}
+#what-was-not-checked li .why{display:block;color:var(--muted);font-size:.85em}

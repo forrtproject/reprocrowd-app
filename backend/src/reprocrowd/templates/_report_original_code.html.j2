@@ -1,6 +1,7 @@
 {#- Sections of the report of an original-code package (Track A), included twice by _report.html.j2:
 part "summary" (the verdict) and part "body" (everything after it). -#}
 {% import "_report_macros.j2" as rm with context %}
+{% import "_report_coverage.html.j2" as cov with context %}
 {% set spec = original.spec %}
 {%- macro reported(t) -%}{% if t.type == "table" %}table{% elif t.type == "figure" %}figure{% else %}{{ t.comparator or "" }} {{ t.printed or t.expected }}{{ " " ~ t.unit if t.unit else "" }}{% endif %}{%- endmacro -%}
 {%- macro words(s) -%}{{ (s or "")|replace("_", " ") }}{%- endmacro -%}
@@ -11,25 +12,13 @@ part "summary" (the verdict) and part "body" (everything after it). -#}
 {% set conf = {} %}{% if provisional is not none %}{% for c in provisional.claims %}{% set _ = conf.update({c.target_id: c}) %}{% endfor %}{% endif %}
 {% set runners = {"r_script": "R script", "r_markdown": "R Markdown", "python_script": "Python script", "stata_do": "Stata do-file", "quarto": "Quarto document", "jupyter": "Jupyter notebook"} %}
 {% set langs = {"r": "R", "python": "Python", "stata": "Stata"} %}
-{% set why_not = {"not_computed_by_code": "Not computed by the authors' code", "bound_in_output": "The code prints an inequality (such as < .001), not a value",
-                  "insufficient_precision": "The code's output is too rounded to check", "no_mapping": "Not located in the code's output",
-                  "unconfirmed_mapping": "Located in the output, awaiting a person's review", "missing_input": "A required input file is missing",
-                  "private_data": "The data are not public", "license_restricted": "Restricted by licence", "entrypoint_failed": "A script failed",
-                  "inaccessible_output": "The output could not be read", "not_run": "The code was not run",
-                  "unverified_extraction": "Could not be read from the code's output", "incomplete_table_extraction": "Some table cells could not be read",
-                  "artifact_missing": "An expected output file was not produced", "unparsable": "The output could not be read as a value",
-                  "missing": "No value found in the code's output", "stale_or_invalid": "The package or run is out of date",
-                  "no_enabled_entrypoint": "No script was enabled to run", "isolation_unavailable": "No sandbox was available",
-                  "rds_requires_sandbox": "An .rds file can only be read in a sandbox", "missing_runtime": "Required software is not installed",
-                  "missing_dependency": "A required package is not installed", "provenance_unknown": "Unknown which script produced it",
-                  "copied_from_workspace": "Copied from the authors' files, not recomputed"} %}
 {%- macro blocker_item(b) -%}{{ why_not.get(b.code, words(b.code)|capitalize) }}{% if b.entrypoint %} in <code>{{ b.entrypoint }}</code>{% endif %}{% if b.target_ids %} ({{ rm.tid_links(b.target_ids) }}){% endif %}: {{ b.detail }}{%- endmacro -%}
 {% if part == "summary" %}
 {% set k = V.counts %}{% set ok = k.verified + k.verified_within_rounding %}
 <section id="summary"><h2>{{ rm.num(ns) }}Verdict</h2>
 <div class="headline"><div>
 <p class="verdict-line"><span class="tag st-{{ V.package_status }}">{{ original.package_label[V.package_status] }}</span><br>{{ V.reason }}</p>
-<p class="prose">{% if V.total_targets %}Of {{ V.total_targets }} result{{ "s" if V.total_targets != 1 }} reported in the paper, {{ ok }} reproduced{% if k.verified_within_rounding %} ({% if k.verified_within_rounding == ok %}{{ "within rounding" if ok == 1 else "all within rounding" }}{% else %}{{ k.verified_within_rounding }} of them within rounding{% endif %}){% endif %}, {{ k.failed_verification }} did not{% if k.different_specification %}, {{ k.different_specification }} {{ "was" if k.different_specification == 1 else "were" }} computed differently from the paper{% endif %}, and {{ k.unverifiable_blocked }} could not be checked. Numbers count as reproduced only when they match the paper's values at the precision the paper prints.{% else %}No results reported in the paper were selected for checking.{% endif %}{% if verdict.disabled_targets %} {{ verdict.disabled_targets|length }} result{{ "s were" if verdict.disabled_targets|length != 1 else " was" }} excluded before checking ({{ (verdict.disabled_targets|id_ranges)|join(", ") }}).{% endif %}</p>
+<p class="prose">{% if V.total_targets %}Of {{ V.total_targets }} selected result{{ "s" if V.total_targets != 1 }} reported in the paper, {{ ok }} reproduced{% if k.verified_within_rounding %} ({% if k.verified_within_rounding == ok %}{{ "within rounding" if ok == 1 else "all within rounding" }}{% else %}{{ k.verified_within_rounding }} of them within rounding{% endif %}){% endif %}, {{ k.failed_verification }} did not{% if k.different_specification %}, {{ k.different_specification }} {{ "was" if k.different_specification == 1 else "were" }} computed differently from the paper{% endif %}, and {{ k.unverifiable_blocked }} could not be checked. Numbers count as reproduced only when they match the paper's values at the precision the paper prints.{% else %}No results reported in the paper were selected for checking.{% endif %}{% if coverage is not none %}{{ cov.headline_link() }}{% elif verdict.disabled_targets %} {{ verdict.disabled_targets|length }} result{{ "s were" if verdict.disabled_targets|length != 1 else " was" }} excluded before checking ({{ (verdict.disabled_targets|id_ranges)|join(", ") }}).{% endif %}</p>
 {% if P %}<p class="machine-caveat"><b>Machine-generated, not reviewed by a person.</b> {{ P.machine_confirmed }} of {{ P.total_targets }} result{{ "s" if P.total_targets != 1 }} rest{{ "s" if P.machine_confirmed == 1 }} on an AI model's work{% if P.machine_mappings or P.machine_blockers %} ({% if P.machine_mappings %}finding the result in the code's output{% endif %}{% if P.machine_mappings and P.machine_blockers %}; {% endif %}{% if P.machine_blockers %}judging why a result can't be checked{% endif %}){% endif %}{% if P.person_confirmed %}; the {{ P.person_confirmed }} a person confirmed {{ "are" if P.person_confirmed != 1 else "is" }} marked{% endif %}. Until a person reviews this work, the certified verdict is <b>{{ original.package_label[verdict.package_status]|lower }}</b>.</p>
 {% else %}<p class="prose src-note">{% if k.failed_verification %}“Did not reproduce” says that a result differed in this environment, not why. {% endif %}This verdict concerns computational reproducibility, not the study's validity.</p>{% endif %}
 </div><div>{% set items = [] %}{% for s, c in k.items() if c or s in ("verified", "failed_verification", "unverifiable_blocked") %}{% set _ = items.append((s, original.status_label[s], c)) %}{% endfor %}{{ rm.counts(items, V.total_targets) }}</div></div>
