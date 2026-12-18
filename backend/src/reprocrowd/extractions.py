@@ -12,11 +12,29 @@ from . import formats, llm
 from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
 from .formats.builder import build_document
 from .fulltexts import get as get_fulltext
-from .package import Package, slug
+from .package import Package, dump_json, slug
 from .schemas import json_schema
 from .schemas.document import Document, DocumentDraft, DocumentSource, ref_kind
 from .schemas.manifest import ExtractionMeta, Resource
 from .schemas.common import now
+
+
+def users(pkg: Package, name: str) -> list[str]:
+    """What cites passages of an extraction: curated targets and actions (left-out ones included), and the targets and plan
+    steps frozen in results_schema.json and analysis_plan.json, which can outlive a curated item. Call under the package lock."""
+    from .curation import CURATIONS, Curation  # avoid import cycle
+
+    out = [i.id for kind in CURATIONS for i, _ in Curation(pkg, kind).effective(include_disabled=True)
+           if any(ref.extraction == name for ref in i.refs)]
+    for rel, key in (("results_schema.json", "results"), ("analysis_plan.json", "steps")):
+        if not pkg.path(rel).is_file():
+            continue
+        data = pkg.read_json(rel)
+        for item in (data.get(key) if isinstance(data, dict) else None) or []:
+            refs = item.get("refs") if isinstance(item, dict) else None
+            if any(isinstance(r, dict) and r.get("extraction") == name for r in refs or []):
+                out.append(f"{rel}:{item.get('id')}")
+    return list(dict.fromkeys(out))
 
 
 def _store(pkg: Package, name: str, doc: Document, meta: ExtractionMeta, replace: bool) -> Resource:
@@ -26,6 +44,11 @@ def _store(pkg: Package, name: str, doc: Document, meta: ExtractionMeta, replace
             raise conflict("extraction_exists", f"extraction {name} exists; replace it explicitly (PUT)")
         if existing and existing.reprocrowd.kind != "extraction":
             raise conflict("name_taken", f"{name} is not an extraction")
+        # Refs are passage ids: replacing the text under them would move every citation to other words. Checked here, under
+        # the same lock as the write, so a reference added while a reconcile call ran counts too. The same text is no change.
+        if existing and pkg.path(existing.path).read_bytes() != dump_json(doc) and (used := users(pkg, name)):
+            raise conflict("in_use", f"{name} is cited by {', '.join(used[:20])}; its text can't be replaced. Create a new extraction "
+                           "instead, or remove the references first", {"used_by": used})
         rel = existing.path if existing else pkg.free_path(f"extractions/{name}.json")
         return pkg.write_json(m, name, rel, doc, schema="document", meta=meta)
 
@@ -129,14 +152,10 @@ class Passages:
 
 
 def delete(pkg: Package, name: str) -> None:
-    from .curation import CURATIONS, Curation  # avoid import cycle
-
-    get(pkg, name)
-    users = [i.id for kind in CURATIONS for i, _ in Curation(pkg, kind).effective(include_disabled=True)
-             if any(ref.extraction == name for ref in i.refs)]
-    if users:
-        raise conflict("in_use", f"{name} is referenced by {', '.join(users)}", {"used_by": users})
     with pkg.edit() as m:
+        get(pkg, name)
+        if used := users(pkg, name):
+            raise conflict("in_use", f"{name} is referenced by {', '.join(used[:20])}", {"used_by": used})
         pkg.remove(m, name)
 
 

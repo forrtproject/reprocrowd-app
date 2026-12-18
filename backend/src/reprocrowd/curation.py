@@ -370,9 +370,10 @@ class Curation:
         """The full prompt of a run; nothing is written."""
         return self._prompt(extraction, scope, instructions=instructions, prompt=prompt)[0]
 
-    def _prompt(self, extraction: str, scope: Scope, *, instructions: str, prompt: str | None) -> tuple[str, set[str]]:
-        """The prompt and the ids of the passages it shows: the only ones the model's answer may cite."""
-        _, doc = get_extraction(self.pkg, extraction)
+    def _prompt(self, extraction: str, scope: Scope, *, instructions: str, prompt: str | None) -> tuple[str, set[str], str]:
+        """The prompt, the ids of the passages it shows (the only ones the model's answer may cite) and the hash of the
+        extraction it was made from."""
+        resource, doc = get_extraction(self.pkg, extraction)
         check_scope(doc, scope)
         document, supplied = listing_with_ids(doc, scope)
         values = {
@@ -383,11 +384,11 @@ class Curation:
         if self.spec.kind == "actions":
             values |= {"inputs": self._inputs_listing(), "targets": self._targets_listing()}
         required = ("document", "schema") + (("inputs", "targets") if self.spec.kind == "actions" else ())
-        return llm.render(prompt if prompt is not None else llm.load_prompt(self.spec.kind), values, required=required), supplied
+        return llm.render(prompt if prompt is not None else llm.load_prompt(self.spec.kind), values, required=required), supplied, resource.hash
 
     def generate(self, extraction: str, scope: Scope, *, instructions: str, prompt: str | None, profile: str | None,
                  model: str | None = None, cancel: Event | None = None) -> LlmRun:
-        text, supplied = self._prompt(extraction, scope, instructions=instructions, prompt=prompt)
+        text, supplied, source_hash = self._prompt(extraction, scope, instructions=instructions, prompt=prompt)
         call = llm.run(self.pkg, self.spec.kind, text, profile_name=profile, template="custom" if prompt is not None else "default",
                        instructions=instructions, schema=self.output_schema, model=model, cancel=cancel)
         # The call succeeded; problems from here on are the output's fault.
@@ -403,6 +404,11 @@ class Curation:
         with self.pkg.locked():
             if cancel is not None and cancel.is_set():
                 raise ApiError(409, "llm_call_cancelled", "The LLM call was cancelled.", {"call": call.id})
+            now_there = self.pkg.load().get(extraction)
+            if now_there is None or now_there.hash != source_hash:
+                # The model cited passage ids of the text it was shown; under other text they would point at other words.
+                raise conflict("extraction_changed", f"{extraction} changed while the model read it; nothing was added. Run the "
+                               "extraction again", {"call": call.id, "extraction": extraction})
             f = self.load()
             ids = iter(self._next_ids(f, len(items)))  # consumed by accepted items only: no gaps
             new_id = next(ids, None)
