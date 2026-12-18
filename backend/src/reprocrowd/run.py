@@ -684,7 +684,11 @@ def _python_info(argv: tuple[str, ...], stamp: int) -> tuple[str, tuple[str, ...
     """(sys.executable, (sys.prefix, sys.base_prefix)) of the interpreter a launcher starts, asked outside any sandbox:
     ``stamp`` (the launcher's mtime) drops the answer when the interpreter is replaced."""
     try:
-        return _cached_python_info(argv, stamp)
+        info = _cached_python_info(argv, stamp)
+        if not Path(info[0]).is_file():  # a shim retargeted, or the tools it pointed at removed: ask again
+            _cached_python_info.cache_clear()
+            info = _cached_python_info(argv, stamp)
+        return info
     except _NoAnswer:
         return None
 

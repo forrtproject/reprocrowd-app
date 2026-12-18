@@ -391,7 +391,7 @@ def test_python_shim_without_developer_tools_is_skipped(monkeypatch, tmp_path):
 
 def test_a_failed_probe_is_not_remembered_and_home_is_never_granted(monkeypatch, tmp_path):
     """A launcher that fails once (a licence not yet accepted) is asked again; a prefix holding the home folder isn't granted."""
-    import subprocess
+    from pathlib import Path
     from types import SimpleNamespace
     from reprocrowd import run
 
@@ -401,13 +401,18 @@ def test_a_failed_probe_is_not_remembered_and_home_is_never_granted(monkeypatch,
     exe.parent.mkdir()
     exe.write_text("")
     answers = [SimpleNamespace(returncode=69, stdout=""),
-               SimpleNamespace(returncode=0, stdout=json.dumps([str(exe), str(tmp_path), "/"]))]
+               SimpleNamespace(returncode=0, stdout=json.dumps([str(exe), str(tmp_path), str(Path.home().parent)]))]
     monkeypatch.setattr(run.subprocess, "run", lambda *a, **k: answers.pop(0))
     run._cached_python_info.cache_clear()
     assert run.python_runtime([str(launcher)]) == ([str(launcher)], [])
     argv, paths = run.python_runtime([str(launcher)])
-    assert argv == [str(exe)] and paths == [tmp_path] and not answers  # "/" holds the home folder
+    # Windows keeps the launcher (a Store alias); the folder above home is never granted.
+    assert argv == ([str(launcher)] if os.name == "nt" else [str(exe)]) and paths == [tmp_path] and not answers
     assert run.interpreter_first("/usr/bin", "python3") == "/usr/bin"  # a bare name never puts the working folder first
+    exe.unlink()  # the interpreter it started is gone: asked again, not remembered
+    answers.append(SimpleNamespace(returncode=0, stdout=json.dumps([str(launcher), str(tmp_path)])))
+    run.python_runtime([str(launcher)])
+    assert not answers
     run._cached_python_info.cache_clear()
 
 
