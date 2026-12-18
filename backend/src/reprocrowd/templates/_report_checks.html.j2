@@ -18,13 +18,15 @@ This package's own descriptive badge sits between rc:descriptive markers, so tak
 <ul class="checks">
 {% for c in checks %}{% if c.marked %}<!--rc:descriptive-->{{ row(c) }}<!--/rc:descriptive-->{% else %}{{ row(c) }}{% endif %}
 {% endfor %}</ul>
+{% set comp = (checks|selectattr("badge.kind", "equalto", "computational")|first).badge %}
+{% if comp.certified %}<p class="machine-caveat"><b>The computational verdict is machine-generated.</b> It rests on an AI model's work that no person has reviewed. Until a person reviews that work, the certified verdict is <b>{{ package_label[comp.certified]|lower }}</b>.</p>{% endif %}
 <p class="src-note">The badges follow ReproCrowd's provisional award rules. A badge is not a certificate and says nothing about the study's validity.</p>
 </section>
 {%- endmacro -%}
 
 {#- The badge and level that head a check's own section. -#}
 {%- macro head(kind) -%}{% set c = checks|selectattr("badge.kind", "equalto", kind)|first %}
-<div class="check-head"><span class="badge">{{ badge_svg(c.badge) }}</span><p>{{ tag(c.badge) }}</p></div>
+<div class="check-head"><span class="badge">{{ badge_svg(c.badge) }}</span><p><span class="level lv-{{ c.badge.level }}">{{ badge_level[c.badge.level] }}</span></p></div>
 {%- endmacro -%}
 
 {#- A check the other track's package reports: its badge, its line and where the details are. -#}

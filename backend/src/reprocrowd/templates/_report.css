@@ -247,3 +247,4 @@ td.n{white-space:normal;max-width:11rem}
 .check-head .badge svg{width:3.6rem}.check-head p{margin:0}
 .check-stub .check-line{margin:.2rem 0 0}
 @media print{.badge svg{width:3.2rem}}
+#summary .machine-caveat{margin:0 0 .8rem}#summary .src-note{margin:0}

@@ -21,6 +21,8 @@ class Badge(Model):
     level: BadgeLevel
     line: str = Field(description="one sentence on what earned this level")
     machine: bool = Field(description="rests on an AI model's work that no person has reviewed")
+    certified: str | None = Field(default=None, description="computational, while machine-generated: the status of the certified verdict "
+                                                            "(verdict.json), which stands until a person reviews the model's work")
 
 
 class OtherTrack(Model):
@@ -33,6 +35,5 @@ class OtherTrack(Model):
     folder: str = Field(description="its sub-folder in the paper folder (one path component)")
     taken_at: datetime
     current: bool = Field(description="its recorded result was current then (the checks archiving makes passed)")
-    stale_reason: str | None = None
     badges: list[Badge] = Field(description="original_code: computational and descriptive; recreation: recreation. Not assessed while "
                                             "the result is not current")
