@@ -76,7 +76,7 @@
             }
           ],
           "default": null,
-          "description": "number targets reported in %: the scale of value",
+          "description": "scalar number targets reported in %: the scale of value. Table cells are compared as written, without unit scaling",
           "title": "Unit"
         },
         "interval": {

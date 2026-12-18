@@ -6,7 +6,7 @@ import json
 import pytest
 
 from reprocrowd.compare import INTERVAL_NOTE, compare, declared_intervals
-from reprocrowd.schemas.comparison import CompareSettings
+from reprocrowd.schemas.comparison import CURRENT_POLICY, CompareSettings
 from reprocrowd.schemas.curation import Target
 
 from test_jobs import wait
@@ -92,14 +92,14 @@ def test_recreation_interval_through_run_report_and_reload(client, pkg):
         assert any(INTERVAL_NOTE in e for e in job["result"]["output_errors"]) == bool(extra)
         cmp = _report(client, P)
         row = next(r for r in cmp["rows"] if r["target"] == "T005")
-        assert row["status"] == "deviation" and row["deviation"] == pytest.approx(400) and cmp["policy"] == "reprocrowd-compare/8"
+        assert row["status"] == "deviation" and row["deviation"] == pytest.approx(400) and cmp["policy"] == CURRENT_POLICY
         assert any(INTERVAL_NOTE in e for e in cmp["output_errors"]) == bool(extra)
         html = (root / "report.html").read_text()
         assert "known to lie in" not in html and ("set only by the app" in html) == bool(extra)
 
-    # reopened from disk, as a package saved by an earlier version: its schema copy doesn't know /8 yet
+    # reopened from disk, as a package saved by an earlier version: its schema copy doesn't know the current policy yet
     copy = root / "schemas" / "comparison.schema.json"
-    copy.write_text(copy.read_text().replace('"reprocrowd-compare/8",', ""))
+    copy.write_text(copy.read_text().replace(f'"{CURRENT_POLICY}",', ""))
     client.delete(P)
     again = client.post("/v1/packages", json={"path": str(root), "adopt": True})
     assert again.status_code == 201, again.text
@@ -108,7 +108,7 @@ def test_recreation_interval_through_run_report_and_reload(client, pkg):
     assert next(r for r in cmp["rows"] if r["target"] == "T005")["status"] == "deviation"
     cmp = _report(client, P2)
     assert next(r for r in cmp["rows"] if r["target"] == "T005")["status"] == "deviation"
-    assert '"reprocrowd-compare/8"' in copy.read_text()  # refreshed with the report
+    assert f'"{CURRENT_POLICY}"' in copy.read_text()  # refreshed with the report
     assert client.get(P2 + "/validation").json()["valid"]
 
     # a comparison saved under an earlier policy, which let the interval decide, is no longer published

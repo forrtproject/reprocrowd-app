@@ -65,7 +65,7 @@ class OutputResult(Model):
     id: str = Field(description="target id")
     value: OutputValue = Field(default=None, description="number/categorical targets; unrounded")
     table: list[list[OutputValue]] | None = Field(default=None, description="table targets; same layout as expected")
-    unit: Literal["%", "proportion"] | None = Field(default=None, description="number targets reported in %: the scale of value")
+    unit: Literal["%", "proportion"] | None = Field(default=None, description="scalar number targets reported in %: the scale of value. Table cells are compared as written, without unit scaling")
     interval: tuple[str, str] | None = Field(
         default=None, description="number targets: [low, high], decimal strings, when the value is known only to its printed precision (a "
         "value printed to a console, or derived from rounded values): the true value lies in this closed range. If only part of the "

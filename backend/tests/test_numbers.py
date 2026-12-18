@@ -227,7 +227,39 @@ def test_omitted_header_and_labels_still_match():
 def test_duplicate_result_is_not_scored():
     t = Target(id="T001", type="number", description="value", expected=".17", unreferenced=True, note="test")
     out = {"results": [{"id": "T001", "value": .4}, {"id": "T001", "value": .17}]}
-    assert compare([t], out, CompareSettings()).summary == {"missing": 1}
+    result = compare([t], out, CompareSettings())
+    assert result.summary == {"missing": 1}
+    assert result.output_errors == ["results[1] (T001): duplicate id"]
+
+
+def test_a_table_that_lost_its_last_row_is_not_read_as_one_that_lost_its_header():
+    """Both alignments match one number when values repeat; the labels decide."""
+    t = Target(id="T001", type="table", description="means", unreferenced=True, note="test",
+               expected=[["Group", "M"], ["A", "1.0"], ["B", "1.0"]])
+    row = compare_target(t, OutputResult(id=t.id, table=[["Group", "M"], ["A", 1.0]]), CompareSettings())
+    assert [[c.status for c in r] for r in row.cells] == [["match", "match"], ["match", "match"], ["missing", "missing"]]
+    assert (row.status, row.matched, row.total) == ("deviation", 1, 2)
+    # an omitted header is still recognised
+    row = compare_target(t, OutputResult(id=t.id, table=[["A", 1.0], ["B", 1.0]]), CompareSettings())
+    assert (row.status, row.matched, row.total) == ("match", 2, 2)
+
+
+def test_a_table_described_as_a_likelihood_criterion_gets_no_tolerance():
+    props = dict(type="table", unreferenced=True, note="test", expected=[["Model", "Value"], ["M1", "100.0"], ["M2", "200.0"]])
+    out = OutputResult(id="T001", table=[["Model", "Value"], ["M1", 101.0], ["M2", 200.0]])
+    plain = compare_target(Target(id="T001", description="model fit", **props), out, CompareSettings())
+    aic = compare_target(Target(id="T001", description="AIC of each model", **props), out, CompareSettings())
+    assert plain.cells[1][1].status == "within" and plain.status == "within"
+    assert aic.cells[1][1].status == "deviation" and aic.status == "deviation"
+
+
+def test_percent_scaling_applies_to_scalars_only():
+    """A % unit scales a scalar's proportion; a table cell printed as a percentage is compared as written."""
+    scalar = Target(id="T001", type="number", description="share", expected="50%", unit="%", unreferenced=True, note="test")
+    assert compare_target(scalar, OutputResult(id="T001", value=0.5, unit="proportion"), CompareSettings()).status == "match"
+    table = Target(id="T002", type="table", description="shares", unreferenced=True, note="test", expected=[["Group", "Share"], ["A", "50%"]])
+    assert compare_target(table, OutputResult(id="T002", table=[["Group", "Share"], ["A", 50]]), CompareSettings()).status == "match"
+    assert compare_target(table, OutputResult(id="T002", table=[["Group", "Share"], ["A", 0.5]]), CompareSettings()).status == "deviation"
 
 
 def test_bound_and_printed_token_are_reconciled_before_scoring(client, pkg):
@@ -321,7 +353,7 @@ def test_output_thresholds_are_not_measurements(observed):
         {"id": "T002", "table": [[observed, "=.05"]]},
         {"id": "T003", "value": observed},
     ]}, CompareSettings())
-    assert result.policy == "reprocrowd-compare/8"
+    assert result.policy == "reprocrowd-compare/9"
     assert result.summary == {"unparsable": 2, "match": 1}
     assert len(result.output_errors) == 2
     assert all("bound or approximation" in error for error in result.output_errors)

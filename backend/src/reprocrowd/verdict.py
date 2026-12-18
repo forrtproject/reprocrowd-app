@@ -262,7 +262,7 @@ NOTHING_COMPARED = "Every number the table prints is marked as not produced by t
 def table_facts(t: Target, out: OutputResult, layout: TableCellsSelector | None = None) -> tuple[str | None, str, MatchBasis | None, bool]:
     """(why cells are missing, row status, basis, whether a bound is satisfied), from the raw cells in the comparison's alignment."""
     exp, rep = t.expected, out.table or []
-    (cells, _, _), row_off, col_off = align_table(exp, rep, _STRICT, layout)
+    (cells, _, _), row_off, col_off = align_table(exp, rep, _STRICT, layout, t.description)
     numeric: list[MatchBasis] = []
     texts = 0
     missing = wrong = False
