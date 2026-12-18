@@ -436,6 +436,8 @@ def _from_zip(zipped: bytes) -> tuple[dict[str, Any], str]:
                 origin = code_origin_of(_json_member(z, "evidence/execution.json"))
             except Refused:  # optional evidence: an unreadable one counts as not recorded, and the run is still copied
                 origin = None
+            if origin == "authors_code":  # the ZIP's track isn't original code, whatever its evidence claims
+                origin = None
         lic = _json_member(z, "licenses.json")
     if not isinstance(cmp, dict) or not isinstance(lic, dict):
         raise Refused("`comparison.json` and `licenses.json` must be JSON objects")

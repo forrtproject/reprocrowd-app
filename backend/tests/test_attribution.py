@@ -73,8 +73,9 @@ def _member_zip(track, ev):
     ("recreation", {"code_origin": "written by a person"}, ("recreation", "not_recorded")),
     (None, {"code_origin": "coding_agent_job"}, (None, "coding_agent_job")),
     ("something else", {}, (None, "not_recorded")),
-    ("recreation", "{not json", ("recreation", "not_recorded")),
-    ("recreation", {"code_origin": "authors_code", "track": "recreation"}, ("recreation", "not_recorded")),  # not what a recreation records  # optional evidence: unreadable counts as unknown, the run is still copied
+    ("recreation", "{not json", ("recreation", "not_recorded")),  # optional evidence: unreadable counts as unknown, the run is still copied
+    ("recreation", {"code_origin": "authors_code", "track": "recreation"}, ("recreation", "not_recorded")),  # not what a recreation records
+    ("recreation", {"code_origin": "authors_code", "track": "original_code"}, ("recreation", "not_recorded")),  # the ZIP's track decides
 ])
 def test_the_action_reads_the_method_from_the_zip(track, ev, expected):
     s, _ = pilot_copy._from_zip(_member_zip(track, ev))
