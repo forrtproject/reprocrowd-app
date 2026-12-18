@@ -231,13 +231,15 @@ const shipped = configuredProfiles(DEFAULT_USER_CONFIG).agent;
 assert.deepEqual(Object.fromEntries(Object.entries(shipped).map(([n, p]) => [n, execRestriction(p)])),
   { 'claude-opus': 'cli_settings', opencode: 'cli_settings', codex: 'cli_settings', antigravity: 'cli_settings' });
 assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), 'tool_allowlist'); // an older Claude profile: allowlist only
-// Out of the box: Claude Code with Opus 5.5 at high effort for both tasks; every shipped profile is at high effort.
+// Out of the box: Claude Code with Opus 5.5 at high effort for both tasks; Codex and Antigravity at high effort too.
+// OpenCode ships with no model or effort: its models depend on the user's providers, so the user sets both.
 {
   const cfg = configuredProfiles(DEFAULT_USER_CONFIG), raw = parse(DEFAULT_USER_CONFIG);
   for (const kind of ['llm', 'agent']) {
     assert.deepEqual(Object.keys(cfg[kind]).filter((n) => n.startsWith('claude')), ['claude-opus']);
     assert.deepEqual([cfg[kind]['claude-opus'].model, cfg[kind].codex.model, cfg[kind].antigravity.model], ['claude-opus-5-5', 'gpt-6.2-sol', 'gemini-4-neon-high']);
     assert(['claude-opus', 'codex', 'antigravity'].every((n) => cfg[kind][n].effort === 'high'));
+    assert.deepEqual([cfg[kind].opencode.model, cfg[kind].opencode.effort], ['', '']);
   }
   assert.deepEqual([raw.llm.default_profile, raw.agent.default_profile], ['claude-opus', 'claude-opus']);
 }
