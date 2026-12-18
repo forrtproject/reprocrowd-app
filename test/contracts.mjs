@@ -205,7 +205,7 @@ for (const kind of ['llm', 'agent']) assert.equal(configuredProfiles(DEFAULT_USE
 const { execRestriction } = await load('src/renderer/api.ts');
 const shipped = configuredProfiles(DEFAULT_USER_CONFIG).agent;
 assert.deepEqual(Object.fromEntries(Object.entries(shipped).map(([n, p]) => [n, execRestriction(p)])),
-  { 'claude-opus': 'cli_settings', 'claude-sonnet': 'cli_settings', opencode: 'cli_settings', codex: 'cli_settings' });
+  { 'claude-opus': 'cli_settings', 'claude-sonnet': 'cli_settings', opencode: 'cli_settings', codex: 'cli_settings', antigravity: 'cli_settings' });
 assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), 'tool_allowlist'); // an older Claude profile: allowlist only
 // Out of the box: Claude Code with Opus 5.5 and Sonnet 5.5 at high effort, for both tasks; Sonnet parses, Opus codes.
 {

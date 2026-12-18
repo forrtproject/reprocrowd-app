@@ -16,7 +16,8 @@ import subprocess
 from reprocrowd.config import AgentProfile, LlmProfile, _default_agents, _default_profiles, load_settings
 
 # Variables that make the CLI bill an API account instead of the signed-in subscription.
-BILLING_VARS = {"claude": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"), "codex": ("OPENAI_API_KEY", "CODEX_API_KEY")}
+BILLING_VARS = {"claude": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"), "codex": ("OPENAI_API_KEY", "CODEX_API_KEY"),
+                "agy": ("GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_ADC_AUTH")}
 # CLIs whose cost goes to a metered account (OpenCode with an API-key provider) rather than a subscription.
 METERED = {"opencode"}
 # A job killed (timeout/cancel) before OpenCode reports a step may still be billed for its first request; counted at

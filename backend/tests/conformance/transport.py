@@ -10,8 +10,18 @@ import time
 
 def main(protocol):
     case = sys.argv[1]
-    sys.stdin.read()
+    received = sys.stdin.read()
     def emit(event): print(json.dumps(event), flush=True)
+    if protocol == "agy-stream-json":
+        # Like agy 1.6.0 with --input-format stream-json: stdin must be user messages, one JSON object per line.
+        try:
+            lines = [json.loads(line) for line in received.splitlines() if line.strip()]
+            ok = len(lines) == 1 and lines[0].get("event") == "user" and isinstance(lines[0].get("message"), dict) and bool(lines[0]["message"].get("content"))
+        except ValueError:
+            ok = False
+        if not ok:
+            print("error: stream input message is missing the \"event\" field", file=sys.stderr)
+            raise SystemExit(1)
     if case in ("timeout", "cancel"):
         if case == "cancel":
             # The host and the transport may be in different PID namespaces.
@@ -32,6 +42,10 @@ with open(sys.argv[1] + ".tmp", "w") as f:
         print("fixture command failed", file=sys.stderr)
         raise SystemExit(3)
     if case == "terminal-error":
+        if protocol == "agy-stream-json":  # sanitized from agy 1.6.0 with an unknown model; exit 0 here on purpose
+            emit({"event": "result", "result": {"conversation_id": "", "status": "ERROR", "response": "", "finished_reason": "error",
+                                                "error": "invalid model selection (--model \"fixture\" --effort \"\"): model fixture is not recognized"}})
+            return
         if protocol == "codex-json":  # sanitized from codex-cli 0.167.0 with an unsupported model; exit 0 here on purpose
             emit({"type": "thread.started", "thread_id": "fixture"})
             emit({"type": "turn.started"})
@@ -73,5 +87,21 @@ with open(sys.argv[1] + ".tmp", "w") as f:
             emit({"type": "item.completed", "item": {"id": "item_2", "type": "command_execution", "command": "cat paper.txt", "aggregated_output": "no such file", "exit_code": 1, "status": "failed"}})
             emit({"type": "item.completed", "item": {"id": "item_3", "type": "agent_message", "text": json.dumps(answer)}})
             emit({"type": "turn.completed", "usage": {"input_tokens": 10, "cached_input_tokens": 0, "output_tokens": 5, "reasoning_output_tokens": 0}})
+    elif protocol == "agy-stream-json":
+        if case == "malformed":
+            print("malformed opaque log", flush=True)
+        else:  # shapes from agy 1.6.0 --output-format stream-json; a failed (denied) tool step is recoverable
+            emit({"event": "init", "conversation_id": "fixture", "init": {"model": "fixture-model", "cwd": ".", "tools": ["read_file", "run_command"], "permission_mode": "always-proceed"}})
+            emit({"event": "step_update", "step_update": {"conversation_id": "fixture", "step_index": 0, "state": "DONE", "step_type": "user_input"}})
+            emit({"event": "step_update", "step_update": {"conversation_id": "fixture", "step_index": 1, "state": "ACTIVE", "step_type": "tool", "tool_name": "run_command",
+                                                          "tool_info": {"name": "run_command", "parameters": {"CommandLine": "cat paper.txt"}}}})
+            emit({"event": "step_update", "step_update": {"conversation_id": "fixture", "step_index": 1, "state": "ERROR", "step_type": "tool", "tool_name": "run_command",
+                                                          "tool_info": {"name": "run_command", "parameters": {"CommandLine": "cat paper.txt"},
+                                                                        "error": {"type": "TOOL_ERROR", "message": "Permission denied for unsandboxed(cat paper.txt). Matches user-configured deny rule."}}}})
+            text = json.dumps(answer)
+            for i, part in enumerate((text[:20], text[20:], "\n")):
+                emit({"event": "step_update", "step_update": {"conversation_id": "fixture", "step_index": 2, "state": "DONE" if i == 2 else "ACTIVE", "step_type": "agent_response", "text_delta": part}})
+            usage = {"input_tokens": 10, "output_tokens": 5, "thinking_tokens": 2, "cache_read_tokens": 3, "total_tokens": 15}
+            emit({"event": "result", "result": {"conversation_id": "fixture", "status": "SUCCESS", "response": text + "\n", "duration_seconds": 0.1, "num_turns": 1, "usage": usage}})
     else:
         print("no answer" if case == "malformed" else json.dumps(answer), flush=True)

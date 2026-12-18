@@ -219,7 +219,7 @@ def _watch(pkg: Package, job: Job, proc: subprocess.Popen, stdin: str, timeout_s
         out.close(), err.close()
         job.status, job.exit_code = status, code
         _finish(key, job, t0, finish)
-        if job.events_format == "claude-stream-json":
+        if job.events_format in ("claude-stream-json", "agy-stream-json"):
             # Optional metadata must never prevent Track A's post-job checks or change the job outcome.
             path = pkg.path(job.stdout)
             try:

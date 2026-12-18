@@ -2,6 +2,7 @@
 API callers. Location: $REPROCROWD_CONFIG, else ~/.config/reprocrowd/config.toml; missing file = defaults."""
 from __future__ import annotations
 
+import json
 import os
 import tomllib
 from functools import lru_cache
@@ -20,10 +21,11 @@ class LlmProfile(BaseModel):
                                                               "a trailing * matches a prefix, e.g. MY_GATEWAY_*")
     json_schema_argv: list[str] = Field(default_factory=list, description="appended with {schema} = the task's output JSON Schema, for CLIs "
                                                                           "that constrain output to a schema (claude: --json-schema)")
-    output: Literal["text", "claude-json", "opencode-json", "codex-json"] = Field(
+    output: Literal["text", "claude-json", "opencode-json", "codex-json", "agy-stream-json"] = Field(
         default="text", description="how to read stdout: plain text, Claude's --output-format json envelope (structured_output / result), "
-                                    "OpenCode's run --format json event stream (the answer is the text of the text events), or Codex's "
-                                    "exec --json event stream (the answer is the last agent_message)")
+                                    "OpenCode's run --format json event stream (the answer is the text of the text events), Codex's "
+                                    "exec --json event stream (the answer is the last agent_message), or Antigravity's stream-json events "
+                                    "(the answer is the result event; the prompt is sent as one stream-json user message)")
     model: str = ""
     effort: str = ""
     timeout_s: int = Field(default=1800, gt=0)
@@ -40,7 +42,7 @@ class AgentProfile(BaseModel):
     model: str = ""
     effort: str = ""
     timeout_s: int = Field(default=7200, gt=0)
-    events: Literal["claude-stream-json", "opencode-json", "codex-json", "text"] = Field(default="claude-stream-json", description="how to read the agent's stdout as events")
+    events: Literal["claude-stream-json", "opencode-json", "codex-json", "agy-stream-json", "text"] = Field(default="claude-stream-json", description="how to read the agent's stdout as events")
     no_exec_argv: list[str] = Field(default_factory=list, description="appended when the caller forbids running the analysis (allow_exec=false): "
                                                                     "CLI flags that remove its command-running tools while keeping its read and edit tools")
     env_pass: list[str] = Field(default_factory=list, description="environment variables passed on besides the defaults for its CLI (childenv); "
@@ -103,6 +105,17 @@ CODEX_NO_EXEC = ["--disable", "shell_tool", "--disable", "unified_exec", "--disa
                  "-c", 'mcp_servers.rc_files.default_tools_approval_mode="approve"']
 # Editing-only OpenCode: every tool denied except reading and editing. --auto approves only what is not denied.
 OPENCODE_NO_EXEC = {"OPENCODE_PERMISSION": '{"*":"deny","read":"allow","edit":"allow","glob":"allow","grep":"allow","list":"allow","todowrite":"allow"}'}
+# Antigravity's CLI (agy). It reads stdin only as stream-json messages (providers.stdin wraps the prompt), so input and
+# output are stream-json. --disable-slash-commands: text in a paper such as "/deploy" must not run one of its skills.
+AGY_ARGV = ["agy", "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands",
+            "--model", "{model}", "--effort", "{effort}"]
+# Per-run settings: deny rules win over --dangerously-skip-permissions (checked with agy 1.6.0). Every run is kept away
+# from MCP servers (plugins such as mail or Zapier) and from opening or scripting URLs; web search stays available.
+AGY_DENY = ["mcp(*)", "read_url(*)", "execute_url(*)"]
+
+
+def agy_settings(*deny: str) -> str:
+    return json.dumps({"permissions": {"deny": [*AGY_DENY, *deny]}}, separators=(",", ":"))
 
 
 def _default_agents() -> dict[str, AgentProfile]:
@@ -133,6 +146,10 @@ def _default_agents() -> dict[str, AgentProfile]:
         # (MCP servers, default model) but keeps the login. No-analysis mode (CODEX_NO_EXEC) removes its shell and
         # sub-agent tools; Codex reads files only through its shell, so it gets the read-only file server instead.
         "codex": AgentProfile(argv=CODEX_ARGV + ["-s", "workspace-write"], events="codex-json", tools=[], exec_tools=[], no_exec_argv=CODEX_NO_EXEC),
+        # Antigravity (agy): every tool call is approved except the denied ones. No-analysis mode repeats the settings
+        # with command(*) added: a later --settings wins or merges, so the superset applies either way.
+        "antigravity": AgentProfile(argv=AGY_ARGV + ["--dangerously-skip-permissions", "--settings", agy_settings()], events="agy-stream-json",
+                                    tools=[], exec_tools=[], no_exec_argv=["--settings", agy_settings("command(*)")]),
     }
 
 
@@ -156,6 +173,9 @@ def _default_profiles() -> dict[str, LlmProfile]:
         ),
         # Codex CLI, read-only sandbox: it can read the package files it is pointed to but not change them.
         "codex": LlmProfile(argv=CODEX_ARGV + ["-s", "read-only"], output="codex-json"),
+        # Antigravity (agy): reads the package files it is pointed to; no commands, no writes.
+        "antigravity": LlmProfile(argv=AGY_ARGV + ["--settings", agy_settings("command(*)", "write_file(*)")], json_schema_argv=["--json-schema", "{schema}"],
+                                  output="agy-stream-json"),
     }
 
 

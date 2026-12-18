@@ -157,6 +157,17 @@ model = ""
 effort = ""
 timeout_s = 1800
 
+# Antigravity's CLI (agy), signed in with "agy login". It reads the prompt only as a stream-json message (the app
+# wraps it); output = "agy-stream-json" reads its events. The settings deny commands, writes, MCP servers (plugins)
+# and opening URLs. model = "" uses agy's default; its model names include the effort (gemini-4-neon-low, ...).
+[llm.profiles.antigravity]
+argv = ["agy", "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands", "--model", "{model}", "--effort", "{effort}", "--settings", '{"permissions":{"deny":["mcp(*)","read_url(*)","execute_url(*)","command(*)","write_file(*)"]}}']
+json_schema_argv = ["--json-schema", "{schema}"]
+output = "agy-stream-json"
+model = ""
+effort = ""
+timeout_s = 1800
+
 # Coding agents for code generation. {tools}: the allowed tools, plus exec_tools when running the analysis is allowed.
 [agent]
 # Code generation: the profile picked unless the step chooses another.
@@ -210,6 +221,19 @@ model = ""
 effort = ""
 timeout_s = 7200
 events = "codex-json"
+
+# Antigravity (agy) as a coding agent: every tool call is approved except MCP servers (plugins) and opening URLs.
+# When the analysis must not run, no_exec_argv adds command(*) to the denied tools (deny rules win over
+# --dangerously-skip-permissions; a later --settings wins or merges, so the superset applies either way).
+[agent.profiles.antigravity]
+argv = ["agy", "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands", "--model", "{model}", "--effort", "{effort}", "--dangerously-skip-permissions", "--settings", '{"permissions":{"deny":["mcp(*)","read_url(*)","execute_url(*)"]}}']
+no_exec_argv = ["--settings", '{"permissions":{"deny":["mcp(*)","read_url(*)","execute_url(*)","command(*)"]}}']
+tools = []
+exec_tools = []
+model = ""
+effort = ""
+timeout_s = 7200
+events = "agy-stream-json"
 `;
 
 /** Whether the user's backend configuration sets the Docling command itself ([converters.docling] argv): then the app's

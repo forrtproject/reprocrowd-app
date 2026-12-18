@@ -10,7 +10,7 @@ import sys
 from typing import NamedTuple
 
 from . import files, gitrepo, jobs, recreation
-from .providers import exec_restriction, terminal_error
+from .providers import exec_restriction, stdin as cli_stdin, terminal_error
 from .childenv import cli_name
 from .config import CODEX_FILES_ARGS, AgentProfile, expand_argv, isolate_argv, settings
 from .errors import ApiError, conflict
@@ -105,5 +105,5 @@ def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: 
                "exec_restriction": "none" if allow_exec else exec_restriction(prof, tools),
                "code_context": boundary.backend,
                "code_files_on_disk": [r.path for r in pkg.load().by_kind("input") if recreation.author_code(r) and pkg.path(r.path).exists()]}
-    return jobs.start(pkg, jid=jid, type="codegen", argv=argv, stdin=prompt, timeout_s=prof.timeout_s, events_format=prof.events,
+    return jobs.start(pkg, jid=jid, type="codegen", argv=argv, stdin=cli_stdin(prompt, prof.events), timeout_s=prof.timeout_s, events_format=prof.events,
                       profile=name, request=request, exec_argv=boundary.wrap(argv), finish=finish, env=env, env_pass=prof.env_pass)

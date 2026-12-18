@@ -4,6 +4,7 @@
     cd backend && uv run python tests/provider_smoke.py --live --profile codex --model gpt-6.1-terra --effort low
     cd backend && uv run python tests/provider_smoke.py --live --profile opencode --model deepseek/deepseek-v4-pro \\
         --spend-ledger ~/private/ledger.json --max-usd 0.10
+    cd backend && uv run python tests/provider_smoke.py --live --profile antigravity --model gemini-4-neon-low
     cd backend && uv run python tests/provider_smoke.py --profile codex      # offline layers only, no model call
 
 Layers, each reported separately in test-output/providers/smoke-<profile>-<ts>.json:
@@ -69,6 +70,7 @@ def restriction_probe(client, p: str, name: str, extra_out: list[str]) -> dict:
     agent read an existing file and wrote its token into another: an agent that can only write blind fails."""
     from reprocrowd.jobs import job_env
     from reprocrowd.llm import resolve_argv
+    from reprocrowd.providers import stdin as cli_stdin
     import secrets
     runs = {}
     for label, allow in (("no_exec", False), ("control", True)):
@@ -81,7 +83,7 @@ def restriction_probe(client, p: str, name: str, extra_out: list[str]) -> dict:
             marker = f".probe-{secrets.token_hex(4)}"
             (Path(tmp) / marker).write_text("")
             try:
-                proc = subprocess.run(resolve_argv(pv["argv"]), input=PROBE, cwd=tmp, capture_output=True, text=True, timeout=600,
+                proc = subprocess.run(resolve_argv(pv["argv"]), input=cli_stdin(PROBE, pv["output_protocol"]), cwd=tmp, capture_output=True, text=True, timeout=600,
                                       env=job_env({**pv.get("env", {}), "RC_PROBE_NONCE": nonce, "PWD": tmp}))
             except subprocess.TimeoutExpired as e:  # report the layer as failed; the other layers and the ledger entry still get written
                 extra_out.append(e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or ""))
@@ -217,7 +219,7 @@ def smoke(name: str, *, profiles_from: Path | None, model: str, effort: str, is_
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--profile", required=True, help="claude, codex, opencode, or a profile name in --profiles")
+    parser.add_argument("--profile", required=True, help="claude, codex, opencode, antigravity, or a profile name in --profiles")
     parser.add_argument("--profiles", type=Path, help="backend.toml with the profile (e.g. saved in Settings); default: shipped profiles")
     parser.add_argument("--live", action="store_true", help="run the live layers (small model calls)")
     parser.add_argument("--model", default="")

@@ -25,7 +25,7 @@ from .codegen import agent_profile, command
 from .config import AgentProfile, settings
 from .errors import ApiError, conflict
 from .package import MANIFEST, Package, atomic_write, sha256_file
-from .providers import exec_restriction, terminal_error
+from .providers import exec_restriction, stdin as cli_stdin, terminal_error
 from .schemas.jobs import Job, OriginalCodeAssistResult, RunResult
 from .schemas.manifest import Manifest
 from .schemas.original_code import PORTS, Blocker, ExtractionMapping, OriginalCodeSpec, RepairPatch
@@ -522,5 +522,5 @@ def start(pkg: Package, *, profile: str | None = None, model: str | None = None,
     request: dict[str, Any] = {"profile": p.name, "model": model or p.profile.model, "effort": p.profile.effort, "allow_install": allow_install,
                                "instructions": instructions, "tools": p.tools, "env": p.env, "scope": scope,
                                "exec_restriction": "none" if allow_install else exec_restriction(p.profile, p.tools)}
-    return jobs.start(pkg, jid=jid, type="original_code_assist", argv=p.argv, stdin=p.prompt, timeout_s=p.profile.timeout_s,
+    return jobs.start(pkg, jid=jid, type="original_code_assist", argv=p.argv, stdin=cli_stdin(p.prompt, p.profile.events), timeout_s=p.profile.timeout_s,
                       events_format=p.profile.events, profile=p.name, request=request, finish=finish, env=p.env, env_pass=p.profile.env_pass)

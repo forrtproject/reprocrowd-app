@@ -162,6 +162,49 @@ def test_codex_errors_and_answer():
         assert envelope(out) == {"type": "result", "result": "a\u2028b"}
 
 
+def test_agy_stdin_errors_and_answer():
+    """Antigravity (agy 1.6.0): stdin is one stream-json user message; the answer and failures come from the result event."""
+    import json as _json
+    from reprocrowd.providers import model_used, recorded_output, stdin
+    sent = stdin('Read "a.txt"\nthen answer.', "agy-stream-json")
+    assert sent.endswith("\n") and sent.count("\n") == 1  # one message line; newlines in the prompt are escaped
+    assert _json.loads(sent) == {"event": "user", "message": {"content": 'Read "a.txt"\nthen answer.'}}
+    assert stdin("as is", "codex-json") == "as is"
+    init = '{"event":"init","conversation_id":"c","init":{"model":"gemini-4-neon-low","cwd":"/home/x/pkg","tools":["run_command"]}}'
+    denied = ('{"event":"step_update","step_update":{"step_index":1,"state":"ERROR","step_type":"tool","tool_name":"run_command",'
+              '"tool_info":{"name":"run_command","error":{"type":"TOOL_ERROR","message":"Permission denied"}}}}')
+    ok = '{"event":"result","result":{"status":"SUCCESS","response":"{\\"a\\": 1}\\n","usage":{}}}'
+    out = "\n".join([init, denied, ok])
+    assert terminal_error(out, "agy-stream-json") is None  # a denied tool is recoverable
+    assert answer(out, "agy-stream-json") == '{"a": 1}\n'
+    assert model_used(out, "agy-stream-json") == "gemini-4-neon-low"
+    structured = '{"event":"result","result":{"status":"SUCCESS","response":"x","structured_output":{"mean_ms":512.4}}}'
+    assert answer(structured, "agy-stream-json") == {"mean_ms": 512.4}
+    failed = '{"event":"result","result":{"status":"ERROR","response":"","error":"invalid model selection","finished_reason":"error"}}'
+    assert terminal_error("\n".join([init, failed]), "agy-stream-json") == "invalid model selection"
+    assert terminal_error("opaque log", "agy-stream-json") is None and answer("opaque log", "agy-stream-json") == ""
+    kept = recorded_output(out, "agy-stream-json")  # no init (local path, tool list) and no tool steps in shared records
+    assert kept.count("\n") == 0 and '"result"' in kept and "/home/x" not in kept and "Permission" not in kept
+    assert answer(kept, "agy-stream-json") == answer(out, "agy-stream-json")
+
+
+def test_agy_profiles_deny_commands_only_without_analysis():
+    """The shipped Antigravity profiles: MCP and URL tools are always denied; no-analysis runs and text parsing also
+    deny commands, text parsing writes as well. The no-analysis settings repeat the base ones (a later --settings wins
+    or merges with agy 1.6.0, so the superset applies either way)."""
+    import json as _json
+    from reprocrowd.config import _default_agents, _default_profiles
+    agent, llm_ = _default_agents()["antigravity"], _default_profiles()["antigravity"]
+    deny = lambda argv: _json.loads(argv[argv.index("--settings") + 1])["permissions"]["deny"]
+    base = {"mcp(*)", "read_url(*)", "execute_url(*)"}
+    assert set(deny(agent.argv)) == base and "--dangerously-skip-permissions" in agent.argv
+    assert set(deny(agent.no_exec_argv)) == base | {"command(*)"}
+    assert set(deny(llm_.argv)) == base | {"command(*)", "write_file(*)"} and "--dangerously-skip-permissions" not in llm_.argv
+    for p in (agent, llm_):
+        assert "--disable-slash-commands" in p.argv and p.argv[p.argv.index("--input-format") + 1] == "stream-json"
+    assert exec_restriction(agent) == "cli_settings"
+
+
 def test_shipped_argv_expansion_unchanged():
     """The empty-placeholder rule drops `-c key={effort}`; shipped profiles expand as before."""
     values = {"model": "m", "effort": "e", "tools": "Read"}
@@ -361,12 +404,12 @@ def test_app_default_config_matches_backend_defaults():
     from pathlib import Path
     ts = (Path(__file__).parents[2] / "src/main/backend.ts").read_text()
     app_cfg = tomllib.loads(re.search(r"DEFAULT_USER_CONFIG = `([^`]*)`", ts).group(1))
-    app_names = {"claude": ("claude-opus", "claude-sonnet"), "opencode": ("opencode",), "codex": ("codex",)}
+    app_names = {"claude": ("claude-opus", "claude-sonnet"), "opencode": ("opencode",), "codex": ("codex",), "antigravity": ("antigravity",)}
     for name, prof in _default_agents().items():
         for app_name in app_names[name]:
             got = AgentProfile.model_validate(app_cfg["agent"]["profiles"][app_name])
             assert (got.argv, got.no_exec_argv, got.no_exec_env, got.events) == (prof.argv, prof.no_exec_argv, prof.no_exec_env, prof.events), app_name
-    for name in ("claude", "opencode", "codex"):
+    for name in ("claude", "opencode", "codex", "antigravity"):
         for app_name in app_names[name]:
             got, want = LlmProfile.model_validate(app_cfg["llm"]["profiles"][app_name]), _default_profiles()[name]
             same = ("argv", "output", "read_files_argv", "json_schema_argv")  # the command and how its answer is read
