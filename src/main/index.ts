@@ -83,11 +83,11 @@ export function createWindow(hash = "") {
     }
   });
   // The report preview's frame stays on the report it shows (about:srcdoc, and its in-page links); a link to another
-  // file would resolve to the app's own address. Web links open in the browser instead.
+  // file would resolve to the app's own address. Its web links open a new window (target=_blank), which the window-open
+  // handler sends to the browser; a frame navigation never does, so an embedded frame can't open anything.
   wc.on("will-frame-navigate", (e) => {
     if (e.isMainFrame || /^about:(srcdoc|blank)(#|$)/.test(e.url)) return;
     e.preventDefault();
-    if (/^https?:\/\//i.test(e.url)) shell.openExternal(e.url);
   });
   win.loadURL(`${ORIGIN}/index.html${hash}`);
   return win;

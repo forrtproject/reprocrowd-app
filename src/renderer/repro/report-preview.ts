@@ -85,21 +85,28 @@ function provenance(doc: Document): string {
     link.setAttribute("href", inFrame(link.id));
     link.className = "rc-node";
     const title = g.querySelector("title")?.textContent?.trim() || g.querySelector("text")?.textContent?.trim() || g.dataset.node!;
-    link.setAttribute("aria-label", `Highlight the lineage of ${title}`);
+    link.setAttribute("aria-label", highlight ? `Highlight the lineage of ${title}` : title);
     link.title = title;
     fo.append(link);
     g.append(fo);
   });
-  // "Show all": a link to a spot above the diagram, so no node is the target any more.
-  const all = doc.createElement("a");
-  all.id = freshPrefix(doc, "rc-all").slice(0, -1);
-  all.setAttribute("href", inFrame(all.id));
-  all.className = "rc-show-all";
-  all.textContent = "Show all (clear the highlighting)";
-  (dag.closest(".dagwrap") ?? dag).before(all);
-  // The report's own instructions say to click a node again; here "Show all" does that.
-  for (const p of doc.querySelectorAll("#provenance p")) {
-    for (const t of p.childNodes) if (t.nodeType === 3) t.textContent = t.textContent!.replace("click it again to clear", "use Show all to clear");
+  if (highlight) {
+    // "Show all": a link to a spot above the diagram, so no node is the target any more.
+    const all = doc.createElement("a");
+    all.id = `${P}all`;
+    all.setAttribute("href", inFrame(all.id));
+    all.className = "rc-show-all";
+    all.textContent = "Show all (clear the highlighting)";
+    (dag.closest(".dagwrap") ?? dag).before(all);
+    // The report's own instructions say to click a node again; here "Show all" does that.
+    for (const p of doc.querySelectorAll("#provenance p")) {
+      for (const t of p.childNodes) if (t.nodeType === 3) t.textContent = t.textContent!.replace("click it again to clear", "use Show all to clear");
+    }
+  } else {
+    const note = doc.createElement("p");
+    note.className = "rc-show-all";
+    note.textContent = `Lineage highlighting is off in this preview for diagrams with more than ${MAX_NODES} steps; open the report file to use it.`;
+    (dag.closest(".dagwrap") ?? dag).before(note);
   }
   // "Show in the diagram" links: target their node (and scroll to it), as focusNode() does in the report.
   doc.querySelectorAll("a[onclick]").forEach((a) => {
