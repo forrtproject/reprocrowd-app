@@ -240,6 +240,41 @@ assert(stepFill(0) > 0.05 && stepFill(1e9) < 0.93 && stepFill(-50) === stepFill(
 }
 console.log('Model scoping, profile validation, sandbox and dependency settings, failed-write/restart rollback and comment-preserving edits passed.');
 
+// The library's status, sort and filter come only from the recorded activity; unknown facts are never guessed.
+{
+  const { stageOf, sortLib, filterLib } = await load('src/renderer/library-list.ts');
+  const act = (o = {}) => ({ created_at: '2026-01-10T10:00:00Z', last_run: null, compared: null, verdict: null, report_at: null, deposit: null, ...o });
+  assert.equal(stageOf(undefined), 'unknown');
+  assert.equal(stageOf(act()), 'not-run');
+  assert.equal(stageOf(act({ compared: { matched: 1, total: 2 } })), 'ran'); // results recorded without a run record
+  assert.equal(stageOf(act({ last_run: { status: 'timeout', at: '2026-02-01T00:00:00Z' }, report_at: '2026-01-20T00:00:00Z' })), 'failed');
+  assert.equal(stageOf(act({ last_run: { status: 'succeeded', at: '2026-02-01T00:00:00Z' }, report_at: '2026-02-02T00:00:00Z' })), 'reported');
+  assert.equal(stageOf(act({ deposit: { status: 'published', sandbox: true } })), 'sandbox'); // the sandbox isn't a record
+  assert.equal(stageOf(act({ deposit: { status: 'draft', sandbox: false } })), 'draft');
+  // a report older than a later successful run no longer describes it
+  assert.equal(stageOf(act({ last_run: { status: 'succeeded', at: '2026-03-01T00:00:00Z' }, report_at: '2026-02-01T00:00:00Z' })), 'ran');
+  assert.equal(stageOf(act({ deposit: { status: 'published', sandbox: false }, last_run: { status: 'failed', at: '2026-03-01T00:00:00Z' } })), 'published');
+  const e = (id, a) => ({ id, path: `/x/${id}`, title: id, missing: !a, activity: a });
+  const list = [
+    e('a', act({ last_run: { status: 'succeeded', at: '2026-02-01T00:00:00Z' } })),
+    e('b', act({ created_at: '2026-03-05T12:00:00Z' })),
+    e('c', act({ last_run: { status: 'failed', at: '2026-04-01T00:00:00Z' } })),
+    e('gone', undefined),
+  ];
+  const ids = (l) => l.map((p) => p.id).join();
+  assert.equal(ids(sortLib(list, 'newest')), 'b,a,c,gone'); // by the recorded date, not the list's (ID) order; ties keep it
+  assert.equal(ids(sortLib(list, 'oldest')), 'a,c,b,gone'); // no date: last
+  assert.equal(ids(sortLib(list, 'run-new')), 'c,a,b,gone'); // never run: last, either way
+  assert.equal(ids(sortLib(list, 'run-old')), 'a,c,b,gone');
+  assert.equal(ids(sortLib(list, 'status')), 'c,a,b,gone');
+  const f = { query: '', hideMissing: false, stage: '', dateField: 'created', from: '', to: '' };
+  assert.equal(ids(filterLib(list, { ...f, stage: 'failed' })), 'c');
+  assert.equal(ids(filterLib(list, { ...f, hideMissing: true })), 'a,b,c');
+  assert.equal(ids(filterLib(list, { ...f, from: '2026-03-05', to: '2026-03-05' })), 'b'); // inclusive days; no date: out
+  assert.equal(ids(filterLib(list, { ...f, dateField: 'run', to: '2026-03-01' })), 'a');
+  console.log('Library status, sort and filter passed.');
+}
+
 // Step 7 must qualify a positive assessment even before the first report.
 const { ReportStep } = await load('src/renderer/repro/report.ts');
 for (const paper_complete of [true, false]) {
@@ -297,39 +332,4 @@ for (const sandbox of [true, false]) {
   step.draw(body);
   assert.doesNotMatch(body.innerHTML, /Other creator/);
   assert.match(body.innerHTML, /This ZIP is already/);
-}
-
-// The library's status, sort and filter come only from the recorded activity; unknown facts are never guessed.
-{
-  const { stageOf, sortLib, filterLib } = await load('src/renderer/library-list.ts');
-  const act = (o = {}) => ({ created_at: '2026-01-10T10:00:00Z', last_run: null, compared: null, verdict: null, report_at: null, deposit: null, ...o });
-  assert.equal(stageOf(undefined), 'unknown');
-  assert.equal(stageOf(act()), 'not-run');
-  assert.equal(stageOf(act({ compared: { matched: 1, total: 2 } })), 'ran'); // results recorded without a run record
-  assert.equal(stageOf(act({ last_run: { status: 'timeout', at: '2026-02-01T00:00:00Z' }, report_at: '2026-01-20T00:00:00Z' })), 'failed');
-  assert.equal(stageOf(act({ last_run: { status: 'succeeded', at: '2026-02-01T00:00:00Z' }, report_at: '2026-02-02T00:00:00Z' })), 'reported');
-  assert.equal(stageOf(act({ deposit: { status: 'published', sandbox: true } })), 'sandbox'); // the sandbox isn't a record
-  assert.equal(stageOf(act({ deposit: { status: 'draft', sandbox: false } })), 'draft');
-  // a report older than a later successful run no longer describes it
-  assert.equal(stageOf(act({ last_run: { status: 'succeeded', at: '2026-03-01T00:00:00Z' }, report_at: '2026-02-01T00:00:00Z' })), 'ran');
-  assert.equal(stageOf(act({ deposit: { status: 'published', sandbox: false }, last_run: { status: 'failed', at: '2026-03-01T00:00:00Z' } })), 'published');
-  const e = (id, a) => ({ id, path: `/x/${id}`, title: id, missing: !a, activity: a });
-  const list = [
-    e('a', act({ last_run: { status: 'succeeded', at: '2026-02-01T00:00:00Z' } })),
-    e('b', act({ created_at: '2026-03-05T12:00:00Z' })),
-    e('c', act({ last_run: { status: 'failed', at: '2026-04-01T00:00:00Z' } })),
-    e('gone', undefined),
-  ];
-  const ids = (l) => l.map((p) => p.id).join();
-  assert.equal(ids(sortLib(list, 'newest')), 'b,a,c,gone'); // by the recorded date, not the list's (ID) order; ties keep it
-  assert.equal(ids(sortLib(list, 'oldest')), 'a,c,b,gone'); // no date: last
-  assert.equal(ids(sortLib(list, 'run-new')), 'c,a,b,gone'); // never run: last, either way
-  assert.equal(ids(sortLib(list, 'run-old')), 'a,c,b,gone');
-  assert.equal(ids(sortLib(list, 'status')), 'c,a,b,gone');
-  const f = { query: '', hideMissing: false, stage: '', dateField: 'created', from: '', to: '' };
-  assert.equal(ids(filterLib(list, { ...f, stage: 'failed' })), 'c');
-  assert.equal(ids(filterLib(list, { ...f, hideMissing: true })), 'a,b,c');
-  assert.equal(ids(filterLib(list, { ...f, from: '2026-03-05', to: '2026-03-05' })), 'b'); // inclusive days; no date: out
-  assert.equal(ids(filterLib(list, { ...f, dateField: 'run', to: '2026-03-01' })), 'a');
-  console.log('Library status, sort and filter passed.');
 }
