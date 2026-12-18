@@ -119,8 +119,12 @@ async function stopStale(): Promise<string | undefined> {
     return undefined; // no record
   }
   const forget = (): undefined => {
-    fs.rmSync(pidFile(), { force: true });
-    fs.rmSync(identityFile(), { force: true });
+    try {
+      fs.rmSync(pidFile(), { force: true });
+      fs.rmSync(identityFile(), { force: true });
+    } catch {
+      /* a record that can't be removed now never stops the backend from starting */
+    }
     return undefined;
   };
   if (!pid || known?.pid !== pid || !known.started || !known.port) return forget();
@@ -410,9 +414,12 @@ async function start(): Promise<Running> {
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
   });
+  // Recorded while the backend starts (PowerShell is slow on Windows) and finished before it counts as ready, so only a
+  // kill during the start itself can leave a backend the next start won't recognise.
+  let identityRecorded: Promise<void> = Promise.resolve();
   if (proc.pid) {
     fs.writeFileSync(pidFile(), String(proc.pid));
-    void rememberIdentity(proc.pid, port, kind ?? "custom");
+    identityRecorded = rememberIdentity(proc.pid, port, kind ?? "custom");
   }
   const base = `http://${host}:${port}`;
   const me: Running = { proc, base, token, argv, kind, ready: Promise.resolve() };
@@ -441,6 +448,7 @@ async function start(): Promise<Running> {
     }
     if (me.exited !== undefined) throw new Error(`The backend stopped right away (exit code ${me.exited}).\n\n${logTail(20)}`);
     if (await healthy(base, token)) {
+      await identityRecorded;
       if (cancelled()) throw new Cancelled("The backend was stopped while it was starting.");
       launching = undefined;
       running = me;

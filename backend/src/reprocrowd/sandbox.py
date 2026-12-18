@@ -531,8 +531,12 @@ def run(argv: list[str], *, input: Any = None, timeout: float | None = None, che
     if os.name != "nt":
         return subprocess.run(argv, input=input, timeout=timeout, check=check, capture_output=capture_output, **kwargs)
     if capture_output:
+        if kwargs.get("stdout") is not None or kwargs.get("stderr") is not None:
+            raise ValueError("stdout and stderr arguments may not be used with capture_output.")  # as subprocess.run
         kwargs["stdout"] = kwargs["stderr"] = subprocess.PIPE
     if input is not None:
+        if kwargs.get("stdin") is not None:
+            raise ValueError("stdin and input arguments may not both be used.")
         kwargs["stdin"] = subprocess.PIPE
     proc = popen(argv, **kwargs)
     try:
@@ -583,7 +587,9 @@ def communicate(proc: subprocess.Popen, input: Any = None, *, timeout: float | N
             proc.wait(timeout=wait if "error" not in got else 0)
             outcome = "exited"
         except subprocess.TimeoutExpired:
-            if "error" in got:  # the pipes failed: the child can't finish its exchange, so don't wait for it
+            if stop is not None and stop():  # a cancel that came during the last wait is a cancel, not a timeout
+                outcome = "stopped"
+            elif "error" in got:  # the pipes failed: the child can't finish its exchange, so don't wait for it
                 outcome = "exited"
             elif deadline is not None and time.monotonic() >= deadline:
                 outcome = "timeout"
