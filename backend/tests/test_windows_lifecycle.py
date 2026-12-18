@@ -78,17 +78,15 @@ def test_job_object_ends_the_grandchild(tmp_path):
     assert proc.poll() is not None and _gone(grandchild)
 
 
-def test_without_a_job_the_tree_is_ended_after_the_leader_exited(tmp_path, monkeypatch):
-    """#126: when Windows refuses the Job Object, cleanup still finds descendants whose leader is gone."""
+def test_a_child_windows_will_not_contain_never_runs(tmp_path, monkeypatch):
+    """#126: a refused Job Object can't be made up for later (once an intermediate exits, its descendants can't be traced by
+    parent), so the suspended child is ended before it starts anything."""
     monkeypatch.setattr(sandbox, "assign_to_job_object", lambda proc: False)
-    argv, pidfile = _leader(tmp_path, "exit")
-    proc = sandbox.popen(argv)
-    assert not getattr(proc, "_reprocrowd_job", None)
-    grandchild = _grandchild(pidfile)
-    proc.wait(timeout=30)
-    assert _alive(grandchild)
-    sandbox.kill_process_tree(proc, grace_s=1)
-    assert _gone(grandchild)
+    argv, pidfile = _leader(tmp_path, "wait")
+    with pytest.raises(OSError, match="Job Object"):
+        sandbox.popen(argv)
+    time.sleep(1)
+    assert not pidfile.exists()
 
 
 def _job(pkg, tmp_path, mode: str, timeout_s: int):
