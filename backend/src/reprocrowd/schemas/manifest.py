@@ -236,7 +236,7 @@ class Submission(Model):
 
 class ZenodoCreator(Model):
     name: str = Field(min_length=1, description='"Family, Given"')
-    orcid: str | None = Field(default=None, pattern=r"^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$",
+    orcid: str | None = Field(default=None, pattern=r"^[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]$",
                               description="checked for its form here; publishing also checks the check digit of the responsible submitter's")
     affiliation: str | None = None
 
@@ -248,7 +248,7 @@ class ZenodoCreator(Model):
         if not isinstance(v, str):
             return v
         s = re.sub(r"^https?://(www\.)?(sandbox\.)?orcid\.org/", "", v.strip(), flags=re.I).upper()
-        m = re.fullmatch(r"(\d{4})-?(\d{4})-?(\d{4})-?(\d{3}[\dX])", s)
+        m = re.fullmatch(r"([0-9]{4})-?([0-9]{4})-?([0-9]{4})-?([0-9]{3}[0-9X])", s)
         return "-".join(m.groups()) if m else (v.strip() or None)
 
 
@@ -257,7 +257,7 @@ class Submitter(Model):
     submission, not a review: it doesn't mark any output, mapping or figure as checked by a person."""
 
     name: str = Field(min_length=1)
-    orcid: str = Field(pattern=r"^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$", description="checksum verified")
+    orcid: str = Field(pattern=r"^[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]$", description="checksum verified")
     identity: Literal["supplied"] = Field(default="supplied", description="supplied: the submitter entered the ORCID iD; no ORCID "
                                           "sign-in confirmed that it is theirs (ReproCrowd has no ORCID sign-in, which needs a registered ORCID client)")
 
@@ -284,6 +284,8 @@ class ZenodoDeposit(Model):
     creators: list[ZenodoCreator]
     submitter: Submitter | None = Field(default=None, description="who took responsibility for publishing the record; set when it is "
                                         "published (null: a draft, or a record published before this was recorded)")
+    paper_sharing: PaperSharing | None = Field(default=None, description="the declaration for a paper from a local file that the draft "
+                                               "describes; publishing refuses the draft if the declaration has changed since")
     note: str = ""
     created_at: datetime
     published_at: datetime | None = None
@@ -363,7 +365,8 @@ class PaperSharing(Model):
     follow their own licences. Bound to the full texts and the DOI it was made for; a change makes it out of date."""
 
     results_permission: Literal[True] = Field(description="the submitter declared permission to share the reproduction's results")
-    fulltexts: dict[str, str] = Field(description="local full text name → its hash when declared")
+    fulltexts: dict[str, Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]] = Field(
+        min_length=1, description="local full text name → its hash when declared")
     doi: str | None = Field(default=None, description="the DOI the file was checked against; null: identified by source instead")
     check: DoiCheck | None = Field(default=None, description="the DOI check at the time of the declaration")
     mismatch_confirmed: bool = Field(default=False, description="the submitter confirmed the file is the DOI's paper although the check "
@@ -375,6 +378,10 @@ class PaperSharing(Model):
     def _identified(self):
         if (self.doi is None) == (self.source is None):
             raise ValueError("a declaration names either the DOI or the paper's source")
+        if self.doi is not None and (self.check is None or self.check.doi != self.doi):
+            raise ValueError("a declaration for a DOI records the file's check against that DOI")
+        if self.check is not None and self.check.status == "mismatch" and not self.mismatch_confirmed:
+            raise ValueError("a declaration despite a mismatch records the submitter's confirmation")
         return self
 
 

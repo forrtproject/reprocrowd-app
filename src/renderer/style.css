@@ -514,7 +514,7 @@ body.view-library .lib-header { padding-right: 96px; }
 .deposit.published { border-color: var(--ok); }
 .backend-problem pre.log { max-height: 240px; }
 .submit-card .groups label { flex-direction: row; align-items: baseline; gap: 6px; }
-.submit-card label.inline { flex-direction: row; align-items: baseline; gap: 6px; margin: 4px 0; }
+.paper-sharing label.inline { flex-direction: row; align-items: baseline; gap: 6px; margin: 4px 0; }
 #route { scrollbar-width: none; }
 #route::-webkit-scrollbar { display: none; }
 

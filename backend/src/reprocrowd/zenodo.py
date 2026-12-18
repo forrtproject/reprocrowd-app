@@ -446,7 +446,7 @@ def create(pkg: Package, *, token: str | None, sandbox: bool | None, exclude: li
                 zip_path = Path(shutil.copy2(zip_path, Path(tmp) / zip_path.name))
             _creating.add(key := (str(pkg.root), archive_sha))  # until the draft is recorded: a second request can't pass the check
         try:
-            return _upload(pkg, url, sb, tok, md, zip_path, archive_sha, ex, left_out, community, creators, note, publish)
+            return _upload(pkg, url, sb, tok, md, zip_path, archive_sha, ex, left_out, community, creators, note, publish, sharing)
         finally:
             _creating.discard(key)
 
@@ -456,7 +456,8 @@ _creating: set[tuple[str, str]] = set()
 
 
 def _upload(pkg: Package, url: str, sb: bool, tok: str, md: dict, zip_path: Path, archive_sha: str, ex: list[str], left_out: list,
-            community: str | None, creators: list[ZenodoCreator], note: str, publish: bool) -> ZenodoDeposit:
+            community: str | None, creators: list[ZenodoCreator], note: str, publish: bool,
+            sharing: PaperSharing | None = None) -> ZenodoDeposit:
     """Create the draft from the copy checked under the lock, and record it."""
     sha = sha256_file(zip_path)
     r = _request("POST", f"{url}/api/deposit/depositions", tok, json={"metadata": md})
@@ -477,7 +478,8 @@ def _upload(pkg: Package, url: str, sb: bool, tok: str, md: dict, zip_path: Path
     page, doi = _links(url, dep)
     deposit = ZenodoDeposit(id=f"zen-{secrets.token_hex(4)}", server=url, sandbox=sb, deposition_id=int(dep["id"]), status="draft",
                             title=md["title"], doi=doi, url=page, file=zip_path.name, sha256=sha, archive_sha256=archive_sha,
-                            exclude=ex, excluded=[r.name for r in left_out], community=community, creators=creators, note=note, created_at=now())
+                            exclude=ex, excluded=[r.name for r in left_out], community=community, creators=creators, note=note, created_at=now(),
+                            paper_sharing=sharing)
     with pkg.edit() as m:
         m.reprocrowd.deposits.append(deposit)
     if publish:
@@ -492,11 +494,12 @@ def _with_submitter(url: str, d: ZenodoDeposit, tok: str, s: Submitter, given: Z
     r = _request("GET", f"{url}/api/deposit/depositions/{d.deposition_id}", tok, timeout=15)
     md = dict(_body(r).get("metadata") or {})
     try:
-        remote = [ZenodoCreator.model_validate(c) for c in md.get("creators") or []]
+        remote = [ZenodoCreator.model_validate({k: v for k, v in c.items() if k in ("name", "orcid", "affiliation")})
+                  for c in md.get("creators") or [] if isinstance(c, dict)]  # Zenodo's other creator fields aren't ours
     except ValueError:
         remote = list(d.creators)
     first = remote[0] if remote else None
-    lead = given or (first if first and first.orcid == s.orcid else None) or ZenodoCreator(name=s.name, orcid=s.orcid)
+    lead = given or (first if first and first.orcid == s.orcid and first.name == s.name else None) or ZenodoCreator(name=s.name, orcid=s.orcid)
     lead = lead.model_copy(update={"orcid": s.orcid})
     creators = [lead] + [c for c in remote if c.orcid != s.orcid and c.name != lead.name]
     want = [{k: v for k, v in c.model_dump().items() if v} for c in creators]
@@ -571,8 +574,13 @@ def publish_deposit(pkg: Package, dep_id: str, token: str | None, given: ZenodoC
         current = pkg.load().reprocrowd.archive
         if not current or current.sha256 != d.archive_sha256:
             raise conflict("archive_stale", "the draft holds an older ZIP; discard it and deposit the current ZIP")
+        if paper_sharing.package_doi(pkg) is None:
+            paper_sharing.require(pkg, "zenodo")
         Prepared(pkg, looked_up, local_only=looked_up is None, allow_source=True)
-        paper_sharing.require(pkg, "zenodo")
+        sharing = paper_sharing.require(pkg, "zenodo")
+        if sharing is not None and sharing != d.paper_sharing:  # the draft's description and title describe another declaration
+            raise conflict("paper_sharing_changed", "the declaration for the paper file changed after this draft was uploaded, so the draft "
+                           "describes the earlier one; discard the draft and deposit again")
         s = submitter([given] if given else d.creators or [ZenodoCreator(name="(unnamed)")])  # after the package's own checks
         tok = _token(token)
         creators = _with_submitter(url, d, tok, s, given)

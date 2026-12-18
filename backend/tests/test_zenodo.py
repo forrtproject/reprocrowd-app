@@ -247,6 +247,16 @@ def test_local_paper_needs_the_submitters_declaration(client, pkg, tmp_path):
     assert d.json()["mismatch_confirmed"] and d.json()["doi"] == "10.1371/journal.pbio.1002106"
     assert client.get(P + "/paper-sharing").json()["current"]
 
+    # a draft uploaded before the declaration is made again is refused at publishing: it describes the earlier one
+    early = client.post(P + "/deposits", json={"zenodo_token": "t", "creators": ME})
+    assert early.status_code == 201, early.text
+    assert client.put(P + "/paper-sharing", json={"results_permission": True, "mismatch_confirmed": True}).status_code == 200
+    with Registry().get(pkg).edit() as m:  # declared again later (the API stamps whole seconds)
+        m.reprocrowd.paper_sharing.declared_at = m.reprocrowd.paper_sharing.declared_at.replace(year=2099)
+    problem(client.post(f"{P}/deposits/{early.json()['id']}:publish", json={"zenodo_token": "t"}), 409, "paper_sharing_changed")
+    assert not z["publish"].called
+    assert client.post(f"{P}/deposits/{early.json()['id']}:discard", json={"zenodo_token": "t"}).status_code == 200
+
     pv = client.post(P + "/deposits:preview", json={"creators": ME})
     assert pv.status_code == 200, pv.text
     pv = pv.json()
@@ -257,6 +267,14 @@ def test_local_paper_needs_the_submitters_declaration(client, pkg, tmp_path):
     assert r.status_code == 201, r.text
     names = uploaded_zip(z["upload"]).namelist()
     assert not {x["path"] for x in client.get(P + "/manifest").json()["resources"] if x["name"] == "ft-paper-tei"} & set(names)  # never the paper file
+
+    # the file changed on disk, without the package knowing: out of date
+    pkgobj = Registry().get(pkg)
+    tei = pkgobj.path(pkgobj.load().get("ft-paper-tei").path)
+    original = tei.read_bytes()
+    tei.write_bytes(original + b"\n<!-- edited -->")
+    assert "changed on disk" in problem(client.post(P + "/deposits:preview", json={}), 409, "paper_sharing_stale")["detail"]
+    tei.write_bytes(original)
 
     # changed text: the declaration is out of date
     with Registry().get(pkg).edit() as m:
@@ -340,7 +358,8 @@ def test_paper_without_a_doi_goes_to_zenodo_by_its_source(client, pkg):
     src = {"title": "A Test Paper", "authors": ["Roe, R"], "year": 2019, "venue": "Proc. Testing", "url": "https://example.org/proc/12",
            "version": "published conference version"}
     d = client.put(P + "/paper-sharing", json={"results_permission": True, "source": src})
-    assert d.status_code == 200, d.text and d.json()["doi"] is None
+    assert d.status_code == 200, d.text
+    assert d.json()["doi"] is None
     pv = client.post(P + "/deposits:preview", json={"creators": ME}).json()
     md = pv["metadata"]
     assert md["title"] == "Computational reproduction of: A Test Paper" and "doi.org" not in md["description"]
@@ -389,6 +408,21 @@ def test_work_search_sends_no_contact_address(client, monkeypatch):
     assert "mailto" not in sent and "api_key" not in sent
     route.mock(return_value=httpx.Response(200, text="not json"))
     problem(client.post("/v1/works:search", json={"title": "A Test Paper on things"}), 502, "openalex_failed")
+
+
+def test_a_declaration_records_its_check():
+    import pytest
+    from pydantic import ValidationError
+    from reprocrowd.schemas.manifest import DoiCheck, PaperSharing
+
+    base = {"results_permission": True, "fulltexts": {"f": "sha256:" + "0" * 64}, "doi": "10.1/x", "declared_at": "2026-01-01T00:00:00Z"}
+    c = lambda status, doi="10.1/x": DoiCheck(status=status, doi=doi, doi_in_file="none", title_found=False, authors_found=0,  # noqa: E731
+                                              authors_checked=0, fulltexts=["f"])
+    for bad in ({}, {"check": c("match", "10.1/other")}, {"check": c("mismatch")}, {"check": c("match"), "fulltexts": {}},
+                {"check": c("match"), "fulltexts": {"f": "abc"}}):
+        with pytest.raises(ValidationError):
+            PaperSharing(**{**base, **bad})
+    assert PaperSharing(**base, check=c("mismatch"), mismatch_confirmed=True).mismatch_confirmed
 
 
 def test_disclosure_claims_only_what_the_submitter_confirmed():

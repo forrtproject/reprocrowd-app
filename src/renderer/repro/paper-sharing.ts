@@ -15,7 +15,7 @@ const CHECK_TEXT = {
 
 export function checkDetail(c: NonNullable<PaperSharingStatus["check"]>): string {
   const doi = c.doi_in_file === "same" ? "it names this DOI" : c.doi_in_file === "other" ? `it names another DOI, ${c.other_doi} (another version, such as a preprint?)` : "it names no DOI";
-  return `In the file's opening text ${doi}; the title is ${c.title_found ? "" : "not "}there; ${c.authors_found} of ${c.authors_checked} author names are.`;
+  return `In the file's opening text ${doi}; the title is ${c.title_found ? "" : "not "}there; ${c.authors_found} of ${c.authors_checked} author names ${c.authors_found === 1 ? "was" : "were"} found.`;
 }
 
 export class PaperSharingPanel {
@@ -69,7 +69,7 @@ export class PaperSharingPanel {
          </details>
          <label class="inline"><input type="checkbox" id="ps-nodoi" ${this.noDoi ? "checked" : ""} /> The paper has no DOI (confirmed)</label>
          ${this.noDoi ? this.sourceForm(title) : ""}`;
-    return `<section class="card submit-card">
+    return `<section class="card submit-card paper-sharing">
       <h3>Paper source</h3>
       <p class="hint">The paper's text comes from a file on your computer. Local work needs nothing more. To publish on Zenodo or as a GitHub pilot, declare that you may share this reproduction's results. The paper file itself is never uploaded; the inputs follow their own licences, and you choose below whether to include them.</p>
       ${doiPart}
@@ -133,7 +133,11 @@ export class PaperSharingPanel {
         title: val("#ps-s-title"), version: val("#ps-s-version"), authors: val("#ps-s-authors").split(";").map((a) => a.trim()).filter(Boolean),
         year: Number(val("#ps-s-year")) || null, venue: val("#ps-s-venue") || null, url: val("#ps-s-url") || null,
       } : undefined;
-      void act("Saving the declaration", () => pkg.put("/paper-sharing", { results_permission: true, mismatch_confirmed: !!q("#ps-mismatch")?.checked, ...(source ? { source } : {}) }));
+      void act("Saving the declaration", async () => {
+        const r = await pkg.put("/paper-sharing", { results_permission: true, mismatch_confirmed: !!q("#ps-mismatch")?.checked, ...(source ? { source } : {}) });
+        this.draft = undefined;  // saved: show the declaration as stored
+        return r;
+      });
     });
   }
 }

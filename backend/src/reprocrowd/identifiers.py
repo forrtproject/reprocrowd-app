@@ -49,7 +49,7 @@ def doi(raw: str) -> str:
     return ident.value
 
 
-_ORCID = re.compile(r"^(\d{4})-?(\d{4})-?(\d{4})-?(\d{3}[\dX])$")
+_ORCID = re.compile(r"^([0-9]{4})-?([0-9]{4})-?([0-9]{4})-?([0-9]{3}[0-9X])$")  # ASCII digits only
 
 
 def orcid_problem(raw: str | None) -> str | None:

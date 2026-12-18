@@ -120,6 +120,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "verbatim_overlap": (409, "A shareable file or note repeats a passage of the paper"),
     "openalex_record_missing": (409, "No OpenAlex record (with a title) for the DOI"),
     "paper_sharing_undeclared": (409, "The paper's text comes from a local file; publishing needs the submitter's declaration that the results may be shared"),
+    "paper_sharing_changed": (409, "The declaration for the paper file changed after the draft was uploaded"),
     "paper_sharing_stale": (409, "The declaration for the paper file is out of date (the text or the DOI changed)"),
     "results_permission_missing": (422, "The declaration needs permission to share the results"),
     "paper_not_local": (409, "The paper's text was retrieved for its DOI; no declaration is needed"),

@@ -1562,7 +1562,7 @@ def refresh_deposit(pkg: Pkg, dep: str, body: M.ZenodoAuth = Body(default_factor
                       "The responsible submitter (`submitter`, else the draft's first creator) needs an ORCID iD with a valid check digit; "
                       "they become the record's first creator and are named in its description as having supplied the iD themselves.",
           responses=errors("not_found", "deposit_not_draft", "deposit_server_unknown", "archive_missing", "archive_stale", "report_stale",
-                           "paper_sharing_undeclared", "paper_sharing_stale",
+                           "paper_sharing_undeclared", "paper_sharing_stale", "paper_sharing_changed",
                            "paper_access_changed", "job_running", "no_doi", "run_not_succeeded", "doi_changed", "interpretation_invalid",
                            "openalex_record_missing", "zenodo_token_missing", "zenodo_token_invalid", "submitter_orcid_missing", "orcid_invalid",
                            "zenodo_rejected", "zenodo_unreachable", "zenodo_error"))

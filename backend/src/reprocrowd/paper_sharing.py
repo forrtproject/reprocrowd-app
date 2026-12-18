@@ -20,7 +20,7 @@ from typing import Any, Literal
 
 from . import formats, identifiers, openalex
 from .errors import ApiError, conflict, invalid
-from .package import Package
+from .package import Package, sha256_file
 from .schemas.common import now
 from .schemas.manifest import DoiCheck, PaperSharing, PaperSource, Resource
 
@@ -86,10 +86,17 @@ def _opening(pkg: Package, r: Resource) -> str:
 
 def _dois_in(pkg: Package, r: Resource, opening: str) -> set[str]:
     found = set()
-    if r.reprocrowd.origin.type in LOCAL_ORIGINS:  # the file itself: PDF metadata, opening pages
-        doi, _ = identifiers.detect_doi(pkg.path(r.path))
-        if doi:
-            found.add(doi.lower())
+    fts = {x.name: x for x in pkg.load().by_kind("fulltext")}
+    seen: set[str] = set()
+    while r is not None and r.name not in seen:  # a conversion: the file it was converted from (its PDF metadata)
+        seen.add(r.name)
+        o = r.reprocrowd.origin
+        if o.type in LOCAL_ORIGINS:  # the file itself: PDF metadata, opening pages
+            doi, _ = identifiers.detect_doi(pkg.path(r.path))
+            if doi:
+                found.add(doi.lower())
+            break
+        r = fts.get(o.source) if o.type == "conversion" else None
     found |= {doi.lower() for doi in identifiers.explicit_dois(opening)}  # all of them: a data or preprint DOI may come first
     return found
 
@@ -126,7 +133,7 @@ def check(pkg: Package) -> DoiCheck | None:
         status = "match"
     else:
         status = "uncertain"
-    return DoiCheck(status=status, doi=doi, doi_in_file=in_file, other_doi=other[0] if other else None, title_found=title_found,
+    return DoiCheck(status=status, doi=doi, doi_in_file=in_file, other_doi=other[0] if in_file == "other" else None, title_found=title_found,
                     authors_found=authors_found, authors_checked=len(families), fulltexts=names)
 
 
@@ -137,6 +144,15 @@ def _out_of_date(pkg: Package, d: PaperSharing) -> str | None:
     names = local_fulltexts(pkg)
     if d.fulltexts != _hashes(pkg, names):
         return "the paper's text changed since the declaration"
+    m = pkg.load()
+    for n in names:  # the file itself, as it is now: changed on disk without the package knowing
+        r = m.get(n)
+        try:
+            on_disk = "sha256:" + sha256_file(pkg.path(r.path))
+        except (OSError, ApiError):
+            on_disk = None
+        if on_disk != r.hash:
+            return f"the file of {n} changed on disk since it was added; add it again"
     doi = package_doi(pkg)
     if d.doi != doi:
         return (f"the package's DOI is now {doi}" if doi else "the package has no DOI any more") + f", not {d.doi or 'none'} as declared"

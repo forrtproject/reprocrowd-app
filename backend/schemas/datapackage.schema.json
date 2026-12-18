@@ -1117,9 +1117,11 @@
         },
         "fulltexts": {
           "additionalProperties": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
             "type": "string"
           },
           "description": "local full text name → its hash when declared",
+          "minProperties": 1,
           "title": "Fulltexts",
           "type": "object"
         },
@@ -1551,7 +1553,7 @@
         },
         "orcid": {
           "description": "checksum verified",
-          "pattern": "^\\d{4}-\\d{4}-\\d{4}-\\d{3}[\\dX]$",
+          "pattern": "^[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]$",
           "title": "Orcid",
           "type": "string"
         },
@@ -1636,7 +1638,7 @@
         "orcid": {
           "anyOf": [
             {
-              "pattern": "^\\d{4}-\\d{4}-\\d{4}-\\d{3}[\\dX]$",
+              "pattern": "^[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]$",
               "type": "string"
             },
             {
@@ -1801,6 +1803,18 @@
           ],
           "default": null,
           "description": "who took responsibility for publishing the record; set when it is published (null: a draft, or a record published before this was recorded)"
+        },
+        "paper_sharing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PaperSharing"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the declaration for a paper from a local file that the draft describes; publishing refuses the draft if the declaration has changed since"
         },
         "note": {
           "default": "",
