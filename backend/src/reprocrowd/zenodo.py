@@ -335,7 +335,13 @@ def metadata(p: Prepared, creators: list[ZenodoCreator], note: str, excluded: li
     else:
         based = "rebuilding the analysis from its published data and reported methods."
         outcome = ""
-        holds = ("targets, analysis plan, master script, outputs, comparison, and <code>report.html</code> with target provenance.")
+        holds = ("targets, analysis plan, master script, outputs, comparison, the record of the first attempt and its revisions "
+                 "(<code>attempts.json</code>), and <code>report.html</code> with target provenance.")
+        a = getattr(p, "attempts", None)
+        if a is not None:
+            outcome = (f"<p><b>First attempt and revisions:</b> {escape(a.headline)} The first attempt was coded before the comparison "
+                       "with the paper was revealed; revisions came after it. <code>attempts.json</code> records what the coding agent "
+                       "could not see and why each revision was made.</p>")
     authors = ", ".join(p.authors[:6]) + (" et al." if len(p.authors) > 6 else "")
     by = f"{escape(authors)}{f' ({p.year})' if p.year else ''}".strip()
     cite = f"{by + '. ' if by else ''}<i>{escape(work['title'])}</i>.{f' {escape(p.venue)}.' if p.venue else ''}"

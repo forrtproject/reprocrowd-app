@@ -17,7 +17,6 @@ from jinja2 import Environment, PackageLoader, StrictUndefined
 from . import jobs, recreation
 from .curation import Curation, paper_of
 from .errors import ApiError, conflict, invalid
-from .extractions import Passages
 from .package import Package, atomic_write, sha256_file, slug
 from .schemas.common import now
 from .schemas.exports import AnalysisPlan, PlanStep, ResultsSchema
@@ -151,7 +150,11 @@ def write(pkg: Package, template_id: str, on_modified: OnModified = "refuse") ->
         kept = modified if on_modified == "keep" else []
 
         env = _env()
-        env.globals["passage_text"] = Passages(pkg).text
+        # The script's source-text comments are what the first attempt's agent reads of the article: passages that report
+        # results are withheld and expected values replaced (blinding.py).
+        from .blinding import BlindView
+
+        env.globals["passage_text"] = BlindView(pkg, targets=targets).passage
         ctx = {"paper": paper, "plan": plan, "tpl": tpl, "marker": TODO_MARK, "steps_by_id": {s.id: s for s in plan.steps}}
         with pkg.edit() as m:
             created = not m.by_kind("script")
@@ -221,11 +224,16 @@ def todo_status(pkg: Package, tpl: Template) -> TodoStatus:
     return TodoStatus(remaining=sum(f.remaining for f in files), files=files)
 
 
-def agent_prompt(pkg: Package, tpl: Template, instructions: str = "", *, allow_exec: bool = True) -> str:
+def agent_prompt(pkg: Package, tpl: Template, instructions: str = "", *, allow_exec: bool = True, blind: bool = True) -> str:
+    """The coding agent's prompt. ``blind``: the first attempt, which reads the blinded files in jobs/blind/ instead of the
+    targets, plan and extractions (blinding.py)."""
+    from .blinding import FILES
+
     m = pkg.load()
     used = [r for r in m.by_kind("input") if recreation.selected(pkg, r)]
     by_role = {role: [r for r in used if r.reprocrowd.role == role] for role in ("data", "code", "other")}
-    text = _env().get_template("_AGENT_PROMPT.md.j2").render(tpl=tpl, inputs=by_role, marker=TODO_MARK, allow_exec=allow_exec)
+    text = _env().get_template("_AGENT_PROMPT.md.j2").render(tpl=tpl, inputs=by_role, marker=TODO_MARK, allow_exec=allow_exec,
+                                                              blind=blind, blind_files=FILES)
     if instructions.strip():
         text += f"\nAdditional instructions:\n{instructions.strip()}\n"
     return text

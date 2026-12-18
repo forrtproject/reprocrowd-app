@@ -206,7 +206,8 @@ def test_cited_text_hashes_and_gate_at_archive_build(client, pkg, tmp_path):
         assert table["sha256"] == hashlib.sha256(json.dumps(canonical, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
         assert all(QUOTE.encode() not in z.read(member) for member in z.namelist())
         assert QUOTE.encode() in (root / "report.html").read_bytes()
-        assert "Under the violet lamp" in (root / "analysis.py").read_text()
+        # The scaffold quotes cited passages through the blinded view: a passage that reports a target stays withheld.
+        assert "[withheld: reports T001]" in (root / "analysis.py").read_text()
     pk = Registry().get(pkg)
     with pk.edit() as m:
         m.reprocrowd.archive = ArchiveInfo.model_validate(m.reprocrowd.archive.model_dump(

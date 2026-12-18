@@ -27,10 +27,11 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from ..schemas.attempts import Attempt
 from ..schemas.evidence import ExecutionEvidence
 from ..schemas.exports import ResultsSchema
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, ProvisionalVerdict, RepairPatch, RepairsFile
-from .. import attestations, automation, evidence, extractor, lint, providers, sandbox, usage, verdict
+from .. import attempts, attestations, automation, evidence, extractor, lint, providers, sandbox, usage, verdict
 from .. import __version__, acquire, papers, converters, openalex, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
 from ..config import settings
 from ..activity import activity as package_activity
@@ -1017,7 +1018,7 @@ def create_job(pkg: Pkg, body: Annotated[M.JobCreate, Body()], response: Respons
     elif isinstance(body, M.OriginalCodeAssistJobCreate):
         job = original_code_agent.start(pkg, **body.model_dump(exclude={"type"}))
     else:
-        job = codegen.start(pkg, profile=body.profile, allow_exec=body.allow_exec, instructions=body.instructions, model=body.model)
+        job = codegen.start(pkg, profile=body.profile, allow_exec=body.allow_exec, instructions=body.instructions, model=body.model, blind=body.blind)
     response.headers["Location"] = f"/v1/packages/{pkg.id}/jobs/{job.id}"
     return job
 
@@ -1046,7 +1047,7 @@ def preview_job(pkg: Pkg, body: Annotated[M.AgentJobCreate, Body()]):
     if isinstance(body, M.OriginalCodeAssistJobCreate):
         p = original_code_agent.plan(pkg, **body.model_dump(exclude={"type"}))
     else:
-        p = codegen.plan(pkg, profile=body.profile, allow_exec=body.allow_exec, instructions=body.instructions, model=body.model)
+        p = codegen.plan(pkg, profile=body.profile, allow_exec=body.allow_exec, instructions=body.instructions, model=body.model, blind=body.blind)
     return M.PromptPreview(prompt=p.prompt, argv=p.argv, profile=p.name, model=body.model or p.profile.model, effort=p.profile.effort, env=p.env,
                            **providers.preview(p.profile, p.argv))
 
@@ -1161,11 +1162,34 @@ def delete_automation(pkg: Pkg):
          description="Reads `outputs/results.json` and compares it with the targets of `results_schema.json` (the ones the code "
                      "was written against). Numbers are rounded to the reported decimals (`rounding=reported`) or to a fixed "
                      "number; a deviation up to `threshold` % counts as within tolerance; tables are compared cell by cell.",
-         responses=errors("script_missing", "results_missing"))
+         responses=errors("script_missing", "results_missing", "run_required"))
 def get_comparison(pkg: Pkg, rounding: Annotated[str, Query(pattern=r"^(reported|[0-9]|10)$")] = "reported",
                    threshold: Annotated[float, Query(ge=0, allow_inf_nan=False)] = 5):
     st = CompareSettings(rounding="reported" if rounding == "reported" else int(rounding), threshold=threshold)
     return run.comparison(pkg, st)
+
+
+@api.get("/packages/{pkg}/attempts", tags=["comparison"], response_model=M.AttemptsView, summary="The first attempt and the informed revisions",
+         description="Track B: `attempts.json` and a summary (first-attempt and latest counts, per-target changes, scope changes). The first "
+                     "attempt is frozen when the comparison is revealed (`GET …/comparison`, the report) or a revision is opened.")
+def get_attempts(pkg: Pkg):
+    rec = attempts.load(pkg)
+    return M.AttemptsView(record=rec, summary=attempts.summarize(pkg, rec) if rec else None, stage=attempts.stage(pkg))
+
+
+@api.post("/packages/{pkg}/attempts", tags=["comparison"], status_code=201, response_model=Attempt, summary="Open an informed revision",
+          description="Records why the next attempt is made and the basis of each change (`ambiguity`: the paper leaves it open; `departure`: "
+                      "departs from a method the paper states; `correction`: fixes a coding error). Freezes an open first attempt as it "
+                      "stands. Revisions also open by themselves when changed code is run; their rationale can be added later.",
+          responses=errors("track_mismatch", "job_running", "invalid_reference"))
+def post_attempt(pkg: Pkg, body: M.RevisionCreate):
+    return attempts.open_revision(pkg, body.rationale, body.changes)
+
+
+@api.put("/packages/{pkg}/attempts/{number}/rationale", tags=["comparison"], response_model=Attempt, summary="Record a revision's rationale",
+         responses=errors("not_found", "first_attempt", "invalid_reference"))
+def put_rationale(pkg: Pkg, number: int, body: M.RevisionCreate):
+    return attempts.set_rationale(pkg, number, body.rationale, body.changes)
 
 
 @api.get("/packages/{pkg}/usage", tags=["jobs"], response_model=usage.UsageReport,

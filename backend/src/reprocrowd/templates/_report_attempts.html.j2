@@ -1,0 +1,47 @@
+{#- Track B: the blinded first attempt and the informed revisions (attempts.json). Context: attempts (AttemptsSummary),
+attempts_file (AttemptsFile), attempts_blinding (the first attempt's weakest agent job's record), attempts_sha (digest of attempts.json, checked by report.recorded_comparison). -#}
+{% if attempts %}
+{% set first_rec = attempts_file.attempts[0] %}
+{% set blind = attempts_blinding %}
+<section id="attempts"><!--rc:attempts {{ attempts_sha or "none" }}--><h2>{{ rm.num(ns) }}First attempt and revisions</h2>
+<p class="src-note">Provenance record · <code>attempts.json</code> · policy reprocrowd-attempts/1 · it does not change the comparison above</p>
+<p class="verdict-line">{{ attempts.headline }}</p>
+<p class="prose">The first attempt is what was coded from the article's methods, the data and the target descriptions before the comparison with the paper was revealed; revealing it froze the attempt. Each later run of changed code, inputs, plan or targets is an informed revision, made after seeing the comparison. Running unchanged code again is a repeat run of the same attempt. Together they show how far the article's description goes on its own and how much a best-effort reading recovers.</p>
+{% if not attempts_file.recorded_from_start %}<p class="prose warn">Code generation or runs happened before ReproCrowd recorded attempts, so the first attempt's blinding is not recorded.</p>{% endif %}
+{% if first_rec.edited_outside_agent %}<p class="prose warn">The frozen first-attempt code differs from what the last coding-agent job left: a person edited it before the comparison was revealed.</p>{% endif %}
+{% if attempts.scope_changed %}<p class="prose warn">The targets changed between the first attempt and the latest: {% if attempts.added %}added {{ rm.tid_links(attempts.added) }}{% endif %}{% if attempts.added and attempts.removed %}; {% endif %}{% if attempts.removed %}removed {{ attempts.removed|join(", ") }}{% endif %}. The two counts have different denominators.</p>{% endif %}
+<table class="results"><thead><tr><th>Attempt</th><th>Blinding</th><th>Run</th><th>Matched</th><th>Rationale</th></tr></thead><tbody>
+{% for b in attempts.attempts %}<tr><td>{{ "First" if b.kind == "first" else "Revision " ~ (b.number - 1) }}{% if not b.frozen and b.kind == "first" %} <span class="sub">(open)</span>{% endif %}{% if b.repeat_runs %}<div class="sub">{{ b.repeat_runs }} repeat run{{ "s" if b.repeat_runs != 1 }}</div>{% endif %}</td>
+<td>{{ blinding_labels[b.blinding_status] }}</td><td>{{ (run_labels[b.run_status] if b.run_status else "—") }}</td>
+<td>{% if b.matched is not none %}{{ b.matched }} of {{ b.total }}{% if b.within %} <span class="sub">(+{{ b.within }} within tolerance)</span>{% endif %}{% else %}—{% endif %}</td>
+<td>{% if b.kind == "first" %}<span class="sub">what the article gave</span>{% elif b.rationale %}{{ b.rationale }}{% else %}<span class="warn">No rationale recorded</span>{% endif %}</td></tr>
+{% endfor %}</tbody></table>
+{% set moved = attempts.changes|selectattr("change", "ne", "unchanged")|list + attempts.changes|selectattr("change", "equalto", "unchanged")|selectattr("lost_in")|list %}
+{% if moved %}<h3>Results that changed after the first attempt or regressed in a revision ({{ moved|length }})</h3>
+<table class="results"><thead><tr><th>Target</th><th>First attempt</th><th>Latest</th><th>Change</th></tr></thead><tbody>
+{% for c in moved %}<tr><td>{{ rm.tid_links([c.target]) }}{% if c.description %}<div class="sub">{{ rm.trunc(c.description, 90) }}</div>{% endif %}</td>
+<td>{{ labels.get(c.first, c.first) if c.first else "—" }}</td><td>{{ labels.get(c.latest, c.latest) if c.latest else "—" }}</td>
+<td>{% if c.change == "lost" %}<span class="warn">stopped matching</span>{% else %}{{ change_labels[c.change] }}{% endif %}{% if c.changed_in %} <span class="sub">(revision {{ c.changed_in - 1 }})</span>{% endif %}{% if c.lost_in %}<div class="warn">Stopped matching in revision {% for n in c.lost_in %}{{ n - 1 }}{{ ", " if not loop.last }}{% endfor %}{% if c.change == "unchanged" %}; matches again in the latest{% endif %}</div>{% endif %}</td></tr>
+{% endfor %}</tbody></table>{% elif attempts.revisions %}<p>No result changed its status between the first attempt and the latest.</p>{% endif %}
+{% for a in attempts_file.attempts if a.kind == "revision" and (a.changes or (a.outcome and a.outcome.script_diff)) %}
+<div class="ep"><h4>Revision {{ a.number - 1 }}</h4>
+{% if a.changes %}<ul>{% for ch in a.changes %}<li><b>{{ basis_labels[ch.basis]|capitalize }}</b>{% if ch.targets %} · {{ rm.tid_links(ch.targets) }}{% endif %}: {{ ch.note }}{% if ch.refs %} · source {% for ref in ch.refs %}{{ rm.passage_link(ref) }}{{ ", " if not loop.last }}{% endfor %}{% endif %}</li>{% endfor %}</ul>{% endif %}
+{% if a.outcome and a.outcome.script_diff %}<details class="print-collapse"><summary>Code changes from the attempt before{% if a.outcome.script_diff_truncated %} (shortened){% endif %}</summary><pre class="diff">{{ a.outcome.script_diff }}</pre></details>{% endif %}
+</div>
+{% endfor %}
+{% if blind %}<details><summary>What the first attempt's coding agent could not see</summary>
+<p class="prose">{{ blind.summary }}{% if blind.file_mask %} File mask: <code>{{ blind.file_mask }}</code>.{% endif %}</p>
+<ul>
+{% if blind.withheld_files %}<li>Files hidden by the OS: <code>{{ blind.withheld_files|join(", ") }}</code></li>{% endif %}
+{% if blind.withheld_fields %}<li>Left out of the targets: {{ blind.withheld_fields|join("; ") }}</li>{% endif %}
+{% if blind.withheld_sections %}<li>Sections left out because they report results: {{ blind.withheld_sections|length }}</li>{% endif %}
+{% if blind.withheld_passages %}<li>Passages left out because a target cites them: {{ blind.withheld_passages|length }}</li>{% endif %}
+{% if blind.redacted_values %}<li>Values replaced by [withheld] in the remaining text: {{ blind.redacted_values|join(", ") }}</li>{% endif %}
+{% if blind.short_values_visible %}<li class="warn">Short values still in the text the agent got: {{ blind.short_values_visible|join(", ") }}</li>{% endif %}
+{% for l in blind.leaks %}<li class="warn">Withheld value {{ l.value }} ({{ l.target }}) found in <code>{{ l.where }}</code></li>{% endfor %}
+<li>Searched: {{ blind.scanned|length }} (the prompt and readable text files){% if blind.not_scanned %}; not searched: {{ blind.not_scanned|join(", ") }}{% endif %}</li>
+</ul>
+<p class="prose">Limits:</p><ul>{% for l in blind.limits %}<li>{{ l }}</li>{% endfor %}</ul>
+</details>{% endif %}
+</section>
+{% endif %}
