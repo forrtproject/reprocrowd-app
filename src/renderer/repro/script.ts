@@ -395,7 +395,7 @@ export class OriginalCodeStep implements Step {
     if (!suggested.length) return "";
     return `<section class="card">
       <h3>Suggested blockers</h3>
-      <p class="hint">The preliminary verdict can count a suggestion for an unmapped target. Only accept it if the blocker really prevents verification. An accepted blocker stops official checks for the targets it covers. After either decision, regenerate the report. Older runs may need repeating if marked stale.</p>
+      <p class="hint">The preliminary verdict can count a suggestion of a blocker a person may declare, for an unmapped target, and only such a suggestion can be accepted. Accept it only if the blocker really prevents verification. An accepted blocker stops official checks for the targets it covers. After either decision, regenerate the report. Older runs may need repeating if marked stale.</p>
       ${suggested.map((b, i) => `<div class="map-row"><div>${blockersHtml([b])}</div><div class="actions">
         <button data-suggestion="${i}" data-action="accept" ${busy}>Accept…</button>
         <button data-suggestion="${i}" data-action="dismiss" ${busy}>Dismiss</button></div></div>`).join("")}

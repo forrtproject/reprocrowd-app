@@ -132,7 +132,7 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
   - **Deposit on Zenodo**: uploads the ZIP as a **draft** with a reserved DOI, listing your
     name and optional ORCID as creator metadata. The app does not authenticate the ORCID.
     Review the draft on Zenodo before publishing. Publishing registers the DOI and makes
-    the record public. The ZIP omits the original
+    the record public and permanent: a published record can't be deleted. The ZIP omits the original
     paper files. It can include an annotated PDF from an eligible licensed location. Check the full
     input list before sharing, including unused files and author code. Excluding inputs removes the
     files but can retain notes, names and hashes.

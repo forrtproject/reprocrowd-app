@@ -600,7 +600,7 @@ sequenceDiagram
   accounts and tokens; `sandbox` picks one per request (default `[zenodo] sandbox`).
 - **What is uploaded.** The shareable ZIP includes registered inputs by default, even unused ones.
   The only optional group is `inputs`. When the original-code source prohibits or restricts redistribution,
-  the service requires its exclusion. The upload copy lists omitted files and hashes in `excluded-files.json`.
+  the service requires its exclusion. When inputs are omitted, the upload copy lists those files and their hashes in `excluded-files.json`.
   Input notes may remain in the report and `inputs.json`.
 - **Metadata**: title "Computational reproduction of: …", creators from the request (or `[zenodo] creators`),
   `publication`/`report`, the configured license (`cc-by-4.0`), keywords incl. `ReproCrowd`, the paper's DOI
