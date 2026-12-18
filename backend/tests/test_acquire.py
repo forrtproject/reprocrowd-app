@@ -786,6 +786,12 @@ def test_detect_git_link_edges():
     assert [(l.url, bool(l.unsupported)) for l in acquire.detect(cut)] == [
         ("https://github.com/owner/repo/tree/main/(s1)/a.csv", True), ("https://github.com/owner/repo/tree/main/(s2)/b.csv", True),
         ("https://github.com/owner/repo/tree/(v1)", True), ("https://github.com/owner/repo/blob/[draft]/a.R", True)]
+    # other pages are the repository whatever follows; brackets stay balanced and the path is decoded
+    assert [(l.source, bool(l.unsupported)) for l in acquire.detect(
+        "https://github.com/owner/repo/wiki/Study_(1) https://github.com/owner/repo/tree/[v1] https://github.com/owner/repo/tree/main~a%20b")] == [
+        ("owner/repo", False), ("owner/repo/tree/[v1]", True), ("owner/repo/tree/main~a b", True)]
+    asset = acquire.detect("https://github.com/owner/repo/releases/download/v1/data(1).zip.")[0]
+    assert (asset.url, "release assets" in asset.unsupported) == ("https://github.com/owner/repo/releases/download/v1/data(1).zip", True)
 
 
 @respx.mock
