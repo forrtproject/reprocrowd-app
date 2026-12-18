@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -507,15 +508,22 @@ def run(argv: list[str], *, input: Any = None, timeout: float | None = None, che
     if input is not None:
         kwargs["stdin"] = subprocess.PIPE
     proc = popen(argv, **kwargs)
+    # Wait for the program itself, not for its pipes: a process it left behind keeps them open. Ending the Job Object ends
+    # that process and closes the pipes, so the output can then be read to the end.
+    got: dict[str, Any] = {}
+    reader = threading.Thread(target=lambda: got.update(zip(("out", "err"), proc.communicate(input))), daemon=True)
+    reader.start()
+    timed_out = False
     try:
-        try:
-            out, err = proc.communicate(input, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            kill_process_tree(proc, grace_s=0)
-            out, err = proc.communicate()
-            raise subprocess.TimeoutExpired(argv, timeout or 0, out, err) from None
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
     finally:
         kill_process_tree(proc, grace_s=0)
+        reader.join(30)
+    out, err = got.get("out"), got.get("err")
+    if timed_out:
+        raise subprocess.TimeoutExpired(argv, timeout or 0, out, err)
     if check and proc.returncode:
         raise subprocess.CalledProcessError(proc.returncode, argv, out, err)
     return subprocess.CompletedProcess(argv, proc.returncode, out, err)
