@@ -159,7 +159,7 @@ export class AutomationPanel {
         ${radio("review_targets", "Review targets first", "Stops after the targets so you can check and edit them in step 2; then resume here.")}
       </fieldset>
       <div class="auto-actions"><button id="auto-start" class="primary" ${off}>Start</button></div>
-      <p class="hint">It pauses whenever it needs you (missing inputs, set-up, review, consent to run). Interpretation, sharing and deposits stay manual.</p>
+      <p class="hint">Both modes can send paper text to your AI provider before you approve running code. Interpretation, sharing and deposits stay manual.</p>
     </div>`;
   }
 

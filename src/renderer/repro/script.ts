@@ -110,7 +110,7 @@ export class ScriptStep implements Step {
         const choice = await choose(
           "Files were edited",
           `<p>${esc(e.message)}</p>${files.length ? `<ul>${files.map((f) => `<li><code>${esc(f)}</code></li>`).join("")}</ul>` : ""}
-           <p><b>Keep</b> leaves the edited files as they are and regenerates everything else (e.g. after targets changed). <b>Overwrite</b> replaces them with the template's placeholders; the edited versions stay in the package's git history.</p>`,
+           <p><b>Keep</b> leaves the edited files as they are and regenerates everything else (e.g. after targets changed). <b>Overwrite</b> replaces them with the template's placeholders. Copy any edits you want to keep first. They may be lost.</p>`,
           [["cancel", "Cancel"], ["overwrite", "Overwrite", "danger"], ["keep", "Keep edited files", "primary"]],
         );
         if (choice !== "keep" && choice !== "overwrite") return;
