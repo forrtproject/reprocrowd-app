@@ -418,6 +418,8 @@ _SHA = re.compile(r"[0-9a-f]{40}")
 # can't end in "." or "/", so those are sentence punctuation (".../tree/v1.0." at the end of a sentence).
 _REST = r"(?:(/(?:-/)?)([A-Za-z0-9_.+@%/-]+))?"
 _HEX = re.compile(r"[0-9a-fA-F]{7,40}")
+# Characters a ref or path can hold that the link pattern doesn't read; a link going on with one is reported, not cut short
+_CUT = "~^([{$&="
 
 
 def _git_rev(host: str, segs: list[str]) -> tuple[str, str, str]:
@@ -459,16 +461,17 @@ def _git_links(host: str, text: str) -> list[tuple[str, str, str, str, str, str]
             continue
         segs = [unquote(s) for s in raw.split("/") if s]
         rev, tree, unsupported = _git_rev(host, segs)
-        # The link goes on with a character the pattern doesn't read (main~1, a folder named "(appendix)"): what was read
-        # would name another revision or a larger folder, so the link is reported instead of fetched. Sentence punctuation,
-        # closing brackets, queries and fragments end a link.
-        after = text[m.end():m.end() + 1]
-        if tree and not unsupported and after and not after.isspace() and after not in "?#.,;:!)]}>\"'*_`|":
-            rev, tree = "", "/".join(segs) + after  # (its own source: not the link it would be cut short to)
-            unsupported = f"the link goes on with {after!r}, which the app can't read"
         url = f"https://{host}/{owner}/{repo}" + (f"{m.group(3)}{raw}" if tree else "")
-        if unsupported and after:  # show the whole link, not what was read of it
-            url = f"https://{host}/{owner}/{repo}{m.group(3) or ''}{m.group(4) or ''}" + re.match(r"\S*", text[m.end():]).group(0)
+        # The link goes on with a character that can be part of a ref or path but that the pattern doesn't read (main~1, a
+        # folder "(appendix)", /tree/(v1)): what was read would name another revision or a larger folder (or the default
+        # branch), so the link is reported instead of fetched. Anything else (spaces, punctuation, quotes, tags) ends it.
+        if m.group(4) and (nxt := text[m.end():m.end() + 1]) and nxt in _CUT:
+            tail = re.match(r"\S*", text[m.end():]).group(0)
+            while tail and (tail[-1] in ".,;:!?\"'>]}*_`|" or (tail[-1] == ")" and tail.count(")") > tail.count("("))):
+                tail = tail[:-1]  # sentence punctuation and the closing bracket of [text](url)
+            rev, tree = "", unquote(m.group(4)) + tail  # its own source, not the link it would be cut short to
+            unsupported = f"the link goes on with {tail[0]!r}, which the app can't read"
+            url = f"https://{host}/{owner}/{repo}{m.group(3)}{m.group(4)}{tail}"
         found.append((owner, repo, rev, tree, unsupported, url))
     return found
 
@@ -515,7 +518,8 @@ def _resolve_tree(where: str, tree: str, refs: Callable[[str, set[str]], dict[st
                                                      "fetched, and the default branch was not fetched instead")
         return tree, "", shas[0]
     segs = tree.split("/")
-    if _SHA.fullmatch(segs[0]):
+    if _SHA.fullmatch(segs[0].lower()):  # commit ids are read in either case
+        segs[0] = segs[0].lower()
         sha = commit(segs[0])
         if not sha:
             raise ApiError(404, "acquire_not_found", f"{where} has no commit {segs[0]}; nothing was fetched")
@@ -524,9 +528,9 @@ def _resolve_tree(where: str, tree: str, refs: Callable[[str, set[str]], dict[st
     named = refs(segs[0], {ref for ref, _ in splits})
     found = [(kind, ref, sub, sha) for ref, sub in splits for kind, sha in named.get(ref, [])]
     candidates = [(ref, sub, sha) for _, ref, sub, sha in found]
-    if not candidates and re.fullmatch(r"[0-9a-f]{7,39}", segs[0]):  # an abbreviated commit id
-        if sha := commit(segs[0]):
-            candidates = [(segs[0], "/".join(segs[1:]), sha)]
+    if not candidates and re.fullmatch(r"[0-9a-fA-F]{7,39}", segs[0]):  # an abbreviated commit id
+        if sha := commit(segs[0].lower()):
+            candidates = [(segs[0].lower(), "/".join(segs[1:]), sha)]
     if not candidates:
         raise ApiError(404, "acquire_not_found", f"{where} has no branch, tag or commit named by {tree!r} (the link may be out of "
                                                  "date); nothing was fetched, and the default branch was not fetched instead")
