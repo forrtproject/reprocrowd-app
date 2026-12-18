@@ -11,7 +11,7 @@
 // database, the Zenodo choices from Settings, and [converters.docling] argv for the app's own Docling install unless
 // the user's part sets it).
 import { app } from "electron";
-import { ChildProcess, execFileSync, spawn } from "node:child_process";
+import { ChildProcess, execFile, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
@@ -62,25 +62,29 @@ export const userConfigFile = () => path.join(userData(), "backend.toml");
 const configFile = () => path.join(userData(), "backend", "config.toml");
 const pidFile = () => path.join(userData(), "backend", "pid");
 
+const run = (file: string, args: string[], timeout: number) =>
+  new Promise<string>((resolve, reject) =>
+    execFile(file, args, { encoding: "utf8", timeout, windowsHide: true }, (error, stdout) => (error ? reject(error) : resolve(stdout))));
+
 /** The command line of a process, where it can be read (Linux and Windows); undefined elsewhere or if it is gone. */
-function commandLine(pid: number): string | undefined {
+async function commandLine(pid: number): Promise<string | undefined> {
   if (process.platform === "linux") return fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").join(" ");
   if (process.platform !== "win32") return undefined;
   const script = `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`;
-  return execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", timeout: 10_000, windowsHide: true });
+  return run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], 10_000);
 }
 
 /** A backend a previous run left behind (the app was killed): stop it, if it is still that process. Only where the
  * command line can be checked (Linux, Windows), so an unrelated process that got the same pid is never touched. On Windows
  * the backend's Job Object then ends the jobs it started. */
-function stopStale() {
+async function stopStale() {
   try {
     const pid = Number(fs.readFileSync(pidFile(), "utf8").trim());
     fs.rmSync(pidFile(), { force: true });
     if (!pid) return;
-    const cmd = ` ${commandLine(pid) ?? ""} `;
+    const cmd = ` ${(await commandLine(pid)) ?? ""} `;
     if (cmd.includes("reprocrowd") && cmd.includes(" serve ")) {
-      if (process.platform === "win32") execFileSync("taskkill", ["/PID", String(pid), "/T", "/F"], { timeout: 15_000, windowsHide: true });
+      if (process.platform === "win32") await run("taskkill", ["/PID", String(pid), "/T", "/F"], 15_000);
       else process.kill(pid, "SIGTERM");
       remember(`(stopped a backend left over from an earlier run, pid ${pid})`);
     }
@@ -343,7 +347,8 @@ async function start(): Promise<Running> {
   const port = await freePort();
   if (cancelled()) throw new Cancelled("The backend was stopped while it was starting.");
   const token = crypto.randomBytes(24).toString("base64url");
-  stopStale();
+  await stopStale();
+  if (cancelled()) throw new Cancelled("The backend was stopped while it was starting.");
   writeConfig(port, token);
   const { argv, kind, env } = launch(host, port);
   const exe = which(argv[0]);

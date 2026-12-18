@@ -105,6 +105,8 @@ def _docling(pdf: Path, out: Path) -> None:
         finally:
             with _lock:
                 _running.discard(proc)
+            if os.name == "nt":
+                _kill(proc)  # closes its Job Object (and ends anything Docling left running)
         if proc.returncode != 0:
             if re.search(r"No such option:\s*--fail-on\b", stderr):  # the command line's option, unknown to an old Docling
                 raise ApiError(502, "conversion_failed", f"this Docling is too old: ReproCrowd needs Docling {DOCLING_MIN} or later",

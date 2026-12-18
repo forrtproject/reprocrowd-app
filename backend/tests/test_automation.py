@@ -8,7 +8,7 @@ from pathlib import Path
 from queue import Queue
 from threading import Event, Thread
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 from fastapi.testclient import TestClient
@@ -319,7 +319,7 @@ def test_windows_cancellation_terminates_tree_and_bounds_pipe_drain(client, tmp_
         llm.run(pkg, "targets", "fixture prompt", profile_name=None, template="default", instructions="", cancel=cancel)
     assert error.value.code == "llm_call_cancelled"
     spawn.assert_called_once()
-    kill.assert_called_with(proc, grace_s=1)
+    assert kill.call_args_list[0] == call(proc, grace_s=1)  # before the pipes are drained
     proc.communicate.assert_called_once_with(timeout=2)
     assert next(pkg.path("llm-calls").glob("*/stdout.txt")).read_text() == "partial result"
 
