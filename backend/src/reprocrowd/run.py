@@ -667,7 +667,7 @@ class _NoAnswer(Exception):
 
 
 @functools.lru_cache(maxsize=16)
-def _cached_python_info(argv: tuple[str, ...], stamp: int) -> tuple[str, tuple[str, ...]]:
+def _cached_python_info(argv: tuple[str, ...], stamp: tuple[int, int]) -> tuple[str, tuple[str, ...]]:
     code = "import json, sys; print(json.dumps([sys.executable, sys.prefix, sys.base_prefix]))"
     try:
         r = subprocess.run([*argv, "-I", "-S", "-c", code], capture_output=True, text=True, timeout=15,
@@ -675,14 +675,14 @@ def _cached_python_info(argv: tuple[str, ...], stamp: int) -> tuple[str, tuple[s
         data = json.loads(r.stdout) if r.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, ValueError):
         data = None
-    if not (isinstance(data, list) and data and all(isinstance(x, str) and x for x in data)):
+    if not (isinstance(data, list) and len(data) == 3 and all(isinstance(x, str) and x for x in data)):
         raise _NoAnswer  # not cached: a launcher that fails now (a licence not yet accepted, a busy machine) may work later
     return data[0], tuple(data[1:])
 
 
-def _python_info(argv: tuple[str, ...], stamp: int) -> tuple[str, tuple[str, ...]] | None:
+def _python_info(argv: tuple[str, ...], stamp: tuple[int, int]) -> tuple[str, tuple[str, ...]] | None:
     """(sys.executable, (sys.prefix, sys.base_prefix)) of the interpreter a launcher starts, asked outside any sandbox:
-    ``stamp`` (the launcher's mtime) drops the answer when the interpreter is replaced."""
+    ``stamp`` (the launcher's mtime and the current minute) drops the answer when the interpreter is replaced or retargeted."""
     try:
         info = _cached_python_info(argv, stamp)
         if not Path(info[0]).is_file():  # a shim retargeted, or the tools it pointed at removed: ask again
@@ -700,7 +700,8 @@ def python_runtime(argv: list[str]) -> tuple[list[str], list[Path]]:
         stamp = Path(argv[0]).stat().st_mtime_ns
     except OSError:
         return argv, []
-    info = _python_info(tuple(argv), stamp)
+    # The minute is part of the key: a launcher that retargets (pyenv global, xcode-select -s) keeps its own mtime.
+    info = _python_info(tuple(argv), (stamp, int(time.monotonic() // 60)))
     if info is None:
         return argv, []
     exe, prefixes = info

@@ -400,17 +400,18 @@ def test_a_failed_probe_is_not_remembered_and_home_is_never_granted(monkeypatch,
     exe = tmp_path / "bin/python3"
     exe.parent.mkdir()
     exe.write_text("")
-    answers = [SimpleNamespace(returncode=69, stdout=""),
+    answers = [SimpleNamespace(returncode=69, stdout=""), SimpleNamespace(returncode=0, stdout=json.dumps([str(exe)])),  # no prefixes
                SimpleNamespace(returncode=0, stdout=json.dumps([str(exe), str(tmp_path), str(Path.home().parent)]))]
     monkeypatch.setattr(run.subprocess, "run", lambda *a, **k: answers.pop(0))
     run._cached_python_info.cache_clear()
     assert run.python_runtime([str(launcher)]) == ([str(launcher)], [])
+    assert run.python_runtime([str(launcher)]) == ([str(launcher)], [])  # an answer without prefixes is no answer
     argv, paths = run.python_runtime([str(launcher)])
     # Windows keeps the launcher (a Store alias); the folder above home is never granted.
     assert argv == ([str(launcher)] if os.name == "nt" else [str(exe)]) and paths == [tmp_path] and not answers
     assert run.interpreter_first("/usr/bin", "python3") == "/usr/bin"  # a bare name never puts the working folder first
     exe.unlink()  # the interpreter it started is gone: asked again, not remembered
-    answers.append(SimpleNamespace(returncode=0, stdout=json.dumps([str(launcher), str(tmp_path)])))
+    answers.append(SimpleNamespace(returncode=0, stdout=json.dumps([str(launcher), str(tmp_path), str(tmp_path)])))
     run.python_runtime([str(launcher)])
     assert not answers
     run._cached_python_info.cache_clear()
