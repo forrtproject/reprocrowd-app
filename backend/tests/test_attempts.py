@@ -290,3 +290,20 @@ def test_bubblewrap_hides_single_files(tmp_path):
     argv = recreation.Access("linux_bwrap", [], [tmp_path / "inputs", secret]).wrap(["agent"])
     i = argv.index(str(secret))
     assert argv[i - 2:i + 1] == ["--ro-bind", "/dev/null", str(secret)]
+
+
+def test_a_package_reported_before_the_record_has_no_blinded_first_attempt(client, pkg):
+    root = package_with_targets(client, pkg)
+    (root / "outputs").mkdir(exist_ok=True)
+    (root / "outputs" / "results.json").write_text(json.dumps({"results": [{"id": "T001", "value": 2.31}]}))
+    (root / "report.html").write_text("<html>an older version's report</html>")
+    assert client.get(P(pkg) + "/comparison").is_success
+    assert not (root / "attempts.json").exists()  # viewing it changes nothing, so the older report stays current
+    rec = attempts(client, pkg)
+    assert rec["stage"] == "revision" and rec["record"] is None
+    job = wait(client, pkg, client.post(P(pkg) + "/jobs", json={"type": "codegen", "profile": "probe"}).json()["id"])
+    rec = attempts(client, pkg)
+    first, latest = rec["record"]["attempts"][0], rec["record"]["attempts"][-1]
+    assert first["frozen"] and first["blinding_status"] == "not_recorded" and not rec["record"]["recorded_from_start"]
+    assert latest["kind"] == "revision" and latest["agent_jobs"][0]["job"] == job["id"]
+    assert "comparisons were shown before this record began" in rec["summary"]["headline"]

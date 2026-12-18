@@ -411,7 +411,8 @@ def prepare(pkg: Package, boundary: recreation.Access, prompt: str, *, blind: bo
     mask = access.backend in ("macos_sandbox_exec", "linux_bwrap")
     hidden = access.hidden if mask else []
     root = pkg.root.resolve()
-    readable, not_scanned = _readable(pkg, hidden)
+    # Without a mask the original files are readable anyway: they are not searched (the attempt is "unverified").
+    readable, not_scanned = _readable(pkg, hidden) if mask else ([], ["the package's other files (no OS file mask)"])
     scanned = [FileDigest(path="prompt", sha256=_digest(prompt))]
     redactor = Redactor(view.redact.values)
     redactor(prompt)

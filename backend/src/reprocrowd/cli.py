@@ -1191,7 +1191,7 @@ def attempts_show(pkg: str, as_json: bool = typer.Option(False, "--json", help="
         typer.echo(f"  {b['number']}. {label} ({b['blinding_status']}): {counts}{why}")
     for c in s["changes"]:
         if c["change"] != "unchanged" or c["lost_in"]:
-            lost = ", ".join(str(n - 1) for n in c["lost_in"])
+            lost = ", ".join(str(n - 1) for n in c["lost_in"] if not (c["change"] == "lost" and n == c["changed_in"]))
             typer.echo(f"  {c['target']}: {c['first'] or '—'} → {c['latest'] or '—'} ({c['change']}"
                        f"{', revision ' + str(c['changed_in'] - 1) if c['changed_in'] else ''}"
                        f"{'; stopped matching in revision ' + lost if lost else ''})")

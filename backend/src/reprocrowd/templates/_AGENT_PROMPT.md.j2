@@ -31,7 +31,7 @@ Read first:
 
 Rebuild the analysis from the article and selected study inputs alone. Do not seek or use author scripts, including external copies.
 The app restricts access to study inputs for Track B jobs. Use only the files listed above.
-The saved AGENT_PROMPT.md is the default (the blinded first attempt, with execution allowed); jobs/<id>/stdin.txt records the prompt actually sent.
+The saved AGENT_PROMPT.md is the default ({{ "the blinded first attempt" if blind else "an informed revision" }}, with execution allowed); jobs/<id>/stdin.txt records the prompt actually sent.
 
 Rules:
 1. {{ tpl.agent_rule }}

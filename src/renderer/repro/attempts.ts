@@ -44,7 +44,7 @@ export function summaryHtml(s: AttemptsSummary | null | undefined): string {
   const moved = s.changes.filter((c) => c.change !== "unchanged" || c.lost_in.length);
   return `<p><b>${esc(s.headline)}</b></p>
     ${s.rationale_missing.length ? `<p class="hint warn-inline">No rationale recorded for revision ${s.rationale_missing.map((n) => n - 1).join(", ")}.</p>` : ""}
-    ${moved.length ? `<ul class="small">${moved.map((c) => `<li><code>${esc(c.target)}</code> ${esc(c.description)}: ${esc(c.first ?? "—")} → ${esc(c.latest ?? "—")} (${c.change === "lost" ? `<span class="warn-inline">${CHANGE.lost}</span>` : esc(CHANGE[c.change] ?? c.change)}${c.changed_in ? `, revision ${c.changed_in - 1}` : ""}${earlier(c).length ? `; <span class="warn-inline">${c.change === "unchanged" ? "stopped matching" : "also stopped matching"} in revision ${earlier(c).map((n) => n - 1).join(", ")}${c.change === "unchanged" ? ", matches again now" : ""}</span>` : ""})</li>`).join("")}</ul>` : ""}`;
+    ${moved.length ? `<ul class="small">${moved.map((c) => `<li><code>${esc(c.target)}</code> ${esc(c.description)}: ${esc(c.first ?? "—")} → ${esc(c.latest ?? "—")} (${c.change === "lost" ? `<span class="warn-inline">${CHANGE.lost}</span>` : esc(CHANGE[c.change] ?? c.change)}${c.changed_in ? `, revision ${c.changed_in - 1}` : ""}${earlier(c).length ? `; <span class="warn-inline">${c.change === "unchanged" ? "stopped matching" : "also stopped matching"} in revision ${earlier(c).map((n) => n - 1).join(", ")}${c.change === "unchanged" && c.latest === "match" ? ", matches again now" : ""}</span>` : ""})</li>`).join("")}</ul>` : ""}`;
 }
 
 /** Ask for a revision's rationale and the basis of its change. The latest revision gets it when it ran without one; otherwise

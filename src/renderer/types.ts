@@ -377,6 +377,7 @@ export interface AttemptBrief {
   rationale: string | null;
   changes: RevisionChange[];
   repeat_runs: number;
+  edited_outside_agent: boolean | null;
 }
 
 export interface TargetChange {

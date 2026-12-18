@@ -48,12 +48,21 @@ def _save(pkg: Package, f: AttemptsFile) -> None:
         pkg.write_json(m, "attempts", FILE, f, schema="attempts", meta=OtherMeta(kind="export", added_at=now()))
 
 
+def _shown_before(pkg: Package) -> bool:
+    """A comparison was written before this record began (a package reported with an older version)."""
+    return any(pkg.path(p).exists() for p in ("comparison.json", "report.html"))
+
+
 def _new_file(pkg: Package, ignore: str | None = None) -> AttemptsFile:
     """``recorded_from_start``: no code generation or run (other than ``ignore``, the job being recorded) and no comparison
-    written before this record began."""
+    written before this record began. After such a comparison the first attempt is already over: it starts frozen, unrecorded."""
     prior = [j for j in jobs.list_jobs(pkg) if j.type in ("codegen", "run") and j.id != ignore]
-    shown = any(pkg.path(p).exists() for p in ("comparison.json", "report.html"))
-    return AttemptsFile(recorded_from_start=not prior and not shown)
+    shown = _shown_before(pkg)
+    f = AttemptsFile(recorded_from_start=not prior and not shown)
+    if shown:
+        first = _attempt(f, "first")
+        first.frozen, first.frozen_at = True, now()
+    return f
 
 
 def _agent_jobs(a: Attempt) -> list[AgentJob]:
@@ -82,7 +91,9 @@ def _attempt(f: AttemptsFile, kind: Literal["first", "revision"]) -> Attempt:
 
 def stage(pkg: Package) -> Literal["first", "revision"]:
     f = load(pkg)
-    return "revision" if f and f.attempts and f.attempts[0].frozen else "first"
+    if f is None:
+        return "revision" if _shown_before(pkg) else "first"
+    return "revision" if f.attempts and f.attempts[0].frozen else "first"
 
 
 def _joining(f: AttemptsFile) -> Attempt:
@@ -344,8 +355,8 @@ def open_revision(pkg: Package, rationale: str | None, changes: list[RevisionCha
     if not applies(pkg):
         raise conflict("track_mismatch", "attempts are recorded for recreation packages")
     _check_changes(pkg, changes)
-    jobs.ensure_idle(pkg)
     with pkg.locked():
+        jobs.ensure_idle(pkg)
         f = load(pkg) or _new_file(pkg)
         if not f.attempts or not f.attempts[0].frozen:
             first = f.attempts[0] if f.attempts else _attempt(f, "first")
@@ -388,10 +399,13 @@ def _first_label(b: AttemptBrief) -> str:
     return BLINDING_LABELS[b.blinding_status] + ("; code edited outside the agent" if b.edited_outside_agent else "")
 
 
-_RUN_WORDS = {"run_failed": "the run failed", "outputs_invalid": "the outputs were invalid", "no_run": "not run"}
+_RUN_WORDS = {"run_failed": "the run failed", "outputs_invalid": "the outputs were invalid", "no_run": "not run",
+              "succeeded": "the results are not those of its run"}
 
 
 def _result_words(b: AttemptBrief) -> str:
+    if b.kind == "first" and b.frozen and b.run_status is None:
+        return "not recorded (comparisons were shown before this record began)"
     if b.matched is None:
         return f"no results ({_RUN_WORDS.get(b.run_status or 'no_run', 'not run')})"
     return f"{b.matched} of {b.total} matched"

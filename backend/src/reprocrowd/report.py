@@ -634,7 +634,7 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
     validation = validate_package(pkg, code_checks=code_checks)
     attempts_file = attempts.load(pkg) if v is None else None
     attempts_summary = attempts.summarize(pkg, attempts_file, {t.id: t.description for t in targets}) if attempts_file else None
-    first_jobs = attempts_file.attempts[0].agent_jobs if attempts_summary else []
+    first_jobs = [j for j in attempts_file.attempts[0].agent_jobs if j.status != "not_started"] if attempts_summary else []
     attempts_blinding = next((j.blinding for j in first_jobs if j.blinding.status == attempts_file.attempts[0].blinding_status),
                              first_jobs[-1].blinding if first_jobs else None)
     env = Environment(loader=PackageLoader("reprocrowd", "templates"), undefined=StrictUndefined, autoescape=True, trim_blocks=True, lstrip_blocks=True)
