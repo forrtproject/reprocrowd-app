@@ -164,8 +164,8 @@ export class Wizard {
     $("#route").innerHTML = this.steps
       .map((s, k) => {
         const st = this.states[k];
-        const label = `Step ${k + 1}, ${s.title}${st ? `: ${STATE_LABEL[st]}` : ""}${k === i ? " (current step)" : ""}`;
-        return `<button data-step="${k}" class="${k === i ? "on" : ""} ${st ? `st-${st}` : ""}" ${k === i ? `aria-current="step"` : ""} aria-label="${esc(label)}" title="${esc(label)}">${st ? `<span class="route-state" aria-hidden="true">${STATE_ICON[st]}</span>` : ""}${k + 1}. ${esc(s.title)}</button>`;
+        const label = `Step ${k + 1}, ${s.title}${st ? `: ${STATE_LABEL[st]}` : ""}`; // aria-current says which is the current one
+        return `<button data-step="${k}" class="${k === i ? "on" : ""} ${st ? `st-${st}` : ""}" ${k === i ? `aria-current="step"` : ""} aria-label="${esc(label)}" title="${esc(label)}${k === i ? " (current step)" : ""}">${st ? `<span class="route-state" aria-hidden="true">${STATE_ICON[st]}</span>` : ""}${k + 1}. ${esc(s.title)}</button>`;
       })
       .join(`<span class="route-sep" aria-hidden="true">›</span>`);
     const back = $<HTMLButtonElement>("#rp-back");

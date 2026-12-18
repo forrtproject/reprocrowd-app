@@ -457,6 +457,7 @@ export class CurationStep implements Step {
         await pkg.patch(`${P}/${encodeURIComponent(id)}`, patch);
         await this.refresh();
         // Redraw only for changes that alter the row's layout; otherwise keep focus on the next field.
+        if (el.dataset.act === "toggle") void this.w.refreshStates(); // the route counts the items in use
         if (el.dataset.act === "toggle" || el.dataset.f === "type") return this.w.draw();
         const now = this.find(id);
         if (now) {
