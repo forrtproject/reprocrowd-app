@@ -37,6 +37,18 @@ assert.throws(() => parseOptions('a|b|c|d|e|f|g|h|i'), /2 to 8 possible answers 
 // options must differ as the backend's answer_key compares them: ignoring case and runs of whitespace
 assert.throws(() => parseOptions('Favors  M1 | favors m1 | no difference'), /must differ.*"favors m1"/);
 assert.deepEqual(parseOptions('favors M1 | favors M10'), ['favors M1', 'favors M10']);
+
+// Reader view: the active card stays level with its passage; the cards before it stack upward, not pushing it down.
+{
+  const { cardTops } = await load('src/renderer/repro/aligned.ts');
+  const many = [0, 1, 2, 3].map(() => ({ anchor: 300, height: 50 })); // four comments on one sentence
+  assert.deepEqual(cardTops(many, 0), [300, 358, 416, 474]); // no active card: pushed down, as before
+  assert.deepEqual(cardTops(many, 0, 3), [126, 184, 242, 300]); // the last one active: level with its sentence
+  assert.deepEqual(cardTops(many, 0, 1), [242, 300, 358, 416]);
+  // too little room above: the stacked cards stop at the top and only then push the active card down
+  assert.deepEqual(cardTops([{ anchor: 10, height: 50 }, { anchor: 20, height: 50 }], 0, 1), [0, 58]);
+  console.log('Reader card layout passed.');
+}
 const { modelCompatible } = await load('src/renderer/api.ts');
 const claude = { cli: 'claude', id: 'claude/sonnet' };
 const open = { cli: 'opencode', id: 'vendor/model' };

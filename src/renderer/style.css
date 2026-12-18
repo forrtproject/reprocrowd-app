@@ -551,6 +551,7 @@ pre.port-review-code { padding-inline: 8px; max-height: 50vh; }
 }
 
 /* ---------- targets and analysis plan: the paper with the items aligned next to it ---------- */
+.cur-reader { --al-nav-top: 34px; }
 .cur-reader > .card-head { position: sticky; top: -10px; z-index: 4; background: var(--panel); padding: 8px 0 4px; margin-top: -8px; }
 .card-head .seg { margin-left: 8px; }
 .al-host { position: relative; margin-top: 6px; }
@@ -572,6 +573,12 @@ pre.port-review-code { padding-inline: 8px; max-height: 50vh; }
 .al-card-head { display: flex; gap: 6px; align-items: center; }
 .al-card-head button { padding: 0 7px; font-size: 12px; }
 .al-desc { margin: 3px 0 2px; line-height: 1.35; color: var(--ink); }
+.al-nav { position: sticky; top: var(--al-nav-top, 0px); z-index: 3; display: flex; align-items: center; gap: 6px; margin: 0 0 10px; padding: 4px 0; background: var(--panel); }
+.al-nav button { padding: 1px 9px; font-size: 12px; }
+.al-pos { flex: 1; text-align: center; }
+.al-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.al-card.current { border-color: var(--accent); border-left-width: 5px; box-shadow: 0 0 0 2px var(--accent-soft), var(--shadow); opacity: 1; z-index: 2; }
+.al-lines path.current { stroke: var(--accent); stroke-width: 2.5; }
 .al-unlinked { margin-bottom: 18px; display: flex; flex-direction: column; gap: 6px; }
 .al-unlinked h4 { margin: 0; font-size: 12.5px; color: var(--muted); font-weight: 600; }
 .al-text .sent, .al-text figure[data-hid] { cursor: pointer; border-radius: 3px; }
