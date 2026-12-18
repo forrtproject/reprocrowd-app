@@ -37,7 +37,8 @@ def _accept(pkg: Package, tmp: Path, filename: str, origin, name: str | None, ro
                           {"format": fmt.name if fmt else None, "problems": report.problems})
         digest = f"sha256:{sha256_file(tmp)}"
         with pkg.edit() as m:
-            if role is None and isinstance(origin, ConvertedOrigin) and (src := m.get(origin.source)) is not None:
+            if role is None and isinstance(origin, ConvertedOrigin) and (src := m.get(origin.source)) is not None \
+                    and src.reprocrowd.kind == "fulltext":
                 role = src.reprocrowd.document_role
             dup = next((r for r in m.by_kind("fulltext") if r.hash == digest), None)
             if dup:

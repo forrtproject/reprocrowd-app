@@ -522,7 +522,7 @@ def get_fulltext(pkg: Pkg, name: str):
 
 @api.patch("/packages/{pkg}/fulltexts/{name}", tags=["fulltexts"], response_model=Resource, summary="Say what a full text is",
            description="Sets `document_role` (article, supplement, codebook, preregistration, other; null clears it). Conversions of "
-                       "the full text are the same document and follow.", responses=errors("not_found"))
+                       "the full text that had its role follow; one given a role of its own keeps it.", responses=errors("not_found"))
 def patch_fulltext(pkg: Pkg, name: str, body: M.FulltextPatch):
     if "document_role" not in body.model_fields_set:
         return fulltexts.get(pkg, name)
