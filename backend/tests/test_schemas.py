@@ -71,3 +71,27 @@ def test_conditional_evidence_requirements_in_exports():
     assert not schema.is_valid(data)
     pdf.update(source_authors=["Author"])
     schema.validate(data)
+
+
+def test_inputs_that_could_never_be_used_are_refused_when_saved():
+    """#129: an absolute disclosure path, args for a fixed render command and a non-finite expected value."""
+    import pytest
+    from pydantic import ValidationError
+
+    from reprocrowd.schemas.curation import Target
+    from reprocrowd.schemas.original_code import EntrypointSpec, InputDisclosure
+
+    assert InputDisclosure(kind="private_data", path="data/raw.csv", detail="d").path == "data/raw.csv"
+    for path in ("/home/me/raw.csv", "~/raw.csv", "../raw.csv", "data/\x07raw.csv"):
+        with pytest.raises(ValidationError):
+            InputDisclosure(kind="private_data", path=path, detail="d")
+    assert EntrypointSpec(id="E01", path="inputs/a.py", runner="python_script", args=["x"]).args == ["x"]
+    for runner, path in (("quarto", "inputs/a.qmd"), ("jupyter", "inputs/a.ipynb")):
+        assert EntrypointSpec(id="E01", path=path, runner=runner).args == []
+        with pytest.raises(ValidationError, match="takes no args"):
+            EntrypointSpec(id="E01", path=path, runner=runner, args=["x"])
+    target = {"id": "T001", "type": "number", "description": "t", "unreferenced": True, "note": "n"}
+    assert Target.model_validate(target | {"expected": 2.5}).expected == 2.5
+    for value in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValidationError):
+            Target.model_validate(target | {"expected": value})

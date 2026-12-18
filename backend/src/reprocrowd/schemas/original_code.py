@@ -65,9 +65,14 @@ class SourceLicenseInfo(Model):
 
 class InputDisclosure(Model):
     kind: Literal["private_data", "redaction", "missing_input", "inaccessible_output", "shipped_intermediate"]
-    path: str | None = None
+    path: str | None = Field(default=None, description="relative to the authors' bundle; never absolute")
     columns: list[str] = Field(default_factory=list)
     detail: str
+
+    @field_validator("path")
+    @classmethod
+    def _path(cls, v: str | None) -> str | None:
+        return None if v is None else safe_relative(v)
 
 
 class SourceBundle(Model):
@@ -149,6 +154,8 @@ class EntrypointSpec(Model):
         suffixes = RUNNER_SUFFIXES[self.runner]
         if not self.path.lower().endswith(suffixes):
             raise ValueError(f"{self.id}: runner {self.runner} starts {', '.join(suffixes)} files, not {self.path!r}")
+        if self.args and self.runner in {"quarto", "jupyter"}:
+            raise ValueError(f"{self.id}: {self.runner} renders with a fixed command and takes no args")
         return self
 
     @model_validator(mode="after")
