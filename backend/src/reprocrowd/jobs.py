@@ -250,11 +250,7 @@ def _stop_status(key: str) -> JobStatus | None:
 
 
 def _spawn(argv: list[str], **kwargs) -> subprocess.Popen:
-    options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
-    proc = subprocess.Popen(argv, **kwargs, **options)
-    if os.name == "nt":
-        sandbox.assign_to_job_object(proc)
-    return proc
+    return sandbox.popen(argv, **kwargs)
 
 
 def _kill(proc: subprocess.Popen, grace: float = KILL_GRACE_S) -> None:

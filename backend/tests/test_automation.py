@@ -8,7 +8,7 @@ from pathlib import Path
 from queue import Queue
 from threading import Event, Thread
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 from fastapi.testclient import TestClient
@@ -300,32 +300,35 @@ def test_cancel_after_llm_exit_does_not_save_extracted_targets(client, tmp_path,
     assert runs(client, url, "targets") == []
 
 
-def test_windows_cancellation_terminates_tree_and_bounds_pipe_drain(client, tmp_path, monkeypatch):
+def test_windows_cancellation_terminates_tree_and_keeps_partial_output(client, tmp_path, monkeypatch):
     from reprocrowd.errors import ApiError
     from reprocrowd.package import Registry
 
     url = new_package(client, tmp_path)
     pkg = Registry().get(url.rsplit("/", 1)[-1])
     proc = Mock()
-    proc.communicate.side_effect = subprocess.TimeoutExpired("wrapper", 2, output=b"partial result")
-    processes = Mock(wraps=subprocess)
-    processes.Popen.return_value = proc
-    processes.TimeoutExpired = subprocess.TimeoutExpired
-    attach, kill = Mock(return_value=True), Mock()
+    spawn, kill = Mock(return_value=proc), Mock()
+    waits = []
+
+    def communicate(p, prompt, *, timeout, stop):  # waits for the CLI, not its pipes; a cancel ends the Job Object
+        waits.append((p, prompt, timeout))
+        assert stop()
+        raise llm.sandbox.Stopped("partial result", "")
+
     monkeypatch.setattr(llm, "os", SimpleNamespace(name="nt"))
-    monkeypatch.setattr(llm, "subprocess", processes)
-    monkeypatch.setattr(llm.sandbox, "assign_to_job_object", attach)
+    monkeypatch.setattr(llm.sandbox, "popen", spawn)  # creates the CLI suspended inside its Job Object
+    monkeypatch.setattr(llm.sandbox, "communicate", communicate)
     monkeypatch.setattr(llm.sandbox, "kill_process_tree", kill)
-    proc._reprocrowd_job = None
     cancel = Event()
     cancel.set()
 
     with pytest.raises(ApiError) as error:
         llm.run(pkg, "targets", "fixture prompt", profile_name=None, template="default", instructions="", cancel=cancel)
     assert error.value.code == "llm_call_cancelled"
-    attach.assert_called_once_with(proc)
-    kill.assert_called_once_with(proc, grace_s=1)
-    proc.communicate.assert_called_once_with(timeout=2)
+    spawn.assert_called_once()
+    assert waits[0][:2] == (proc, "fixture prompt")
+    assert kill.call_args_list == [call(proc, grace_s=1)]  # and its Job Object is closed
+    proc.communicate.assert_not_called()
     assert next(pkg.path("llm-calls").glob("*/stdout.txt")).read_text() == "partial result"
 
 

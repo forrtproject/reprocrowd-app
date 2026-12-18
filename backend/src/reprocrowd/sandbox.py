@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import signal
@@ -9,11 +10,15 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal
+from types import SimpleNamespace
+from typing import Any, Callable, Literal
+
+log = logging.getLogger(__name__)
 
 Backend = Literal["macos_sandbox_exec", "linux_bwrap", "none"]
 WINDOWS_DETAIL = (
@@ -322,11 +327,26 @@ def wrap_command(
     return argv, meta
 
 
-def assign_to_job_object(proc: subprocess.Popen) -> bool:
-    """Attach immediately after Popen on Windows. The handle is closed during cleanup."""
-    if os.name != "nt":
-        return False
+# ---------- Windows process containment ----------
+# Windows has no process groups that a signal reaches. A child is created suspended, put into its own Job Object that kills
+# every member when its handle closes, and only then resumed, so nothing it starts can run outside the job. The service puts
+# itself into such a job too (contain_service), so an abrupt end of the service (the Desktop app's kill) ends every child.
+# If Windows refuses a job, the child is not started. None of this confines what a child may read, write or reach on the
+# network.
 
+_CREATE_SUSPENDED = 0x00000004
+_KILL_ON_JOB_CLOSE = 0x2000
+_EXTENDED_LIMITS = 9
+_SNAPTHREAD = 0x00000004
+_THREAD_SUSPEND_RESUME = 0x0002
+_THREAD_QUERY_LIMITED_INFORMATION = 0x0800
+_ERROR_NO_MORE_FILES = 18
+_job_lock = threading.Lock()  # a Job Object handle is closed once, by whichever thread ends it first
+_service_job: int | None = None
+
+
+@lru_cache(maxsize=1)
+def _win32() -> Any:
     import ctypes
     from ctypes import wintypes
 
@@ -352,28 +372,279 @@ def assign_to_job_object(proc: subprocess.Popen) -> bool:
             ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t),
         ]
 
+    class ThreadEntry(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ThreadID", wintypes.DWORD),
+            ("th32OwnerProcessID", wintypes.DWORD), ("tpBasePri", wintypes.LONG), ("tpDeltaPri", wintypes.LONG),
+            ("dwFlags", wintypes.DWORD),
+        ]
+
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    H, B, D = wintypes.HANDLE, wintypes.BOOL, wintypes.DWORD
+    for name, args, res in (
+        ("CreateJobObjectW", [ctypes.c_void_p, wintypes.LPCWSTR], H),
+        ("SetInformationJobObject", [H, ctypes.c_int, ctypes.c_void_p, D], B),
+        ("AssignProcessToJobObject", [H, H], B),
+        ("TerminateJobObject", [H, wintypes.UINT], B),
+        ("CloseHandle", [H], B),
+        ("GetCurrentProcess", [], H),
+        ("OpenProcess", [D, B, D], H),  # the Windows tests check what survived
+        ("WaitForSingleObject", [H, D], D),
+        ("CreateToolhelp32Snapshot", [D, D], H),
+        ("Thread32First", [H, ctypes.POINTER(ThreadEntry)], B),
+        ("Thread32Next", [H, ctypes.POINTER(ThreadEntry)], B),
+        ("OpenThread", [D, B, D], H),
+        ("ResumeThread", [H], D),
+        ("GetProcessIdOfThread", [H], D),
+    ):
+        fn = getattr(k, name)
+        fn.argtypes, fn.restype = args, res
+    return SimpleNamespace(ctypes=ctypes, wintypes=wintypes, k=k, ExtendedLimits=ExtendedLimits, ThreadEntry=ThreadEntry)
+
+
+def _resume(pid: int) -> bool:
+    """Start a child created suspended, through the documented thread API: it has exactly one thread, still suspended once.
+    Anything else (no snapshot, more threads, a different suspend count) returns False and the caller ends the child."""
+    w = _win32()
+    snapshot = w.k.CreateToolhelp32Snapshot(_SNAPTHREAD, 0)
+    if not snapshot or snapshot == w.wintypes.HANDLE(-1).value:
+        log.warning("resume %s: CreateToolhelp32Snapshot failed (Windows error %s)", pid, w.ctypes.get_last_error())
+        return False
+    threads = []
+    try:
+        entry = w.ThreadEntry()
+        entry.dwSize = w.ctypes.sizeof(entry)
+        more = w.k.Thread32First(snapshot, w.ctypes.byref(entry))
+        while more:
+            if entry.th32OwnerProcessID == pid:
+                threads.append(entry.th32ThreadID)
+            more = w.k.Thread32Next(snapshot, w.ctypes.byref(entry))
+        ended = w.ctypes.get_last_error()
+    finally:
+        w.k.CloseHandle(snapshot)
+    if ended != _ERROR_NO_MORE_FILES or len(threads) != 1:
+        log.warning("resume %s: expected one suspended thread, found %d (Windows error %s)", pid, len(threads), ended)
+        return False
+    thread = w.k.OpenThread(_THREAD_SUSPEND_RESUME | _THREAD_QUERY_LIMITED_INFORMATION, False, threads[0])
+    if not thread:
+        log.warning("resume %s: OpenThread failed (Windows error %s)", pid, w.ctypes.get_last_error())
+        return False
+    try:
+        if w.k.GetProcessIdOfThread(thread) != pid:  # the thread id was reused by another process meanwhile
+            log.warning("resume %s: its thread now belongs to another process", pid)
+            return False
+        previous = w.k.ResumeThread(thread)
+        if previous != 1:
+            log.warning("resume %s: ResumeThread returned %s (Windows error %s)", pid, previous, w.ctypes.get_last_error())
+        return previous == 1
+    finally:
+        w.k.CloseHandle(thread)
+
+
+def _new_job() -> int | None:
+    w = _win32()
+    job = w.k.CreateJobObjectW(None, None)
+    if not job:
+        log.warning("CreateJobObjectW failed (Windows error %s)", w.ctypes.get_last_error())
+        return None
+    limits = w.ExtendedLimits()
+    limits.BasicLimitInformation.LimitFlags = _KILL_ON_JOB_CLOSE
+    if not w.k.SetInformationJobObject(job, _EXTENDED_LIMITS, w.ctypes.byref(limits), w.ctypes.sizeof(limits)):
+        log.warning("SetInformationJobObject failed (Windows error %s)", w.ctypes.get_last_error())
+        w.k.CloseHandle(job)
+        return None
+    return job
+
+
+def assign_to_job_object(proc: subprocess.Popen) -> bool:
+    """Put a Windows child into its own kill-on-close Job Object; False if Windows refused."""
+    if os.name != "nt":
+        return False
     if getattr(proc, "_reprocrowd_job", None):
         return True
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    create = kernel.CreateJobObjectW
-    create.argtypes, create.restype = [ctypes.c_void_p, wintypes.LPCWSTR], wintypes.HANDLE
-    configure = kernel.SetInformationJobObject
-    configure.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
-    configure.restype = wintypes.BOOL
-    assign = kernel.AssignProcessToJobObject
-    assign.argtypes, assign.restype = [wintypes.HANDLE, wintypes.HANDLE], wintypes.BOOL
-    close = kernel.CloseHandle
-    close.argtypes, close.restype = [wintypes.HANDLE], wintypes.BOOL
-    job = create(None, None)
-    if not job:
+    w = _win32()
+    job = _new_job()
+    if job is None:
         return False
-    limits = ExtendedLimits()
-    limits.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-    if not configure(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)) or not assign(job, int(proc._handle)):
-        close(job)
+    if not w.k.AssignProcessToJobObject(job, int(proc._handle)):
+        log.warning("AssignProcessToJobObject %s failed (Windows error %s)", proc.pid, w.ctypes.get_last_error())
+        w.k.CloseHandle(job)
         return False
-    proc._reprocrowd_job = (job, close)
+    proc._reprocrowd_job = job
+    proc._reprocrowd_contained = True
     return True
+
+
+class UncontainedProcessError(OSError):
+    """Windows: a child was not started because it couldn't be put, and kept, inside its own Job Object."""
+
+
+def popen(argv: list[str], **kwargs: Any) -> subprocess.Popen:
+    """Start a child that kill_process_tree can end together with everything it starts: in a new session on POSIX; on
+    Windows, created suspended and resumed only once it is inside its own kill-on-close Job Object. If Windows refuses the
+    job, the child is ended before it ran: once an intermediate process exits, its descendants can't be traced by parent."""
+    if os.name != "nt":
+        return subprocess.Popen(argv, start_new_session=True, **kwargs)
+    flags = kwargs.pop("creationflags", 0) | subprocess.CREATE_NEW_PROCESS_GROUP | _CREATE_SUSPENDED
+    proc = subprocess.Popen(argv, creationflags=flags, **kwargs)
+    contained, problem = False, "Windows refused a Job Object for it"
+    try:
+        if not assign_to_job_object(proc):
+            pass
+        elif _resume(proc.pid):
+            contained = True
+        else:
+            problem = "it could not be started safely inside its Job Object"
+    except Exception as e:  # an API missing or failing on this Windows: refuse this launch, never the service
+        log.warning("could not contain %s: %s", Path(argv[0]).name, e)
+        problem = f"Windows' process API failed ({type(e).__name__})"
+    finally:
+        if not contained:
+            try:
+                proc.kill()
+                proc.wait(timeout=10)
+            except Exception:
+                log.exception("could not end the uncontained child %s", proc.pid)
+            try:
+                kill_process_tree(proc, grace_s=0)  # closes the job, if there is one
+            except Exception:
+                log.exception("could not close the Job Object of %s", proc.pid)
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+    if not contained:
+        raise UncontainedProcessError(
+            f"{Path(argv[0]).name} was not started: {problem}, so ReproCrowd could not make sure that cancelling or quitting "
+            "ends everything it starts. The rest of ReproCrowd still works. This usually means security software or the "
+            "program that started ReproCrowd forbids nested Job Objects; start ReproCrowd from the Start menu, or report "
+            "the problem with Help > Backend log.")
+    return proc
+
+
+def run(argv: list[str], *, input: Any = None, timeout: float | None = None, check: bool = False,
+        capture_output: bool = False, **kwargs: Any) -> subprocess.CompletedProcess:
+    """subprocess.run for a program that may start others. On Windows it runs in its own Job Object through popen(), and
+    whatever it leaves running is ended with it, on success, timeout or error. Elsewhere it is plain subprocess.run."""
+    if os.name != "nt":
+        return subprocess.run(argv, input=input, timeout=timeout, check=check, capture_output=capture_output, **kwargs)
+    if capture_output:
+        if kwargs.get("stdout") is not None or kwargs.get("stderr") is not None:
+            raise ValueError("stdout and stderr arguments may not be used with capture_output.")  # as subprocess.run
+        kwargs["stdout"] = kwargs["stderr"] = subprocess.PIPE
+    if input is not None:
+        if kwargs.get("stdin") is not None:
+            raise ValueError("stdin and input arguments may not both be used.")
+        kwargs["stdin"] = subprocess.PIPE
+    proc = popen(argv, **kwargs)
+    try:
+        out, err = communicate(proc, input, timeout=timeout)
+    finally:
+        try:
+            kill_process_tree(proc, grace_s=0)
+        except ProcessTreeTerminationError:
+            raise  # the child may have survived: never hide that
+        except Exception:  # a slow exit after the job ended: communicate's own outcome is what the caller needs
+            log.exception("could not end the Job Object of %s", proc.pid)
+    if check and proc.returncode:
+        raise subprocess.CalledProcessError(proc.returncode, argv, out, err)
+    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+
+
+class Stopped(Exception):
+    """communicate() was asked to stop; ``output`` and ``stderr`` hold what the child wrote until then."""
+
+    def __init__(self, output: Any = None, stderr: Any = None):
+        super().__init__("stopped")
+        self.output, self.stderr = output, stderr
+
+
+def communicate(proc: subprocess.Popen, input: Any = None, *, timeout: float | None = None,
+                stop: Callable[[], bool] | None = None) -> tuple[Any, Any]:
+    """Windows, for a child started by popen(): wait for the child itself, not for its pipes, which a process it left behind
+    keeps open. When it exits, times out or ``stop()`` turns true, its Job Object is ended, which ends any such process and
+    closes the pipes, and the output is read to the end. Raises TimeoutExpired or Stopped (with the output so far)."""
+    got: dict[str, Any] = {}
+
+    def read() -> None:
+        try:
+            got["out"], got["err"] = proc.communicate(input)
+        except BaseException as e:  # raised to the caller below, once the child is ended
+            got["error"] = e
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    deadline = None if timeout is None else time.monotonic() + timeout
+    outcome = None
+    while outcome is None:
+        if stop is not None and stop():  # also before the first wait, as on POSIX
+            outcome = "stopped"
+            break
+        wait = 0.2  # short waits: a stop request or a failed reader is noticed soon
+        if deadline is not None:
+            wait = max(0.0, min(wait, deadline - time.monotonic()))
+        try:
+            proc.wait(timeout=wait if "error" not in got else 0)
+            outcome = "exited"
+        except subprocess.TimeoutExpired:
+            if stop is not None and stop():  # a cancel that came during the last wait is a cancel, not a timeout
+                outcome = "stopped"
+            elif "error" in got:  # the pipes failed: the child can't finish its exchange, so don't wait for it
+                outcome = "exited"
+            elif deadline is not None and time.monotonic() >= deadline:
+                outcome = "timeout"
+    survived = None
+    try:
+        kill_process_tree(proc, grace_s=0)
+    except ProcessTreeTerminationError as e:
+        survived = e  # the child may have survived: raised below, never hidden
+    except Exception:  # a slow exit after the job ended: the outcome stands; the reader still collects the output
+        log.exception("could not end the Job Object of %s", proc.pid)
+    reader.join(5 if survived else 30)  # bounded either way; the reader is a daemon thread
+    if survived is not None:
+        for stream in (proc.stdout, proc.stderr):  # let a reader blocked on pipes a survivor holds give up
+            try:
+                if stream is not None:
+                    stream.close()
+            except OSError:
+                pass
+        raise survived
+    if reader.is_alive():
+        log.warning("the output of %s could not be read to the end", proc.pid)
+    empty = "" if getattr(proc, "text_mode", False) or getattr(proc, "universal_newlines", False) else b""
+    out = got.get("out", empty if proc.stdout is not None else None)
+    err = got.get("err", empty if proc.stderr is not None else None)
+    if "error" in got:
+        if outcome == "exited":
+            raise got["error"]
+        log.warning("reading the output of %s failed: %s", proc.pid, got["error"])
+    if outcome == "timeout":
+        raise subprocess.TimeoutExpired(proc.args, timeout or 0, out, err)
+    if outcome == "stopped":
+        raise Stopped(out, err)
+    return out, err
+
+
+def contain_service() -> bool:
+    """Windows: put this process into a kill-on-close Job Object that it never closes. When the service ends, however it ends,
+    Windows closes the handle and ends every process the service started."""
+    global _service_job
+    if os.name != "nt" or _service_job is not None:
+        return _service_job is not None
+    try:
+        w = _win32()
+        job = _new_job()
+        if job is not None and w.k.AssignProcessToJobObject(job, w.k.GetCurrentProcess()):
+            _service_job = job
+            return True
+        if job is not None:
+            w.k.CloseHandle(job)
+    except Exception:  # the service still starts; every child it launches is contained on its own or refused
+        log.exception("could not set up the service's Job Object")
+    log.warning("the service is not in a Job Object; every child still gets its own, and one Windows won't contain isn't started")
+    return False
 
 
 def _processes() -> list[tuple[int, int, int]]:
@@ -399,14 +670,22 @@ def _send(target: int, sig: signal.Signals) -> bool:
 def kill_process_tree(proc: subprocess.Popen, grace_s: float = 5.0) -> None:
     """Reap the isolated process group even if its leader already exited."""
     if os.name == "nt":
-        job = getattr(proc, "_reprocrowd_job", None)
+        with _job_lock:
+            job = getattr(proc, "_reprocrowd_job", None)
+            proc._reprocrowd_job = None  # taken: no other thread can end or close this handle again
         if job:
-            handle, close = job
-            if not close(handle):
-                raise ProcessTreeTerminationError("Could not close the Windows Job Object.")
-            proc._reprocrowd_job = None
-        elif proc.poll() is None:
-            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, timeout=15)
+            w = _win32()
+            try:
+                if not w.k.TerminateJobObject(job, 1):
+                    log.warning("TerminateJobObject %s failed (Windows error %s)", proc.pid, w.ctypes.get_last_error())
+            finally:
+                if not w.k.CloseHandle(job):
+                    raise ProcessTreeTerminationError("Could not close the Windows Job Object.")
+        elif getattr(proc, "_reprocrowd_contained", False):
+            pass  # its Job Object was already ended by another thread
+        elif proc.poll() is None:  # not started by popen()
+            taskkill = Path(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe")
+            subprocess.run([str(taskkill), "/PID", str(proc.pid), "/T", "/F"], capture_output=True, timeout=15)
             if proc.poll() is None:
                 proc.kill()
         proc.wait(timeout=max(1.0, grace_s))

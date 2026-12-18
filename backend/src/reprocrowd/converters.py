@@ -15,8 +15,8 @@ from __future__ import annotations
 
 import os
 import re
+import logging
 import shutil
-import signal
 import subprocess
 import tempfile
 import threading
@@ -26,8 +26,11 @@ from typing import Callable
 
 import httpx
 
+from . import sandbox
 from .config import expand_argv, settings
 from .errors import ApiError
+
+log = logging.getLogger(__name__)
 
 # The oldest Docling whose command line (default docling_argv) the converter runs: --fail-on came in 2.142, and the
 # Docling JSON parser was tested with 2.156.
@@ -66,14 +69,11 @@ _lock = threading.Lock()
 
 
 def _kill(proc: subprocess.Popen) -> None:
-    """The process and what it started (its own process group; Windows has none)."""
+    """The process and what it started (its own process group; on Windows, its Job Object)."""
     try:
-        if hasattr(os, "killpg"):
-            os.killpg(proc.pid, signal.SIGKILL)
-        else:
-            proc.kill()
-    except (ProcessLookupError, PermissionError, OSError):
-        pass
+        sandbox.kill_process_tree(proc, grace_s=0)
+    except (sandbox.ProcessTreeTerminationError, subprocess.TimeoutExpired, OSError) as e:
+        log.warning("docling process %s: %s", proc.pid, e)
 
 
 def stop_all() -> None:
@@ -90,22 +90,30 @@ def _docling(pdf: Path, out: Path) -> None:
         argv = expand_argv(cfg.docling_argv, {"input": str(pdf), "outdir": tmp})
         argv = [shutil.which(argv[0]) or argv[0], *argv[1:]]  # docling.exe on Windows
         try:
-            proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
-                                    start_new_session=True,
-                                    env={k: v for k, v in os.environ.items() if not k.upper().startswith("REPROCROWD_")})  # not the backend's token file
+            proc = sandbox.popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                                 env={k: v for k, v in os.environ.items() if not k.upper().startswith("REPROCROWD_")})  # not the backend's token file
         except OSError as e:
             raise ApiError(502, "conversion_failed", f"could not start docling: {e}", {"argv": argv})
         with _lock:
             _running.add(proc)
         try:
-            stdout, stderr = proc.communicate(timeout=cfg.docling_timeout_s)
+            if os.name == "nt":  # waits for Docling itself, not for pipes a helper it left behind holds open
+                stdout, stderr = sandbox.communicate(proc, timeout=cfg.docling_timeout_s)
+            else:
+                stdout, stderr = proc.communicate(timeout=cfg.docling_timeout_s)
         except subprocess.TimeoutExpired:
             _kill(proc)
-            proc.communicate()
+            if os.name != "nt":
+                try:
+                    proc.communicate(timeout=30)
+                except subprocess.TimeoutExpired:
+                    log.warning("docling process %s: output not closed after it was ended", proc.pid)
             raise ApiError(504, "conversion_timeout", f"docling exceeded {cfg.docling_timeout_s} s")
         finally:
             with _lock:
                 _running.discard(proc)
+            if os.name == "nt":
+                _kill(proc)  # closes its Job Object (and ends anything Docling left running)
         if proc.returncode != 0:
             if re.search(r"No such option:\s*--fail-on\b", stderr):  # the command line's option, unknown to an old Docling
                 raise ApiError(502, "conversion_failed", f"this Docling is too old: ReproCrowd needs Docling {DOCLING_MIN} or later",
