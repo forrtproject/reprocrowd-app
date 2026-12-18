@@ -94,7 +94,7 @@ class Installer:
         if "-e" in argv:
             assert argv[1:3] == ["--vanilla", "-e"] and env["R_PROFILE_USER"] != os.environ.get("R_PROFILE_USER")
             if argv[3] == deps._R_STATE:
-                return 0, "".join(f"\nRC-VERSION\t{n}\t{self.have['r'][n]}" for n in argv[4:] if n in self.have["r"]) + "\n"
+                return 0, "".join(f"\nRC-VERSION\t{n}\t{self.have['r'][n]}\t/site/R" for n in argv[4:] if n in self.have["r"]) + "\n"
             if argv[3] == deps._R_INSTALL_SOURCES:
                 assert argv[4] == "https://cloud.r-project.org"
                 assert argv[6] == "https://R-Forge.R-project.org"
@@ -254,6 +254,24 @@ def test_names_from_author_code_are_checked_too(client, install, pkg_a, monkeypa
     res = install(i, from_discovery=True)["result"]
     assert res["installed"]["r"] == {"car": "2.0"} and [(u["package"], u["reason"]) for u in res["unavailable"]] == [("--bad", "not a valid package name")]
     assert not any("--bad" in argv for argv, _ in i.calls)
+
+
+def test_already_installed_global_packages_name_their_library(install, pkg_a):
+    """#130: nothing to install still says where the R packages are."""
+    res = install(Installer(have=["lme4"]), r=["lme4"], scope="global")["result"]
+    assert (res["r_lib_path"], res["already_installed"]["r"], res["installed"]["r"]) == ("/site/R", ["lme4"], {})
+
+
+def test_discovery_without_a_runtime_lists_its_packages_as_unavailable(client, install, pkg_a, tmp_path, monkeypatch):
+    """#130: without R nothing can tell which R packages are missing; say so, and still install the Python ones."""
+    add_inputs(client, pkg_a, tmp_path, {"a.R": "library(car)\n", "b.py": "import sklearn\n"})
+    monkeypatch.setattr(discovery, "LocalProbe", lambda libs=None: FakeProbe(missing=("Rscript",)))
+    i = Installer(cran=["car"], pypi=["scikit-learn"])
+    job = install(i, from_discovery=True)
+    assert job["status"] == "succeeded" and job["result"]["installed"] == {"r": {}, "python": {"scikit-learn": "3.0"}}
+    assert [(u["language"], u["package"]) for u in job["result"]["unavailable"]] == [("r", "car")]
+    assert "Rscript isn't installed" in job["result"]["unavailable"][0]["reason"]
+    assert not any("--vanilla" in argv for argv, _ in i.calls)
 
 
 def test_nothing_missing(client, install, pkg_a):

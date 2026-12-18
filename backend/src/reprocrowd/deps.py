@@ -185,7 +185,7 @@ Runner = Callable[[list[str], dict[str, str]], tuple[int, str]]
 _R_STATE = """
 for (p in commandArgs(TRUE)) {
   d <- suppressWarnings(utils::packageDescription(p))
-  if (is.list(d)) cat("\\nRC-VERSION", p, d$Version, sep = "\\t")
+  if (is.list(d)) cat("\\nRC-VERSION", p, d$Version, dirname(find.package(p)), sep = "\\t")
 }
 cat("\\n")
 """
@@ -380,11 +380,15 @@ class Report:
 
 def install_r(program: list[str], names: list[str], lib: Path | None, env: dict[str, str], run: Runner, report: Report,
               reserved: set[str]) -> None:
+    found: dict[str, str] = {}  # package → the library it is in
+
     def state() -> dict[str, str]:
         code, out = run([*program, "--vanilla", "-e", _R_STATE, *names], env)
         if code:
             raise InstallerFailed("R can't be started")
-        return {p: v for p, v in (x for x in _lines(out, "RC-VERSION") if len(x) == 2)}
+        rows = [x for x in _lines(out, "RC-VERSION") if len(x) in (2, 3)]
+        found.update({x[0]: x[2] for x in rows if len(x) == 3})
+        return {x[0]: x[1] for x in rows}
 
     if lib:
         report.libs["r"] = str(lib)
@@ -392,6 +396,8 @@ def install_r(program: list[str], names: list[str], lib: Path | None, env: dict[
     report.already["r"] = [n for n in names if n in before]
     wanted = [n for n in names if n not in before]
     if not wanted:
+        # Nothing to install: the library is where the packages already are (the first one's, if they are spread out).
+        report.libs["r"] = report.libs["r"] or next((found[n] for n in names if n in found), None)
         return
     code, out = run([*program, "--vanilla", "-e", _R_INSTALL, R_REPOSITORY, str(lib or ""), ",".join(sorted(reserved)), *wanted], env)
     report.libs["r"] = next((x[0] for x in _lines(out, "RC-LIB") if x), report.libs["r"])
@@ -497,10 +503,17 @@ def install_python(program: list[str], specs: list[str], lib: Path | None, env: 
 
 
 def _discovered(pkg: Package, report: Report) -> dict[str, list[str]]:
-    """The missing packages a scan of the inputs names. Their names come from the authors' code, so they are checked as well."""
-    missing = discovery.discover(pkg).missing_libraries
+    """The missing packages a scan of the inputs names. Their names come from the authors' code, so they are checked as well.
+    Without the language's runtime nothing can say which are missing: each is listed as unavailable, with the reason."""
+    found = discovery.discover(pkg)
+    missing = found.missing_libraries
+    available = {r.name for r in found.runtimes if r.available}
     out: dict[str, list[str]] = {"r": [], "python": []}
-    for lang in out:
+    for lang, program in (("r", "Rscript"), ("python", "python3")):
+        if program not in available:
+            for n in found.detected_libraries.get(lang, []):
+                report.missing(lang, n, f"{program} isn't installed, or ReproCrowd can't find it")
+            continue
         for n in missing.get(lang, []):
             n = lint._PY_IMPORT_TO_DIST.get(n, lint._PY_IMPORT_TO_DIST.get(n.lower(), n)) if lang == "python" else n
             try:
