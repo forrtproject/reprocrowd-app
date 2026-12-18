@@ -108,6 +108,12 @@ class ResultsSchema(Model):
     origins: list[ItemOrigin] | None = Field(default=None, description="where each result came from, in the order of results; null: not "
                                                                         "recorded (every origin unknown)")
 
+    @model_validator(mode="after")
+    def _one_origin_per_result(self):
+        if self.origins is not None and [o.id for o in self.origins] != [t.id for t in self.results]:
+            raise ValueError("origins must name the results, one each, in their order")
+        return self
+
     @model_serializer(mode="wrap")
     def _omit_empty(self, handler):
         data = handler(self)  # files written by the script step keep their format
@@ -138,6 +144,13 @@ class AnalysisPlan(Model):
     producer: Producer | None = Field(default=None, description="the tool that wrote the plan; null: not recorded")
     origins: list[ItemOrigin] | None = Field(default=None, description="where each action step came from (load steps and the results "
                                                                         "step are generated); null: not recorded (every origin unknown)")
+
+    @model_validator(mode="after")
+    def _one_origin_per_action(self):
+        actions = [s.id for s in self.steps if s.kind not in ("load", "results")]
+        if self.origins is not None and [o.id for o in self.origins] != actions:
+            raise ValueError("origins must name the action steps, one each, in their order")
+        return self
 
 
 OutputValue = StrictFloat | StrictInt | str | None
