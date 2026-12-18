@@ -14,6 +14,7 @@ from .document import Document, DocumentDraft
 from .exports import AnalysisPlan, ExcludedFiles, InputsList, LicenseMap, ReproducedOutput, ResultsSchema
 from .comparison import Comparison
 from .evidence import ExecutionEvidence
+from .badges import OtherTrack
 from .descriptive import Descriptive, DescriptiveLlmOutput
 from .interpretation import Interpretation, InterpretationLlmOutput
 from .jobs import Job
@@ -51,6 +52,7 @@ SCHEMAS: dict[str, tuple[type[BaseModel], str]] = {
     "interpretation-llm-output": (InterpretationLlmOutput, "output of the interpretive-reporting prompt"),
     "descriptive": (Descriptive, "descriptive.json (opt-in Track A descriptive reproducibility check)"),
     "descriptive-llm-output": (DescriptiveLlmOutput, "output of the descriptive-reproducibility prompt"),
+    "other-track": (OtherTrack, "other_track.json (written with the report of a package in a paper folder: the other track's badges)"),
 }
 
 

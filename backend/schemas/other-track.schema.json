@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/other-track.schema.json",
+  "title": "OtherTrack (other_track.json (written with the report of a package in a paper folder: the other track's badges))",
+  "$defs": {
+    "Badge": {
+      "additionalProperties": false,
+      "description": "One check's badge. The award rules are provisional (see docs/contracts.md); a badge is never a certificate.",
+      "properties": {
+        "kind": {
+          "description": "computational: the authors' code reproduces the paper's results; descriptive: the paper describes what the code does (advisory, machine-assessed); recreation: an analysis rebuilt from the paper reproduces them",
+          "enum": [
+            "computational",
+            "descriptive",
+            "recreation"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "level": {
+          "enum": [
+            "earned",
+            "partial",
+            "not_earned",
+            "not_assessed"
+          ],
+          "title": "Level",
+          "type": "string"
+        },
+        "line": {
+          "description": "one sentence on what earned this level",
+          "title": "Line",
+          "type": "string"
+        },
+        "machine": {
+          "description": "rests on an AI model's work that no person has reviewed",
+          "title": "Machine",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind",
+        "level",
+        "line",
+        "machine"
+      ],
+      "title": "Badge",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "other_track.json: the other track's package of the same paper (from paper.json in the parent folder) and its badges,\nas they stood when this package's report was written. Absent when the package is not in a paper folder with another track.",
+  "properties": {
+    "schema_version": {
+      "const": "1",
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "package_id": {
+      "title": "Package Id",
+      "type": "string"
+    },
+    "track": {
+      "enum": [
+        "original_code",
+        "recreation"
+      ],
+      "title": "Track",
+      "type": "string"
+    },
+    "folder": {
+      "description": "its sub-folder in the paper folder (one path component)",
+      "title": "Folder",
+      "type": "string"
+    },
+    "taken_at": {
+      "format": "date-time",
+      "title": "Taken At",
+      "type": "string"
+    },
+    "current": {
+      "description": "its recorded result was current then (the checks archiving makes passed)",
+      "title": "Current",
+      "type": "boolean"
+    },
+    "stale_reason": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Stale Reason"
+    },
+    "badges": {
+      "description": "original_code: computational and descriptive; recreation: recreation. Not assessed while the result is not current",
+      "items": {
+        "$ref": "#/$defs/Badge"
+      },
+      "title": "Badges",
+      "type": "array"
+    }
+  },
+  "required": [
+    "package_id",
+    "track",
+    "folder",
+    "taken_at",
+    "current",
+    "badges"
+  ],
+  "type": "object"
+}

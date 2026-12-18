@@ -237,3 +237,18 @@ td.n{white-space:normal;max-width:11rem}
 .scope-line{font:.9rem/1.45 var(--sans);margin:.3rem 0 .7rem}
 .left-out li{margin:.35rem 0}
 #what-was-not-checked li .why{display:block;color:var(--muted);font-size:.85em}
+
+/* the three checks as badges: the summary, and the badge that heads each check's section */
+.checks{list-style:none;padding:0;margin:0 0 .9rem;display:grid;gap:.9rem}
+.check{display:grid;grid-template-columns:4.5rem minmax(0,1fr);gap:1rem;align-items:center}
+.badge svg{width:4.5rem;height:auto;display:block}
+.check p{margin:0}
+.check-name{font:600 1rem/1.35 var(--sans)}.check-name a{color:inherit}
+.check-line{font-size:.98rem;line-height:1.45;margin:.15rem 0 0}
+.check .from,.check-stub .from{display:block;font:.8rem/1.4 var(--sans);color:var(--faint);margin-top:.2rem}
+.level{font:600 .78rem/1 var(--sans);letter-spacing:.04em;text-transform:uppercase}
+.lv-earned{color:var(--ok)}.lv-partial{color:var(--warn)}.lv-not_earned{color:var(--bad)}.lv-not_assessed{color:var(--na)}
+.check-head{display:flex;gap:1rem;align-items:center;margin:-.2rem 0 1rem}
+.check-head .badge svg{width:3.6rem}.check-head p{margin:0}
+.check-stub .check-line{margin:.2rem 0 0}
+@media print{.badge svg{width:3.2rem}}
