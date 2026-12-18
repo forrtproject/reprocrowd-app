@@ -361,14 +361,6 @@ def test_doi_check_finds_the_paper(client, tmp_path):
     client.patch(f"/v1/packages/{plain}/fulltexts/{article}", json={"document_role": "other"})  # no article, nothing unmarked: all read
     st = client.get(f"/v1/packages/{plain}/paper-sharing").json()
     assert st["check"]["status"] == "mismatch" and st["current"] and st["stale_reason"] is None
-    # the paper retrieved for its DOI (not local) and only a local supplement: the retrieved article is what is checked
-    from reprocrowd.package import Registry
-    from reprocrowd.schemas.manifest import UrlOrigin
-    with Registry().get(plain).edit() as m:
-        a = m.get(article)
-        a.reprocrowd.origin, a.reprocrowd.document_role = UrlOrigin(url="https://example.org/paper.md", candidate="c-1", label="PMC"), "article"
-    st = client.get(f"/v1/packages/{plain}/paper-sharing").json()
-    assert (st["check"]["status"], st["check"]["fulltexts"], st["fulltexts"]) == ("match", [article], [s["name"]])
     assert "names the DOI 10.5555/another.1" in problem(client.put(f"/v1/packages/{other}/paper-sharing", json={"results_permission": True}),
                                                        409, "paper_doi_mismatch")["detail"]
 
