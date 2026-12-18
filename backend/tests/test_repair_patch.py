@@ -125,7 +125,8 @@ def test_tampered_paths_are_refused(tmp_path, bad):
         apply_patch.replay(patch, [tmp_path])
 
 
-@pytest.mark.parametrize("damage", [[], None, "edits", {"status": "none"}])
+@pytest.mark.parametrize("damage", [[], None, "edits", {"status": "none"}, {"policy": apply_patch.POLICY, "status": "none"},
+                                    {"policy": apply_patch.POLICY, "status": "none", "files": None}])
 def test_a_damaged_patch_is_refused_without_a_traceback(tmp_path, capsys, damage):
     patch, _ = record(tmp_path)
     if damage == "edits":

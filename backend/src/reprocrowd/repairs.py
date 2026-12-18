@@ -599,6 +599,7 @@ def patch_record(pkg: Package) -> RepairPatchRecord:
     except ApiError as e:
         raise _unavailable(e.message, "Review the repairs again (approve or reject them) and run the code again.")
     resources = {r.path: r for r in used_inputs(pkg.load())}
+    code = {r.path for r in resources.values() if getattr(r.reprocrowd, "role", None) == "code"} | {p.target_file for p in approved}
     redistributable = bool(b and b.license_info.redistribution_allowed == "yes")
     files = []
     for path in sorted({p.target_file for p in approved}):
@@ -606,7 +607,7 @@ def patch_record(pkg: Package) -> RepairPatchRecord:
         patches = [p for p in approved if p.target_file == path]
         line_edits = [e for p in patches for e in p.edits]
         encoding, edits = byte_edits(data, line_edits)
-        others = [pkg.path(t).read_bytes() for t in sorted({p.target_file for p in approved} - {path})]
+        others = [pkg.path(r).read_bytes() for r in sorted(code - {path})]  # every author code file the run used
         if quoted_lines(data, edits, line_edits, others) and not redistributable:
             raise _unavailable(f"a repair of {path} ({', '.join(p.id for p in patches)}) inserts a whole line of the original, which the "
                                "patch would publish although the source's licence doesn't allow redistributing it",

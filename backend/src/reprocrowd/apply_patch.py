@@ -195,7 +195,7 @@ def main(argv: list[str] | None = None) -> int:
         patch = json.loads(args.patch.read_bytes())
         if not isinstance(patch, dict):
             raise PatchError(f"not a {POLICY} patch")
-        if patch.get("status") == "none" and patch.get("policy") == POLICY and not patch.get("files"):
+        if patch.get("status") == "none" and patch.get("policy") == POLICY and patch.get("files") == []:
             print("No repairs: the run executed the authors' files unchanged; there is nothing to apply.")
             return 0
         results = replay(patch, args.source or [here.parent])
