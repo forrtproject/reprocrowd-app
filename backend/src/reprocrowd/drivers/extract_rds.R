@@ -10,9 +10,11 @@ plain <- function(x) {
   if (isS4(x) || !typeof(x) %in% c("NULL", "list", "logical", "integer", "double", "character"))
     reject("invalid_artifact", "RDS contains an unsupported R object.")
   classes <- attr(x, "class", exact = TRUE)
-  if (is.integer(x) && is.character(classes) && "factor" %in% classes) {
+  if (typeof(x) == "integer" && is.character(classes) && "factor" %in% classes) {  # is.integer() is FALSE for a factor
     levels <- attr(x, "levels", exact = TRUE)
     if (!is.character(levels)) reject("invalid_artifact", "RDS contains a malformed factor.")
+    # A class or other attribute on the labels would change what indexing them does.
+    attributes(levels) <- NULL
     codes <- x
     attributes(codes) <- NULL
     if (any(!is.na(codes) & (codes < 1L | codes > length(levels))))
@@ -163,10 +165,26 @@ encode <- function(x) {
   paste0("{", paste0(keys, ":", entries, collapse = ","), "}")
 }
 
+# A small compressed file can expand without limit. Count the serialized bytes before
+# unserializing; gzfile() reads gzip, bzip2, xz and uncompressed files alike.
+MAX_SERIALIZED <- 256 * 1024 * 1024
+check_size <- function(file) {
+  con <- gzfile(file, "rb")
+  on.exit(close(con))
+  total <- 0
+  repeat {
+    chunk <- readBin(con, "raw", 8 * 1024 * 1024)
+    if (!length(chunk)) break
+    total <- total + length(chunk)
+    if (total > MAX_SERIALIZED) reject("artifact_too_large", "RDS expands beyond 256 MiB.")
+  }
+}
+
 result <- tryCatch({
   path <- jsonlite::fromJSON(args[[2L]], simplifyVector = FALSE)
   if (!is.list(path) || !is.null(names(path)))
     reject("invalid_selector", "RDS selector must be a path array.")
+  check_size(args[[1L]])
   object <- readRDS(args[[1L]])
   for (step in path) object <- element(object, step)
   emit(object)

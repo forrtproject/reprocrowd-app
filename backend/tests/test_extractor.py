@@ -144,7 +144,9 @@ frame <- data.frame(estimate=c(1.2345678901234567, 2), n=c(3L, 4L), row.names=c(
 mat <- matrix(c(1,2,3,4), nrow=2, dimnames=list(c("r1","r2"), c("A","B")))
 object <- list(estimate=1.2345678901234567, frame=frame, matrix=mat,
                vector=c(5,NA_real_,6), formula=a~b, closure=function() NULL,
-               hostile=structure(list(safe=42), class="test_extractor_dispatch"))
+               hostile=structure(list(safe=42), class="test_extractor_dispatch"),
+               labels=factor(c("b", "a")))
+attr(object$labels, "levels") <- structure(c("a", "b"), class="test_extractor_dispatch")
 saveRDS(object, commandArgs(TRUE)[[1]])
 """
     result = subprocess.run([rscript, "--vanilla", "-e", source, str(artifact)],
@@ -171,13 +173,16 @@ def test_rds_exact_scalar_vector_data_frame_and_matrix(rds_artifact):
     assert get({"key": "matrix"}).table == [["", "A", "B"], ["r1", 1, 3], ["r2", 2, 4]]
 
 
-def test_rds_does_not_dispatch_class_methods(rds_artifact, tmp_path):
+@pytest.mark.parametrize(("selector", "expected"), [('[{"key":"hostile"},{"key":"safe"}]', '{"value":42}'),
+                                                     ('[{"key":"labels"}]', '{"value":["b","a"]}')])
+def test_rds_does_not_dispatch_class_methods(rds_artifact, tmp_path, selector, expected):
     # Load deliberate methods into the same R interpreter as the extractor.
     # Their invocation would produce a different value and a visible side effect.
+    # A factor's labels carry a class too (#129): indexing them must not dispatch either.
     script = tmp_path / "check-dispatch.R"
     output = tmp_path / "out.json"
+    (tmp_path / "spec.json").write_text(selector)
     selector = tmp_path / "spec.json"
-    selector.write_text('[{"key":"hostile"},{"key":"safe"}]')
     from reprocrowd.drivers import driver_path
 
     script.write_text("""
@@ -191,9 +196,23 @@ source(Sys.getenv("TEST_RDS_DRIVER"))
         capture_output=True, text=True, timeout=15,
     )
     assert result.returncode == 0, result.stderr
-    assert output.read_text().strip() == '{"value":42}'
-    actual = lookup(rds_artifact.parent, rds_artifact.name, "rds_path", path=[{"key": "hostile"}, {"key": "safe"}])
-    assert actual.ok and actual.value == 42
+    assert output.read_text().strip() == expected
+
+
+def test_rds_labels_of_a_factor_lose_their_class(rds_artifact):
+    actual = lookup(rds_artifact.parent, rds_artifact.name, "rds_path", path=[{"key": "labels"}])
+    assert actual.ok and actual.value == ["b", "a"], actual.error_detail
+
+
+def test_rds_that_expands_beyond_the_limit_is_refused(rds_artifact):
+    import gzip
+
+    # 300 MiB of zeros compress to a few hundred KiB: the size check runs before anything is unserialized.
+    with gzip.open(rds_artifact.parent / "bomb.rds", "wb", compresslevel=1) as f:
+        block = bytes(16 * 1024 * 1024)
+        for _ in range(300 // 16 + 1):
+            f.write(block)
+    assert lookup(rds_artifact.parent, "bomb.rds", "rds_path", path=[]).error_code == "artifact_too_large"
 
 
 def test_rds_refuses_unconfined(tmp_path, monkeypatch):
