@@ -431,6 +431,8 @@ _REST = r"(?:(/(?:-/)?)([A-Za-z0-9_.+@%/-]+))?"
 _HEX = re.compile(r"[0-9a-fA-F]{7,40}")
 # Characters a ref or path can hold that the link pattern doesn't read; a link going on with one is reported, not cut short
 _CUT = "~^([{$&="
+# The views after <owner>/<repo>/ that name a revision or file (others, such as issues and the wiki, are the repository)
+_REV_VIEWS = ("tree", "blob", "raw", "commits", "src", "commit", "releases", "tags")
 
 
 def _git_rev(host: str, segs: list[str]) -> tuple[str, str, str]:
@@ -476,12 +478,12 @@ def _git_links(host: str, text: str) -> list[tuple[str, str, str, str, str, str]
         # The link goes on with a character that can be part of a ref or path but that the pattern doesn't read (main~1, a
         # folder "(appendix)", /tree/(v1)): what was read would name another revision or a larger folder (or the default
         # branch), so the link is reported instead of fetched. Anything else (spaces, punctuation, quotes, tags) ends it.
-        if m.group(4) and (nxt := text[m.end():m.end() + 1]) and nxt in _CUT:
+        if segs[:1] and segs[0] in _REV_VIEWS and (nxt := text[m.end():m.end() + 1]) and nxt in _CUT:
             tail = re.match(r"\S*", text[m.end():]).group(0)
-            while tail and (tail[-1] in ".,;:!?\"'>]}*_`|" or (tail[-1] == ")" and tail.count(")") > tail.count("("))):
+            while tail and (tail[-1] in ".,;:!?\"'>*_`|" or any(tail[-1] == c and tail.count(c) > tail.count(o) for o, c in ("()", "[]", "{}"))):
                 tail = tail[:-1]  # sentence punctuation and the closing bracket of [text](url)
-            rev, tree = "", unquote(m.group(4)) + tail  # its own source, not the link it would be cut short to
-            unsupported = f"the link goes on with {tail[0]!r}, which the app can't read"
+            rev, tree = "", unquote(m.group(4) + tail)  # its own source, not the link it would be cut short to
+            unsupported = unsupported or f"the link goes on with {tail[0]!r}, which the app can't read"
             url = f"https://{host}/{owner}/{repo}{m.group(3)}{m.group(4)}{tail}"
         found.append((owner, repo, rev, tree, unsupported, url))
     return found
