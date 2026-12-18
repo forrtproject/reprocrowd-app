@@ -108,15 +108,17 @@ export async function profileEditor(saved: (text: string) => void, start: Editor
   let current = ""; // the saved profile of this operation the form edits; "" while adding one
   // Switching the operation opens the other task's profile of the same name (the shipped Claude profiles serve both).
   // Without one, the form becomes a new profile for that task: same name, model and effort, the rest from the preset
-  // of the CLI it runs.
+  // of the CLI it runs. Another CLI keeps its command and arguments (the plain-text preset knows nothing of them).
   const switchKind = () => {
     protocols();
     const name = value("name");
     if (profiles[kind()][name]) { current = name; load(name, profiles[kind()][name]); status(); return; }
-    const [model, effort, cli] = [value("model"), value("effort"), cliOf([value("command")])];
+    const [model, effort, command, args] = [value("model"), value("effort"), value("command"), value("args")];
+    const cli = cliOf([command]), known = ["claude", "codex", "opencode", "agy"].includes(cli);
     current = "";
-    if (["claude", "codex", "opencode", "agy"].includes(cli)) set("preset", cli);
+    set("preset", known ? cli : "text"); // the dropdown isn't set when an existing profile is opened
     preset();
+    if (!known) { set("command", command); set("args", args); status(); }
     set("name", name); set("model", model); set("effort", effort);
   };
   el("kind").addEventListener("change", switchKind); el("preset").addEventListener("change", preset);
