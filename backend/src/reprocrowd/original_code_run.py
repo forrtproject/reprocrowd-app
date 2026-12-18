@@ -697,6 +697,7 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool) -> Job:
                     "job_id": jid, "status": job.status, "exit_code": job.exit_code, "snapshot": attempt.snapshot,
                     "isolation": isolation.model_dump(mode="json", exclude_none=True) if isolation else None,
                     "environment_snapshot": attempt.environment, "quarantined_preexisting": quarantined, "applied_patches": applied,
+                    "staged_sha256": attempt.staged_sha256,
                     "runs": [{"run": r.number, "entrypoints": [ep.model_dump(mode="json", exclude_none=True)
                                                                for ep in r.entrypoints.values()],
                               "extractions": r.extractions, "extraction_file": f"jobs/{jid}/extraction_run{r.number}.json",

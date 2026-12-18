@@ -584,6 +584,8 @@ def patch_record(pkg: Package) -> RepairPatchRecord:
     common = {"run": job.id if run is not None else None, "author_root": spec.author_root if spec else "inputs", "source_bundle": bundle}
     if not approved:
         return RepairPatchRecord(status="none", statement=NO_REPAIRS, **common)
+    if run is None:
+        raise _unavailable("no run has applied the approved repairs", "Run the code with the current repairs.")
     try:
         patched = apply_approved(pkg)
     except ApiError as e:
@@ -610,7 +612,10 @@ def patch_record(pkg: Package) -> RepairPatchRecord:
         raise _unavailable(f"the patch doesn't replay: {e}", "Report this as a bug.")
     if replayed != {staged[p]: data for p, data in patched.items() if p in staged}:
         raise _unavailable("replaying the patch doesn't give the staged files", "Report this as a bug.")
-    ran = run.staged_sha256 if run is not None else {}
+    ran = run.staged_sha256
+    # Runs recorded since the staged hashes exist (launch2- snapshots) must have them: an empty record means staging didn't finish.
+    if not ran and str((run.snapshot or {}).get("original_code.json", "")).startswith("launch2-"):
+        raise _unavailable("the latest run didn't finish staging the repaired files", "Run the code again with the current repairs.")
     if ran and any(ran.get(f.staged_path) != f.result_sha256 for f in files):
         raise _unavailable("the patched files aren't the ones the latest run staged", "Run the code again with the current repairs.")
     return record

@@ -289,6 +289,8 @@ def checked_attempt(pkg: Package, job: Job) -> tuple[dict[str, Any], list[Output
         raise ValueError("the repeat count disagrees with the job")
     if (attempt["status"], attempt["exit_code"], attempt["applied_patches"]) != (job.status, job.exit_code, result.applied_patches):
         raise ValueError("the attempt and job disagree about completion or repairs")
+    if attempt.get("staged_sha256", {}) != result.staged_sha256:
+        raise ValueError("the attempt and job disagree about the staged files")
     isolation = result.isolation.model_dump(mode="json", exclude_none=True) if result.isolation else None
     if attempt["isolation"] != isolation or (isolation and isolation.get("confined") and any(
             not (r["isolation"] or {}).get("confined") for r in runs)):
