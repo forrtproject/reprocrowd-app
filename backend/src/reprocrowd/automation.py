@@ -442,6 +442,13 @@ class _Pass:
             raise _pause("run_failed", f"The analysis run {job.id} ended with status {job.status}.", status="failed", place="run",
                          hint="Look at the run log and the hints, fix the script (step 5 or by hand), then resume.", job=job.id, failure_hints=hints)
         res = job.result
+        det = res.determinism if res and res.type == "run" else None
+        if det and det.invalid_runs:
+            names = " and ".join(f"run {n}" for n in det.invalid_runs)
+            run2 = (res.output_errors or [run.NO_RESULTS]) if 2 in det.invalid_runs else []
+            raise _pause("outputs_invalid", f"{names[0].upper()}{names[1:]} of the repeated analysis did not record a valid outputs/results.json.",
+                         status="failed", place="run", job=job.id, runs=det.invalid_runs,
+                         errors=[f"run 1: {e}" for e in det.run1_output_errors or []] + [f"run 2: {e}" for e in run2])
         if not res or res.type != "run" or not res.results_file:
             raise _pause("outputs_invalid", "The run did not record a valid outputs/results.json.", status="failed", place="run", job=job.id)
         if res.output_errors:
