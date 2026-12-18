@@ -117,7 +117,7 @@ EvidenceSource = Literal[
 class EvidenceExcerpt(Model):
     """A grounded citation to a specific artifact, log line, target row, or passage in the package."""
 
-    source: EvidenceSource = Field(description="which artifact this evidence comes from")
+    source: EvidenceSource = Field(description="which artifact this evidence comes from; verdict: the verdict the report leads with (the machine-generated one, provisional.json, while a model's unreviewed work decides some result, else verdict.json)")
     locator: str = Field(min_length=1, max_length=200, description="concrete locator, e.g. 'T046', 'ex-paper:sec3.p2.s1', 'run.log:L12-L16', 'E01', 'REPRODUCTION-NOTES.txt'")
     quote: str = Field(min_length=1, max_length=600, description="concise verbatim excerpt or concrete observed value/diagnostic from the cited source")
 
@@ -239,7 +239,7 @@ class InterpretationBasis(Model):
     results_schema_sha256: str | None = None
     results_sha256: str | None = None
     comparison_content_sha256: str | None = Field(default=None, description="canonical hash of comparison.json excluding basis timestamps")
-    verdict_content_sha256: str | None = Field(default=None, description="canonical hash of verdict.json excluding basis timestamps")
+    verdict_content_sha256: str | None = Field(default=None, description="canonical hash of verdict.json excluding basis timestamps, together with provisional.json while the report leads with that machine-generated verdict")
     original_code_sha256: str | None = None
     attestations_sha256: str | None = None
     run_job_id: str | None = None
@@ -260,6 +260,8 @@ class InterpretationProvenance(Model):
     effort: str
     template: Literal["default", "custom"]
     instructions: str = ""
+    prompt_sha256: str | None = Field(default=None, description="sha256 of the prompt as sent (llm-calls/<id>/prompt.txt, local only, never "
+                                      "archived), including custom instructions; the report links that saved prompt only while it still matches")
     generated_at: datetime
     duration_ms: int = Field(ge=0)
     sources_consulted: list[str] = Field(default_factory=list, description="package-relative files included in the prompt context")

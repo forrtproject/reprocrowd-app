@@ -172,7 +172,7 @@ def test_unconfined_single_and_unstable_runs_are_inconclusive(client, pkg_a, tmp
         "verified",
     )
     html = report(client, url) and pkg_a.path("report.html").read_text()
-    assert "unconfined execution" in html
+    assert "outside a sandbox" in html
 
 
 def test_different_repeats_are_inconclusive(confined, pkg_a, tmp_path):
@@ -266,7 +266,8 @@ def test_reviewed_predicates_distinguish_contradictions_from_unusable_evidence(c
     ]
     assert claim(v)["match_basis"] == "categorical_predicate"
     report(confined, url)
-    assert "categorical predicate" in pkg_a.path("report.html").read_text()
+    html = pkg_a.path("report.html").read_text()  # the label the predicate gave, in place of the paper's
+    assert "direction or significance criterion not met" in html and "categorical predicate" not in html
 
     s = confined.get(url + "/original-code").json()
     s["mappings"][0]["selector"]["conditions"][1]["right"] = "0.01"

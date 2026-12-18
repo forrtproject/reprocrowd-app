@@ -238,9 +238,11 @@ class Registry:
             raise not_found("package", pid)
         return Package(pid, Path(p))
 
-    def create(self, root: Path, identifier: Identifier | None, adopt: bool = False, track: Track | None = None) -> Package:
+    def create(self, root: Path, identifier: Identifier | None, adopt: bool = False, track: Track | None = None,
+               pid: str | None = None) -> Package:
         """``track``: for a new package (default recreation). An adopted package keeps its stored track, whatever it is; asking
-        for a different one is refused rather than certifying the package for a workflow it was not made with."""
+        for a different one is refused rather than certifying the package for a workflow it was not made with. ``pid``: the
+        id to register it under (default: the folder's name), with -2, -3 … if taken."""
         root = root.expanduser().resolve()
         if not settings().path_allowed(root):
             raise ApiError(403, "path_not_allowed", f"{root} is outside the configured allowed_roots")
@@ -261,7 +263,7 @@ class Registry:
                 init_package(root, root.name, identifier)
                 with Package("-", root).edit() as manifest:
                     manifest.reprocrowd.track = track or "recreation"
-            pid = slug(root.name)
+            pid = slug(pid or root.name)
             base, i = pid, 2
             while pid in data:
                 pid, i = f"{base}-{i}", i + 1

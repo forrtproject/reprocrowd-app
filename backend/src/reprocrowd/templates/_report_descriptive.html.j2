@@ -1,4 +1,4 @@
-{#- Opt-in Track A LLM-assisted descriptive reproducibility check, included by _report_original_code.html.j2 after Verdict per target.
+{#- Opt-in Track A LLM-assisted descriptive reproducibility check, included by _report_original_code.html.j2 after Results.
 The rc:descriptive comments delimit it, so that report.withdraw_block can take it out of a report that can't be re-rendered.
 Free text goes through the `prose` filter: paragraphs and "- " lists, everything escaped. -#}
 {% import "_report_macros.j2" as rm with context %}
@@ -96,6 +96,7 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 <span>Code quotes {{ D.basis.code_quotes }}</span>
 <span><a href="descriptive.json">Machine-readable descriptive check</a></span>
 <details><summary>Coverage ({{ D.coverage.scripts|length }} script{{ "s" if D.coverage.scripts|length != 1 }} inspected{% if D.coverage.omitted %}, {{ D.coverage.omitted|length }} omitted{% endif %})</summary>
+{% if D.coverage.paper_sources %}<p>Paper sources: {{ D.coverage.paper_sources|join(", ") }}</p>{% endif %}
 <ul>{% for s in D.coverage.scripts %}<li>{{ s.path }} ({{ s.language }}, {{ s.lines }} lines, {{ s.sha256|shorthash }}…)</li>{% endfor %}{% for o in D.coverage.omitted %}<li class="warnline">Omitted: {{ o.path }} — {{ o.reason }}</li>{% endfor %}</ul>
 </details>
 <p class="src-note" style="margin:.45rem 0 0">This check reads the authors' scripts as supplied in <code>inputs/</code>, not repaired copies or ported scripts, which the verdict may rest on.</p>
@@ -105,7 +106,7 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 <!--rc:descriptive--><section id="descriptive-reproducibility" class="ai stale">
 <p class="ai-kicker">Descriptive reproducibility · out of date</p>
 <h2>{{ rm.num(ns) }}Descriptive reproducibility</h2>
-<p class="ai-label">{{ descriptive_stale[:1]|upper }}{{ descriptive_stale[1:] }}. The earlier LLM-assisted descriptive reproducibility check is hidden because it is not usable with this report.</p>
-<p class="src-note">Regenerate or remove it in ReproCrowd (step 7), or via CLI with <code>rc descriptive run</code> / <code>rc descriptive rm</code>.</p>
+<p class="ai-label">{{ descriptive_stale[:1]|upper }}{{ descriptive_stale[1:] }}. It is left out of this report. Regenerate or remove it (<code>rc descriptive run</code> / <code>rc descriptive rm</code>) before archiving.</p>
+
 </section><!--/rc:descriptive-->
 {% endif %}

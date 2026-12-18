@@ -166,7 +166,7 @@ def test_ported_run_disclosure_report_and_archive(confined, pkg_a, tmp_path):
     assert "[code omitted]" in notes and not any(line in notes for line in STATA.splitlines())
     assert report(confined, url)["package_status"] == "reproduced_with_translation"
     html = pkg_a.path("report.html").read_text()
-    for text in ("Reproduced (approved translation of the authors&#39; code)", "Translated scripts", "translated from", "ports/model.py", "approved translation: 1"):
+    for text in ("Reproduced (approved translation of the authors&#39; code)", "Translated scripts", "translated from", "ports/model.py", "provenance: approved translation"):
         assert text in html, text
     assert "correction" not in html.lower()
     r = confined.put(url + "/archive")
