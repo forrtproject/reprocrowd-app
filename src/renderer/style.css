@@ -277,6 +277,8 @@ dialog pre { max-height: 300px; overflow: auto; white-space: pre-wrap; font-size
 .dlg-fetch .rp-group p { margin: 2px 0; }
 .dlg-fetch .rp-group-files { padding-left: 18px; }
 .dlg-fetch .rp-fetch-warn { color: var(--warn); font-size: 12.5px; }
+.dlg-fetch .rp-fetch-tools { display: flex; gap: 16px; flex-wrap: wrap; align-items: center; margin: 0 0 6px; }
+.dlg-fetch .rp-fetch-tools input[type=number] { width: 5em; }
 .grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
 .grid2 > section { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .form-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: flex-end; }

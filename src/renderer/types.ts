@@ -54,12 +54,16 @@ export interface AcquireFailure { repo: string; id: string; source: string; url:
  *  `duplicate_of`: the same download listed under an earlier link; `saved_as`/`conflict`: the package path it would get,
  *  and the file in the package already holding its plain name. */
 export interface AcquireFile {
-  repo: string; id: string; source: string; path: string; name: string; size: number; key: string; download_url: string; present?: boolean;
+  repo: string; id: string; source: string; path: string; name: string; size: number | null; key: string; download_url: string; present?: boolean;
   commit?: string | null; saved_as?: string; conflict?: string; duplicate_of?: string;
 }
-/** What an acquire would download (`size` 0: unknown); `limit_bytes` is the download limit, per link; `taken`: the paths
- *  already used in inputs/ (a file's `saved_as` assumes every file is chosen). */
-export interface AcquirePreview { links: AcquireLink[]; files: AcquireFile[]; total_bytes: number; present_bytes?: number; limit_bytes: number; failures: AcquireFailure[]; taken?: string[] }
+/** What an acquire would download (`size` null: unknown); `limit_bytes` is the download limit, per link; downloads above
+ *  `warn_bytes` (0: none) are flagged; `taken`: the paths already used in inputs/ (a file's `saved_as` assumes every file
+ *  is chosen). */
+export interface AcquirePreview {
+  links: AcquireLink[]; files: AcquireFile[]; total_bytes: number; present_bytes?: number; unknown_size?: number;
+  limit_bytes: number; warn_bytes?: number; failures: AcquireFailure[]; taken?: string[];
+}
 export interface AcquireResult { links: AcquireLink[]; resources: Resource[]; existing: Resource[]; failures: AcquireFailure[] }
 
 export interface Identifier { scheme: string; value: string }
