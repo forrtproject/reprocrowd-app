@@ -591,6 +591,66 @@ def test_original_code_failed_attempt_still_gets_a_report(client, tmp_path, sand
     assert pkg.path("report.html").exists() and json.loads(pkg.path("verdict.json").read_text())["package_status"] == s["outcome"]["package_status"]
 
 
+def test_original_code_run_without_results_reports_what_is_missing(client, tmp_path, sandboxed):
+    url, pkg = original(client, tmp_path)
+    wrong = cell(file="other.csv", author="llm", confirmed_by="Tester")  # the script writes res.csv
+    put = client.put(url + "/original-code", json=spec(author_root="inputs/orig", entrypoints=[py()], mappings=[wrong]))
+    assert put.status_code in (200, 201), put.text
+    post(client, url, action="start", allow_execution=True)
+    s = settle(client, url)
+    assert s["status"] == "completed", s
+    o = s["outcome"]
+    assert (o["run_status"], o["package_status"], o["unmapped"]) == ("succeeded", "inconclusive", [])
+    assert o["not_extracted"] == [{"target_id": "T001", "entrypoint": "E01", "artifact_relpath": "other.csv"}] and "run again" in o["hint"]
+    assert pkg.path("report.html").exists() and not pkg.path("comparison.json").exists()
+    recorded = json.loads(pkg.path("verdict.json").read_text())
+    assert recorded["package_status"] == "inconclusive" and recorded["basis"].get("results_sha256") is None
+    assert (recorded["claims"][0]["entrypoint"], recorded["claims"][0]["artifact_relpath"]) == ("E01", "other.csv")
+    archived = client.put(url + "/archive")  # an inconclusive report without results stays local: no ZIP, so no submission
+    assert (archived.status_code, archived.json()["code"]) == (409, "results_missing")
+
+    post(client, url, expect=409, action="resume")  # a completed pass isn't resumed: the hint says to start again
+    assert "rc automation start" in o["hint"]
+
+    # no mapping at all: the outcome says so; after adding it, the workflow runs again (the old run is stale) and reports results
+    put = client.put(url + "/original-code", json=spec(author_root="inputs/orig", entrypoints=[py()], mappings=[]))
+    assert put.status_code in (200, 201), put.text
+    post(client, url, action="start", allow_execution=True)
+    s = settle(client, url)
+    assert (s["status"], s["outcome"]["unmapped"], s["outcome"]["not_extracted"]) == ("completed", ["T001"], []), s
+    first = s["outcome"]["run_job"]
+    put = client.put(url + "/original-code", json=spec(author_root="inputs/orig", entrypoints=[py()], mappings=[cell(author="llm", confirmed_by="Tester")]))
+    assert put.status_code in (200, 201), put.text
+    post(client, url, action="start", allow_execution=True)
+    s = settle(client, url)
+    assert s["status"] == "completed", s
+    assert (s["outcome"]["package_status"], s["outcome"]["unmapped"], s["outcome"]["not_extracted"], s["outcome"]["hint"]) == (
+        "reproduced_original", [], [], None)
+    assert s["outcome"]["run_job"] != first and pkg.path("comparison.json").exists()
+
+
+def test_a_pass_that_failed_reporting_a_run_without_results_resumes_to_its_report(client, tmp_path, sandboxed, monkeypatch):
+    """As before the fix: the pass failed at the report (results_missing). Resuming reuses the finished run and writes the report."""
+    from reprocrowd import report as report_mod
+
+    url, pkg = original(client, tmp_path)
+    put = client.put(url + "/original-code", json=spec(author_root="inputs/orig", entrypoints=[py()],
+                                                       mappings=[cell(file="other.csv", author="llm", confirmed_by="Tester")]))
+    assert put.status_code in (200, 201), put.text
+    real = report_mod.write_report
+    monkeypatch.setattr(report_mod, "write_report", lambda *a, **k: (_ for _ in ()).throw(conflict("results_missing", "outputs/results.json doesn't exist")))
+    post(client, url, action="start", allow_execution=True)
+    s = settle(client, url)
+    assert (s["status"], s["stage"], s["problem"]["code"]) == ("failed", "report", "results_missing"), s
+    first = s["problem"]["data"]["run_job"]
+    monkeypatch.setattr(report_mod, "write_report", real)
+    post(client, url, action="resume")
+    s = settle(client, url)
+    assert s["status"] == "completed", s
+    assert (s["outcome"]["run_job"], s["outcome"]["package_status"], [x["target_id"] for x in s["outcome"]["not_extracted"]]) == (first, "inconclusive", ["T001"])
+    assert pkg.path("report.html").exists() and len([j for j in client.get(url + "/jobs").json() if j["type"] == "run"]) == 1
+
+
 def test_original_code_run_that_never_started_scripts_gets_no_report(client, tmp_path, sandboxed):
     url, pkg = original(client, tmp_path)
     pkg.path("inputs/orig/a.py").write_text("print('changed after it was registered')\n")  # the runner refuses before any script runs

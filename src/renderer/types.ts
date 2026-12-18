@@ -783,6 +783,7 @@ export interface AutomationProblem { code: string; detail: string; data: Record<
 export interface AutomationOutcome {
   report: string | null; run_job: string | null; run_status: string | null; matched: number | null; reproduced: string | null;
   package_status: string | null; claim_counts: Record<string, number> | null; figures_pending: string[];
+  unmapped: string[]; not_extracted: { target_id: string; entrypoint: string | null; artifact_relpath: string | null }[]; hint: string | null;
 }
 export interface AutomationOptions {
   extraction?: string | null;
