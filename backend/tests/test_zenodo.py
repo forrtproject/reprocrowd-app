@@ -117,6 +117,8 @@ def test_deposit_options(client, pkg):
             422, "submitter_orcid_missing")
     assert not z["create"].called  # refused before anything is uploaded
     roe = [{"name": "Roe, R", "orcid": "0000-0002-1694-233X"}, {"name": "Doe, Jane"}]
+    # Zenodo answers with the metadata the draft was created with
+    z["get"].mock(side_effect=lambda req: httpx.Response(200, json={**draft(7, SB), "metadata": json.loads(z["create"].calls.last.request.content)["metadata"]}))
     r = client.post(P + "/deposits", json={"zenodo_token": "t", "creators": roe, "exclude": [], "sandbox": True,
                                             "publish": True, "community": "reprocrowd"})
     assert r.status_code == 201, r.text
@@ -309,6 +311,12 @@ def test_doi_check_finds_the_paper(client, tmp_path):
     assert client.post(f"/v1/packages/{other}/metadata", json={}).status_code == 201
     c = client.get(f"/v1/packages/{other}/paper-sharing").json()["check"]
     assert c["status"] == "mismatch" and c["doi_in_file"] == "other" and c["other_doi"] == "10.5555/another.1"
+    # a data DOI before the paper's own: still a match
+    both = _local_package(client, tmp_path / "c", f"# {WORK['title']}\n\nData: https://doi.org/10.17605/OSF.IO/ABCDE\n\n"
+                                                    f"doi:{doi}\n\nHead\n", doi)
+    assert client.post(f"/v1/packages/{both}/metadata", json={}).status_code == 201
+    c = client.get(f"/v1/packages/{both}/paper-sharing").json()["check"]
+    assert c["status"] == "match" and c["doi_in_file"] == "same"
     assert "names the DOI 10.5555/another.1" in problem(client.put(f"/v1/packages/{other}/paper-sharing", json={"results_permission": True}),
                                                        409, "paper_doi_mismatch")["detail"]
 
@@ -339,7 +347,15 @@ def test_paper_without_a_doi_goes_to_zenodo_by_its_source(client, pkg):
     assert md["related_identifiers"] == [{"identifier": "https://example.org/proc/12", "relation": "reviews", "resource_type": "publication-article", "scheme": "url"}]
     assert "has no DOI" in md["description"] and "published conference version" in md["description"]
     assert "pilots identify a paper by its DOI" in problem(client.post(P + "/pilots:preview", json={}), 409, "no_doi")["detail"]
-    assert "package database identify" in problem(client.post(P + "/submissions", json={}), 409, "no_doi")["detail"]
+    assert "package database identifies" in problem(client.post(P + "/submissions", json={}), 409, "no_doi")["detail"]
+
+    # a draft of it, whose declaration is then withdrawn, is refused as undeclared (not as lacking a DOI)
+    z = mock_zenodo()
+    dep = client.post(P + "/deposits", json={"zenodo_token": "t", "creators": ME})
+    assert dep.status_code == 201, dep.text
+    assert client.delete(P + "/paper-sharing").status_code == 204
+    problem(client.post(f"{P}/deposits/{dep.json()['id']}:publish", json={"zenodo_token": "t"}), 409, "paper_sharing_undeclared")
+    assert not z["publish"].called
 
 
 @respx.mock
@@ -359,6 +375,31 @@ def test_work_search_sends_only_the_title_and_year(client):
     assert [w["doi"] for w in r] == ["10.1/y", "10.1/x"]  # works without a DOI are left out
     assert seen[0]["search"] == "A Test Paper on things" and seen[0]["filter"] == "publication_year:2019"
     assert "Roe" not in str(seen[0])
+
+
+@respx.mock
+def test_work_search_sends_no_contact_address(client, monkeypatch):
+    """The title of a paper that may be unpublished goes to OpenAlex without the configured contact address or key."""
+    from reprocrowd import openalex
+
+    monkeypatch.setattr(openalex, "_auth_params", lambda: {"mailto": "someone@example.org", "api_key": "k"})
+    route = respx.get(url__regex=r"https://api\.openalex\.org/works\?.*").mock(return_value=httpx.Response(200, json={"results": []}))
+    assert client.post("/v1/works:search", json={"title": "A Test Paper on things"}).json() == []
+    sent = dict(route.calls.last.request.url.params)
+    assert "mailto" not in sent and "api_key" not in sent
+    route.mock(return_value=httpx.Response(200, text="not json"))
+    problem(client.post("/v1/works:search", json={"title": "A Test Paper on things"}), 502, "openalex_failed")
+
+
+def test_disclosure_claims_only_what_the_submitter_confirmed():
+    from reprocrowd.paper_sharing import disclosure
+    from reprocrowd.schemas.manifest import DoiCheck, PaperSharing
+
+    base = {"results_permission": True, "fulltexts": {"f": "sha256:" + "0" * 64}, "doi": "10.1/x", "declared_at": "2026-01-01T00:00:00Z"}
+    for status in ("uncertain", "unavailable"):
+        c = DoiCheck(status=status, doi="10.1/x", doi_in_file="none", title_found=False, authors_found=0, authors_checked=0, fulltexts=["f"])
+        text = disclosure(PaperSharing(**base, check=c))
+        assert "linked it to this DOI" in text and "confirmed" not in text.split("check")[-1]
 
 
 def test_file_flags(tmp_path):
@@ -534,6 +575,34 @@ def test_publishing_a_draft_needs_the_submitters_orcid(client, pkg):
     assert sent["creators"] == [roe, {"name": "Doe, Jane", "orcid": "0000-0002-1825-0097"}] and sent["title"] == "T"
     assert sent["description"].startswith("<p>About.</p>") and "0000-0002-1694-233X" in sent["description"]
     assert [c["name"] for c in s["creators"]] == ["Roe, R", "Doe, Jane"]
+
+
+@respx.mock
+def test_publishing_names_the_submitter_on_a_draft_that_already_lists_them(client, pkg):
+    """A draft made before the description named the submitter, whose first creator already has their ORCID iD, still
+    gets the paragraph; one that already reads so is left as it is. The iD may be given as its orcid.org URL."""
+    mock_openalex()
+    P = f"/v1/packages/{pkg}"
+    ready_published(client, pkg)
+    z = mock_zenodo()
+    d = client.post(P + "/deposits", json={"zenodo_token": "t", "creators": ME}).json()
+    z["get"].mock(return_value=httpx.Response(200, json={**draft(), "metadata": {"title": "T", "description": "<p>About.</p>", "creators": ME}}))
+    url_form = {**ME[0], "orcid": "https://orcid.org/" + ME[0]["orcid"]}
+    s = client.post(f"{P}/deposits/{d['id']}:publish", json={"zenodo_token": "t", "submitter": url_form})
+    assert s.status_code == 200, s.text
+    assert s.json()["submitter"]["orcid"] == ME[0]["orcid"]
+    sent = json.loads(z["update"].calls.last.request.content)["metadata"]
+    assert sent["creators"] == ME and "Responsible submitter" in sent["description"] and "not confirmed by ORCID sign-in" in sent["description"]
+
+    from reprocrowd.zenodo import _with_submitter, submitter, submitter_html
+    from reprocrowd.package import Registry
+    from reprocrowd.schemas.manifest import ZenodoCreator
+    z["update"].reset()
+    z["get"].mock(return_value=httpx.Response(200, json={**draft(), "metadata": {"title": "T", "creators": ME,
+                                                                                 "description": "<p>About.</p>\n" + submitter_html(submitter([ZenodoCreator(**ME[0])]))}}))
+    dep = next(x for x in Registry().get(pkg).load().reprocrowd.deposits if x.id == d["id"])
+    assert [c.name for c in _with_submitter(Z, dep, "t", submitter([ZenodoCreator(**ME[0])]), None)] == ["Doe, Jane"]
+    assert not z["update"].called
 
 
 @respx.mock

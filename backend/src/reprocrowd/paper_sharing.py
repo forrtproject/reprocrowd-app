@@ -90,8 +90,7 @@ def _dois_in(pkg: Package, r: Resource, opening: str) -> set[str]:
         doi, _ = identifiers.detect_doi(pkg.path(r.path))
         if doi:
             found.add(doi.lower())
-    if doi := identifiers.extract_doi_from_text(opening, explicit_only=True):
-        found.add(doi.lower())
+    found |= {doi.lower() for doi in identifiers.explicit_dois(opening)}  # all of them: a data or preprint DOI may come first
     return found
 
 
@@ -151,7 +150,7 @@ def status(pkg: Package) -> dict[str, Any]:
     stale = _out_of_date(pkg, d) if d and names else None
     return {"required": bool(names), "fulltexts": names, "doi": package_doi(pkg), "metadata": _work(pkg) is not None,
             "check": check(pkg).model_dump() if names and package_doi(pkg) and _work(pkg) else None,
-            "declaration": d.model_dump(mode="json") if d else None, "current": bool(d) and not stale, "stale_reason": stale}
+            "declaration": d.model_dump(mode="json") if d else None, "current": bool(d) and bool(names) and not stale, "stale_reason": stale}
 
 
 def declare(pkg: Package, *, results_permission: bool, mismatch_confirmed: bool = False, source: PaperSource | None = None) -> PaperSharing:
@@ -210,7 +209,7 @@ def require(pkg: Package, destination: Destination) -> PaperSharing | None:
     if stale := _out_of_date(pkg, d):
         raise conflict("paper_sharing_stale", f"the declaration for the paper file is out of date ({stale}); declare again", {"fulltexts": names})
     if d.doi is None and destination != "zenodo":
-        raise conflict("no_doi", f"{_DESTINATION[destination]} identify a paper by its DOI, and this one is identified by its source only; "
+        raise conflict("no_doi", f"{_DESTINATION[destination][0].upper()}{_DESTINATION[destination][1:]} {'identify' if destination == 'pilot' else 'identifies'} a paper by its DOI, and this one is identified by its source only; "
                                  "deposit it on Zenodo, or add the DOI if the paper has one")
     return d
 
@@ -228,17 +227,23 @@ def search(title: str, year: int | None = None, author: str | None = None) -> li
     if year:
         params["filter"] = f"publication_year:{year}"
     try:
-        code, body = openalex._get(f"{openalex.API}/works", params | openalex._auth_params(), 20)
+        # no contact address or API key: the title of a paper that may be unpublished goes with nothing identifying the user
+        code, body = openalex._get(f"{openalex.API}/works", params, 20)
     except Exception as e:  # noqa: BLE001
         raise ApiError(502, "openalex_failed", f"could not reach OpenAlex: {e}")
     if code != 200:
         raise ApiError(502, "openalex_failed", f"OpenAlex returned HTTP {code}")
     import json
 
+    try:
+        results = json.loads(body).get("results") or []
+    except (ValueError, AttributeError):
+        raise ApiError(502, "openalex_failed", "OpenAlex returned an unreadable answer")
+
     want = set(_words(title))
     family = (_words(author or "") or [None])[-1]
     out = []
-    for w in json.loads(body).get("results") or []:
+    for w in results:
         if not w.get("doi"):
             continue
         authors = [(a.get("author") or {}).get("display_name") or "" for a in w.get("authorships") or []]
@@ -262,7 +267,7 @@ def disclosure(d: PaperSharing) -> str:
     elif d.check and d.check.status == "mismatch":
         ident = "An automatic check did not match the file with the DOI's record; the submitter confirmed that the file is this paper."
     else:
-        ident = "An automatic check could not confirm that the file is the DOI's paper; the submitter confirmed it."
+        ident = "An automatic check could not confirm that the file is the DOI's paper; the submitter linked it to this DOI."
     return ("The paper's text came from the submitter's own copy, which is not part of this record. "
             f"The submitter declared permission to share these results. {ident}")
 

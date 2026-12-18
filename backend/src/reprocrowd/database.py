@@ -128,7 +128,12 @@ class Prepared:
         publication_archive.require_comparison_matches(pkg, path, self.archive)  # the counts described are the ZIP's
         if local_only:
             return
-        work = (looked_up or Prepared.lookup(pkg, allow_source))[1]
+        if doi is None:  # identified by its declared source: read under the lock, so the metadata is the declaration's
+            from .paper_sharing import source_work
+
+            work = source_work(m.reprocrowd.paper_sharing.source)
+        else:
+            work = (looked_up or Prepared.lookup(pkg, allow_source))[1]
         self.paper_license = None
         if m.reprocrowd.archive.paper_access == "open":
             with zipfile.ZipFile(path) as z:

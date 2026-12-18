@@ -105,6 +105,11 @@ def _clean_doi(raw: str) -> str | None:
         return None
 
 
+def explicit_dois(text: str) -> list[str]:
+    """Every explicit DOI (``doi:``, ``doi.org/``) in ``text``, in order."""
+    return [found for m in _DOI_EXPLICIT.finditer(text) if (found := _clean_doi(m.group(1)))]
+
+
 def extract_doi_from_text(text: str, *, explicit_only: bool = False) -> str | None:
     """Find the first plausible DOI in ``text``, preferring explicit ``doi:`` / ``doi.org/`` forms."""
     for m in _DOI_EXPLICIT.finditer(text):

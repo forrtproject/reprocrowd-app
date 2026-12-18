@@ -240,6 +240,17 @@ class ZenodoCreator(Model):
                               description="checked for its form here; publishing also checks the check digit of the responsible submitter's")
     affiliation: str | None = None
 
+    @field_validator("orcid", mode="before")
+    @classmethod
+    def _orcid_form(cls, v):
+        """The iD in its canonical form from its orcid.org URL, without hyphens or with a lower-case x; the check digit is
+        checked when the record is published."""
+        if not isinstance(v, str):
+            return v
+        s = re.sub(r"^https?://(www\.)?(sandbox\.)?orcid\.org/", "", v.strip(), flags=re.I).upper()
+        m = re.fullmatch(r"(\d{4})-?(\d{4})-?(\d{4})-?(\d{3}[\dX])", s)
+        return "-".join(m.groups()) if m else (v.strip() or None)
+
 
 class Submitter(Model):
     """The person who takes responsibility for publishing the record: the first creator. Responsibility for the

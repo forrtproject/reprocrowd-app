@@ -337,7 +337,8 @@ def metadata(p: Prepared, creators: list[ZenodoCreator], note: str, excluded: li
         outcome = ""
         holds = ("targets, analysis plan, master script, outputs, comparison, and <code>report.html</code> with target provenance.")
     authors = ", ".join(p.authors[:6]) + (" et al." if len(p.authors) > 6 else "")
-    cite = f"{escape(authors)}{f' ({p.year})' if p.year else ''}. <i>{escape(work['title'])}</i>.{f' {escape(p.venue)}.' if p.venue else ''}"
+    by = f"{escape(authors)}{f' ({p.year})' if p.year else ''}".strip()
+    cite = f"{by + '. ' if by else ''}<i>{escape(work['title'])}</i>.{f' {escape(p.venue)}.' if p.venue else ''}"
     link = f"https://doi.org/{doi}" if doi else src.url if src else None
     parts = [
         f"<p>A computational reproduction of {cite}{f' <a href=\"{escape(link)}\">{escape(link)}</a>' if link else ''}, {based}</p>",
@@ -485,18 +486,25 @@ def _upload(pkg: Package, url: str, sb: bool, tok: str, md: dict, zip_path: Path
 
 
 def _with_submitter(url: str, d: ZenodoDeposit, tok: str, s: Submitter, given: ZenodoCreator | None) -> list[ZenodoCreator]:
-    """Make the responsible submitter the draft's first creator, and name them in its description, on Zenodo, if the draft
-    doesn't already (an older draft, or one uploaded without an ORCID iD). Returns the creators as they are now."""
-    first = d.creators[0] if d.creators else None
-    if first and first.orcid == s.orcid and first.name == s.name:
-        return d.creators
-    rest = [c for c in d.creators if c.orcid != s.orcid and c.name != s.name]
-    creators = [given or ZenodoCreator(name=s.name, orcid=s.orcid)] + rest
-    creators[0] = creators[0].model_copy(update={"orcid": s.orcid})
+    """Make the responsible submitter the draft's first creator, and name them in its description, on Zenodo. The draft is
+    read from Zenodo, as it may have been edited there or made before the description named the submitter, and written
+    back unless it already reads so. Returns the creators as they are now."""
     r = _request("GET", f"{url}/api/deposit/depositions/{d.deposition_id}", tok, timeout=15)
     md = dict(_body(r).get("metadata") or {})
-    md["creators"] = [{k: v for k, v in c.model_dump().items() if v} for c in creators]
-    md["description"] = _SUBMITTER_P.sub("", md.get("description") or "").rstrip() + "\n" + submitter_html(s)
+    try:
+        remote = [ZenodoCreator.model_validate(c) for c in md.get("creators") or []]
+    except ValueError:
+        remote = list(d.creators)
+    first = remote[0] if remote else None
+    lead = given or (first if first and first.orcid == s.orcid else None) or ZenodoCreator(name=s.name, orcid=s.orcid)
+    lead = lead.model_copy(update={"orcid": s.orcid})
+    creators = [lead] + [c for c in remote if c.orcid != s.orcid and c.name != lead.name]
+    want = [{k: v for k, v in c.model_dump().items() if v} for c in creators]
+    description = md.get("description") or ""
+    if md.get("creators") == want and submitter_html(s) in description:
+        return creators
+    md["creators"] = want
+    md["description"] = _SUBMITTER_P.sub("", description).rstrip() + "\n" + submitter_html(s)
     _request("PUT", f"{url}/api/deposit/depositions/{d.deposition_id}", tok, json={"metadata": md}, timeout=30)
     return creators
 
@@ -556,6 +564,8 @@ def publish_deposit(pkg: Package, dep_id: str, token: str | None, given: ZenodoC
     recorded_archive = pkg.load().reprocrowd.archive
     if not recorded_archive or not recorded_archive.paper_access or recorded_archive.sha256 != d.archive_sha256:
         raise conflict("archive_stale", "the draft holds an older ZIP; discard it and deposit the current ZIP")
+    if paper_sharing.package_doi(pkg) is None:  # identified by its declaration alone: a withdrawn one is refused as such, not as no_doi
+        paper_sharing.require(pkg, "zenodo")
     looked_up = Prepared.lookup(pkg, allow_source=True) if recorded_archive.paper_access == "open" else None
     with pkg.locked():
         current = pkg.load().reprocrowd.archive

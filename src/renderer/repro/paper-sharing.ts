@@ -24,6 +24,9 @@ export class PaperSharingPanel {
   private candidates?: WorkCandidate[] | Error;
   private searching = false;
   private noDoi = false;
+  /** What the user typed into the search and source fields, kept across redraws. */
+  private query: { title?: string; year?: string; author?: string } = {};
+  private draft?: Record<string, string>;
 
   constructor(private w: Wizard) {}
 
@@ -39,7 +42,7 @@ export class PaperSharingPanel {
   /** The checklist line for a destination (Zenodo takes a paper identified by its source; pilots need the DOI). */
   check(dest: "zenodo" | "github"): [boolean, string] {
     const s = this.status;
-    if (!s?.current) return [false, s?.stale_reason ? `The declaration for the paper file is out of date (${s.stale_reason})` : "Your declaration for the paper file (below)"];
+    if (!s?.current) return [false, s?.stale_reason ? `The declaration for the paper file is out of date (${s.stale_reason})` : "Your declaration for the paper file (above)"];
     if (dest === "github" && !s.doi) return [false, "GitHub pilots need the paper's DOI"];
     return [true, s.doi ? `Paper file declared for DOI ${s.doi}` : "Paper file declared, identified by its source"];
   }
@@ -58,9 +61,9 @@ export class PaperSharingPanel {
           : check ? `<p class="${check.status === "match" ? "ok" : "warn-inline"} small"><b>${esc(CHECK_TEXT[check.status])}.</b> ${esc(checkDetail(check))}</p>` : ""}`
       : `<p class="warn-soft small">The paper has no DOI here. Add it if it has one: the record then links to the paper and can be found from it.</p>
          <label>DOI <span class="row"><input id="ps-doi" placeholder="10.xxxx/…" spellcheck="false" /><button id="ps-doi-use" ${busy}>Use this DOI</button></span></label>
-         <details ${this.candidates ? "open" : ""}><summary>Look up the DOI by the paper's title</summary>
+         <details ${this.candidates || this.searching || this.query.title !== undefined ? "open" : ""}><summary>Look up the DOI by the paper's title</summary>
            <p class="hint">Sends only the title, and the year if you give one, to OpenAlex. The author's name isn't sent; it only orders the results.</p>
-           <div class="grid3"><label>Title <input id="ps-q-title" value="${esc(title)}" /></label><label>Year <input id="ps-q-year" inputmode="numeric" placeholder="optional" /></label><label>An author <input id="ps-q-author" placeholder="optional" /></label></div>
+           <div class="grid3"><label>Title <input id="ps-q-title" value="${esc(this.query.title ?? title)}" /></label><label>Year <input id="ps-q-year" inputmode="numeric" placeholder="optional" value="${esc(this.query.year ?? "")}" /></label><label>An author <input id="ps-q-author" placeholder="optional" value="${esc(this.query.author ?? "")}" /></label></div>
            <div class="actions"><button id="ps-search" ${this.searching ? "disabled" : ""}>${this.searching ? "Searching…" : "Search OpenAlex"}</button></div>
            ${this.candidates instanceof Error ? `<p class="warn-inline small">${esc(this.candidates.message)}</p>` : this.candidates ? (this.candidates.length ? `<ul class="small">${this.candidates.map((c) => `<li><b>${esc(c.title ?? "(no title)")}</b> ${esc(c.authors.slice(0, 3).join(", "))}${c.year ? ` (${c.year})` : ""}${c.venue ? ` · <i>${esc(c.venue)}</i>` : ""} · <code>${esc(c.doi)}</code> <button data-ps-doi="${esc(c.doi)}" ${busy}>Use this DOI</button></li>`).join("")}</ul>` : `<p class="small muted">No work with a DOI matches this title.</p>`) : ""}
          </details>
@@ -81,14 +84,15 @@ export class PaperSharingPanel {
 
   private sourceForm(title: string) {
     const src = this.status?.declaration?.source;
-    const v = (x: unknown) => esc(x ?? "");
+    const d = this.draft;
+    const v = (key: string, x: unknown) => esc(d ? d[key] : x ?? "");
     return `<div class="grid3">
-      <label>Title <input id="ps-s-title" value="${v(src?.title ?? title)}" /></label>
-      <label>Authors <input id="ps-s-authors" value="${v(src?.authors.join("; "))}" placeholder="Family, Given; …" /></label>
-      <label>Year <input id="ps-s-year" value="${v(src?.year)}" inputmode="numeric" /></label>
-      <label>Venue <input id="ps-s-venue" value="${v(src?.venue)}" placeholder="journal, proceedings, book" /></label>
-      <label>Where it is available <input id="ps-s-url" value="${v(src?.url)}" placeholder="https://…" /></label>
-      <label>Version of the file <input id="ps-s-version" value="${v(src?.version)}" placeholder="e.g. version of record" /></label></div>`;
+      <label>Title <input id="ps-s-title" value="${v("title", src?.title ?? title)}" /></label>
+      <label>Authors <input id="ps-s-authors" value="${v("authors", src?.authors.join("; "))}" placeholder="Family, Given; …" /></label>
+      <label>Year <input id="ps-s-year" value="${v("year", src?.year)}" inputmode="numeric" /></label>
+      <label>Venue <input id="ps-s-venue" value="${v("venue", src?.venue)}" placeholder="journal, proceedings, book" /></label>
+      <label>Where it is available <input id="ps-s-url" value="${v("url", src?.url)}" placeholder="https://…" /></label>
+      <label>Version of the file <input id="ps-s-version" value="${v("version", src?.version)}" placeholder="e.g. version of record" /></label></div>`;
   }
 
   bind(root: HTMLElement) {
@@ -102,10 +106,12 @@ export class PaperSharingPanel {
     });
     root.querySelectorAll<HTMLElement>("[data-ps-doi]").forEach((b) => b.addEventListener("click", () => void useDoi(b.dataset.psDoi!)));
     q("#ps-search")?.addEventListener("click", async () => {
-      const year = Number(q("#ps-q-year")!.value.trim()) || undefined;
+      // read the fields before redrawing, which replaces them
+      this.query = { title: q("#ps-q-title")!.value, year: q("#ps-q-year")!.value.trim(), author: q("#ps-q-author")!.value.trim() };
+      const year = Number(this.query.year) || undefined;
       this.searching = true;
       this.w.draw();
-      this.candidates = await host.searchWorks({ title: q("#ps-q-title")!.value, year, author: q("#ps-q-author")!.value.trim() || undefined }).catch((e) => e as Error);
+      this.candidates = await host.searchWorks({ title: this.query.title!, year, author: this.query.author || undefined }).catch((e) => e as Error);
       this.searching = false;
       this.w.draw();
     });
@@ -121,6 +127,8 @@ export class PaperSharingPanel {
         return;
       }
       const val = (id: string) => q(id)?.value.trim() ?? "";
+      if (!this.status?.doi && this.noDoi)  // kept if the save is refused and the card is redrawn
+        this.draft = Object.fromEntries(["title", "authors", "year", "venue", "url", "version"].map((k) => [k, val(`#ps-s-${k}`)]));
       const source = !this.status?.doi && this.noDoi ? {
         title: val("#ps-s-title"), version: val("#ps-s-version"), authors: val("#ps-s-authors").split(";").map((a) => a.trim()).filter(Boolean),
         year: Number(val("#ps-s-year")) || null, venue: val("#ps-s-venue") || null, url: val("#ps-s-url") || null,

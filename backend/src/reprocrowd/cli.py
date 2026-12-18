@@ -232,7 +232,7 @@ def sharing_declare(pkg: str,
                     year: Optional[int] = typer.Option(None, "--year"), venue: Optional[str] = typer.Option(None, "--venue"),
                     url: Optional[str] = typer.Option(None, "--url", help="no DOI: where the paper is available")):
     """Declare that the reproduction's results may be shared (not the paper file, which is never uploaded)."""
-    source = {"title": title, "version": version, "authors": author or [], "year": year, "venue": venue, "url": url} if title or version else None
+    source = {"title": title, "version": version, "authors": author or [], "year": year, "venue": venue, "url": url} if any((title, version, author, year, venue, url)) else None
     out(call("PUT", f"/packages/{pkg}/paper-sharing", {"results_permission": permission, "mismatch_confirmed": confirm_mismatch, "source": source}))
 
 
@@ -1521,7 +1521,10 @@ def zen_publish(pkg: str, dep: str, yes: bool = typer.Option(False, "--yes", hel
     first = (d.get("creators") or [{}])[0]
     if orcid and not creator and not first.get("name"):
         raise typer.BadParameter("name the responsible submitter with --creator")
-    sub = {"name": creator or first.get("name"), "orcid": orcid, **({"affiliation": affiliation} if affiliation else {})} if orcid or creator else None
+    same = not creator or creator == first.get("name")  # the draft's first creator: keep what isn't given again
+    base = {k: v for k, v in first.items() if k in ("orcid", "affiliation") and v} if same else {}
+    sub = {**base, "name": creator or first.get("name"), **({"orcid": orcid} if orcid else {}),
+           **({"affiliation": affiliation} if affiliation else {})} if orcid or creator or affiliation else None
     who = sub or first
     typer.echo(f"Record: {d.get('title')}\n  {d.get('url')} (reserved DOI {d.get('doi')})\n"
                f"Responsible submitter: {who.get('name')} (ORCID iD {who.get('orcid') or 'missing'}; entered by you, not confirmed by ORCID sign-in)", err=True)
