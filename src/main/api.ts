@@ -276,7 +276,7 @@ export async function ensureText(id: string, progress?: Progress, note?: (msg: s
     let ftName: string;
     try {
       progress?.to("download");
-      ftName = ((await request("POST", `${P}/fulltexts`, { json: { candidate: c.id, name: "ft-jats" }, timeout: 300_000 })).data as any).name;
+      ftName = ((await request("POST", `${P}/fulltexts`, { json: { candidate: c.id, name: "ft-jats", document_role: "article" }, timeout: 300_000 })).data as any).name;
     } catch (e) {
       const code = (e as ServiceError).problem?.code;
       if (code !== "download_failed" && code !== "integrity_check_failed") throw e;
@@ -465,7 +465,7 @@ export function makeApi(wc: WebContents) {
             }
           }
           p.to("upload");
-          await request("POST", `/v1/packages/${enc(created.id)}/fulltexts`, { json: { path: opts.path, name: "ft-local" }, timeout: 300_000 });
+          await request("POST", `/v1/packages/${enc(created.id)}/fulltexts`, { json: { path: opts.path, name: "ft-local", document_role: "article" }, timeout: 300_000 });
           await ensureText(created.id, p, (msg) => notes.push(msg));
           p.check();
         } catch (e) {

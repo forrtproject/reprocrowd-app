@@ -738,7 +738,7 @@ def _compute(pkg: Package, ev: ExecutionEvidence | None = None, *, machine: bool
             extractions = {x["target_id"]: x for x in runs[-1]["extractions"]} if runs else {}
             outputs = {o.id: o for o in found_outputs}
             if pkg.path(RESULTS).is_file():  # never comparison.json, whose settings are the caller's
-                rows = {r.target: r for r in compare(targets, pkg.read_json(RESULTS), _STRICT, root=pkg.root, table_layouts=layouts).rows}
+                rows = {r.target: r for r in compare(targets, pkg.read_json(RESULTS), _STRICT, root=pkg.root, table_layouts=layouts, trusted_intervals=True).rows}
             confined = bool(runs) and all((r["isolation"] or {}).get("confined") is True for r in runs) and bool(result.isolation and result.isolation.confined)
         except (ApiError, OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as e:
             problem = f"The record of the latest run is missing or was changed: {public_text(pkg, (getattr(e, 'message', None) or str(e) or type(e).__name__).splitlines()[0])}."
@@ -809,7 +809,7 @@ def strict_table_rows(pkg: Package, targets: list[Target], spec: OriginalCodeSpe
     if not any(t.type == "table" for t in targets) or not pkg.path(RESULTS).is_file():
         return {}
     try:
-        rows = compare(targets, pkg.read_json(RESULTS), _STRICT, root=pkg.root, table_layouts=original_code.table_layouts(spec)).rows
+        rows = compare(targets, pkg.read_json(RESULTS), _STRICT, root=pkg.root, table_layouts=original_code.table_layouts(spec), trusted_intervals=True).rows
     except (OSError, ValueError):
         return {}
     return {r.target: r for r in rows if r.type == "table"}

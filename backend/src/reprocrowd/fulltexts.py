@@ -14,7 +14,7 @@ from .errors import ApiError, conflict, invalid, not_found
 from .package import Package, sha256_file, slug
 from .schemas.common import now
 from .converters import CONVERTERS
-from .schemas.manifest import CheckResult, ConvertedOrigin, FulltextMeta, LocalOrigin, Resource, UploadOrigin, UrlOrigin
+from .schemas.manifest import CheckResult, ConvertedOrigin, DocumentRole, FulltextMeta, LocalOrigin, Resource, UploadOrigin, UrlOrigin
 from .uploads import copy_limited, upload_name
 
 
@@ -26,8 +26,10 @@ def _stem(filename: str) -> str:
     return Path(name).stem
 
 
-def _accept(pkg: Package, tmp: Path, filename: str, origin, name: str | None) -> Resource:
-    """Check the file in ``tmp`` (inside the package) and register it, or delete it and raise."""
+def _accept(pkg: Package, tmp: Path, filename: str, origin, name: str | None, role: DocumentRole | None = None) -> Resource:
+    """Check the file in ``tmp`` (inside the package) and register it, or delete it and raise. ``role`` is the
+    document's role (article, supplement, ...), None when not stated; a conversion not given one takes its source's role,
+    read under the package lock so a role set while the converter ran isn't lost."""
     try:
         fmt, report = formats.check(tmp, filename)
         if not report.passed:
@@ -35,6 +37,9 @@ def _accept(pkg: Package, tmp: Path, filename: str, origin, name: str | None) ->
                           {"format": fmt.name if fmt else None, "problems": report.problems})
         digest = f"sha256:{sha256_file(tmp)}"
         with pkg.edit() as m:
+            if role is None and isinstance(origin, ConvertedOrigin) and (src := m.get(origin.source)) is not None \
+                    and src.reprocrowd.kind == "fulltext":
+                role = src.reprocrowd.document_role
             dup = next((r for r in m.by_kind("fulltext") if r.hash == digest), None)
             if dup:
                 raise conflict("duplicate_fulltext", f"identical to {dup.name}", {"resource": dup.name})
@@ -42,7 +47,7 @@ def _accept(pkg: Package, tmp: Path, filename: str, origin, name: str | None) ->
             rel = pkg.free_path(f"fulltext/{stem}{fmt.extension}")
             rname = Package.free_name(m, name or f"ft-{stem}-{fmt.name}")
             shutil.move(tmp, pkg.path(rel))
-            meta = FulltextMeta(added_at=now(), flavor=fmt.name, origin=origin,
+            meta = FulltextMeta(added_at=now(), flavor=fmt.name, origin=origin, document_role=role,
                                 check=CheckResult(passed=True, checked_at=now(), notes=report.notes))
             return pkg.put(m, pkg.describe(rname, rel, type=fmt.resource_type, format=fmt.frictionless_format,
                                            mediatype=fmt.mediatype, meta=meta))
@@ -56,7 +61,7 @@ def _incoming(pkg: Package) -> Path:
     return d / f".incoming-{secrets.token_hex(6)}"
 
 
-def add_local(pkg: Package, path: str, name: str | None = None) -> Resource:
+def add_local(pkg: Package, path: str, name: str | None = None, role: DocumentRole | None = None) -> Resource:
     src = Path(path).expanduser().resolve()
     if not settings().path_allowed(src):
         raise ApiError(403, "path_not_allowed", f"{src} is outside the configured allowed_roots")
@@ -64,10 +69,10 @@ def add_local(pkg: Package, path: str, name: str | None = None) -> Resource:
         raise ApiError(400, "not_a_file", f"{src} is not a readable file")
     tmp = _incoming(pkg)
     shutil.copyfile(src, tmp)
-    return _accept(pkg, tmp, src.name, LocalOrigin(path=src.name), name)
+    return _accept(pkg, tmp, src.name, LocalOrigin(path=src.name), name, role)
 
 
-def add_upload(pkg: Package, filename: str, data: BinaryIO, name: str | None = None) -> Resource:
+def add_upload(pkg: Package, filename: str, data: BinaryIO, name: str | None = None, role: DocumentRole | None = None) -> Resource:
     """An uploaded file (multipart), checked like a local one."""
     clean = upload_name(filename)
     tmp = _incoming(pkg)
@@ -76,11 +81,12 @@ def add_upload(pkg: Package, filename: str, data: BinaryIO, name: str | None = N
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
-    return _accept(pkg, tmp, clean, UploadOrigin(filename=clean), name)
+    return _accept(pkg, tmp, clean, UploadOrigin(filename=clean), name, role)
 
 
-def convert(pkg: Package, source: str, converter: str, name: str | None = None) -> Resource:
-    """Convert a PDF full text with a configured converter; the result is checked like any other full text."""
+def convert(pkg: Package, source: str, converter: str, name: str | None = None, role: DocumentRole | None = None) -> Resource:
+    """Convert a PDF full text with a configured converter; the result is checked like any other full text. A conversion
+    is the same document, so it keeps the source's role unless ``role`` says otherwise."""
     conv = CONVERTERS.get(converter)
     if conv is None:
         raise ApiError(400, "unknown_converter", f"no converter {converter!r}; available: {', '.join(CONVERTERS)}")
@@ -97,7 +103,7 @@ def convert(pkg: Package, source: str, converter: str, name: str | None = None) 
         raise
     tag = "" if converter in conv.output else f".{converter}"  # x.grobid.tei.xml, but x.docling.json
     filename = f"{_stem(src.path)}{tag}{conv.output}"
-    return _accept(pkg, tmp, filename, ConvertedOrigin(source=src.name, converter=converter, detail=conv.detail()), name)
+    return _accept(pkg, tmp, filename, ConvertedOrigin(source=src.name, converter=converter, detail=conv.detail()), name, role)
 
 
 def list_candidates(pkg: Package) -> dict:
@@ -106,7 +112,7 @@ def list_candidates(pkg: Package) -> dict:
     return {"candidates": [asdict(c) for c in cands], "notes": notes}
 
 
-def add_candidate(pkg: Package, candidate: str, name: str | None = None) -> Resource:
+def add_candidate(pkg: Package, candidate: str, name: str | None = None, role: DocumentRole | None = None) -> Resource:
     cands, _ = openalex.candidates(_work(pkg))
     c = next((x for x in cands if x.id == candidate), None)
     if c is None:
@@ -117,7 +123,7 @@ def add_candidate(pkg: Package, candidate: str, name: str | None = None) -> Reso
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
-    return _accept(pkg, tmp, c.filename, UrlOrigin(url=c.url, candidate=c.id, label=c.label), name)
+    return _accept(pkg, tmp, c.filename, UrlOrigin(url=c.url, candidate=c.id, label=c.label), name, role)
 
 
 def _work(pkg: Package) -> dict:
@@ -125,6 +131,21 @@ def _work(pkg: Package) -> dict:
         return metadata.load(pkg)
     except ApiError:
         raise conflict("metadata_missing", "retrieve the OpenAlex metadata first") from None
+
+
+def set_role(pkg: Package, name: str, role: DocumentRole | None) -> Resource:
+    """Say what a full text is (article, supplement, ...), or clear it with None. Its conversions are the same document,
+    so those that had its role follow; a conversion given a role of its own keeps it."""
+    with pkg.edit() as m:
+        r = m.get(name)
+        if r is None or r.reprocrowd.kind != "fulltext":
+            raise not_found("full text", name)
+        before = r.reprocrowd.document_role
+        for x in m.by_kind("fulltext"):
+            if x.reprocrowd.origin.type == "conversion" and x.reprocrowd.origin.source == name and x.reprocrowd.document_role == before:
+                x.reprocrowd.document_role = role
+        r.reprocrowd.document_role = role
+        return r
 
 
 def get(pkg: Package, name: str) -> Resource:

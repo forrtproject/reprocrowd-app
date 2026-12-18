@@ -176,6 +176,8 @@ CATALOG: dict[str, tuple[int, str]] = {
     "unknown_repository": (400, "No acquisition adapter for this repository"),
     "acquire_not_found": (404, "The repository has no such record or file"),
     "acquire_too_large": (413, "The repository file exceeds the download budget"),
+    "acquire_ambiguous": (409, "The link could name more than one branch, tag or folder of the repository"),
+    "acquire_unsupported": (422, "The link names a release asset, archive or other revision the app can't fetch as repository files"),
     "acquire_failed": (502, "The repository could not be reached or returned an error"),
 }
 

@@ -73,6 +73,10 @@ class FetchedOrigin(Model):
     path: str | None = Field(default=None, description="repository-relative path of the file")
     commit: str | None = Field(default=None, description="commit the file was fetched at (git repositories): the files of one fetch "
                                                          "all come from the same commit, whatever is pushed meanwhile")
+    ref: str | None = Field(default=None, description="git repositories: the branch, tag or commit the manuscript's link named "
+                                                      "(/tree/<ref>, /commit/<sha>, /releases/tag/<tag>); null: the repository's default branch")
+    subtree: str | None = Field(default=None, description="git repositories: the folder or file the manuscript's link named "
+                                                          "(/tree/<ref>/<subtree>); null: the whole repository")
 
 
 class CheckResult(Model):
@@ -81,11 +85,15 @@ class CheckResult(Model):
     notes: list[str] = Field(default_factory=list, description="non-fatal observations (e.g. page count)")
 
 
+DocumentRole = Literal["article", "supplement", "codebook", "preregistration", "other"]
+
+
 class FulltextMeta(Model):
     kind: Literal["fulltext"] = "fulltext"
     added_at: datetime
     flavor: Flavor
-    document_role: Literal["article", "supplement", "codebook", "preregistration", "other"] | None = Field(default=None, description="what the document is; null: not stated")
+    document_role: DocumentRole | None = Field(default=None, description="what the document is: the main article or a supplement, "
+                                                                     "codebook, preregistration or other document; null: not stated")
     origin: Annotated[Union[LocalOrigin, UrlOrigin, ConvertedOrigin, UploadOrigin], Field(discriminator="type")]
     check: CheckResult
 

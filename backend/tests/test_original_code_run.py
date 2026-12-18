@@ -359,3 +359,58 @@ def test_input_hash_is_checked_at_staging(portable, pkg_a, tmp_path):
     assert job["status"] == "failed" and "differs from its manifest hash" in job["error"]
     assert job["result"]["entrypoints"] == [] and not pkg_a.path("outputs/results.json").exists()
     assert pkg_a.path("inputs/proj/a.py").read_text() == changed
+
+
+@pytest.mark.parametrize("edited", ["original_code.json", "results_schema.json", "repairs.json", "inputs"])
+def test_an_edit_between_request_and_preparation_stops_the_run(portable, pkg_a, tmp_path, monkeypatch, edited):
+    """#130: preparation runs after the request released the lock; a configuration edited in between is never run."""
+    from reprocrowd import jobs, original_code
+
+    url, _ = configure(portable, pkg_a, tmp_path, {"a.py": "open('res.csv', 'w').write('n\\n42\\n')\n"})
+    real = jobs.start_custom
+
+    def edited_meanwhile(pkg, *, prepare, **kwargs):
+        def late():
+            if edited == "inputs":  # an input replaced: the manifest names another version
+                with pkg.edit() as m:
+                    next(r for r in m.resources if r.path in {u.path for u in original_code.used_inputs(m)}).hash = "sha256:" + "0" * 64
+            else:
+                path = pkg.path(edited)
+                path.write_text((path.read_text() if path.exists() else "{}") + "\n")
+            prepare()
+        return real(pkg, prepare=late, **kwargs)
+
+    monkeypatch.setattr(jobs, "start_custom", edited_meanwhile)
+    job = run_job(portable, pkg_a, url)
+    assert job["status"] == "failed" and "changed after the run was requested" in job["error"]
+    assert not pkg_a.path("outputs/results.json").exists()
+
+
+def test_a_run_cancelled_while_preparing_keeps_the_last_outputs(portable, pkg_a, tmp_path, monkeypatch):
+    """#130: the previous results go only once the new run starts; cancelling during preparation leaves a valid package."""
+    import threading
+
+    from reprocrowd.package import Registry
+    from reprocrowd.validation import validate_package
+
+    url, _ = configure(portable, pkg_a, tmp_path, {"a.py": "open('res.csv', 'w').write('n\\n42\\n')\n"})
+    assert run_job(portable, pkg_a, url)["status"] == "succeeded"
+    before = pkg_a.path("outputs/results.json").read_bytes()
+    preparing, release, real = threading.Event(), threading.Event(), jobs.start_custom
+
+    def slow(pkg, *, prepare, **kwargs):
+        def late():
+            prepare()
+            preparing.set()
+            release.wait(10)
+        return real(pkg, prepare=late, **kwargs)
+
+    monkeypatch.setattr(jobs, "start_custom", slow)
+    jid = start(portable, url)
+    assert preparing.wait(30)
+    try:
+        assert portable.delete(f"{url}/jobs/{jid}").status_code == 202
+    finally:
+        release.set()
+    assert wait(portable, pkg_a.id, jid)["status"] == "cancelled"
+    assert pkg_a.path("outputs/results.json").read_bytes() == before and validate_package(Registry().get(pkg_a.id)).valid
