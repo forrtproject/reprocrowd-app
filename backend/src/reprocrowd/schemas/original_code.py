@@ -79,9 +79,11 @@ class InputDisclosure(Model):
     def _path(cls, v: str | None, info: ValidationInfo) -> str | None:
         if v is None or _stored(info):  # checked when saved; a configuration saved before the check still opens
             return v
-        if v != v.strip() or re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", v):  # a URL is not a path in the bundle
+        out = safe_relative(v)
+        # A URL is not a path in the bundle. Checked on the cleaned path as well, so "./~/x" can't become "~/x".
+        if any(p != p.strip() or re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", p) for p in (v, out)) or out != safe_relative(out):
             raise ValueError(f"not a path relative to the authors' bundle: {v!r}")
-        return safe_relative(v)
+        return out
 
 
 class SourceBundle(Model):
