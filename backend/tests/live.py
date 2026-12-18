@@ -89,7 +89,7 @@ def reported_cost(text: str) -> float:
 
 
 def tokens(text: str) -> dict:
-    """Token use reported in an event stream (OpenCode step_finish, Codex turn.completed, Claude result)."""
+    """Token use reported in an event stream (OpenCode step_finish, Codex turn.completed, Claude and Antigravity result)."""
     out = {"input": 0, "output": 0, "cache_read": 0}
     for line in text.splitlines():
         try:
@@ -110,6 +110,10 @@ def tokens(text: str) -> dict:
             u = ev["usage"]
             out["input"] += u.get("input_tokens", 0); out["output"] += u.get("output_tokens", 0)
             out["cache_read"] += u.get("cache_read_input_tokens", 0)
+        elif ev.get("event") == "result" and isinstance(ev.get("result"), dict) and isinstance(ev["result"].get("usage"), dict):
+            u = ev["result"]["usage"]  # Antigravity: thinking is part of output, cache reads are apart from input
+            out["input"] += u.get("input_tokens", 0); out["output"] += u.get("output_tokens", 0)
+            out["cache_read"] += u.get("cache_read_tokens", 0)
     return out
 
 
