@@ -21,7 +21,7 @@ from .numbers import parse_printed
 from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
 from .extractions import Passages, Scope, check_scope, listing_with_ids
 from .extractions import get as get_extraction
-from .package import Package, dump_json
+from .package import Package
 from .schemas import json_schema
 from .schemas.common import now
 from .schemas.manifest import Resource
@@ -582,6 +582,12 @@ def load_frozen(pkg: Package) -> ResultsSchema | None:
     return ResultsSchema.model_validate(pkg.read_json("results_schema.json")) if p.exists() else None
 
 
+def _title(text: str, words: int = 8) -> str:
+    """A section title or float label short enough never to count as a quotation of the paper in the shareable package."""
+    parts = text.split()
+    return " ".join(parts[:words]) + ("…" if len(parts) > words else "")
+
+
 def _not_shown(pkg: Package, extraction: str, scope: Scope) -> list[PassageRef] | None:
     """Sections, figures and tables of an extraction that a run with this scope was not shown (see listing_with_ids)."""
     if scope.empty():
@@ -591,9 +597,9 @@ def _not_shown(pkg: Package, extraction: str, scope: Scope) -> list[PassageRef] 
         _, shown = listing_with_ids(doc, scope)
     except (ApiError, ValueError, OSError):
         return None
-    out = [PassageRef(id=sec.id, title=sec.title) for sec in doc.sections
+    out = [PassageRef(id=sec.id, title=_title(sec.title)) for sec in doc.sections
            if sec.id not in scope.sections and not any(s.id in shown for p in sec.paragraphs for s in p.sentences)]
-    return out + [PassageRef(id=f.id, title=f.label) for f in [*doc.figures, *doc.tables] if f.id not in shown]
+    return out + [PassageRef(id=f.id, title=_title(f.label)) for f in [*doc.figures, *doc.tables] if f.id not in shown]
 
 
 def target_selection(pkg: Package) -> TargetSelection:
@@ -611,8 +617,8 @@ def target_selection(pkg: Package) -> TargetSelection:
             head = ref.id.split(".")[0]
             title = (next((x.label for x in [*doc.figures, *doc.tables] if x.id == head), None)
                      or next((x.title for x in doc.sections if x.id == head), None))
-            if title and title not in out:
-                out.append(title)
+            if title and _title(title) not in out:
+                out.append(_title(title))
         return out
 
     selected = sorted(i.id for i in f.manual) + [e.base.id for r in f.llm_runs if not r.disabled for e in r.entries if not e.disabled]
@@ -645,8 +651,13 @@ def freeze_targets(pkg: Package) -> ResultsSchema:
         targets = sorted((t for t, o in everything if not o.get("disabled")), key=lambda t: t.id)
         frozen = ResultsSchema(paper=paper_of(pkg.load()), results=targets, target_set_sha256=target_set_sha256(targets),
                                disabled_targets=sorted(t.id for t, o in everything if o.get("disabled")), selection=target_selection(pkg))
-        p = pkg.path("results_schema.json")
-        if not p.exists() or p.read_bytes() != dump_json(frozen):  # freezing the same targets again changes nothing
+        before = load_frozen(pkg)
+        same = ("paper", "results", "target_set_sha256", "disabled_targets")
+        if before is not None and all(getattr(before, k) == getattr(frozen, k) for k in same):
+            # The same targets and exclusions: the file stays as it is, so a run and a verdict made from it stay current, also
+            # when a newer version would record more (a file frozen before the selection was kept) or a reason changed since.
+            frozen = before
+        else:
             with pkg.edit() as m:
                 pkg.write_json(m, "results-schema", "results_schema.json", frozen, schema="results-schema", meta=OtherMeta(kind="export", added_at=now()))
         original_code.on_freeze(pkg, frozen)

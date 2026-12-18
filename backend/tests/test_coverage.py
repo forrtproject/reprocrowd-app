@@ -44,9 +44,13 @@ def scope_line(html: str) -> str:
 def recreation(client, pkg, *, leave_out: str | None, reason: str = "", drop_from_output: str | None = None):
     """A recreation whose targets come from one scoped model run; ``leave_out``: a target left out before the script step;
     ``drop_from_output``: a selected target the analysis doesn't compute."""
+    return recreation_from(client, pkg, FIXTURES / "paper.tei.xml", leave_out=leave_out, reason=reason, drop_from_output=drop_from_output)
+
+
+def recreation_from(client, pkg, source: Path, *, leave_out: str | None, reason: str = "", drop_from_output: str | None = None):
     P = f"/v1/packages/{pkg}"
-    client.post(P + "/fulltexts", json={"path": str(FIXTURES / "paper.tei.xml")})
-    client.post(P + "/extractions", json={"method": "parse", "fulltext": "ft-paper-tei"})
+    ft = client.post(P + "/fulltexts", json={"path": str(source)}).json()["name"]
+    assert client.post(P + "/extractions", json={"method": "parse", "fulltext": ft, "name": "ex-paper-tei"}).status_code == 201
     run = client.post(P + "/targets/runs", json={"extraction": "ex-paper-tei", "scope": SCOPE})
     assert run.status_code == 201, run.text
     ids = [e["base"]["id"] for e in run.json()["entries"]]
@@ -218,3 +222,49 @@ def test_an_older_frozen_file_says_the_scope_was_not_recorded(confined, pkg_a, t
     assert "whether any were left out was not recorded" in scope_line(html)
     assert "Not recorded: the targets were frozen before ReproCrowd kept the scope of the check." in section(html)
     anchors_resolve(html)
+
+
+# ---------- freezing again, and paper text in the record ----------
+
+
+def test_refreezing_the_same_targets_keeps_an_older_file_and_its_run_current(confined, pkg_a, tmp_path):
+    """A file frozen before the selection was kept, or a reason changed since, is no reason to rewrite results_schema.json:
+    the run and the verdict made from it would go stale."""
+    url = f"/v1/packages/{pkg_a.id}"
+    for t in (target("42"), target("7")):
+        assert confined.post(url + "/targets", json=t).status_code == 201
+    _left_out_llm_target(pkg_a, "T003", "first reason")
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n,m\n42,7\n")}, entrypoints=[py()],
+                       mappings=[cell("T001", confirmed_by="Reviewer")], targets=[])
+    old = json.loads(pkg_a.path("results_schema.json").read_text())
+    old.pop("selection")
+    from reprocrowd.schemas.common import now
+    from reprocrowd.schemas.exports import ResultsSchema
+    from reprocrowd.schemas.manifest import OtherMeta
+    with pkg_a.edit() as m:
+        pkg_a.write_json(m, "results-schema", "results_schema.json", ResultsSchema.model_validate(old), schema="results-schema",
+                         meta=OtherMeta(kind="export", added_at=now()))
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    report(confined, url)
+    before = pkg_a.path("results_schema.json").read_bytes()
+    with pkg_a.locked():  # the reason changes after the run; the targets don't
+        cur = Curation(pkg_a, "targets")
+        f = cur.load()
+        f.llm_runs[0].entries[0].disabled_reason = "second reason"
+        cur._save(f)
+    assert confined.post(url + "/targets:freeze").status_code == 200
+    assert pkg_a.path("results_schema.json").read_bytes() == before
+    assert confined.get(url + "/evidence").json()["stale"] == []
+    assert confined.put(url + "/archive").status_code == 201  # the report is still current
+
+
+def test_long_titles_are_shortened_so_the_record_never_quotes_the_paper(client, pkg, tmp_path):
+    long = "Results of the preregistered confirmatory analysis of response times across all three experimental conditions"
+    src = tmp_path / "paper.tei.xml"
+    src.write_text((FIXTURES / "paper.tei.xml").read_text().replace(">Results</head>", f">{long}</head>").replace(">Methods</head>", f">Methods: {long}</head>"))
+    assert long in src.read_text()
+    root, ids, _ = recreation_from(client, pkg, src, leave_out="T002", reason="")
+    frozen = json.loads((root / "results_schema.json").read_text())
+    titles = [w for t in frozen["selection"]["left_out"] for w in t["where"]] + [x["title"] for r in frozen["selection"]["extraction_runs"] for x in r["not_shown"] or []]
+    assert titles and all(len(t.split()) <= 9 for t in titles), titles
+    assert client.put(f"/v1/packages/{pkg}/archive").status_code == 201
