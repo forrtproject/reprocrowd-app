@@ -2,9 +2,10 @@
 //   1. the app starts and its bundled backend answers (the library loads)
 //   2. a reproduction is created from a local Markdown paper, which the backend parses (the only registered project)
 //   3. targets and a plan are added and a small Python analysis runs as a job (bash + python3, as for users)
-//   4. every workflow step renders; the report and the ZIP are built
-//   5. a bundled example opens (the packaged resources are found and the backend adopts the copy); with it registered,
-//      the analysis runs again where an OS sandbox hides the example, and is refused where none can (Windows)
+//   4. a bundled example opens (the packaged resources are found and the backend adopts the copy); beside it the analysis
+//      runs again on every platform (an example holds only its own selected data). Beside a project holding a file
+//      ReproCrowd doesn't track it runs only where an OS sandbox hides that project, and is refused where none can (Windows)
+//   5. every workflow step renders; the report and the ZIP are built
 //   6. quitting leaves no backend behind; no page errors throughout
 // Nothing goes over the network; test/e2e.mjs covers DOI lookups, Zenodo and GitHub. Screenshots go to test-output/,
 // named after the platform and SMOKE_LABEL (CI: "unpacked", then "installed" for the copy the installer put in place).
@@ -135,6 +136,59 @@ print("analysis ran")
   await win.reload();
   await win.waitForSelector("#route button");
 
+  const runJob = async () => {
+    const r = await win.evaluate(async () => window.reprocrowd.call("pkg", ["POST", "/jobs", { type: "run" }]));
+    if (r.err !== undefined) return r;
+    let k;
+    for (let i = 0; i < 240; i++) {
+      k = (await P(`/jobs/${r.ok.data.id}`)).data;
+      if (k.status !== "running" && k.status !== "queued") break;
+      await sleep(500);
+    }
+    return { job: k };
+  };
+
+  step("a bundled example opens, and the analysis runs again beside it");
+  const examples = await call("listExamples");
+  assert.ok(examples.length >= 1, "the packaged app finds its bundled examples");
+  const exId = await call("openExample", examples[0].id);
+  assert.ok(exId, `opening example ${examples[0].id} returns a package id`);
+  const listed = await win.evaluate(async () => (await window.reprocrowd.call("listPackages")).ok);
+  const previous = listed.find((p) => p.id === exId);
+  assert.ok(previous, "the backend lists the opened example");
+  const isolation = await call("service", "/v1/run-isolation");
+  assert.equal(typeof isolation.available, "boolean", `the sandbox status: ${JSON.stringify(isolation)}`);
+  assert.ok(process.platform !== "win32" || !isolation.available, "Windows never reports an OS sandbox");
+  assert.ok(process.platform !== "darwin" || isolation.available, `macOS has its OS sandbox: ${JSON.stringify(isolation)}`);
+  console.log(`  OS sandbox: ${isolation.available ? isolation.backend : "none"}`);
+  // The example holds only the selected data of its own Track B run: it exposes nothing this run may not see.
+  const beside = await runJob();
+  assert.equal(beside.job?.status, "succeeded", `the run beside the example: ${JSON.stringify(beside, null, 2)}`);
+
+  step("an example upgrade keeps local edits");
+  // A pre-revision copy may contain local edits. Upgrade alongside it, once.
+  fs.writeFileSync(path.join(previous.path, ".reprocrowd-example"), examples[0].id);
+  const edit = path.join(previous.path, "local-note.txt");
+  fs.writeFileSync(edit, "preserve");
+  const upgraded = await call("openExample", examples[0].id);
+  assert.notEqual(upgraded, exId);
+  assert.equal(await call("openExample", examples[0].id), upgraded);
+  assert.equal(fs.readFileSync(edit, "utf8"), "preserve");
+
+  step("beside a project with a file ReproCrowd doesn't track, Track B runs only under an OS sandbox");
+  // The earlier copy now holds local-note.txt, which no manifest describes (it could be the authors' code). Where no OS
+  // sandbox can hide that project (Windows), the run must be refused, naming it.
+  const unknown = await runJob();
+  if (isolation.available) {
+    assert.equal(unknown.job?.status, "succeeded", `the confined run: ${JSON.stringify(unknown, null, 2)}`);
+  } else {
+    assert.equal(unknown.problem?.code, "isolation_unavailable", `an unconfined run beside that project is refused: ${JSON.stringify(unknown)}`);
+    assert.match(unknown.problem?.detail ?? "", /Other registered projects/, "refused because of the other project, not something else");
+    assert.ok((unknown.problem?.detail ?? "").includes(previous.path), `the refusal names the project: ${unknown.problem?.detail}`);
+  }
+  await win.reload();
+  await win.waitForSelector("#route button");
+
   step("every workflow step renders");
   const steps = await win.locator("#route button").count();
   for (let k = 0; k < steps; k++) {
@@ -152,44 +206,6 @@ print("analysis ran")
   assert.match(await win.locator("body").innerText(), /3 of 3 match/, "the comparison found the three results");
   await shot("3-report");
 
-  step("a bundled example opens");
-  const examples = await call("listExamples");
-  assert.ok(examples.length >= 1, "the packaged app finds its bundled examples");
-  const exId = await call("openExample", examples[0].id);
-  assert.ok(exId, `opening example ${examples[0].id} returns a package id`);
-  const listed = await win.evaluate(async () => (await window.reprocrowd.call("listPackages")).ok);
-  const previous = listed.find((p) => p.id === exId);
-  assert.ok(previous, "the backend lists the opened example");
-  // A pre-revision copy may contain local edits. Upgrade alongside it, once.
-  fs.writeFileSync(path.join(previous.path, ".reprocrowd-example"), examples[0].id);
-  const edit = path.join(previous.path, "local-note.txt");
-  fs.writeFileSync(edit, "preserve");
-  const upgraded = await call("openExample", examples[0].id);
-  assert.notEqual(upgraded, exId);
-  assert.equal(await call("openExample", examples[0].id), upgraded);
-  assert.equal(fs.readFileSync(edit, "utf8"), "preserve");
-
-  step("with other projects registered, Track B runs only under an OS sandbox");
-  // The example is a second registered project. Where no OS sandbox can hide it (Windows), Track B must refuse to run.
-  const isolation = await call("service", "/v1/run-isolation");
-  assert.equal(typeof isolation.available, "boolean", `the sandbox status: ${JSON.stringify(isolation)}`);
-  assert.ok(process.platform !== "win32" || !isolation.available, "Windows never reports an OS sandbox");
-  assert.ok(process.platform !== "darwin" || isolation.available, `macOS has its OS sandbox: ${JSON.stringify(isolation)}`);
-  console.log(`  OS sandbox: ${isolation.available ? isolation.backend : "none"}`);
-  const again = await win.evaluate(async () => window.reprocrowd.call("pkg", ["POST", "/jobs", { type: "run" }]));
-  if (isolation.available) {
-    assert.equal(again.err, undefined, `the run job with other projects registered: ${JSON.stringify(again)}`);
-    let k;
-    for (let i = 0; i < 240; i++) {
-      k = (await P(`/jobs/${again.ok.data.id}`)).data;
-      if (k.status !== "running" && k.status !== "queued") break;
-      await sleep(500);
-    }
-    assert.equal(k.status, "succeeded", `the confined run job: ${JSON.stringify(k, null, 2)}`);
-  } else {
-    assert.equal(again.problem?.code, "isolation_unavailable", `an unconfined run beside another project is refused: ${JSON.stringify(again)}`);
-    assert.match(again.problem?.detail ?? "", /Other registered projects/, "refused because of the other project, not something else");
-  }
 } catch (e) {
   failed = e;
   await shot("failed").catch(() => {});
