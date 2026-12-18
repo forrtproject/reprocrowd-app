@@ -264,18 +264,21 @@ def test_already_installed_global_packages_name_their_library(install, pkg_a):
 
 def test_discovery_without_a_runtime_lists_its_packages_as_unavailable(client, install, pkg_a, tmp_path, monkeypatch):
     """#130: without R nothing can tell which R packages are missing; say so, and still install the Python ones."""
-    add_inputs(client, pkg_a, tmp_path, {"a.R": "library(car)\n", "b.py": "import sklearn\n"})
+    add_inputs(client, pkg_a, tmp_path, {"a.R": "library(car)\n", "b.py": "import sklearn\nimport scikit_learn\n"})
     monkeypatch.setattr(discovery, "LocalProbe", lambda libs=None: FakeProbe(missing=("Rscript",)))
     i = Installer(cran=["car"], pypi=["scikit-learn"])
     job = install(i, from_discovery=True)
     assert job["status"] == "succeeded" and job["result"]["installed"] == {"r": {}, "python": {"scikit-learn": "3.0"}}
     assert [(u["language"], u["package"]) for u in job["result"]["unavailable"]] == [("r", "car")]
     assert "Rscript isn't installed" in job["result"]["unavailable"][0]["reason"]
+    assert not any("--vanilla" in argv for argv, _ in i.calls)
     monkeypatch.setattr(discovery, "LocalProbe", lambda libs=None: FakeProbe(missing=("python3",)))
-    job = install(Installer(cran=["car"]), from_discovery=True)  # the installable name, as for a missing package
+    i = Installer(cran=["car"])
+    job = install(i, from_discovery=True)  # the installable name, as for a missing package, once for two imports
     assert [(u["language"], u["package"]) for u in job["result"]["unavailable"]] == [("python", "scikit-learn")]
     assert "python3 isn't installed" in job["result"]["unavailable"][0]["reason"]
-    assert not any("--vanilla" in argv for argv, _ in i.calls)
+    assert job["result"]["installed"] == {"r": {"car": "2.0"}, "python": {}}
+    assert not any("pip" in " ".join(argv) for argv, _ in i.calls)
 
 
 def test_nothing_missing(client, install, pkg_a):

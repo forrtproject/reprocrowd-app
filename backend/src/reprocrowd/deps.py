@@ -519,9 +519,14 @@ def _discovered(pkg: Package, report: Report) -> dict[str, list[str]]:
                 report.missing(lang, n, "not a valid package name")
                 continue
             if absent:
-                report.missing(lang, names[0], f"{program} isn't installed, or ReproCrowd can't find it")
+                name = python_name(names[0]) if lang == "python" else names[0]
+                if name not in out[lang]:  # two imports of one distribution are listed once
+                    report.missing(lang, name, f"{program} isn't installed, or ReproCrowd can't find it")
+                    out[lang].append(name)
             else:
                 out[lang] += names
+        if absent:
+            out[lang] = []  # nothing to install without the runtime
     return out
 
 
