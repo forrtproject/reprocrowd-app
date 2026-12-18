@@ -137,6 +137,15 @@ def test_an_edit_put_back_by_hand_is_no_edit(client, pkg):
     from reprocrowd.package import Registry
 
     assert item_origins(Registry().get(pkg), "targets", [tid])[0].source == "model"
+    data = json.loads((root / "targets.json").read_text())  # an edit left on disk that equals the base, and one no target accepts
+    entries = data["llm_runs"][1]["entries"]
+    same, odd = (e for e in entries if e["base"]["id"] == tid), (e for e in entries if e["base"]["id"] != tid)
+    next(same)["edit"] = {"description": base["description"]}
+    other = next(odd)
+    other["edit"] = {"no_such_field": 1}
+    (root / "targets.json").write_text(json.dumps(data))
+    assert item_origins(Registry().get(pkg), "targets", [tid])[0].source == "model"  # the other item's edit is not read
+    assert item_origins(Registry().get(pkg), "targets", [other["base"]["id"]])[0].source == "model_edited"
 
 
 def test_running_the_script_step_again_keeps_unchanged_frozen_files(client, pkg, monkeypatch):
