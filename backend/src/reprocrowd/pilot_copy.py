@@ -71,7 +71,8 @@ VERDICT_POLICY = "reprocrowd-verdict/2"
 PROVISIONAL_POLICY = "reprocrowd-provisional/2"
 #: Policies of ZIPs made by earlier app versions, refused with a request to regenerate: reprocrowd-verdict/1 gave a translation and an
 #: approved change one status.
-OLD_POLICIES = {"reprocrowd-verdict/1", "reprocrowd-provisional/1"}
+OLD_VERDICT_POLICY, OLD_PROVISIONAL_POLICY = "reprocrowd-verdict/1", "reprocrowd-provisional/1"
+OLD_POLICY_HINT = "update ReproCrowd, regenerate the report and submit the run again"
 MACHINE_LABEL = "machine-confirmed"
 CLAIM_STATUSES = ("verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification")
 POSITIVE = ("reproduced_original", "reproduced_with_technical_adaptations", "reproduced_with_translation", "reproduced_with_approved_changes",
@@ -531,8 +532,8 @@ def _differ(c: dict[str, Any], official: dict[str, Any]) -> set[str]:
 
 def _verdict(v: Any) -> dict[str, Any]:
     """The status and counts of verdict.json, refused unless they follow from its claims. Nothing else of it reaches the notes."""
-    if isinstance(v, dict) and isinstance(v.get("policy"), str) and v["policy"] in OLD_POLICIES:
-        raise Refused(f"the archived `verdict.json` follows `{v['policy']}`; update ReproCrowd, regenerate the report and submit the run again")
+    if isinstance(v, dict) and v.get("policy") == OLD_VERDICT_POLICY:
+        raise Refused(f"the archived `verdict.json` follows `{OLD_VERDICT_POLICY}`; {OLD_POLICY_HINT}")
     if not (isinstance(v, dict) and v.get("policy") == VERDICT_POLICY and _follows(v, v)):
         raise Refused("the archived `verdict.json` has values this repository doesn't accept")
     return {"policy": VERDICT_POLICY, "package_status": v["package_status"], "total": len(v["claims"]),
@@ -544,6 +545,8 @@ def provisional_summary(p: Any, v: dict[str, Any]) -> dict[str, Any] | None:
     this verdict.json (``v``, already checked): same basis, official status and targets, and each claim the official one
     except where the preliminary layer may decide it (_as_official). None when no claim rests on a model's unconfirmed work,
     as the preliminary result is then the official one. Nothing else of it reaches the notes."""
+    if isinstance(p, dict) and p.get("policy") == OLD_PROVISIONAL_POLICY:
+        raise Refused(f"the archived `provisional.json` follows `{OLD_PROVISIONAL_POLICY}`; {OLD_POLICY_HINT}")
     claims = p.get("claims") if isinstance(p, dict) else None
     ok = (isinstance(claims, list) and p.get("policy") == PROVISIONAL_POLICY and _follows(p, v)
           and p.get("official_status") == v.get("package_status") and p.get("basis") == v.get("basis")

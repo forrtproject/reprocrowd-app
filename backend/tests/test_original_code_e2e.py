@@ -902,7 +902,7 @@ def test_the_action_checks_the_preliminary_verdict_against_the_official_one():
     for bad in ({"policy": "reprocrowd-provisional/9"}, {"official_status": "blocked"}, {"basis": {"run": "j2"}}, {"machine_confirmed": 0},
                 {"person_confirmed": 1}, {"package_status": "partial_reproduction"}, {"counts": official["counts"]},
                 {"claims": [prov["claims"][0] | {"target_id": "T002"}]}, {"claims": [prov["claims"][0] | {"confirmation": "model"}]},
-                {"claims": [prov["claims"][0] | {"provenance": "code_correction"}]}):  # a fact of the run, not the model's to decide
+                {"claims": [prov["claims"][0] | {"provenance": "approved_change"}]}):  # a fact of the run, not the model's to decide
         with pytest.raises(Refused, match="provisional"):
             _from_zip(pilot_zip(v=official, extra={"provisional.json": prov | bad}))
     # an unmapped target that a suggested blocker covers: blocked by it, labelled machine; the suggestion must be a code
@@ -1071,6 +1071,8 @@ def test_the_action_reads_track_and_verdict_from_the_zip():
     with pytest.raises(Refused, match="regenerate the report"):
         _from_zip(pilot_zip(v={"policy": "reprocrowd-verdict/1", "package_status": "reproduced_with_code_corrections",
                                "claims": [{"status": "verified", "provenance": "translated"}]}))
+    with pytest.raises(Refused, match="regenerate the report"):  # a provisional.json of the earlier policy next to a current verdict
+        _from_zip(pilot_zip(v=mixed, extra={"provisional.json": {"policy": "reprocrowd-provisional/1"}}))
     for policy in ([], {}, 1):  # an unhashable or odd policy is refused, never a crash of the Action
         with pytest.raises(Refused):
             _from_zip(pilot_zip(v=mixed | {"policy": policy}))

@@ -20,6 +20,11 @@ const PACKAGE_LABELS: Record<PackageStatus, string> = {
   inconclusive: "Inconclusive",
   stale_or_invalid: "Stale or invalid",
 };
+/** Labels of a verdict.json written before reprocrowd-verdict/2, shown until its report is regenerated. */
+const LEGACY_PACKAGE_LABELS: Record<string, string> = {
+  reproduced_with_code_corrections: "Reproduced (approved changes or translations; this earlier verdict doesn't tell them apart)",
+};
+const LEGACY_PROVENANCE_LABELS: Record<string, string> = { code_correction: "Approved change that may affect results" };
 const PROVENANCE_LABELS: Record<ProvenanceClass, string> = {
   unmodified_author_code: "Unmodified author code",
   technical_adaptation: "Technical adaptation",
@@ -61,7 +66,7 @@ const RUNNER_LABELS: Record<string, string> = {
 };
 
 export const claimLabel = (status: ClaimStatus) => CLAIM_LABELS[status] ?? status;
-export const provenanceLabel = (provenance: string) => PROVENANCE_LABELS[provenance as ProvenanceClass] ?? provenance.replaceAll("_", " ");
+export const provenanceLabel = (provenance: string) => PROVENANCE_LABELS[provenance as ProvenanceClass] ?? LEGACY_PROVENANCE_LABELS[provenance] ?? provenance.replaceAll("_", " ");
 export const blockerLabel = (code: string) => BLOCKER_LABELS[code] ?? code.replaceAll("_", " ");
 export const hazardLabel = (rule: string) => HAZARD_LABELS[rule] ?? rule.replaceAll("_", " ");
 export const runnerLabel = (runner: string) => RUNNER_LABELS[runner] ?? runner.replaceAll("_", " ");
@@ -77,7 +82,7 @@ export function infoPopup(title: string, bodyHtml: string) {
 /** "1 claim rests" or "3 claims rest": the subject and verb of the preliminary texts. */
 export const claimsRest = (n: number) => `${n} claim${n === 1 ? " rests" : "s rest"}`;
 
-export const verdictLabel = (status: PackageStatus) => PACKAGE_LABELS[status] ?? status;
+export const verdictLabel = (status: PackageStatus) => PACKAGE_LABELS[status] ?? LEGACY_PACKAGE_LABELS[status] ?? status;
 
 /** The one caveat of a machine-generated verdict: what rests on a model's unreviewed work, the certified verdict until a person
  * reviews it, and where a person confirms each kind of item (a model's mappings in Lookup mappings, the assistant's suggested
@@ -104,7 +109,7 @@ export function claimCountsHtml(counts: ClaimCounts) {
 export function verdictBadge(status: PackageStatus) {
   const tone = ["reproduced_original", "reproduced_with_technical_adaptations", "reproduced_with_translation", "reproduced_with_approved_changes",
     "reproduced_with_translation_and_approved_changes"].includes(status) ? "ok-badge" : "warn-badge";
-  return `<span class="badge ${tone}">${esc(PACKAGE_LABELS[status] ?? status)}</span>`;
+  return `<span class="badge ${tone}">${esc(verdictLabel(status))}</span>`;
 }
 export function blockersHtml(blockers: Blocker[]) {
   return `<ul class="original-findings">${blockers.map((b) =>
