@@ -277,7 +277,9 @@ def test_interpretation_cli_commands(client, pkg, monkeypatch):
 
     prompt_res = runner.invoke(cli.app, ["interpret", "prompt", pkg])
     assert prompt_res.exit_code == 0, prompt_res.output
-    assert "interpretive assessment" in prompt_res.stdout.lower()
+    saved = client.get(f"/v1/packages/{pkg}/interpretation/prompt").json()
+    on_disk = (Path(client.get(f"/v1/packages/{pkg}").json()["path"]) / saved["path"]).read_text(encoding="utf-8")
+    assert prompt_res.stdout.strip() == on_disk.strip()  # the prompt saved with the assessment's call, not a fresh preview
 
     rm_res = runner.invoke(cli.app, ["interpret", "rm", pkg])
     assert rm_res.exit_code == 0, rm_res.output
