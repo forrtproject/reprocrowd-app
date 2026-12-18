@@ -63,6 +63,8 @@ function fetchDialog(p: AcquirePreview): Promise<FetchChoice | null> {
       failure: p.failures.find((x) => linkKey(x) === linkKey(link)),
     }));
     const labelOf = new Map(p.links.map((l) => [linkKey(l), l.label]));
+    const byKey = new Map(p.files.map((f) => [f.key, f]));
+    const listedUnder = (key: string) => { const f = byKey.get(key); return (f && labelOf.get(linkKey(f))) ?? "another link"; };
     const skipped = (f: AcquireFile) => f.present || !!f.duplicate_of;
     const fresh = p.files.filter((f) => !skipped(f));
     const present = p.files.filter((f) => f.present).length;
@@ -74,7 +76,7 @@ function fetchDialog(p: AcquirePreview): Promise<FetchChoice | null> {
       const rows = files.map((f) => f.present
         ? `<label class="rp-file rp-present" title="Fetched before; fetching again skips it"><input type="checkbox" disabled /><code>${esc(f.path)}</code> <span class="muted">${fileSize(f.size)}</span> <span class="badge">already added</span></label>`
         : f.duplicate_of
-        ? `<label class="rp-file rp-present" title="The same file at the same commit; it is downloaded once"><input type="checkbox" disabled /><code>${esc(f.path)}</code> <span class="muted">${fileSize(f.size)}</span> <span class="badge">also under ${esc(labelOf.get(f.duplicate_of.split(":").slice(0, 2).join(":")) ?? "another link")}</span></label>`
+        ? `<label class="rp-file rp-present" title="The same file at the same commit; it is downloaded once"><input type="checkbox" disabled /><code>${esc(f.path)}</code> <span class="muted">${fileSize(f.size)}</span> <span class="badge">also under ${esc(listedUnder(f.duplicate_of))}</span></label>`
         : `<label class="rp-file"><input type="checkbox" data-group="${g}" data-key="${esc(f.key)}" data-size="${f.size}" ${f.conflict ? "" : "checked"} /><code>${esc(f.path)}</code> <span class="muted">${fileSize(f.size)}</span>${saved(f)}</label>`).join("");
       const note = failure ? `<p class="rp-fetch-warn">Could not be read: ${esc(failure.error)}</p>`
         : !files.length ? `<p class="muted">No files found.</p>`
@@ -129,7 +131,7 @@ function fetchDialog(p: AcquirePreview): Promise<FetchChoice | null> {
       });
     });
     dlg.addEventListener("close", () => {
-      const commits = Object.fromEntries(p.links.filter((l) => l.commit).map((l) => [l.source, l.commit!]));
+      const commits = Object.fromEntries(p.links.filter((l) => l.commit).map((l) => [linkKey(l), l.commit!]));
       resolve(dlg.returnValue === "all" || dlg.returnValue === "selected" ? { keys, commits } : null);
     });
   });
@@ -142,7 +144,7 @@ export class InputsStep implements Step {
   private docs = new Map<string, Document | Error>();
   private fetch?: AcquireResult;
   /** Links ("repo:id") the user chose no files from in the last fetch, so the list doesn't call them empty. */
-  private unchosen = new Set<string>();
+  private unchosen = new Map<string, string>();
 
   private auto: AutomationPanel;
 
@@ -186,7 +188,7 @@ export class InputsStep implements Step {
       if (existing) parts.push(`<span class="muted">${existing} already present</span>`);
       if (linkErr) parts.push(`<span class="warn-inline">${files ? "stopped early" : "could not be fetched"}: ${esc(linkErr.error)}</span>`);
       if (!files && !existing && !linkErr && !fileErrs.length && !skipped.length)
-        parts.push(`<span class="muted">${this.unchosen.has(linkKey(l)) ? "no files chosen" : "no downloadable files in this record"}</span>`);
+        parts.push(`<span class="muted">${this.unchosen.get(linkKey(l)) ?? "no downloadable files in this record"}</span>`);
       const group = (list: AcquireFailure[], summary: (n: number) => string) =>
         list.length
           ? `<details><summary class="warn-inline">${summary(list.length)}</summary><ul>${list
@@ -323,10 +325,18 @@ export class InputsStep implements Step {
       const choice = await fetchDialog(preview);
       if (!choice || this.auto.active) return;
       const chosen = new Set(choice.keys);
-      this.unchosen = new Set(preview.links.map(linkKey)
-        .filter((k) => preview.files.some((f) => linkKey(f) === k) && !preview.files.some((f) => linkKey(f) === k && chosen.has(f.key))));
-      const r = await this.w.busy("fetch", "Fetching supplemental materials", async () =>
-        (this.fetch = await pkg.acquire({ selected: choice.keys, commits: choice.commits })));
+      this.unchosen = new Map(preview.links.map(linkKey).flatMap((k) => {
+        const files = preview.files.filter((f) => linkKey(f) === k);
+        if (!files.length || files.some((f) => chosen.has(f.key))) return [];
+        return [[k, files.every((f) => f.duplicate_of) ? "its files are listed under another link" : "no files chosen"] as [string, string]];
+      }));
+      const r = await this.w.busy("fetch", "Fetching supplemental materials", async () => {
+        const res = await pkg.acquire({ selected: choice.keys, commits: choice.commits });
+        // A link nothing was chosen from isn't asked again, so what the preview found wrong with it is kept.
+        const asked = new Set(res.links.filter((l) => l.added !== undefined).map(linkKey));
+        res.failures.push(...preview.failures.filter((x) => !asked.has(linkKey(x))));
+        return (this.fetch = res);
+      });
       if (r) this.w.setStatus(...fetchStatus(r));
     });
 
