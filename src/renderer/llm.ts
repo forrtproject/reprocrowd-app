@@ -1,7 +1,7 @@
 // The LLM button in the header (start page and package view): a status light for the coding CLIs, and a dialog with
-// everything about them: which CLIs are installed and signed in, their logins, and, under each CLI, the profiles that
-// run it, which of them text parsing and code generation use by default, and a button to add one.
-import { cliModel, host } from "./api";
+// everything about them: the status with the profiles text parsing and code generation use by default, which CLIs are
+// installed and signed in, their logins, and, under each CLI, the profiles that run it and a button to add one.
+import { cliModel, cliOf, host } from "./api";
 import { cliStates, freeName, label, LIST_ONLY, LOGIN, profileRows, status, type Level, type Profile, type ProfileRow, type State } from "./llm-status";
 import { profileEditor, type EditorStart } from "./profiles";
 import { confirmDialog, esc, modal, showError } from "./util";
@@ -16,34 +16,39 @@ async function load(refresh = false): Promise<State> {
 
 const light = (level: Level) => `<span class="llm-light" data-level="${level}" aria-hidden="true"></span>`;
 const TASKS = { llm: "text parsing", agent: "code generation" } as const;
-/** The CLI whose profile rows hold this element: the nearest tool row above it. */
-const cliOfRow = (el: Element) => {
-  let tr = el.closest("tr")?.previousElementSibling;
-  while (tr && !tr.classList.contains("llm-cli")) tr = tr.previousElementSibling;
-  return (tr as HTMLElement | null)?.dataset.cli ?? "";
-};
 const PRESETS: Record<string, EditorStart["preset"]> = { claude: "claude", codex: "codex", opencode: "opencode", agy: "agy" };
 
-/** A CLI's profiles as rows of the tools table (same four columns): name, model · effort, a checkbox per task the
- * profile serves making it that task's default, Edit…; then a row with + Add profile. */
+/** A CLI's profiles as rows of the tools table: name, then model · effort with Edit… on the same line; then a row with
+ * + Add profile. */
 function profileRowsHtml(rows: ProfileRow[], cli: string): string {
-  const box = (row: ProfileRow, kind: "llm" | "agent") => {
-    const p = row[kind];
-    if (!p) return `<span class="llm-default"></span>`; // keeps the checkboxes in columns
-    return `<label class="inline llm-default" title="Use ${esc(row.name)} for ${TASKS[kind]} unless a step picks another profile">
-      <input type="checkbox" data-default="${kind}" data-name="${esc(row.name)}" ${p.default ? "checked" : ""} /> ${TASKS[kind]}</label>`;
-  };
   const add = LIST_ONLY.has(cli)
     ? `<span class="muted">${esc(label(cli))} is listed for its models only: ReproCrowd has no preset for it and can't run it.</span>`
     : `${rows.length ? "" : `<span class="muted">No profile runs ${esc(label(cli))} yet.</span> `}<button type="button" class="ghost small-btn" data-add="${esc(cli)}">+ Add profile</button>`;
   return rows.map((r) => `<tr class="llm-profile">
       <td><span class="llm-profile-name">${esc(r.name)}</span>${(r.llm ?? r.agent)?.available === false ? ` <span class="warn-inline">command not found</span>` : ""}</td>
-      <td>${r.model ? `<code>${esc(cliModel(r.model))}</code>` : `<span class="muted">CLI default model</span>`}${r.effort ? ` <span class="muted">· ${esc(r.effort)} effort</span>` : ""}</td>
-      <td class="llm-defaults">${box(r, "llm")}${box(r, "agent")}</td>
-      <td><button type="button" class="ghost small-btn" data-edit="${esc(r.name)}" data-kind="${r.llm ? "llm" : "agent"}"${r.llm && r.agent ? ` title="Opens the text-parsing profile; switch Operation in the form for the code-generation one"` : ""}>Edit…</button></td>
-    </tr>`).join("") + `<tr class="llm-profile llm-profile-add" data-for="${esc(cli)}"><td colspan="4">
-      ${add}
-      <span class="hint llm-profile-msg" aria-live="polite"></span></td></tr>`;
+      <td><div class="llm-line"><span>${r.model ? `<code>${esc(cliModel(r.model))}</code>` : `<span class="muted">CLI default model</span>`}${r.effort ? ` <span class="muted">· ${esc(r.effort)} effort</span>` : ""}</span>
+        <button type="button" class="ghost small-btn" data-edit="${esc(r.name)}" data-kind="${r.llm ? "llm" : "agent"}"${r.llm && r.agent ? ` title="Opens the text-parsing profile; switch Operation in the form for the code-generation one"` : ""}>Edit…</button></div></td>
+    </tr>`).join("") + `<tr class="llm-profile llm-profile-add"><td colspan="2">${add}</td></tr>`;
+}
+
+/** A task's default-profile picker: every profile of that kind, grouped by the CLI it runs (the tools below, then any
+ * other command), the current default selected. */
+function defaultPicker(kind: "llm" | "agent", profiles: Profile[] | null, order: string[]): string {
+  const attrs = `data-default="${kind}" aria-label="Default profile for ${TASKS[kind]}"`;
+  if (!profiles) return `<select ${attrs} disabled><option>profiles unknown</option></select>`;
+  const mine = profiles.filter((p) => p.kind === kind);
+  if (!mine.length) return `<select ${attrs} disabled><option>no profile</option></select>`;
+  const groups = new Map<string, Profile[]>();
+  for (const p of mine) {
+    const cli = cliOf(p.argv);
+    groups.set(cli, [...(groups.get(cli) ?? []), p]);
+  }
+  const clis = [...groups.keys()].sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99) || a.localeCompare(b));
+  // The model only where the name doesn't already say it (claude-sonnet runs claude-sonnet-5-5).
+  const model = (p: Profile) => p.model && !cliModel(p.model).includes(p.name) ? ` · ${cliModel(p.model)}` : "";
+  const option = (p: Profile) => `<option value="${esc(p.name)}"${p.default ? " selected" : ""}>${esc(p.name + model(p))}${p.available === false ? " (command not found)" : ""}</option>`;
+  return `<select ${attrs}>${mine.some((p) => p.default) ? "" : `<option value="" selected disabled>(not set)</option>`}${clis.map((cli) =>
+    `<optgroup label="${esc(label(cli))}">${groups.get(cli)!.map(option).join("")}</optgroup>`).join("")}</select>`;
 }
 
 /** The header button. `changed` runs after the dialog closes if models or profiles were changed in it. `refresh`
@@ -113,24 +118,30 @@ async function llmDialog(closed: (changed: boolean) => void) {
 
   /** Fill the dialog from a loaded state (expanding a tool repaints without detecting again). */
   const paint = (s: State) => {
-    const clis = cliStates(s);
+    const clis = cliStates(s).sort((a, b) => label(a.cli).localeCompare(label(b.cli))); // by name, whatever is installed
     const st = status(s);
     const profiles = s.profiles ?? [];
     body.innerHTML = `
-      <p class="llm-summary">${light(st.level)} ${esc(st.level === "ok" ? "Ready: at least one CLI is installed, signed in and run by a profile."
-        : st.level === "none" ? "No coding CLI is installed."
-        : !s.profiles ? "Not ready: the backend couldn't list its profiles, so nothing confirms that a profile runs a CLI."
-        : "Not ready: no installed CLI is both signed in and run by a profile.")}</p>
-      <p class="hint">Open a tool to see the profiles that run it, choose which one text parsing and code generation use by default, or add one.</p>
-      <table class="tbl-list small llm-clis"><thead><tr><th>Tool · profile</th><th>Status · model</th><th>Default for</th><th></th></tr></thead><tbody>${clis.map((c) => {
+      <div class="llm-pane">
+        <p class="llm-summary">${light(st.level)} ${esc(st.level === "ok" ? "Ready: at least one CLI is installed, signed in and run by a profile."
+          : st.level === "none" ? "No coding CLI is installed."
+          : !s.profiles ? "Not ready: the backend couldn't list its profiles, so nothing confirms that a profile runs a CLI."
+          : "Not ready: no installed CLI is both signed in and run by a profile.")}</p>
+        <div class="llm-picks" title="The profile each task uses unless a step picks another">
+          <label class="llm-pick"><span>Text parsing</span> ${defaultPicker("llm", s.profiles, clis.map((c) => c.cli))}</label>
+          <label class="llm-pick"><span>Code generation</span> ${defaultPicker("agent", s.profiles, clis.map((c) => c.cli))}</label>
+        </div>
+        <p class="hint llm-default-msg" aria-live="polite"></p>
+      </div>
+      <p class="hint">Open a tool to see the profiles that run it, edit them, or add one.</p>
+      <table class="tbl-list small llm-clis"><thead><tr><th>Tool · profile</th><th>Status · model</th></tr></thead><tbody>${clis.map((c) => {
         const open = expanded.has(c.cli);
         return `<tr class="llm-cli${open ? " open" : ""}" data-cli="${esc(c.cli)}">
         <td><button type="button" class="llm-expand" data-expand="${esc(c.cli)}" aria-expanded="${open}" ${s.profiles ? "" : "disabled"} title="${open ? "Hide" : "Show"} its profiles" aria-label="${open ? "Hide" : "Show"} ${esc(label(c.cli))} profiles">${open ? "▾" : "▸"}</button>
           ${light(!c.installed ? "none" : c.problem ? "warn" : "ok")} <b>${esc(label(c.cli))}</b></td>
-        <td>${esc(!c.installed ? "not installed" : c.problem ? `installed, ${c.problem}` : "installed and signed in")}
-${!s.profiles ? `<span class="muted"> · profiles unknown</span>` : c.profiles.length ? `<span class="muted"> · ${c.profiles.length} profile${c.profiles.length === 1 ? "" : "s"}</span>` : ""}${c.listOnly && c.installed ? `<span class="muted"> · ${c.models} model${c.models === 1 ? "" : "s"} listed</span>` : ""}</td>
-        <td></td>
-        <td>${c.installed && (!c.signedIn || c.loginUnknown) && LOGIN.has(c.cli) ? `<button type="button" data-login="${esc(c.cli)}">Log in…</button>` : ""}</td>
+        <td><div class="llm-line"><span>${esc(!c.installed ? "not installed" : c.problem ? `installed, ${c.problem}` : "installed and signed in")}
+${!s.profiles ? `<span class="muted"> · profiles unknown</span>` : c.profiles.length ? `<span class="muted"> · ${c.profiles.length} profile${c.profiles.length === 1 ? "" : "s"}</span>` : ""}${c.listOnly && c.installed ? `<span class="muted"> · ${c.models} model${c.models === 1 ? "" : "s"} listed</span>` : ""}</span>
+          ${c.installed && (!c.signedIn || c.loginUnknown) && LOGIN.has(c.cli) ? `<button type="button" class="small-btn" data-login="${esc(c.cli)}">Log in…</button>` : ""}</div></td>
       </tr>${open ? profileRowsHtml(profileRows(profiles, c.cli), c.cli) : ""}`;
       }).join("")}</tbody></table>
       <p class="hint login-msg" aria-live="polite"></p>`;
@@ -153,23 +164,21 @@ ${!s.profiles ? `<span class="muted"> · profiles unknown</span>` : c.profiles.l
       const cli = b.dataset.add!;
       profileEditor(saved, { kind: "agent", preset: PRESETS[cli] ?? "text", newName: freeName(profiles, cli) });
     }));
-    body.querySelectorAll<HTMLInputElement>("[data-default]").forEach((cb) => cb.addEventListener("change", async () => {
-      const kind = cb.dataset.default as "llm" | "agent";
-      const msg = body.querySelector(`.llm-profile-add[data-for="${CSS.escape(cliOfRow(cb))}"] .llm-profile-msg`);
-      if (!cb.checked) { // a task always has a default: another profile takes over by ticking it
-        cb.checked = true;
-        if (msg) msg.textContent = `Tick another profile to make it the default for ${TASKS[kind]}.`;
+    body.querySelectorAll<HTMLSelectElement>("[data-default]").forEach((sel) => sel.addEventListener("change", async () => {
+      const kind = sel.dataset.default as "llm" | "agent", name = sel.value;
+      const before = profiles.find((p) => p.kind === kind && p.default)?.name ?? "";
+      const msg = body.querySelector(".llm-default-msg")!;
+      if ((await host.runningJobs().catch(() => [])).length && !(await confirmDialog("Restart the backend?", "<p>Changing a default restarts the backend. Running jobs will stop and be recorded as interrupted.</p>", "Stop jobs and change"))) {
+        sel.value = before;
         return;
       }
-      cb.checked = false; // until saved
-      if ((await host.runningJobs().catch(() => [])).length && !(await confirmDialog("Restart the backend?", "<p>Changing a default restarts the backend. Running jobs will stop and be recorded as interrupted.</p>", "Stop jobs and change"))) return;
-      body.querySelectorAll<HTMLInputElement>("[data-default]").forEach((x) => (x.disabled = true));
-      if (msg) msg.textContent = "Saving; the backend restarts…";
+      body.querySelectorAll<HTMLSelectElement>("[data-default]").forEach((x) => (x.disabled = true));
+      msg.textContent = "Saving; the backend restarts…";
       try {
-        await host.setDefaultProfile(kind, cb.dataset.name!);
+        await host.setDefaultProfile(kind, name);
         changed = true;
       } catch (e) {
-        showError(`Making ${cb.dataset.name} the default for ${TASKS[kind]}`, e);
+        showError(`Making ${name} the default for ${TASKS[kind]}`, e);
       }
       void rerender();
     }));

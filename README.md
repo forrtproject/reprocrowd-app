@@ -45,14 +45,15 @@ requires (R, Python, Stata, etc.).
    is installed, signed in and run by a profile (OpenCode must also list at least one
    model); yellow when CLIs are installed but none is usable yet (not signed in, sign-in
    not confirmed, no profile runs it), or when the backend couldn't list its profiles;
-   red when none is installed. It opens a dialog listing each CLI's state, with a
-   button that opens Claude Code's, Codex's or Antigravity's login. T3 Code is listed when installed,
+   red when none is installed. It opens a dialog: at the top the light again, with two
+   dropdowns choosing the profile **text parsing** (extracting targets and analysis steps)
+   and **code generation** use by default; below, each CLI's state, with a button that
+   opens Claude Code's, Codex's or Antigravity's login. T3 Code is listed when installed,
    for its model list only: ReproCrowd has no preset for it, and its steps don't support it.
-2. Open a CLI's row (▸) to see the profiles that run it: model, effort, and whether it
-   is the default for **text parsing** (extracting targets and analysis steps) or **code
-   generation**; tick a box to change the default. Out of the box there are two Claude
-   Code profiles, `claude-opus` (Opus 5.5) and `claude-sonnet` (Sonnet 5.5), both at
-   high effort: Sonnet parses text, Opus generates code. Claude Code's models are
+2. Open a CLI's row (▸) to see the profiles that run it, with their model and effort and
+   an **Edit…** button. Out of the box there are two Claude Code profiles, `claude-opus`
+   (Opus 5.5) and `claude-sonnet` (Sonnet 5.5), both at high effort: Sonnet parses text,
+   Opus generates code. Claude Code's models are
    offered by version (Opus 5.5, Sonnet 5.5, Haiku 5.5, …), not as "opus"/"sonnet", so a
    run says which version it asked for; Fable models need usage credits on top of a
    subscription. With Claude Code on Amazon Bedrock or Google Vertex AI, set your provider's
