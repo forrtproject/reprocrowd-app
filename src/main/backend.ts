@@ -66,25 +66,47 @@ const run = (file: string, args: string[], timeout: number) =>
   new Promise<string>((resolve, reject) =>
     execFile(file, args, { encoding: "utf8", timeout, windowsHide: true }, (error, stdout) => (error ? reject(error) : resolve(stdout))));
 
-/** The command line of a process, where it can be read (Linux and Windows); undefined elsewhere or if it is gone. */
-async function commandLine(pid: number): Promise<string | undefined> {
-  if (process.platform === "linux") return fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").join(" ");
-  if (process.platform !== "win32") return undefined;
-  const script = `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`;
-  return run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], 10_000);
+const identityFile = () => path.join(userData(), "backend", "pid-identity.json");
+
+/** When a process started and its command line, where both can be read (Linux and Windows); undefined elsewhere or if
+ * it is gone. The start time tells a recycled pid apart from the process it once named. */
+async function identity(pid: number): Promise<{ started: string; cmd: string } | undefined> {
+  if (process.platform === "linux") {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    const started = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+    return { started, cmd: fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").join(" ") };
+  }
+  if (process.platform !== "win32" || !Number.isInteger(pid) || pid <= 0) return undefined;
+  const script = `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { $p.CreationDate.ToUniversalTime().Ticks; $p.CommandLine }`;
+  const [started, ...cmd] = (await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], 15_000)).trim().split(/\r?\n/);
+  return started ? { started: started.trim(), cmd: cmd.join(" ") } : undefined;
 }
 
-/** A backend a previous run left behind (the app was killed): stop it, if it is still that process. Only where the
- * command line can be checked (Linux, Windows), so an unrelated process that got the same pid is never touched. On Windows
- * the backend's Job Object then ends the jobs it started. */
+/** Note who the backend just started is, so a later start can recognise it if the app is killed. */
+async function rememberIdentity(pid: number, port: number) {
+  try {
+    const id = await identity(pid);
+    if (id && fs.existsSync(pidFile()) && fs.readFileSync(pidFile(), "utf8").trim() === String(pid))
+      fs.writeFileSync(identityFile(), JSON.stringify({ pid, port, started: id.started }));
+  } catch {
+    /* no record: a backend left behind is then not stopped */
+  }
+}
+
+/** A backend a previous run left behind (the app was killed): stop it, only if it is provably that process — the same
+ * pid, start time and `reprocrowd serve --port` command line recorded when it started. Where that can't be checked
+ * (macOS, or no record), nothing is touched. Only that process is ended: on Windows its Job Object ends the jobs it started. */
 async function stopStale() {
   try {
     const pid = Number(fs.readFileSync(pidFile(), "utf8").trim());
+    const known = fs.existsSync(identityFile()) ? JSON.parse(fs.readFileSync(identityFile(), "utf8")) : undefined;
     fs.rmSync(pidFile(), { force: true });
-    if (!pid) return;
-    const cmd = ` ${(await commandLine(pid)) ?? ""} `;
-    if (cmd.includes("reprocrowd") && cmd.includes(" serve ")) {
-      if (process.platform === "win32") await run("taskkill", ["/PID", String(pid), "/T", "/F"], 15_000);
+    fs.rmSync(identityFile(), { force: true });
+    if (!pid || known?.pid !== pid || !known.started) return;
+    const now = await identity(pid);
+    const cmd = ` ${now?.cmd ?? ""} `;
+    if (now?.started === known.started && cmd.includes("reprocrowd") && cmd.includes(" serve ") && cmd.includes(` --port ${known.port} `)) {
+      if (process.platform === "win32") await run("taskkill", ["/PID", String(pid), "/F"], 15_000);
       else process.kill(pid, "SIGTERM");
       remember(`(stopped a backend left over from an earlier run, pid ${pid})`);
     }
@@ -361,7 +383,10 @@ async function start(): Promise<Running> {
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
   });
-  if (proc.pid) fs.writeFileSync(pidFile(), String(proc.pid));
+  if (proc.pid) {
+    fs.writeFileSync(pidFile(), String(proc.pid));
+    void rememberIdentity(proc.pid, port);
+  }
   const base = `http://${host}:${port}`;
   const me: Running = { proc, base, token, argv, kind, ready: Promise.resolve() };
   launching = me;
@@ -370,7 +395,10 @@ async function start(): Promise<Running> {
   const spawnError = new Promise<Error>((resolve) => proc.on("error", resolve));
   proc.on("exit", (code, signal) => {
     me.exited = code;
-    if (fs.existsSync(pidFile()) && fs.readFileSync(pidFile(), "utf8").trim() === String(proc.pid)) fs.rmSync(pidFile(), { force: true });
+    if (fs.existsSync(pidFile()) && fs.readFileSync(pidFile(), "utf8").trim() === String(proc.pid)) {
+      fs.rmSync(pidFile(), { force: true });
+      fs.rmSync(identityFile(), { force: true });
+    }
     remember(`(exited with ${code !== null ? `code ${code}` : `signal ${signal}`})`);
     if (running === me) running = undefined;
     if (launching === me) launching = undefined;
