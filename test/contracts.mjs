@@ -47,6 +47,10 @@ assert.deepEqual(parseOptions('favors M1 | favors M10'), ['favors M1', 'favors M
   assert.deepEqual(cardTops(many, 0, 1), [242, 300, 358, 416]);
   // too little room above: the stacked cards stop at the top and only then push the active card down
   assert.deepEqual(cardTops([{ anchor: 10, height: 50 }, { anchor: 20, height: 50 }], 0, 1), [0, 58]);
+  // cards come in reading order, whose passages may sit out of order on screen: still stacked, none overlapping
+  const inverted = [{ anchor: 200, height: 50 }, { anchor: 100, height: 50 }];
+  assert.deepEqual(cardTops(inverted, 0), [200, 258]);
+  assert.deepEqual(cardTops(inverted, 0, 1), [42, 100]); // the second active: level with its passage, the first above it
   console.log('Reader card layout passed.');
 }
 const { modelCompatible } = await load('src/renderer/api.ts');

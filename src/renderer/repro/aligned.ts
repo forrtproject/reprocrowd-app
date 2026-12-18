@@ -289,13 +289,13 @@ export class AlignedView {
     this.svg.querySelectorAll("path").forEach((p) => p.classList.toggle("hot", ids.includes(p.dataset.id!)));
   }
 
-  /** Scroll the item's first passage into view and flash it. */
   /** The item's passage that comes first in the text, if any is in it. */
   private firstPassage(id: string) {
     const item = this.o.items.find((i) => i.id === id);
     return item?.anchors.flatMap((a) => this.els(a)).reduce<HTMLElement | undefined>((m, e) => (!m || before(e, m) ? e : m), undefined);
   }
 
+  /** Scroll the item's first passage into view and flash it (or, with none in the text, the card itself). */
   private reveal(id: string) {
     const first = this.firstPassage(id);
     const el = first && this.visible(first);
