@@ -178,6 +178,9 @@ class AgyEvents:
             yield ("start", f"session started ({body.get('model') or 'default model'})", None, None)
         elif kind == "step_update":
             step, state, what = body.get("step_index"), body.get("state"), body.get("step_type")
+            if not isinstance(step, (int, str, type(None))):  # used as a key below; a list would raise
+                yield ("log", line, None, None)
+                return
             if what == "agent_response":
                 if isinstance(body.get("text_delta"), str):
                     self.text[step] = self.text.get(step, "") + body["text_delta"]

@@ -81,14 +81,19 @@ def test_agy_events_join_text_pieces_per_step():
     ]
     failed = '{"event":"result","result":{"status":"ERROR","error":"quota exhausted"}}'
     assert list(AgyEvents()(failed)) == [("result", "quota exhausted", None, True)]
+    odd = '{"event":"step_update","step_update":{"step_index":[1],"state":"DONE","step_type":"tool","tool_name":"x"}}'
+    assert list(AgyEvents()(odd)) == [("log", odd, None, None)]  # an unusable step index, not a TypeError
 
 
 def test_agy_readers_do_not_share_text(tmp_path):
     from reprocrowd.events import read_events
     log = tmp_path / "out.jsonl"
     log.write_text('{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"half"}}\n')
-    assert read_events(log, "agy-stream-json") == []  # the step isn't done yet
-    assert read_events(log, "agy-stream-json") == []  # a second reader starts empty
+    assert read_events(log, "agy-stream-json") == []  # the step isn't done yet; this reader keeps "half"
+    with log.open("a") as f:
+        f.write('{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response"}}\n')
+    # A second reader starts empty: with the first reader's text it would show "halfhalf".
+    assert [e.text for e in read_events(log, "agy-stream-json")] == ["half"]
 
 
 def test_agy_malformed_event_names_are_log_lines(tmp_path):
