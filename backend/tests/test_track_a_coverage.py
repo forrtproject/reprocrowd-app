@@ -380,7 +380,10 @@ def test_a_suggested_blocker_changes_no_verdict_until_a_person_accepts_it(confin
     assert claim(v)["suggested_blocker"] is None and v["blockers"] == [] and len(v["suggested_blockers"]) == 1
     report(confined, url)
     html = pkg_a.path("report.html").read_text()  # a model's mapping decides T001: the report leads with the machine-generated verdict,
-    assert "Machine-generated, not reviewed by a person." in html and "Not computed by the authors&#39; code" in html  # which counts the suggestion
+    assert "Machine-generated, not reviewed by a person." in html  # which counts the suggestion: T002 is listed under it, as not reviewed
+    group = html[html.index('<h3 id="not-checked">'):]
+    group = group[group.index("Not computed by the authors&#39; code"):]
+    assert 'id="target-T002"' in group[:group.index("</div>")] and "(suggested by the AI model, not reviewed)" in html
 
     sha = confined.get(url + "/original-code/mappings").json()["spec_sha256"]
     problem(confined.post(url + "/original-code/suggested-blockers/0:accept", json={"expected_spec_sha256": "sha256:" + "0" * 64, "accepted_by": "LW"}),
