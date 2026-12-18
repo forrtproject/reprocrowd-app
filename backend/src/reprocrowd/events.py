@@ -170,6 +170,9 @@ class AgyEvents:
             yield ("log", line, None, None)
             return
         kind = ev.get("event")
+        if not isinstance(kind, str):
+            yield ("log", line, None, None)
+            return
         body = ev.get(kind) if isinstance(ev.get(kind), dict) else {}
         if kind == "init":
             yield ("start", f"session started ({body.get('model') or 'default model'})", None, None)

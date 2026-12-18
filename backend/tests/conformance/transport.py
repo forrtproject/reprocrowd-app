@@ -15,7 +15,7 @@ def main(protocol):
     if protocol == "agy-stream-json":
         # Like agy 1.6.0 with --input-format stream-json: stdin must be user messages, one JSON object per line.
         try:
-            lines = [json.loads(line) for line in received.splitlines() if line.strip()]
+            lines = [json.loads(line) for line in received.split("\n") if line.strip()]
             ok = len(lines) == 1 and lines[0].get("event") == "user" and isinstance(lines[0].get("message"), dict) and bool(lines[0]["message"].get("content"))
         except ValueError:
             ok = False

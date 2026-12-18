@@ -587,7 +587,7 @@ def check_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="machin
 
 @app.command("usage")
 def usage_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="per-call usage and measured totals")):
-    """Show requested and reported models and count Codex and OpenCode tokens, including retries."""
+    """Show requested and reported models and count Codex, OpenCode and Antigravity tokens, including retries."""
     data = call("GET", f"/packages/{pkg}/usage")
     if json_:
         out(data)

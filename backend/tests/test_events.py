@@ -89,3 +89,10 @@ def test_agy_readers_do_not_share_text(tmp_path):
     log.write_text('{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"half"}}\n')
     assert read_events(log, "agy-stream-json") == []  # the step isn't done yet
     assert read_events(log, "agy-stream-json") == []  # a second reader starts empty
+
+
+def test_agy_malformed_event_names_are_log_lines(tmp_path):
+    from reprocrowd.events import read_events
+    log = tmp_path / "out.jsonl"
+    log.write_text('{"event":["result"],"result":{}}\n{"event":{"x":1}}\n')
+    assert [e.kind for e in read_events(log, "agy-stream-json")] == ["log", "log"]

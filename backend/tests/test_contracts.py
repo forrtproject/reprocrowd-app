@@ -419,6 +419,11 @@ def test_app_default_config_matches_backend_defaults():
     for name, prof in _default_agents().items():
         got = example.agent_profiles[name]
         assert (got.argv, got.no_exec_argv, got.no_exec_env) == (prof.argv, prof.no_exec_argv, prof.no_exec_env), name
+    shared = _default_profiles().keys() & example.llm_profiles.keys()  # the example shows no Codex text-parsing profile
+    assert {"claude", "opencode", "antigravity"} <= shared
+    for name in shared:
+        got, prof = example.llm_profiles[name], _default_profiles()[name]
+        assert [getattr(got, f) for f in same] == [getattr(prof, f) for f in same], name
 
 
 def test_evidence_survives_bad_inputs_and_rejects_edited_logs(client, pkg):
