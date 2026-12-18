@@ -291,7 +291,7 @@
           "type": "integer"
         },
         "fulltexts": {
-          "description": "the local full texts checked: those marked as the article (document_role) when any are, else all of them",
+          "description": "the full texts checked: the local ones marked as the article (document_role); else the article retrieved for the DOI when every local one has another role; else the local ones with no role, or all of them",
           "items": {
             "type": "string"
           },
