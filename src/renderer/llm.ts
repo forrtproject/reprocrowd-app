@@ -2,7 +2,7 @@
 // everything about them: which CLIs are installed and signed in, their logins, and, under each CLI, the profiles that
 // run it, which of them text parsing and code generation use by default, and a button to add one.
 import { cliModel, host } from "./api";
-import { cliStates, freeName, label, LOGIN, profileRows, status, type Level, type Profile, type ProfileRow, type State } from "./llm-status";
+import { cliStates, freeName, label, LIST_ONLY, LOGIN, profileRows, status, type Level, type Profile, type ProfileRow, type State } from "./llm-status";
 import { profileEditor, type EditorStart } from "./profiles";
 import { confirmDialog, esc, modal, showError } from "./util";
 
@@ -33,13 +33,16 @@ function profileRowsHtml(rows: ProfileRow[], cli: string): string {
     return `<label class="inline llm-default" title="Use ${esc(row.name)} for ${TASKS[kind]} unless a step picks another profile">
       <input type="checkbox" data-default="${kind}" data-name="${esc(row.name)}" ${p.default ? "checked" : ""} /> ${TASKS[kind]}</label>`;
   };
+  const add = LIST_ONLY.has(cli)
+    ? `<span class="muted">${esc(label(cli))} is listed for its models only: ReproCrowd has no preset for it and can't run it.</span>`
+    : `${rows.length ? "" : `<span class="muted">No profile runs ${esc(label(cli))} yet.</span> `}<button type="button" class="ghost small-btn" data-add="${esc(cli)}">+ Add profile</button>`;
   return rows.map((r) => `<tr class="llm-profile">
       <td><span class="llm-profile-name">${esc(r.name)}</span>${(r.llm ?? r.agent)?.available === false ? ` <span class="warn-inline">command not found</span>` : ""}</td>
       <td>${r.model ? `<code>${esc(cliModel(r.model))}</code>` : `<span class="muted">CLI default model</span>`}${r.effort ? ` <span class="muted">· ${esc(r.effort)} effort</span>` : ""}</td>
       <td class="llm-defaults">${box(r, "llm")}${box(r, "agent")}</td>
       <td><button type="button" class="ghost small-btn" data-edit="${esc(r.name)}" data-kind="${r.llm ? "llm" : "agent"}">Edit…</button></td>
-    </tr>`).join("") + `<tr class="llm-profile llm-profile-add"><td colspan="4">
-      ${rows.length ? "" : `<span class="muted">No profile runs ${esc(label(cli))} yet.</span> `}<button type="button" class="ghost small-btn" data-add="${esc(cli)}">+ Add profile</button>
+    </tr>`).join("") + `<tr class="llm-profile llm-profile-add" data-for="${esc(cli)}"><td colspan="4">
+      ${add}
       <span class="hint llm-profile-msg" aria-live="polite"></span></td></tr>`;
 }
 
@@ -93,7 +96,7 @@ async function llmDialog(closed: (changed: boolean) => void) {
   let latest = 0; // renders can overlap (Detect again, a saved profile): only the newest fills the dialog
   const render = async (refresh = false) => {
     const mine = ++latest;
-    body.innerHTML = `<p class="waiting muted"><span class="spinner" aria-hidden="true"></span> Looking for Claude Code, Codex, OpenCode and their models…</p>`;
+    body.innerHTML = `<p class="waiting muted"><span class="spinner" aria-hidden="true"></span> Looking for Claude Code, Codex, OpenCode, T3 Code and their models…</p>`;
     let s: State;
     try {
       s = await load(refresh);
@@ -125,7 +128,7 @@ async function llmDialog(closed: (changed: boolean) => void) {
         <td><button type="button" class="llm-expand" data-expand="${esc(c.cli)}" aria-expanded="${open}" ${s.profiles ? "" : "disabled"} title="${open ? "Hide" : "Show"} its profiles">${open ? "▾" : "▸"}</button>
           ${light(!c.installed ? "none" : c.problem ? "warn" : "ok")} <b>${esc(label(c.cli))}</b></td>
         <td>${esc(!c.installed ? "not installed" : c.problem ? `installed, ${c.problem}` : "installed and signed in")}
-${!s.profiles ? `<span class="muted"> · profiles unknown</span>` : c.profiles.length ? `<span class="muted"> · ${c.profiles.length} profile${c.profiles.length === 1 ? "" : "s"}</span>` : ""}</td>
+${!s.profiles ? `<span class="muted"> · profiles unknown</span>` : c.profiles.length ? `<span class="muted"> · ${c.profiles.length} profile${c.profiles.length === 1 ? "" : "s"}</span>` : ""}${c.listOnly && c.installed ? `<span class="muted"> · ${c.models} model${c.models === 1 ? "" : "s"} listed</span>` : ""}</td>
         <td></td>
         <td>${c.installed && (!c.signedIn || c.loginUnknown) && LOGIN.has(c.cli) ? `<button type="button" data-login="${esc(c.cli)}">Log in…</button>` : ""}</td>
       </tr>${open ? profileRowsHtml(profileRows(profiles, c.cli), c.cli) : ""}`;
@@ -152,7 +155,7 @@ ${!s.profiles ? `<span class="muted"> · profiles unknown</span>` : c.profiles.l
     }));
     body.querySelectorAll<HTMLInputElement>("[data-default]").forEach((cb) => cb.addEventListener("change", async () => {
       const kind = cb.dataset.default as "llm" | "agent";
-      const msg = body.querySelector(`[data-add="${CSS.escape(cliOfRow(cb))}"]`)?.parentElement?.querySelector(".llm-profile-msg");
+      const msg = body.querySelector(`.llm-profile-add[data-for="${CSS.escape(cliOfRow(cb))}"] .llm-profile-msg`);
       if (!cb.checked) { // a task always has a default: another profile takes over by ticking it
         cb.checked = true;
         if (msg) msg.textContent = `Tick another profile to make it the default for ${TASKS[kind]}.`;

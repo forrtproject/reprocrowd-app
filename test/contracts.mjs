@@ -73,6 +73,17 @@ const { status: llmStatus, cliStates } = await load('src/renderer/llm-status.ts'
   assert.equal(llmStatus({ models: { ...legacy, available: [] }, profiles: claudeProfile }).level, 'warn'); // only codex, not signed in
   assert.match(llmStatus({ models: models({ installed: ['claude'], needsLogin: ['claude'] }), profiles: claudeProfile }).text, /Claude Code: installed, not signed in/);
   assert.deepEqual(cliStates({ models: models({}), profiles: [] }).map((c) => [c.cli, c.problem]), [['claude', 'not installed'], ['codex', 'not installed'], ['opencode', 'not installed']]);
+  // T3 Code: listed for its models only. Alone it is yellow (installed, but nothing can run it), never red or green;
+  // it has no "not installed" row of its own, and a profile the user wrote for t3code by hand still counts.
+  const t3only = { models: models({ installed: ['t3'], available: [{ cli: 't3', provider: 'vendor', id: 'vendor/m', name: 'M' }] }), profiles: claudeProfile };
+  assert.equal(llmStatus(t3only).level, 'warn');
+  assert.match(llmStatus(t3only).text, /T3 Code: installed, lists models only$/m);
+  assert.deepEqual(cliStates(t3only).filter((c) => c.cli === 't3').map((c) => [c.installed, c.listOnly, c.models]), [[true, true, 1]]);
+  assert(!cliStates({ models: models({}), profiles: [] }).some((c) => c.cli === 't3'));
+  assert.equal(llmStatus({ models: models({ installed: ['claude', 't3'] }), profiles: claudeProfile }).level, 'ok'); // T3 doesn't spoil a ready CLI
+  const own = { models: models({ installed: ['t3'] }), profiles: [{ name: 'mine', argv: ['/opt/bin/t3code', 'run'] }] };
+  assert.equal(llmStatus(own).level, 'ok');
+  assert.deepEqual(cliStates(own).find((c) => c.cli === 't3').profiles, ['mine']);
 }
 const { parseCodexModels, CLAUDE_MODELS } = await load('src/main/models.ts');
 { // the LLM dialog's profile rows: one per name a CLI runs, both tasks side by side; new names don't collide

@@ -76,7 +76,7 @@ export function cliOf(argv: string[] | undefined): string {
 export function modelCompatible(model: LlmModel | undefined, argv: string[] | undefined): boolean {
   return !!model && cliOf(argv) === model.cli;
 }
-export const CLI_LABELS: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
+export const CLI_LABELS: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode", t3: "T3 Code" };
 
 /** installed: the supported CLIs found on PATH (absent from an older main process). */
 export interface LlmModels { available: LlmModel[]; claudeNeedsLogin: boolean; needsLogin: LlmModel["cli"][]; installed?: LlmModel["cli"][]; loginUnknown?: LlmModel["cli"][] }

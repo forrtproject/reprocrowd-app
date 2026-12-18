@@ -6,13 +6,18 @@ import { CLI_LABELS, cliOf, type LlmModel, type LlmModels } from "./api";
 export type Profile = { name: string; argv: string[]; available?: boolean; kind?: "llm" | "agent"; default?: boolean; model?: string; effort?: string };
 export type State = { models: LlmModels; profiles: Profile[] | null };
 export type Level = "ok" | "warn" | "none" | "checking";
-export type CliState = { cli: string; installed: boolean; signedIn: boolean; loginUnknown: boolean; profiles: string[]; models: number; problem?: string };
+export type CliState = { cli: string; installed: boolean; signedIn: boolean; loginUnknown: boolean; profiles: string[]; models: number; listOnly: boolean; problem?: string };
 
 const SUPPORTED = ["claude", "codex", "opencode"];
-export const label = (cli: string) => CLI_LABELS[cli] ?? (cli === "t3" ? "T3 Code" : cli);
+export const label = (cli: string) => CLI_LABELS[cli] ?? cli;
 export const LOGIN = new Set(["claude", "codex"]); // the CLIs whose login the app can open and check
+/** CLIs the app asks only for their model list: the backend has no transport for them, so no preset or shipped profile
+ * runs them (T3 Code's CLI lacks the extraction, permission and process contract; docs/contracts.md). A profile the
+ * user wrote for one by hand still counts. */
+export const LIST_ONLY = new Set(["t3"]);
 
-/** Each supported CLI, plus any other detected one (T3 Code): installed, signed in, run by a profile, models listed. */
+/** Each supported CLI, plus any other detected one (T3 Code, listed only when installed): installed, signed in, run by a
+ * profile, models listed. */
 export function cliStates({ models, profiles }: State): CliState[] {
   const installed = models.installed ?? [...new Set([...models.available.map((m) => m.cli), ...models.needsLogin])];
   return [...new Set([...SUPPORTED, ...installed])].map((cli) => {
@@ -23,10 +28,11 @@ export function cliStates({ models, profiles }: State): CliState[] {
     // A profile whose command the backend can't find doesn't run the CLI, even if another copy is on PATH.
     const runs = [...new Set(profiles?.filter((p) => p.available !== false && cliOf(p.argv) === cli).map((p) => p.name) ?? [])];
     const count = models.available.filter((m) => m.cli === cli).length;
+    const listOnly = LIST_ONLY.has(cli);
     const problem = !isIn ? "not installed" : !signedIn ? "not signed in" : unconfirmed ? "sign-in not confirmed"
-      : profiles && !runs.length ? "no profile runs it"
+      : profiles && !runs.length ? (listOnly ? "lists models only" : "no profile runs it")
       : cli === "opencode" && !count ? "no models listed" : undefined;
-    return { cli, installed: isIn, signedIn, loginUnknown: unconfirmed, profiles: runs, models: count, problem };
+    return { cli, installed: isIn, signedIn, loginUnknown: unconfirmed, profiles: runs, models: count, listOnly, problem };
   });
 }
 

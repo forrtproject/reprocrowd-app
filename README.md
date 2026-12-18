@@ -44,7 +44,7 @@ requires (R, Python, Stata, etc.).
    not confirmed, no profile runs it), or when the backend couldn't list its profiles;
    red when none is installed. It opens a dialog listing each CLI's state, with a
    button that opens Claude Code's or Codex's login. T3 Code is listed when installed,
-   for its model list only: no profile can run it.
+   for its model list only: ReproCrowd has no preset for it and can't run it.
 2. Open a CLI's row (▸) to see the profiles that run it: model, effort, and whether it
    is the default for **text parsing** (extracting targets and analysis steps) or **code
    generation**; tick a box to change the default. Out of the box there are two Claude
