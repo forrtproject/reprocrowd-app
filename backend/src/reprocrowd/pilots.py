@@ -455,7 +455,7 @@ def _release_body(plan: Plan, assets: list[Asset]) -> str:
 
 def _md_text(text: str) -> str:
     """Text the submitter wrote (such as the version of their paper file), as literal Markdown on one line."""
-    return re.sub(r"([\\`*_{}\[\]()<>#+!|~])", r"\\\1", " ".join(text.split()))
+    return re.sub(r"([\\`*_{}\[\]()<>#+!|~$&])", r"\\\1", " ".join(text.split()))
 
 
 def _comment_body(plan: Plan, rec: GithubPilot) -> str:

@@ -133,18 +133,19 @@ export class PaperSharingPanel {
         return;
       }
       const val = (id: string) => q(id)?.value.trim() ?? "";
-      this.version = val("#ps-version") || undefined;
+      this.version = val("#ps-version");  // "" when cleared: not refilled from the earlier declaration
+      const mismatch = !!q("#ps-mismatch")?.checked;  // read before busy() redraws the card
       if (!this.status?.doi && this.noDoi)  // kept if the save is refused and the card is redrawn
         this.draft = Object.fromEntries(["title", "authors", "year", "venue", "url", "version"].map((k) => [k, val(`#ps-s-${k}`)]));
       const source = !this.status?.doi && this.noDoi ? {
         title: val("#ps-s-title"), version: val("#ps-s-version"), authors: val("#ps-s-authors").split(";").map((a) => a.trim()).filter(Boolean),
         year: Number(val("#ps-s-year")) || null, venue: val("#ps-s-venue") || null, url: val("#ps-s-url") || null,
       } : undefined;
-      const version = this.version, draft = this.draft;
+      const typed = this.version, draft = this.draft;
       void act("Saving the declaration", async () => {
-        const r = await pkg.put("/paper-sharing", { results_permission: true, mismatch_confirmed: !!q("#ps-mismatch")?.checked, ...(source ? { source } : { version }) });
+        const r = await pkg.put("/paper-sharing", { results_permission: true, mismatch_confirmed: mismatch, ...(source ? { source } : { version: typed || undefined }) });
         if (this.draft === draft) this.draft = undefined;  // saved: show the declaration as stored, unless edited meanwhile
-        if (this.version === version) this.version = undefined;
+        if (this.version === typed) this.version = undefined;
         return r;
       });
     });
