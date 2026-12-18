@@ -610,7 +610,18 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool) -> Job:
         attempt = Attempt(libs=deps.isolated_libs(pkg))
         applied = [p.model_dump(mode="json", exclude={"edits"}, exclude_none=True) for p in approved.values()]
 
+        def basis() -> tuple[dict[str, str | None], dict[str, str]]:
+            """What the checks above read: the run must use the configuration they approved."""
+            return ({name: evidence.digest(pkg, name) for name in (original_code.FILE, "results_schema.json", repairs.FILE)},
+                    {resource.path: resource.hash for resource in original_code.used_inputs(pkg.load())})
+
+        checked = basis()
+
         def prepare() -> None:
+            # The lock was released between the request and this thread: an edit that landed meanwhile would make the
+            # snapshot describe a configuration this run doesn't use.
+            if basis() != checked:
+                raise RuntimeError("the configuration, targets, repairs or inputs changed after the run was requested; start it again")
             files.sync(pkg)
             attempt.snapshot = evidence.snapshot(pkg)
             if use_git:

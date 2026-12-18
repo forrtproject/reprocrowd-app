@@ -358,3 +358,23 @@ def test_input_hash_is_checked_at_staging(portable, pkg_a, tmp_path):
     assert job["status"] == "failed" and "differs from its manifest hash" in job["error"]
     assert job["result"]["entrypoints"] == [] and not pkg_a.path("outputs/results.json").exists()
     assert pkg_a.path("inputs/proj/a.py").read_text() == changed
+
+
+def test_an_edit_between_request_and_preparation_stops_the_run(portable, pkg_a, tmp_path, monkeypatch):
+    """#130: preparation runs after the request released the lock; a configuration edited in between is never run."""
+    from reprocrowd import jobs
+
+    url, _ = configure(portable, pkg_a, tmp_path, {"a.py": "open('res.csv', 'w').write('n\\n42\\n')\n"})
+    real = jobs.start_custom
+
+    def edited_meanwhile(pkg, *, prepare, **kwargs):
+        def late():
+            path = pkg.path("original_code.json")
+            path.write_text(path.read_text() + "\n")
+            prepare()
+        return real(pkg, prepare=late, **kwargs)
+
+    monkeypatch.setattr(jobs, "start_custom", edited_meanwhile)
+    job = run_job(portable, pkg_a, url)
+    assert job["status"] == "failed" and "changed after the run was requested" in job["error"]
+    assert not pkg_a.path("outputs/results.json").exists()
