@@ -474,8 +474,10 @@ def test_a_changed_copy_is_never_uploaded(client, pkg, tmp_path):
     copy.write_bytes(copy.read_bytes() + b"\0")
     z = mock_zenodo()
     problem(client.post(P + "/deposits", json={"creators": ME, "zenodo_token": "t", "exclude": ["inputs"]}), 409, "archive_stale")
+    problem(client.post(P + "/deposits:preview", json={"exclude": ["inputs"]}), 409, "archive_stale")  # as the upload refuses it
     copy.unlink()  # moved or deleted
     problem(client.post(P + "/deposits", json={"creators": ME, "zenodo_token": "t", "exclude": ["inputs"]}), 409, "archive_stale")
+    problem(client.post(P + "/deposits:preview", json={"exclude": ["inputs"]}), 409, "archive_stale")
     assert not z["create"].called
 
 

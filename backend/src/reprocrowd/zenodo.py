@@ -276,6 +276,8 @@ def contents(pkg: Package, p: Prepared) -> dict[str, Any]:
         try:
             _require_patch_without_inputs(pkg)
         except ApiError as e:  # shown before the inputs are left out; the upload refuses the same way
+            if e.code != "repair_patch_unusable":
+                raise
             unusable = e.message
     return {"groups": groups, "paper_license": p.paper_license, "default_exclude": [g for g in default if groups[g]["resources"]], "files": files,
             "files_without_inputs": copy, "retained_without_inputs": _retained(naming) if copy is not None else None,
@@ -334,8 +336,10 @@ def exclusions(pkg: Package, c: dict[str, Any], exclude: list[str] | None) -> li
     else:
         chosen = [g for g in exclude if c["groups"][g]["resources"]]
     if "inputs" in chosen:
-        if pkg.load().reprocrowd.archive.without_inputs is None:
+        without = pkg.load().reprocrowd.archive.without_inputs
+        if without is None:
             raise conflict("archive_stale", "the ZIP predates the copy that leaves out the inputs; recreate it before sharing")
+        publication_archive.verify_bytes(pkg, pkg.path(without.path), without_inputs=True)  # previews refuse what uploads would
         _require_patch_without_inputs(pkg)
     return chosen
 

@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import sys
+import unicodedata
 from pathlib import Path, PurePosixPath
 
 POLICY = "reprocrowd-repair-patch/1"
@@ -71,16 +72,16 @@ def _files(patch: dict) -> list[dict]:
     if not isinstance(patch, dict) or patch.get("policy") != POLICY:
         raise PatchError(f"not a {POLICY} patch")
     files = patch.get("files")
-    if not isinstance(files, list):
-        raise PatchError("the patch has no list of files")
+    if not isinstance(files, list) or patch.get("status") != "patched" or not files:
+        raise PatchError("the patch isn't a list of patched files (status \"patched\")")
     staged = set()
     for f in files:
         if not isinstance(f, dict) or not isinstance(f.get("edits"), list):
             raise PatchError("a file entry of the patch is damaged")
         dest = safe_relative(f.get("staged_path"))
-        if dest.casefold() in staged:
+        if _key(dest) in staged:
             raise PatchError(f"{dest} is patched twice")
-        staged.add(dest.casefold())
+        staged.add(_key(dest))
     folders = {"/".join(PurePosixPath(d).parts[:i]) for d in staged for i in range(1, len(PurePosixPath(d).parts))}
     if clash := sorted(staged & folders):
         raise PatchError(f"{clash[0]} is both a patched file and the folder of another")
@@ -99,12 +100,16 @@ def _regular(path: Path) -> bool:
     return path.is_file() and not path.is_symlink()
 
 
+def _key(path: str) -> str:
+    return unicodedata.normalize("NFC", path).casefold()
+
+
 def _named(root: Path, names: set) -> list:
     """The files below ``root`` with one of ``names``, in a stable order."""
     found = []
     for folder, dirs, files in os.walk(root):
         dirs.sort()
-        found += [Path(folder) / f for f in sorted(files) if f in names]
+        found += [Path(folder) / f for f in sorted(files) if _key(f) in names]  # as Windows and macOS compare names
     return found
 
 
@@ -128,7 +133,7 @@ def locate(entry: dict, sources: list[Path]) -> tuple[Path | None, list[str]]:
                 if got == want:
                     return p, []
                 others.append(f"{p} is {got}")
-    names = {PurePosixPath(h).name for h in hints}  # literal names (no glob), the original's and the staged one
+    names = {_key(PurePosixPath(h).name) for h in hints}  # literal names (no glob), the original's and the staged one
     for root in sources:
         for p in _named(root, names):
             if not _regular(p):
