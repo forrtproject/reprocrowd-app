@@ -49,7 +49,7 @@ function defaultPicker(kind: "llm" | "agent", profiles: Profile[] | null, order:
     groups.set(cli, [...(groups.get(cli) ?? []), p]);
   }
   const clis = [...groups.keys()].sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99) || a.localeCompare(b));
-  // The model only where the name doesn't already say it (claude-sonnet runs claude-sonnet-5-5).
+  // The model only where the name doesn't already say it (claude-opus runs claude-opus-5-5).
   const model = (p: Profile) => p.model && !cliModel(p.model).includes(p.name) ? ` · ${cliModel(p.model)}` : "";
   const option = (p: Profile) => `<option value="${esc(p.name)}"${p.default ? " selected" : ""}>${esc(p.name + model(p))}${p.available === false ? " (command not found)" : ""}</option>`;
   return `<select ${attrs}>${mine.some((p) => p.default) ? "" : `<option value="" selected disabled>(not set)</option>`}${clis.map((cli) =>

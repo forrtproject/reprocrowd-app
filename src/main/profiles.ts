@@ -125,6 +125,9 @@ const OLD_SHIPPED: { kind: ProfileKind; name: string; models: string[]; shapes: 
   { kind: "llm", name: "claude", models: ["sonnet", "claude-sonnet-5-5"], shapes: [{ ...LLM_OLD, effort: "medium", timeout_s: 1800 }] },
   { kind: "llm", name: "claude-fast", models: ["haiku", "claude-haiku-5-5"], shapes: [{ ...LLM_OLD, effort: "low", timeout_s: 600 }] },
   { kind: "agent", name: "claude", models: ["sonnet", "claude-sonnet-5-5"], shapes: [{ ...AGENT_OLD, no_exec_argv: ["--disallowedTools", "Bash"] }, AGENT_OLD] },
+  // Shipped until Opus became the default for every Claude Code setup; a default that named it moves to claude-opus.
+  { kind: "llm", name: "claude-sonnet", models: ["claude-sonnet-5-5"], shapes: [{ ...LLM_OLD, effort: "high", timeout_s: 1800 }] },
+  { kind: "agent", name: "claude-sonnet", models: ["claude-sonnet-5-5"], shapes: [{ ...AGENT_OLD, no_exec_argv: ["--disallowedTools", "Bash"] }] },
 ];
 /** Key order and object prototypes don't matter; values do. */
 const canonical = (v: unknown): unknown => Array.isArray(v) ? v.map(canonical)

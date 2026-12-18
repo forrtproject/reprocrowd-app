@@ -400,13 +400,12 @@ def test_no_exec_env_reaches_the_agent(client, pkg, monkeypatch):
 
 def test_app_default_config_matches_backend_defaults():
     """New installs get backend.toml from src/main/backend.ts; its shipped agent/LLM profiles must run what the backend's
-    do. The app ships two Claude Code profiles (claude-opus, claude-sonnet: same command, other model) for the
-    backend's one (claude)."""
+    do. The app's Claude Code profile is named claude-opus; the backend's is claude."""
     import re, tomllib
     from pathlib import Path
     ts = (Path(__file__).parents[2] / "src/main/backend.ts").read_text()
     app_cfg = tomllib.loads(re.search(r"DEFAULT_USER_CONFIG = `([^`]*)`", ts).group(1))
-    app_names = {"claude": ("claude-opus", "claude-sonnet"), "opencode": ("opencode",), "codex": ("codex",), "antigravity": ("antigravity",)}
+    app_names = {"claude": ("claude-opus",), "opencode": ("opencode",), "codex": ("codex",), "antigravity": ("antigravity",)}
     for name, prof in _default_agents().items():
         for app_name in app_names[name]:
             got = AgentProfile.model_validate(app_cfg["agent"]["profiles"][app_name])

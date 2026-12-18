@@ -113,7 +113,7 @@ dependency_install_scope = "isolated"   # original code: "isolated" (a library i
 
 [llm]
 # Text parsing (extracting targets and analysis steps): the profile picked unless a step chooses another.
-default_profile = "claude-sonnet"
+default_profile = "claude-opus"
 
 # {model} and {effort} are substituted; the prompt is sent on stdin, in the package folder. Every run names both (the
 # profile's, or a model picked for the run); a profile without them can't run, since no run falls back on a CLI's own
@@ -126,15 +126,6 @@ read_files_argv = ["--allowedTools", "Read"]
 json_schema_argv = ["--json-schema", "{schema}"]
 output = "claude-json"
 model = "claude-opus-5-5"
-effort = "high"
-timeout_s = 1800
-
-[llm.profiles.claude-sonnet]
-argv = ["claude", "-p", "--output-format", "json", "--model", "{model}", "--effort", "{effort}"]
-read_files_argv = ["--allowedTools", "Read"]
-json_schema_argv = ["--json-schema", "{schema}"]
-output = "claude-json"
-model = "claude-sonnet-5-5"
 effort = "high"
 timeout_s = 1800
 
@@ -185,17 +176,6 @@ no_exec_argv = ["--disallowedTools", "Bash"]
 tools = ["Read", "Write", "Edit", "Glob", "Grep"]
 exec_tools = ["Bash(Rscript:*)", "Bash(R:*)", "Bash(python:*)", "Bash(python3:*)", "Bash(snakemake:*)", "Bash(pip:*)", "Bash(ls:*)"]
 model = "claude-opus-5-5"
-effort = "high"
-timeout_s = 7200
-events = "claude-stream-json"
-
-[agent.profiles.claude-sonnet]
-argv = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits",
-        "--model", "{model}", "--effort", "{effort}", "--allowedTools", "{tools}"]
-no_exec_argv = ["--disallowedTools", "Bash"]
-tools = ["Read", "Write", "Edit", "Glob", "Grep"]
-exec_tools = ["Bash(Rscript:*)", "Bash(R:*)", "Bash(python:*)", "Bash(python3:*)", "Bash(snakemake:*)", "Bash(pip:*)", "Bash(ls:*)"]
-model = "claude-sonnet-5-5"
 effort = "high"
 timeout_s = 7200
 events = "claude-stream-json"
@@ -259,7 +239,7 @@ export function readUserConfig(): string {
     fs.chmodSync(f, 0o600); // written world-readable by older versions
   }
   const text = fs.readFileSync(f, "utf8");
-  // Claude Code profiles an earlier version shipped and nobody edited become today's (claude-opus, claude-sonnet).
+  // Claude Code profiles an earlier version shipped and nobody edited become today's (claude-opus).
   let upgraded: string | null = null;
   try {
     upgraded = upgradeShippedProfiles(text, DEFAULT_USER_CONFIG);
