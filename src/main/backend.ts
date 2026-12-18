@@ -156,7 +156,7 @@ argv = ["codex", "exec", "--json", "--skip-git-repo-check", "--ephemeral", "--ig
         "--disable", "plugins", "-m", "{model}", "-c", "model_reasoning_effort={effort}", "-s", "read-only"]
 output = "codex-json"
 model = "gpt-6.2-sol"
-effort = "medium"
+effort = "high"
 timeout_s = 1800
 
 # Antigravity's CLI (agy), signed in with "agy login". It reads the prompt only as a stream-json message (the app
@@ -166,8 +166,8 @@ timeout_s = 1800
 argv = ["agy", "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands", "--model", "{model}", "--effort", "{effort}", "--settings", '{"permissions":{"deny":["mcp(*)","read_url(*)","execute_url(*)","command(*)","write_file(*)"]}}']
 json_schema_argv = ["--json-schema", "{schema}"]
 output = "agy-stream-json"
-model = "gemini-4-neon-medium"
-effort = "medium"
+model = "gemini-4-neon-high"
+effort = "high"
 timeout_s = 1800
 
 # Coding agents for code generation. {tools}: the allowed tools, plus exec_tools when running the analysis is allowed.
@@ -221,7 +221,7 @@ no_exec_argv = ["--disable", "shell_tool", "--disable", "unified_exec", "--disab
 tools = []
 exec_tools = []
 model = "gpt-6.2-sol"
-effort = "medium"
+effort = "high"
 timeout_s = 7200
 events = "codex-json"
 
@@ -233,8 +233,8 @@ argv = ["agy", "--input-format", "stream-json", "--output-format", "stream-json"
 no_exec_argv = ["--settings", '{"permissions":{"deny":["mcp(*)","read_url(*)","execute_url(*)","command(*)"]}}']
 tools = []
 exec_tools = []
-model = "gemini-4-neon-medium"
-effort = "medium"
+model = "gemini-4-neon-high"
+effort = "high"
 timeout_s = 7200
 events = "agy-stream-json"
 `;

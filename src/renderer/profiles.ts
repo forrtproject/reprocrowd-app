@@ -79,7 +79,7 @@ export async function profileEditor(saved: (text: string) => void, start: Editor
         : type === "opencode" ? ["opencode", "run", "--format", "json", "-m", "{model}", "--variant", "{effort}", ...(agent ? ["--auto"] : [])]
         : type === "agy" ? [...AGY_ARGV, ...(agent ? ["--dangerously-skip-permissions", "--settings", AGY_SETTINGS.agent] : ["--settings", AGY_SETTINGS.llm])] : ["your-cli", "--model", "{model}", "--effort", "{effort}"],
       // OpenCode's models and their variants depend on the user's providers: no preset, the user sets theirs.
-      model: type === "claude" ? "claude-sonnet-5-5" : type === "codex" ? "gpt-6.2-sol" : type === "agy" ? "gemini-4-neon-medium" : "", effort: type === "claude" ? "high" : type === "codex" || type === "agy" ? "medium" : "", timeout_s: agent ? 7200 : 1800,
+      model: type === "claude" ? "claude-sonnet-5-5" : type === "codex" ? "gpt-6.2-sol" : type === "agy" ? "gemini-4-neon-high" : "", effort: type === "claude" ? "high" : type === "codex" || type === "agy" ? "high" : "", timeout_s: agent ? 7200 : 1800,
       ...(agent ? { events: type === "claude" ? "claude-stream-json" : type === "codex" ? "codex-json" : type === "opencode" ? "opencode-json" : type === "agy" ? "agy-stream-json" : "text", tools: type === "claude" ? ["Read", "Write", "Edit", "Glob", "Grep"] : [], exec_tools: type === "claude" ? ["Bash(Rscript:*)", "Bash(python:*)", "Bash(python3:*)"] : [],
           no_exec_argv: type === "claude" ? ["--disallowedTools", "Bash"] : type === "codex" ? CODEX_NO_EXEC : type === "agy" ? ["--settings", AGY_SETTINGS.noExec] : [],
           no_exec_env: type === "opencode" ? { OPENCODE_PERMISSION: OPENCODE_NO_EXEC } : {} }

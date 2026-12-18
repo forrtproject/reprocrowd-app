@@ -143,8 +143,8 @@ AGY_ARGV = ["agy", "--input-format", "stream-json", "--output-format", "stream-j
 # from MCP servers (plugins such as mail or Zapier) and from opening or scripting URLs; web search stays available.
 # The shipped profiles' models (each listed by its CLI: `codex debug models`, `agy models`) and effort levels. agy's model
 # names include the effort; its --effort names the same level.
-CODEX_MODEL, CODEX_EFFORT = "gpt-6.2-sol", "medium"
-AGY_MODEL, AGY_EFFORT = "gemini-4-neon-medium", "medium"
+CODEX_MODEL, CODEX_EFFORT = "gpt-6.2-sol", "high"
+AGY_MODEL, AGY_EFFORT = "gemini-4-neon-high", "high"
 AGY_DENY = ["mcp(*)", "read_url(*)", "execute_url(*)"]
 
 
@@ -196,7 +196,7 @@ def _default_profiles() -> dict[str, LlmProfile]:
             json_schema_argv=["--json-schema", "{schema}"],
             output="claude-json",
             model="claude-sonnet-5-5",
-            effort="medium",
+            effort="high",
         ),
         # OpenCode (https://opencode.ai): the prompt goes to stdin; --format json emits one event per line and the
         # model's answer is read from the text events. No model or effort until the user sets theirs (resolve_model, resolve_effort).

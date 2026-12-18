@@ -84,7 +84,7 @@ read_files_argv = ["--allowedTools", "Read"]   # appended when the LLM must read
 json_schema_argv = ["--json-schema", "{schema}"]
 output = "claude-json"
 model = "claude-sonnet-5-5"
-effort = "medium"
+effort = "high"
 timeout_s = 1800
 
 [llm.profiles.claude-fast]
@@ -113,8 +113,8 @@ timeout_s = 1800
 argv = ["agy", "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands", "--model", "{model}", "--effort", "{effort}", "--settings", '{"permissions":{"deny":["mcp(*)","read_url(*)","execute_url(*)","command(*)","write_file(*)"]}}']
 json_schema_argv = ["--json-schema", "{schema}"]
 output = "agy-stream-json"
-model = "gemini-4-neon-medium"
-effort = "medium"
+model = "gemini-4-neon-high"
+effort = "high"
 timeout_s = 1800
 
 # Coding agents for code generation (jobs). {tools} becomes the comma-separated list of tools, plus exec_tools
@@ -153,7 +153,7 @@ no_exec_argv = ["--disable", "shell_tool", "--disable", "unified_exec", "--disab
 tools = []
 exec_tools = []
 model = "gpt-6.2-sol"
-effort = "medium"
+effort = "high"
 events = "codex-json"
 
 # Antigravity (agy) as a coding agent: every tool call is approved except MCP servers (plugins) and opening URLs.
@@ -164,7 +164,7 @@ argv = ["agy", "--input-format", "stream-json", "--output-format", "stream-json"
 no_exec_argv = ["--settings", '{"permissions":{"deny":["mcp(*)","read_url(*)","execute_url(*)","command(*)"]}}']
 tools = []
 exec_tools = []
-model = "gemini-4-neon-medium"
-effort = "medium"
+model = "gemini-4-neon-high"
+effort = "high"
 timeout_s = 7200
 events = "agy-stream-json"
