@@ -115,7 +115,7 @@ def test_track_b_interpretation_lifecycle_isolation_and_archive(client, pkg, tmp
 
     # Report HTML embeds the clearly labeled opt-in section and escapes HTML in LLM output.
     html = (root / "report.html").read_text()
-    assert "<h2><span class=\"num\">1</span>Interpretive assessment</h2>" in html  # the first section, ahead of the deterministic results
+    assert "<h2><span class=\"num\">2</span>Interpretive assessment</h2>" in html  # right after the headline, ahead of the full results
     assert '<a href="#summary">Results at a glance</a>' in html
     assert "Opt-in · LLM-assisted" in html
     assert "interpretation.json" in html
@@ -380,7 +380,7 @@ def test_context_includes_table_cell_diffs_notes_and_rerun_staleness(client, pkg
 
 
 def test_interpretation_placement_and_title_fallback(client, pkg, confined, pkg_a, tmp_path, monkeypatch):
-    """The interpretive assessment opens both Track B and Track A reports, separate from the deterministic results, and the report title falls back cleanly."""
+    """The interpretive assessment follows the headline of both Track B and Track A reports, separate from the deterministic results, and the report title falls back cleanly."""
     from types import SimpleNamespace
     from reprocrowd.report import _report_title
 
@@ -397,21 +397,23 @@ def test_interpretation_placement_and_title_fallback(client, pkg, confined, pkg_
     assert _report_title(mk(name="schenk-pkg"), {}, {}) == "schenk-pkg"
     assert _report_title(mk(name="package"), {}, {}) == "(untitled)"
 
-    # Track B: the interpretive assessment comes first, ahead of the headline and the full results; so does its contents entry.
+    # Track B: the interpretive assessment follows the headline and comes ahead of the full results; so does its contents entry.
     root, p = _track_b_with_report(client, pkg, threshold=5)
     deterministic_b = (root / "report.html").read_text(encoding="utf-8")
     assert client.put(p + "/interpretation", json={}).status_code == 201
     html_b = (root / "report.html").read_text(encoding="utf-8")
-    assert html_b.index("</header>") < html_b.index('id="interpretive-assessment"') < html_b.index('<section id="summary">') < html_b.index('<section id="results">') < html_b.index('<section id="method"')
-    assert html_b.index('href="#interpretive-assessment"') < html_b.index('href="#summary"') < html_b.index('href="#results"')
+    assert html_b.index("</header>") < html_b.index('<section id="summary">') < html_b.index('id="interpretive-assessment"') < html_b.index('<section id="results">') < html_b.index('<section id="method"')
+    assert html_b.index('href="#summary"') < html_b.index('href="#interpretive-assessment"') < html_b.index('href="#results"')
 
-    def body(html: str, first: str) -> str:  # the deterministic sections, without numbers and the generation time
+    def body(html: str, first: str) -> str:  # the deterministic sections, without the assessment, numbers, generation time and blank lines
         import re
-        return re.sub(r'<span class="num">\d+</span>|Generated [^<]*', "", html[html.index(first):html.index('<section id="provenance"')])
+        html = re.sub(r"<!--rc:interpretation[^>]*-->.*?<!--/rc:interpretation-->", "", html, flags=re.S)
+        html = re.sub(r'<span class="num">\d+</span>|Generated [^<]*', "", html[html.index(first):html.index('<section id="provenance"')])
+        return re.sub(r"\n\s*\n", "\n", html)  # blank lines are not content
 
     assert body(html_b, '<section id="summary">') == body(deterministic_b, '<section id="summary">')
 
-    # Track A: the interpretive assessment comes first, ahead of the verdict, the verdict per target and the code.
+    # Track A: the interpretive assessment follows the verdict and comes ahead of the results and the code.
     from test_original_code_e2e import configure, run_job, target
     from test_original_code_stage1 import mapping
 
@@ -432,12 +434,12 @@ def test_interpretation_placement_and_title_fallback(client, pkg, confined, pkg_
     html_a = pkg_a.path("report.html").read_text(encoding="utf-8")
     assert (
         html_a.index("</header>")
-        < html_a.index('id="interpretive-assessment"')
         < html_a.index('<section id="summary">')
+        < html_a.index('id="interpretive-assessment"')
         < html_a.index('<section id="targets">')
         < html_a.index('<section id="code"')
     )
-    assert html_a.index('href="#interpretive-assessment"') < html_a.index('href="#summary"') < html_a.index('href="#targets"')
+    assert html_a.index('href="#summary"') < html_a.index('href="#interpretive-assessment"') < html_a.index('href="#targets"')
     assert '<a href="#summary">Verdict</a>' in html_a
     assert f'href="llm-calls/{json.loads(pkg_a.path("interpretation.json").read_text())["provenance"]["llm_call_id"]}/prompt.txt"' in html_a
 

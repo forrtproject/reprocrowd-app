@@ -3,11 +3,11 @@
 // side with crops of the originals.
 import { ApiError, host, pkg } from "../api";
 import { sandboxControls, sandboxPlatform } from "../isolation";
-import type { CodeCheckReport, Comparison, CompareRow, CropOutcome, DeterminismCheck, FailureHint, FigureAttestation, FigureOriginal, PackageVerdict, ProvisionalVerdict, RunIsolation, RunIsolationStatus, ScriptState, Status } from "../types";
+import type { CodeCheckReport, Comparison, CompareRow, CropOutcome, DeterminismCheck, FailureHint, FigureAttestation, FigureOriginal, Blocker, PackageVerdict, ProvisionalVerdict, RunIsolation, RunIsolationStatus, ScriptState, Status } from "../types";
 import { FIGURE_HEIGHT } from "../state";
 import { blobUrl, dataUrl, esc, showError, trunc, when } from "../util";
 import { appendEvents, JobFollower, statusBadge } from "./jobs";
-import { blockersHtml, claimCountsHtml, claimLabel, infoPopup, preliminaryText, provenanceLabel, reviewDecision, verdictBadge } from "./original-code";
+import { blockersHtml, claimCountsHtml, claimLabel, infoPopup, machineCaveat, provenanceLabel, reviewDecision, verdictBadge } from "./original-code";
 import type { Step, Wizard } from "./wizard";
 
 const IMAGE_TYPES: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml", bmp: "image/bmp", avif: "image/avif" };
@@ -129,7 +129,9 @@ export class RunStep implements Step {
     const det = original ? res?.claim_determinism : res?.determinism;
     const attesting = original ? {
       disabled: !!running || busy,
-      recorded: new Map(this.verdict?.claims.flatMap((c) => c.figure_attestation ? [[c.target_id, c.figure_attestation] as const] : [])),
+      // from the verdict shown below: a person's attestation of a figure a model mapped counts in the machine-generated one
+      recorded: new Map((this.provisional?.machine_confirmed ? this.provisional : this.verdict)?.claims
+        .flatMap((c) => c.figure_attestation ? [[c.target_id, c.figure_attestation] as const] : []) ?? []),
     } : undefined;
     body.innerHTML = `
     <div class="card">
@@ -316,37 +318,33 @@ async function reviewImage(path: string) {
 }
 
 function verdictHtml(v: PackageVerdict, p?: ProvisionalVerdict) {
-  // The preliminary layer is shown only while some claim rests on a model's unconfirmed work.
-  const prelim = p && p.machine_confirmed > 0 ? p : undefined;
+  // While some claim rests on a model's unconfirmed work, the machine-generated verdict leads, with one caveat; the certified
+  // verdict is named in it.
+  const machine = p && p.machine_confirmed > 0 ? p : undefined;
+  const shown = machine ?? v;
   const byTarget = new Map((p?.claims ?? []).map((c) => [c.target_id, c]));
-  const who = (id: string) => {
-    const c = byTarget.get(id);
-    if (!c?.confirmation) return "";
-    const pre = c.confirmation === "machine" && c.status !== v.claims.find((x) => x.target_id === id)?.status ? `Preliminary: ${claimLabel(c.status)}, ` : "";
-    return `<div class="small ${c.confirmation === "machine" ? "warn-inline" : "muted"}">${esc(pre)}${c.confirmation}-confirmed</div>`;
-  };
-  const prelimHtml = prelim ? `<div class="prelim-box">
-      <div class="card-head"><h4>Preliminary — machine-confirmed</h4>${verdictBadge(prelim.package_status)}</div>
-      <p class="small">${esc(preliminaryText(prelim))}</p>
-      <p>${esc(prelim.reason)}</p>
-      ${claimCountsHtml(prelim.counts)}
-    </div>` : "";
+  // the exceptions only: a person-confirmed claim (a machine-generated verdict says once that the rest is a model's work)
+  const who = (id: string) => machine && byTarget.get(id)?.confirmation === "person" ? `<div class="small muted">person-confirmed</div>` : "";
+  const key = (b: Blocker) => JSON.stringify([b.code, b.detail, b.entrypoint ?? null, b.target_ids]);
+  const counted = new Set((machine?.machine_blockers ?? []).map(key));
+  const otherSuggestions = (v.suggested_blockers ?? []).filter((b) => !counted.has(key(b)));
   const detLabel = v.claim_determinism_status === "identical" ? "Identical in 2 runs"
     : v.claim_determinism_status ? `Determinism check: ${v.claim_determinism_status.replaceAll("_", " ")}` : "Not yet repeated";
   return `<section class="card original-verdict">
-    <div class="card-head"><h3>Verification verdict</h3>${verdictBadge(v.package_status)}<span class="spacer"></span><a href="#" id="rp-verdict-info" class="small">How verdicts work…</a></div>
-    <p>${esc(v.reason)}</p>
-    ${claimCountsHtml(v.counts)}
-    ${prelimHtml}
+    <div class="card-head"><h3>${machine ? "Machine-generated verdict" : "Verification verdict"}</h3>${verdictBadge(shown.package_status)}<span class="spacer"></span><a href="#" id="rp-verdict-info" class="small">How verdicts work…</a></div>
+    <p>${esc(shown.reason)}</p>
+    ${machine ? `<p class="small warn-inline">${esc(machineCaveat(machine))}</p>` : ""}
+    ${claimCountsHtml(shown.counts)}
     <p class="summary">
       <span class="badge ${v.confined === true ? "ok-badge" : v.confined === false ? "warn-badge" : ""}">${v.confined === true ? "Sandboxed" : v.confined === false ? "Unconfined" : "Sandbox unverified"}</span>
       <span class="badge ${v.claim_determinism_status === "identical" ? "ok-badge" : ""}">${esc(detLabel)}</span>
     </p>
     ${v.blockers.length ? `<h4>Blockers</h4>${blockersHtml(v.blockers)}` : ""}
-    ${v.suggested_blockers?.length ? `<h4>Suggested blockers (only the preliminary verdict can count these)</h4>${blockersHtml(v.suggested_blockers)}` : ""}
-    ${v.claims.length ? `<div class="tbl-wrap"><table class="tbl-list verdict-table">
+    ${machine?.machine_blockers.length ? `<h4>Blockers the assistant suggested (counted; not reviewed by a person)</h4>${blockersHtml(machine.machine_blockers)}` : ""}
+    ${otherSuggestions.length ? `<h4>Suggested blockers (not accepted; they change no verdict)</h4>${blockersHtml(otherSuggestions)}` : ""}
+    ${shown.claims.length ? `<div class="tbl-wrap"><table class="tbl-list verdict-table">
       <thead><tr><th>Target</th><th>Verdict</th><th>Provenance</th><th>Match</th><th>Output</th></tr></thead>
-      <tbody>${v.claims.map((c) => `<tr>
+      <tbody>${shown.claims.map((c) => `<tr>
         <td><b>${esc(c.target_id)}</b>${c.external_id ? `<div class="muted small">${esc(c.external_id)}</div>` : ""}</td>
         <td><b>${esc(claimLabel(c.status))}</b><div class="small">${esc(c.reason)}</div>${who(c.target_id)}</td>
         <td>${c.provenance ? esc(provenanceLabel(c.provenance)) : "—"}</td><td>${esc(c.match_basis === "categorical_exact" ? "Text ignoring case and extra whitespace" : c.match_basis?.replaceAll("_", " ") ?? "—")}</td>

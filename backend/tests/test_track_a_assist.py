@@ -73,7 +73,7 @@ def test_assistant_model_is_not_an_analysis_run(confined, assist, study, pkg_a):
     report(confined, url)
     html = pkg_a.path("report.html").read_text()
     assert "claude-sonnet-5-5 (requested sonnet)" in html
-    assert "<dt>Run</dt><dd>Succeeded (exit 0)" in html
+    assert "<dt>Running the code</dt><dd>Ran without errors" in html  # the authors' run, not the assistant
     evidence = read(pkg_a, "evidence/execution.json")
     assert evidence["run"]["id"] == run["id"] and "codegen" not in evidence
     archive = confined.put(url + "/archive")
