@@ -19,6 +19,31 @@ class Paper(Model):
     identifiers: dict[str, str] = Field(default_factory=dict)
 
 
+class Producer(Model):
+    """The tool that wrote a frozen file, apart from the file's own schema_version."""
+
+    name: Literal["ReproCrowd"] = "ReproCrowd"
+    version: str
+
+
+class ItemOrigin(Model):
+    """Where a frozen target or plan step came from, recorded when it was frozen. Names the model call that produced a model's
+    item, never its prompt, instructions or answer, which stay in the working package."""
+
+    id: str
+    source: Literal["manual", "model", "model_edited", "unknown"] = Field(description="manual: added by hand or imported; model: as a "
+                                                                                       "model extracted it; model_edited: a model's item a "
+                                                                                       "person changed; unknown: not found when frozen")
+    run: str | None = Field(default=None, description="the LLM run that extracted it")
+    extraction: str | None = Field(default=None, description="the extraction the run read")
+    llm_call: str | None = Field(default=None, description="id of the recorded LLM call")
+    task: str | None = Field(default=None, description="the call's task (targets, actions)")
+    template: Literal["default", "custom"] | None = Field(default=None, description="the built-in prompt template or a caller-supplied one")
+    profile: str | None = Field(default=None, description="name of the LLM profile")
+    model_requested: str | None = Field(default=None, description="the model asked for; null: the CLI's default")
+    model_reported: str | None = Field(default=None, description="the model the CLI reported it ran, if known")
+
+
 class LeftOutTarget(Model):
     """A target that was extracted but left out before the check: enough to identify it, without its reported value."""
 
@@ -79,14 +104,18 @@ class ResultsSchema(Model):
     disabled_targets: list[str] = Field(default_factory=list, description="ids of targets disabled when the targets were frozen")
     selection: TargetSelection | None = Field(default=None, description="which extracted targets were checked and which were left out, "
                                                                      "and why; null: recorded before this was kept")
+    producer: Producer | None = Field(default=None, description="the tool that froze the targets; null: not recorded")
+    origins: list[ItemOrigin] | None = Field(default=None, description="where each result came from, in the order of results; null: not "
+                                                                        "recorded (every origin unknown)")
 
     @model_serializer(mode="wrap")
     def _omit_empty(self, handler):
         data = handler(self)  # files written by the script step keep their format
         if not data.get("disabled_targets"):
             data.pop("disabled_targets", None)
-        if data.get("selection") is None:
-            data.pop("selection", None)
+        for key in ("selection", "producer", "origins"):
+            if data.get(key) is None:
+                data.pop(key, None)
         return data
 
 
@@ -106,6 +135,9 @@ class AnalysisPlan(Model):
 
     schema_version: Literal["1.0"] = "1.0"
     steps: list[PlanStep]
+    producer: Producer | None = Field(default=None, description="the tool that wrote the plan; null: not recorded")
+    origins: list[ItemOrigin] | None = Field(default=None, description="where each action step came from (load steps and the results "
+                                                                        "step are generated); null: not recorded (every origin unknown)")
 
 
 OutputValue = StrictFloat | StrictInt | str | None
