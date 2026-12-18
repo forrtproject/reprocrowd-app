@@ -389,6 +389,7 @@ def _parse_spec(pkg: Package, data: bytes, old: OriginalCodeSpec | None, b: Befo
         for k, v in items.items():
             if not isinstance(v, list):
                 raise ValueError(f"{k} is not a list")
+        raw["source_bundle"] = {}  # the user's, never the agent's (see _admit_spec): an older saved bundle doesn't count against it
         base = OriginalCodeSpec.model_validate(raw)
     except (ValueError, ValidationError) as e:
         b.rejected.append(f"{F}: {_problem(e)}")
