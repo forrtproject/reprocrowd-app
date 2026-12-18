@@ -48,6 +48,12 @@ def _label_key(label: str) -> str:
     return normalize(label).replace("figure", "fig", 1)  # "Figure 1." and "Fig 1" are the same; "S1 Fig" is another
 
 
+def _read(path: Path) -> Any:
+    image = Image.open(io.BytesIO(path.read_bytes()))  # not the file: it stays closed, so the folder can go, even on Windows
+    image.load()
+    return image
+
+
 class Gallery:
     """The published images of a package's paper. The archive is downloaded when first needed, at most once."""
 
@@ -65,7 +71,9 @@ class Gallery:
         self._folder: tempfile.TemporaryDirectory | None = None
         self._archive: zipfile.ZipFile | None = None
         self._failed: str | None = None
-        self._plos_images: dict[str, tuple[Any, str] | Unavailable] = {}  # by figure DOI: each is fetched at most once
+        # By figure DOI, the downloaded file (not the decoded image: those of all figures together can be huge) and its
+        # URL. Each is fetched at most once.
+        self._plos_images: dict[str, tuple[Path, str] | Unavailable] = {}
 
     def __enter__(self) -> Gallery:
         return self
@@ -140,26 +148,25 @@ class Gallery:
         found = self._plos_images[doi]
         if isinstance(found, Unavailable):
             raise Unavailable(str(found))
-        return found
+        path, url = found
+        return _read(path), url
 
-    def _fetch_plos(self, doi: str) -> tuple[Any, str]:
+    def _fetch_plos(self, doi: str) -> tuple[Path, str]:
         if self._folder is None:
             self._folder = tempfile.TemporaryDirectory(prefix="reprocrowd-figures-")
         problems = []
         for size in PLOS_SIZES:
             url = f"{PLOS_IMAGE}?{urlencode({'size': size, 'id': doi})}"
-            dest = Path(self._folder.name) / f"plos-{size}"
+            dest = Path(self._folder.name) / f"plos-{doi.rsplit('/', 1)[-1]}-{size}"  # the DOI's suffix is a safe name
             try:
                 openalex.download(openalex.Candidate("published", f"PLOS figure {doi}", url, "image", dest.name), dest, MAX_IMAGE_MB * 2**20)
-                image = Image.open(io.BytesIO(dest.read_bytes()))  # not the file: it is deleted next, even on Windows
-                image.load()
-                return image, url
+                _read(dest)  # PLOS may answer with something that isn't an image: then the next size
+                return dest, url
             except ApiError as e:
                 problems.append(e.message)
             except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as e:
                 problems.append(f"PLOS's {size} image of {doi} can't be read: {e}")
-            finally:
-                dest.unlink(missing_ok=True)
+            dest.unlink(missing_ok=True)
         raise Unavailable("; ".join(problems))
 
     def image(self, fig: Figure) -> tuple[Any, str] | None:
