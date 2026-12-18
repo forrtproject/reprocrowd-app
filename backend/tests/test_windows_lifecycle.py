@@ -19,6 +19,7 @@ pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows Job Objects")
 LEADER = """
 import subprocess, sys, time
 child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+print("leader started", flush=True)
 open(sys.argv[1], "w").write(str(child.pid))
 if sys.argv[2] == "wait":
     time.sleep(120)
@@ -135,11 +136,12 @@ def test_the_service_starts_without_its_own_job_object(monkeypatch, tmp_path):
 def test_a_stopped_call_ends_its_tree_and_keeps_its_output(tmp_path):
     """Model CLIs and Docling: a cancel ends the Job Object; the output written so far is kept, not waited for."""
     argv, pidfile = _leader(tmp_path, "wait")
-    proc = sandbox.popen([*argv[:1], "-u", *argv[1:]], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    proc = sandbox.popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     grandchild = _grandchild(pidfile)
-    with pytest.raises(sandbox.Stopped):
+    with pytest.raises(sandbox.Stopped) as stopped:
         sandbox.communicate(proc, timeout=60, stop=lambda: True)
     assert proc.poll() is not None and _gone(grandchild)
+    assert "leader started" in stopped.value.output
 
 
 def test_a_refused_job_fails_with_the_reason_and_the_next_job_runs(package, tmp_path, monkeypatch):
@@ -158,7 +160,8 @@ def test_a_refused_job_fails_with_the_reason_and_the_next_job_runs(package, tmp_
 def test_a_probe_leaves_nothing_behind(tmp_path):
     """sandbox.run (runtime probes, discovery): what the program started ends with it, even without the service's Job Object."""
     argv, pidfile = _leader(tmp_path, "exit")
-    assert sandbox.run(argv, capture_output=True, timeout=60).returncode == 0
+    result = sandbox.run(argv, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0 and "leader started" in result.stdout
     assert _gone(_grandchild(pidfile))
 
 

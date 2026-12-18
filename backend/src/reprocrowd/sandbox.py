@@ -445,10 +445,12 @@ def _new_job() -> int | None:
     w = _win32()
     job = w.k.CreateJobObjectW(None, None)
     if not job:
+        log.warning("CreateJobObjectW failed (Windows error %s)", w.ctypes.get_last_error())
         return None
     limits = w.ExtendedLimits()
     limits.BasicLimitInformation.LimitFlags = _KILL_ON_JOB_CLOSE
     if not w.k.SetInformationJobObject(job, _EXTENDED_LIMITS, w.ctypes.byref(limits), w.ctypes.sizeof(limits)):
+        log.warning("SetInformationJobObject failed (Windows error %s)", w.ctypes.get_last_error())
         w.k.CloseHandle(job)
         return None
     return job
@@ -509,7 +511,10 @@ def popen(argv: list[str], **kwargs: Any) -> subprocess.Popen:
                 log.exception("could not close the Job Object of %s", proc.pid)
             for stream in (proc.stdin, proc.stdout, proc.stderr):
                 if stream is not None:
-                    stream.close()
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
     if not contained:
         raise UncontainedProcessError(
             f"{Path(argv[0]).name} was not started: {problem}, so ReproCrowd could not make sure that cancelling or quitting "
@@ -553,11 +558,21 @@ def communicate(proc: subprocess.Popen, input: Any = None, *, timeout: float | N
     keeps open. When it exits, times out or ``stop()`` turns true, its Job Object is ended, which ends any such process and
     closes the pipes, and the output is read to the end. Raises TimeoutExpired or Stopped (with the output so far)."""
     got: dict[str, Any] = {}
-    reader = threading.Thread(target=lambda: got.update(zip(("out", "err"), proc.communicate(input))), daemon=True)
+
+    def read() -> None:
+        try:
+            got["out"], got["err"] = proc.communicate(input)
+        except BaseException as e:  # raised to the caller below, once the child is ended
+            got["error"] = e
+
+    reader = threading.Thread(target=read, daemon=True)
     reader.start()
     deadline = None if timeout is None else time.monotonic() + timeout
     outcome = None
     while outcome is None:
+        if stop is not None and stop():  # also before the first wait, as on POSIX
+            outcome = "stopped"
+            break
         wait = 0.2 if stop is not None else None
         if deadline is not None:
             wait = max(0.0, min(wait if wait is not None else 1e9, deadline - time.monotonic()))
@@ -565,13 +580,20 @@ def communicate(proc: subprocess.Popen, input: Any = None, *, timeout: float | N
             proc.wait(timeout=wait)
             outcome = "exited"
         except subprocess.TimeoutExpired:
-            if stop is not None and stop():
-                outcome = "stopped"
-            elif deadline is not None and time.monotonic() >= deadline:
+            if deadline is not None and time.monotonic() >= deadline:
                 outcome = "timeout"
-    kill_process_tree(proc, grace_s=0)
+    try:
+        kill_process_tree(proc, grace_s=0)
+    except Exception:  # the outcome stands; the reader below still collects what was written
+        log.exception("could not end the Job Object of %s", proc.pid)
     reader.join(30)
-    out, err = got.get("out"), got.get("err")
+    if reader.is_alive():
+        log.warning("the output of %s could not be read to the end", proc.pid)
+    empty = "" if getattr(proc, "text_mode", False) or getattr(proc, "universal_newlines", False) else b""
+    out = got.get("out", empty if proc.stdout is not None else None)
+    err = got.get("err", empty if proc.stderr is not None else None)
+    if outcome == "exited" and "error" in got:
+        raise got["error"]
     if outcome == "timeout":
         raise subprocess.TimeoutExpired(proc.args, timeout or 0, out, err)
     if outcome == "stopped":

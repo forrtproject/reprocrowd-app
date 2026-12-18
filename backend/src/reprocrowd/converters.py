@@ -104,7 +104,10 @@ def _docling(pdf: Path, out: Path) -> None:
         except subprocess.TimeoutExpired:
             _kill(proc)
             if os.name != "nt":
-                proc.communicate(timeout=30)
+                try:
+                    proc.communicate(timeout=30)
+                except subprocess.TimeoutExpired:
+                    log.warning("docling process %s: output not closed after it was ended", proc.pid)
             raise ApiError(504, "conversion_timeout", f"docling exceeded {cfg.docling_timeout_s} s")
         finally:
             with _lock:

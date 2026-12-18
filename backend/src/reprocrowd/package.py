@@ -11,6 +11,7 @@ import json
 import os
 import re
 import tempfile
+import time
 import threading
 from contextlib import contextmanager
 from pathlib import Path
@@ -51,7 +52,16 @@ def atomic_write(path: Path, data: bytes) -> None:
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
-        os.replace(tmp, path)
+        for attempt in range(50):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                # Windows refuses to replace a file another thread or process has open for reading (a job record
+                # being polled, say): wait for the reader rather than fail the write.
+                if os.name != "nt" or attempt == 49:
+                    raise
+                time.sleep(0.02)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise

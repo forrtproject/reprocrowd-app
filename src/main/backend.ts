@@ -85,7 +85,7 @@ async function identity(pid: number): Promise<{ started: string; cmd: string } |
   }
   if (process.platform !== "win32") return undefined;
   const powershell = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const script = `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { @{ started = "$($p.CreationDate.ToUniversalTime().Ticks)"; cmd = $p.CommandLine } | ConvertTo-Json -Compress }`;
+  const script = `$ErrorActionPreference = 'Stop'; $p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { @{ started = "$($p.CreationDate.ToUniversalTime().Ticks)"; cmd = $p.CommandLine } | ConvertTo-Json -Compress }`;
   const out = (await run(powershell, ["-NoProfile", "-NonInteractive", "-Command", script], 15_000)).trim();
   if (!out) return null;
   const { started, cmd } = JSON.parse(out);
@@ -131,7 +131,7 @@ async function stopStale(): Promise<string | undefined> {
     const same = now !== null && now.started === known.started && cmd.includes("reprocrowd") && cmd.includes(" serve ")
       && (cmd.includes(` --port ${known.port} `) || cmd.includes(` --port=${known.port} `));
     if (same) {
-      if (process.platform === "win32") await run("taskkill", ["/PID", String(pid), ...(known.kind === "bundled" ? [] : ["/T"]), "/F"], 15_000);
+      if (process.platform === "win32") await run(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe"), ["/PID", String(pid), ...(known.kind === "bundled" ? [] : ["/T"]), "/F"], 15_000);
       else process.kill(pid, "SIGTERM");
     }
     forget();
