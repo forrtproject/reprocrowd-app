@@ -271,6 +271,10 @@ def test_discovery_without_a_runtime_lists_its_packages_as_unavailable(client, i
     assert job["status"] == "succeeded" and job["result"]["installed"] == {"r": {}, "python": {"scikit-learn": "3.0"}}
     assert [(u["language"], u["package"]) for u in job["result"]["unavailable"]] == [("r", "car")]
     assert "Rscript isn't installed" in job["result"]["unavailable"][0]["reason"]
+    monkeypatch.setattr(discovery, "LocalProbe", lambda libs=None: FakeProbe(missing=("python3",)))
+    job = install(Installer(cran=["car"]), from_discovery=True)  # the installable name, as for a missing package
+    assert [(u["language"], u["package"]) for u in job["result"]["unavailable"]] == [("python", "scikit-learn")]
+    assert "python3 isn't installed" in job["result"]["unavailable"][0]["reason"]
     assert not any("--vanilla" in argv for argv, _ in i.calls)
 
 

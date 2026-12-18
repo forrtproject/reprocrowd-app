@@ -510,16 +510,18 @@ def _discovered(pkg: Package, report: Report) -> dict[str, list[str]]:
     available = {r.name for r in found.runtimes if r.available}
     out: dict[str, list[str]] = {"r": [], "python": []}
     for lang, program in (("r", "Rscript"), ("python", "python3")):
-        if program not in available:
-            for n in found.detected_libraries.get(lang, []):
-                report.missing(lang, n, f"{program} isn't installed, or ReproCrowd can't find it")
-            continue
-        for n in missing.get(lang, []):
+        absent = program not in available
+        for n in found.detected_libraries.get(lang, []) if absent else missing.get(lang, []):
             n = lint._PY_IMPORT_TO_DIST.get(n, lint._PY_IMPORT_TO_DIST.get(n.lower(), n)) if lang == "python" else n
             try:
-                out[lang] += check_names(lang, [n])
+                names = check_names(lang, [n])
             except ValueError:
                 report.missing(lang, n, "not a valid package name")
+                continue
+            if absent:
+                report.missing(lang, names[0], f"{program} isn't installed, or ReproCrowd can't find it")
+            else:
+                out[lang] += names
     return out
 
 

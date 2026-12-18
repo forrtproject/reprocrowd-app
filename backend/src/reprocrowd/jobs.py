@@ -360,7 +360,8 @@ def start_custom(
     finish: Callable[[Job], BaseModel | None], prepare: Callable[[], None] | None = None,
 ) -> Job:
     """Run a multi-step worker under the package job reservation. ``prepare`` (a sync, a snapshot, a commit: slow in a large
-    package) runs on the worker's thread too, before the timeout starts; if it fails, the job fails without ``finish``."""
+    package) runs on the worker's thread too, under the package lock and before the timeout starts; if it fails, the job
+    fails (or keeps the cancellation that arrived meanwhile) without ``finish``."""
     folder = pkg.path(f"jobs/{jid}")
     job = Job(id=jid, type=type, status="running", profile=profile, argv=argv, request=request,
               created_at=datetime.now(timezone.utc), stdout=f"jobs/{jid}/stdout.log",
@@ -379,10 +380,11 @@ def start_custom(
     def watch() -> None:
         try:
             if prepare is not None:
-                prepare()
+                with pkg.locked():
+                    prepare()
         except Exception as e:
             log.exception("job %s: preparing failed", jid)
-            job.status, job.error = "failed", f"could not prepare: {e}"
+            job.status, job.error = _stop_status(key) or "failed", f"could not prepare: {e}"
             _settle(pkg, key, job)
             return
         started = time.monotonic()

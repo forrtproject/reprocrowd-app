@@ -253,3 +253,18 @@ def test_preparation_runs_after_the_request_returns(client, pkg):
     job = jobs.wait(package, start(broken).id)
     assert (job.status, job.error) == ("failed", "could not prepare: git commit failed") and len(finished) == 1  # no finish after a failed preparation
     assert jobs.active(package) is None
+
+    # Preparation holds the package lock, and a cancellation that arrives meanwhile is kept.
+    preparing, release = threading.Event(), threading.Event()
+
+    def interrupted():
+        preparing.set()
+        release.wait(10)
+        raise RuntimeError("stopped")
+
+    job = start(interrupted)
+    assert preparing.wait(10)
+    assert not package._lock.acquire(blocking=False)  # held by the preparing thread
+    jobs.cancel(package, job.id)
+    release.set()
+    assert jobs.wait(package, job.id).status == "cancelled" and len(finished) == 1
