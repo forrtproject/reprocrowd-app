@@ -456,6 +456,10 @@ def assign_to_job_object(proc: subprocess.Popen) -> bool:
     return True
 
 
+class UncontainedProcessError(OSError):
+    """Windows: a child was not started because it couldn't be put, and kept, inside its own Job Object."""
+
+
 def popen(argv: list[str], **kwargs: Any) -> subprocess.Popen:
     """Start a child that kill_process_tree can end together with everything it starts: in a new session on POSIX; on
     Windows, created suspended and resumed only once it is inside its own kill-on-close Job Object. If Windows refuses the
@@ -464,16 +468,31 @@ def popen(argv: list[str], **kwargs: Any) -> subprocess.Popen:
         return subprocess.Popen(argv, start_new_session=True, **kwargs)
     flags = kwargs.pop("creationflags", 0) | subprocess.CREATE_NEW_PROCESS_GROUP | _CREATE_SUSPENDED
     proc = subprocess.Popen(argv, creationflags=flags, **kwargs)
-    contained = False
+    contained, problem = False, "Windows refused a Job Object for it"
     try:
-        contained = assign_to_job_object(proc) and _resume(proc.pid)
+        if not assign_to_job_object(proc):
+            pass
+        elif _resume(proc.pid):
+            contained = True
+        else:
+            problem = "it could not be started safely inside its Job Object"
+    except Exception as e:  # an API missing or failing on this Windows: refuse this launch, never the service
+        log.warning("could not contain %s: %s", Path(argv[0]).name, e)
+        problem = f"Windows' process API failed ({type(e).__name__})"
     finally:
         if not contained:
             proc.kill()
             proc.wait()
-            kill_process_tree(proc)  # closes the job, if there is one
+            try:
+                kill_process_tree(proc)  # closes the job, if there is one
+            except Exception:
+                log.exception("could not close the Job Object of %s", proc.pid)
     if not contained:
-        raise OSError(f"Windows did not let ReproCrowd contain {Path(argv[0]).name} in a Job Object, so it was not started")
+        raise UncontainedProcessError(
+            f"{Path(argv[0]).name} was not started: {problem}, so ReproCrowd could not make sure that cancelling or quitting "
+            "ends everything it starts. The rest of ReproCrowd still works. This usually means security software or the "
+            "program that started ReproCrowd forbids nested Job Objects; start ReproCrowd from the Start menu, or report "
+            "the problem with Help > Backend log.")
     return proc
 
 
@@ -508,15 +527,18 @@ def contain_service() -> bool:
     global _service_job
     if os.name != "nt" or _service_job is not None:
         return _service_job is not None
-    w = _win32()
-    job = _new_job()
-    if job is None or not w.k.AssignProcessToJobObject(job, w.k.GetCurrentProcess()):
+    try:
+        w = _win32()
+        job = _new_job()
+        if job is not None and w.k.AssignProcessToJobObject(job, w.k.GetCurrentProcess()):
+            _service_job = job
+            return True
         if job is not None:
             w.k.CloseHandle(job)
-        log.warning("the service is not in a Job Object; children started by it can outlive an abrupt stop")
-        return False
-    _service_job = job
-    return True
+    except Exception:  # the service still starts; every child it launches is contained on its own or refused
+        log.exception("could not set up the service's Job Object")
+    log.warning("the service is not in a Job Object; every child still gets its own, and one Windows won't contain isn't started")
+    return False
 
 
 def _processes() -> list[tuple[int, int, int]]:

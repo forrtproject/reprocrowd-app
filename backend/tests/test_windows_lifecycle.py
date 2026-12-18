@@ -99,6 +99,45 @@ def test_a_child_that_cannot_be_resumed_safely_never_runs(tmp_path, monkeypatch)
     assert not pidfile.exists()
 
 
+def test_a_missing_process_api_refuses_only_that_launch(tmp_path, monkeypatch):
+    """An API absent or failing on this Windows blocks the one launch, with an actionable error; the next one works."""
+    def missing(pid):
+        raise AttributeError("function 'Thread32First' not found")
+
+    monkeypatch.setattr(sandbox, "_resume", missing)
+    argv, pidfile = _leader(tmp_path, "wait")
+    with pytest.raises(sandbox.UncontainedProcessError, match="was not started.*The rest of ReproCrowd still works"):
+        sandbox.popen(argv)
+    time.sleep(1)
+    assert not pidfile.exists()
+    monkeypatch.undo()
+    proc = sandbox.popen(argv)  # recovery: nothing was left broken
+    try:
+        _grandchild(pidfile)
+    finally:
+        sandbox.kill_process_tree(proc, grace_s=1)
+
+
+def test_the_service_starts_without_its_own_job_object(monkeypatch):
+    """contain_service never stops the service; children are still contained one by one."""
+    monkeypatch.setattr(sandbox, "_service_job", None)
+    monkeypatch.setattr(sandbox, "_new_job", lambda: (_ for _ in ()).throw(OSError("no jobs here")))
+    assert sandbox.contain_service() is False
+
+
+def test_a_refused_job_fails_with_the_reason_and_the_next_job_runs(package, tmp_path, monkeypatch):
+    monkeypatch.setattr(sandbox, "assign_to_job_object", lambda proc: False)
+    argv, _ = _leader(tmp_path, "exit")
+    with pytest.raises(Exception):
+        jobs.start(package, jid=jobs.new_id(package), type="run", argv=argv, stdin="", timeout_s=60, events_format="text",
+                   profile=None, request={}, finish=lambda job: None)
+    failed = [j for j in jobs.list_jobs(package) if j.status == "failed"]
+    assert failed and "Job Object" in failed[-1].error
+    monkeypatch.undo()
+    job, grandchild = _job(package, tmp_path, "exit", 120)
+    assert jobs.wait(package, job.id, 30).status == "succeeded" and _gone(grandchild)
+
+
 def test_a_probe_leaves_nothing_behind(tmp_path):
     """sandbox.run (runtime probes, discovery): what the program started ends with it, even without the service's Job Object."""
     argv, pidfile = _leader(tmp_path, "exit")
