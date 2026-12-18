@@ -17,15 +17,20 @@ async function load(refresh = false): Promise<State> {
 const light = (level: Level) => `<span class="llm-light" data-level="${level}" aria-hidden="true"></span>`;
 const TASKS = { llm: "text parsing", agent: "code generation" } as const;
 const PRESETS: Record<string, EditorStart["preset"]> = { claude: "claude", codex: "codex", opencode: "opencode", agy: "agy" };
+/** The last table row: profiles whose command is none of the listed tools (the form's "Other CLI" preset). */
+const OTHER = "other";
 
 /** A CLI's profiles as rows of the tools table: name, then model · effort with Edit… on the same line; then a row with
  * + Add profile. */
 function profileRowsHtml(rows: ProfileRow[], cli: string): string {
   const add = LIST_ONLY.has(cli)
     ? `<span class="muted">${esc(label(cli))} is listed for its models only: ReproCrowd has no preset for it and can't run it.</span>`
+    : cli === OTHER ? `${rows.length ? "" : `<span class="muted">No profile runs another command-line tool.</span> `}<button type="button" class="ghost small-btn" data-add="${OTHER}">+ Add profile</button>`
     : `${rows.length ? "" : `<span class="muted">No profile runs ${esc(label(cli))} yet.</span> `}<button type="button" class="ghost small-btn" data-add="${esc(cli)}">+ Add profile</button>`;
+  // Under Other CLIs, each profile names the command it runs.
+  const command = (r: ProfileRow) => cli === OTHER ? ` <code class="muted">${esc(cliOf((r.llm ?? r.agent)?.argv) || "no command")}</code>` : "";
   return rows.map((r) => `<tr class="llm-profile">
-      <td><span class="llm-profile-name">${esc(r.name)}</span>${(r.llm ?? r.agent)?.available === false ? ` <span class="warn-inline">command not found</span>` : ""}</td>
+      <td><span class="llm-profile-name">${esc(r.name)}</span>${command(r)}${(r.llm ?? r.agent)?.available === false ? ` <span class="warn-inline">command not found</span>` : ""}</td>
       <td><div class="llm-line"><span>${r.model ? `<code>${esc(cliModel(r.model))}</code>` : `<span class="muted">CLI default model</span>`}${r.effort ? ` <span class="muted">· ${esc(r.effort)} effort</span>` : ""}</span>
         <button type="button" class="ghost small-btn" data-edit="${esc(r.name)}" data-kind="${r.llm ? "llm" : "agent"}"${r.llm && r.agent ? ` title="Opens the text-parsing profile; switch Operation in the form for the code-generation one"` : ""}>Edit…</button></div></td>
     </tr>`).join("") + `<tr class="llm-profile llm-profile-add"><td colspan="2">${add}</td></tr>`;
@@ -89,7 +94,6 @@ async function llmDialog(closed: (changed: boolean) => void) {
     <div class="llm-body"></div>
     <form method="dialog"><menu>
       <button type="button" class="llm-refresh">Detect again</button>
-      <button type="button" class="llm-profiles">All profiles…</button>
       <span class="spacer"></span><button class="primary">Close</button>
     </menu></form>`);
   let rendering: Promise<void> = Promise.resolve(); // the newest render: closing waits for it, as it may find other models
@@ -123,6 +127,10 @@ async function llmDialog(closed: (changed: boolean) => void) {
     const clis = cliStates(s).sort((a, b) => label(a.cli).localeCompare(label(b.cli))); // by name, whatever is installed
     const st = status(s);
     const profiles = s.profiles ?? [];
+    const listed = new Set(clis.map((c) => c.cli));
+    const others = [...new Set(profiles.map((p) => cliOf(p.argv)).filter((cli) => !listed.has(cli)))].sort();
+    const otherRows = others.flatMap((cli) => profileRows(profiles, cli));
+    const otherOpen = expanded.has(OTHER);
     body.innerHTML = `
       <div class="llm-pane">
         <p class="llm-summary">${light(st.level)} ${esc(st.level === "ok" ? "Ready: at least one CLI is installed, signed in and run by a profile."
@@ -145,7 +153,12 @@ async function llmDialog(closed: (changed: boolean) => void) {
 ${!s.profiles ? `<span class="muted"> · profiles unknown</span>` : c.profiles.length ? `<span class="muted"> · ${c.profiles.length} profile${c.profiles.length === 1 ? "" : "s"}</span>` : ""}${c.listOnly && c.installed ? `<span class="muted"> · ${c.models} model${c.models === 1 ? "" : "s"} listed</span>` : ""}</span>
           ${c.installed && (!c.signedIn || c.loginUnknown) && LOGIN.has(c.cli) ? `<button type="button" class="small-btn" data-login="${esc(c.cli)}">Log in…</button>` : ""}</div></td>
       </tr>${open ? profileRowsHtml(profileRows(profiles, c.cli), c.cli) : ""}`;
-      }).join("")}</tbody></table>
+      }).join("")}
+      <tr class="llm-cli llm-other${otherOpen ? " open" : ""}">
+        <td><button type="button" class="llm-expand" data-expand="${OTHER}" aria-expanded="${otherOpen}" ${s.profiles ? "" : "disabled"} title="${otherOpen ? "Hide" : "Show"} their profiles" aria-label="${otherOpen ? "Hide" : "Show"} profiles for other CLIs">${otherOpen ? "▾" : "▸"}</button>
+          <span class="llm-light-gap" aria-hidden="true"></span> <b>Other CLIs</b></td>
+        <td><span class="muted">${!s.profiles ? "profiles unknown" : otherRows.length ? `${otherRows.length} profile${otherRows.length === 1 ? "" : "s"} for ${others.map((c) => esc(c || "no command")).join(", ")}` : "plain-text profiles for any other command-line tool"}</span></td>
+      </tr>${otherOpen ? profileRowsHtml(otherRows, OTHER) : ""}</tbody></table>
       <p class="hint login-msg" aria-live="polite"></p>`;
 
     body.querySelectorAll<HTMLButtonElement>("[data-login]").forEach((b) => b.addEventListener("click", async () => {
@@ -164,7 +177,7 @@ ${!s.profiles ? `<span class="muted"> · profiles unknown</span>` : c.profiles.l
       profileEditor(saved, { kind: b.dataset.kind as "llm" | "agent", name: b.dataset.edit })));
     body.querySelectorAll<HTMLButtonElement>("[data-add]").forEach((b) => b.addEventListener("click", () => {
       const cli = b.dataset.add!;
-      profileEditor(saved, { kind: "agent", preset: PRESETS[cli] ?? "text", newName: freeName(profiles, cli) });
+      profileEditor(saved, { kind: "agent", preset: PRESETS[cli] ?? "text", newName: freeName(profiles, cli === OTHER ? "custom" : cli) });
     }));
     body.querySelectorAll<HTMLSelectElement>("[data-default]").forEach((sel) => sel.addEventListener("change", async () => {
       const kind = sel.dataset.default as "llm" | "agent", name = sel.value;
@@ -188,6 +201,5 @@ ${!s.profiles ? `<span class="muted"> · profiles unknown</span>` : c.profiles.l
 
   const rerender = (refresh = false) => (rendering = render(refresh).catch(() => {}));
   dlg.querySelector(".llm-refresh")!.addEventListener("click", () => void rerender(true));
-  dlg.querySelector(".llm-profiles")!.addEventListener("click", () => profileEditor(saved));
   await rerender();
 }

@@ -60,8 +60,8 @@ requires (R, Python, Stata, etc.).
    model IDs in the profiles instead. OpenCode offers its free models and the providers you signed in to.
 3. **+ Add profile** (or **Edit…**) opens the profile form. Pick the operation (code
    generation or extraction), choose a preset (**Claude Code**, **Codex CLI**,
-   **OpenCode**, **Antigravity** or another plain-text CLI) and save. **All profiles…** in the dialog opens
-   the same form for any profile. Saving restarts the backend and rolls back automatically
+   **OpenCode**, **Antigravity** or another plain-text CLI) and save. Profiles for any other
+   command-line tool are listed under **Other CLIs**, the table's last row. Saving restarts the backend and rolls back automatically
    if startup fails; no model is called while editing.
 4. Inside a reproduction, pick a profile and model in steps 2–3 (extraction), step 4/5 (coding agent), and
    step 7 (optional interpretive assessment and Track A descriptive reproducibility check). **Show prompt** previews the exact command and prompt
