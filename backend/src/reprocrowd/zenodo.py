@@ -39,6 +39,7 @@ from .errors import ApiError, conflict, invalid, not_found
 from .package import MANIFEST, Package, sha256_file
 from .report import archive_path
 from .schemas.common import now
+from .schemas.exports import ExcludedFiles
 from .schemas.manifest import Resource, ZenodoCreator, ZenodoDeposit
 from .schemas.original_code import RepairPatchRecord
 
@@ -269,27 +270,36 @@ def contents(pkg: Package, p: Prepared) -> dict[str, Any]:
             groups[g]["bytes"] += r.bytes or 0
         files.append(entry(r.path, r.bytes, g))
     default = ["inputs"] if licensing.redistribution_restricted(pkg) else []
-    has_inputs = bool(groups["inputs"]["resources"])
+    copy, naming = _copy_files(pkg) if groups["inputs"]["resources"] else (None, [])
     return {"groups": groups, "paper_license": p.paper_license, "default_exclude": [g for g in default if groups[g]["resources"]], "files": files,
-            "files_without_inputs": _copy_files(pkg) if has_inputs else None, "retained_without_inputs": RETAINED if has_inputs else None}
+            "files_without_inputs": copy, "retained_without_inputs": _retained(naming) if copy is not None else None}
 
 
-#: What an upload without the inputs still says about them.
-RETAINED = ("Left out: the input files and their notes. Kept: excluded-files.json lists each one's path, size, hash and where it came "
-            "from, and the record of the run (evidence/execution.json, original_code.json, repairs/patch.json, report.html) names the "
-            "files it used, with their hashes.")
+def _retained(naming: list[str]) -> str:
+    """What an upload without the inputs still says about them."""
+    also = f" These files of the upload also name them (paths or hashes): {', '.join(naming)}." if naming else ""
+    return ("Left out: the input files and their notes. Kept: excluded-files.json lists each one's path, size, hash and where it "
+            f"came from.{also}")
 
 
-def _copy_files(pkg: Package) -> list[dict[str, Any]] | None:
-    """Every file of the copy uploaded without the inputs, flagged as ``contents`` flags the archive's; None if it can't be used."""
+_NAMES_READ = 20 * 2**20  # bytes of each member searched for the names of the files left out
+
+
+def _copy_files(pkg: Package) -> tuple[list[dict[str, Any]] | None, list[str]]:
+    """Every file of the copy uploaded without the inputs, flagged as ``contents`` flags the archive's (None if it can't be used),
+    and the members other than excluded-files.json that still name a file left out, by path, file name or hash."""
     info = pkg.load().reprocrowd.archive
     if info is None or info.without_inputs is None:
-        return None
+        return None, []
     path = pkg.path(info.without_inputs.path)
     try:
         copy = publication_archive.manifest(pkg, path, without_inputs=True)
         with zipfile.ZipFile(path) as z:
-            budget, out = _SCAN_TOTAL, []
+            left = ExcludedFiles.model_validate_json(z.read(publication_archive.EXCLUDED)).files
+            names = re.compile("|".join(
+                [re.escape(f.hash.removeprefix("sha256:")) for f in left] +
+                [rf"(?<![\w.\-/]){re.escape(p)}(?![\w.\-])" for f in left for p in {f.path, f.path.rsplit("/", 1)[-1]}]))
+            budget, out, naming = _SCAN_TOTAL, [], []
             for path_, size, digest in [(MANIFEST, z.getinfo(MANIFEST).file_size, None), *sorted((r.path, r.bytes, r.hash) for r in copy.resources)]:
                 found = None
                 if digest is None or digest in _scanned or budget > 0:
@@ -297,9 +307,13 @@ def _copy_files(pkg: Package) -> list[dict[str, Any]] | None:
                     found = _looks_secret(pkg, path_, digest, z)
                 out.append({"path": path_, "bytes": size, "group": None, "checked": found is not None,
                             "flags": _name_flags(path_) + ([_KEY_SECRET] if found else [])})
-    except (ApiError, OSError, zipfile.BadZipFile):
-        return None
-    return out
+                if path_ != publication_archive.EXCLUDED and left:
+                    with z.open(path_) as f:
+                        if names.search(f.read(_NAMES_READ).decode("utf-8", "replace")):
+                            naming.append(path_)
+    except (ApiError, OSError, ValueError, zipfile.BadZipFile):
+        return None, []
+    return out, naming
 
 
 def exclusions(pkg: Package, c: dict[str, Any], exclude: list[str] | None) -> list[str]:
@@ -312,6 +326,8 @@ def exclusions(pkg: Package, c: dict[str, Any], exclude: list[str] | None) -> li
     else:
         chosen = [g for g in exclude if c["groups"][g]["resources"]]
     if "inputs" in chosen:
+        if pkg.load().reprocrowd.archive.without_inputs is None:
+            raise conflict("archive_stale", "the ZIP predates the copy that leaves out the inputs; recreate it before sharing")
         _require_patch_without_inputs(pkg)
     return chosen
 

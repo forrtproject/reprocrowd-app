@@ -427,6 +427,11 @@ def test_an_upload_without_the_inputs_describes_only_what_it_holds(client, pkg, 
     pv = client.post(P + "/deposits:preview", json={"exclude": ["inputs"]}).json()["contents"]
     shown = {f["path"] for f in pv["files_without_inputs"]}
     assert data not in shown and "excluded-files.json" in shown and "excluded-files.json" in pv["retained_without_inputs"]
+    copy = zipfile.ZipFile(io.BytesIO(before[next(k for k in before if k.endswith("-without-inputs.zip"))]))
+    digest = json.loads(copy.read("excluded-files.json"))["files"][0]["hash"].removeprefix("sha256:")
+    named = [n for n in copy.namelist() if n != "excluded-files.json" and any(
+        w in copy.read(n).decode("utf-8", "replace") for w in (data, data.rsplit("/", 1)[-1], digest))]
+    assert all(n in pv["retained_without_inputs"] for n in named), (named, pv["retained_without_inputs"])
     z = mock_zenodo()
     r = client.post(P + "/deposits", json={"creators": ME, "zenodo_token": "t", "exclude": ["inputs"]})
     assert r.status_code == 201, r.text
@@ -470,3 +475,25 @@ def test_a_changed_copy_is_never_uploaded(client, pkg, tmp_path):
     z = mock_zenodo()
     problem(client.post(P + "/deposits", json={"creators": ME, "zenodo_token": "t", "exclude": ["inputs"]}), 409, "archive_stale")
     assert not z["create"].called
+
+
+@respx.mock
+def test_a_failed_build_leaves_both_zips_as_they_were(client, pkg, tmp_path, monkeypatch):
+    from reprocrowd import publication_archive
+    from reprocrowd.errors import conflict
+    from reprocrowd.package import Registry
+    mock_openalex()
+    P, _ = with_input(client, pkg, tmp_path)
+    before = local_state(pkg)
+    real = publication_archive._write_verified
+
+    def fail_on_the_full_zip(z, path, r):  # the copy is written first; the full ZIP fails after it
+        if z.filename.endswith("-reproduction.zip.part"):
+            raise conflict("package_invalid", f"{r.path} changed while the ZIP was being built")
+        return real(z, path, r)
+    monkeypatch.setattr(publication_archive, "_write_verified", fail_on_the_full_zip)
+    problem(client.put(P + "/archive"), 409, "package_invalid")
+    archive_dir = Registry().get(pkg).path("archive")
+    assert not list(archive_dir.glob("*.part"))
+    after = local_state(pkg)
+    assert {k: v for k, v in after.items() if k.endswith(".zip")} == {k: v for k, v in before.items() if k.endswith(".zip")}

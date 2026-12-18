@@ -263,6 +263,8 @@ def published(confined, tmp_path):
 def test_without_the_inputs_the_upload_keeps_the_patch(confined, published, tmp_path):
     mock_openalex()
     pkg, url = published("restricted", source_url="https://example.org/deposit")
+    retained = confined.post(url + "/deposits:preview", json={}).json()["contents"]["retained_without_inputs"]
+    assert all(n in retained for n in ("original_code.json", "repairs/patch.json", "evidence/execution.json", "report.html")), retained
     z = mock_zenodo()
     r = confined.post(url + "/deposits", json={"creators": ME, "zenodo_token": "t"})
     assert r.status_code == 201, r.text
@@ -286,6 +288,23 @@ def test_without_the_inputs_or_a_locator_nothing_is_uploaded(confined, published
         problem(confined.post(url + path, json={}), 409, "repair_patch_unusable")
     problem(confined.post(url + "/pilots", json={"github_token": TOKEN}), 409, "repair_patch_unusable")
     assert gh.issues == [] and {rel: pkg.path(rel).read_bytes() for rel in before} == before
+    # what the refusal asks for: the deposit's address, a new report and ZIP, and no new run
+    from reprocrowd import jobs
+    runs = len([j for j in jobs.list_jobs(pkg) if j.type == "run"])
+    s = confined.get(url + "/original-code").json()
+    s["source_bundle"]["source_url"] = "https://example.org/deposit"
+    assert confined.put(url + "/original-code", json=s).status_code == 200
+    assert confined.get(url + "/evidence").json()["stale"] == []
+    report(confined, url)
+    assert confined.put(url + "/archive").status_code == 200
+    assert confined.post(url + "/deposits:preview", json={}).status_code == 200
+    z = mock_zenodo()
+    r = confined.post(url + "/deposits", json={"creators": ME, "zenodo_token": "t"})
+    assert r.status_code == 201, r.text
+    up = uploaded_zip(z["upload"])
+    assert json.loads(up.read("repairs/patch.json"))["source_bundle"]["source_url"] == "https://example.org/deposit"
+    assert not any(n.startswith("inputs/") for n in up.namelist())
+    assert len([j for j in jobs.list_jobs(pkg) if j.type == "run"]) == runs
 
 
 def test_the_pilot_action_accepts_a_patched_run_without_its_inputs(gh, confined, published):  # noqa: F811

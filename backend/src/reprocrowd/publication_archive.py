@@ -187,8 +187,10 @@ def build(pkg: Package, m: Manifest, targets, plan, render, *, patch: RepairPatc
         store("annotated-paper", paper_export.PDF, pdf, meta=pdf_meta, format="pdf", media="application/pdf")
     stem = slug(m.reprocrowd.identifiers.get("doi") or m.name).replace(".", "-")
 
+    parts: list[tuple[Path, Path]] = []
+
     def finish(target: Manifest, files: dict[str, bytes], rel: str) -> tuple[Path, bytes]:
-        """Add the report and licences of exactly these files, and write the ZIP."""
+        """Add the report and licences of exactly these files, and write the ZIP (as a .part file, put in place with the others)."""
         html = render(paper, target)
         body = html_doc.fromstring(html).find("body")
         for content in body.xpath(".//text()[not(ancestor::header or ancestor::script or ancestor::style or ancestor::td[@class='n'] or ancestor::table[@class='cells'])]"):
@@ -202,55 +204,59 @@ def build(pkg: Package, m: Manifest, targets, plan, render, *, patch: RepairPatc
         out = pkg.path(rel)
         out.parent.mkdir(exist_ok=True)
         tmp = out.with_suffix(".zip.part")
+        parts.append((tmp, out))
         raw = dump_json(target)
-        try:
-            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
-                z.writestr(MANIFEST, raw)
-                for r in sorted(target.resources, key=lambda r: r.path):
-                    if r.path in files:
-                        z.writestr(r.path, files[r.path])
-                    else:
-                        _write_verified(z, pkg.path(r.path), r)
-            tmp.replace(out)
-        finally:
-            tmp.unlink(missing_ok=True)
-        return out, raw
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr(MANIFEST, raw)
+            for r in sorted(target.resources, key=lambda r: r.path):
+                if r.path in files:
+                    z.writestr(r.path, files[r.path])
+                else:
+                    _write_verified(z, pkg.path(r.path), r)
+        return tmp, raw
 
-    left_out = [r for r in exported.resources if r.reprocrowd.kind == "input"]
-    copy = None
-    copy_rel = f"{ARCHIVE_DIR}/{stem}-reproduction-{WITHOUT_INPUTS}.zip"
-    if left_out:
-        # The copy uploaded without the inputs: its own file list, inputs.json, report and licences, and the record of what it
-        # leaves out. Made here, with the same checks, so that every upload is a ZIP the app built and verified.
-        target, files = exported.model_copy(deep=True), dict(blobs)
-        names = {r.name for r in left_out}
-        target.resources = [r for r in target.resources if r.name not in names and r.path != "inputs.json"]
-        inputs_list = next((r for r in m.resources if r.path == "inputs.json"), None)
-        if inputs_list is not None:
-            store(inputs_list.name, inputs_list.path, dump_json(InputsList(inputs=[])), meta=inputs_list.reprocrowd,
-                  schema=inputs_list.jsonSchema, into=(target, files))
-        record = ExcludedFiles(note="Files of the package that this copy leaves out; their hashes identify them. Their contents and "
-                                    "notes are not in this copy.", files=[
-            ExcludedFile(name=r.name, path=r.path, kind=r.reprocrowd.kind, group="inputs", bytes=r.bytes, hash=r.hash,
-                         origin=r.reprocrowd.origin.model_dump(exclude_none=True) if getattr(r.reprocrowd, "origin", None) else None)
-            for r in sorted(left_out, key=lambda r: r.path)])
-        excluded_json = dump_json(record)
-        _check_file(check, EXCLUDED, excluded_json.decode())
-        store("excluded-files", EXCLUDED, excluded_json, schema=add_schema("excluded-files", into=(target, files)), into=(target, files))
-        path, raw = finish(target, files, copy_rel)
-        copy = ArchiveCopy(path=copy_rel, bytes=path.stat().st_size, sha256=sha256_file(path), manifest_sha256=hashlib.sha256(raw).hexdigest(),
-                           files=len(target.resources) + 1)
-    else:
-        pkg.path(copy_rel).unlink(missing_ok=True)  # a copy from before the inputs were removed
-    rel = f"{ARCHIVE_DIR}/{stem}-reproduction.zip"
-    out, manifest = finish(exported, blobs, rel)
-    info = ArchiveInfo(path=rel, bytes=out.stat().st_size, sha256=sha256_file(out), created_at=exported_at,
-                       manifest_sha256=hashlib.sha256(manifest).hexdigest(), files=len(exported.resources) + 1,
-                       source_manifest_sha256=_basis(m), paper_access=paper.access, pdf_status=paper.pdf_status,
-                       annotated_passages=sum(row.pdf_page is not None for row in rows), without_inputs=copy)
-    with pkg.edit() as current:
-        current.reprocrowd.archive = info
-    return info
+    # the copy without the inputs (if there are any) and the ZIP, both put in place only once both are written
+    try:
+        left_out = [r for r in exported.resources if r.reprocrowd.kind == "input"]
+        copy = None
+        copy_rel = f"{ARCHIVE_DIR}/{stem}-reproduction-{WITHOUT_INPUTS}.zip"
+        if left_out:
+            # The copy uploaded without the inputs: its own file list, inputs.json, report and licences, and the record of what it
+            # leaves out. Made here, with the same checks, so that every upload is a ZIP the app built and verified.
+            target, files = exported.model_copy(deep=True), dict(blobs)
+            names = {r.name for r in left_out}
+            target.resources = [r for r in target.resources if r.name not in names and r.path != "inputs.json"]
+            inputs_list = next((r for r in m.resources if r.path == "inputs.json"), None)
+            if inputs_list is not None:
+                store(inputs_list.name, inputs_list.path, dump_json(InputsList(inputs=[])), meta=inputs_list.reprocrowd,
+                      schema=inputs_list.jsonSchema, into=(target, files))
+            record = ExcludedFiles(note="Files of the package that this copy leaves out; their hashes identify them. Their contents and "
+                                        "notes are not in this copy.", files=[
+                ExcludedFile(name=r.name, path=r.path, kind=r.reprocrowd.kind, group="inputs", bytes=r.bytes, hash=r.hash,
+                             origin=r.reprocrowd.origin.model_dump(exclude_none=True) if getattr(r.reprocrowd, "origin", None) else None)
+                for r in sorted(left_out, key=lambda r: r.path)])
+            excluded_json = dump_json(record)
+            _check_file(check, EXCLUDED, excluded_json.decode())
+            store("excluded-files", EXCLUDED, excluded_json, schema=add_schema("excluded-files", into=(target, files)), into=(target, files))
+            path, raw = finish(target, files, copy_rel)
+            copy = ArchiveCopy(path=copy_rel, bytes=path.stat().st_size, sha256=sha256_file(path), manifest_sha256=hashlib.sha256(raw).hexdigest(),
+                               files=len(target.resources) + 1)
+        rel = f"{ARCHIVE_DIR}/{stem}-reproduction.zip"
+        out, manifest = finish(exported, blobs, rel)
+        info = ArchiveInfo(path=rel, bytes=out.stat().st_size, sha256=sha256_file(out), created_at=exported_at,
+                           manifest_sha256=hashlib.sha256(manifest).hexdigest(), files=len(exported.resources) + 1,
+                           source_manifest_sha256=_basis(m), paper_access=paper.access, pdf_status=paper.pdf_status,
+                           annotated_passages=sum(row.pdf_page is not None for row in rows), without_inputs=copy)
+        for tmp, final in parts:
+            tmp.replace(final)
+        if copy is None:
+            pkg.path(copy_rel).unlink(missing_ok=True)  # a copy from before the inputs were removed
+        with pkg.edit() as current:
+            current.reprocrowd.archive = info
+        return info
+    finally:
+        for tmp, _ in parts:
+            tmp.unlink(missing_ok=True)
 
 
 def manifest(pkg: Package, path: Path, *, without_inputs: bool = False) -> Manifest:
