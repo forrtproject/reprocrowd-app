@@ -14,7 +14,7 @@ def _toml_path(p: Path) -> str:
 
 
 def _profile(mode: str, timeout: int = 30) -> str:
-    return f'[llm.profiles.{mode}]\nargv = ["{sys.executable.replace(chr(92), "/")}", "{_toml_path(HERE / "fake_llm.py")}", "{mode}"]\nmodel = "fake-1"\neffort = "low"\ntimeout_s = {timeout}\n'
+    return f'[llm.profiles.{mode}]\nargv = ["{sys.executable.replace(chr(92), "/")}", "{_toml_path(HERE / "fake_llm.py")}", "{mode}", "--model", "{{model}}", "--effort", "{{effort}}"]\nmodel = "fake-1"\neffort = "low"\ntimeout_s = {timeout}\n'
 
 
 @pytest.fixture
@@ -31,7 +31,7 @@ def client(tmp_path, monkeypatch):
         + _profile("sleep", timeout=1)
         + "".join(_profile(m) + 'json_schema_argv = ["--json-schema", "{schema}"]\noutput = "claude-json"\n' for m in ("structured", "structured-error"))
         + '\n[agent]\ndefault_profile = "ok"\n'
-        + "".join(f'[agent.profiles.{name}]\nargv = ["{sys.executable.replace(chr(92), "/")}", "{_toml_path(HERE / "fake_agent.py")}", "{mode}", "--tools", "{{tools}}"]\nmodel = "fake-agent-1"\ntimeout_s = {t}\n'
+        + "".join(f'[agent.profiles.{name}]\nargv = ["{sys.executable.replace(chr(92), "/")}", "{_toml_path(HERE / "fake_agent.py")}", "{mode}", "--model", "{{model}}", "--effort", "{{effort}}", "--tools", "{{tools}}"]\nmodel = "fake-agent-1"\neffort = "low"\ntimeout_s = {t}\n'
                   for name, mode, t in (("ok", "ok", 30), ("slow", "slow", 30), ("fail", "fail", 30), ("short", "slow", 1), ("probe", "probe", 30)))
     )
     monkeypatch.setenv("REPROCROWD_CONFIG", str(cfg))

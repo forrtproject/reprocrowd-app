@@ -115,7 +115,8 @@ dependency_install_scope = "isolated"   # original code: "isolated" (a library i
 # Text parsing (extracting targets and analysis steps): the profile picked unless a step chooses another.
 default_profile = "claude-sonnet"
 
-# {model} and {effort} are substituted; the prompt is sent on stdin, in the package folder.
+# {model} and {effort} are substituted; the prompt is sent on stdin, in the package folder. Every profile names its
+# model and effort: a run never falls back on a CLI's own defaults, so each call records what it asked for.
 # Each CLI gets only the environment any program needs plus its own and its model providers' variables;
 # env_pass = ["MY_GATEWAY_*"] in a profile passes on more.
 [llm.profiles.claude-opus]
@@ -137,8 +138,8 @@ effort = "high"
 timeout_s = 1800
 
 # OpenCode (https://opencode.ai), with the models you have there. The prompt goes to stdin; output =
-# "opencode-json" reads its "run --format json" event stream. model = "" uses OpenCode's default; pick one of your
-# models in the profile form (LLM button) or in the "Generate with LLM" dialog.
+# "opencode-json" reads its "run --format json" event stream. Its models depend on your providers, so set one of
+# yours and its variant (effort) in the profile form (LLM button); until then its runs are refused.
 [llm.profiles.opencode]
 argv = ["opencode", "run", "--format", "json", "-m", "{model}", "--variant", "{effort}"]
 output = "opencode-json"
@@ -149,24 +150,24 @@ timeout_s = 1800
 # Codex CLI (https://developers.openai.com/codex), signed in with "codex login". exec --json emits one event per line
 # ("codex-json"). The read-only sandbox lets it read the package files without changing them. --ignore-user-config skips
 # ~/.codex/config.toml (MCP servers, default model) but keeps the login; --disable apps/plugins keeps ChatGPT
-# connectors (e.g. GitHub actions) away from the agent. model = "" uses Codex's default. The prompt goes to stdin.
+# connectors (e.g. GitHub actions) away from the agent. The prompt goes to stdin.
 [llm.profiles.codex]
 argv = ["codex", "exec", "--json", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--disable", "apps",
         "--disable", "plugins", "-m", "{model}", "-c", "model_reasoning_effort={effort}", "-s", "read-only"]
 output = "codex-json"
-model = ""
-effort = ""
+model = "gpt-6.2-sol"
+effort = "medium"
 timeout_s = 1800
 
 # Antigravity's CLI (agy), signed in with "agy login". It reads the prompt only as a stream-json message (the app
 # wraps it); output = "agy-stream-json" reads its events. The settings deny commands, writes, MCP servers (plugins)
-# and opening URLs. model = "" uses agy's default; its model names include the effort (gemini-4-neon-low, ...).
+# and opening URLs. Its model names include the effort (gemini-4-neon-low, ...).
 [llm.profiles.antigravity]
 argv = ["agy", "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands", "--model", "{model}", "--effort", "{effort}", "--settings", '{"permissions":{"deny":["mcp(*)","read_url(*)","execute_url(*)","command(*)","write_file(*)"]}}']
 json_schema_argv = ["--json-schema", "{schema}"]
 output = "agy-stream-json"
-model = ""
-effort = ""
+model = "gemini-4-neon-medium"
+effort = "medium"
 timeout_s = 1800
 
 # Coding agents for code generation. {tools}: the allowed tools, plus exec_tools when running the analysis is allowed.
@@ -200,7 +201,8 @@ events = "claude-stream-json"
 
 # OpenCode as a headless coding agent: --auto approves the tool calls it makes (Read/Write/Edit/Glob/Grep/Bash).
 # When the analysis must not run, no_exec_env denies every tool but reading and editing (--auto approves only what
-# is not denied). model = "" uses the CLI's default; pick one of your models in the profile form (LLM button).
+# is not denied). Set one of your models and its variant (effort) in the profile form (LLM button); until then its
+# runs are refused.
 [agent.profiles.opencode]
 argv = ["opencode", "run", "--format", "json", "-m", "{model}", "--variant", "{effort}", "--auto"]
 no_exec_env = { OPENCODE_PERMISSION = '{"*":"deny","read":"allow","edit":"allow","glob":"allow","grep":"allow","list":"allow","todowrite":"allow"}' }
@@ -218,8 +220,8 @@ argv = ["codex", "exec", "--json", "--skip-git-repo-check", "--ephemeral", "--ig
 no_exec_argv = ["--disable", "shell_tool", "--disable", "unified_exec", "--disable", "multi_agent", "-c", "mcp_servers.rc_files.command='{python}'", "-c", 'mcp_servers.rc_files.args=["-I", "-m", "reprocrowd.mcp_files"]', "-c", 'mcp_servers.rc_files.default_tools_approval_mode="approve"']
 tools = []
 exec_tools = []
-model = ""
-effort = ""
+model = "gpt-6.2-sol"
+effort = "medium"
 timeout_s = 7200
 events = "codex-json"
 
@@ -231,8 +233,8 @@ argv = ["agy", "--input-format", "stream-json", "--output-format", "stream-json"
 no_exec_argv = ["--settings", '{"permissions":{"deny":["mcp(*)","read_url(*)","execute_url(*)","command(*)"]}}']
 tools = []
 exec_tools = []
-model = ""
-effort = ""
+model = "gemini-4-neon-medium"
+effort = "medium"
 timeout_s = 7200
 events = "agy-stream-json"
 `;

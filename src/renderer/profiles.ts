@@ -24,7 +24,7 @@ export async function profileEditor(saved: (text: string) => void, start: Editor
     <label>Command <input name="command" required placeholder="claude" /></label>
     <p class="hint command-status" aria-live="polite"></p>
     <label>Arguments (one per line; spaces stay inside that argument)<textarea name="args" class="mono" rows="6"></textarea></label>
-    <div class="grid3"><label>Model <input name="model" list="profile-models" placeholder="(profile default)" /><datalist id="profile-models"></datalist></label><label>Effort <input name="effort" /></label><label>Timeout (seconds) <input name="timeout" type="number" min="1" required /></label></div>
+    <div class="grid3"><label title="Passed to the CLI as {model}. Runs never use a CLI's own default model, so every call records the model it asked for.">Model <input name="model" list="profile-models" required placeholder="required, e.g. claude-sonnet-5-5" /><datalist id="profile-models"></datalist></label><label title="Passed to the CLI as {effort} (Claude Code --effort, Codex model_reasoning_effort, OpenCode --variant, Antigravity --effort). Runs never use a CLI's own default effort.">Effort <input name="effort" required placeholder="required, e.g. medium" /></label><label>Timeout (seconds) <input name="timeout" type="number" min="1" required /></label></div>
     <label>Output protocol <select name="protocol"></select></label>
     <p class="hint capability"></p>
     <details><summary>Tool, no-analysis, and structured-output arguments</summary>
@@ -77,8 +77,9 @@ export async function profileEditor(saved: (text: string) => void, start: Editor
         : ["claude", "-p", "--output-format", "json", "--model", "{model}", "--effort", "{effort}"]
         : type === "codex" ? codex
         : type === "opencode" ? ["opencode", "run", "--format", "json", "-m", "{model}", "--variant", "{effort}", ...(agent ? ["--auto"] : [])]
-        : type === "agy" ? [...AGY_ARGV, ...(agent ? ["--dangerously-skip-permissions", "--settings", AGY_SETTINGS.agent] : ["--settings", AGY_SETTINGS.llm])] : ["your-cli"],
-      model: type === "claude" ? "claude-sonnet-5-5" : "", effort: type === "claude" ? "high" : "", timeout_s: agent ? 7200 : 1800,
+        : type === "agy" ? [...AGY_ARGV, ...(agent ? ["--dangerously-skip-permissions", "--settings", AGY_SETTINGS.agent] : ["--settings", AGY_SETTINGS.llm])] : ["your-cli", "--model", "{model}", "--effort", "{effort}"],
+      // OpenCode's models and their variants depend on the user's providers: no preset, the user sets theirs.
+      model: type === "claude" ? "claude-sonnet-5-5" : type === "codex" ? "gpt-6.2-sol" : type === "agy" ? "gemini-4-neon-medium" : "", effort: type === "claude" ? "high" : type === "codex" || type === "agy" ? "medium" : "", timeout_s: agent ? 7200 : 1800,
       ...(agent ? { events: type === "claude" ? "claude-stream-json" : type === "codex" ? "codex-json" : type === "opencode" ? "opencode-json" : type === "agy" ? "agy-stream-json" : "text", tools: type === "claude" ? ["Read", "Write", "Edit", "Glob", "Grep"] : [], exec_tools: type === "claude" ? ["Bash(Rscript:*)", "Bash(python:*)", "Bash(python3:*)"] : [],
           no_exec_argv: type === "claude" ? ["--disallowedTools", "Bash"] : type === "codex" ? CODEX_NO_EXEC : type === "agy" ? ["--settings", AGY_SETTINGS.noExec] : [],
           no_exec_env: type === "opencode" ? { OPENCODE_PERMISSION: OPENCODE_NO_EXEC } : {} }
@@ -133,6 +134,13 @@ export async function profileEditor(saved: (text: string) => void, start: Editor
     // A new profile under an existing name would replace that profile.
     if (current !== value("name") && existing(value("name"))
       && !(await confirmDialog("Replace the profile?", `<p>A profile named “${esc(value("name"))}” exists already. Saving replaces it.</p>`, "Replace it"))) return;
+    // Model and effort reach the CLI only through {model} and {effort}; without them the CLI would pick its own defaults
+    // (the backend refuses that).
+    const missing = ["{model}", "{effort}"].filter((p) => ![value("command"), ...lines("args")].some((a) => a.includes(p)));
+    if (missing.length) {
+      dlg.querySelector(".profile-status")!.textContent = `Add the CLI's flag${missing.length > 1 ? "s" : ""} with ${missing.join(" and ")} to the arguments (e.g. --model and {model} on two lines): runs never use a CLI's default model or effort.`;
+      return;
+    }
     button.disabled = true;
     try {
       // A backend that is down has no jobs to interrupt; the form must still be able to repair its profiles.

@@ -293,7 +293,7 @@
           "type": "string"
         },
         "model": {
-          "description": "requested model, empty for the CLI default",
+          "description": "requested model, passed to the CLI; runs without one are refused, so it is empty only in records made before that",
           "title": "Model",
           "type": "string"
         },

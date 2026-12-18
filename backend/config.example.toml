@@ -72,7 +72,9 @@ dependency_install_scope = "isolated"   # original code: "isolated" (a library i
 [llm]
 default_profile = "claude"
 
-# {model} and {effort} are substituted; an empty value drops the placeholder and the flag before it.
+# {model} and {effort} are substituted. Every run names both: a profile without a model (unless the request picks one)
+# or effort, or whose argv lacks {model} or {effort}, is refused (409 model_missing, effort_missing, model_not_passed,
+# effort_not_passed), so a call never falls back on the CLI's own defaults.
 # The prompt is sent on stdin; the working directory is the package folder.
 # Structured output: json_schema_argv is appended with {schema} = the task's output JSON Schema, and
 # output = "claude-json" reads Claude's --output-format json envelope. Leave both out for plain-text CLIs.
@@ -95,8 +97,8 @@ effort = "low"
 timeout_s = 600
 
 # OpenCode (https://opencode.ai), with the models you have there. The prompt goes to stdin; output =
-# "opencode-json" reads its `run --format json` event stream. model = "" uses OpenCode's default; pick one of your
-# models on the starting page or in the "Generate with LLM" dialog.
+# "opencode-json" reads its `run --format json` event stream. its models depend on your providers: set one
+# and its variant (effort) here; a run can also pick a model in the "Generate with LLM" dialog.
 [llm.profiles.opencode]
 argv = ["opencode", "run", "--format", "json", "-m", "{model}", "--variant", "{effort}"]
 output = "opencode-json"
@@ -106,13 +108,13 @@ timeout_s = 1800
 
 # Antigravity's CLI (agy), signed in with "agy login". It reads the prompt only as a stream-json message (the app
 # wraps it); output = "agy-stream-json" reads its events. The settings deny commands, writes, MCP servers (plugins)
-# and opening URLs. model = "" uses agy's default; its model names include the effort (gemini-4-neon-low, ...).
+# and opening URLs. Its model names include the effort (gemini-4-neon-low, ...).
 [llm.profiles.antigravity]
 argv = ["agy", "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands", "--model", "{model}", "--effort", "{effort}", "--settings", '{"permissions":{"deny":["mcp(*)","read_url(*)","execute_url(*)","command(*)","write_file(*)"]}}']
 json_schema_argv = ["--json-schema", "{schema}"]
 output = "agy-stream-json"
-model = ""
-effort = ""
+model = "gemini-4-neon-medium"
+effort = "medium"
 timeout_s = 1800
 
 # Coding agents for code generation (jobs). {tools} becomes the comma-separated list of tools, plus exec_tools
@@ -134,7 +136,7 @@ timeout_s = 7200
 events = "claude-stream-json"
 
 # OpenCode as a coding agent. --auto approves its tool calls; when the analysis must not run, no_exec_env denies
-# every tool except reading and editing (--auto approves only what is not denied).
+# every tool except reading and editing (--auto approves only what is not denied). Set one of your models and its variant (effort).
 [agent.profiles.opencode]
 argv = ["opencode", "run", "--format", "json", "-m", "{model}", "--variant", "{effort}", "--auto"]
 no_exec_env = { OPENCODE_PERMISSION = '{"*":"deny","read":"allow","edit":"allow","glob":"allow","grep":"allow","list":"allow","todowrite":"allow"}' }
@@ -150,6 +152,8 @@ argv = ["codex", "exec", "--json", "--skip-git-repo-check", "--ephemeral", "--ig
 no_exec_argv = ["--disable", "shell_tool", "--disable", "unified_exec", "--disable", "multi_agent", "-c", "mcp_servers.rc_files.command='{python}'", "-c", 'mcp_servers.rc_files.args=["-I", "-m", "reprocrowd.mcp_files"]', "-c", 'mcp_servers.rc_files.default_tools_approval_mode="approve"']
 tools = []
 exec_tools = []
+model = "gpt-6.2-sol"
+effort = "medium"
 events = "codex-json"
 
 # Antigravity (agy) as a coding agent: every tool call is approved except MCP servers (plugins) and opening URLs.
@@ -160,7 +164,7 @@ argv = ["agy", "--input-format", "stream-json", "--output-format", "stream-json"
 no_exec_argv = ["--settings", '{"permissions":{"deny":["mcp(*)","read_url(*)","execute_url(*)","command(*)"]}}']
 tools = []
 exec_tools = []
-model = ""
-effort = ""
+model = "gemini-4-neon-medium"
+effort = "medium"
 timeout_s = 7200
 events = "agy-stream-json"

@@ -31,7 +31,7 @@ function profileRowsHtml(rows: ProfileRow[], cli: string): string {
   const command = (r: ProfileRow) => cli === OTHER ? ` <code class="muted">${esc(cliOf((r.llm ?? r.agent)?.argv) || "no command")}</code>` : "";
   return rows.map((r) => `<tr class="llm-profile">
       <td><span class="llm-profile-name">${esc(r.name)}</span>${command(r)}${(r.llm ?? r.agent)?.available === false ? ` <span class="warn-inline">command not found</span>` : ""}</td>
-      <td><div class="llm-line"><span>${r.model ? `<code>${esc(cliModel(r.model))}</code>` : `<span class="muted">CLI default model</span>`}${r.effort ? ` <span class="muted">· ${esc(r.effort)} effort</span>` : ""}</span>
+      <td><div class="llm-line"><span>${r.model ? `<code>${esc(cliModel(r.model))}</code>` : `<span class="muted">no model: set one (Edit…); runs are refused until then</span>`}${r.effort ? ` <span class="muted">· ${esc(r.effort)} effort</span>` : ` <span class="muted">· no effort: set one (Edit…); runs are refused until then</span>`}</span>
         <button type="button" class="ghost small-btn" data-edit="${esc(r.name)}" data-kind="${r.llm ? "llm" : "agent"}"${r.llm && r.agent ? ` title="Opens the text-parsing profile; switch Operation in the form for the code-generation one"` : ""}>Edit…</button></div></td>
     </tr>`).join("") + `<tr class="llm-profile llm-profile-add"><td colspan="2">${add}</td></tr>`;
 }

@@ -131,7 +131,7 @@ export async function showPrompt(title: string, preview: () => Promise<PromptPre
   modal("dlg-wide", `<h3>${esc(title)}</h3>
     <p class="hint">This is what would be sent now. Nothing has been run.</p>
     <div class="kv">
-      <span>Profile</span><span>${esc(p.profile)} · model ${esc(p.model || "default")} · effort ${esc(p.effort || "default")}${p.output_schema ? ` · structured output (${esc(p.output_schema)})` : ""}</span>
+      <span>Profile</span><span>${esc(p.profile)} · model ${esc(p.model || "none")} · effort ${esc(p.effort || "none")}${p.output_schema ? ` · structured output (${esc(p.output_schema)})` : ""}</span>
       <span>Command</span><code>${esc(commandLine(p.argv))}</code>
       <span>Availability</span><span>${p.available ? "Executable found" : "Executable not found"} · ${esc(p.output_protocol)} · timeout ${p.timeout_s}s</span>
       ${p.env && Object.keys(p.env).length ? `<span>Environment</span><code>${esc(Object.entries(p.env).map(([k, v]) => `${k}=${v}`).join(" "))}</code>` : ""}

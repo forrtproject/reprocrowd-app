@@ -84,6 +84,13 @@ export interface LlmModels { available: LlmModel[]; claudeNeedsLogin: boolean; n
  * and `agy/<id>` (each its own family), but their --model/-m takes the bare name; OpenCode's ids (`provider/model`) are
  * used as they are. */
 export const cliModel = (id: string) => id.replace(/^(claude|codex|agy)\//, "");
+/** The first entry of a per-run model picker: the profile's own model, or, when the profile names none, a prompt to
+ * choose one. Runs never fall back on a CLI's default model (the backend refuses them: model_missing). The text is
+ * escaped here, so callers can insert it as it is. */
+export const profileModelOption = (model: string | undefined) => {
+  const text = model ? `profile's model (${cliModel(model)})` : "choose a model (the profile names none)";
+  return `<option value="">${text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</option>`;
+};
 export interface Config {
   packagesRoot: string;
   editorCmd: string;
