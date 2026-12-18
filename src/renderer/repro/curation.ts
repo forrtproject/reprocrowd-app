@@ -307,7 +307,7 @@ export class CurationStep implements Step {
       onMark: () => {},
       barHtml: (n) => `<span><b>${n}</b> marked</span><span class="spacer"></span>
         <button data-act="add" class="primary">+ Add ${noun} from the marked text…</button>
-        <button data-act="generate" class="llm-action" ${this.w.running.has(`llm-${this.kind}`) ? `disabled aria-busy="true"` : ""}>Generate ${noun}s from the marked text…</button>
+        <button data-act="generate" class="llm-action" ${this.w.running.has(`llm-${this.kind}`) ? `disabled aria-busy="true"` : ""}>${this.w.running.has(`llm-${this.kind}`) ? "Generating…" : `Generate ${noun}s from the marked text…`}</button>
         <button data-act="clear">Clear marks</button>`,
       onBar: (act) => {
         if (act === "clear") {

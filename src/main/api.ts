@@ -524,6 +524,8 @@ export function makeApi(wc: WebContents) {
     openUrl: openOutside,
 
     // ---------- settings, backend, Zenodo account ----------
+    /** Just the saved appearance, without the token and keychain lookups of getConfig. */
+    getTheme: async () => loadSettings().theme,
     getConfig: async () => {
       const s = loadSettings();
       return {

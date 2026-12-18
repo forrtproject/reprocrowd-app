@@ -511,7 +511,7 @@ export class OriginalCodeStep implements Step {
       <label>Extra instructions <textarea id="oc-agent-instructions" rows="2" ${disabled} placeholder="optional">${esc(this.instructions)}</textarea></label>
       <div class="actions">
         <button id="oc-agent-prompt" ${disabled || !p || editingUnsupported ? "disabled" : ""}>Show prompt</button>
-        <button id="oc-agent-run" class="primary llm-action" ${this.assist.running ? `aria-busy="true"` : ""} ${disabled || !p?.available || editingUnsupported ? "disabled" : ""}>Run agent…</button>
+        <button id="oc-agent-run" class="primary llm-action" ${this.assist.running ? `aria-busy="true"` : ""} ${disabled || !p?.available || editingUnsupported ? "disabled" : ""}>${this.assist.running ? "Agent running…" : "Run agent…"}</button>
         <button id="oc-agent-stop" ${updating || !this.assist.running ? "disabled" : ""}>Stop</button>
       </div>
       ${j ? `<div class="log-head"><h4>Agent activity</h4>${statusBadge(j)}</div>

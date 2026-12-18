@@ -27,8 +27,10 @@ export const openPackage = (id: string) => {
 /** The appearance switch: the main process stores it in settings.json and applies it to every window. */
 function bindTheme() {
   const sel = $<HTMLSelectElement>("#theme-select");
-  host.getConfig().then((c) => (sel.value = c.theme)).catch(() => {});
+  let picked = false;
+  host.getTheme().then((t) => { if (!picked) sel.value = t; }).catch(() => {}); // a choice made meanwhile wins
   sel.addEventListener("change", () => {
+    picked = true;
     host.setConfig({ theme: sel.value as "system" | "light" | "dark" }).catch((e) => showError("Changing the appearance", e));
   });
 }

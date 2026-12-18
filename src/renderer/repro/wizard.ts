@@ -134,7 +134,8 @@ export class Wizard {
     this.managePolling();
   }
 
-  /** Reads what the route shows for each step; a failed read keeps the states shown before. Reads again while a step runs. */
+  /** Reads what the route shows for each step. If the manifest or jobs can't be read, the states shown before stay; an
+   *  unreadable target or analysis-step list leaves just that step without a state. Reads again while a step runs. */
   async refreshStates() {
     clearTimeout(this.statesTimer);
     const seq = ++this.statesSeq;
