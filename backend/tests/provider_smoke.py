@@ -4,8 +4,11 @@
     cd backend && uv run python tests/provider_smoke.py --live --profile codex --model gpt-6.1-terra --effort low
     cd backend && uv run python tests/provider_smoke.py --live --profile opencode --model deepseek/deepseek-v4-pro \\
         --spend-ledger ~/private/ledger.json --max-usd 0.10
-    cd backend && uv run python tests/provider_smoke.py --live --profile antigravity --model gemini-4-neon-low
+    cd backend && uv run python tests/provider_smoke.py --live --profile antigravity --model gemini-4-neon-low --without-os-sandbox
     cd backend && uv run python tests/provider_smoke.py --profile codex      # offline layers only, no model call
+
+--without-os-sandbox runs the package's Track B calls without bwrap/sandbox-exec, for CLIs whose sign-in the sandbox
+cannot reach (Antigravity keeps it in the system keyring); the report records it.
 
 Layers, each reported separately in test-output/providers/smoke-<profile>-<ts>.json:
   detected        the executable is on PATH, and its --version
@@ -106,7 +109,9 @@ def restriction_probe(client, p: str, name: str, extra_out: list[str]) -> dict:
             **({} if ok_control else {"inconclusive": "with execution allowed the agent did not read the nonce"}), "runs": runs}
 
 
-def smoke(name: str, *, profiles_from: Path | None, model: str, effort: str, is_live: bool, ledger: live.Ledger, output: Path) -> dict:
+def smoke(name: str, *, profiles_from: Path | None, model: str, effort: str, is_live: bool, ledger: live.Ledger, output: Path,
+          os_sandbox: bool = True) -> dict:
+    from reprocrowd import sandbox
     from reprocrowd.config import settings
     llm_profile, agent_profile = live.profiles(name, profiles_from)
     upd = {k: v for k, v in (("model", model), ("effort", effort)) if v}
@@ -115,7 +120,7 @@ def smoke(name: str, *, profiles_from: Path | None, model: str, effort: str, is_
     report = {"schema_version": "1", "kind": "live-provider-smoke", "profile": name, "source": str(profiles_from or "shipped defaults"),
               "cli": live.cli_of(agent_profile.argv), "model": agent_profile.model or "(CLI default)", "effort": agent_profile.effort or "(CLI default)",
               "protocols": {"llm": llm_profile.output, "agent": agent_profile.events}, "layers": layers,
-              "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+              "os_sandbox": os_sandbox, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     exe_version = live.version(agent_profile.argv)
     layers["detected"] = {"passed": exe_version is not None, "version": exe_version}
 
@@ -128,7 +133,9 @@ def smoke(name: str, *, profiles_from: Path | None, model: str, effort: str, is_
         root = Path(tmp)
         config = root / "backend.toml"
         config.write_text(f'[server]\nregistry = "{(root / "registry.json").as_posix()}"\n[openalex]\napi_key = ""\n')
-        old_config = os.environ.get("REPROCROWD_CONFIG")
+        old_config, old_probe = os.environ.get("REPROCROWD_CONFIG"), sandbox.probe_sandbox
+        if not os_sandbox:
+            sandbox.probe_sandbox = lambda: sandbox.SandboxCapability(sys.platform, "none", False, False, "disabled for this smoke run")
         os.environ["REPROCROWD_CONFIG"] = str(config)
         settings.cache_clear()
         from reprocrowd.api.app import app
@@ -207,6 +214,7 @@ def smoke(name: str, *, profiles_from: Path | None, model: str, effort: str, is_
                 if live.cli_of(agent_profile.argv) in live.METERED and ledger.path:
                     report["spend"] = ledger.record("provider_smoke.py", f"smoke {name} ({agent_profile.model or 'default model'})", started_at,
                                                     report["usage"]["reported_usd"], report["usage"]["tokens"], str(output), len(unreported))
+            sandbox.probe_sandbox = old_probe
             if old_config is None: os.environ.pop("REPROCROWD_CONFIG", None)
             else: os.environ["REPROCROWD_CONFIG"] = old_config
             settings.cache_clear()
@@ -227,11 +235,13 @@ if __name__ == "__main__":
     parser.add_argument("--spend-ledger", type=Path, help="private JSON spend ledger (required for metered OpenCode runs)")
     parser.add_argument("--max-usd", type=float, default=0.10)
     parser.add_argument("--output", type=Path, default=HERE.parent.parent / "test-output" / "providers")
+    parser.add_argument("--without-os-sandbox", action="store_true", help="run Track B calls without the OS sandbox (recorded in the report)")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     file = args.output / f"smoke-{args.profile}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')}.json"
     result = smoke(args.profile, profiles_from=args.profiles, model=args.model, effort=args.effort, is_live=args.live,
-                   ledger=live.Ledger(args.spend_ledger.expanduser() if args.spend_ledger else None, args.max_usd), output=file)
+                   ledger=live.Ledger(args.spend_ledger.expanduser() if args.spend_ledger else None, args.max_usd), output=file,
+                   os_sandbox=not args.without_os_sandbox)
     file.write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps({"path": str(file.resolve()), "passed": result["passed"], "layers": {k: v["passed"] for k, v in result["layers"].items()}}, indent=2))
     raise SystemExit(0 if result["passed"] else 1)

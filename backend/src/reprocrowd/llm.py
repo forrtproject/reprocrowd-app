@@ -129,6 +129,7 @@ def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, templ
     name, p, argv, structured = command(profile_name, read_files=read_files, schema=schema, model=model)
     requested_model = model if model is not None else p.model
     boundary = recreation.access(pkg)
+    boundary.require_login(argv)
     call_id, folder = _new_call_folder(pkg, task)
     (folder / "prompt.txt").write_text(prompt, encoding="utf-8")
     started, t0 = now(), time.monotonic()

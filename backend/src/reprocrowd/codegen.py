@@ -77,6 +77,7 @@ def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: 
     name, prof, tpl, tools, argv, prompt, env = plan(pkg, profile=profile, allow_exec=allow_exec, instructions=instructions, model=model)
     jobs.ensure_idle(pkg)
     boundary = recreation.access(pkg)
+    boundary.require_login(argv, env)
     jid = jobs.new_id(pkg)
 
     git_note, before = None, None
