@@ -316,7 +316,7 @@
             }
           ],
           "default": null,
-          "description": "canonical hash of verdict.json excluding basis timestamps",
+          "description": "canonical hash of verdict.json excluding basis timestamps, together with provisional.json while the report leads with that machine-generated verdict",
           "title": "Verdict Content Sha256"
         },
         "original_code_sha256": {

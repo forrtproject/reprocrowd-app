@@ -499,3 +499,20 @@ def test_the_pilot_actions_declarable_codes_are_the_apps():
     from reprocrowd import verdict
 
     assert set(pilot_copy.DECLARABLE) == verdict.DECLARABLE
+
+
+def test_an_interpretation_reads_the_machine_verdict_the_report_leads_with(confined, pkg_a, tmp_path):
+    # a model's mapping no person confirmed: the report leads with the machine verdict, so the assessment reads that one
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n")}, entrypoints=[py()],
+                       mappings=[mapping(artifact_relpath="res.csv", selector={"row": 1, "col": "n"}, author="llm")], targets=[target("42")])
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    assert report(confined, url)["machine_confirmed"] == 1
+    prompt = confined.post(url + "/interpretation:preview", json={}).json()["prompt"]
+    assert "Track A verdict status (machine-generated, the verdict the report leads with): `reproduced_original`" in prompt
+    assert "Certified verdict (counts only what a person reviewed): `inconclusive`" in prompt and "rests_on=machine" in prompt
+    r = confined.put(url + "/interpretation", json={})
+    assert r.status_code == 201, r.text
+    it = r.json()["interpretation"]
+    assert it["claim_assessments"][0]["deterministic_statuses"] == {"T001": "verified (comparison: match)"}  # not the certified "unverifiable_blocked"
+    assert "provisional.json" in it["provenance"]["sources_consulted"]
+    assert confined.get(url + "/interpretation").json()["stale"] is False

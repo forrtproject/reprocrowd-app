@@ -239,7 +239,7 @@ class InterpretationBasis(Model):
     results_schema_sha256: str | None = None
     results_sha256: str | None = None
     comparison_content_sha256: str | None = Field(default=None, description="canonical hash of comparison.json excluding basis timestamps")
-    verdict_content_sha256: str | None = Field(default=None, description="canonical hash of verdict.json excluding basis timestamps")
+    verdict_content_sha256: str | None = Field(default=None, description="canonical hash of verdict.json excluding basis timestamps, together with provisional.json while the report leads with that machine-generated verdict")
     original_code_sha256: str | None = None
     attestations_sha256: str | None = None
     run_job_id: str | None = None
