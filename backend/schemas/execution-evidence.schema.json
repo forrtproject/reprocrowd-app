@@ -56,6 +56,38 @@
         "summary": {
           "title": "Summary",
           "type": "string"
+        },
+        "invalid_runs": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "recreation: runs whose outputs/results.json was missing or failed validation; such runs are not compared (status failed)",
+          "title": "Invalid Runs"
+        },
+        "run1_output_errors": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "recreation: outputs/results.json problems of run 1, checked before run 2 replaced its outputs; run 2's are the result's output_errors",
+          "title": "Run1 Output Errors"
         }
       },
       "required": [

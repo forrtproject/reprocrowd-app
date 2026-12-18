@@ -335,11 +335,42 @@ def _rel_diff(a: float, b: float) -> float:
     return abs(a - b) / max(abs(a), abs(b), 1e-300)
 
 
+def _strict(x: Any) -> Any:
+    """Parsed JSON in a form whose equality keeps booleans apart from numbers and keeps list order and duplicates."""
+    if isinstance(x, bool):
+        return ("bool", x)
+    if isinstance(x, dict):
+        return ("dict", tuple(sorted((k, _strict(v)) for k, v in x.items())))
+    if isinstance(x, list):
+        return ("list", tuple(_strict(v) for v in x))
+    return x
+
+
+def _strict_results(j: Any) -> Any:
+    """_strict, with the results in any order (as the per-target comparison treats them); duplicates still count."""
+    if isinstance(j, dict) and isinstance(j.get("results"), list):
+        return _strict({**j, "results": None}), sorted(repr(_strict(r)) for r in j["results"])
+    return _strict(j)
+
+
+def _sha(raw: bytes | None) -> str | None:
+    return "sha256:" + hashlib.sha256(raw).hexdigest() if raw is not None else None
+
+
+def _invalid_runs(invalid: list[int], run1_errors: list[str], run1_bytes: bytes | None, run2_bytes: bytes | None) -> DeterminismCheck:
+    """Runs that wrote no valid outputs/results.json are not compared: identical or different would mislead."""
+    missing = {1: run1_bytes is None, 2: run2_bytes is None}
+    parts = [f"{' and '.join(f'run {n}' for n in runs)} {verb} {RESULTS}" for verb, runs in
+             (("did not write", [n for n in invalid if missing[n]]), ("wrote an invalid", [n for n in invalid if not missing[n]])) if runs]
+    summary = "; ".join(parts) + ", so the runs were not compared."
+    return DeterminismCheck(runs=2, status="failed", run1_results_sha256=_sha(run1_bytes), run2_results_sha256=_sha(run2_bytes),
+                            invalid_runs=invalid, run1_output_errors=run1_errors, summary=summary[0].upper() + summary[1:])
+
+
 def _compare_runs(run1_bytes: bytes | None, run1_outputs: dict[str, str],
                   run2_bytes: bytes | None, run2_outputs: dict[str, str],
                   elapsed_s: float, run2_succeeded: bool) -> DeterminismCheck:
-    h1 = "sha256:" + hashlib.sha256(run1_bytes).hexdigest() if run1_bytes is not None else None
-    h2 = "sha256:" + hashlib.sha256(run2_bytes).hexdigest() if run2_bytes is not None else None
+    h1, h2 = _sha(run1_bytes), _sha(run2_bytes)
     if not run2_succeeded:
         return DeterminismCheck(runs=2, status="failed", run1_results_sha256=h1, run2_results_sha256=h2,
                                 summary="Run 2 failed before determinism could be verified.")
@@ -450,6 +481,9 @@ def _compare_runs(run1_bytes: bytes | None, run1_outputs: dict[str, str],
         elif run1_outputs[rel] != run2_outputs[rel]:
             diffs.append(DeterminismDiff(path=rel, kind="file_changed", detail=f"{rel} bytes differed between runs"))
 
+    if not diffs and run1_bytes != run2_bytes and _strict_results(j1) != _strict_results(j2):
+        # The per-target comparison collapses duplicate ids and equates true with 1; differing content is never identical.
+        diffs.append(DeterminismDiff(path=RESULTS, kind="value_changed", detail="results.json content differed between runs"))
     if not diffs:
         return DeterminismCheck(runs=2, status="identical", run1_results_sha256=h1, run2_results_sha256=h2,
                                 differences=[], summary="Two runs produced identical results and output files.")
@@ -502,6 +536,11 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
     def between_runs() -> None:
         res_path = pkg.path(RESULTS)
         run1_state["results_bytes"] = res_path.read_bytes() if res_path.is_file() else None
+        # Validate run 1 now, while its figures and other outputs still exist: run 2 replaces them.
+        try:
+            run1_state["errors"] = check_results(pkg, targets)[0] if res_path.is_file() else [NO_RESULTS]
+        except Exception as e:  # noqa: BLE001 - a failed check must not strand the job; it marks run 1 invalid
+            run1_state["errors"] = [f"could not be checked: {e}"]
         run1_state["outputs"] = _snapshot_outputs(pkg.root)
         run1_state["t_end"] = time.monotonic()
         run1_state["captured"] = True
@@ -516,12 +555,7 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
         warnings: list[str] = []
         exists = pkg.path(RESULTS).exists()
         if exists:
-            try:
-                plan = load_plan(pkg)
-                errors, warnings, _ = check_output(pkg.read_json(RESULTS), targets, plan, root=pkg.root)
-                warnings += [] if plan else [NO_PLAN]
-            except ValueError as e:
-                errors = [f"not valid JSON: {e}"]
+            errors, warnings = check_results(pkg, targets)
         new_caches = sorted(set(_runtime_caches(pkg.root)) - pre_caches)
         final_isolation = isolation.model_copy(update={"runtime_caches": new_caches})
         if new_caches:
@@ -544,8 +578,13 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
                 r2_bytes = pkg.path(RESULTS).read_bytes() if exists else None
                 r2_outputs = _snapshot_outputs(pkg.root)
                 elapsed = max(0.0, time.monotonic() - run1_state["t_end"])
-                det = _compare_runs(run1_state["results_bytes"], run1_state["outputs"], r2_bytes, r2_outputs,
-                                    elapsed, job.status == "succeeded")
+                run1_errors = run1_state["errors"]
+                invalid = [n for n, problems in ((1, run1_errors), (2, errors if exists else [NO_RESULTS])) if problems]
+                if job.status == "succeeded" and invalid:
+                    det = _invalid_runs(invalid, run1_errors, run1_state["results_bytes"], r2_bytes)
+                else:
+                    det = _compare_runs(run1_state["results_bytes"], run1_state["outputs"], r2_bytes, r2_outputs,
+                                        elapsed, job.status == "succeeded").model_copy(update={"invalid_runs": [], "run1_output_errors": run1_errors})
         after = gitrepo.commit(pkg, f"Run ({jid}, {job.status}, exit {job.exit_code})") if use_git else None
         return RunResult(commit_before=before, snapshot=before_snapshot, results_sha256=evidence.digest(pkg, RESULTS),
                          log_sha256=evidence.digest(pkg, job.stdout), command=tpl.command, log=job.stdout, results_file=exists,
@@ -624,6 +663,17 @@ def run_argv(command: str) -> list[str]:
 
 
 NO_PLAN = "analysis_plan.json is missing or invalid; output steps were not checked against the plan"
+NO_RESULTS = f"did not write {RESULTS}"
+
+
+def check_results(pkg: Package, targets: list[Target]) -> tuple[list[str], list[str]]:
+    """Errors and warnings of the outputs/results.json now in the package, checked against the targets and plan."""
+    plan = load_plan(pkg)
+    try:
+        errors, warnings, _ = check_output(pkg.read_json(RESULTS), targets, plan, root=pkg.root)
+    except ValueError as e:
+        return [f"not valid JSON: {e}"], []
+    return errors, warnings + ([] if plan else [NO_PLAN])
 
 
 def load_plan(pkg: Package) -> AnalysisPlan | None:

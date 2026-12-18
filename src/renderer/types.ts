@@ -150,6 +150,8 @@ export interface DeterminismCheck {
   run2_results_sha256?: string | null;
   differences: DeterminismDiff[];
   summary: string;
+  invalid_runs?: number[];
+  run1_output_errors?: string[];
 }
 export interface RunIsolation {
   network_denied_by: "namespace" | "sandbox" | "proxy";

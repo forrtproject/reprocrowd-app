@@ -75,6 +75,10 @@ class DeterminismCheck(Model):
     run2_results_sha256: str | None = None
     differences: list[DeterminismDiff] = Field(default_factory=list)
     summary: str
+    invalid_runs: list[int] | None = Field(default=None, description="recreation: runs whose outputs/results.json was missing or failed "
+                                           "validation; such runs are not compared (status failed)")
+    run1_output_errors: list[str] | None = Field(default=None, description="recreation: outputs/results.json problems of run 1, checked "
+                                                 "before run 2 replaced its outputs; run 2's are the result's output_errors")
 
 
 class RunIsolation(Model):

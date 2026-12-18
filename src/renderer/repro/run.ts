@@ -373,8 +373,9 @@ function determinismHtml(det: DeterminismCheck, original: boolean): string {
   const cls = det.status === "identical" ? "ok-badge" : det.status === "numerically_close" ? "badge" : "warn-badge";
   const label = det.status.replace("_", " ");
   const header = `<span class="badge ${cls}">${original ? "Claim determinism" : "Determinism"}: ${esc(label)}</span> ${esc(det.summary)}`;
-  if (!det.differences.length) return `<p class="small">${header}</p>`;
-  const items = det.differences.map((d) => {
+  const run1 = (det.run1_output_errors ?? []).map((e) => `<li>Run 1: ${esc(e)}</li>`);
+  if (!det.differences.length && !run1.length) return `<p class="small">${header}</p>`;
+  const items = run1.join("") + det.differences.map((d) => {
     const loc = d.target ?? d.path ?? d.kind;
     const clock = d.looks_like_clock ? ` <span class="badge warn-badge">clock/timestamp</span>` : "";
     return `<li><code>${esc(loc)}</code>: ${esc(d.detail)}${clock}</li>`;

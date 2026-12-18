@@ -304,6 +304,47 @@ json.dump({'results': [{'id': 'T001', 'value': 2.31, 'step': 'A01'}]}, open('out
     assert any(d["path"] == "outputs/fig.png" and d["kind"] == "missing_in_run" for d in job["result"]["determinism"]["differences"])
 
 
+def test_each_of_two_runs_is_validated_and_named(client, pkg):
+    """An invalid outputs/results.json in either run is reported for that run, and the runs are not compared."""
+    root = package_with_targets(client, pkg)
+    P = f"/v1/packages/{pkg}"
+    script = """import json, os, pathlib
+c = pathlib.Path('.counter{tag}')
+n = int(c.read_text()) + 1 if c.exists() else 1
+c.write_text(str(n))
+os.makedirs('outputs', exist_ok=True)
+ok = {{'results': [{{'id': 'T001', 'value': 2.31, 'step': 'A01'}}]}}
+bad = {{'results': [{{'id': 'T001', 'value': 2.31}}, {{'id': 'T001', 'value': 9.0}}]}}
+json.dump(bad if n in {bad_runs} else ok, open('outputs/results.json', 'w'))
+"""
+    for tag, bad_runs in (("a", (2,)), ("b", (1, 2))):
+        (root / "analysis.py").write_text(script.format(tag=tag, bad_runs=bad_runs))
+        job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run", "runs": 2}).json()["id"])
+        det = job["result"]["determinism"]
+        assert det["status"] == "failed" and det["invalid_runs"] == list(bad_runs) and det["differences"] == []
+        assert ("duplicate id" in " ".join(det["run1_output_errors"])) == (1 in bad_runs)
+        assert any("duplicate id" in e for e in job["result"]["output_errors"])
+        assert det["summary"].startswith("Run 1 and run 2 wrote" if bad_runs == (1, 2) else "Run 2 wrote an invalid")
+
+
+def test_differing_results_are_never_identical():
+    """Duplicate ids collapse and true equals 1 in a per-id comparison; the content check still sees the difference."""
+    from reprocrowd.run import _compare_runs
+    from reprocrowd.schemas.jobs import DeterminismCheck
+
+    dump = lambda results: json.dumps({"results": results}).encode()
+    same = [{"id": "X1", "value": 1.0}]
+    dup = [{"id": "X1", "value": 5.0}, {"id": "X1", "value": 1.0}]
+    assert _compare_runs(dump(dup), {}, dump(same), {}, 1.0, True).status == "different"
+    assert _compare_runs(dump([{"id": "X1", "value": True}]), {}, dump([{"id": "X1", "value": 1}]), {}, 1.0, True).status == "different"
+    # formatting, key order and the order of the results alone are not differences
+    assert _compare_runs(b'{"results": [{"value": 1.0, "id": "X1"}]}', {}, dump(same), {}, 1.0, True).status == "identical"
+    pair = [{"id": "X1", "value": 1.0}, {"id": "X2", "value": 2.0}]
+    assert _compare_runs(dump(pair), {}, dump(pair[::-1]), {}, 1.0, True).status == "identical"
+    # Track A's recorded claim checks keep their shape: the recreation-only fields are left out when unset
+    assert set(DeterminismCheck(runs=2, status="identical", summary="").model_dump(mode="json", exclude_none=True)) == {"runs", "status", "differences", "summary"}
+
+
 def test_clean_room_isolation_and_runtime_caches(client, pkg):
     root = package_with_targets(client, pkg)
     P = f"/v1/packages/{pkg}"
