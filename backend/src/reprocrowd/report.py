@@ -296,13 +296,27 @@ def _withdrawal(pkg: Package, kind: str, shown: str) -> str | None:
     return _withdrawal_interpretation(pkg, shown) if kind == "interpretation" else _withdrawal_descriptive(pkg, shown)
 
 
+_PROMPT_LINK = re.compile(r"<!--rc:prompt-->(.*?)<!--/rc:prompt-->", re.S)
+
+
+def _without_prompt_link(html: str, reason: str) -> str:
+    """report.html whose "View prompt used" link says the prompt is unavailable (as _report_interpretation.html.j2 renders it)."""
+    notice = (f'<!--rc:prompt--><span class="warn">Prompt used: not available.</span> <span>{escape(reason[:1].upper() + reason[1:])}. '
+              "Regenerate the assessment to save its prompt again.</span><!--/rc:prompt-->")
+    return _PROMPT_LINK.sub(lambda m: notice if "<a " in m[1] else m[0], html)
+
+
 def served_html(pkg: Package) -> str:
     """report.html as served: any opt-in section (interpretive or descriptive) that was removed or no longer matches the
-    package is left out in this response."""
+    package is left out in this response, and the shown assessment's prompt link only stays while its saved prompt does."""
     html = pkg.path(REPORT).read_text(encoding="utf-8")
     for kind in ("interpretation", "descriptive"):
         if (shown := shown_block(html, kind)) and (why := _withdrawal(pkg, kind, shown)):
             html = strip_block(html, kind, why)
+    if shown_block(html, "interpretation") and (saved := interpretation.load(pkg)) is not None:
+        _, why = interpretation.saved_prompt(pkg, saved)
+        if why:
+            html = _without_prompt_link(html, why)
     return html
 
 
@@ -396,10 +410,7 @@ def _write_original_code(pkg: Package, st: CompareSettings) -> dict[str, Any]:
     plan = AnalysisPlan(steps=[])
     if spec:
         plan = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec))
-    rows = [provenance.TargetNode(t.id, t.description, c.status, verdict.STATUS_LABEL[c.status]) for t, c in zip(targets, v.claims)]
-    original = {"spec": spec, "status_label": verdict.STATUS_LABEL, "package_label": verdict.PACKAGE_LABEL, "provenance_label": verdict.PROVENANCE_LABEL, "claims": {c.target_id: c for c in v.claims},
-                "rows": {r.target: r for r in cmp.rows} if cmp else {}, "strict_tables": verdict.strict_table_text(pkg, targets, spec),
-                "ports": [e for e in spec.entrypoints if e.ported_from and e.port_approved_by] if spec else []}
+    rows, original = _original_context(pkg, targets, spec, v, prov)
     numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
     interp, interp_stale = _interpretation_context(pkg, cmp, v)
     desc, desc_stale = _descriptive_context(pkg)
@@ -453,12 +464,9 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None, descr
             except ValueError as e:
                 raise conflict("package_invalid", f"{original_code.FILE} can't be read: {e}")
             plan = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec)) if spec else AnalysisPlan(steps=[])
-            rows = [provenance.TargetNode(t.id, t.description, c.status, verdict.STATUS_LABEL[c.status]) for t, c in zip(targets, v.claims)]
-            original = {"spec": spec, "status_label": verdict.STATUS_LABEL, "package_label": verdict.PACKAGE_LABEL, "provenance_label": verdict.PROVENANCE_LABEL, "claims": {c.target_id: c for c in v.claims},
-                        "rows": {r.target: r for r in cmp.rows} if cmp else {}, "strict_tables": verdict.strict_table_text(pkg, targets, spec),
-                        "ports": [e for e in spec.entrypoints if e.ported_from and e.port_approved_by] if spec else []}
+            prov = _provisional_context(pkg)  # in the shareable ZIP's report too, labelled as machine-generated
+            rows, original = _original_context(pkg, targets, spec, v, prov)
             numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
-            prov = _provisional_context(pkg)  # in the shareable ZIP's report too, labelled as preliminary
             html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, reproduced=0, numeric=len(numeric),
                            verdict=v, provisional=prov, original=original, interpretation=interp, interpretation_stale=interp_stale, descriptive=desc,
                            descriptive_stale=desc_stale, paper=paper, exported=exported)
@@ -515,6 +523,18 @@ def _report_title(m, work: dict[str, Any], docs: dict[str, Any], pkg: Package | 
     if m.name and m.name.strip() and m.name.strip().lower() != "package":
         return m.name.strip()
     return "(untitled)"
+
+
+def _original_context(pkg: Package, targets: list, spec, v: PackageVerdict, prov: ProvisionalVerdict | None) -> tuple[list, dict[str, Any]]:
+    """The provenance diagram's target nodes and the Track A template's lookups, by the verdict the report leads with: the
+    machine-generated one while a model's work decides some result, else the certified one. Tables are compared as the verdict
+    compares them (reported rounding, no tolerance), not with the exploratory comparison's settings."""
+    shown = prov if prov is not None and prov.machine_confirmed else v
+    nodes = [provenance.TargetNode(t.id, t.description, c.status, verdict.STATUS_LABEL[c.status]) for t, c in zip(targets, shown.claims)]
+    strict = verdict.strict_table_rows(pkg, targets, spec)
+    return nodes, {"spec": spec, "status_label": verdict.STATUS_LABEL, "package_label": verdict.PACKAGE_LABEL, "provenance_label": verdict.PROVENANCE_LABEL,
+                   "strict_tables": strict, "strict_cells": table_cell_counts(list(strict.values())) if strict else None,
+                   "ports": [e for e in spec.entrypoints if e.ported_from and e.port_approved_by] if spec else []}
 
 
 def _provisional_context(pkg: Package) -> ProvisionalVerdict | None:
@@ -585,8 +605,11 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         passage_list = sorted(passage_list + [{"extraction": e, "id": i, "text": passages.text(r), "used_by": []} for (e, i), r in extra.items()],
                               key=lambda d: (d["extraction"], d["id"]))
     v = context.get("verdict")
+    prov = context.get("provisional")
+    # a report that rests on a model's unconfirmed work lists the machine verdict's claims; the certified ones are in verdict.json
+    shown = prov if prov is not None and prov.machine_confirmed else v
     checked, figure_claims, blocked_groups = [], [], {}
-    for c in v.claims if v is not None else []:
+    for c in shown.claims if shown is not None else []:
         if c.type == "figure":
             figure_claims.append(c)
         elif c.status == "unverifiable_blocked":
@@ -608,6 +631,7 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         assistants=[j for j in jobs.list_jobs(pkg) if j.type == "original_code_assist"] if v is not None and not paper else [],
         inputs=m.by_kind("input"), extractions=m.by_kind("extraction"), fulltexts=m.by_kind("fulltext"), llm_runs=llm_runs,
         figures=figures, validation=validation, code_checks=code_checks, resources=sorted(inventory.resources, key=lambda r: r.path),
+        interpretation_prompt_problem=interpretation.saved_prompt(pkg, interp)[1] if interp is not None else None,
         interp_labels=_INTERP_LABELS, desc_labels=_DESC_LABELS, desc_dims=DIMENSION_ORDER,
         css=Markup((Path(__file__).parent / "templates" / "_report.css").read_text(encoding="utf-8")), passage_list=passage_list, paper_export=paper, inventory=_inventory(inventory), checked_claims=checked, figure_claims=figure_claims,
         blocked_groups=sorted(blocked_groups.items(), key=lambda kv: -len(kv[1])), disclosure=disclosure, **context)

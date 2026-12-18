@@ -7,15 +7,11 @@ DOI, and a published record can't be deleted any more; that is why it is a separ
 Preconditions are those of the package database (``database.Prepared``): a DOI, a last run that succeeded, an
 up-to-date archive, and the work's OpenAlex record, from which the bibliographic metadata comes. In addition, the
 paper's text must have been retrieved for the DOI (e.g. its JATS XML from Europe PMC), not taken from the user's disk:
-a local file may be unpublished research (a draft, a manuscript under review), and nothing ties it to the DOI. Such
-reproductions stay local (``local_fulltexts``).
+a local file may be unpublished research (a draft, a manuscript under review), and nothing ties it to the DOI. Zenodo and
+GitHub pilots refuse these reproductions (``local_fulltexts``).
 
-What is uploaded: the package archive, or a copy of it without some groups of files, since a Zenodo record is
-public and permanent:
-  paper   the paper's own material (full texts, their extractions, the original figures). Only redistributable
-          under an open license; by default it is left out unless OpenAlex reports a CC/public-domain license.
-  inputs  the input files (the authors' data and code). Included by default, unless the recorded licence of an original-code
-          package's source doesn't allow redistributing them: then they are always left out.
+The shareable archive already applies the paper access policy. Only the inputs group can be excluded
+from the upload. It is included by default unless the original-code source prohibits or restricts redistribution.
 A copy lists what was left out (with hashes) in ``excluded-files.json``, and its datapackage.json lists only the
 files it contains.
 
