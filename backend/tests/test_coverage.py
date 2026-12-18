@@ -165,13 +165,21 @@ def _left_out_llm_target(pkg, tid: str, reason: str | None) -> None:
         cur._save(f)
 
 
-@pytest.mark.parametrize("complete", [True, False])
-def test_track_a_states_its_scope_and_what_was_not_checked(confined, pkg_a, tmp_path, complete):
+def headline(html: str) -> str:
+    """Track A: the headline paragraph after the verdict line."""
+    return re.sub(r"\s+", " ", html.split('<p class="verdict-line">')[1].split('<p class="prose">')[1].split("</p>")[0])
+
+
+@pytest.mark.parametrize("second", ["confirmed", "unmapped", "unconfirmed"])
+def test_track_a_states_its_scope_and_what_was_not_checked(confined, pkg_a, tmp_path, second):
+    complete = second == "confirmed"
     url = f"/v1/packages/{pkg_a.id}"
     for t in (target("42"), target("7")):
         assert confined.post(url + "/targets", json=t).status_code == 201
     _left_out_llm_target(pkg_a, "T003", "a robustness check")
-    mappings = [cell("T001", confirmed_by="Reviewer")] + ([mapping("T002", artifact_relpath="res.csv", selector={"row": 1, "col": "m"}, confirmed_by="Reviewer")] if complete else [])
+    m2 = {"confirmed": {"confirmed_by": "Reviewer"}, "unconfirmed": {"outputs_seen": True}}  # a person wrote it with the outputs in view
+    mappings = [cell("T001", confirmed_by="Reviewer")] + (
+        [mapping("T002", artifact_relpath="res.csv", selector={"row": 1, "col": "m"}, **m2[second])] if second in m2 else [])
     url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n,m\n42,7\n")}, entrypoints=[py()], mappings=mappings, targets=[])
     assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
     before = verdict_of(confined, url)
@@ -185,17 +193,22 @@ def test_track_a_states_its_scope_and_what_was_not_checked(confined, pkg_a, tmp_
     assert after == before  # coverage changes no verdict
 
     html = pkg_a.path("report.html").read_text()
-    line = scope_line(html)
-    assert line.startswith("Scope: 2 selected results · 1 more extracted result was left out")
-    assert ("could not be checked" in line) is not complete
+    assert '<p class="scope-line">' not in html  # Track A links from its headline sentence instead
+    line = headline(html)
+    assert line.startswith("Of 2 selected results reported in the paper")
+    assert line.endswith('1 more extracted result was left out before checking. <a href="#what-was-not-checked">What was not checked</a>')
     s = section(html)
     assert 'id="left-out-T003"' in s and "Reason: a robustness check" in s and "a secondary estimate" in s
     assert "2 selected targets were added by hand or imported (T001–T002)" in s
     assert "<b>run1</b>: shown the whole of <code>ex-gone</code>" in s
     if complete:
         assert "None: every selected result was checked." in s
+    elif second == "unmapped":
+        assert "<h4>Could not be computed (1)</h4>" in s and "Awaiting a person" not in s
+        assert 'Not located in the code&#39;s output (1): <a href="#target-T002">T002</a>' in s and 'href="#not-checked"' in s
     else:
-        assert "Not located in the code&#39;s output" in s and 'href="#target-T002"' in s
+        assert "<h4>Awaiting a person (1)</h4>" in s and "Could not be computed" not in s
+        assert 'awaiting a person&#39;s review (1): <a href="#target-T002">T002</a>' in s
     anchors_resolve(html)
 
     archived = confined.put(url + "/archive")
@@ -219,7 +232,7 @@ def test_an_older_frozen_file_says_the_scope_was_not_recorded(confined, pkg_a, t
     assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
     report(confined, url)
     html = pkg_a.path("report.html").read_text()
-    assert "whether any were left out was not recorded" in scope_line(html)
+    assert headline(html).endswith('at the precision the paper prints. <a href="#what-was-not-checked">What was not checked</a>')
     assert "Not recorded: the targets were frozen before ReproCrowd kept the scope of the check." in section(html)
     anchors_resolve(html)
 
