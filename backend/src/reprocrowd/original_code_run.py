@@ -626,14 +626,16 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool) -> Job:
             attempt.snapshot = evidence.snapshot(pkg)
             if use_git:
                 attempt.commit_before = gitrepo.commit(pkg, f"Before original-code run ({jid})") or gitrepo.head(pkg)
-            pkg.path(RESULTS).unlink(missing_ok=True)
-            figs = pkg.path("outputs/figures")
-            if figs.is_dir() and _within(pkg.root, figs):
-                for fig in figs.iterdir():
-                    if _regular(fig):
-                        fig.unlink(missing_ok=True)
 
         def worker(ctx: jobs.JobContext) -> tuple[JobStatus, int | None]:
+            # Only once the run goes ahead (finish then syncs the manifest): a run cancelled while preparing keeps the last outputs.
+            with pkg.locked():
+                pkg.path(RESULTS).unlink(missing_ok=True)
+                figs = pkg.path("outputs/figures")
+                if figs.is_dir() and _within(pkg.root, figs):
+                    for fig in figs.iterdir():
+                        if _regular(fig):
+                            fig.unlink(missing_ok=True)
             runtime, pandoc = _runtime_info()
             for k in range(1, runs + 1):
                 if ctx.stop_status():

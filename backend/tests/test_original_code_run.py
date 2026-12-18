@@ -378,3 +378,30 @@ def test_an_edit_between_request_and_preparation_stops_the_run(portable, pkg_a, 
     job = run_job(portable, pkg_a, url)
     assert job["status"] == "failed" and "changed after the run was requested" in job["error"]
     assert not pkg_a.path("outputs/results.json").exists()
+
+
+def test_a_run_cancelled_while_preparing_keeps_the_last_outputs(portable, pkg_a, tmp_path, monkeypatch):
+    """#130: the previous results go only once the new run starts; cancelling during preparation leaves a valid package."""
+    import threading
+
+    from reprocrowd.package import Registry
+    from reprocrowd.validation import validate_package
+
+    url, _ = configure(portable, pkg_a, tmp_path, {"a.py": "open('res.csv', 'w').write('n\\n42\\n')\n"})
+    assert run_job(portable, pkg_a, url)["status"] == "succeeded" and pkg_a.path("outputs/results.json").is_file()
+    preparing, release, real = threading.Event(), threading.Event(), jobs.start_custom
+
+    def slow(pkg, *, prepare, **kwargs):
+        def late():
+            prepare()
+            preparing.set()
+            release.wait(10)
+        return real(pkg, prepare=late, **kwargs)
+
+    monkeypatch.setattr(jobs, "start_custom", slow)
+    jid = start(portable, url)
+    assert preparing.wait(30)
+    assert portable.delete(f"{url}/jobs/{jid}").status_code == 202
+    release.set()
+    assert wait(portable, pkg_a.id, jid)["status"] == "cancelled"
+    assert pkg_a.path("outputs/results.json").is_file() and validate_package(Registry().get(pkg_a.id)).valid
