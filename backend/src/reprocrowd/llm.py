@@ -150,14 +150,13 @@ def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, templ
     try:
         # PWD follows cwd: some CLIs (OpenCode) resolve relative paths from $PWD, which would otherwise be the service's folder.
         start = cwd or pkg.root
-        proc = subprocess.Popen(boundary.wrap(resolve_argv(argv)), cwd=start, env={**childenv.for_cli(argv, p.env_pass), **ISOLATION_ENV, "PWD": str(start)}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                text=True, encoding="utf-8", errors="replace", start_new_session=True)
+        proc = sandbox.popen(boundary.wrap(resolve_argv(argv)), cwd=start, env={**childenv.for_cli(argv, p.env_pass), **ISOLATION_ENV, "PWD": str(start)}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, encoding="utf-8", errors="replace")
     except OSError as e:
         record("", str(e), None)
         raise ApiError(502, "llm_call_failed", f"could not start the LLM command: {e}", {"call": call_id, "argv": argv})
-    managed_windows = os.name == "nt" and cancel is not None
-    if managed_windows:
-        sandbox.assign_to_job_object(proc)
+    # Windows: a CLI may be a command shim whose descendants hold the output pipes; its Job Object ends them all.
+    managed_windows = os.name == "nt"
     try:
         out, err = _communicate(proc, prompt, p.timeout_s, cancel)
     except (subprocess.TimeoutExpired, _CallCancelled) as e:
@@ -180,7 +179,7 @@ def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, templ
             raise ApiError(409, "llm_call_cancelled", "The LLM call was cancelled.", {"call": call_id}) from e
         raise ApiError(504, "llm_timeout", f"the LLM call exceeded {p.timeout_s} s", {"call": call_id})
     finally:
-        if managed_windows and getattr(proc, "_reprocrowd_job", None):
+        if managed_windows:
             sandbox.kill_process_tree(proc, grace_s=1)
     call = record(out, err, proc.returncode)
     if proc.returncode != 0:

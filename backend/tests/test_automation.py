@@ -308,23 +308,18 @@ def test_windows_cancellation_terminates_tree_and_bounds_pipe_drain(client, tmp_
     pkg = Registry().get(url.rsplit("/", 1)[-1])
     proc = Mock()
     proc.communicate.side_effect = subprocess.TimeoutExpired("wrapper", 2, output=b"partial result")
-    processes = Mock(wraps=subprocess)
-    processes.Popen.return_value = proc
-    processes.TimeoutExpired = subprocess.TimeoutExpired
-    attach, kill = Mock(return_value=True), Mock()
+    spawn, kill = Mock(return_value=proc), Mock()
     monkeypatch.setattr(llm, "os", SimpleNamespace(name="nt"))
-    monkeypatch.setattr(llm, "subprocess", processes)
-    monkeypatch.setattr(llm.sandbox, "assign_to_job_object", attach)
+    monkeypatch.setattr(llm.sandbox, "popen", spawn)  # creates the CLI suspended inside its Job Object
     monkeypatch.setattr(llm.sandbox, "kill_process_tree", kill)
-    proc._reprocrowd_job = None
     cancel = Event()
     cancel.set()
 
     with pytest.raises(ApiError) as error:
         llm.run(pkg, "targets", "fixture prompt", profile_name=None, template="default", instructions="", cancel=cancel)
     assert error.value.code == "llm_call_cancelled"
-    attach.assert_called_once_with(proc)
-    kill.assert_called_once_with(proc, grace_s=1)
+    spawn.assert_called_once()
+    kill.assert_called_with(proc, grace_s=1)
     proc.communicate.assert_called_once_with(timeout=2)
     assert next(pkg.path("llm-calls").glob("*/stdout.txt")).read_text() == "partial result"
 

@@ -822,9 +822,7 @@ def _rds(data: bytes, steps: Any, run_process: Callable | None, read_deny: Seque
             if run_process is not None:
                 status = run_process(argv, cwd=scratch, env=env, timeout=30).returncode
             else:
-                with subprocess.Popen(
-                    argv, cwd=scratch, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
-                ) as process:
+                with sandbox.popen(argv, cwd=scratch, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as process:
                     try:
                         status = process.wait(timeout=30)
                     finally:

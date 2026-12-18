@@ -1,0 +1,148 @@
+"""Windows process lifecycle: cancellation, timeouts and shutdown end every descendant (#113).
+
+These run on Windows only (the windows-lifecycle CI job). They check process cleanup, not confinement: Windows children still
+run with the user's file and network access, and the OS sandbox reports itself inactive there.
+"""
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from reprocrowd import jobs, sandbox
+
+pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows Job Objects")
+
+# A leader that starts a grandchild, records its pid, and then waits or (exit) leaves it behind.
+LEADER = """
+import subprocess, sys, time
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+open(sys.argv[1], "w").write(str(child.pid))
+if sys.argv[2] == "wait":
+    time.sleep(120)
+"""
+
+
+def _alive(pid: int) -> bool:
+    w = sandbox._win32()
+    handle = w.k.OpenProcess(0x1000 | 0x00100000, False, pid)  # query, synchronize
+    if not handle:
+        return False
+    try:
+        return w.k.WaitForSingleObject(handle, 0) == 0x102  # WAIT_TIMEOUT: still running
+    finally:
+        w.k.CloseHandle(handle)
+
+
+def _gone(pid: int, timeout: float = 10) -> bool:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if not _alive(pid):
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _grandchild(pidfile: Path, timeout: float = 30) -> int:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if pidfile.is_file() and pidfile.read_text().strip():
+            return int(pidfile.read_text())
+        time.sleep(0.05)
+    raise TimeoutError("the leader never started its child")
+
+
+def _leader(tmp_path: Path, mode: str) -> tuple[list[str], Path]:
+    script = tmp_path / "leader.py"
+    script.write_text(LEADER)
+    pidfile = tmp_path / "grandchild.pid"
+    return [sys.executable, str(script), str(pidfile), mode], pidfile
+
+
+def test_the_os_sandbox_reports_itself_inactive():
+    """Lifecycle cleanup is not confinement: nothing here may claim that Windows runs are confined."""
+    capability = sandbox.probe_sandbox()
+    assert (capability.platform, capability.backend, capability.available, capability.active_on_platform) == ("windows", "none", False, False)
+    _, meta = sandbox.wrap_command(["cmd"], scratch=Path.cwd(), read_allow=[], read_deny=[])
+    assert (meta["confined"], meta["fs_write_confined"], meta["home_read_denied"], meta["sandbox_inactive_platform"]) == (False, False, False, "windows")
+
+
+def test_job_object_ends_the_grandchild(tmp_path):
+    argv, pidfile = _leader(tmp_path, "wait")
+    proc = sandbox.popen(argv)
+    assert proc._reprocrowd_job  # created suspended, resumed only inside its Job Object
+    grandchild = _grandchild(pidfile)
+    sandbox.kill_process_tree(proc, grace_s=1)
+    assert proc.poll() is not None and _gone(grandchild)
+
+
+def test_without_a_job_the_tree_is_ended_after_the_leader_exited(tmp_path, monkeypatch):
+    """#126: when Windows refuses the Job Object, cleanup still finds descendants whose leader is gone."""
+    monkeypatch.setattr(sandbox, "assign_to_job_object", lambda proc: False)
+    argv, pidfile = _leader(tmp_path, "exit")
+    proc = sandbox.popen(argv)
+    assert not getattr(proc, "_reprocrowd_job", None)
+    grandchild = _grandchild(pidfile)
+    proc.wait(timeout=30)
+    assert _alive(grandchild)
+    sandbox.kill_process_tree(proc, grace_s=1)
+    assert _gone(grandchild)
+
+
+def _job(pkg, tmp_path, mode: str, timeout_s: int):
+    argv, pidfile = _leader(tmp_path, mode)
+    jid = jobs.new_id(pkg)
+    job = jobs.start(pkg, jid=jid, type="run", argv=argv, stdin="", timeout_s=timeout_s, events_format="text", profile=None,
+                     request={}, finish=lambda job: None)
+    return job, _grandchild(pidfile)
+
+
+@pytest.fixture
+def package(client, pkg):
+    from reprocrowd.package import Registry
+
+    return Registry().get(pkg)
+
+
+def test_cancelled_job_ends_its_tree(package, tmp_path):
+    job, grandchild = _job(package, tmp_path, "wait", 120)
+    jobs.cancel(package, job.id)
+    assert jobs.wait(package, job.id, 30).status == "cancelled" and _gone(grandchild)
+
+
+def test_timed_out_job_ends_its_tree(package, tmp_path):
+    job, grandchild = _job(package, tmp_path, "wait", 3)
+    assert jobs.wait(package, job.id, 30).status == "timeout" and _gone(grandchild)
+
+
+def test_finished_job_leaves_no_descendant(package, tmp_path):
+    job, grandchild = _job(package, tmp_path, "exit", 120)
+    assert jobs.wait(package, job.id, 30).status == "succeeded" and _gone(grandchild)
+
+
+def test_service_shutdown_ends_job_trees(package, tmp_path):
+    job, grandchild = _job(package, tmp_path, "wait", 120)
+    jobs.stop_all(grace=1)
+    assert jobs.wait(package, job.id, 30).status == "interrupted" and _gone(grandchild)
+
+
+SERVICE = """
+import subprocess, sys, time
+from reprocrowd import sandbox
+assert sandbox.contain_service()
+leader = subprocess.Popen([sys.executable, sys.argv[1], sys.argv[2], "wait"])
+time.sleep(120)
+"""
+
+
+def test_an_abruptly_ended_service_takes_its_children_along(tmp_path):
+    """The Desktop app's stop is TerminateProcess on Windows: no shutdown hook runs, yet nothing the service started survives."""
+    argv, pidfile = _leader(tmp_path, "wait")
+    service = tmp_path / "service.py"
+    service.write_text(SERVICE)
+    with subprocess.Popen([sys.executable, str(service), argv[1], argv[2]]) as proc:
+        grandchild = _grandchild(pidfile)
+        proc.kill()
+    assert _gone(grandchild)
