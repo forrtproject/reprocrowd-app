@@ -426,6 +426,6 @@ Path('original_code.json').write_text(json.dumps(s))
     s["mappings"][0]["confirmed_by"] = "LW"
     assert confined.put(url + "/original-code", json=s).json()["entrypoints"][1]["port_approved_by"] == "LW"
     run_job(confined, pkg_a, url, runs=2)
-    assert verdict_of(confined, url)["package_status"] == "reproduced_with_code_corrections"
+    assert verdict_of(confined, url)["package_status"] == "reproduced_with_translation"
     report(confined, url)
     assert confined.put(url + "/archive").status_code == 201 and files.sync(pkg_a) == {"added": [], "updated": [], "removed": []}

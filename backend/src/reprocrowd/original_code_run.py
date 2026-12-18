@@ -339,10 +339,12 @@ def _provenance(record: EntrypointRunRecord, ep: EntrypointSpec, prior: dict[str
     for dependency in deps:
         ids.update(dependency.applied_patch_ids)
     record.applied_patch_ids = sorted(ids)
-    if ep.ported_from is not None or any(d.provenance == "translated" for d in deps):
-        record.provenance = "translated"
-    elif any(patches[p].output_changing for p in ids):
-        record.provenance = "code_correction"
+    translated = ep.ported_from is not None or any(d.provenance in ("translated", "translated_with_approved_change") for d in deps)
+    changed = any(patches[p].output_changing for p in ids)
+    if translated:  # both facts are kept: a translation that also rests on an approved change says so
+        record.provenance = "translated_with_approved_change" if changed else "translated"
+    elif changed:
+        record.provenance = "approved_change"
     else:
         record.provenance = "technical_adaptation" if ids else "unmodified_author_code"
 

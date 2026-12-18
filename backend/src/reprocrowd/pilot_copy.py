@@ -67,11 +67,25 @@ ORIGINAL_CODE_DISCLAIMER = (
     "**Pilot record — unreviewed.** Made with ReproCrowd by running the authors' own code on their published data. "
     "The verdict records which reported results reproduced in one environment, disclosing any approved repairs, "
     "translations, result provenance, and blockers. It is not peer review, a certificate of the study's validity, or an endorsement.")
-VERDICT_POLICY = "reprocrowd-verdict/1"
-PROVISIONAL_POLICY = "reprocrowd-provisional/1"
+VERDICT_POLICY = "reprocrowd-verdict/2"
+PROVISIONAL_POLICY = "reprocrowd-provisional/2"
+#: Policies of ZIPs made by earlier app versions, refused with a request to regenerate: reprocrowd-verdict/1 gave a translation and an
+#: approved change one status.
+OLD_POLICIES = {"reprocrowd-verdict/1", "reprocrowd-provisional/1"}
 MACHINE_LABEL = "machine-confirmed"
 CLAIM_STATUSES = ("verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification")
-POSITIVE = ("reproduced_original", "reproduced_with_technical_adaptations", "reproduced_with_code_corrections", "partial_reproduction")
+POSITIVE = ("reproduced_original", "reproduced_with_technical_adaptations", "reproduced_with_translation", "reproduced_with_approved_changes",
+            "reproduced_with_translation_and_approved_changes", "partial_reproduction")
+#: How the release notes name a package status (verdict.PACKAGE_LABEL). An approved change records a change to the code, not an error by its authors.
+PACKAGE_LABEL = {
+    "reproduced_original": "reproduced with the authors' unmodified code", "reproduced_with_technical_adaptations": "reproduced with technical adaptations only",
+    "reproduced_with_translation": "reproduced with an approved translation of the authors' code",
+    "reproduced_with_approved_changes": "reproduced with approved changes that may affect results",
+    "reproduced_with_translation_and_approved_changes": "reproduced with an approved translation and approved changes that may affect results",
+    "partial_reproduction": "partially reproduced", "blocked": "blocked", "failed_reproduction": "did not reproduce", "inconclusive": "inconclusive",
+    "stale_or_invalid": "stale or invalid",
+    # runs copied under reprocrowd-verdict/1, which gave both one status
+    "reproduced_with_code_corrections": "reproduced with approved changes or an approved translation (this policy doesn't tell them apart)"}
 PACKAGE_STATUSES = (*POSITIVE, "blocked", "failed_reproduction", "inconclusive", "stale_or_invalid")
 #: verdict.decide_package's reason for a package that ran completely, confined and repeatably, with no verified claim.
 NO_TARGET_VERIFIED = "No target could be verified."
@@ -91,8 +105,10 @@ DECIDED = {"status", "reason", "match_basis", "bound_satisfied", "blocker_code",
 #: reached) means the mapping didn't decide it.
 AFTER_CONFIRMATION = ("missing", "bound_in_output", "unparsable", "insufficient_precision", "incomplete_table_extraction", "provenance_unknown",
                       "unverified_extraction")
-#: Provenance a verified claim may have, by what a package that holds only claims up to it may be called.
-VERBATIM, TECHNICAL, CORRECTED = ("unmodified_author_code",), ("technical_adaptation",), ("code_correction", "translated")
+#: Provenance a verified claim may have, by what a package that holds only claims up to it may be called; a translation that also rests
+#: on an approved change counts as both.
+VERBATIM, TECHNICAL = ("unmodified_author_code",), ("technical_adaptation",)
+TRANSLATED, CHANGED = ("translated", "translated_with_approved_change"), ("approved_change", "translated_with_approved_change")
 MAINTAINERS = ("OWNER", "MEMBER", "COLLABORATOR")
 ACTION_LOGIN = "github-actions[bot]"  # the Action comments as this account; replies by anyone else are ignored
 THIRD_PARTY_KINDS = {"fulltext", "extraction", "figure", "input"}  # reprocrowd-licensing/1: not relicensed; every other kind is ours
@@ -156,17 +172,21 @@ def summary_line(s: dict[str, Any]) -> str:
     if not v:
         return _comparison_line(s)
     counts = v["counts"]
-    line = (f"verdict **{v['package_status']}**: of {v['total']} targets {counts['verified'] + counts['verified_within_rounding']} verified "
+    line = (f"verdict **{_status_label(v['package_status'])}** (`{v['package_status']}`): of {v['total']} targets {counts['verified'] + counts['verified_within_rounding']} verified "
             f"({counts['verified_within_rounding']} within rounding), {counts['failed_verification']} failed, "
             f"{counts['different_specification']} of a different specification, {counts['unverifiable_blocked']} unverifiable or blocked "
             f"(`{v['policy']}`)")
     if p := s.get("provisional"):
         pc = p["counts"]
-        line += (f". **Preliminary, machine-confirmed — not reviewed by a person:** **{p['package_status']}**: "
+        line += (f". **Preliminary, machine-confirmed — not reviewed by a person:** **{_status_label(p['package_status'])}** (`{p['package_status']}`): "
                  f"{pc['verified'] + pc['verified_within_rounding']} verified, {pc['failed_verification']} failed, "
                  f"{pc['different_specification']} of a different specification, {pc['unverifiable_blocked']} unverifiable or blocked; "
                  f"{p['machine_confirmed']} of {p['total']} rest{'s' if p['machine_confirmed'] == 1 else ''} on a model's unconfirmed mappings or suggested blockers (`{p['policy']}`)")
     return f"{line}. Exploratory comparison, not part of the verdict: {_comparison_line(s) if s.get('policy') else 'none, there are no results'}"
+
+
+def _status_label(status: Any) -> str:
+    return PACKAGE_LABEL.get(status) or str(status).replace("_", " ")
 
 
 def _summary_text(s: dict[str, Any]) -> str:
@@ -474,12 +494,14 @@ def _implied(v: dict[str, Any], run: dict[str, Any]) -> str:
     if v["counts"]["failed_verification"]:
         return "failed_reproduction"
     if not (verified and run.get("confined") is True and run.get("claim_determinism_status") == "identical"
-            and all(c.get("provenance") in VERBATIM + TECHNICAL + CORRECTED for c in verified)):
+            and all(c.get("provenance") in VERBATIM + TECHNICAL + TRANSLATED + CHANGED for c in verified)):
         return "inconclusive"
     if len(verified) < len(claims):
         return "partial_reproduction"
-    if any(c.get("provenance") in CORRECTED for c in verified):
-        return "reproduced_with_code_corrections"
+    translated, changed = (any(c.get("provenance") in kind for c in verified) for kind in (TRANSLATED, CHANGED))
+    if translated or changed:
+        return ("reproduced_with_translation_and_approved_changes" if translated and changed else
+                "reproduced_with_translation" if translated else "reproduced_with_approved_changes")
     return "reproduced_with_technical_adaptations" if any(c.get("provenance") in TECHNICAL for c in verified) else "reproduced_original"
 
 
@@ -509,6 +531,8 @@ def _differ(c: dict[str, Any], official: dict[str, Any]) -> set[str]:
 
 def _verdict(v: Any) -> dict[str, Any]:
     """The status and counts of verdict.json, refused unless they follow from its claims. Nothing else of it reaches the notes."""
+    if isinstance(v, dict) and v.get("policy") in OLD_POLICIES:
+        raise Refused(f"the archived `verdict.json` follows `{v['policy']}`; update ReproCrowd, regenerate the report and submit the run again")
     if not (isinstance(v, dict) and v.get("policy") == VERDICT_POLICY and _follows(v, v)):
         raise Refused("the archived `verdict.json` has values this repository doesn't accept")
     return {"policy": VERDICT_POLICY, "package_status": v["package_status"], "total": len(v["claims"]),

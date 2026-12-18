@@ -197,7 +197,7 @@ section.ai>h2{padding-top:0}
 .figpair img{max-width:100%;border:1px solid var(--rule)}
 @media print{.dagwrap,.legend,#provenance>p{display:none}}
 .tag.st-reproduced_original,.tag.st-reproduced_with_technical_adaptations{color:var(--ok)}
-.tag.st-reproduced_with_code_corrections,.tag.st-partial_reproduction,.tag.st-inconclusive{color:var(--warn)}
+.tag.st-reproduced_with_translation,.tag.st-reproduced_with_approved_changes,.tag.st-reproduced_with_translation_and_approved_changes,.tag.st-partial_reproduction,.tag.st-inconclusive{color:var(--warn)}
 .tag.st-failed_reproduction,.tag.st-stale_or_invalid{color:var(--bad)}.tag.st-blocked{color:var(--na)}
 .passages q{display:block}
 td.n{white-space:normal;max-width:11rem}

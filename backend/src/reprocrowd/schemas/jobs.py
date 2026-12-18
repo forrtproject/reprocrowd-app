@@ -116,7 +116,10 @@ class EntrypointRunRecord(Model):
     log_path: str | None = None
     artifacts: dict[str, str] = Field(default_factory=dict)
     copied_from_workspace: list[str] = Field(default_factory=list)
-    provenance: Literal["unmodified_author_code", "technical_adaptation", "code_correction", "translated"] | None = None
+    provenance: Literal["unmodified_author_code", "technical_adaptation", "approved_change", "translated", "translated_with_approved_change",
+                        "code_correction"] | None = Field(default=None, description=(
+        "the entrypoint's provenance, ProvenanceClass of the verdict; code_correction: approved_change, as runs recorded it before "
+        "reprocrowd-verdict/2"))
     applied_patch_ids: list[str] = Field(default_factory=list)
 
 
