@@ -1,0 +1,38 @@
+"""Badges for a paper's three checks, and other_track.json: the other track's badges as a report shows them."""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Literal
+
+from pydantic import Field
+
+from .common import Model
+
+BadgeKind = Literal["computational", "descriptive", "recreation"]
+BadgeLevel = Literal["earned", "partial", "not_earned", "not_assessed"]
+
+
+class Badge(Model):
+    """One check's badge. The award rules are provisional (see docs/contracts.md); a badge is never a certificate."""
+
+    kind: BadgeKind = Field(description="computational: the authors' code reproduces the paper's results; descriptive: the paper describes "
+                                        "what the code does (advisory, machine-assessed); recreation: an analysis rebuilt from the paper "
+                                        "reproduces them")
+    level: BadgeLevel
+    line: str = Field(description="one sentence on what earned this level")
+    machine: bool = Field(description="rests on an AI model's work that no person has reviewed")
+
+
+class OtherTrack(Model):
+    """other_track.json: the other track's package of the same paper (from paper.json in the parent folder) and its badges,
+    as they stood when this package's report was written. Absent when the package is not in a paper folder with another track."""
+
+    schema_version: Literal["1"] = "1"
+    package_id: str
+    track: Literal["original_code", "recreation"]
+    folder: str = Field(description="its sub-folder in the paper folder (one path component)")
+    taken_at: datetime
+    current: bool = Field(description="its recorded result was current then (the checks archiving makes passed)")
+    stale_reason: str | None = None
+    badges: list[Badge] = Field(description="original_code: computational and descriptive; recreation: recreation. Not assessed while "
+                                            "the result is not current")

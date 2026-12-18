@@ -10,7 +10,7 @@ from typing import Any
 from jinja2 import Environment, PackageLoader, StrictUndefined
 from markupsafe import Markup, escape
 
-from . import descriptive, evidence, interpretation, jobs, licensing, lint, original_code, publication_archive, repairs, verdict
+from . import badges, descriptive, evidence, interpretation, jobs, licensing, lint, original_code, publication_archive, repairs, verdict
 from .errors import conflict
 from .figures import listing as figure_listing
 from .package import Package, atomic_write
@@ -43,6 +43,7 @@ from .schemas.interpretation import (
     Interpretation,
 )
 from .schemas.manifest import ArchiveInfo, Manifest, OtherMeta
+from .schemas.badges import Badge, OtherTrack
 from .schemas.paper import PaperEvidence
 from .schemas.original_code import PackageVerdict, ProvisionalVerdict
 from .scripts import current_template
@@ -51,6 +52,7 @@ from .validation import validate_package
 REPORT = "report.html"
 log = logging.getLogger(__name__)
 COMPARISON = "comparison.json"
+OTHER_TRACK = "other_track.json"  # the other track's badges as this report shows them (papers.snapshot)
 ARCHIVE_DIR = publication_archive.ARCHIVE_DIR
 
 _INTERP_LABELS = {
@@ -344,14 +346,37 @@ def _last_run(pkg: Package):
 
 
 def write_report(pkg: Package, st: CompareSettings) -> dict[str, Any]:
+    from . import papers  # papers imports this module
+
     jobs.ensure_idle(pkg)
+    other = papers.snapshot(pkg)  # before this package's lock: it takes the other package's
     with pkg.locked():  # also against a concurrent change of interpretation.json (generate, delete)
         if pkg.load().reprocrowd.track == "original_code":
-            return _write_original_code(pkg, st)
-        return _write_recreation(pkg, st)
+            return _write_original_code(pkg, st, other)
+        return _write_recreation(pkg, st, other)
 
 
-def _write_recreation(pkg: Package, st: CompareSettings) -> dict[str, Any]:
+def _put_other_track(pkg: Package, m, other: OtherTrack | None) -> None:
+    if other is not None:
+        pkg.write_json(m, "other-track", OTHER_TRACK, other, schema="other-track", meta=OtherMeta(kind="report", added_at=now()))
+        return
+    if m.get("other-track"):  # the paper folder no longer lists another track
+        pkg.remove(m, "other-track")
+    pkg.path(OTHER_TRACK).unlink(missing_ok=True)
+
+
+def _other_context(pkg: Package) -> OtherTrack | None:
+    """The other track as the last report recorded it; never reads the other package (this one is locked)."""
+    if not pkg.path(OTHER_TRACK).is_file():
+        return None
+    try:
+        return OtherTrack.model_validate(pkg.read_json(OTHER_TRACK))
+    except ValueError:
+        log.warning("%s of %s unreadable", OTHER_TRACK, pkg.id, exc_info=True)
+        return None
+
+
+def _write_recreation(pkg: Package, st: CompareSettings, other: OtherTrack | None) -> dict[str, Any]:
     tpl = current_template(pkg)
     cmp = comparison(pkg, st)  # raises script_missing / results_missing
     execution = evidence.write(pkg)
@@ -365,10 +390,11 @@ def _write_recreation(pkg: Package, st: CompareSettings) -> dict[str, Any]:
     interp, interp_stale = _interpretation_context(pkg, cmp, None)
     html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=cmp, outputs=outputs, tpl=tpl, codegen=codegen[-1] if codegen else None,
                    reproduced=sum(r.status in ("match", "within") for r in numeric), numeric=len(numeric), verdict=None, original=None,
-                   interpretation=interp, interpretation_stale=interp_stale, descriptive=None, descriptive_stale=None)
+                   interpretation=interp, interpretation_stale=interp_stale, descriptive=None, descriptive_stale=None, other=other)
     with pkg.edit() as m:
         _put_report(pkg, m, html)
         pkg.write_json(m, "comparison", COMPARISON, cmp, schema="comparison", meta=OtherMeta(kind="report", added_at=now()))
+        _put_other_track(pkg, m, other)
     return _result(cmp, numeric, interp=interp, interp_stale=interp_stale)
 
 
@@ -387,7 +413,7 @@ def _put_report(pkg: Package, m, html: str) -> None:
     pkg.put(m, pkg.describe("report", REPORT, type="file", format="html", mediatype="text/html", meta=OtherMeta(kind="report", added_at=now())))
 
 
-def _write_original_code(pkg: Package, st: CompareSettings) -> dict[str, Any]:
+def _write_original_code(pkg: Package, st: CompareSettings, other: OtherTrack | None) -> dict[str, Any]:
     """The verdict first: it never depends on the comparison's settings, nor on files written here. A blocked package gets a
     report without results and without a comparison."""
     targets = frozen_targets(pkg)  # raises script_missing
@@ -410,9 +436,10 @@ def _write_original_code(pkg: Package, st: CompareSettings) -> dict[str, Any]:
     desc, desc_stale = _descriptive_context(pkg)
     html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, reproduced=0, numeric=len(numeric),
                    verdict=v, provisional=prov, original=original, interpretation=interp, interpretation_stale=interp_stale, descriptive=desc,
-                   descriptive_stale=desc_stale)
+                   descriptive_stale=desc_stale, other=other)
     with pkg.edit() as m:
         _put_report(pkg, m, html)
+        _put_other_track(pkg, m, other)
         pkg.write_json(m, verdict.RESOURCE, verdict.FILE, v, schema="verdict", meta=OtherMeta(kind="report", added_at=now()))
         # the preliminary layer: archived and submitted next to the verdict, labelled as machine-confirmed; never certified
         pkg.write_json(m, verdict.PROVISIONAL_RESOURCE, verdict.PROVISIONAL_FILE, prov, schema="provisional", meta=OtherMeta(kind="report", added_at=now()))
@@ -465,7 +492,7 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None, descr
             numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
             html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, reproduced=0, numeric=len(numeric),
                            verdict=v, provisional=prov, original=original, interpretation=interp, interpretation_stale=interp_stale, descriptive=desc,
-                           descriptive_stale=desc_stale, paper=paper, exported=exported)
+                           descriptive_stale=desc_stale, other=_other_context(pkg), paper=paper, exported=exported)
         else:
             tpl = current_template(pkg)
             plan = AnalysisPlan.model_validate(pkg.read_json("analysis_plan.json"))
@@ -476,7 +503,8 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None, descr
             numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
             html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=cmp, outputs=outputs, tpl=tpl, codegen=codegen[-1] if codegen else None,
                            reproduced=sum(r.status in ("match", "within") for r in numeric), numeric=len(numeric), verdict=None, original=None,
-                           interpretation=interp, interpretation_stale=interp_stale, descriptive=None, descriptive_stale=None, paper=paper, exported=exported)
+                           interpretation=interp, interpretation_stale=interp_stale, descriptive=None, descriptive_stale=None,
+                           other=_other_context(pkg), paper=paper, exported=exported)
         return html
 
 
@@ -547,6 +575,7 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
     if cmp is not None and cmp.table_cells is None:  # recorded before the comparison counted table cells
         cmp = cmp.model_copy(update={"table_cells": table_cell_counts(cmp.rows)})
     context.setdefault("provisional", None)
+    context.setdefault("other", None)
     work: dict[str, Any] = pkg.read_json("metadata/openalex.json") if m.get("metadata-openalex") else {}
     inventory = exported if exported is not None else m
     files = {r.path for r in inventory.resources}
@@ -612,11 +641,14 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
             blocked_groups.setdefault(c.reason, []).append(c)
         else:
             checked.append(c)
+    context["checks"] = _checks(context, cmp)
+    context["other_sections"] = [(c["anchor"], badges.KIND_LABEL[c["badge"].kind], "") for c in context["checks"] if c["other"] and c["anchor"]]
     spec = (context.get("original") or {}).get("spec")
     disclosure = repairs.disclosure(pkg, spec) if v is not None else {"patches": [], "ports": []}
     code_checks = lint.check_package(pkg)
     validation = validate_package(pkg, code_checks=code_checks)
     env = Environment(loader=PackageLoader("reprocrowd", "templates"), undefined=StrictUndefined, autoescape=True, trim_blocks=True, lstrip_blocks=True)
+    env.globals.update(badge_svg=badges.svg, badge_level=badges.LEVEL_LABEL, badge_kind=badges.KIND_LABEL)
     env.filters.update(model_label=model_label, plain_reason=plain_reason, prose=prose, id_ranges=id_ranges, status_groups=status_groups, shortdate=shortdate, shorthash=shorthash, filesize=_filesize)
     return env.get_template("_report.html.j2").render(
         title=_report_title(m, work, docs, pkg), identifiers=m.reprocrowd.identifiers,
@@ -632,6 +664,33 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         css=Markup((Path(__file__).parent / "templates" / "_report.css").read_text(encoding="utf-8")), passage_list=passage_list,
         passage_anchors={f"{d['extraction']}:{d['id']}" for d in passage_list}, paper_export=paper, inventory=_inventory(inventory), checked_claims=checked, figure_claims=figure_claims,
         blocked_groups=sorted(blocked_groups.items(), key=lambda kv: -len(kv[1])), disclosure=disclosure, **context)
+
+
+def _checks(context: dict[str, Any], cmp: Comparison | None) -> list[dict[str, Any]]:
+    """The three checks in report order, each with its badge, the section that reports it (None: no section) and whether it
+    comes from the other track's package."""
+    v, other = context.get("verdict"), context.get("other")
+    theirs = {b.kind: b for b in other.badges} if other is not None else {}
+
+    def check(b: Badge, anchor: str | None, *, from_other: bool = False, marked: bool = False) -> dict[str, Any]:
+        return {"badge": b, "anchor": anchor, "other": from_other, "marked": marked}
+
+    def from_other(kind: str, anchor: str, missing: str) -> dict[str, Any]:
+        if kind not in theirs:
+            return check(badges.not_assessed(kind, missing), None)  # type: ignore[arg-type]
+        b = theirs[kind]
+        return check(b, anchor if b.level != "not_assessed" else None, from_other=True)
+
+    if v is not None:
+        desc, desc_stale = context.get("descriptive"), context.get("descriptive_stale")
+        own_desc = (check(badges.descriptive(desc), "descriptive-reproducibility", marked=True) if desc is not None else
+                    check(badges.not_assessed("descriptive", "The saved check is out of date; regenerate it."), "descriptive-reproducibility")
+                    if desc_stale else check(badges.not_assessed("descriptive", "Not run."), None))
+        return [check(badges.computational(v, context.get("provisional")), "computational"), own_desc,
+                from_other("recreation", "recreation", "This paper's folder has no recreation (Track B) package.")]
+    return [from_other("computational", "computational", "This paper's folder has no original-code (Track A) package."),
+            from_other("descriptive", "descriptive", "It checks the authors' code, so it needs an original-code (Track A) package."),
+            check(badges.recreation(cmp), "recreation")]
 
 
 def _inventory(m) -> list[dict[str, Any]]:
