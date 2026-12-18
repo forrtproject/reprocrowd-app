@@ -406,7 +406,8 @@ class Curation:
             if cancel is not None and cancel.is_set():
                 raise ApiError(409, "llm_call_cancelled", "The LLM call was cancelled.", {"call": call.id})
             now_there = self.pkg.load().get(extraction)
-            if now_there is None or now_there.reprocrowd.kind != "extraction" or now_there.hash != source_hash:
+            if (now_there is None or now_there.reprocrowd.kind != "extraction"
+                    or not self.pkg.path(now_there.path).is_file() or now_there.hash != source_hash):
                 # The model cited passage ids of the text it was shown; under other text they would point at other words.
                 raise conflict("extraction_changed", f"{extraction} changed while the model read it; nothing was added. Generate "
                                "again to use its current text", {"call": call.id, "extraction": extraction})
