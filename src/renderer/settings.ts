@@ -325,6 +325,8 @@ export async function settingsDialog(onSaved: (reconnect: boolean) => void, focu
       await host.saveBackendConfig(q<HTMLTextAreaElement>("[name=becfg]").value);
       cfg.backendConfig = q<HTMLTextAreaElement>("[name=becfg]").value;
       configSaved = true;
+      // Closed while the backend restarted: the close handler has run already, so say it here.
+      if (!dlg.open) window.dispatchEvent(new Event(BACKEND_CONFIG_SAVED));
     } catch (err) {
       showError("Saving the backend configuration", err);
     }
