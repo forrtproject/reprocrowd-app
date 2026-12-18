@@ -39,7 +39,7 @@ Every article below is CC BY 4.0 according to Crossref. PLOS served JATS for all
 
 | Paper | PMCID / Europe PMC XML | Tables / figures | Repository and contents | Repository licence | Why it is useful |
 |---|---|---|---|---|---|
-| Bocian et al. (2024), [10.1371/journal.pone.0298293](https://doi.org/10.1371/journal.pone.0298293) | PMC10868870 / confirmed | 1 / 6 | [osf.io/aq4tg](https://osf.io/aq4tg): SPSS `.sav` data and `.sps` syntax (plus one component) | none set | SPSS syntax only: tests the descriptive check without a run, as `contracts.md` allows for proprietary runtimes. |
+| Bocian et al. (2024), [10.1371/journal.pone.0298293](https://doi.org/10.1371/journal.pone.0298293) | PMC10868870 / confirmed | 1 / 6 | [osf.io/aq4tg](https://osf.io/aq4tg): SPSS `.sav` data and `.sps` syntax in one component | none set | SPSS syntax only: tests the descriptive check without a run, as `contracts.md` allows for proprietary runtimes. |
 | Otten et al. (2023), [10.1371/journal.pone.0283257](https://doi.org/10.1371/journal.pone.0283257) | PMC10075405 / PMCID only | 6 / 6 | [osf.io/dfbva](https://osf.io/dfbva) and four components: 5 JASP files, 5 CSV, 4 XLSX | none set | Analyses saved as JASP files rather than scripts: shows what `inputs/` discovery does with them. |
 
 ¹ Suggested in the #2 comments.
@@ -61,6 +61,6 @@ Candidates came from the #2 comments and from a [PLOS search API](https://api.pl
 
 ## Redistribution
 
-The article text is CC BY 4.0, which permits redistribution with attribution. Two repositories carry an explicit licence: CC BY 4.0 (Vieira, Marx) and CC0 (Upshaw). The other OSF projects set no licence. Without a licence, even local test runs rely on the authors' sharing statement or an applicable legal basis, such as a text-and-data-mining or research exception. Their data and code should not be copied into this repository or into published packages unless the authors grant a licence.
+The article text is CC BY 4.0, which permits redistribution with attribution. Three repositories carry an explicit licence: CC BY 4.0 (Vieira, Marx) and CC0 1.0 (Upshaw). The other OSF projects set no licence. Without a licence, even local test runs rely on the authors' sharing statement or an applicable legal basis, such as a text-and-data-mining or research exception. Their data and code should not be copied into this repository or into published packages unless the authors grant a licence.
 
-`contracts.md` already makes the ZIP and the descriptive check's code quotes depend on the recorded licence. Committing a real article as a fixture (#5's last criterion) needs a team decision: whether CC BY XML may be committed with an attribution file.
+`contracts.md` ties some sharing to the recorded `redistribution_allowed` value. The descriptive check's code quotes are shown only when it is `yes`. Zenodo deposits and pilots leave out `inputs`, and database submission is refused, only when it is `no` or `restricted`; `unknown` does not by itself keep inputs out. Committing a real article as a fixture (#5's last criterion) needs a team decision: whether CC BY XML may be committed with an attribution file.

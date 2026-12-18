@@ -4,11 +4,11 @@ These are research notes and a recommendation, not policy. #4 (sentence-level pa
 
 ## The question
 
-Does any standard give sentences stable, citable identifiers in JATS as publishers actually deliver it, or does it only permit them? ReproCrowd currently assigns positional IDs (`sec3.p2.s1`, `fig1.s1`, `tab2.s1`; `formats/builder.py`) after its own segmentation (`formats/segment.py`). Only GROBID TEI arrives already split into sentences (`<s>`). Targets, actions and evidence passages refer to these IDs. `evidence/paper.json` also fingerprints each passage by the SHA-256 of its normalised text (`reprocrowd-paper-evidence/1`, `contracts.md`).
+Does any standard give sentences stable, citable identifiers in JATS as publishers actually deliver it, or does it only permit them? ReproCrowd currently assigns positional IDs (`sec3.p2.s1`, `fig1.s1`, `tab2.s1`; `formats/builder.py`) after its own segmentation (`formats/segment.py`). Only GROBID TEI arrives already split into sentences (`<s>`). Targets, actions and evidence passages refer to these IDs. `evidence/paper.json` also fingerprints each passage by SHA-256 (`reprocrowd-paper-evidence/1`, `contracts.md`): sentences by their normalised text, figures by normalised label and caption, and tables by a compact JSON array of normalised label, caption and cells (`paper_export.py`).
 
 ## What delivered JATS contains
 
-In the JATS files fetched while screening #2 candidates (21 from PLOS and 6 from Europe PMC), every `<sec>`, `<fig>` and `<table-wrap>` had an `id`. None of the 1,687 body `<p>` elements had one, and nothing marks sentences.
+In the JATS files fetched while screening #2 candidates (21 from PLOS, including one screened paper not listed in the candidate notes, and 6 from Europe PMC), every `<sec>`, `<fig>` and `<table-wrap>` had an `id`. None of the 1,687 body `<p>` elements had one, and nothing marks sentences.
 
 So publisher identifiers reach down to sections and floats, not to paragraphs or sentences. The same article can also differ between sources: PMC10321650 has 30 sections in Europe PMC's XML but 24 in PLOS's. Positional IDs computed from the two copies therefore differ.
 
@@ -30,4 +30,4 @@ No standard provides stable sentence IDs that publishers fill in, so adopting on
 2. Store a re-anchoring record next to each referenced sentence. It would combine the publisher `@id` of the enclosing `<sec>` or float where one exists, the existing normalised-text SHA-256, and a Web Annotation `TextQuoteSelector` (exact text with a short prefix and suffix). A changed segmenter or source copy can then remap old references by quote and fingerprint instead of breaking them. Character offsets (#5's optional field) would add a `TextPositionSelector`, but offsets depend on the source copy and its whitespace, so they are a hint, not an identity.
 3. Do not add sentence markup to JATS files. Sentence wrappers would make ReproCrowd's copy diverge from the publisher's and would still not be a shared standard.
 
-Open for the team: whether re-anchoring belongs in `document.json` or only in the references that use sentences (targets, evidence). It also overlaps with deep links (#82) and #4's segmentation comparison.
+Open for the team: whether re-anchoring belongs in the `document` schema (`extractions/<name>.json`) or only in the references that use sentences (targets, evidence). It also overlaps with deep links (#82) and #4's segmentation comparison.

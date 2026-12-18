@@ -6,7 +6,7 @@ These are research notes, not policy. They check the [table-parsing survey in #3
 
 | Survey statement | Current state | Evidence |
 |---|---|---|
-| JATS tables lack merged cells (`rowspan`/`colspan`), nested tables and multi-part `<table-wrap>` | Implemented. XHTML `colspan`/`rowspan`, OASIS/CALS `namest`/`nameend`/`spanname`/`morerows`, stacked `<tgroup>`s, nested tables kept in their cell, and `<alternatives>` (one table used, not doubled) | `backend/src/reprocrowd/formats/tables.py`; `backend/tests/test_tables.py` (span, CALS, nested and stacked tests); `fixtures/tables.jats.xml` |
+| JATS tables lack merged cells (`rowspan`/`colspan`), nested tables and multi-part `<table-wrap>` | Implemented. XHTML `colspan`/`rowspan`, OASIS/CALS `namest`/`nameend`/`spanname`/`morerows`, stacked `<tgroup>`s, nested tables kept in their cell, and `<alternatives>` (one table used, not doubled) | `backend/src/reprocrowd/formats/tables.py`; `backend/tests/test_tables.py` (span, CALS, nested and stacked tests); `backend/tests/fixtures/tables.jats.xml` |
 | Camelot is AGPL-3.0 | MIT | [camelot-dev/camelot](https://github.com/camelot-dev/camelot) licence (GitHub API) |
 | The app is `UNLICENSED`/proprietary | MIT | `LICENSE`, `package.json` |
 | GROBID is Apache-2.0; Docling, Tabula, pdfplumber are MIT | Confirmed | [grobidOrg/grobid](https://github.com/grobidOrg/grobid), [docling-project/docling](https://github.com/docling-project/docling), [tabulapdf/tabula-java](https://github.com/tabulapdf/tabula-java), [jsvine/pdfplumber](https://github.com/jsvine/pdfplumber) |
@@ -21,4 +21,4 @@ Each of these was confirmed by parsing a small synthetic JATS file with the curr
 2. **Markup inside cells is flattened.** Inline MathML `R` with superscript `2` becomes `"R2"`; `η<sub>p</sub><sup>2</sup>` becomes `"ηp2"`; a footnote marker is joined to the value (`".05*"`, `"0.93a"`). Reviewers and models then see `R2` where the paper prints R², and a marker can look like part of a value.
 3. **Image-only tables have no rows.** A `<table-wrap>` that holds only a `<graphic>` keeps its caption, and `rows` is `[]`. Extracting those cells would need OCR or a vision model.
 
-Fixing 1 and 2 is a small change to `formats/tables.py` / `xmlmap.py` (keep table-wrap footnotes as caption-like sentences; join sub/superscript and footnote markers with a separator). It would change the sentence and cell text of re-parsed papers, so it should be coordinated with #4 and with the `reprocrowd-paper-evidence/1` table fingerprints.
+Fixing 1 and 2 is a small change to `formats/jats.py`, `formats/tables.py` and `xmlmap.py` (keep table-wrap footnotes as caption-like sentences; join sub/superscript and footnote markers with a separator). It would change the sentence and cell text of re-parsed papers, so it should be coordinated with #4 and with the `reprocrowd-paper-evidence/1` passage and table fingerprints.
