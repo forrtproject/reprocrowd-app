@@ -20,7 +20,7 @@ from .schemas.common import now
 from . import provenance
 from .extractions import Passages
 from .extractions import get as get_extraction
-from .schemas.comparison import CURRENT_POLICY, STATUS_LABEL, CompareSettings, Comparison
+from .schemas.comparison import STATUS_LABEL, CompareSettings, Comparison
 from .compare import declared_intervals, table_cell_counts
 from .schemas.curation import Ref
 from .schemas.descriptive import (
@@ -747,7 +747,7 @@ def recorded_comparison(pkg: Package) -> Comparison:
     if (saved.basis.results_sha256 != evidence.digest(pkg, RESULTS) or
             saved.basis.results_schema_sha256 != evidence.digest(pkg, "results_schema.json")):
         raise conflict("report_stale", "results or targets changed; regenerate the report and archive")
-    if saved.policy != CURRENT_POLICY and pkg.load().reprocrowd.track != "original_code" and _recreation_intervals(pkg):
+    if int(saved.policy.rsplit("/", 1)[1]) < 8 and pkg.load().reprocrowd.track != "original_code" and _recreation_intervals(pkg):
         # earlier policies let a recreation script's own interval upgrade a deviation to a match
         raise conflict("report_stale", "the recorded comparison accepted an interval the recreation script declared; regenerate the report and archive")
     return saved

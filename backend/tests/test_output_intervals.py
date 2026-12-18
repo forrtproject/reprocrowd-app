@@ -57,7 +57,7 @@ def test_track_a_intervals_still_agree_at_the_output_s_precision(expected, value
 
 SCRIPT = """import json, os
 os.makedirs("outputs", exist_ok=True)
-json.dump({{"results": [{{"id": "T001", "value": 5{extra}, "step": "A01"}}]}}, open("outputs/results.json", "w"))
+json.dump({{"results": [{{"id": "T005", "value": 5{extra}, "step": "A01"}}]}}, open("outputs/results.json", "w"))
 """
 
 
@@ -72,28 +72,37 @@ def test_recreation_interval_through_run_report_and_reload(client, pkg):
     from reprocrowd.errors import ApiError
     from reprocrowd.package import Registry
 
-    root = package_with_targets(client, pkg)  # T001 is 2.31
+    from test_run import REF
+
+    root = package_with_targets(client, pkg)
     P = f"/v1/packages/{pkg}"
+    t = client.post(P + "/targets", json={"type": "number", "description": "count", "expected": "1", "refs": REF})
+    assert t.status_code == 201 and t.json()["id"] == "T005", t.text  # printed as 1: the issue's example
+    assert client.put(P + "/script", json={"template": "python"}).status_code in (200, 201)  # freezes T005 too
     for extra in ("", ', "interval": ["0", "10"]'):
         (root / "analysis.py").write_text(SCRIPT.format(extra=extra))
         job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])
         assert any(INTERVAL_NOTE in e for e in job["result"]["output_errors"]) == bool(extra)
         cmp = _report(client, P)
-        row = next(r for r in cmp["rows"] if r["target"] == "T001")
-        assert row["status"] == "deviation" and cmp["policy"] == "reprocrowd-compare/8"
+        row = next(r for r in cmp["rows"] if r["target"] == "T005")
+        assert row["status"] == "deviation" and row["deviation"] == pytest.approx(400) and cmp["policy"] == "reprocrowd-compare/8"
         assert any(INTERVAL_NOTE in e for e in cmp["output_errors"]) == bool(extra)
         html = (root / "report.html").read_text()
         assert "known to lie in" not in html and ("set only by the app" in html) == bool(extra)
 
-    # reopened from disk: the saved package compares and reports the same way
+    # reopened from disk, as a package saved by an earlier version: its schema copy doesn't know /8 yet
+    copy = root / "schemas" / "comparison.schema.json"
+    copy.write_text(copy.read_text().replace('"reprocrowd-compare/8",', ""))
     client.delete(P)
     again = client.post("/v1/packages", json={"path": str(root), "adopt": True})
     assert again.status_code == 201, again.text
     P2 = f"/v1/packages/{again.json()['id']}"
     cmp = json.loads(client.get(P2 + "/comparison").text)
-    assert next(r for r in cmp["rows"] if r["target"] == "T001")["status"] == "deviation"
+    assert next(r for r in cmp["rows"] if r["target"] == "T005")["status"] == "deviation"
     cmp = _report(client, P2)
-    assert next(r for r in cmp["rows"] if r["target"] == "T001")["status"] == "deviation"
+    assert next(r for r in cmp["rows"] if r["target"] == "T005")["status"] == "deviation"
+    assert '"reprocrowd-compare/8"' in copy.read_text()  # refreshed with the report
+    assert client.get(P2 + "/validation").json()["valid"]
 
     # a comparison saved under an earlier policy, which let the interval decide, is no longer published
     pkg2 = Registry().get(again.json()["id"])
