@@ -140,10 +140,11 @@ export class PaperSharingPanel {
         title: val("#ps-s-title"), version: val("#ps-s-version"), authors: val("#ps-s-authors").split(";").map((a) => a.trim()).filter(Boolean),
         year: Number(val("#ps-s-year")) || null, venue: val("#ps-s-venue") || null, url: val("#ps-s-url") || null,
       } : undefined;
+      const version = this.version, draft = this.draft;
       void act("Saving the declaration", async () => {
-        const r = await pkg.put("/paper-sharing", { results_permission: true, mismatch_confirmed: !!q("#ps-mismatch")?.checked, ...(source ? { source } : { version: this.version }) });
-        this.draft = undefined;  // saved: show the declaration as stored
-        this.version = undefined;
+        const r = await pkg.put("/paper-sharing", { results_permission: true, mismatch_confirmed: !!q("#ps-mismatch")?.checked, ...(source ? { source } : { version }) });
+        if (this.draft === draft) this.draft = undefined;  // saved: show the declaration as stored, unless edited meanwhile
+        if (this.version === version) this.version = undefined;
         return r;
       });
     });

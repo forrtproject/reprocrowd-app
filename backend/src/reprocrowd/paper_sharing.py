@@ -150,7 +150,8 @@ def _changed_on_disk(pkg: Package, names: list[str]) -> str | None:
         except (OSError, ApiError):
             on_disk = None
         if on_disk != r.hash:
-            return f"the file of {n} changed on disk since it was added; add it again"
+            return (f"the file of {n} changed on disk since it was added: put the original file back, or delete {n} (and what was "
+                    "made from it) and add the paper again")
     return None
 
 
