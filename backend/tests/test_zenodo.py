@@ -356,7 +356,8 @@ def test_doi_check_finds_the_paper(client, tmp_path):
     assert (st["check"]["status"], st["check"]["fulltexts"]) == ("match", [article])
     assert sorted(st["fulltexts"]) == sorted([article, s["name"]])  # the declaration still covers both
     clear = {"Content-Type": "application/merge-patch+json"}
-    client.patch(f"/v1/packages/{plain}/fulltexts/{s['name']}", json={"document_role": None}, headers=clear)
+    r = client.patch(f"/v1/packages/{plain}/fulltexts/{s['name']}", json={"document_role": None}, headers=clear)
+    assert r.status_code == 200 and r.json()["reprocrowd"]["document_role"] is None
     c = client.get(f"/v1/packages/{plain}/paper-sharing").json()["check"]
     assert (c["status"], c["fulltexts"]) == ("match", [article])  # the marked article comes before an unmarked supplement
     client.patch(f"/v1/packages/{plain}/fulltexts/{s['name']}", json={"document_role": "supplement"})
