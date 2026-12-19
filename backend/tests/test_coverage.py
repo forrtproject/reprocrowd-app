@@ -195,7 +195,8 @@ def test_track_a_states_its_scope_and_what_was_not_checked(confined, pkg_a, tmp_
     assert after == before  # coverage changes no verdict
 
     html = pkg_a.path("report.html").read_text()
-    assert '<p class="scope-line">' not in html  # Track A links from its headline sentence instead
+    summary = html.split('<section id="summary">')[1].split("</section>")[0]
+    assert html.count('<p class="scope-line">') == 1 and '<p class="scope-line">' in summary  # the summary states the scope once; the headline links from its sentence
     line = headline(html)
     assert line.startswith("Of 2 selected results reported in the paper")
     assert line.endswith('1 more extracted result was left out before checking. <a href="#what-was-not-checked">What was not checked</a>')

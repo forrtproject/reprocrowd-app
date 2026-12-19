@@ -1,8 +1,11 @@
 {#- The three checks of a paper as badges: the summary at the top of every report, the badge that heads each check's section,
-and a short section for a check the other track's package reports. Context: checks (report._checks), other (other_track.json).
+and a short section for a check the other track's package reports. Context: checks (report._checks), other (other_track.json),
+coverage (the scope line of #206 sits under this package's own computational or recreation badge, so the summary links to what
+was not checked).
 This package's own descriptive badge sits between rc:descriptive markers, so taking the descriptive check out of the report
 (report.strip_block) takes its badge out too; the other track's badges are never marked. -#}
 {% import "_report_macros.j2" as rm with context %}
+{% import "_report_coverage.html.j2" as cov with context %}
 {%- macro tag(b) -%}<span class="level lv-{{ b.level }}">{{ badge_level[b.level] }}</span>{%- endmacro -%}
 
 {%- macro source(c) -%}{% if c.other %}<span class="from">From this paper's {{ "recreation (Track B)" if other.track == "recreation" else "original-code (Track A)" }} package <code>{{ other.package_id }}</code>, as of {{ other.taken_at|shortdate }}{% if not other.has_report %}{% elif paper_export %} · details in that package's own report{% else %} · <a href="../{{ other.folder|urlencode }}/report.html">its report</a>{% endif %}</span>{% endif %}{%- endmacro -%}
@@ -10,7 +13,8 @@ This package's own descriptive badge sits between rc:descriptive markers, so tak
 {%- macro row(c) -%}
 <li class="check">{% if c.anchor %}<a class="badge" href="#{{ c.anchor }}">{{ badge_svg(c.badge) }}</a>{% else %}<span class="badge">{{ badge_svg(c.badge) }}</span>{% endif %}
 <div><p class="check-name">{% if c.anchor %}<a href="#{{ c.anchor }}">{{ badge_kind[c.badge.kind] }}</a>{% else %}{{ badge_kind[c.badge.kind] }}{% endif %} · {{ tag(c.badge) }}</p>
-<p class="check-line">{{ c.badge.line }}</p>{{ source(c) }}</div></li>
+<p class="check-line">{{ c.badge.line }}</p>{{ source(c) }}
+{%- if c.badge.kind == ("computational" if verdict is not none else "recreation") and coverage is defined %}{{ cov.scope() }}{% endif %}</div></li>
 {%- endmacro -%}
 
 {#- The report's one caveat about AI work: which checks rest on an AI model's work no person has reviewed, and, while the

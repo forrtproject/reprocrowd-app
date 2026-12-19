@@ -46,7 +46,7 @@ def computational(v: PackageVerdict, prov: ProvisionalVerdict | None) -> Badge:
         line = "The run or the package changed since the verdict; run the code and regenerate the report."
     else:
         ok = k.get("verified", 0) + k.get("verified_within_rounding", 0)
-        parts = [f"{ok} of {shown.total_targets} results reproduced"]
+        parts = [f"{ok} of {shown.total_targets} selected results reproduced"]
         if k.get("failed_verification"):
             parts.append(f"{k['failed_verification']} did not")
         if k.get("different_specification"):
@@ -69,7 +69,7 @@ def recreation(cmp: Comparison | None) -> Badge:
                      line="No results to compare automatically." + (f" {_n(figures, 'figure')} compared visually." if figures else ""))
     m = summary.get("match", 0)
     level: BadgeLevel = "earned" if m == scored else "partial" if m * 2 >= scored else "not_earned"
-    line = f"{m} of {scored} results match the paper" + (f"; {_n(figures, 'figure')} compared visually" if figures else "") + "."
+    line = f"{m} of {scored} selected results match the paper" + (f"; {_n(figures, 'figure')} compared visually" if figures else "") + "."
     return Badge(kind="recreation", level=level, line=line, machine=True)
 
 

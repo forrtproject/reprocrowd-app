@@ -251,5 +251,6 @@ td.n{white-space:normal;max-width:11rem}
 .check-head{display:flex;gap:1rem;align-items:center;margin:-.2rem 0 1rem}
 .check-head .badge svg{width:3.6rem}.check-head p{margin:0}
 .check-stub .check-line{margin:.2rem 0 0}
+.check .scope-line{font-size:.8rem;color:var(--muted);margin:.2rem 0 0}
 @media print{.badge svg{width:3.2rem}}
 #summary .machine-caveat{margin:0 0 .8rem}#summary .src-note{margin:0}

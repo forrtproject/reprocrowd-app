@@ -24,21 +24,21 @@ def test_computational_reads_the_verdict_the_report_leads_with():
     certified = verdict("blocked", unverifiable_blocked=4)
     machine = verdict("partial_reproduction", machine=2, verified=2, unverifiable_blocked=2)
     b = badges.computational(certified, machine)
-    assert (b.level, b.machine, b.line, b.certified) == ("partial", True, "2 of 4 results reproduced, 2 could not be checked.", "blocked")
+    assert (b.level, b.machine, b.line, b.certified) == ("partial", True, "2 of 4 selected results reproduced, 2 could not be checked.", "blocked")
     # a machine verdict no model's work decides is the certified one: not labelled machine-generated
     b = badges.computational(certified, verdict("blocked", unverifiable_blocked=4))
     assert (b.level, b.machine, b.line, b.certified) == ("not_assessed", False, "Blockers prevented checking any of the paper's results.", None)
     # inconclusive is not assessed, though results reproduced: the line says why
     b = badges.computational(NS(**(vars(verdict("inconclusive", verified=4)) | {"reason": "The code ran outside a sandbox."})), None)
-    assert (b.level, b.line) == ("not_assessed", "Inconclusive: The code ran outside a sandbox. 4 of 4 results reproduced.")
+    assert (b.level, b.line) == ("not_assessed", "Inconclusive: The code ran outside a sandbox. 4 of 4 selected results reproduced.")
     b = badges.computational(verdict("failed_reproduction", verified=1, failed_verification=1, different_specification=1, unverifiable_blocked=1), None)
-    assert b.line == "1 of 4 results reproduced, 1 did not, 1 computed differently from the paper, 1 could not be checked."
+    assert b.line == "1 of 4 selected results reproduced, 1 did not, 1 computed differently from the paper, 1 could not be checked."
 
 
 @pytest.mark.parametrize("summary, level, line", [
-    ({"match": 4, "figure": 2}, "earned", "4 of 4 results match the paper; 2 figures compared visually."),
-    ({"match": 2, "within": 1, "deviation": 1}, "partial", "2 of 4 results match the paper."),  # within a tolerance is no match
-    ({"match": 1, "missing": 2}, "not_earned", "1 of 3 results match the paper."),
+    ({"match": 4, "figure": 2}, "earned", "4 of 4 selected results match the paper; 2 figures compared visually."),
+    ({"match": 2, "within": 1, "deviation": 1}, "partial", "2 of 4 selected results match the paper."),  # within a tolerance is no match
+    ({"match": 1, "missing": 2}, "not_earned", "1 of 3 selected results match the paper."),
     ({"figure": 1}, "not_assessed", "No results to compare automatically. 1 figure compared visually."),
     ({}, "not_assessed", "No results to compare automatically.")])
 def test_recreation_counts_exact_matches_without_figures(summary, level, line):

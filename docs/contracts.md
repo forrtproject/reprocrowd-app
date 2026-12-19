@@ -144,7 +144,7 @@ Every `report.html` opens with a **Summary**: one badge per check of the paper, 
 2. **Descriptive reproducibility** (Track A, opt-in).
 3. **Recreation** (Track B): the comparison, followed by all results.
 
-A check that the paper's other package reports gets a short section with its badge and line, the date of `other_track.json` and the other package's id, linking to `../<folder>/report.html` except in the ZIP. A check that is not assessed (not run, blocked, inconclusive, out of date, or no report yet) shows only in the summary. This package's own descriptive badge sits between the `rc:descriptive` markers, so a withdrawn descriptive check also takes its badge out.
+A check that the paper's other package reports gets a short section with its badge and line, the date of `other_track.json` and the other package's id, linking to `../<folder>/report.html` except in the ZIP. A check that is not assessed (not run, blocked, inconclusive, out of date, or no report yet) shows only in the summary. This package's own descriptive badge sits between the `rc:descriptive` markers, so a withdrawn descriptive check also takes its badge out. Under this package's own computational or recreation badge, the summary repeats the scope line of the check, linking to **What was not checked**, so the scope stays as prominent as the badge.
 
 Badges have four levels: earned, partial, not earned and not assessed. The award rules are provisional (`reprocrowd/badges.py`), and a badge is not a certificate:
 
