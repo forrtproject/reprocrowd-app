@@ -180,6 +180,7 @@ def test_left_out_targets_frozen_in_the_selection_protect_their_extraction(clien
 
     package = Registry().get(pkg)  # a selection that can't be read may cite it too
     data = package.read_json("results_schema.json")
-    data["selection"] = {"left_out": "broken"}
-    package.path("results_schema.json").write_text(json.dumps(data))
-    assert extractions.users(package, "ex-paper-tei") == ["results_schema.json (unreadable)"]
+    for broken in ("broken", "", {}):
+        data["selection"] = {"left_out": broken}
+        package.path("results_schema.json").write_text(json.dumps(data))
+        assert extractions.users(package, "ex-paper-tei") == ["results_schema.json (unreadable)"]
