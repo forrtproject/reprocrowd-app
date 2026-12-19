@@ -716,8 +716,10 @@ export interface AttestationCreate {
   verdict: "match" | "mismatch";
   attested_by: string;
   note?: string;
-  expected_reproduced_figure_sha256?: string | null;
-  expected_original_figure_sha256?: string | null;
+  expected_attempt_job_id: string;
+  expected_reproduced_figure_sha256: string;
+  /** null: there was no crop, the person compared with the paper. */
+  expected_original_figure_sha256: string | null;
 }
 export interface FigureAttestation {
   target_id: string;

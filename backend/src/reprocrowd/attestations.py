@@ -49,9 +49,12 @@ def _reproduced(pkg: Package, target_id: str) -> tuple[str, str]:
     raise conflict("figure_not_reproduced", f"the latest run has no verifiable figure for {target_id}; run the code again")
 
 
-def attest(pkg: Package, target_id: str, *, verdict: str, attested_by: str, note: str = "", expected_reproduced_figure_sha256: str | None = None,
-           expected_original_figure_sha256: str | None = None) -> FigureAttestation:
-    """Record a person's judgement. The optional hashes say which files the person saw."""
+def attest(pkg: Package, target_id: str, *, verdict: str, attested_by: str, note: str = "", expected_attempt_job_id: str,
+           expected_reproduced_figure_sha256: str, expected_original_figure_sha256: str | None) -> FigureAttestation:
+    """Record a person's judgement of the run and the two files they reviewed.
+
+    The expectations say what the person saw: the run, the reproduced figure and the original (None: there was no crop, so they
+    compared with the paper). Anything else at the time of saving, even identical bytes from a newer run, is refused."""
     original_code.require_track(pkg)
     jobs.ensure_idle(pkg)
     if not attested_by.strip():
@@ -64,10 +67,12 @@ def attest(pkg: Package, target_id: str, *, verdict: str, attested_by: str, note
         if target.type != "figure":
             raise invalid("not_a_figure_target", f"{target_id} is a {target.type} target")
         job, reproduced = _reproduced(pkg, target_id)
-        original = evidence.digest(pkg, original_path(target_id))
-        for seen, current in ((expected_reproduced_figure_sha256, reproduced), (expected_original_figure_sha256, original)):
-            if seen is not None and seen != current:
-                raise conflict("attestation_stale", "the figure changed since it was attested", {"expected": seen, "current": current})
+        original = evidence.digest(pkg, original_path(target_id))  # None: no crop
+        for what, seen, current in (("run", expected_attempt_job_id, job), ("reproduced figure", expected_reproduced_figure_sha256, reproduced),
+                                    ("original figure", expected_original_figure_sha256, original)):
+            if seen != current:
+                raise conflict("attestation_stale", f"the {what} changed since the figures were reviewed; review them again",
+                               {"field": what, "expected": seen, "current": current})
         a = FigureAttestation(target_id=target_id, attempt_job_id=job, original_figure_sha256=original, reproduced_figure_sha256=reproduced,
                               verdict=verdict, attested_by=attested_by.strip(), attested_at=now(), note=note)
         f = load(pkg)
