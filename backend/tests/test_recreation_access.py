@@ -293,6 +293,23 @@ def test_keyring_signin_cli_needs_an_api_key_inside_the_sandbox(monkeypatch):
     Access("linux_bwrap", [], []).require_login(["agy"])
 
 
+def test_claude_reads_its_macos_keychain_sign_in_and_nothing_else_does(tmp_path):
+    from pathlib import Path
+
+    from reprocrowd.recreation import Access
+
+    access = Access("macos_sandbox_exec", [], [tmp_path / "inputs"])
+    keychain = json.dumps(str(Path.home().resolve() / "Library/Keychains/login.keychain-db"))
+    rule = f"(allow file-read-data (literal {keychain}))"
+    profile = access.wrap(["claude", "-p"])[2]
+    # Allowed after the home folder is denied, so the allow wins.
+    assert rule in profile and profile.index(rule) > profile.index("(deny file-read-data (subpath")
+    assert "Keychains" not in profile.replace(rule, "")  # the file only, not the folder
+    assert "Keychains" not in access.wrap(["codex", "exec"])[2]
+    assert "Keychains" not in access.wrap(["claude", "-p"], scratch=tmp_path / "scratch")[2]  # analysis runs
+    assert "Keychains" not in " ".join(Access("linux_bwrap", [], [tmp_path / "inputs"]).wrap(["claude", "-p"]))
+
+
 def test_scoped_writer_survives_extra_codex_flags(client, pkg, monkeypatch):
     from reprocrowd import codegen
     from reprocrowd.config import Settings
