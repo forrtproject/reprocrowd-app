@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // Bundle the ReproCrowd backend into build/backend: a relocatable CPython (python-build-standalone, as uv installs
-// it) with the backend (backend/) and its locked dependencies installed into it. The packaged app runs
+// it) with the backend (../backend/) and its locked dependencies installed into it. The packaged app runs
 // build/backend/python/bin/python3 (Windows: python/python.exe) -m reprocrowd serve, so users need neither Python
 // nor uv. Runs on Linux, macOS and Windows (npm can't run .sh scripts on Windows).
 //
-//   node scripts/bundle-backend.mjs [path/to/backend]   (default: backend/)
+//   node scripts/bundle-backend.mjs [path/to/backend]   (default: ../backend/)
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -12,7 +12,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const CLI = path.resolve(root, process.argv[2] || "backend");
+const CLI = path.resolve(root, process.argv[2] || "../backend");
 const readOr = (f, d) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8").trim() || d : d);
 const PYVER = readOr(path.join(CLI, ".python-version"), "3.13");
 const OUT = path.join(root, "build", "backend");

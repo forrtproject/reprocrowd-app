@@ -219,7 +219,7 @@ def test_bundled_example_contains_only_independent_inputs(client, tmp_path):
     from reprocrowd.package import Registry
     from reprocrowd.validation import validate_package
 
-    source = Path(__file__).resolve().parents[2] / "resources/examples/geers-lassiter-2003"
+    source = Path(__file__).resolve().parents[2] / "desktop/resources/examples/geers-lassiter-2003"
     root = shutil.copytree(source, tmp_path / "example", ignore=shutil.ignore_patterns("example.json"))
     example = Registry().create(root, None, adopt=True)
     manifest = example.load()

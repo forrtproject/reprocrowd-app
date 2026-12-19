@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Build ReproCrowd from source and install it for the current user, so it starts from the app menu / Launchpad.
 #
-#   scripts/install.sh                              build and install
-#   scripts/install.sh --uninstall                  remove the app (your packages and settings stay)
+#   desktop/scripts/install.sh                      build and install
+#   desktop/scripts/install.sh --uninstall          remove the app (your packages and settings stay)
 #
 # Needs: Node.js >= 20 (with npm) and uv. Linux and macOS; on Windows, use WSL.
 # Installs to:  Linux  ~/.local/share/reprocrowd/app, a menu entry, and ~/.local/bin/reprocrowd; on systems that
@@ -77,7 +77,7 @@ npm ci --no-audit --no-fund --loglevel=error
 say "Building the app…"
 npm run --silent build
 say "Bundling the backend with its own Python (takes a minute)…"
-node scripts/bundle-backend.mjs backend
+node scripts/bundle-backend.mjs ../backend
 say "Fetching Electron (~100 MB, once; kept for later installs)…"
 # electron-builder downloads Electron in one request that it abandons after 10 minutes, so on a slow network it
 # can never finish. curl resumes where it stopped, and the checked zip is handed over with electronDist.
