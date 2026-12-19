@@ -805,3 +805,16 @@ def test_report_links_the_prompt_saved_with_its_own_assessment(client, pkg, monk
     problem(client.get(p + "/interpretation/prompt"), 404, "not_found")
     assert "View prompt used" not in (root / "report.html").read_text(encoding="utf-8")
     assert {f: _sha(root / f) for f in deterministic} == before
+
+
+def test_comparison_digest_leaves_out_the_file_version():
+    """Assessments saved before comparison.json had a schema_version recorded a digest without it; they stay current."""
+    from reprocrowd.curation import canonical_sha256
+    from reprocrowd.interpretation import _comparison_digest
+    from reprocrowd.schemas.comparison import Comparison, CompareSettings
+
+    old = {"settings": CompareSettings().model_dump(mode="json"), "summary": {"match": 1}, "rows": [], "output_errors": [], "output_warnings": []}
+    cmp = Comparison.model_validate(old)
+    assert cmp.schema_version == "1.0"
+    before_the_field = {k: v for k, v in cmp.model_dump(mode="json").items() if k not in ("basis", "schema_version")}  # what was hashed then
+    assert _comparison_digest(cmp) == canonical_sha256(before_the_field)

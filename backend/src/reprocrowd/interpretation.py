@@ -86,7 +86,8 @@ _MAX_NON_MATCHING_CELLS = 25
 def _comparison_digest(cmp: Comparison | None) -> str | None:
     if cmp is None:
         return None
-    return canonical_sha256(cmp.model_dump(mode="json", exclude={"basis"}))
+    # The file's version isn't part of what was compared: assessments saved before comparison.json had one stay current.
+    return canonical_sha256(cmp.model_dump(mode="json", exclude={"basis", "schema_version"}))
 
 
 def machine_verdict(pkg: Package, v: PackageVerdict | None) -> ProvisionalVerdict | None:
