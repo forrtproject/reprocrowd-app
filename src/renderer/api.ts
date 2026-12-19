@@ -149,6 +149,12 @@ export interface DepositPreview {
     groups: Record<string, { description: string; resources: string[]; bytes: number }>; paper_license: string | null; default_exclude: string[];
     /** Every file of the package; group null: always uploaded. flags: why it may not belong in a public record. */
     files: { path: string; bytes: number; group: string | null; flags: string[]; checked: boolean }[];
+    /** The upload when the inputs are left out: a copy built with the ZIP (its own file list, report, licences and excluded-files.json). */
+    files_without_inputs: { path: string; bytes: number; group: string | null; flags: string[]; checked: boolean }[] | null;
+    /** What that copy still says about the inputs. */
+    retained_without_inputs: string | null;
+    /** Why an upload without the inputs would be refused (a repair patch that names no source for the originals), or null. */
+    unusable_without_inputs: string | null;
   };
   exclude: string[];
   /** The responsible submitter (the first creator) if their ORCID iD is valid; else why the draft can't be published yet. */

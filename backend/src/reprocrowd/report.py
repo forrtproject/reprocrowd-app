@@ -567,6 +567,8 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
     work: dict[str, Any] = pkg.read_json("metadata/openalex.json") if m.get("metadata-openalex") else {}
     inventory = exported if exported is not None else m
     files = {r.path for r in inventory.resources}
+    # the copy uploaded without the inputs (publication_archive): its report says so instead of listing them
+    inputs_left_out = sum(r.path not in files for r in m.by_kind("input")) if exported is not None else 0
     # original crops (targets/figures/, see figures.py) and the reproduction's files, linked by relative path
     originals = {f["target"]: f for f in figure_listing(pkg)}
     figures = {t.id: {"original": f"targets/figures/{t.id}.png" if f"targets/figures/{t.id}.png" in files else None, "reproduced": None,
@@ -653,7 +655,7 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         interp_labels=_INTERP_LABELS, desc_labels=_DESC_LABELS, desc_dims=DIMENSION_ORDER,
         css=Markup((Path(__file__).parent / "templates" / "_report.css").read_text(encoding="utf-8")), passage_list=passage_list,
         passage_anchors={f"{d['extraction']}:{d['id']}" for d in passage_list}, paper_export=paper, inventory=_inventory(inventory), checked_claims=checked, figure_claims=figure_claims,
-        blocked_groups=sorted(blocked_groups.items(), key=lambda kv: -len(kv[1])), disclosure=disclosure,
+        blocked_groups=sorted(blocked_groups.items(), key=lambda kv: -len(kv[1])), disclosure=disclosure, inputs_left_out=inputs_left_out,
         attempts=attempts_summary, attempts_file=attempts_file, attempts_blinding=attempts_blinding, attempts_sha=evidence.digest(pkg, attempts.FILE),
         blinding_labels=BLINDING_LABELS, basis_labels=REVISION_BASIS_LABELS, change_labels=_CHANGE_LABELS, run_labels=_RUN_LABELS, **context)
 
@@ -706,6 +708,7 @@ def write_archive(pkg: Package) -> ArchiveInfo:
         if not report.valid:
             raise conflict("package_invalid", "the package doesn't validate; fix it before archiving",
                            {"errors": [e.model_dump(exclude_none=True) for e in report.errors][:50]})
+        patch = repairs.patch_record(pkg) if v is not None else None  # before anything is written: refused if it can't be replayed
         with pkg.edit() as m:  # inputs.json: the input list in the package database's format
             entries = [InputEntry(path=r.path, role=r.reprocrowd.role, note=r.reprocrowd.note, used=r.reprocrowd.used,
                                   archive=m.get(r.reprocrowd.archive).path if r.reprocrowd.archive and m.get(r.reprocrowd.archive) else None)
@@ -723,7 +726,7 @@ def write_archive(pkg: Package) -> ArchiveInfo:
         else:
             plan = AnalysisPlan.model_validate(pkg.read_json("analysis_plan.json"))
         return publication_archive.build(pkg, m, targets, plan,
-                                         lambda paper, exported: render_html(pkg, paper=paper, exported=exported))
+                                         lambda paper, exported: render_html(pkg, paper=paper, exported=exported), patch=patch)
 
 
 def require_archive_matches(pkg: Package) -> Path:

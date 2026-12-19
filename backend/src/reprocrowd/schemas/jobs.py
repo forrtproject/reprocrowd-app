@@ -137,7 +137,8 @@ class FailureHint(Model):
 class RunResult(Model):
     commit_before: str | None = Field(default=None, description="git commit of the package just before the run")
     snapshot: dict[str, str] | None = Field(default=None, description='package path -> "sha256:<hex>" of the targets, plan, scripts/code and used inputs at launch; null for older runs. '
-                                                         'original_code.json: "launch-sha256:<hex>" of its content without blockers and suggested_blockers')
+                                                         'original_code.json: "launch2-sha256:<hex>" of its content without blockers, suggested_blockers and the source locator '
+                                                         '(older runs: "launch-sha256:<hex>" or the bytes\' hash)')
     results_sha256: str | None = Field(default=None, description='"sha256:<hex>" of outputs/results.json at finish; null if none was written')
     log_sha256: str | None = Field(default=None, description='"sha256:<hex>" of the complete run log at finish')
     type: Literal["run"] = "run"
@@ -156,6 +157,8 @@ class RunResult(Model):
     entrypoints: list[EntrypointRunRecord] = Field(default_factory=list)
     quarantined_preexisting: dict[str, str] = Field(default_factory=dict)
     applied_patches: list[dict[str, Any]] = Field(default_factory=list)
+    staged_sha256: dict[str, str] = Field(default_factory=dict, description="original code: each file as it was staged in the run's "
+                                          "workspace (with any approved repairs), by its path there; empty for older runs")
     environment_snapshot: dict[str, Any] | None = None
     claim_determinism: DeterminismCheck | None = None
 

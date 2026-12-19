@@ -610,6 +610,75 @@ class RepairsFile(Model):
     last_patch: int = Field(default=0, ge=0, description="highest patch number ever issued")
 
 
+# ---------- repairs/patch.json (archived) ----------
+
+REPAIR_PATCH_POLICY = "reprocrowd-repair-patch/1"
+
+
+class OriginalLocator(Model):
+    """Where an original file can be obtained independently: the repository it was fetched from (``FetchedOrigin``)."""
+
+    repo: str | None = None
+    id: str | None = None
+    url: str | None = None
+    path: str | None = Field(default=None, description="the file's path in that repository or deposit")
+    commit: str | None = None
+
+
+class BundleLocator(Model):
+    """The source deposit recorded in original_code.json (``source_bundle``), without its licence or fingerprints."""
+
+    source_url: str | None = None
+    repository: str | None = None
+    record_id: str | None = None
+    commit: str | None = None
+    archive_name: str | None = None
+    archive_sha256: str | None = None
+
+
+class ByteEdit(Model):
+    """Replace ``length`` bytes at ``offset`` of the original (0-based, in the original's bytes) with ``replacement``, written in
+    the file's encoding. Edits are in order and don't overlap. Each repaired hunk is diffed against the original, so no deleted text
+    and no text a repair left in place is quoted."""
+
+    offset: int = Field(ge=0)
+    length: int = Field(ge=0)
+    replacement: str
+    line: int = Field(ge=1, description="the line of the original the edit starts in (1-based; for readers)")
+
+
+class PatchedFile(Model):
+    path: str = Field(description="the original's path in the package (inputs/…)")
+    staged_path: str = Field(description="where the repaired file was in the run's workspace")
+    source: OriginalLocator | None = Field(default=None, description="where this file was fetched from, if it was")
+    original_sha256: str = Field(pattern=SHA256)
+    original_bytes: int = Field(ge=0)
+    result_sha256: str = Field(pattern=SHA256, description="the file as staged, with every approved patch applied")
+    result_bytes: int = Field(ge=0)
+    encoding: Literal["utf-8", "latin-1"]
+    patches: list[str] = Field(description="the patches of REPRODUCTION-NOTES.txt applied to this file")
+    edits: list[ByteEdit] = Field(min_length=1)
+
+    @field_validator("path", "staged_path")
+    @classmethod
+    def _paths(cls, v: str) -> str:
+        return safe_relative(v)
+
+
+class RepairPatchRecord(Model):
+    """repairs/patch.json (archived): every change made to the authors' files before they ran, as a patch any reader can apply
+    to the originals with repairs/apply_patch.py, whether or not the originals are in the ZIP."""
+
+    policy: Literal["reprocrowd-repair-patch/1"] = REPAIR_PATCH_POLICY
+    status: Literal["patched", "none"]
+    statement: str
+    run: str | None = Field(default=None, description="the run that executed these changes (its job id)")
+    author_root: str = Field(description="the package folder whose contents make up the run's workspace")
+    source_bundle: BundleLocator | None = Field(default=None, description="where the authors' deposit can be obtained, as recorded")
+    instructions: list[str] = Field(default_factory=list)
+    files: list[PatchedFile] = Field(default_factory=list)
+
+
 # ---------- discovery ----------
 
 
