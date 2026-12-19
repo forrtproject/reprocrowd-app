@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 def now() -> datetime:
@@ -38,6 +38,32 @@ class Identifier(Model):
     value: str = Field(min_length=1, description="normalized: DOI lower-case without resolver prefix, OpenAlex id like W123, PMID digits, PMCID like PMC123")
 
 
+class ModelVetting(Model):
+    """Whether the model behind a record was on the project's vetted-model list, and which list version decided it. The
+    reported model is the one checked when the CLI output identifies one; otherwise the requested model is."""
+
+    list_version: str = Field(description="version of the vetted-model list checked against (docs/contracts.md lists every version)")
+    requested: str | None = Field(default=None, min_length=1, description="the model passed to the CLI")
+    reported: str | None = Field(default=None, min_length=1, description="the model identified from the CLI output: named by Claude's stream-json and "
+                                                          "Antigravity's init event, inferred from Claude's modelUsage. None when the output "
+                                                          "does not identify it (Codex, OpenCode, ambiguous modelUsage)")
+    mismatch: bool | None = Field(default=None, description="whether the reported model differs from the requested one. Case, a bracketed "
+                                                           "CLI option, a provider prefix, a dated snapshot suffix and a Claude tier alias "
+                                                           "('opus' reported as 'claude-opus-5-5') are no difference; None unless both are known")
+    vetted: bool = Field(description="whether the checked model matched an entry of that list version")
+    entry: str | None = Field(default=None, description="the list entry it matched, exactly when vetted")
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "ModelVetting":
+        if not (self.requested or self.reported):
+            raise ValueError("a vetting names the requested or the reported model")
+        if (self.mismatch is None) != (self.reported is None or self.requested is None):
+            raise ValueError("mismatch is set exactly when both the requested and the reported model are")
+        if (self.entry is not None) != self.vetted:
+            raise ValueError("entry is set exactly when the model is vetted")
+        return self
+
+
 class LlmCall(Model):
     """Everything needed to understand (and repeat) one LLM call."""
 
@@ -45,9 +71,10 @@ class LlmCall(Model):
     task: Literal["reconcile", "targets", "actions", "interpretation", "descriptive"]
     profile: str = Field(description="name of the LLM profile in the service config")
     argv: list[str] = Field(description="the exact command line that was run (prompt goes to stdin)")
-    model: str = Field(description='model passed to the CLI; "" = the CLI default')
+    model: str = Field(description='model passed to the CLI; runs without one are refused, so it is empty only in records made before that')
     model_used: str | None = Field(default=None, description="primary model identified from the CLI's modelUsage, if known")
-    effort: str = Field(description='effort level passed to the CLI; "" = the CLI default')
+    effort: str = Field(description="effort level passed to the CLI; runs without one are refused, so it is empty only in records made before that")
+    vetting: ModelVetting | None = Field(default=None, description="the model checked against the vetted-model list when the record was made; absent in records made before the list")
     template: Literal["default", "custom"] = Field(description="whether the built-in prompt template or a caller-supplied one was used")
     instructions: str = Field(default="", description="extra instructions appended to the template")
     prompt: str = Field(description="the full prompt sent")

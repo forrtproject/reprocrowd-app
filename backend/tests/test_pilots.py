@@ -986,6 +986,25 @@ def test_doi_search_is_cached_and_reports_the_rate_limit(client, pkg, gh):
     problem(client.get("/v1/github-pilots/records", params={"doi": "10.1000/b"}), 429, "github_rate_limited")
 
 
+def test_a_pilot_without_the_inputs_describes_only_what_it_holds(client, pkg, gh, tmp_path):
+    from test_zenodo import NOTE, consistent, local_state, with_input
+    P, data = with_input(client, pkg, tmp_path)
+    before = local_state(pkg)
+    rec = client.post(P + "/pilots", json=body(exclude=["inputs"])).json()
+    assert rec["status"] == "submitted", rec
+    assert "is copied" in gh.run_action()[0]
+    rel = gh.releases[REPO][0]
+    asset = next(a for a in rel["assets"] if a["name"].endswith(".zip"))
+    uploaded = gh.blob(REPO, rel["tag_name"], asset["name"])
+    assert uploaded == next(v for k, v in before.items() if k.endswith("-without-inputs.zip"))  # the checked copy, as built
+    z = zipfile.ZipFile(io.BytesIO(uploaded))
+    consistent(z)
+    assert data not in z.namelist() and "excluded-files.json" in z.namelist()
+    assert [n for n in z.namelist() if NOTE in z.read(n).decode("utf-8", "replace")] == []
+    assert NOTE not in gh.blob(REPO, rel["tag_name"], "report.html").decode()
+    assert local_state(pkg) == before
+
+
 def test_a_declared_local_paper_goes_to_a_pilot_with_its_source_line(client, pkg, gh):
     """A pilot of a paper from a local file needs the declaration; the run's comment says where the text came from, with
     the version the submitter gave as literal text."""

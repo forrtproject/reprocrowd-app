@@ -68,7 +68,7 @@ def test_code_context_and_noexec(client, pkg, tmp_path):
         assert job["request"]["code_context"] == sandbox.probe_sandbox().backend
     else:
         problem(response, 409, "isolation_unavailable")
-    settings().agent_profiles["unrestricted"] = AgentProfile(argv=["missing-agent", "--auto"], events="opencode-json")
+    settings().agent_profiles["unrestricted"] = AgentProfile(argv=["missing-agent", "--auto", "-m", "{model}", "--variant", "{effort}"], model="m-1", effort="low", events="opencode-json")
     body["profile"] = "unrestricted"
     count = len(client.get(p + "/jobs").json())
     problem(client.post(p + "/jobs:preview", json=body), 409, "exec_restriction_unsupported")
@@ -221,6 +221,8 @@ def test_cli_settings_restriction(client, pkg, monkeypatch):
     """Codex and OpenCode run editing-only through declared CLI settings; a profile without settings is refused."""
     for name in ("codex", "opencode", "claude"):
         monkeypatch.setitem(settings().agent_profiles, name, _default_agents()[name])
+    # OpenCode ships without a model and effort (the user's providers decide them); runs need both.
+    settings().agent_profiles["opencode"] = settings().agent_profiles["opencode"].model_copy(update={"model": "deepseek/deepseek-v4-pro", "effort": "high"})
     monkeypatch.setitem(settings().agent_profiles, "bare", _default_agents()["opencode"].model_copy(update={"no_exec_env": {}}))
     ready_package(client, pkg)
     p = f"/v1/packages/{pkg}"
@@ -385,26 +387,25 @@ def test_run_records_drop_tool_outputs():
 def test_no_exec_env_reaches_the_agent(client, pkg, monkeypatch):
     import sys
     script = "import os, pathlib, sys; sys.stdin.read(); pathlib.Path('env-probe.txt').write_text(os.environ.get('RC_NO_EXEC', 'missing') + ' ' + ' '.join(sys.argv[1:])); pathlib.Path('pwd.txt').write_text(os.environ['PWD'])"
-    monkeypatch.setitem(settings().agent_profiles, "probe", AgentProfile(argv=[sys.executable, "-c", script], events="text", tools=[], exec_tools=[],
+    monkeypatch.setitem(settings().agent_profiles, "probe", AgentProfile(argv=[sys.executable, "-c", script, "--model={model}", "--effort={effort}"], model="m-1", effort="low", events="text", tools=[], exec_tools=[],
                                                                           no_exec_argv=["--no-shell"], no_exec_env={"RC_NO_EXEC": "1"}))
     root = ready_package(client, pkg)
     job = wait(client, pkg, client.post(f"/v1/packages/{pkg}/jobs", json={"type": "codegen", "profile": "probe", "allow_exec": False}).json()["id"])
     assert job["status"] == "succeeded" and job["request"]["env"] == {"RC_NO_EXEC": "1"} and job["request"]["exec_restriction"] == "cli_settings"
-    assert (root / "env-probe.txt").read_text() == "1 --no-shell"
+    assert (root / "env-probe.txt").read_text() == "1 --model=m-1 --effort=low --no-shell"
     assert Path((root / "pwd.txt").read_text()).resolve() == root.resolve()  # OpenCode resolves relative paths from $PWD
     job = wait(client, pkg, client.post(f"/v1/packages/{pkg}/jobs", json={"type": "codegen", "profile": "probe", "allow_exec": True}).json()["id"])
-    assert (root / "env-probe.txt").read_text() == "missing " and job["request"]["exec_restriction"] == "none"  # nothing restricted this run
+    assert (root / "env-probe.txt").read_text() == "missing --model=m-1 --effort=low" and job["request"]["exec_restriction"] == "none"  # nothing restricted this run
 
 
 def test_app_default_config_matches_backend_defaults():
     """New installs get backend.toml from src/main/backend.ts; its shipped agent/LLM profiles must run what the backend's
-    do. The app ships two Claude Code profiles (claude-opus, claude-sonnet: same command, other model) for the
-    backend's one (claude)."""
+    do. The app's Claude Code profile is named claude-opus; the backend's is claude."""
     import re, tomllib
     from pathlib import Path
     ts = (Path(__file__).parents[2] / "src/main/backend.ts").read_text()
     app_cfg = tomllib.loads(re.search(r"DEFAULT_USER_CONFIG = `([^`]*)`", ts).group(1))
-    app_names = {"claude": ("claude-opus", "claude-sonnet"), "opencode": ("opencode",), "codex": ("codex",), "antigravity": ("antigravity",)}
+    app_names = {"claude": ("claude-opus",), "opencode": ("opencode",), "codex": ("codex",), "antigravity": ("antigravity",)}
     for name, prof in _default_agents().items():
         for app_name in app_names[name]:
             got = AgentProfile.model_validate(app_cfg["agent"]["profiles"][app_name])

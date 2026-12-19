@@ -31,7 +31,7 @@ function profileRowsHtml(rows: ProfileRow[], cli: string): string {
   const command = (r: ProfileRow) => cli === OTHER ? ` <code class="muted">${esc(cliOf((r.llm ?? r.agent)?.argv) || "no command")}</code>` : "";
   return rows.map((r) => `<tr class="llm-profile">
       <td><span class="llm-profile-name">${esc(r.name)}</span>${command(r)}${(r.llm ?? r.agent)?.available === false ? ` <span class="warn-inline">command not found</span>` : ""}</td>
-      <td><div class="llm-line"><span>${r.model ? `<code>${esc(cliModel(r.model))}</code>` : `<span class="muted">CLI default model</span>`}${r.effort ? ` <span class="muted">· ${esc(r.effort)} effort</span>` : ""}</span>
+      <td><div class="llm-line"><span>${r.model ? `<code>${esc(cliModel(r.model))}</code>` : `<span class="muted">no model: set one (Edit…); runs are refused until then</span>`}${r.effort ? ` <span class="muted">· ${esc(r.effort)} effort</span>` : ` <span class="muted">· no effort: set one (Edit…); runs are refused until then</span>`}</span>
         <button type="button" class="ghost small-btn" data-edit="${esc(r.name)}" data-kind="${r.llm ? "llm" : "agent"}"${r.llm && r.agent ? ` title="Opens the text-parsing profile; switch Operation in the form for the code-generation one"` : ""}>Edit…</button></div></td>
     </tr>`).join("") + `<tr class="llm-profile llm-profile-add"><td colspan="2">${add}</td></tr>`;
 }
@@ -49,7 +49,7 @@ function defaultPicker(kind: "llm" | "agent", profiles: Profile[] | null, order:
     groups.set(cli, [...(groups.get(cli) ?? []), p]);
   }
   const clis = [...groups.keys()].sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99) || a.localeCompare(b));
-  // The model only where the name doesn't already say it (claude-sonnet runs claude-sonnet-5-5).
+  // The model only where the name doesn't already say it (claude-opus runs claude-opus-5-5).
   const model = (p: Profile) => p.model && !cliModel(p.model).includes(p.name) ? ` · ${cliModel(p.model)}` : "";
   const option = (p: Profile) => `<option value="${esc(p.name)}"${p.default ? " selected" : ""}>${esc(p.name + model(p))}${p.available === false ? " (command not found)" : ""}</option>`;
   return `<select ${attrs}>${mine.some((p) => p.default) ? "" : `<option value="" selected disabled>(not set)</option>`}${clis.map((cli) =>

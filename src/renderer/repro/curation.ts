@@ -2,10 +2,10 @@
 // backend: items added by hand, plus LLM runs whose entries keep the LLM's version and store the user's changes on
 // top (restorable). Two views: Reader, the paper with each item as a card next to the passage it comes from (marking
 // sentences there leads to new items), and Table, manual items first, then one group per LLM run.
-import { ApiError, CLI_LABELS, cliModel, cliOf, modelCompatible, host, LlmModel, LlmModels, pkg } from "../api";
+import { ApiError, CLI_LABELS, cliModel, cliOf, modelCompatible, host, LlmModel, LlmModels, pkg, profileModelOption } from "../api";
 import { refText } from "../doc";
 import { COMPARATORS, type Action, type CurationFile, type Document, type Item, type LlmEntry, type LlmProfile, type LlmRun, type PromptPreview, type Resource, type Target } from "../types";
-import { choose, commandLine, confirmDialog, esc, list, modal, modelLabel, seconds, showError, showPrompt, trunc, when } from "../util";
+import { choose, commandLine, confirmDialog, esc, list, modal, modelLabel, seconds, showError, showPrompt, trunc, vettingLabel, when } from "../util";
 import { ACTION_PRESETS, Preset, ScopeTree, TARGET_PRESETS } from "./scope";
 import { AlignedItem, AlignedView } from "./aligned";
 import type { Step, Wizard } from "./wizard";
@@ -222,7 +222,7 @@ export class CurationStep implements Step {
         <div class="seg" id="rp-view"><button data-view="reader" class="${view === "reader" ? "on" : ""}" title="The paper, with each ${NOUN[this.kind]} next to its passage">Reader</button><button data-view="table" class="${view === "table" ? "on" : ""}" title="All fields, grouped by LLM run">Table</button></div>
         <span class="spacer"></span>
         <button id="rp-add">+ Add ${NOUN[this.kind]}…</button>
-        <button id="rp-llm" class="primary" ${generating || !sources.length ? "disabled" : ""}>${generating ? "Generating…" : "Generate with LLM…"}</button></div>
+        <button id="rp-llm" class="primary llm-action" ${generating ? `aria-busy="true"` : ""} ${generating || !sources.length ? "disabled" : ""}>${generating ? "Generating…" : "Generate with LLM…"}</button></div>
       <p class="hint">${isT ? "The reported results to check against the paper." : this.w.originalCode ? "Not used by the original-code verdict: the authors' scripts are configured in step 4 and run in step 6." : "Analysis steps from the paper, linked to inputs (step 1) and targets (step 2). Load and results-writing steps are added automatically when you create the master script."}
         ${view === "reader" ? `Each ${NOUN[this.kind]} sits next to the passage it comes from. Click sentences, figures or tables to mark them, then add a ${NOUN[this.kind]} or let the LLM read just those. Click a card, or step through them with Prev/Next or the j and k keys, to line it up with its passage.` : "Rows from an LLM run are grouped under it."} Your changes to LLM entries are stored on top of the LLM's version and can be restored. Unticked ${NOUN[this.kind]}s are not used.</p>
       <datalist id="rp-input-names">${this.inputs.map((i) => `<option value="${esc(i.name)}">${esc(i.path)}</option>`).join("")}</datalist>
@@ -307,7 +307,7 @@ export class CurationStep implements Step {
       onMark: () => {},
       barHtml: (n) => `<span><b>${n}</b> marked</span><span class="spacer"></span>
         <button data-act="add" class="primary">+ Add ${noun} from the marked text…</button>
-        <button data-act="generate" ${this.w.running.has(`llm-${this.kind}`) ? "disabled" : ""}>Generate ${noun}s from the marked text…</button>
+        <button data-act="generate" class="llm-action" ${this.w.running.has(`llm-${this.kind}`) ? `disabled aria-busy="true"` : ""}>${this.w.running.has(`llm-${this.kind}`) ? "Generating…" : `Generate ${noun}s from the marked text…`}</button>
         <button data-act="clear">Clear marks</button>`,
       onBar: (act) => {
         if (act === "clear") {
@@ -457,6 +457,7 @@ export class CurationStep implements Step {
         await pkg.patch(`${P}/${encodeURIComponent(id)}`, patch);
         await this.refresh();
         // Redraw only for changes that alter the row's layout; otherwise keep focus on the next field.
+        if (el.dataset.act === "toggle") void this.w.refreshStates(); // the route counts the items in use
         if (el.dataset.act === "toggle" || el.dataset.f === "type") return this.w.draw();
         const now = this.find(id);
         if (now) {
@@ -615,8 +616,8 @@ export class CurationStep implements Step {
       <div class="grid2"><section class="picker"></section>
       <section>
         <p class="hint">${isT ? "The LLM reads the marked part of the text source (nothing marked: the whole document) and returns one target per reported result, with references to the sentences, tables and figures it comes from." : "The LLM turns the marked methods text (nothing marked: the whole document) into ordered analysis steps, linked to the input files of step 1 and the targets of step 2."}</p>
-        <label>LLM profile <select name="profile">${this.profiles.map((p) => `<option value="${esc(p.name)}" ${p.name === defaultProfile ? "selected" : ""}>${esc(p.name)}: ${esc(p.model || "default model")}${p.effort ? `, effort ${esc(p.effort)}` : ""}</option>`).join("")}</select></label>
-        <label class="model-row" hidden>Model <select name="model"><option value="">(profile default)</option></select></label>
+        <label>LLM profile <select name="profile">${this.profiles.map((p) => `<option value="${esc(p.name)}" ${p.name === defaultProfile ? "selected" : ""}>${esc(p.name)}: ${esc(p.model || "no model")}${p.effort ? `, effort ${esc(p.effort)}` : ", no effort"}</option>`).join("")}</select></label>
+        <label class="model-row" hidden>Model <select name="model"></select></label>
         <p class="hint model-notice"></p>
         <div class="claude-login" hidden><p class="hint"><span class="cli-name">Claude Code</span> is installed but not signed in.</p><button type="button" id="claude-login">Log in…</button><p class="hint login-msg"></p></div>
         <p class="hint">Command (configured in the backend): <code class="argv"></code></p><p class="hint availability"></p>
@@ -624,7 +625,7 @@ export class CurationStep implements Step {
         <label>Extra instructions <textarea name="instructions" rows="4" placeholder="optional, e.g. only the main analyses"></textarea></label>
         <p class="hint">The selected provider receives the prompt, including paper text and source IDs. Check <b>Show prompt</b> before sending. You can review the prompt and answer later in Call details.</p>
       </section></div>
-      <menu><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Generate</button></menu></form>`);
+      <menu><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary llm-action">Generate</button></menu></form>`);
     const form = dlg.querySelector("form")!;
     const profileSel = form.querySelector<HTMLSelectElement>("[name=profile]")!;
     const modelRow = form.querySelector<HTMLElement>(".model-row")!;
@@ -649,7 +650,9 @@ export class CurationStep implements Step {
         a.push(x);
         byProv.set(x.provider, a);
       }
-      modelSel.innerHTML = `<option value="">(profile default)</option>${[...byProv.entries()]
+      const profileModel = this.profiles.find((p) => p.name === profileSel.value)?.model;
+      modelSel.required = !profileModel; // without a model of its own, the profile runs only with one picked here
+      modelSel.innerHTML = `${profileModelOption(profileModel)}${[...byProv.entries()]
         .map(([p, arr]) => `<optgroup label="${esc(p)}">${arr.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}</optgroup>`)
         .join("")}`;
       modelRow.hidden = false;
@@ -720,7 +723,7 @@ function callDetails(run: LlmRun<Item>, kind: Kind) {
   modal("dlg-wide", `<h3>LLM ${esc(run.id)} · ${esc(kind)}</h3>
     <div class="kv">
       <span>Text source</span><span><code>${esc(run.request.extraction ?? "")}</code> · scope: ${esc(!scope || (!scope.sections?.length && !scope.items?.length) ? "whole document" : [...(scope.sections ?? []), ...(scope.items ?? [])].join(", "))}</span>
-      <span>Profile</span><span>${esc(c.profile)} · ${esc(modelLabel(c.model, c.model_used))} · effort ${esc(c.effort || "default")}</span>
+      <span>Profile</span><span>${esc(c.profile)} · ${esc(modelLabel(c.model, c.model_used))} · effort ${esc(c.effort || "default")} · ${esc(vettingLabel(c.vetting))}</span>
       <span>Command</span><code>${esc(commandLine(c.argv))}</code>
       <span>When</span><span>${esc(when(c.started_at))} · ${seconds(c.duration_ms)} · exit ${c.exit_code ?? "?"}</span>
       <span>Prompt</span><span>${c.template} template${c.instructions ? ` + instructions: ${esc(c.instructions)}` : ""}${c.output_schema ? ` · structured output (${esc(c.output_schema)})` : ""}</span>

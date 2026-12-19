@@ -12,6 +12,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from .childenv import cli_name
+from .errors import conflict
 
 
 class LlmProfile(BaseModel):
@@ -26,8 +27,8 @@ class LlmProfile(BaseModel):
                                     "OpenCode's run --format json event stream (the answer is the text of the text events), Codex's "
                                     "exec --json event stream (the answer is the last agent_message), or Antigravity's stream-json events "
                                     "(the answer is the result event; the prompt is sent as one stream-json user message)")
-    model: str = ""
-    effort: str = ""
+    model: str = Field(default="", description="model passed to the CLI as {model}; required to run (see resolve_model)")
+    effort: str = Field(default="", description="effort level passed to the CLI as {effort}; required to run (see resolve_effort)")
     timeout_s: int = Field(default=1800, gt=0)
 
 
@@ -39,8 +40,8 @@ class AgentProfile(BaseModel):
     exec_tools: list[str] = Field(
         default_factory=lambda: ["Bash(Rscript:*)", "Bash(R:*)", "Bash(python:*)", "Bash(python3:*)", "Bash(snakemake:*)", "Bash(pip:*)", "Bash(ls:*)"],
         description="added when the caller allows the agent to run the analysis (allow_exec)")
-    model: str = ""
-    effort: str = ""
+    model: str = Field(default="", description="model passed to the CLI as {model}; required to run (see resolve_model)")
+    effort: str = Field(default="", description="effort level passed to the CLI as {effort}; required to run (see resolve_effort)")
     timeout_s: int = Field(default=7200, gt=0)
     events: Literal["claude-stream-json", "opencode-json", "codex-json", "agy-stream-json", "text"] = Field(default="claude-stream-json", description="how to read the agent's stdout as events")
     no_exec_argv: list[str] = Field(default_factory=list, description="appended when the caller forbids running the analysis (allow_exec=false): "
@@ -76,9 +77,38 @@ def isolate_argv(argv: list[str]) -> list[str]:
     return argv
 
 
+def resolve_model(name: str, p: "LlmProfile | AgentProfile", override: str | None = None) -> str:
+    """The model a run of profile ``name`` names to its CLI: ``override`` (a model picked for this run) if given, else
+    the profile's. A run never falls back on the CLI's own default model, which nothing records: a blank model, or a
+    command line without {model}, is refused before launch, so every call and job records the model it asked for.
+    A configuration saved with a blank model still loads; only its runs and previews are refused."""
+    model = (override or "").strip() or p.model.strip()
+    if not model:
+        raise conflict("model_missing", f"Profile {name!r} names no model, and runs never use a CLI's default model. Choose one for the "
+                                        "profile (LLM button → its row → Edit…, or model in its section of the backend configuration) or pick one for this run.")
+    if not any("{model}" in a for a in p.argv):
+        raise conflict("model_not_passed", f"Profile {name!r} doesn't pass its model to the CLI, which would then use its own default. "
+                                           "Add the CLI's model flag with {model} to the profile's arguments (e.g. --model {model}).")
+    return model
+
+
+def resolve_effort(name: str, p: "LlmProfile | AgentProfile") -> str:
+    """The effort level a run of profile ``name`` names to its CLI. As with the model (resolve_model), a run never falls
+    back on the CLI's own default: a blank effort, or a command line without {effort}, is refused before launch."""
+    effort = p.effort.strip()
+    if not effort:
+        raise conflict("effort_missing", f"Profile {name!r} names no effort level, and runs never use a CLI's default effort. Set one for the "
+                                         "profile (LLM button → its row → Edit…, or effort in its section of the backend configuration).")
+    if not any("{effort}" in a for a in p.argv):
+        raise conflict("effort_not_passed", f"Profile {name!r} doesn't pass its effort level to the CLI, which would then use its own default. "
+                                            "Add the CLI's effort flag with {effort} to the profile's arguments (e.g. --effort {effort}).")
+    return effort
+
+
 def expand_argv(argv: list[str], values: dict[str, str]) -> list[str]:
     """Substitute {name} placeholders. An argument with a placeholder whose value is empty is dropped, with the flag
-    before it: ``["--model", "{model}"]`` and ``["-c", "model_reasoning_effort={effort}"]`` both vanish when unset."""
+    before it: ``["--out", "{outdir}"]`` vanishes when unset. {model} and {effort} are never empty in a run
+    (resolve_model, resolve_effort)."""
     out: list[str] = []
     for arg in argv:
         value = arg
@@ -111,6 +141,10 @@ AGY_ARGV = ["agy", "--input-format", "stream-json", "--output-format", "stream-j
             "--model", "{model}", "--effort", "{effort}"]
 # Per-run settings: deny rules win over --dangerously-skip-permissions (checked with agy 1.6.0). Every run is kept away
 # from MCP servers (plugins such as mail or Zapier) and from opening or scripting URLs; web search stays available.
+# The shipped profiles' models (each listed by its CLI: `codex debug models`, `agy models`) and effort levels. agy's model
+# names include the effort; its --effort names the same level.
+CODEX_MODEL, CODEX_EFFORT = "gpt-6.2-sol", "high"
+AGY_MODEL, AGY_EFFORT = "gemini-4-neon-high", "high"
 AGY_DENY = ["mcp(*)", "read_url(*)", "execute_url(*)"]
 
 
@@ -123,7 +157,7 @@ def _default_agents() -> dict[str, AgentProfile]:
         "claude": AgentProfile(
             argv=["claude", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits",
                   "--model", "{model}", "--effort", "{effort}", "--allowedTools", "{tools}"],
-            model="claude-sonnet-5-5",
+            model="claude-opus-5-5",
             effort="high",
             # --allowedTools only pre-approves: Claude Code still runs commands it classes as read-only (ls, cat).
             # Denying Bash removes command execution when the analysis must not run (checked with Claude Code 2.1.322).
@@ -131,7 +165,8 @@ def _default_agents() -> dict[str, AgentProfile]:
         ),
         # OpenCode (https://opencode.ai) as a headless coding agent: --auto approves the tool calls it makes
         # (Read/Write/Edit/Glob/Grep/Bash), so it can work without a terminal. --format json emits one event per
-        # line, read by events.py's opencode-json parser. model = "" uses the CLI's default; the app lets the user pick.
+        # line, read by events.py's opencode-json parser. Its models (and their variants, passed as the effort) depend on the user's
+        # providers, so it ships without either and runs are refused until the user sets them (resolve_model, resolve_effort).
         "opencode": AgentProfile(
             argv=["opencode", "run", "--format", "json", "-m", "{model}", "--variant", "{effort}", "--auto"],
             events="opencode-json",
@@ -145,11 +180,11 @@ def _default_agents() -> dict[str, AgentProfile]:
         # workspace-write: Codex's sandbox confines writes to the package. --ignore-user-config skips ~/.codex/config.toml
         # (MCP servers, default model) but keeps the login. No-analysis mode (CODEX_NO_EXEC) removes its shell and
         # sub-agent tools; Codex reads files only through its shell, so it gets the read-only file server instead.
-        "codex": AgentProfile(argv=CODEX_ARGV + ["-s", "workspace-write"], events="codex-json", tools=[], exec_tools=[], no_exec_argv=CODEX_NO_EXEC),
+        "codex": AgentProfile(argv=CODEX_ARGV + ["-s", "workspace-write"], events="codex-json", model=CODEX_MODEL, effort=CODEX_EFFORT, tools=[], exec_tools=[], no_exec_argv=CODEX_NO_EXEC),
         # Antigravity (agy): every tool call is approved except the denied ones. No-analysis mode repeats the settings
         # with command(*) added: a later --settings wins or merges, so the superset applies either way.
         "antigravity": AgentProfile(argv=AGY_ARGV + ["--dangerously-skip-permissions", "--settings", agy_settings()], events="agy-stream-json",
-                                    tools=[], exec_tools=[], no_exec_argv=["--settings", agy_settings("command(*)")]),
+                                    model=AGY_MODEL, effort=AGY_EFFORT, tools=[], exec_tools=[], no_exec_argv=["--settings", agy_settings("command(*)")]),
     }
 
 
@@ -160,11 +195,11 @@ def _default_profiles() -> dict[str, LlmProfile]:
             read_files_argv=["--allowedTools", "Read"],
             json_schema_argv=["--json-schema", "{schema}"],
             output="claude-json",
-            model="claude-sonnet-5-5",
-            effort="medium",
+            model="claude-opus-5-5",
+            effort="high",
         ),
         # OpenCode (https://opencode.ai): the prompt goes to stdin; --format json emits one event per line and the
-        # model's answer is read from the text events. model = "" uses the CLI's default; the app lets the user pick.
+        # model's answer is read from the text events. No model or effort until the user sets theirs (resolve_model, resolve_effort).
         "opencode": LlmProfile(
             argv=["opencode", "run", "--format", "json", "-m", "{model}", "--variant", "{effort}"],
             output="opencode-json",
@@ -172,10 +207,10 @@ def _default_profiles() -> dict[str, LlmProfile]:
             effort="",
         ),
         # Codex CLI, read-only sandbox: it can read the package files it is pointed to but not change them.
-        "codex": LlmProfile(argv=CODEX_ARGV + ["-s", "read-only"], output="codex-json"),
+        "codex": LlmProfile(argv=CODEX_ARGV + ["-s", "read-only"], output="codex-json", model=CODEX_MODEL, effort=CODEX_EFFORT),
         # Antigravity (agy): reads the package files it is pointed to; no commands, no writes.
         "antigravity": LlmProfile(argv=AGY_ARGV + ["--settings", agy_settings("command(*)", "write_file(*)")], json_schema_argv=["--json-schema", "{schema}"],
-                                  output="agy-stream-json"),
+                                  output="agy-stream-json", model=AGY_MODEL, effort=AGY_EFFORT),
     }
 
 

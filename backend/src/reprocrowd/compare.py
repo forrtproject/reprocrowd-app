@@ -23,6 +23,7 @@ from .numbers import accepted_range, approximate_quantum, compare_num, decide_in
 
 import math
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -79,23 +80,32 @@ def _threshold(text: str, st: CompareSettings) -> float:
 
 
 def align_table(exp: list[list[str]], rep: list[list[Any]], st: CompareSettings,
-                layout: TableCellsSelector | None = None) -> tuple[tuple[list[list[Cell]], int, int], int, int]:
-    """Use a mapped layout or choose the existing alignment with the most numeric matches."""
+                layout: TableCellsSelector | None = None, description: str = "") -> tuple[tuple[list[list[Cell]], int, int], int, int]:
+    """Use a mapped layout or choose the existing alignment with the most numeric matches, then the most matching text
+    cells (labels): a table missing its last row and one missing its header can tie on numbers when values repeat.
+    ``description``: the target's, which marks a likelihood criterion as row and column labels do."""
     if layout is not None:
         r, c = int(layout.omit_header), int(layout.omit_row_labels)
         parenthesized = {(i + r, j + c) for i, row in enumerate(layout.cells) for j, cell in enumerate(row)
                          if cell is not None and cell.parenthesized}
         result = _compare_cells(exp, rep, r, c, st, parenthesized=parenthesized, model_header_columns=layout.model_header_columns,
-                                excluded=layout.excluded())
+                                excluded=layout.excluded(), description=description)
         return result, r, c
     rows = (1, 0) if len(rep) == len(exp) - 1 else (0,)
     cols = (1, 0) if rep and exp and len(rep[0]) == len(exp[0]) - 1 else (0,)
-    return max(((_compare_cells(exp, rep, r, c, st), r, c) for r in rows for c in cols), key=lambda x: x[0][1])
+    return max(((_compare_cells(exp, rep, r, c, st, description=description), r, c) for r in rows for c in cols),
+               key=lambda x: (x[0][1], _text_matches(x[0][0], x[1], x[2])))
+
+
+def _text_matches(cells: list[list[Cell]], row_off: int, col_off: int) -> int:
+    """Non-blank text cells the output reproduces; omitted header and label cells, taken as given, don't count."""
+    return sum(c.printed is None and c.status == "match" and bool(_norm(c.expected))
+               for i, row in enumerate(cells) if i >= row_off for j, c in enumerate(row) if j >= col_off)
 
 
 def _compare_table(exp: list[list[str]], rep: list[list[Any]], st: CompareSettings,
-                   layout: TableCellsSelector | None = None) -> tuple[list[list[Cell]], int, int]:
-    result, _, _ = align_table(exp, rep, st, layout)
+                   layout: TableCellsSelector | None = None, description: str = "") -> tuple[list[list[Cell]], int, int]:
+    result, _, _ = align_table(exp, rep, st, layout, description)
     return result
 
 
@@ -124,7 +134,8 @@ def _bracketed_number(token: str) -> bool:
 
 def _compare_cells(exp: list[list[str]], rep: list[list[Any]], row_off: int, col_off: int,
                    st: CompareSettings, *, parenthesized: set[tuple[int, int]] | None = None,
-                   model_header_columns: Sequence[int] = (), excluded: dict[tuple[int, int], str] | None = None) -> tuple[list[list[Cell]], int, int]:
+                   model_header_columns: Sequence[int] = (), excluded: dict[tuple[int, int], str] | None = None,
+                   description: str = "") -> tuple[list[list[Cell]], int, int]:
     matched = total = 0
     cells: list[list[Cell]] = []
     for i, row in enumerate(exp):
@@ -166,7 +177,7 @@ def _compare_cells(exp: list[list[str]], rep: list[list[Any]], row_off: int, col
                 else:
                     status, deviation = compare_num(printed.value, value, printed.comparator or "=",
                                                     exponent if st.rounding == "reported" else -st.rounding,
-                                                    _threshold(f"{row[0]} {exp[0][j] if j < len(exp[0]) else ''}", st))
+                                                    _threshold(f"{description} {row[0]} {exp[0][j] if j < len(exp[0]) else ''}", st))
                 if status == "match":
                     matched += 1
             else:
@@ -329,7 +340,7 @@ def _absent_table(t: Target, base: dict, st: CompareSettings, table_layout: Tabl
     """A table the output doesn't give: its numeric cells count as missing, as in an empty table, so leaving a table out can't
     raise the cell match rate. Every printed number counts, a standard error "(0.07)" included, as it would if the output gave it
     in parentheses; cells the mapping declares not produced stay out of the total, as for a table that is there."""
-    cells, _, _ = _compare_table(t.expected, [], st, table_layout)
+    cells, _, _ = _compare_table(t.expected, [], st, table_layout, t.description)
     total = sum(c.status != "not_produced" and prints_number(c.expected) for row in cells for c in row)
     absent = sum(c.status == "not_produced" and prints_number(c.expected) for row in cells for c in row)
     text = f"Not in the output: 0/{total} numeric cells match" + (f"; {not_produced_text(absent, total + absent)}" if absent else "")
@@ -359,7 +370,7 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
             return CompareRow(**base, status="missing", reproduced_text="No reported cells to compare")
         if out is None or out.table is None:
             return _absent_table(t, base, st, table_layout)
-        cells, matched, total = _compare_table(t.expected, out.table, st, table_layout)
+        cells, matched, total = _compare_table(t.expected, out.table, st, table_layout, t.description)
         flat = [c.status for row in cells for c in row]
         if st.rounding == "reported" and any(c.printed is not None and c.quantum != parse_printed(c.printed, c.comparator).quantum
                                              for row in cells for c in row):
@@ -524,8 +535,8 @@ def _evaluate(targets: list[Target], raw_output: Any, st: CompareSettings, root:
               trusted_intervals: bool = False) -> tuple[Comparison, ReproducedOutput | None]:
     errors, warnings, output = _parse_output(raw_output, targets, plan, root, trusted_intervals)
     results = output.results if output else []
-    ids = [r.id for r in results]
-    outs = {r.id: r for r in results if ids.count(r.id) == 1}  # duplicates are an output error, not a choice
+    counts = Counter(r.id for r in results)
+    outs = {r.id: r for r in results if counts[r.id] == 1}  # duplicates are an output error, not a choice
     layouts = table_layouts or {}
     rows = [compare_target(t, outs.get(t.id), st, root, table_layout=layouts.get(t.id)) for t in targets]
     summary: dict[str, int] = {}

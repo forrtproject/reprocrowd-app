@@ -22,7 +22,7 @@ from pydantic import ValidationError
 
 from . import curation, deps, discovery, evidence, files, gitrepo, jobs, original_code, repairs, verdict
 from .codegen import agent_profile, command
-from .config import AgentProfile, settings
+from .config import AgentProfile, resolve_effort, resolve_model, settings
 from .errors import ApiError, conflict
 from .package import MANIFEST, Package, atomic_write, sha256_file
 from .providers import exec_restriction, stdin as cli_stdin, terminal_error
@@ -553,7 +553,7 @@ def start(pkg: Package, *, profile: str | None = None, model: str | None = None,
                                         repairs_proposed=before.proposed, rejected=before.rejected, violations=before.violations,
                                         allow_install=allow_install, git_note=note)
 
-    request: dict[str, Any] = {"profile": p.name, "model": model or p.profile.model, "effort": p.profile.effort, "allow_install": allow_install,
+    request: dict[str, Any] = {"profile": p.name, "model": resolve_model(p.name, p.profile, model), "effort": resolve_effort(p.name, p.profile), "allow_install": allow_install,
                                "instructions": instructions, "tools": p.tools, "env": p.env, "scope": scope,
                                "exec_restriction": "none" if allow_install else exec_restriction(p.profile, p.tools)}
     return jobs.start(pkg, jid=jid, type="original_code_assist", argv=p.argv, stdin=cli_stdin(p.prompt, p.profile.events), timeout_s=p.profile.timeout_s,
