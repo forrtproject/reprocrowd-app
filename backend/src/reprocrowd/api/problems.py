@@ -70,6 +70,8 @@ CATALOG: dict[str, tuple[int, str]] = {
     "llm_call_failed": (502, "The LLM command could not start or exited with an error"),
     "llm_timeout": (504, "The LLM call exceeded the profile's timeout"),
     "llm_call_cancelled": (409, "The LLM call was cancelled"),
+    "extraction_changed": (409, "The extraction changed while the model read it; nothing was added"),
+    "extraction_replaced": (409, "A cited extraction was replaced after the targets or the plan were frozen"),
     "llm_output_invalid": (422, "The LLM call succeeded but its output is not valid (see stage and errors)"),
     # inputs
     "invalid_archive": (422, "The zip archive is corrupt or unsafe"),
@@ -96,7 +98,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "original_code_blocked": (409, "The authors' code can't be run; see the blockers"),
     "staging_collision": (409, "Two inputs would be staged at the same path"),
     "figure_not_reproduced": (409, "The latest run has no reproduced figure for this target"),
-    "attestation_stale": (409, "The figure changed since it was attested"),
+    "attestation_stale": (409, "The run or a figure changed since it was reviewed"),
     "redistribution_restricted": (409, "The source's licence doesn't allow redistributing the inputs"),
     "repair_patch_unavailable": (409, "The approved repairs can't be published as a patch that replays to the staged code"),
     "repair_patch_unusable": (409, "Without the inputs, the patch of the repaired code doesn't say where to get the originals"),

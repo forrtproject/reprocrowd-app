@@ -263,6 +263,9 @@ def build(pkg: Package, m: Manifest, targets, plan, render, *, patch: RepairPatc
 def manifest(pkg: Package, path: Path, *, without_inputs: bool = False) -> Manifest:
     """Validate the projected manifest and the working package it came from. ``without_inputs``: of the copy that leaves the
     inputs out (``path`` is that copy)."""
+    from .extractions import refuse_replaced_extractions
+
+    refuse_replaced_extractions(pkg)  # a ZIP made before extractions were protected (#172) can carry moved citations
     current = pkg.load()
     info = current.reprocrowd.archive
     if not info or not info.source_manifest_sha256 or not info.paper_access:
