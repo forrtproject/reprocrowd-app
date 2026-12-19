@@ -137,6 +137,8 @@ def test_an_incomplete_run_lists_the_selected_results_it_did_not_check(client, p
     html = (root / "report.html").read_text()
     line = scope_line(html)
     assert f"Scope: {len(ids)} selected results · every extracted result selected · 1 of the selected could not be checked" in line
+    # the badge line counts a missing result as no match, so the summary's short line says it could not be checked
+    assert summary_scope(html) == 'Scope: every extracted result was selected · 1 of the selected could not be checked · <a href="#what-was-not-checked">What was not checked</a>'
     s = section(html)
     assert "Left out before the check (0)" in s and "None: every extracted result was selected." in s
     assert "Not in the reproduction&#39;s output" in s and 'href="#target-T001"' in s

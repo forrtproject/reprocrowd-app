@@ -120,3 +120,15 @@ def test_a_damaged_other_track_file_fails_validation():
     for bad in ({"folder": ".."}, {"folder": "a/b"}, {"track": "recreation"}, {"badges": ok["badges"] * 2}):
         with pytest.raises(ValidationError):
             OtherTrack.model_validate({**ok, **bad})
+
+
+@pytest.mark.parametrize("track_a, expected", [
+    (False, "Scope: every selected result was added by hand or imported · 2 of the selected could not be checked · "),
+    (True, "Scope: every selected result was added by hand or imported · "),  # Track A's badge line gives that count
+])
+def test_the_summary_scope_line_of_a_selection_made_by_hand(track_a, expected):
+    from reprocrowd import report
+    coverage = NS(recorded=True, left_out=0, selection=NS(extraction_runs=[]), unchecked_count=2)
+    html = report.template_env().from_string('{% import "_report_checks.html.j2" as chk with context %}{{ chk.scope_brief() }}').render(
+        coverage=coverage, verdict=NS() if track_a else None)
+    assert " ".join(html.split()) == f'<p class="scope-line">{expected}<a href="#what-was-not-checked">What was not checked</a></p>'
