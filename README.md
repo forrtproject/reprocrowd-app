@@ -303,12 +303,16 @@ after start (Settings → Updates; Help → Check for Updates…):
 
 ## Shared backend and interfaces
 
-Work on the service and CLI in [backend/](backend/README.md). Keep the
-[contracts](docs/contracts.md), [tracked schemas](backend/schemas/), CLI and desktop client
-in sync in the same change. The backend was imported from `reprocrowd-cli` with its history.
-The Electron client lives in `desktop/` alongside `backend/`. The
-[monorepo plan](https://github.com/forrtproject/reprocrowd-app/issues/239) tracks the Python
-API, configuration, CI and release work.
+Make service and CLI changes in [backend/](backend/README.md) and Electron changes in
+`desktop/`. Update the [contracts](docs/contracts.md), [tracked schemas](backend/schemas/),
+CLI and affected clients in the same pull request.
+
+The [monorepo plan](https://github.com/forrtproject/reprocrowd-app/issues/239) makes
+`backend/` the shared source of truth. Routine changes here no longer require a
+`git subtree` pull or push. The backend was imported with its history from the standalone
+`reprocrowd-cli` repository used by the Zotero plugin. If a change also needs to reach
+that separate checkout, coordinate with its maintainers and see the
+[original sync commands](https://github.com/forrtproject/reprocrowd-app/blob/165951a666480e052aed64163dedb2c30d5d8950/README.md#L283-L289).
 
 ## License
 
