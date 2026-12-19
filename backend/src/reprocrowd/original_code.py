@@ -366,7 +366,8 @@ def _utc(d: datetime) -> datetime:
 def _same_confirmation(x: ExtractionMapping, old: ExtractionMapping) -> bool:
     """Whether ``x`` carries the stored confirmation of unchanged content (as ``_complete`` keeps it), so no new one is given."""
     return (old.confirmed_by == x.confirmed_by and old.confirmed_at is not None and x.confirmed_at is not None
-            and _utc(old.confirmed_at) == _utc(x.confirmed_at)
+            and _utc(old.confirmed_at) == _utc(x.confirmed_at) and x.mapping_fingerprint in (None, old.mapping_fingerprint)
+            and x.target_freeze_sha256 in (None, old.target_freeze_sha256)
             and old.mapping_fingerprint == mapping_fingerprint(x.model_copy(update={"target_freeze_sha256": old.target_freeze_sha256})))
 
 
