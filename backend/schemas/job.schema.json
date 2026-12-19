@@ -513,6 +513,58 @@
       "title": "InstallDepsResult",
       "type": "object"
     },
+    "ModelVetting": {
+      "additionalProperties": false,
+      "description": "Whether the model behind a record was on the project's vetted-model list, and which list version decided it.",
+      "properties": {
+        "list_version": {
+          "description": "version of the vetted-model list checked against (docs/contracts.md lists every version)",
+          "title": "List Version",
+          "type": "string"
+        },
+        "model": {
+          "description": "the model name that was checked",
+          "minLength": 1,
+          "title": "Model",
+          "type": "string"
+        },
+        "basis": {
+          "description": "'reported': the model the CLI said it used; 'requested': the model passed to the CLI, used when the CLI does not report one (Codex, OpenCode)",
+          "enum": [
+            "reported",
+            "requested"
+          ],
+          "title": "Basis",
+          "type": "string"
+        },
+        "vetted": {
+          "description": "whether the model matched an entry of that list version",
+          "title": "Vetted",
+          "type": "boolean"
+        },
+        "entry": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the list entry it matched, when vetted",
+          "title": "Entry"
+        }
+      },
+      "required": [
+        "list_version",
+        "model",
+        "basis",
+        "vetted"
+      ],
+      "title": "ModelVetting",
+      "type": "object"
+    },
     "OriginalCodeAssistResult": {
       "additionalProperties": false,
       "description": "What the assistant of an original-code package left behind, after the server's checks.",
@@ -1229,6 +1281,18 @@
       "default": null,
       "description": "session model reported by the agent CLI, if known",
       "title": "Model Used"
+    },
+    "vetting": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ModelVetting"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "the model checked against the vetted-model list when the record was made; absent in records made before the list"
     },
     "result": {
       "anyOf": [

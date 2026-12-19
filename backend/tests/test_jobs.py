@@ -72,6 +72,8 @@ def test_codegen_job(client, pkg):
     job = wait(client, pkg, job["id"])
     assert job["status"] == "succeeded" and job["exit_code"] == 0, job
     assert (job["request"]["model"], job["model_used"]) == ("fake-alias", "fake-agent-1")  # asked for; what the CLI's session-start event says ran
+    from reprocrowd import vetted_models
+    assert job["vetting"] == {"list_version": vetted_models.CURRENT, "model": "fake-agent-1", "basis": "reported", "vetted": False, "entry": None}
 
     res = job["result"]
     # the fake agent leaves the package-loading marker and the last step

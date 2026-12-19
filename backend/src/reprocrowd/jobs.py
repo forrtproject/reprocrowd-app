@@ -24,7 +24,7 @@ from typing import Any, BinaryIO, Callable, Iterable, Iterator, Mapping
 from pydantic import BaseModel
 
 from .errors import ApiError, conflict, not_found
-from . import childenv, providers, sandbox
+from . import childenv, providers, sandbox, vetted_models
 from .config import ISOLATION_ENV
 from .llm import resolve_argv
 from .package import Package, atomic_write, dump_json
@@ -228,6 +228,9 @@ def _watch(pkg: Package, job: Job, proc: subprocess.Popen, stdin: str, timeout_s
                         job.model_used = providers.model_used(stream, job.events_format)
             except (OSError, RuntimeError) as e:
                 log.warning("job %s: could not read the session model: %s", job.id, e)
+        if job.profile:  # agent jobs: the request holds the model passed to the CLI
+            requested = job.request.get("model")
+            job.vetting = vetted_models.check(requested if isinstance(requested, str) else None, job.model_used)
     except Exception as e:  # never leave a record that says "running" for a job that ended
         log.exception("job %s: watcher failed", job.id)
         job.status = "failed" if job.status == "running" else job.status

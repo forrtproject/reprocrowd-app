@@ -291,6 +291,8 @@ def test_full_track_a_run_coexistence_with_interpretation_and_isolation(pkg_a, t
     assert r_desc.json()["descriptive"]["provenance"]["profile"] == "desc-structured"
     assert r_desc.json()["descriptive"]["provenance"]["model_used"] == "fake-1-2026"
     assert "fake-1-2026 (requested fake-structured)" in (root / "report.html").read_text()
+    assert r_desc.json()["descriptive"]["provenance"]["vetting"]["model"] == "fake-1-2026"
+    assert "not on the vetted-model list (2026-12-19)" in (root / "report.html").read_text()
 
     # Deterministic files + interpretation.json are byte-identical!
     assert _sha(root / "comparison.json") == cmp_sha

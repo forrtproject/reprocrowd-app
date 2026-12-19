@@ -30,7 +30,7 @@ from typing import Literal, get_args
 
 from pydantic import ConfigDict, Field, model_validator
 
-from .common import Model
+from .common import Model, ModelVetting
 
 DescriptivePolicy = Literal["reprocrowd-descriptive/3", "reprocrowd-descriptive/2", "reprocrowd-descriptive/1"]
 DescriptiveTaxonomy = Literal["cummins-elson-devito-2026"]
@@ -460,6 +460,7 @@ class DescriptiveProvenance(Model):
     model: str = Field(description="requested model, passed to the CLI; runs without one are refused, so it is empty only in records made before that")
     model_used: str | None = Field(default=None, description="primary model identified from the CLI's modelUsage, if known")
     effort: str
+    vetting: ModelVetting | None = Field(default=None, description="the model checked against the vetted-model list when the record was made; absent in records made before the list")
     template: Literal["default", "custom"]
     instructions: str = ""
     generated_at: datetime

@@ -12,7 +12,7 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
-from .common import Model
+from .common import Model, ModelVetting
 from .curation import Ref
 
 InterpretationPolicy = Literal["reprocrowd-interpretation/2", "reprocrowd-interpretation/1"]
@@ -258,6 +258,7 @@ class InterpretationProvenance(Model):
     model: str = Field(description="requested model, passed to the CLI; runs without one are refused, so it is empty only in records made before that")
     model_used: str | None = Field(default=None, description="primary model identified from the CLI's modelUsage, if known")
     effort: str
+    vetting: ModelVetting | None = Field(default=None, description="the model checked against the vetted-model list when the record was made; absent in records made before the list")
     template: Literal["default", "custom"]
     instructions: str = ""
     prompt_sha256: str | None = Field(default=None, description="sha256 of the prompt as sent (llm-calls/<id>/prompt.txt, local only, never "

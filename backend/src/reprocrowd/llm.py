@@ -23,7 +23,7 @@ from string import Template
 from threading import Event
 from typing import Any
 
-from . import providers, sandbox, recreation
+from . import providers, sandbox, recreation, vetted_models
 from . import childenv
 from .config import ISOLATION_ENV, LlmProfile, expand_argv, isolate_argv, resolve_effort, resolve_model, settings
 from .errors import ApiError
@@ -141,8 +141,9 @@ def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, templ
     def record(out: str, err: str, code: int | None) -> LlmCall:
         (folder / "stdout.txt").write_text(out, encoding="utf-8")
         (folder / "stderr.txt").write_text(err, encoding="utf-8")
-        call = LlmCall(id=call_id, task=task, profile=name, argv=argv, model=requested_model,
-                       model_used=providers.model_used(out, p.output, requested_model), effort=resolve_effort(name, p), template=template,
+        used = providers.model_used(out, p.output, requested_model)
+        call = LlmCall(id=call_id, task=task, profile=name, argv=argv, model=requested_model, model_used=used,
+                       effort=resolve_effort(name, p), vetting=vetted_models.check(requested_model, used), template=template,
                        instructions=instructions, prompt=prompt, output=out, output_format=p.output, output_schema=structured, started_at=started,
                        duration_ms=int((time.monotonic() - t0) * 1000), exit_code=code)
         atomic_write(folder / "call.json", dump_json(call))

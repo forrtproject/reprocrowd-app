@@ -38,6 +38,17 @@ class Identifier(Model):
     value: str = Field(min_length=1, description="normalized: DOI lower-case without resolver prefix, OpenAlex id like W123, PMID digits, PMCID like PMC123")
 
 
+class ModelVetting(Model):
+    """Whether the model behind a record was on the project's vetted-model list, and which list version decided it."""
+
+    list_version: str = Field(description="version of the vetted-model list checked against (docs/contracts.md lists every version)")
+    model: str = Field(min_length=1, description="the model name that was checked")
+    basis: Literal["reported", "requested"] = Field(description="'reported': the model the CLI said it used; 'requested': the model passed to the CLI, "
+                                                              "used when the CLI does not report one (Codex, OpenCode)")
+    vetted: bool = Field(description="whether the model matched an entry of that list version")
+    entry: str | None = Field(default=None, description="the list entry it matched, when vetted")
+
+
 class LlmCall(Model):
     """Everything needed to understand (and repeat) one LLM call."""
 
@@ -48,6 +59,7 @@ class LlmCall(Model):
     model: str = Field(description='model passed to the CLI; runs without one are refused, so it is empty only in records made before that')
     model_used: str | None = Field(default=None, description="primary model identified from the CLI's modelUsage, if known")
     effort: str = Field(description="effort level passed to the CLI; runs without one are refused, so it is empty only in records made before that")
+    vetting: ModelVetting | None = Field(default=None, description="the model checked against the vetted-model list when the record was made; absent in records made before the list")
     template: Literal["default", "custom"] = Field(description="whether the built-in prompt template or a caller-supplied one was used")
     instructions: str = Field(default="", description="extra instructions appended to the template")
     prompt: str = Field(description="the full prompt sent")

@@ -1027,6 +1027,7 @@ def generate(
             model=call.model,
             model_used=call.model_used,
             effort=call.effort,
+            vetting=call.vetting,
             template=call.template,
             instructions=instructions,
             generated_at=now(),
