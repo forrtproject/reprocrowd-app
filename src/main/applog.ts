@@ -25,7 +25,7 @@ export function write(source: Source, text: string) {
       fs.mkdirSync(logDir(), { recursive: true });
       size = fs.existsSync(logFile()) ? fs.statSync(logFile()).size : 0;
     }
-    if (size + entry.length > MAX_BYTES && size > 0) {
+    if (size + Buffer.byteLength(entry) > MAX_BYTES && size > 0) {
       fs.renameSync(logFile(), oldLogFile());
       size = 0;
     }
@@ -40,9 +40,11 @@ export function write(source: Source, text: string) {
 export function tail(lines = 200): string {
   const read = (f: string) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8") : "");
   try {
-    let all = read(logFile()).split("\n");
-    if (all.length < lines) all = [...read(oldLogFile()).split("\n"), ...all];
-    return all.filter((l, i, a) => l || i < a.length - 1).slice(-lines).join("\n");
+    // A file ends with a newline: its last, empty element isn't a line.
+    const linesOf = (f: string) => read(f).split("\n").filter((l, i, a) => l || i < a.length - 1);
+    let all = linesOf(logFile());
+    if (all.length < lines) all = [...linesOf(oldLogFile()), ...all];
+    return all.slice(-lines).join("\n");
   } catch {
     return "";
   }

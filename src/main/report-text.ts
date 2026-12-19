@@ -10,13 +10,14 @@ const MAX_URL = 7800;
 /** How much of the error a report keeps before it starts leaving out log lines. */
 const DETAILS_FIRST = 2500;
 
-/** Authorization values (whatever their scheme), bearer tokens, and values of keys that name a token, key, password or
- * secret. */
+/** Authorization values (whatever their scheme), bearer tokens, values of keys that name a token, key, password or
+ * secret (also compound names such as AWS_SECRET_ACCESS_KEY), and the same as command-line options (`--token abc`). */
 export function maskSecrets(text: string): string {
   return text
     .replace(/(authorization["']?\s*[:=]\s*["']?)[^\n"']+/gi, "$1***")
     .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1***")
-    .replace(/((?:token|api[_-]?key|password|secret)["']?\s*[:=]\s*["']?)[^\s"'&,;}]+/gi, "$1***")
+    .replace(/((?:token|api[_-]?key|(?:access|secret|private)[_-]?key|password|secret)["']?\s*[:=]\s*["']?)[^\s"'&,;}]+/gi, "$1***")
+    .replace(/(\s--?(?:[\w-]*[_-])?(?:token|api[_-]?key|(?:access|secret|private)[_-]?key|password|secret)\s+)[^\s"'&,;}]+/gi, "$1***")
     .replace(/([?&](?:access_token|token|key)=)[^&\s]+/gi, "$1***");
 }
 

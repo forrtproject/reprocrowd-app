@@ -6,7 +6,7 @@ import { isBackendDown, type Info } from "../api";
 import { reportProblem } from "../errors";
 import type { UiState } from "../state";
 import type { Document, PackageSummary } from "../types";
-import { $, esc, showError } from "../util";
+import { $, esc, isBackendFailure, showError } from "../util";
 import { LookupMappingsStep } from "./mappings";
 import { CodegenStep } from "./codegen";
 import { CurationStep } from "./curation";
@@ -161,7 +161,8 @@ export class Wizard {
     this.app.status(msg, kind);
   }
 
-  /** Run fn with `key` marked as running (buttons disable), errors in a pop-up, then reload the step. */
+  /** Run fn with `key` marked as running (buttons disable), errors in a pop-up (or the problem banner), then reload
+   * the step. */
   async busy<T>(key: string, label: string, fn: () => Promise<T>): Promise<T | undefined> {
     this.running.add(key);
     this.setStatus(`⏳ ${label}…`);
@@ -171,7 +172,8 @@ export class Wizard {
       this.setStatus(`${label}: done`);
       return r;
     } catch (e) {
-      this.setStatus(isBackendDown(e) ? `${label} failed: the ReproCrowd backend isn't available` : `${label} failed (details in the pop-up)`, "error");
+      const where = isBackendFailure(e) ? "details in the banner above" : "details in the pop-up";
+      this.setStatus(isBackendDown(e) ? `${label} failed: the ReproCrowd backend isn't available` : `${label} failed (${where})`, "error");
       showError(label, e);
       return undefined;
     } finally {

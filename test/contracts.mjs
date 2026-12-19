@@ -497,12 +497,17 @@ for (const sandbox of [true, false]) {
   assert.equal(maskSecrets('token = "s3cr3t"\napi_key=XYZ, next'), 'token = "***"\napi_key=***, next');
   assert.equal(maskSecrets('GET /deposit?access_token=abc&x=1'), 'GET /deposit?access_token=***&x=1');
   assert.equal(maskSecrets('the quote field is not permitted'), 'the quote field is not permitted');
+  assert.equal(maskSecrets('AWS_SECRET_ACCESS_KEY=abc/DEF private_key: "k"'), 'AWS_SECRET_ACCESS_KEY=*** private_key: "***"');
+  assert.equal(maskSecrets('$ tool serve --token abc --api-key XYZ --zenodo-token t1 --port 8000'),
+    '$ tool serve --token *** --api-key *** --zenodo-token *** --port 8000');
+  assert.equal(maskSecrets('input_tokens: 1234, max tokens 5'), 'input_tokens: 1234, max tokens 5');
   assert.equal(anonymise('/home/ann/ReproCrowd/pkg failed', '/home/ann'), '~/ReproCrowd/pkg failed');
   assert.equal(anonymise('C:\\Users\\ann\\x and C:/Users/ann/y', 'C:\\Users\\ann'), '~\\x and ~/y');
   assert.equal(formatEntry('backend', 'Traceback:\n  File "x"\n', new Date('2026-12-19T06:00:00Z')),
     '2026-12-19T06:00:00.000Z [backend] Traceback:\n      File "x"\n');
   const ctx = { version: '0.1.1', platform: 'linux', arch: 'x64', electron: '45.0.0', backend: 'bundled, running' };
-  const small = issueUrl('ValidationError: 60 validation errors', 'While: Loading step 2\nat /home/ann/x', ctx, 'line 1\nline 2');
+  const { homedir } = await import('node:os');
+  const small = issueUrl('ValidationError: 60 validation errors', `While: Loading step 2\nat ${homedir()}/x`, ctx, `line 1\nline 2 ${homedir()}/y`);
   assert.ok(small.url.startsWith(`${ISSUES_URL}?`));
   assert.equal(small.shortened, false);
   const q = new URL(small.url).searchParams;
@@ -510,6 +515,10 @@ for (const sandbox of [true, false]) {
   assert.match(q.get('body'), /ReproCrowd 0\.1\.1 · linux x64 · Electron 45\.0\.0 · backend: bundled, running/);
   assert.match(q.get('body'), /line 1\nline 2/);
   assert.match(q.get('body'), /This issue is public/);
+  // the home folder is hidden in the report itself, in the error and in the log
+  assert.ok(!q.get('body').includes(homedir()), 'home folder in the report');
+  assert.match(q.get('body'), /at ~\/x/);
+  assert.match(q.get('body'), /line 2 ~\/y/);
   // a backtick fence in the error can't end the block it is quoted in
   assert.match(new URL(issueUrl('x', 'a ``` b', ctx, '').url).searchParams.get('body'), /````\nWhile|````\na ``` b\n````/);
   const huge = issueUrl('boom', 'x'.repeat(20000), ctx, Array.from({ length: 500 }, (_, i) => `log line ${i} ${'y'.repeat(40)}`).join('\n'));
@@ -539,5 +548,9 @@ for (const sandbox of [true, false]) {
   assert.match(d, /Extra inputs are not permitted/);
   assert.doesNotMatch(d, /\/v1\/problems/);
   assert.match(describe('', new TypeError('boom')), /TypeError: boom/);
+  // a rejection with a value JSON can't hold is still described, not a second error
+  assert.equal(describe('', 10n), '10');
+  const loop = { a: 1 }; loop.self = loop;
+  assert.equal(describe('', loop), '[object Object]');
 }
 console.log('Activity log, problem reports and banner texts passed.');

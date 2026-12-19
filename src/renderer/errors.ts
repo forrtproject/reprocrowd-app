@@ -22,6 +22,19 @@ export function summarise(e: unknown): string {
   return line.length > 160 ? `${line.slice(0, 157)}…` : line;
 }
 
+/** Any thrown value as text; JSON can't hold some (a BigInt, a circular object), and then this must not throw instead. */
+function asText(v: unknown): string {
+  try {
+    return JSON.stringify(v, null, 2) ?? String(v);
+  } catch {
+    try {
+      return String(v);
+    } catch {
+      return Object.prototype.toString.call(v);
+    }
+  }
+}
+
 /** Everything known about the error, for the details and a bug report. */
 export function describe(where: string, e: unknown): string {
   const out = [where ? `While: ${where}` : ""];
@@ -33,10 +46,10 @@ export function describe(where: string, e: unknown): string {
       if (detail && detail !== e.message) out.push(String(detail));
       delete extra.type;
       delete extra.instance;
-      if (Object.keys(extra).length) out.push(JSON.stringify(extra, null, 2));
+      if (Object.keys(extra).length) out.push(asText(extra));
     }
   } else if (e instanceof Error) out.push(e.stack && e.stack.includes(e.message) ? e.stack : `${e.message}\n${e.stack ?? ""}`);
-  else out.push(typeof e === "string" ? e : JSON.stringify(e, null, 2) ?? String(e));
+  else out.push(typeof e === "string" ? e : asText(e));
   return out.filter((x, i) => x || i > 0).join("\n").trim();
 }
 
@@ -73,7 +86,7 @@ function banner(): HTMLElement {
     el.setAttribute("role", "alert");
     const header = document.querySelector("#app > header");
     if (header) header.after(el);
-    else document.querySelector("#app")?.prepend(el) ?? document.body.prepend(el);
+    else (document.querySelector("#app") ?? document.body).prepend(el);
   }
   return el;
 }
@@ -95,7 +108,7 @@ function render() {
     </div>
     <div id="pb-details" class="pb-details" ${open ? "" : "hidden"}>
       <div class="pb-actions">
-        <button type="button" id="pb-report" class="primary" title="Opens a new GitHub issue in your browser, filled in with this error, your app version and the end of the activity log. Nothing is sent until you submit it there.">Report on GitHub…</button>
+        <button type="button" id="pb-report" class="primary" title="Opens a new GitHub issue in your browser, filled in with this error, your app version and the end of the activity log (home folder and common secrets masked). No issue is created until you check it and submit it there.">Report on GitHub…</button>
         <button type="button" id="pb-copy">Copy</button>
         <button type="button" id="pb-reveal" title="The log is kept in the app's data folder, also after the app is closed">Show the log file</button>
         <span class="pb-note muted small"></span>
@@ -122,8 +135,12 @@ function render() {
     pre.scrollTop = pre.scrollHeight;
   });
   q("#pb-copy").addEventListener("click", async () => {
-    await navigator.clipboard.writeText(problems.map((p) => `[${p.at.toISOString()}] ${p.details}`).join("\n\n---\n\n"));
-    note("Copied.");
+    try {
+      await navigator.clipboard.writeText(problems.map((p) => `[${p.at.toISOString()}] ${p.details}`).join("\n\n---\n\n"));
+      note("Copied.");
+    } catch (e) {
+      note(`Couldn't copy: ${(e as Error)?.message ?? e}. Select the text below and copy it instead.`);
+    }
   });
   q("#pb-reveal").addEventListener("click", () => host.revealLog().catch((e) => note(`Couldn't show it: ${(e as Error).message}`)));
   q("#pb-report").addEventListener("click", async () => {

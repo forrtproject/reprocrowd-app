@@ -179,7 +179,8 @@ Master scripts and original code run using your installed R, Python, or Stata ru
 
 When something goes wrong unexpectedly, a banner under the header says so in one line. **Details**
 shows the raw error and the end of the activity log, with **Report on GitHub…** (opens a prefilled
-issue in your browser, home folder and tokens hidden; nothing is sent until you submit it there),
+issue in your browser, with your home folder and common secrets masked; opening it hands the text to GitHub, but no
+issue is created until you check it and submit it there),
 **Copy**, and **Show the log file**. The activity log is `logs/reprocrowd.log` in the app's data
 folder (see below): it keeps app starts and ends, errors, and the backend's output across restarts,
 so an error can be looked into after the app was closed (Help → Show Activity Log). It rolls over to
