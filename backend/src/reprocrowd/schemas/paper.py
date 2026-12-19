@@ -66,6 +66,7 @@ class PaperEvidence(Model):
         }},
     })
 
+    schema_version: Literal["1.0"] = "1.0"
     policy: Literal["reprocrowd-paper-evidence/1"] = "reprocrowd-paper-evidence/1"
     access: Literal["open", "closed"]
     pdf: PublishedPdf | None = None

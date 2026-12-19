@@ -143,6 +143,7 @@ class Attempt(Model):
 
 
 class AttemptsFile(Model):
+    schema_version: Literal["1.0"] = "1.0"
     policy: Literal["reprocrowd-attempts/1"] = POLICY
     recorded_from_start: bool = Field(description="false: the package had code generation or runs before attempts were recorded")
     attempts: list[Attempt] = Field(default_factory=list)

@@ -275,6 +275,12 @@
   "additionalProperties": false,
   "description": "repairs/patch.json (archived): every change made to the authors' files before they ran, as a patch any reader can apply\nto the originals with repairs/apply_patch.py, whether or not the originals are in the ZIP.",
   "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
     "policy": {
       "const": "reprocrowd-repair-patch/1",
       "default": "reprocrowd-repair-patch/1",

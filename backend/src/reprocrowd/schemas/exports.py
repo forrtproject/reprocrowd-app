@@ -194,6 +194,7 @@ class OutputResult(Model):
 class ReproducedOutput(Model):
     """outputs/results.json, written by the reproduction code."""
 
+    schema_version: Literal["1.0"] = "1.0"
     results: list[OutputResult]
 
 
@@ -209,6 +210,7 @@ class InputsList(Model):
     """inputs.json: the input files (also in datapackage.json), in the package database's format. A copy that leaves the
     inputs out lists none: excluded-files.json identifies them."""
 
+    schema_version: Literal["1.0"] = "1.0"
     inputs: list[InputEntry]
 
 
@@ -227,6 +229,7 @@ class ExcludedFiles(Model):
     and notes are not in the copy; their paths and hashes still appear where the reproduction describes how it was made
     (evidence/execution.json, original_code.json, repairs/patch.json, report.html)."""
 
+    schema_version: Literal["1.0"] = "1.0"
     note: str
     files: list[ExcludedFile]
 
@@ -257,6 +260,7 @@ class LicenseMap(Model):
     """licenses.json (written with the archive): which licence applies to which file. Our licence covers only our own
     contribution; third-party articles, data and code keep their original terms."""
 
+    schema_version: Literal["1.0"] = "1.0"
     policy: Literal["reprocrowd-licensing/1"] = Field(description="version of the licence policy")
     rules: dict[str, str] = Field(description="the policy in words, by category")
     paper_license: str | None = Field(default=None, description="the article's licence as reported by OpenAlex; null = unknown")

@@ -407,6 +407,12 @@
   "additionalProperties": false,
   "description": "GET …/comparison, and comparison.json written with the report.",
   "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
     "policy": {
       "anyOf": [
         {

@@ -1206,6 +1206,12 @@
   "additionalProperties": false,
   "description": "jobs/<id>.json",
   "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
     "id": {
       "pattern": "^job-[0-9a-z-]+$",
       "title": "Id",

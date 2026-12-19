@@ -63,6 +63,12 @@
   "additionalProperties": false,
   "description": "excluded-files.json: in a copy of the ZIP that leaves files out, the files of the package it doesn't hold. Their contents\nand notes are not in the copy; their paths and hashes still appear where the reproduction describes how it was made\n(evidence/execution.json, original_code.json, repairs/patch.json, report.html).",
   "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
     "note": {
       "title": "Note",
       "type": "string"
