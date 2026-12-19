@@ -121,6 +121,18 @@ def test_a_damaged_other_track_file_fails_validation():
         with pytest.raises(ValidationError):
             OtherTrack.model_validate({**ok, **bad})
 
+    # the published schema says the same, except that it can't see a repeated kind
+    import json
+    from pathlib import Path
+
+    from jsonschema import Draft202012Validator
+    v = Draft202012Validator(json.loads((Path(__file__).parents[1] / "schemas" / "other-track.schema.json").read_text()))
+    assert v.is_valid(ok)
+    certified_elsewhere = [{"kind": "descriptive", "level": "earned", "line": "x", "machine": True, "certified": "blocked"}]
+    for bad in ({"folder": ".."}, {"folder": "a/b"}, {"track": "recreation"}, {"badges": certified_elsewhere},
+                {"badges": ok["badges"] * 3}):
+        assert not v.is_valid({**ok, **bad}), bad
+
 
 @pytest.mark.parametrize("track_a, expected", [
     (False, "Scope: every selected result was added by hand or imported · 2 of the selected could not be checked · "),

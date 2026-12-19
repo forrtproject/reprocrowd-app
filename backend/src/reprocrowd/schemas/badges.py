@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from .common import Model
 from .original_code import PackageStatus
@@ -15,6 +15,11 @@ BadgeLevel = Literal["earned", "partial", "not_earned", "not_assessed"]
 
 class Badge(Model):
     """One check's badge. The award rules are provisional (see docs/contracts.md); a badge is never a certificate."""
+
+    model_config = ConfigDict(json_schema_extra={  # the validator below, for consumers of the published schema
+        "if": {"required": ["certified"], "properties": {"certified": {"type": "string"}}},
+        "then": {"properties": {"kind": {"const": "computational"}, "machine": {"const": True}}},
+    })
 
     kind: BadgeKind = Field(description="computational: the authors' code reproduces the paper's results; descriptive: the paper describes "
                                         "what the code does (advisory, machine-assessed); recreation: an analysis rebuilt from the paper "
@@ -36,10 +41,17 @@ class OtherTrack(Model):
     """other_track.json: the other track's package of the same paper (from paper.json in the parent folder) and its badges,
     as they stood when this package's report was written. Absent when the package is not in a paper folder with another track."""
 
+    model_config = ConfigDict(json_schema_extra={  # the validators below, as far as JSON Schema can say them (not: repeated kinds)
+        "if": {"properties": {"track": {"const": "recreation"}}},
+        "then": {"properties": {"badges": {"maxItems": 1, "items": {"properties": {"kind": {"const": "recreation"}}}}}},
+        "else": {"properties": {"badges": {"maxItems": 2, "items": {"properties": {"kind": {"enum": ["computational", "descriptive"]}}}}}},
+    })
+
     schema_version: Literal["1"] = "1"
     package_id: str
     track: Literal["original_code", "recreation"]
-    folder: str = Field(pattern=r"^[^/\\]+$", description="its sub-folder in the paper folder (one path component)")
+    folder: str = Field(pattern=r"^[^/\\]+$", json_schema_extra={"not": {"enum": [".", ".."]}},
+                        description="its sub-folder in the paper folder (one path component)")
     taken_at: datetime
     current: bool = Field(description="its recorded result was current then (the checks archiving makes passed)")
     has_report: bool = Field(description="it had a report.html then (the report links to it, except in the ZIP)")

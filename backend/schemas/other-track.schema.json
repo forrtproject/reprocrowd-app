@@ -6,6 +6,16 @@
     "Badge": {
       "additionalProperties": false,
       "description": "One check's badge. The award rules are provisional (see docs/contracts.md); a badge is never a certificate.",
+      "if": {
+        "properties": {
+          "certified": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "certified"
+        ]
+      },
       "properties": {
         "kind": {
           "description": "computational: the authors' code reproduces the paper's results; descriptive: the paper describes what the code does (advisory, machine-assessed); recreation: an analysis rebuilt from the paper reproduces them",
@@ -69,12 +79,46 @@
         "line",
         "machine"
       ],
+      "then": {
+        "properties": {
+          "kind": {
+            "const": "computational"
+          },
+          "machine": {
+            "const": true
+          }
+        }
+      },
       "title": "Badge",
       "type": "object"
     }
   },
   "additionalProperties": false,
   "description": "other_track.json: the other track's package of the same paper (from paper.json in the parent folder) and its badges,\nas they stood when this package's report was written. Absent when the package is not in a paper folder with another track.",
+  "else": {
+    "properties": {
+      "badges": {
+        "items": {
+          "properties": {
+            "kind": {
+              "enum": [
+                "computational",
+                "descriptive"
+              ]
+            }
+          }
+        },
+        "maxItems": 2
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "track": {
+        "const": "recreation"
+      }
+    }
+  },
   "properties": {
     "schema_version": {
       "const": "1",
@@ -96,6 +140,12 @@
     },
     "folder": {
       "description": "its sub-folder in the paper folder (one path component)",
+      "not": {
+        "enum": [
+          ".",
+          ".."
+        ]
+      },
       "pattern": "^[^/\\\\]+$",
       "title": "Folder",
       "type": "string"
@@ -133,5 +183,19 @@
     "has_report",
     "badges"
   ],
+  "then": {
+    "properties": {
+      "badges": {
+        "items": {
+          "properties": {
+            "kind": {
+              "const": "recreation"
+            }
+          }
+        },
+        "maxItems": 1
+      }
+    }
+  },
   "type": "object"
 }
