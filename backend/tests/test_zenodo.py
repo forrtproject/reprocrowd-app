@@ -355,6 +355,11 @@ def test_doi_check_finds_the_paper(client, tmp_path):
     st = client.get(f"/v1/packages/{plain}/paper-sharing").json()
     assert (st["check"]["status"], st["check"]["fulltexts"]) == ("match", [article])
     assert sorted(st["fulltexts"]) == sorted([article, s["name"]])  # the declaration still covers both
+    clear = {"Content-Type": "application/merge-patch+json"}
+    client.patch(f"/v1/packages/{plain}/fulltexts/{s['name']}", json={"document_role": None}, headers=clear)
+    c = client.get(f"/v1/packages/{plain}/paper-sharing").json()["check"]
+    assert (c["status"], c["fulltexts"]) == ("match", [article])  # the marked article comes before an unmarked supplement
+    client.patch(f"/v1/packages/{plain}/fulltexts/{s['name']}", json={"document_role": "supplement"})
     d = client.put(f"/v1/packages/{plain}/paper-sharing", json={"results_permission": True, "version": "version of record"}).json()
     assert d["check"]["fulltexts"] == [article] and set(d["fulltexts"]) == {article, s["name"]}
     # a role changed after declaring changes what the check reads, not the declaration (bound to hashes and the DOI)
