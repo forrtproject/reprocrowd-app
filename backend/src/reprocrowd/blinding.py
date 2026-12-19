@@ -432,8 +432,8 @@ def prepare(pkg: Package, boundary: recreation.Access, prompt: str, *, blind: bo
     if staged:
         status, summary = "unverified", (
             "No OS file mask on this system. The agent worked in a staged copy that held the blinded files and not the "
-            "originals" + (", but a withheld value was found in what it held" if leaks or short else ", and no withheld value "
-                           "was found in it") + ". Without OS isolation it could still have opened the originals elsewhere on "
+            "originals" + (", but a withheld value was found in what it held" if leaks else ", but some short values remain in "
+                           "its text" if short else ", and no withheld value was found in it") + ". Without OS isolation it could still have opened the originals elsewhere on "
             "this computer, so the attempt is not called blinded.")
     elif not mask:
         status, summary = "unverified", ("No OS file mask on this system: the agent got the blinded files, but could have opened "

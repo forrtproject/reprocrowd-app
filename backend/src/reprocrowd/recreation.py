@@ -177,7 +177,7 @@ def access(pkg: Package) -> Access:
     root = pkg.root.resolve()
     folder = root / "inputs"
     hidden = [folder, *(root / name for name in _PRIVATE)]
-    if any(p.is_symlink() or (p.exists() and not p.is_dir()) for p in hidden):
+    if any(p.is_symlink() or os.path.isjunction(p) or (p.exists() and not p.is_dir()) for p in hidden):
         raise conflict("package_invalid", "Recreation requires ordinary input and package bookkeeping directories.")
     allowed = []
     for r in m.by_kind("input"):
@@ -187,7 +187,7 @@ def access(pkg: Package) -> Access:
         if selected(pkg, r):
             allowed.append(p)
     for p in folder.rglob("*"):
-        if p.is_symlink() or (p.is_file() and p.stat().st_nlink != 1):
+        if p.is_symlink() or os.path.isjunction(p) or (p.is_file() and p.stat().st_nlink != 1):
             raise conflict("package_invalid", "Recreation cannot use linked inputs. Import a regular copy instead.")
     # The other folders of a paper folder (Track A's holds the authors' code), registered or not.
     siblings = _paper_siblings(root)

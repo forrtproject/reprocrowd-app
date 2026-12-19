@@ -24,33 +24,60 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .errors import conflict
-from .package import Package, Registry, atomic_write
+from .package import Package, Registry
 
 log = logging.getLogger(__name__)
 
 PREFIX = "reprocrowd-stage-"
 #: Never staged: bookkeeping, history, archives, and the manifest (it records where inputs came from on this computer).
 NEVER = (".git", "archive", "jobs", "llm-calls", ".reprocrowd", "datapackage.json")
-#: The most a step may copy back in one file.
+#: The most a step may copy back: per file, in all, and how many files.
 MAX_FILE_BYTES = 200 * 1024**2
-_WINDOWS_NAME = re.compile(r"^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$", re.I)
+MAX_TOTAL_BYTES = 2 * 1024**3
+MAX_FILES = 20_000
+_WINDOWS_NAME = re.compile(r"^(con|prn|aux|nul|com\d|lpt\d|conin\$|conout\$)\s*(\..*)?$", re.I)
+_BAD_CHARS = set('\\<>"|?*:') | {chr(c) for c in range(32)} | {"\x7f", "\x85", "\u2028", "\u2029"}
+#: Reparse points that stand for another path (symbolic links, junctions, mount points, WSL links) and app execution
+#: aliases. Others (OneDrive placeholders, compressed or deduplicated files) are ordinary files and folders.
+_NAME_SURROGATE = 0x20000000
+_APPEXECLINK = 0x8000001B
 
 
 class StagingRefused(Exception):
     """What a step left in its staged folder that may not come back; nothing was copied."""
 
     def __init__(self, problems: list[str]):
-        super().__init__("; ".join(problems))
+        super().__init__("; ".join(problems[:20]) + (f"; and {len(problems) - 20} more" if len(problems) > 20 else ""))
         self.problems = problems
 
 
 @dataclass
 class Stage:
     root: Path
-    #: path → sha256 of the project's file when it was staged (None: the project had no such file)
+    #: path → sha256 of the project's file when it was staged (None or absent: the project had no such file)
     basis: dict[str, str | None] = field(default_factory=dict)
     #: path → sha256 of the staged copy, to see what the step changed
     staged: dict[str, str] = field(default_factory=dict)
+
+    def key(self, rel: str) -> str:
+        """Windows and macOS compare names without case: so does the basis."""
+        return os.path.normcase(rel)
+
+
+def _is_link(path: Path, st: os.stat_result) -> bool:
+    """A symbolic link, or (Windows) a junction, mount point or other reparse point that names another path."""
+    tag = getattr(st, "st_reparse_tag", 0)
+    return stat.S_ISLNK(st.st_mode) or os.path.isjunction(path) or bool(tag & _NAME_SURROGATE) or tag == _APPEXECLINK
+
+
+def _copy_hashed(source: Path, target: Path) -> str:
+    """Copy bytes (never a link) and hash them in one pass."""
+    h = hashlib.sha256()
+    with source.open("rb") as src, target.open("wb") as dst:
+        for chunk in iter(lambda: src.read(1 << 20), b""):
+            h.update(chunk)
+            dst.write(chunk)
+    return h.hexdigest()
 
 
 def _sha(path: Path) -> str:
@@ -61,142 +88,250 @@ def _sha(path: Path) -> str:
     return h.hexdigest()
 
 
-def _is_link(path: Path, st: os.stat_result) -> bool:
-    """A symbolic link, or (Windows) a junction or any other reparse point."""
-    return stat.S_ISLNK(st.st_mode) or os.path.isjunction(path) or bool(getattr(st, "st_reparse_tag", 0))
+def _outside_projects(root: Path, pkg: Package) -> None:
+    from .recreation import _paper_siblings  # recreation imports this module's callers
 
-
-def _outside_projects(root: Path) -> None:
-    for place in (p.root.resolve() for p in Registry().list()):
+    own = pkg.root.resolve()
+    places = [p.root.resolve() for p in Registry().list()] + [own, *_paper_siblings(own)]
+    for place in places:
         if root.is_relative_to(place) or place.is_relative_to(root):
             raise conflict("isolation_unavailable", "The temporary folder for a staged workspace is inside a project folder. "
                            "Set TMP (TEMP on Windows) to a folder outside your projects.")
 
 
-def prepare(pkg: Package, hidden: Iterable[Path], allowed: Iterable[Path], *, skip: Iterable[str] = ()) -> Stage:
+def _plain_path(path: Path, root_dir: Path) -> bool:
+    """Every folder between root_dir and path (and path itself) is a plain folder or file, not a link."""
+    p = path
+    while True:
+        try:
+            st = p.lstat()
+        except FileNotFoundError:
+            return False
+        if _is_link(p, st) or (p != path and not stat.S_ISDIR(st.st_mode)):
+            return False
+        if p == root_dir:
+            return True
+        if p.parent == p:
+            return False
+        p = p.parent
+
+
+def prepare(pkg: Package, hidden: Iterable[Path], allowed: Iterable[Path], *, skip: Iterable[str] = (),
+            track: bool = True) -> Stage:
     """Copy what the step may see into a new folder outside every project. ``hidden``: absolute paths left out (with all
     they contain); ``allowed``: files copied even inside hidden paths (selected inputs, blinded copies); ``skip``: more
-    package-relative paths left out for this step (an analysis run starts without old outputs)."""
+    package-relative paths left out of the copy for this step (an analysis run starts without old outputs), whose current
+    files are still recorded so the step may replace them; ``track``: record hashes (needed only for copy_back)."""
     root_dir = pkg.root.resolve()
-    hidden = [Path(p).resolve() for p in hidden]
-    never = [root_dir / n for n in NEVER] + [root_dir / s for s in skip]
+    norm = os.path.normcase
+    hidden_keys = {norm(str(Path(p).resolve())) for p in hidden}
+    never_keys = {norm(str(root_dir / n)) for n in NEVER}
+    skip_keys = {norm(str(root_dir / s)) for s in skip}
     stage = Stage(Path(tempfile.mkdtemp(prefix=PREFIX)).resolve())
     try:
-        _outside_projects(stage.root)
+        _outside_projects(stage.root, pkg)
         with pkg.locked():
             for folder, dirs, names in os.walk(root_dir, followlinks=False):
                 base = Path(folder)
-                keep = []
+                kept = []
                 for name in dirs:
                     p = base / name
-                    if not (_is_link(p, p.lstat()) or p in hidden or p in never):
-                        keep.append(name)
-                dirs[:] = keep
+                    key = norm(str(p))
+                    if key in skip_keys and track:
+                        _record_skipped(stage, root_dir, p)
+                    if not (_is_link(p, p.lstat()) or key in hidden_keys or key in never_keys or key in skip_keys):
+                        kept.append(name)
+                dirs[:] = kept
                 for name in names:
                     p = base / name
                     st = p.lstat()
-                    if p in hidden or p in never or _is_link(p, st) or not stat.S_ISREG(st.st_mode):
+                    key = norm(str(p))
+                    if key in skip_keys and track and stat.S_ISREG(st.st_mode) and not _is_link(p, st):
+                        stage.basis[stage.key(p.relative_to(root_dir).as_posix())] = _sha(p)
+                    if key in hidden_keys or key in never_keys or key in skip_keys or _is_link(p, st) or not stat.S_ISREG(st.st_mode):
                         continue
-                    _copy_in(stage, root_dir, p)
+                    _copy_in(stage, root_dir, p, track)
             for p in allowed:
                 p = Path(p)
                 st = p.lstat()
-                if _is_link(p, st) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or not p.resolve().is_relative_to(root_dir):
+                if (_is_link(p, st) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or not _plain_path(p, root_dir)):
                     raise conflict("package_invalid", "Track B can only stage regular files inside the project.")
-                _copy_in(stage, root_dir, p)
+                _copy_in(stage, root_dir, p, track)
     except BaseException:
         cleanup(stage)
         raise
     return stage
 
 
-def _copy_in(stage: Stage, root_dir: Path, source: Path) -> None:
+def _record_skipped(stage: Stage, root_dir: Path, folder: Path) -> None:
+    for sub, dirs, names in os.walk(folder, followlinks=False):
+        base = Path(sub)
+        dirs[:] = [d for d in dirs if not _is_link(base / d, (base / d).lstat())]
+        for name in names:
+            p = base / name
+            st = p.lstat()
+            if stat.S_ISREG(st.st_mode) and not _is_link(p, st):
+                stage.basis[stage.key(p.relative_to(root_dir).as_posix())] = _sha(p)
+
+
+def _copy_in(stage: Stage, root_dir: Path, source: Path, track: bool) -> None:
     rel = source.resolve().relative_to(root_dir).as_posix()
     target = stage.root / rel
     target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(source, target)  # a copy, never a link: the step can't reach the original through it
-    stage.basis[rel] = stage.staged[rel] = _sha(target)
+    if track:
+        digest = _copy_hashed(source, target)  # a copy, never a link: the step can't reach the original through it
+        stage.basis[stage.key(rel)] = stage.staged[stage.key(rel)] = digest
+    else:
+        shutil.copyfile(source, target)
+
+
+def rebase(stage: Stage, pkg: Package, prefix: str) -> None:
+    """After the project's files under ``prefix`` changed on purpose (run 1's outputs cleared before run 2), take their
+    current state as the basis, and forget the staged copies there."""
+    root_dir = pkg.root.resolve()
+    start = stage.key(prefix.rstrip("/") + "/")
+    for k in [k for k in stage.basis if k.startswith(start)]:
+        del stage.basis[k]
+    for k in [k for k in stage.staged if k.startswith(start)]:
+        del stage.staged[k]
+    if (root_dir / prefix).is_dir() and _plain_path(root_dir / prefix, root_dir):
+        _record_skipped(stage, root_dir, root_dir / prefix)
 
 
 def _bad_name(rel: str) -> str | None:
     for part in rel.split("/"):
-        if ":" in part or part != part.rstrip(". ") or _WINDOWS_NAME.match(part) or any(ord(c) < 32 for c in part):
+        if any(c in _BAD_CHARS for c in part) or part != part.rstrip(". ") or _WINDOWS_NAME.match(part):
             return f"{rel}: a name Windows would read differently"
     return None
 
 
-def copy_back(stage: Stage, pkg: Package, may_change: Callable[[str], bool]) -> list[str]:
-    """Bring back what the step created or changed and ``may_change`` allows. Everything is checked before anything is
-    written: a link or special file, a disallowed path, an oversized file, or a project file that changed since it was
-    staged refuses the whole copy (StagingRefused), so no project file is touched. Deleted files are not propagated."""
+def copy_back(stage: Stage, pkg: Package, may_change: Callable[[str], bool], *, only: str | None = None) -> list[str]:
+    """Bring back what the step created or changed and ``may_change`` allows (``only``: look under this folder alone; the
+    rest of the staged copy is scratch and discarded). Everything is checked, and copied next to its target, before any
+    project file is replaced: a link or special file, a disallowed path, too much data, or a project file that changed
+    since it was staged refuses the whole copy (StagingRefused), and no project file is touched. Deletions are not
+    propagated."""
     root_dir = pkg.root.resolve()
-    changed: list[tuple[str, Path, str]] = []
+    start = stage.root / only if only else stage.root
+    changed: list[tuple[str, Path, str, int]] = []
     problems: list[str] = []
+    total = count = 0
 
     def fail(error: OSError) -> None:
         raise error
 
     try:
-        for folder, dirs, names in os.walk(stage.root, followlinks=False, onerror=fail):
-            base = Path(folder)
-            for name in [*dirs, *names]:
-                p = base / name
-                st = p.lstat()
-                rel = p.relative_to(stage.root).as_posix()
-                if _is_link(p, st):
-                    problems.append(f"{rel}: a link")
-                elif name in names and not stat.S_ISREG(st.st_mode):
-                    problems.append(f"{rel}: not a regular file")
-            dirs[:] = [d for d in dirs if not _is_link(base / d, (base / d).lstat())]
-            for name in names:
-                p = base / name
-                st = p.lstat()
-                if _is_link(p, st) or not stat.S_ISREG(st.st_mode):
-                    continue
-                rel = p.relative_to(stage.root).as_posix()
-                digest = _sha(p)
-                if stage.staged.get(rel) == digest:
-                    continue
-                if (why := _bad_name(rel)) or not may_change(rel):
-                    problems.append(why or f"{rel}: this step may not change it")
-                    continue
-                if st.st_size > MAX_FILE_BYTES:
-                    problems.append(f"{rel}: larger than {MAX_FILE_BYTES // 1024**2} MiB")
-                    continue
-                changed.append((rel, p, digest))
+        if start.exists() or start.is_symlink():
+            if _is_link(start, start.lstat()) or not start.is_dir():
+                problems.append(f"{only}: not a plain folder")
+            else:
+                for folder, dirs, names in os.walk(start, followlinks=False, onerror=fail):
+                    base = Path(folder)
+                    kept = []
+                    for name in dirs:
+                        p = base / name
+                        if _is_link(p, p.lstat()):
+                            problems.append(f"{p.relative_to(stage.root).as_posix()}: a link")
+                        else:
+                            kept.append(name)
+                    dirs[:] = kept
+                    for name in names:
+                        p = base / name
+                        st = p.lstat()
+                        rel = p.relative_to(stage.root).as_posix()
+                        count += 1
+                        if count > MAX_FILES:
+                            problems.append(f"more than {MAX_FILES} files")
+                            raise StopIteration
+                        if _is_link(p, st) or st.st_nlink != 1:
+                            problems.append(f"{rel}: a link")
+                            continue
+                        if not stat.S_ISREG(st.st_mode):
+                            problems.append(f"{rel}: not a regular file")
+                            continue
+                        if st.st_size > MAX_FILE_BYTES:
+                            problems.append(f"{rel}: larger than {MAX_FILE_BYTES // 1024**2} MiB")
+                            continue
+                        digest = _sha(p)
+                        if stage.staged.get(stage.key(rel)) == digest:
+                            continue
+                        if (why := _bad_name(rel)) or not may_change(rel):
+                            problems.append(why or f"{rel}: this step may not change it")
+                            continue
+                        total += st.st_size
+                        changed.append((rel, p, digest, st.st_size))
+                if total > MAX_TOTAL_BYTES:
+                    problems.append(f"more than {MAX_TOTAL_BYTES // 1024**3} GiB in all")
+    except StopIteration:
+        pass
     except OSError as e:
         problems.append(f"the staged folder could not be read: {e}")
+    temps: list[tuple[Path, Path]] = []
     with pkg.locked():
-        for rel, _, _ in changed:
-            target = root_dir / rel
-            if not target.resolve().is_relative_to(root_dir) or any(_is_link(q, q.lstat()) for q in _ancestors(target, root_dir)):
-                problems.append(f"{rel}: outside the project")
-                continue
-            current = _sha(target) if target.is_file() else None
-            if target.exists() and not target.is_file():
-                problems.append(f"{rel}: not a regular file in the project")
-            elif current != stage.basis.get(rel):
-                problems.append(f"{rel}: changed in the project while the step ran")
-        if problems:
-            raise StagingRefused(problems)
-        for rel, p, _ in changed:
-            atomic_write(root_dir / rel, p.read_bytes())
-    return [rel for rel, _, _ in changed]
+        try:
+            if not problems:
+                for rel, _, _, _ in changed:
+                    target = root_dir / rel
+                    parent = target.parent
+                    while not parent.exists() and not parent.is_symlink() and parent != root_dir:
+                        parent = parent.parent
+                    if not _plain_path(parent, root_dir) or not target.resolve().is_relative_to(root_dir):
+                        problems.append(f"{rel}: outside the project, or under a link or a file")
+                        continue
+                    try:
+                        st = target.lstat()
+                    except FileNotFoundError:
+                        st = None
+                    if st is not None and (_is_link(target, st) or not stat.S_ISREG(st.st_mode)):
+                        problems.append(f"{rel}: not a regular file in the project")
+                    elif (_sha(target) if st is not None else None) != stage.basis.get(stage.key(rel)):
+                        problems.append(f"{rel}: changed in the project while the step ran")
+            if not problems:
+                for rel, p, digest, _ in changed:  # copies beside their targets first, checked against what was checked
+                    target = root_dir / rel
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.")
+                    os.close(fd)
+                    temps.append((Path(tmp), target))
+                    if _copy_hashed(p, Path(tmp)) != digest:
+                        problems.append(f"{rel}: changed while it was being copied")
+                        break
+            if problems:
+                raise StagingRefused(problems)
+            for tmp, target in temps:
+                os.replace(tmp, target)
+            temps.clear()
+        except OSError as e:
+            raise StagingRefused([*problems, f"copying into the project failed: {e}"]) from e
+        finally:
+            for tmp, _ in temps:
+                tmp.unlink(missing_ok=True)
+    for rel, _, digest, _ in changed:
+        stage.basis[stage.key(rel)] = stage.staged[stage.key(rel)] = digest
+    return [rel for rel, _, _, _ in changed]
 
 
-def _ancestors(target: Path, root_dir: Path) -> list[Path]:
-    out, p = [], target
-    while p != root_dir and p.parent != p:
-        if p.exists() or p.is_symlink():
-            out.append(p)
-        p = p.parent
-    return out
+def _writable(func, path, *_):
+    """Windows can't remove a read-only file: make it writable and try again."""
+    try:
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+        func(path)
+    except OSError:
+        pass
+
+
+def _remove(root: Path) -> None:
+    shutil.rmtree(root, onexc=_writable)
 
 
 def cleanup(stage: Stage) -> None:
-    """Remove the staged folder. A child that still holds a file (Windows) gets a few seconds; then it is left and logged."""
+    """Remove the staged folder. A child that still holds a file (Windows) gets a few seconds; then it is left and logged
+    (the next service start sweeps it)."""
     for _ in range(20):
-        shutil.rmtree(stage.root, ignore_errors=True)
+        try:
+            _remove(stage.root)
+        except OSError:
+            pass
         if not stage.root.exists():
             return
         time.sleep(0.25)
@@ -209,6 +344,6 @@ def sweep(older_than_s: float = 24 * 3600) -> None:
     for p in Path(tempfile.gettempdir()).glob(f"{PREFIX}*"):
         try:
             if p.is_dir() and not p.is_symlink() and now - p.stat().st_mtime > older_than_s:
-                shutil.rmtree(p, ignore_errors=True)
+                _remove(p)
         except OSError:
             pass

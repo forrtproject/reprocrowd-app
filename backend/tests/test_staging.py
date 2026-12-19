@@ -139,3 +139,68 @@ def test_sweep_removes_only_old_leftovers(tmp_path, monkeypatch):
     os.utime(old, (time.time() - 2 * 86400,) * 2)
     staging.sweep()
     assert not old.exists() and new.exists()
+
+
+def test_a_second_run_replaces_its_own_outputs_and_scratch_files_stay_behind(client, pkg, monkeypatch):
+    """A figure or table from the last run is the run's own output: the next run (one or two repeats) may replace it.
+    Files a script writes beside outputs/ (Rplots.pdf, caches) are scratch, discarded with the staged folder."""
+    package = _package(client, pkg)
+    root = package.root.resolve()
+    url = f"/v1/packages/{pkg}"
+    assert client.put(url + "/script", json={"template": "python", "on_modified": "overwrite"}).is_success
+    (root / "analysis.py").write_text(
+        "from pathlib import Path\nimport json, time\nPath('outputs/figures').mkdir(parents=True, exist_ok=True)\n"
+        "Path('outputs/figures/extra.txt').write_text('figure')\nPath('Rplots.pdf').write_text('scratch')\n"
+        "Path('outputs/results.json').write_text(json.dumps({'results': [{'id': 'T001', 'value': 2.31}]}))\n")
+    unconfined(monkeypatch)
+    for runs in (1, 1, 2):
+        job = wait(client, pkg, client.post(url + "/jobs", json={"type": "run", "runs": runs}).json()["id"], timeout=60)
+        assert job["status"] == "succeeded" and job["request"]["code_context"] == "staged", (root / job["stdout"]).read_text()
+        assert (root / "outputs/figures/extra.txt").read_text() == "figure" and not (root / "Rplots.pdf").exists()
+    assert staged_dirs() == []
+
+
+def test_a_file_where_a_folder_is_written_refuses_without_writing_anything(client, pkg):
+    package = _package(client, pkg)
+    root = package.root.resolve()
+    (root / "notes").write_text("a file")
+    (root / "analysis.R").write_text("before")
+    stage = staging.prepare(package, [root / "inputs"], [])
+    try:
+        (stage.root / "analysis.R").write_text("after")
+        (stage.root / "notes").unlink()
+        (stage.root / "notes").mkdir()
+        (stage.root / "notes/new.R").write_text("x")
+        with pytest.raises(staging.StagingRefused):
+            staging.copy_back(stage, package, lambda rel: True)
+        assert (root / "analysis.R").read_text() == "before" and (root / "notes").read_text() == "a file"
+    finally:
+        staging.cleanup(stage)
+
+
+def test_a_hard_link_in_the_staged_folder_is_refused(client, pkg, tmp_path):
+    package = _package(client, pkg)
+    stage = staging.prepare(package, [package.root / "inputs"], [])
+    try:
+        outside = tmp_path / "outside.txt"
+        outside.write_text("host")
+        try:
+            os.link(outside, stage.root / "linked.txt")
+        except OSError as e:
+            pytest.skip(str(e))
+        with pytest.raises(staging.StagingRefused, match="a link"):
+            staging.copy_back(stage, package, lambda rel: True)
+    finally:
+        staging.cleanup(stage)
+
+
+def test_only_reparse_points_that_name_another_path_count_as_links(tmp_path):
+    """OneDrive placeholders, compressed and deduplicated files are ordinary files; junctions and symlinks are not."""
+    from types import SimpleNamespace
+
+    p = tmp_path / "f"
+    p.write_text("x")
+    regular = os.lstat(p).st_mode
+    for tag, link in ((0, False), (0x9000601A, False), (0x80000017, False), (0x80000013, False),   # cloud, WOF, dedup
+                      (0xA0000003, True), (0xA000000C, True), (0x8000001B, True)):               # junction, symlink, app alias
+        assert staging._is_link(p, SimpleNamespace(st_mode=regular, st_reparse_tag=tag)) is link, hex(tag)

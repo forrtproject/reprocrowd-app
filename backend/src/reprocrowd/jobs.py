@@ -153,6 +153,12 @@ def start(pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str,
     job = Job(id=jid, type=type, status="running", profile=profile, argv=argv, request=request, created_at=datetime.now(timezone.utc),  # full precision: orders jobs
               stdout=f"jobs/{jid}/stdout.log", stderr=f"jobs/{jid}/stderr.log", events_format=events_format)
     with _guard:
+        busy = any(k.startswith(f"{pkg.root}::") for k in _procs)
+    if busy:  # cleaned up outside the guard: removing a staged copy can take seconds on Windows
+        if cleanup is not None:
+            cleanup()
+        raise conflict("job_running", "another job is running in this package")
+    with _guard:
         if any(k.startswith(f"{pkg.root}::") for k in _procs):
             if cleanup is not None:
                 cleanup()

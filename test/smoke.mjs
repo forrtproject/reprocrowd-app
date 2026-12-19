@@ -122,6 +122,7 @@ try {
   fs.writeFileSync(path.join(folder, "analysis.py"), `import json, os
 os.makedirs("outputs", exist_ok=True)
 json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": "Yes"}, {"id": "T003", "table": [["A", 512.38]]}]}, open("outputs/results.json", "w"))
+open("outputs/summary.txt", "w").write("an extra output, kept between runs")
 print("analysis ran")
 `);
   const job = (await P("/jobs", "POST", { type: "run" })).data;
@@ -178,6 +179,8 @@ print("analysis ran")
   assert.ok(process.platform !== "win32" || !isolation.available, "Windows never reports an OS sandbox");
   assert.ok(process.platform !== "darwin" || isolation.available, `macOS has its OS sandbox: ${JSON.stringify(isolation)}`);
   console.log(`  OS sandbox: ${isolation.available ? isolation.backend : "none (staged workspace)"}`);
+  const stagedBefore = new Set(fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith("reprocrowd-stage-")));
+  // A second run replaces outputs/summary.txt from the first one: allowed, it is the run's own output.
   const again = await win.evaluate(async () => window.reprocrowd.call("pkg", ["POST", "/jobs", { type: "run" }]));
   assert.equal(again.err, undefined, `the run job beside other projects: ${JSON.stringify(again)}`);
   let k;
@@ -188,7 +191,7 @@ print("analysis ran")
   }
   assert.equal(k.status, "succeeded", `the run job beside other projects: ${JSON.stringify(k, null, 2)}`);
   assert.equal(k.request.code_context, isolation.available ? isolation.backend : "staged", `how the run was isolated: ${JSON.stringify(k.request)}`);
-  const left = fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith("reprocrowd-stage-"));
+  const left = fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith("reprocrowd-stage-") && !stagedBefore.has(name));
   assert.deepEqual(left, [], "the staged workspace was removed");
   const results = JSON.parse(fs.readFileSync(path.join(folder, "outputs", "results.json"), "utf8"));
   assert.equal(results.results.length, 3, "the run's outputs came back into the project");

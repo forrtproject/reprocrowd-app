@@ -420,7 +420,7 @@
           "title": "File Mask"
         },
         "withheld_files": {
-          "description": "package paths the OS mask hid from the agent",
+          "description": "package paths the OS mask hid from the agent, or (file_mask staged) left out of its staged copy, where they stayed readable elsewhere on the computer",
           "items": {
             "type": "string"
           },

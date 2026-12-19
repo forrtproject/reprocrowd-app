@@ -137,7 +137,8 @@ def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, templ
     if cwd is None:
         boundary = recreation.access(pkg)
         if boundary.backend == "staged":
-            stage = staging.prepare(pkg, boundary.hidden, boundary.allowed)
+            command(profile_name, read_files=read_files, schema=schema, model=model)  # an unusable profile fails before staging
+            stage = staging.prepare(pkg, boundary.hidden, boundary.allowed, track=False)  # nothing comes back: no hashes
             try:
                 return _run(pkg, task, prompt, profile_name=profile_name, template=template, instructions=instructions,
                             read_files=read_files, schema=schema, model=model, cwd=stage.root, cancel=cancel, workspace="staged")

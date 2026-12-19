@@ -31,9 +31,9 @@ attempts_file (AttemptsFile), attempts_blinding (the first attempt's weakest age
 </div>
 {% endfor %}
 {% if blind %}<details><summary>What the first attempt's coding agent could not see</summary>
-<p class="prose">{{ blind.summary }}{% if blind.file_mask %} File mask: <code>{{ blind.file_mask }}</code>.{% endif %}</p>
+<p class="prose">{{ blind.summary }}{% if blind.file_mask == "staged" %} Workspace: a staged copy, without an OS file mask.{% elif blind.file_mask %} File mask: <code>{{ blind.file_mask }}</code>.{% endif %}</p>
 <ul>
-{% if blind.withheld_files %}<li>Files hidden by the OS: <code>{{ blind.withheld_files|join(", ") }}</code></li>{% endif %}
+{% if blind.withheld_files %}<li>{% if blind.file_mask == "staged" %}Files left out of the staged copy (still readable elsewhere on this computer){% else %}Files hidden by the OS{% endif %}: <code>{{ blind.withheld_files|join(", ") }}</code></li>{% endif %}
 {% if blind.withheld_fields %}<li>Left out of the targets: {{ blind.withheld_fields|join("; ") }}</li>{% endif %}
 {% if blind.withheld_sections %}<li>Sections left out because they report results: {{ blind.withheld_sections|length }}</li>{% endif %}
 {% if blind.withheld_passages %}<li>Passages left out because a target cites them: {{ blind.withheld_passages|length }}</li>{% endif %}

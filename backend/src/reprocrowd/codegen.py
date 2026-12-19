@@ -85,7 +85,7 @@ _AGENT_PROTECTED = {"inputs", "jobs", "llm-calls", "archive", ".git", ".reprocro
 def agent_may_change(pkg: Package):
     """Paths the coding agent's staged changes may update: anything but the study inputs, bookkeeping, and the files that
     hold expected values or the article (blinding.SENSITIVE and their kind). Compared case-insensitively, as on Windows."""
-    protected = {n.lower() for n in (*_AGENT_PROTECTED, *blinding.SENSITIVE)}
+    protected = {n.lower() for n in (*_AGENT_PROTECTED, *blinding.SENSITIVE)} - {"readme.md"}  # the agent may document its code
     protected |= {p.name.lower() for p in blinding.sensitive_paths(pkg)}
     return lambda rel: rel.split("/")[0].lower() not in protected
 
@@ -113,8 +113,13 @@ def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: 
         git_note = "git not found: changes are not committed"
     # No OS mask: the agent works in a staged copy outside the project, and only what it may change comes back.
     stage = staging.prepare(pkg, boundary.hidden, boundary.allowed) if boundary.backend == "staged" else None
-    if record is not None:  # after the setup that can fail; a job that then fails to start is closed below
-        attempts.record_agent_start(pkg, jid, allow_exec=allow_exec, blinding=record)
+    try:
+        if record is not None:  # after the setup that can fail; a job that then fails to start is closed below
+            attempts.record_agent_start(pkg, jid, allow_exec=allow_exec, blinding=record)
+    except BaseException:
+        if stage is not None:
+            staging.cleanup(stage)
+        raise
 
     def finish(job: Job) -> CodegenResult:
         if job.status == "succeeded":
@@ -136,13 +141,13 @@ def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: 
             changed = gitrepo.changed_files(pkg, before, after)
         return CodegenResult(commit_before=before, commit_after=after, changed_files=changed, todo=todo_status(pkg, tpl), git_note=git_note)
 
-    request = {"profile": name, "model": resolve_model(name, prof, model), "effort": resolve_effort(name, prof), "allow_exec": allow_exec, "instructions": instructions,
-               "template": tpl.id, "tools": tools, "env": env,
-               # What restricted this run: "none" when execution was allowed, whatever the profile could have enforced.
-               "exec_restriction": "none" if allow_exec else exec_restriction(prof, tools),
-               "code_context": boundary.backend, "blind": record.status if record else None,
-               "code_files_on_disk": [r.path for r in pkg.load().by_kind("input") if recreation.author_code(r) and pkg.path(r.path).exists()]}
     try:
+        request = {"profile": name, "model": resolve_model(name, prof, model), "effort": resolve_effort(name, prof), "allow_exec": allow_exec, "instructions": instructions,
+                   "template": tpl.id, "tools": tools, "env": env,
+                   # What restricted this run: "none" when execution was allowed, whatever the profile could have enforced.
+                   "exec_restriction": "none" if allow_exec else exec_restriction(prof, tools),
+                   "code_context": boundary.backend, "blind": record.status if record else None,
+                   "code_files_on_disk": [r.path for r in pkg.load().by_kind("input") if recreation.author_code(r) and pkg.path(r.path).exists()]}
         return jobs.start(pkg, jid=jid, type="codegen", argv=argv, stdin=cli_stdin(prompt, prof.events), timeout_s=prof.timeout_s,
                           events_format=prof.events, profile=name, request=request, exec_argv=boundary.wrap(argv), finish=finish, env=env,
                           env_pass=prof.env_pass, cwd=stage.root if stage else None,
