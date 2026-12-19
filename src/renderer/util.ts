@@ -1,6 +1,6 @@
 // Small DOM and formatting helpers shared by the views and dialogs.
 import { ApiError, isBackendDown, RESTRICTION_LABELS, type PilotRecord } from "./api";
-import type { PackageTrack, PromptPreview } from "./types";
+import type { ModelVetting, PackageTrack, PromptPreview } from "./types";
 
 export const $ = <T extends HTMLElement = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector<T>(sel)!;
 export const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -8,6 +8,11 @@ export const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => ({
 export function modelLabel(requested: string, used?: string | null): string {
   if (!used) return requested ? `requested ${requested}` : "CLI default (model unknown)";
   return used === requested ? used : `${used} (requested ${requested || "CLI default"})`;
+}
+/** Whether the model was on the vetted-model list that applied when the record was made. */
+export function vettingLabel(v?: ModelVetting | null): string {
+  if (!v) return "not checked against the vetted-model list";
+  return v.vetted ? `vetted model (list ${v.list_version})` : `not on the vetted-model list (${v.list_version})`;
 }
 export const trackBadge = (track: PackageTrack | null) => track === "original_code"
   ? `<span class="badge track-badge original-track">original code</span>`

@@ -5,7 +5,7 @@
 import { ApiError, cliModel, DepositPreview, profileModelOption, host, LlmModel, LlmModels, modelCompatible, PilotAccount, PilotPreview, PilotRecord, pkg, ZenodoAccount, ZenodoRecord } from "../api";
 import { settingsDialog } from "../settings";
 import type { ArchiveInfo, DescriptiveBudgets, DescriptiveRequest, DescriptiveView, GithubPilot, InterpretationPrompt, InterpretationView, Job, LlmProfile, OverallAssessment, PackageSummary, PackageVerdict, PromptPreview, ProvisionalVerdict, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
-import { choose, confirmDialog, dataUrl, esc, modal, modelLabel, orcidProblem, pilotLabel, showError, showPrompt, sizeText, when } from "../util";
+import { choose, confirmDialog, dataUrl, esc, modal, modelLabel, orcidProblem, pilotLabel, showError, showPrompt, sizeText, vettingLabel, when } from "../util";
 import { claimCountsHtml, claimsRest, machineCaveat, provenanceLabel, verdictBadge, verdictLabel } from "./original-code";
 import { PaperSharingPanel } from "./paper-sharing";
 import { packageImage, STATUS_LABEL, tableCellsText } from "./run";
@@ -341,7 +341,7 @@ export class ReportStep implements Step {
       ${it && !view?.stale ? `<div class="original-note">
         <span class="badge ${it.overall_assessment === "conclusions_supported" ? "ok-badge" : "warn-badge"}">${esc(OVERALL_LABEL[it.overall_assessment] ?? it.overall_assessment)}</span>
         <p>${esc(it.executive_summary)}</p>
-        <p class="small muted">${esc(counts)} · Profile <code>${esc(it.provenance.profile)}</code> · ${esc(modelLabel(it.provenance.model, it.provenance.model_used))} · ${esc(when(it.provenance.generated_at))}</p>
+        <p class="small muted">${esc(counts)} · Profile <code>${esc(it.provenance.profile)}</code> · ${esc(modelLabel(it.provenance.model, it.provenance.model_used))} · ${esc(vettingLabel(it.provenance.vetting))} · ${esc(when(it.provenance.generated_at))}</p>
       </div>` : ""}
       <div class="actions">
         <button id="rp-interp-run" ${view?.stale ? `class="primary" ` : ""}${disabled}>${busy ? "Generating…" : it ? "Regenerate interpretation…" : "Generate interpretive assessment…"}</button>
@@ -398,7 +398,7 @@ export class ReportStep implements Step {
         </p>
         <p>${esc(d.summary)}</p>
         ${d.code_only.length ? `<p class="small muted">Additional observations from the scripts (${d.code_only.length}) are listed separately and do not affect the assessment of reported analyses.</p>` : ""}
-        <p class="small muted">${esc(counts)} · code quotes ${esc(d.basis.code_quotes)} · Profile <code>${esc(d.provenance.profile)}</code> · ${esc(modelLabel(d.provenance.model, d.provenance.model_used))} · ${esc(when(d.provenance.generated_at))}</p>
+        <p class="small muted">${esc(counts)} · code quotes ${esc(d.basis.code_quotes)} · Profile <code>${esc(d.provenance.profile)}</code> · ${esc(modelLabel(d.provenance.model, d.provenance.model_used))} · ${esc(vettingLabel(d.provenance.vetting))} · ${esc(when(d.provenance.generated_at))}</p>
       </div>` : ""}
       <div class="actions">
         <button id="rp-desc-run" ${view?.stale ? `class="primary" ` : ""}${busy ? "disabled" : ""}>${busy ? "Checking…" : d ? "Regenerate descriptive check…" : "Run descriptive check…"}</button>
