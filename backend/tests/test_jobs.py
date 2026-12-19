@@ -199,6 +199,9 @@ def test_codegen_needs_script_and_interrupted_jobs(client, pkg, tmp_path):
     assert job["status"] == "interrupted" and job["model_used"] == "claude-sonnet-5-5"
     assert (job["vetting"]["requested"], job["vetting"]["reported"], job["vetting"]["mismatch"], job["vetting"]["vetted"]) == (
         "claude-opus-5-5", "claude-sonnet-5-5", True, False)
+    (root / "jobs" / "job-old-3.json").write_text(json.dumps({**agent, "id": "job-old-3", "stdout": "../outside.log"}))
+    job = client.get(f"/v1/packages/{pkg}/jobs/job-old-3").json()  # an unsafe recorded log path costs only the reported model
+    assert job["status"] == "interrupted" and job["model_used"] is None and job["vetting"]["requested"] == "claude-opus-5-5"
 
 
 def test_poll_overlapping_the_end_of_a_job_keeps_its_outcome(tmp_path, monkeypatch):

@@ -73,13 +73,17 @@ def load(pkg: Package, jid: str) -> Job:
         raise not_found("job", jid)
     job = Job.model_validate_json(p.read_bytes())
     if job.status == "running":
+        closed = False
         with _guard:
             if _key(pkg, jid) not in _procs:
                 job = Job.model_validate_json(p.read_bytes())  # it may have just ended: the watcher saves before it deregisters
                 if job.status == "running":
                     job.status, job.finished_at = "interrupted", now()  # the service stopped while it ran
-                    _vet(pkg, job)  # whatever log the CLI wrote before the service stopped
                     save(pkg, job)
+                    closed = True
+        if closed:  # no process writes the record any more; the log may be long, so it is read outside the lock
+            _vet(pkg, job)  # whatever log the CLI wrote before the service stopped
+            save(pkg, job)
     return job
 
 
@@ -240,12 +244,12 @@ def _vet(pkg: Package, job: Job) -> None:
     CLI (the request's) against the vetted-model list. Every path that ends a job calls this."""
     if job.events_format in ("claude-stream-json", "agy-stream-json"):
         # Optional metadata must never prevent Track A's post-job checks or change the job outcome.
-        path = pkg.path(job.stdout)
         try:
+            path = pkg.path(job.stdout)  # a recorded path may be unsafe (an edited or foreign record)
             if path.is_file() and path.resolve() == path:
                 with path.open(encoding="utf-8", errors="replace") as stream:
                     job.model_used = providers.model_used(stream, job.events_format)
-        except (OSError, RuntimeError) as e:
+        except (ApiError, OSError, RuntimeError) as e:
             log.warning("job %s: could not read the session model: %s", job.id, e)
     if job.profile:
         requested = job.request.get("model")
