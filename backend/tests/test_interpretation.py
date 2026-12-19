@@ -22,7 +22,7 @@ FAKE_LLM = str(Path(__file__).parent / "fake_llm.py")
 def _add_fake_profiles(monkeypatch):
     for mode in ("badtarget", "badref", "badschema", "garbage", "fail", "structured"):
         prof = LlmProfile(
-            argv=[sys.executable, FAKE_LLM, mode],
+            argv=[sys.executable, FAKE_LLM, mode, "--model", "{model}", "--effort", "{effort}"],
             model=f"fake-{mode}",
             effort="low",
             timeout_s=30,
@@ -133,6 +133,10 @@ def test_track_b_interpretation_lifecycle_isolation_and_archive(client, pkg, tmp
     assert r2.json()["interpretation"]["provenance"]["profile"] == "interp-structured"
     assert r2.json()["interpretation"]["provenance"]["model_used"] == "fake-1-2026"
     assert "fake-1-2026 (requested fake-structured)" in (root / "report.html").read_text()
+    v = r2.json()["interpretation"]["provenance"]["vetting"]
+    assert (v["requested"], v["reported"], v["mismatch"], v["vetted"]) == ("fake-structured", "fake-1-2026", True, False)
+    assert ("not on the vetted-model list (2026-12-19); the CLI reported fake-1-2026, not the requested fake-structured"
+            in (root / "report.html").read_text())
 
     # Whole package validates (manifest, Frictionless, JSON Schema, Pydantic model).
     val = client.get(p + "/validation").json()
@@ -335,7 +339,7 @@ def test_track_a_privacy_excludes_repairs_source_and_sanitizes_paths(confined, p
         f"'evidence': [{{'source': 'reproduction_notes', 'locator': '{pkg_a.root}/REPRODUCTION-NOTES.txt', 'quote': 'Found in {pkg_a.root}/inputs/a.py'}}]}}], "
         "'false_assurance_flags': [], 'paper_error_candidates': [], 'scope_and_limitations': []}))"
     )
-    monkeypatch.setitem(settings().llm_profiles, "path-leak", LlmProfile(argv=[sys.executable, "-c", script], timeout_s=30, output="text"))
+    monkeypatch.setitem(settings().llm_profiles, "path-leak", LlmProfile(argv=[sys.executable, "-c", script, "--model", "{model}", "--effort", "{effort}"], model="m-1", effort="low", timeout_s=30, output="text"))
     r = confined.put(url + "/interpretation", json={"profile": "path-leak"})
     assert r.status_code == 201, r.text
     ev_item = r.json()["interpretation"]["claim_assessments"][0]["evidence"][0]
@@ -467,7 +471,7 @@ def test_citations_are_checked_against_what_was_sent(client, pkg, monkeypatch):
                    "title": "t", "target_ids": ["T001"], "reproducibility": "reproduced_minor_difference", "category": "minor_rounding_or_precision", "impact": "negligible",
                    "affects_headline_conclusion": False, "explanation": "e", "paper_refs": [], "evidence": evidence}]}
         script = f"import sys; sys.stdin.read(); print({json.dumps(json.dumps(out))})"
-        monkeypatch.setitem(settings().llm_profiles, name, LlmProfile(argv=[sys.executable, "-c", script], timeout_s=30, output="text"))
+        monkeypatch.setitem(settings().llm_profiles, name, LlmProfile(argv=[sys.executable, "-c", script, "--model", "{model}", "--effort", "{effort}"], model="m-1", effort="low", timeout_s=30, output="text"))
 
     profile("ghost", [{"source": "run_log", "locator": "run.log:L99999 and T777", "quote": "x"}])
     e = problem(client.put(p + "/interpretation", json={"profile": "ghost"}), 422, "llm_output_invalid")

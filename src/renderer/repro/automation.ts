@@ -24,6 +24,8 @@ export class AutomationPanel {
   state: AutomationState | null = null;
   private mode: AutomationMode = "full";
   private busy = false;
+  /** Start or resume while its request is under way (their buttons say so). */
+  private pending?: "start" | "resume";
 
   constructor(private w: Wizard) {}
 
@@ -48,6 +50,7 @@ export class AutomationPanel {
     if (this.busy || this.state !== before || this.w.step !== currentStep) return;
     if (JSON.stringify(before) === JSON.stringify(state)) return;
     this.state = state;
+    void this.w.refreshStates(); // the route follows the workflow's stages and jobs
     if (!state || state.status === "running") return this.w.draw();
     const place = state.status === "completed" ? "report" : state.problem?.place;
     const step = state.status === "completed" || (state.status === "paused" && state.problem?.code !== "execution_consent_required")
@@ -85,8 +88,8 @@ export class AutomationPanel {
       : `<p>The workflow uses the configured profiles and ends with the local report. Sharing and deposits stay with you.</p>
          <p>When it reaches the analysis, it ${what}. Allow that now, or have it stop there and ask you.</p>`;
     const choice = await choose("Automated workflow", text, atRun
-      ? [["cancel", "Cancel"], ["run", "Allow and run", "primary"]]
-      : [["cancel", "Cancel"], ["ask", "Ask before running"], ["run", "Allow running", "primary"]]);
+      ? [["cancel", "Cancel"], ["run", "Allow and run", "primary"]] // the run itself: local, no provider
+      : [["cancel", "Cancel"], ["ask", "Ask before running", "llm-action"], ["run", "Allow running", "primary llm-action"]]);
     return choice === "run" ? true : choice === "ask" ? false : null;
   }
 
@@ -95,6 +98,7 @@ export class AutomationPanel {
     const needsAsk = !(action === "start" && this.mode === "review_targets");
     const allow = needsAsk ? await this.consent(atRun) : false;
     if (allow === null) return;
+    this.pending = action;
     await this.act(action === "start" ? "Starting the automated workflow" : "Resuming the automated workflow", async () => {
       this.state = await pkg.post<AutomationState>("/automation", this.request(action, allow));
     });
@@ -110,8 +114,10 @@ export class AutomationPanel {
       await this.load().catch(() => {});
     } finally {
       this.busy = false;
+      this.pending = undefined;
       this.w.draw();
       this.w.repoll();
+      void this.w.refreshStates();
     }
   }
 
@@ -138,7 +144,7 @@ export class AutomationPanel {
         ${s.warnings.map((x) => `<p class="hint">${esc(x)}</p>`).join("")}
         <div class="auto-actions">
           ${step !== undefined && step !== 0 ? `<button id="auto-go" data-step="${step}">Go to ${esc(this.w.steps[step].title)}</button>` : ""}
-          <button id="auto-resume" class="primary" ${off}>${consent ? "Allow and run…" : "Resume"}</button>
+          <button id="auto-resume" class="primary${consent ? "" : " llm-action"}" ${off} ${this.pending === "resume" ? `aria-busy="true"` : ""}>${this.pending === "resume" ? "Resuming…" : consent ? "Allow and run…" : "Resume"}</button>
           <button id="auto-discard" ${off} title="Forget this paused workflow (the package's files stay as they are)">Discard</button>
         </div>
         <p class="hint">Resuming uses the package as it is now, including your edits.</p>
@@ -158,7 +164,7 @@ export class AutomationPanel {
           : "Extracts the targets and the analysis plan, writes the master script, lets the coding agent implement it (editing only), runs it twice and writes the report.")}
         ${radio("review_targets", "Review targets first", "Stops after the targets so you can check and edit them in step 2; then resume here.")}
       </fieldset>
-      <div class="auto-actions"><button id="auto-start" class="primary" ${off}>Start</button></div>
+      <div class="auto-actions"><button id="auto-start" class="primary llm-action" ${off} ${this.pending === "start" ? `aria-busy="true"` : ""}>${this.pending === "start" ? "Starting…" : "Start"}</button></div>
       <p class="hint">Both modes can send paper text to your AI provider before you approve running code. Interpretation, sharing and deposits stay manual.</p>
     </div>`;
   }

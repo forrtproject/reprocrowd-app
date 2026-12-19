@@ -1,7 +1,7 @@
 // Step 5: code generation. Either in the user's own editor (the package folder plus AGENT_PROMPT.md), or by the
 // backend's headless coding agent as a job: its messages and tool calls stream in while it works, the package's
 // files are listed (most recently changed first) with the TODO(LLM) markers left.
-import { CLI_LABELS, cliModel, cliOf, host, pkg, modelCompatible, RESTRICTION_LABELS } from "../api";
+import { CLI_LABELS, cliModel, cliOf, host, pkg, modelCompatible, profileModelOption, RESTRICTION_LABELS } from "../api";
 import type { LlmModel, LlmModels } from "../api";
 import type { AgentProfile, AttemptsView, FileEntry, PromptPreview, ScriptState } from "../types";
 import { commandLine, esc, modal, showError, showPrompt, sizeText, when } from "../util";
@@ -12,12 +12,12 @@ import type { Step, Wizard } from "./wizard";
 export function agentModelOptions(models: LlmModels | undefined, profile: AgentProfile | undefined) {
   const byProvider = new Map<string, LlmModel[]>();
   for (const model of models?.available ?? []) {
-    if (models?.disabled.includes(model.id) || !modelCompatible(model, profile?.argv)) continue;
+    if (!modelCompatible(model, profile?.argv)) continue;
     const group = byProvider.get(model.provider) ?? [];
     group.push(model);
     byProvider.set(model.provider, group);
   }
-  return `<option value="">(profile default)</option>${[...byProvider].map(([provider, group]) =>
+  return `${profileModelOption(profile?.model)}${[...byProvider].map(([provider, group]) =>
     `<optgroup label="${esc(provider)}">${group.map((model) => `<option value="${esc(model.id)}">${esc(model.name)}</option>`).join("")}</optgroup>`).join("")}`;
 }
 
@@ -83,11 +83,11 @@ export class CodegenStep implements Step {
         <div class="gen-row gen-agent">
           <div><b>Headless coding agent</b><div class="hint">Implements the script using selected data and supporting files. Author scripts and archive containers are excluded even when execution is enabled.</div>
             <div class="form-row">
-              <label>Profile <select id="rp-profile" ${running ? "disabled" : ""}>${this.profiles.map((p) => `<option value="${esc(p.name)}" ${p === profile ? "selected" : ""}>${esc(p.name)}: ${esc(p.model || "default")}${p.effort ? `, ${esc(p.effort)}` : ""}</option>`).join("")}</select></label>
-              <label>Model <select id="rp-model" ${running ? "disabled" : ""}><option value="">(profile default)</option></select></label>
+              <label>Profile <select id="rp-profile" ${running ? "disabled" : ""}>${this.profiles.map((p) => `<option value="${esc(p.name)}" ${p === profile ? "selected" : ""}>${esc(p.name)}: ${esc(p.model || "no model")}${p.effort ? `, ${esc(p.effort)}` : ", no effort"}</option>`).join("")}</select></label>
+              <label>Model <select id="rp-model" ${running ? "disabled" : ""}>${profileModelOption(profile?.model)}</select></label>
               <label class="inline" title="${esc(profile?.exec_tools.join(", ") ?? "")}"><input type="checkbox" id="rp-exec" ${st.allowExec ? "checked" : ""} ${running || unsupported ? "disabled" : ""} /> Allow running the analysis (R, Python, Snakemake)</label>
             </div>
-            <p class="hint">${unsupported ? "This profile does not support editing-only mode (re-apply its preset in Settings → Backend if it is an older profile). With execution enabled, the agent can edit files and run commands." : profile ? `When unticked: ${RESTRICTION_LABELS[profile.exec_restriction] ?? profile.exec_restriction}.` : ""}${profile?.available === false ? " Executable not found; install it or update the command in Settings → Backend." : ""}</p>
+            <p class="hint">${unsupported ? "This profile does not support editing-only mode; if it is an older profile, re-apply its preset (LLM button → its CLI's row → Edit…). With execution enabled, the agent can edit files and run commands." : profile ? `When unticked: ${RESTRICTION_LABELS[profile.exec_restriction] ?? profile.exec_restriction}.` : ""}${profile?.available === false ? " Executable not found; install it or update the command (LLM button → its CLI's row → Edit…)." : ""}</p>
             ${stageHtml(this.attempts)}
             ${!this.attempts ? "" : this.attempts.stage === "first" ? `<label class="inline" title="Turning blinding off lets the agent read the expected values; the attempt is then recorded as not blinded."><input type="checkbox" id="rp-blind" ${this.blind ? "checked" : ""} ${running ? "disabled" : ""} /> Withhold the expected values (blinded first attempt)</label>` : `<div class="form-row"><button id="rp-revision" type="button" ${running ? "disabled" : ""}>Record revision rationale…</button></div>${summaryHtml(this.attempts?.summary)}`}
             ${this.models?.needsLogin?.includes(cliOf(profile?.argv) as LlmModel["cli"]) ? `<p class="hint warn-inline">${esc(CLI_LABELS[cliOf(profile?.argv)] ?? cliOf(profile?.argv))} is installed but not signed in. <button id="rp-login" type="button">Log in…</button> <button id="rp-login-check" type="button">Check again</button></p>` : ""}
@@ -95,7 +95,7 @@ export class CodegenStep implements Step {
             <div class="form-row"><button id="rp-prompt" ${ready ? "" : "disabled"}>Show prompt</button></div>
             <label>Extra instructions <textarea id="rp-instr" rows="2" ${running ? "disabled" : ""} placeholder="optional">${esc(st.agentInstructions)}</textarea></label>
           </div>
-          <button id="rp-gen" class="primary" ${running || !ready || (unsupported && !st.allowExec) ? "disabled" : ""}>${running ? "Working…" : "Run agent…"}</button>
+          <button id="rp-gen" class="primary llm-action" ${running ? `aria-busy="true"` : ""} ${running || !ready || (unsupported && !st.allowExec) ? "disabled" : ""}>${running ? "Working…" : "Run agent…"}</button>
           <button id="rp-stop" ${running ? "" : "disabled"}>Stop</button>
         </div>
         <div class="log-head"><h4>Agent activity</h4><span class="muted small">${j ? `${statusBadge(j)} · started ${esc(when(j.created_at))}` : ""}</span></div>
@@ -127,7 +127,7 @@ export class CodegenStep implements Step {
       if (st.agentModel && [...modelSel.options].some((x) => x.value === st.agentModel)) modelSel.value = st.agentModel;
       else if (st.agentModel) {
         st.agentModel = "";
-        this.w.setStatus("The saved model was cleared: it is turned off on the start page or not offered for this profile's CLI.");
+        this.w.setStatus("The saved model was cleared: this profile's CLI doesn't offer it.");
       }
     };
     fillModels();
@@ -233,12 +233,12 @@ export class CodegenStep implements Step {
     const ok = await new Promise<boolean>((resolve) => {
       const dlg = modal("dlg-wide", `<h3>Run the coding agent?</h3>
         <p>The agent works in <code>${esc(this.w.app.summary().path)}</code> and may take minutes to hours. It can read and write files there${allowExec ? " and run the analysis" : ""}.</p>
-        <div class="kv"><span>Profile</span><span>${esc(pv.profile)} · model ${esc(pv.model || "default")} · effort ${esc(pv.effort || "default")} · timeout ${Math.round(pv.timeout_s / 60)} min</span>
+        <div class="kv"><span>Profile</span><span>${esc(pv.profile)} · model ${esc(pv.model || "none")} · effort ${esc(pv.effort || "none")} · timeout ${Math.round(pv.timeout_s / 60)} min</span>
           <span>Command</span><code>${esc(commandLine(pv.argv))}</code>
           ${env ? `<span>Environment</span><code>${esc(env)}</code>` : ""}
           <span>Execution restriction</span><span>${esc(allowExec ? "none: the agent may run the analysis" : RESTRICTION_LABELS[pv.exec_restriction] ?? pv.exec_restriction)}</span>
           <span>Attempt</span><span>${!this.attempts ? "unknown: the record of attempts could not be read" : this.attempts.stage === "first" ? (this.blind ? "first attempt, expected values withheld (the record says whether the blinding was verified)" : "first attempt, not blinded (recorded)") : "informed revision: the comparison has been revealed"}</span></div>
-        <form method="dialog"><menu><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Run</button></menu></form>`);
+        <form method="dialog"><menu><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary llm-action">Run</button></menu></form>`);
       dlg.addEventListener("close", () => resolve(dlg.returnValue === "ok"));
     });
     if (!ok) return;

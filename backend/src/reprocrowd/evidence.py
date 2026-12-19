@@ -17,26 +17,59 @@ def digest(pkg: Package, path: str) -> str | None:
     return f"sha256:{sha256_file(p)}" if p.is_file() else None
 
 
-#: Fields of a launched file that change no run, so editing them leaves the run current (the report still goes stale), unless
-#: the run was recorded with the hash of the file's bytes (before launch hashes existed): any change to the bytes makes that run
-#: stale. original_code.json: blockers say why claims can't be checked, and the verdict reads the current ones.
+#: Fields of a launched file that change no run. Editing them leaves the run current (the report still goes stale), unless the
+#: run was recorded with the hash of the file's bytes (before launch hashes existed): any change to the bytes makes that run stale.
+#: original_code.json: blockers say why claims can't be checked, and the verdict reads the current ones; the source bundle's
+#: locator says where the authors' deposit can be obtained (repairs/patch.json names it).
+NOT_LAUNCHED = ("blockers", "suggested_blockers")
+NOT_LAUNCHED_SOURCE = ("source_url", "repository", "record_id", "commit", "archive_name", "archive_sha256")
 #: results_schema.json: the selection records which extracted targets were left out and why, which no script reads.
-NOT_LAUNCHED = {"original_code.json": ("blockers", "suggested_blockers"), "results_schema.json": ("selection",)}
+NOT_LAUNCHED_SCHEMA = ("selection",)
+
+
+def _launched(data: dict) -> dict:
+    out = {k: v for k, v in data.items() if k not in NOT_LAUNCHED}
+    if isinstance(out.get("source_bundle"), dict):
+        out["source_bundle"] = {k: v for k, v in out["source_bundle"].items() if k not in NOT_LAUNCHED_SOURCE}
+    return out
+
+
+def _json(pkg: Package, path: str) -> dict | None:
+    try:
+        data = json.loads(pkg.path(path).read_bytes())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _spec(pkg: Package) -> dict | None:
+    return _json(pkg, "original_code.json")
 
 
 def launch_digest(pkg: Package, path: str) -> str | None:
-    """The hash of what a run is launched from: the bytes, except for the files in NOT_LAUNCHED, whose hash leaves out those
-    fields (falling back to the bytes if the file can't be read as a JSON object)."""
+    """The hash of what a run is launched from: the bytes, except for original_code.json and results_schema.json, whose hash
+    leaves out what changes no run (falling back to the bytes if the file can't be read as a JSON object)."""
     h = digest(pkg, path)
-    if h is None or path not in NOT_LAUNCHED:
+    if h is None or path not in ("original_code.json", "results_schema.json") or (data := _json(pkg, path)) is None:
         return h
     try:
-        data = json.loads(pkg.path(path).read_bytes())
-        if not isinstance(data, dict):
-            return h
-        return "launch-" + canonical_sha256({k: v for k, v in data.items() if k not in NOT_LAUNCHED[path]})
-    except ValueError:  # not JSON, or not hashable as JSON (NaN)
+        if path == "original_code.json":
+            return "launch2-" + canonical_sha256(_launched(data))
+        return "launch-" + canonical_sha256({k: v for k, v in data.items() if k not in NOT_LAUNCHED_SCHEMA})
+    except ValueError:  # not hashable as JSON (NaN)
         return h
+
+
+def _earlier_launch_digests(pkg: Package) -> set[str]:
+    """What runs recorded before the current launch hash hold for original_code.json while it is unchanged: the bytes' hash,
+    or the hash without blockers only."""
+    out = {h} if (h := digest(pkg, "original_code.json")) else set()
+    if (data := _spec(pkg)) is not None:
+        try:
+            out.add("launch-" + canonical_sha256({k: v for k, v in data.items() if k not in NOT_LAUNCHED}))
+        except ValueError:
+            pass
+    return out
 
 
 def snapshot(pkg: Package) -> dict[str, str]:
@@ -95,8 +128,11 @@ def collect(pkg: Package) -> ExecutionEvidence:
         result = run.result
         if result and result.type == "run" and result.snapshot is not None:
             current = ev.launch_basis if ev.launch_basis is not None else snapshot(pkg)
-            # runs recorded before NOT_LAUNCHED hold the bytes' hash of the file: still current while the bytes are
-            ev.stale = [p for p, h in result.snapshot.items() if current.get(p) != h and not (p in NOT_LAUNCHED and digest(pkg, p) == h)]
+            # older runs hold an earlier hash of original_code.json, and runs from before the selection was left out the bytes'
+            # hash of results_schema.json: still current while it gives the same
+            earlier = _earlier_launch_digests(pkg) if not result.snapshot.get("original_code.json", "").startswith("launch2-") else set()
+            ev.stale = [p for p, h in result.snapshot.items() if current.get(p) != h and not (p == "original_code.json" and h in earlier)
+                        and not (p == "results_schema.json" and digest(pkg, p) == h)]
             ev.added_since_run = sorted(set(current) - set(result.snapshot))
             ev.stale_hashes = {p: current.get(p) for p in sorted(set(ev.stale) | set(ev.added_since_run))}
             ev.stale_reason = None
@@ -119,6 +155,8 @@ def collect(pkg: Package) -> ExecutionEvidence:
                       "exec_restriction": cg.request.get("exec_restriction", "unknown"),
                       "code_context": cg.request.get("code_context", "unknown"),
                       "code_files_on_disk": cg.request.get("code_files_on_disk", [])}
+        if cg.vetting:  # absent for jobs recorded before the vetted-model list, so their evidence is unchanged
+            ev.codegen["vetting"] = cg.vetting.model_dump(mode="json")
     if ev.track == "original_code":
         _original_code(pkg, ev, run)
         return ev

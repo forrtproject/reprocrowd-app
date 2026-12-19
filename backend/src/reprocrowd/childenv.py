@@ -43,6 +43,8 @@ CLIS = {
     "codex": ["OPENAI_*", "CODEX_*", "AZURE_*"],
     "opencode": ["OPENCODE_*", *_PROVIDERS],
     "gemini": ["GEMINI_*", "GOOGLE_*"],
+    # Antigravity's agy: its own settings, and a Gemini API key or Google credentials when it is set up for them.
+    "agy": ["AGY_*", "ANTIGRAVITY_*", "GEMINI_*", "GOOGLE_*"],
 }
 
 
