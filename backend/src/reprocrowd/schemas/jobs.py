@@ -6,7 +6,7 @@ from typing import Annotated, Any, Literal, Union
 
 from pydantic import Field
 
-from .common import Model
+from .common import Model, ModelVetting
 
 JobType = Literal["codegen", "run", "install_deps", "original_code_assist"]
 JobStatus = Literal["running", "succeeded", "failed", "cancelled", "timeout", "interrupted"]
@@ -215,5 +215,6 @@ class Job(Model):
     stderr: str
     events_format: Literal["claude-stream-json", "opencode-json", "codex-json", "agy-stream-json", "text"]
     model_used: str | None = Field(default=None, description="session model reported by the agent CLI, if known")
+    vetting: ModelVetting | None = Field(default=None, description="the model checked against the vetted-model list when the record was made; absent in records made before the list")
     result: JobResult | None = None
     error: str | None = None

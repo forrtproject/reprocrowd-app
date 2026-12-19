@@ -118,6 +118,8 @@ def collect(pkg: Package) -> ExecutionEvidence:
                       "exec_restriction": cg.request.get("exec_restriction", "unknown"),
                       "code_context": cg.request.get("code_context", "unknown"),
                       "code_files_on_disk": cg.request.get("code_files_on_disk", [])}
+        if cg.vetting:  # absent for jobs recorded before the vetted-model list, so their evidence is unchanged
+            ev.codegen["vetting"] = cg.vetting.model_dump(mode="json")
     if ev.track == "original_code":
         _original_code(pkg, ev, run)
         return ev

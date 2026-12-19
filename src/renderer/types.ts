@@ -123,6 +123,22 @@ export interface Action extends Referenced {
 }
 export type Item = Target | Action;
 
+/** Whether a record's model was on the project's vetted-model list, and which list version decided it.
+ * The reported model is checked when the CLI output identifies one, else the requested one. */
+export interface ModelVetting {
+  list_version: string;
+  /** The model passed to the CLI. */
+  requested?: string | null;
+  /** The model identified from the CLI output (named by Claude stream-json and Antigravity, inferred from Claude's
+   * modelUsage); null for Codex, OpenCode and ambiguous modelUsage. */
+  reported?: string | null;
+  /** The reported model differs from the requested one (a Claude tier alias, case, [1m], a provider prefix or a date suffix
+   * is no difference); null unless both are known. */
+  mismatch?: boolean | null;
+  vetted: boolean;
+  entry?: string | null;
+}
+
 export interface LlmCall {
   id: string;
   task: string;
@@ -131,6 +147,8 @@ export interface LlmCall {
   model: string;
   /** Primary model inferred from Claude’s modelUsage. Unknown for ambiguous counts or unsupported formats. */
   model_used?: string | null;
+  /** The model checked against the vetted-model list when the record was made; absent in older records. */
+  vetting?: ModelVetting | null;
   effort: string;
   template: "default" | "custom";
   instructions: string;
@@ -279,6 +297,8 @@ export interface Job {
   stderr: string;
   /** The model the agent CLI reports having run; null if it doesn't say. */
   model_used?: string | null;
+  /** The model checked against the vetted-model list when the record was made; absent in older records. */
+  vetting?: ModelVetting | null;
   result?:
     | { type: "codegen"; commit_before?: string | null; commit_after?: string | null; changed_files: string[]; todo: TodoStatus; git_note?: string | null }
     | { type: "run"; entrypoints?: { id: string; artifacts: Record<string, string> }[]; command: string; log: string; results_file: boolean; output_errors: string[]; output_warnings: string[]; commit_after?: string | null; runs?: number; determinism?: DeterminismCheck | null; claim_determinism?: DeterminismCheck | null; isolation?: RunIsolation | null; failure_hints?: FailureHint[] }
@@ -486,6 +506,8 @@ export interface Interpretation {
     profile: string;
     model: string;
     model_used?: string | null;
+    /** The model checked against the vetted-model list when the record was made; absent in older records. */
+    vetting?: ModelVetting | null;
     effort: string;
     template: "default" | "custom";
     instructions: string;
@@ -509,7 +531,7 @@ export type CodeQuotesPolicy = "included" | "withheld";
 /** Subset of descriptive.json read by the desktop Step 7 card (full contract in backend/schemas/descriptive.schema.json). */
 export interface DescriptiveSummary {
   basis: { code_quotes: CodeQuotesPolicy };
-  provenance: { profile: string; model: string; model_used?: string | null; generated_at: string };
+  provenance: { profile: string; model: string; model_used?: string | null; vetting?: ModelVetting | null; generated_at: string };
   coverage: { paper_sources: string[]; paper_complete: boolean; scripts: { path: string }[]; omitted: { path: string; reason: string }[]; complete: boolean; budgets?: DescriptiveBudgets | null };
   summary: string;
   counts: Record<DescriptiveRowStatus, number>;

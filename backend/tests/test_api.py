@@ -155,6 +155,9 @@ def test_previews_show_what_a_call_sends_and_store_nothing(client, pkg):
     call = client.post(P + "/targets/runs", json=body).json()["call"]
     assert (call["prompt"], call["argv"]) == (target_preview["prompt"], target_preview["argv"])
     assert (call["model"], call["model_used"]) == ("fake-1", "fake-1-2026")  # asked for, and what the CLI says it ran
+    from reprocrowd import vetted_models
+    assert call["vetting"] == {"list_version": vetted_models.CURRENT, "requested": "fake-1", "reported": "fake-1-2026", "mismatch": True,
+                               "vetted": False, "entry": None}  # both recorded; the report is checked, and names another model
     row, = client.get(P + "/usage").json()["calls"]
     assert (row["id"], row["model"], row["model_used"], row["usage"]) == (call["id"], "fake-1", "fake-1-2026", None)
     assert client.post(P + "/extractions", json=reconcile).status_code == 201
