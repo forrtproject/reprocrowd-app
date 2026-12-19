@@ -70,7 +70,8 @@ def _slot(pkg: Package) -> str:
 
 
 def _claim(pkg: Package) -> None:
-    """Under _guard, once this process runs no job in the package: take its job slot, or refuse (another process runs one)."""
+    """Under the package lock and _guard, once this process runs no job in the package: take its job slot, or refuse
+    (another process runs one). The package lock: no job starts while a change to the package (edit()) is under way."""
     held = locks.hold(locks.job_slot(pkg.root))
     if held is None:
         raise conflict("job_running", "another job is running in this package, in another process")
@@ -216,7 +217,8 @@ def start(pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str,
               stdout=f"jobs/{jid}/stdout.log", stderr=f"jobs/{jid}/stderr.log", events_format=events_format, owner=_owner())
     failure: Exception | None = None
     orphan: subprocess.Popen | None = None
-    with _guard:  # cleanup (a staged copy can take seconds to remove on Windows) happens after the guard is released
+    # cleanup (a staged copy can take seconds to remove on Windows) happens after the locks are released
+    with locks.package_lock(pkg.root), _guard:
         if any(k.startswith(f"{pkg.root}::") for k in _procs):
             failure = conflict("job_running", "another job is running in this package")
         else:
@@ -489,7 +491,7 @@ def start_custom(
               created_at=datetime.now(timezone.utc), stdout=f"jobs/{jid}/stdout.log",
               stderr=f"jobs/{jid}/stderr.log", events_format=events_format, owner=_owner())
     key = _key(pkg, jid)
-    with _guard:
+    with locks.package_lock(pkg.root), _guard:
         if any(k.startswith(f"{pkg.root}::") for k in _procs):
             raise conflict("job_running", "another job is running in this package")
         _claim(pkg)

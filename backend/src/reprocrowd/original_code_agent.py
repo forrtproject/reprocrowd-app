@@ -526,6 +526,7 @@ def start(pkg: Package, *, profile: str | None = None, model: str | None = None,
     held = contextlib.ExitStack()
     with held:
         held.enter_context(pkg.locked())
+        jobs.ensure_idle(pkg)  # again: a job needs this lock to start, so none can start from here on, but one may have before
         files.sync(pkg)  # rewrites the manifest, so what the server trusts is the manifest as it is now, whoever wrote it last
         short = gitrepo.commit(pkg, f"Before the original-code assistant ({jid})", force=_TREES) or gitrepo.head(pkg)
         commit = gitrepo.full_head(pkg)

@@ -69,6 +69,7 @@ def job_slot(root: Path) -> Path:
 
 
 _held_here: set[str] = set()  # the paths of the Held locks this process has
+_held_guard = threading.Lock()  # a Held's mark changes with its OS lock; probes in this process take turns
 
 
 class Held:
@@ -76,34 +77,59 @@ class Held:
 
     def __init__(self, path: Path, fd: int | None):
         self._path, self._fd = path, fd
-        _held_here.add(str(path))
 
     def release(self) -> None:
-        fd, self._fd = self._fd, None
-        _held_here.discard(str(self._path))
-        if fd is not None:
-            _release(fd)
+        with _held_guard:
+            fd, self._fd = self._fd, None
+            try:
+                if fd is not None:
+                    _release(fd)
+            finally:
+                _held_here.discard(str(self._path))  # after the OS lock: never "not ours" while it is still held
 
 
 def hold(path: Path, tries: int = 5) -> Held | None:
     """Take the lock on ``path`` without waiting, or None while another process holds it. A few quick retries ride out a
-    ``probe`` of the same file. Where it can't be locked at all (see FileLock), a Held that holds nothing."""
+    probe of the same file. Where it can't be locked at all (see FileLock), a Held that holds nothing."""
     for attempt in range(tries):
-        fd = _acquire(path, blocking=False)
-        if fd is not _BUSY:
-            return Held(path, fd)
+        with _held_guard:
+            fd = _acquire(path, blocking=False)
+            if fd is not _BUSY:
+                _held_here.add(str(path))
+                return Held(path, fd)
         if attempt < tries - 1:
             time.sleep(0.01)
     return None
 
 
-def held_elsewhere(path: Path) -> bool:
+def held_elsewhere(path: Path, tries: int = 5) -> bool:
     """Whether another process holds the lock on ``path`` (never when this process holds it through ``hold``)."""
-    return str(path) not in _held_here and bool(probe(path))
+    for attempt in range(tries):
+        with _held_guard:
+            if str(path) in _held_here:
+                return False
+            busy = _probe_once(path)
+        if not busy:  # free, or can't be told
+            return False
+        if attempt < tries - 1:
+            time.sleep(0.01)  # it may be another process's probe, which lets go at once
+    return True
 
 
-def probe(path: Path) -> bool | None:
-    """Whether another process (or another open file in this one) holds the lock on ``path``; None when it can't be told."""
+def probe(path: Path, tries: int = 5) -> bool | None:
+    """Whether another process (or another open file in this one) holds the lock on ``path``; None when it can't be told.
+    Busy only if it stays busy over a few quick retries, so another probe isn't taken for a holder."""
+    for attempt in range(tries):
+        with _held_guard:
+            busy = _probe_once(path)
+        if not busy:
+            return busy
+        if attempt < tries - 1:
+            time.sleep(0.01)
+    return True
+
+
+def _probe_once(path: Path) -> bool | None:
     fd = _acquire(path, blocking=False)
     if fd is _BUSY:
         return True

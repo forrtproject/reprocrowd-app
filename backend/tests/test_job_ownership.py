@@ -98,8 +98,9 @@ def test_while_another_process_runs_a_job_only_it_changes_the_manifest(client, p
             with package.edit():
                 raise AssertionError("the block must not run")
         assert e.value.code == "job_running" and e.value.details == {"elsewhere": True}
-        with pytest.raises(ApiError):
+        with pytest.raises(ApiError) as e:
             package.save(package.load())
+        assert e.value.code == "job_running" and e.value.details == {"elsewhere": True}
     finally:
         other.communicate("\n", timeout=30)
     with package.edit():  # the job ended
@@ -166,3 +167,25 @@ def test_a_start_that_fails_after_taking_the_slot_lets_go_of_it(client, pkg, mon
                    timeout_s=30, events_format="text", profile=None, request={}, finish=lambda job: None)
     assert not any(k.startswith(f"{package.root}::") for k in jobs._procs)
     assert locks.probe(locks.job_slot(package.root)) is False
+
+
+def test_a_job_in_another_process_waits_for_an_edit_under_way(client, pkg):
+    """A job takes the package's slot under the package lock, so it can't start halfway through an edit (whose save
+    would then be refused after the block had changed files)."""
+    import threading
+
+    package = Registry().get(pkg)
+    started = threading.Event()
+    other = None
+    with package.edit():
+        other = subprocess.Popen([sys.executable, "-c", OWNER, pkg], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                                 env=os.environ.copy())
+        line: list[str] = []
+        reader = threading.Thread(target=lambda: (line.append(other.stdout.readline()), started.set()), daemon=True)
+        reader.start()
+        assert not started.wait(1.5), "a job started during the edit"
+    try:
+        assert started.wait(30) and line[0].startswith("job-")
+    finally:
+        other.communicate("\n", timeout=30)
+    assert other.returncode == 0
