@@ -631,9 +631,16 @@ def test_the_action_pins_the_kind_of_a_recreations_attempts_record():
     zipped = {"comparison__json": cmp, "attempts__json": {"policy": "reprocrowd-attempts/1"}}
     assert _from_zip(_zip(**zipped, licenses__json={"policy": "reprocrowd-licensing/1", "files": [*files, attempts]}))[0]["match"] == 1
     assert _from_zip(_zip(comparison__json=cmp, licenses__json={"policy": "reprocrowd-licensing/1", "files": files}))[0]["match"] == 1  # optional
-    relabelled = {**attempts, "kind": "output", "license": "CC-BY-4.0"}  # what the policy would give an output, but not this file
-    with pytest.raises(Refused, match="attempts.json"):
-        _from_zip(_zip(**zipped, licenses__json={"policy": "reprocrowd-licensing/1", "files": [*files, relabelled]}))
+    manifest = {"path": "datapackage.json", "kind": "manifest", "rights": "ours", "license": "CC0-1.0"}
+    recreation = {"datapackage__json": {"reprocrowd": {"track": "recreation"}}}
+    assert _from_zip(_zip(**zipped, **recreation, licenses__json={"policy": "reprocrowd-licensing/1",
+                                                                  "files": [*files, manifest, attempts]}))[0]["track"] == "recreation"
+    for relabelled in ({**attempts, "kind": "output", "license": "CC-BY-4.0"},  # what the policy would give an output, but not this file
+                       {**attempts, "kind": "input", "rights": "third-party", "license": None}):  # claimed as someone else's
+        for track in ({}, recreation):
+            with pytest.raises(Refused, match="attempts.json"):
+                _from_zip(_zip(**zipped, **track, licenses__json={"policy": "reprocrowd-licensing/1",
+                                                                  "files": [*files, *([manifest] if track else []), relabelled]}))
 
 
 def _damaged(zipped: bytes, name: str, how: str) -> bytes:
