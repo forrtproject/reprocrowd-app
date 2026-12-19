@@ -2,24 +2,33 @@
 files it holds (#175). Needs nothing but the ZIP, so a reader of a Zenodo record or a pilot can run it too
 (``rc check-zip FILE``).
 
-- every file but ``datapackage.json`` is a resource of ``datapackage.json``, with its size and SHA-256, and every resource
-  is in the ZIP;
-- ``licenses.json`` lists every file, ``datapackage.json`` included, and no other;
+- each member appears once, and none is a directory entry;
+- every file but ``datapackage.json`` is a resource of ``datapackage.json``, once, with its size and SHA-256, and every
+  resource is in the ZIP;
+- ``licenses.json`` lists every file, ``datapackage.json`` included, once, and no other;
 - ``inputs.json`` lists only inputs the ZIP holds;
-- ``excluded-files.json`` (a copy that leaves files out) names files the ZIP doesn't hold, by hash, without notes.
+- ``excluded-files.json`` (a copy that leaves files out) names files the ZIP doesn't hold, by SHA-256, without notes.
+
+A malformed ZIP or inventory is reported as a problem, never raised.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import os
+import re
 import zipfile
-from pathlib import Path
-from typing import IO
+import zlib
+from collections import Counter
+from typing import IO, Any
 
 MANIFEST = "datapackage.json"
 LICENSES = "licenses.json"
 INPUTS = "inputs.json"
 EXCLUDED = "excluded-files.json"
+_SHA256 = re.compile(r"^sha256:[0-9a-f]{64}$")
+# what reading a member can raise: bad CRC or truncated data, encryption, an unsupported compression method
+_READ_ERRORS = (OSError, EOFError, RuntimeError, NotImplementedError, zipfile.BadZipFile, zlib.error)
 
 
 def _sha256(z: zipfile.ZipFile, name: str) -> str:
@@ -27,10 +36,30 @@ def _sha256(z: zipfile.ZipFile, name: str) -> str:
     with z.open(name) as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
-    return h.hexdigest()
+    return "sha256:" + h.hexdigest()
 
 
-def check(path: Path | IO[bytes]) -> list[str]:
+def _entries(z: zipfile.ZipFile, name: str, key: str, problems: list[str]) -> list[dict[str, Any]] | None:
+    """The list ``key`` of the JSON object in member ``name``, keeping only entries with a string path; None if unreadable."""
+    try:
+        data = json.loads(z.read(name))
+    except _READ_ERRORS + (ValueError,) as e:
+        problems.append(f"{name} can't be read: {e}")
+        return None
+    items = data.get(key) if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        problems.append(f"{name} has no list of {key}")
+        return None
+    good = [e for e in items if isinstance(e, dict) and isinstance(e.get("path"), str)]
+    if len(good) != len(items):
+        problems.append(f"{name}: {len(items) - len(good)} of its {key} have no path")
+    for p, n in sorted(Counter(e["path"] for e in good).items()):
+        if n > 1:
+            problems.append(f"{name} lists {p} {n} times")
+    return good
+
+
+def check(path: str | os.PathLike[str] | IO[bytes]) -> list[str]:
     """The ways the ZIP's inventories disagree with its contents (empty: they agree)."""
     problems: list[str] = []
     try:
@@ -38,49 +67,54 @@ def check(path: Path | IO[bytes]) -> list[str]:
     except (OSError, zipfile.BadZipFile) as e:
         return [f"not a readable ZIP: {e}"]
     with z:
-        members = {i.filename: i for i in z.infolist() if not i.is_dir()}
-        try:
-            manifest = json.loads(z.read(MANIFEST))
-        except (KeyError, ValueError) as e:
-            return [f"no readable {MANIFEST}: {e}"]
-        listed: dict[str, dict] = {}
-        for r in manifest.get("resources") or []:
-            p = r.get("path")
-            listed[p] = r
+        infos = z.infolist()
+        problems += [f"{n} is in the ZIP {c} times" for n, c in sorted(Counter(i.filename for i in infos).items()) if c > 1]
+        problems += [f"{i.filename} is a directory entry" for i in infos if i.is_dir()]
+        members = {i.filename: i for i in infos if not i.is_dir()}
+        if MANIFEST not in members:
+            return problems + [f"no {MANIFEST}"]
+        resources = _entries(z, MANIFEST, "resources", problems)
+        if resources is None:
+            return problems
+        listed = {r["path"]: r for r in resources}
+        if MANIFEST in listed:
+            problems.append(f"{MANIFEST} lists itself")
+        for p, r in listed.items():
+            if p == MANIFEST:
+                continue
             if p not in members:
                 problems.append(f"{MANIFEST} lists {p}, which isn't in the ZIP")
                 continue
-            if r.get("bytes") is not None and r["bytes"] != members[p].file_size:
-                problems.append(f"{p}: {members[p].file_size} bytes, but {MANIFEST} says {r['bytes']}")
-            if r.get("hash") and r["hash"] != f"sha256:{_sha256(z, p)}":
-                problems.append(f"{p}: its SHA-256 isn't the one {MANIFEST} gives")
-        for p in sorted(set(members) - set(listed) - {MANIFEST}):
-            problems.append(f"{p} is in the ZIP but not in {MANIFEST}")
-        try:
-            licensed = {f.get("path") for f in json.loads(z.read(LICENSES)).get("files") or []}
-        except (KeyError, ValueError) as e:
-            problems.append(f"no readable {LICENSES}: {e}")
-        else:
+            size, digest = r.get("bytes"), r.get("hash")
+            if not isinstance(size, int) or isinstance(size, bool):
+                problems.append(f"{MANIFEST} gives no size for {p}")
+            elif size != members[p].file_size:
+                problems.append(f"{p}: {members[p].file_size} bytes, but {MANIFEST} says {size}")
+            if not isinstance(digest, str) or not _SHA256.match(digest):
+                problems.append(f"{MANIFEST} gives no SHA-256 for {p}")
+                continue
+            try:
+                if digest != _sha256(z, p):
+                    problems.append(f"{p}: its SHA-256 isn't the one {MANIFEST} gives")
+            except _READ_ERRORS as e:
+                problems.append(f"{p} can't be read: {e}")
+        problems += [f"{p} is in the ZIP but not in {MANIFEST}" for p in sorted(set(members) - set(listed) - {MANIFEST})]
+
+        if LICENSES not in members:
+            problems.append(f"no {LICENSES}")
+        elif (files := _entries(z, LICENSES, "files", problems)) is not None:
+            licensed = {f["path"] for f in files}
             problems += [f"{LICENSES} doesn't list {p}" for p in sorted(set(members) - licensed)]
             problems += [f"{LICENSES} lists {p}, which isn't in the ZIP" for p in sorted(licensed - set(members))]
-        if INPUTS in members:
-            try:
-                entries = json.loads(z.read(INPUTS)).get("inputs") or []
-            except ValueError as e:
-                problems.append(f"{INPUTS} can't be read: {e}")
-            else:
-                problems += [f"{INPUTS} lists {e.get('path')}, which isn't in the ZIP" for e in entries if e.get("path") not in members]
-        if EXCLUDED in members:
-            try:
-                left_out = json.loads(z.read(EXCLUDED)).get("files") or []
-            except ValueError as e:
-                problems.append(f"{EXCLUDED} can't be read: {e}")
-            else:
-                for f in left_out:
-                    if f.get("path") in members:
-                        problems.append(f"{EXCLUDED} names {f.get('path')} as left out, but the ZIP holds it")
-                    if not str(f.get("hash") or "").startswith("sha256:"):
-                        problems.append(f"{EXCLUDED} gives no SHA-256 for {f.get('path')}")
-                    if "note" in f:
-                        problems.append(f"{EXCLUDED} carries the note of {f.get('path')}")
+        if INPUTS in members and (entries := _entries(z, INPUTS, "inputs", problems)) is not None:
+            problems += [f"{INPUTS} lists {e['path']}, which isn't in the ZIP" for e in entries if e["path"] not in members]
+        if EXCLUDED in members and (left_out := _entries(z, EXCLUDED, "files", problems)) is not None:
+            for f in left_out:
+                p = f["path"]
+                if p in members:
+                    problems.append(f"{EXCLUDED} names {p} as left out, but the ZIP holds it")
+                if not isinstance(f.get("hash"), str) or not _SHA256.match(f["hash"]):
+                    problems.append(f"{EXCLUDED} gives no SHA-256 for {p}")
+                if "note" in f:
+                    problems.append(f"{EXCLUDED} carries the note of {p}")
     return problems

@@ -1,9 +1,9 @@
 import io
 import json
-import re
 import zipfile
 
 import httpx
+import pytest
 import respx
 
 from test_api import WORK, mock_openalex, problem
@@ -639,16 +639,22 @@ def consistent(z: zipfile.ZipFile):
     assert all("sha256:" + hashlib.sha256(z.read(p)).hexdigest() == r["hash"] and len(z.read(p)) == r["bytes"] for p, r in listed.items())
     licensed = {f["path"] for f in json.loads(z.read("licenses.json"))["files"]}
     assert licensed == set(z.namelist())
+    from lxml import html as lxml_html
+
     from reprocrowd import zip_inventory
-    from reprocrowd.schemas.exports import InputsList, LicenseMap
+    from reprocrowd.schemas.exports import ExcludedFiles, InputsList, LicenseMap
     from reprocrowd.schemas.manifest import Manifest
     assert zip_inventory.check(io.BytesIO(z.fp.getvalue()) if hasattr(z.fp, "getvalue") else z.filename) == []  # as a reader checks it
     Manifest.model_validate_json(z.read("datapackage.json")), LicenseMap.model_validate_json(z.read("licenses.json"))
     if "inputs.json" in listed:
         InputsList.model_validate_json(z.read("inputs.json"))
-    report = z.read("report.html").decode()  # the report's file list gives the hashes of the files this ZIP holds
-    rows = dict(re.findall(r'<tr><td>([^<]*)</td><td>[^<]*</td><td>[^<]*</td><td class="n">[^<]*</td><td class="hash" title="([^"]*)"', report))
-    assert rows and all(rows[p] == r["hash"] for p, r in listed.items() if p in rows and p != "report.html"), "the report's file list is out of date"
+    if "excluded-files.json" in listed:
+        ExcludedFiles.model_validate_json(z.read("excluded-files.json"))
+    # the report's file list gives every file this ZIP holds, with its hash (but itself and the licences, written after it)
+    table = lxml_html.fromstring(z.read("report.html")).xpath("//details[starts-with(summary, 'Every file')]//table")[0]
+    rows = {tr.xpath("string(td[1])"): tr.xpath("string(td[@class='hash']/@title)") for tr in table.xpath("./tbody/tr")}
+    assert set(rows) == set(listed) - {"report.html", "licenses.json"}, set(rows) ^ (set(listed) - {"report.html", "licenses.json"})
+    assert all(rows[p] == listed[p]["hash"] for p in rows), "the report's file list is out of date"
     return listed
 
 
@@ -847,15 +853,21 @@ def test_check_zip_finds_files_the_inventories_dont_describe(tmp_path):
     from reprocrowd import zip_inventory
     from reprocrowd.cli import app
 
+    def entry(path, data):
+        return {"name": path, "path": path, "bytes": len(data), "hash": "sha256:" + hashlib.sha256(data).hexdigest()}
+
+    def write(path, members, manifest=None, extra=()):
+        with zipfile.ZipFile(path, "w") as z:
+            licenses = json.dumps({"files": [{"path": p} for p in ("datapackage.json", "licenses.json", *members)]}).encode()
+            files = {**members, "licenses.json": licenses}
+            z.writestr("datapackage.json", json.dumps(manifest if manifest is not None else {"resources": [entry(p, d) for p, d in files.items()]}))
+            for p, d in [*files.items(), *extra]:
+                z.writestr(p, d)
+        return path
+
     data = b"a,b\n1,2\n"
-    sha = "sha256:" + hashlib.sha256(data).hexdigest()
-    good = tmp_path / "good.zip"
-    with zipfile.ZipFile(good, "w") as z:
-        z.writestr("datapackage.json", json.dumps({"resources": [{"name": "d", "path": "d.csv", "bytes": len(data), "hash": sha},
-                                                                {"name": "licenses", "path": "licenses.json"}]}))
-        z.writestr("d.csv", data)
-        z.writestr("licenses.json", json.dumps({"files": [{"path": p} for p in ("datapackage.json", "d.csv", "licenses.json")]}))
-    assert zip_inventory.check(good) == []
+    good = write(tmp_path / "good.zip", {"d.csv": data})
+    assert zip_inventory.check(good) == [] and zip_inventory.check(io.BytesIO(good.read_bytes())) == []
     assert CliRunner().invoke(app, ["check-zip", str(good)]).exit_code == 0
 
     bad = tmp_path / "bad.zip"
@@ -863,13 +875,29 @@ def test_check_zip_finds_files_the_inventories_dont_describe(tmp_path):
         for n in src.namelist():
             z.writestr(n, b"a,b\n9,9\n" if n == "d.csv" else src.read(n))
         z.writestr("secret.txt", b"x")
+        z.writestr("hidden/", b"payload")
         z.writestr("inputs.json", json.dumps({"inputs": [{"path": "inputs/raw.csv"}]}))
-        z.writestr("excluded-files.json", json.dumps({"files": [{"path": "d.csv", "hash": "x", "note": "n"}]}))
+        z.writestr("excluded-files.json", json.dumps({"files": [{"path": "d.csv", "hash": "sha256:", "note": "n"}]}))
+    with pytest.warns(UserWarning):  # zipfile warns about the duplicate it writes
+        with zipfile.ZipFile(bad, "a") as z:
+            z.writestr("secret.txt", b"y")
     problems = zip_inventory.check(bad)
     for expected in ("d.csv: its SHA-256", "secret.txt is in the ZIP but not in datapackage.json", "licenses.json doesn't list secret.txt",
-                     "inputs.json lists inputs/raw.csv", "names d.csv as left out", "gives no SHA-256 for d.csv", "carries the note of d.csv"):
+                     "inputs.json lists inputs/raw.csv", "names d.csv as left out", "gives no SHA-256 for d.csv", "carries the note of d.csv",
+                     "secret.txt is in the ZIP 2 times", "hidden/ is a directory entry"):
         assert any(expected in p for p in problems), (expected, problems)
     assert CliRunner().invoke(app, ["check-zip", str(bad)]).exit_code == 1
+
+    # a file list without sizes or hashes proves nothing; malformed inventories are problems, not crashes
+    unhashed = write(tmp_path / "unhashed.zip", {"d.csv": data}, {"resources": [{"path": "d.csv", "bytes": True}, {"path": "licenses.json"},
+                                                                                 {"path": "d.csv"}]})
+    problems = zip_inventory.check(unhashed)
+    assert {"datapackage.json gives no size for d.csv", "datapackage.json gives no SHA-256 for d.csv",
+            "datapackage.json lists d.csv 2 times"} <= set(problems), problems
+    for manifest in ([], None, {"resources": 3}, {"resources": [None, "a", {"path": ["x"]}]}):
+        assert zip_inventory.check(write(tmp_path / "m.zip", {"d.csv": data}, manifest if manifest is not None else 0))
+    assert zip_inventory.check(write(tmp_path / "l.zip", {}, extra=[("inputs.json", b"[1]")]))
+    assert zip_inventory.check(io.BytesIO(b"not a zip")) == ["not a readable ZIP: File is not a zip file"]
 
 
 @respx.mock
