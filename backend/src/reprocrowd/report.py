@@ -15,6 +15,7 @@ from .errors import conflict
 from .figures import listing as figure_listing
 from .package import Package, atomic_write
 from .providers import model_label
+from . import vetted_models
 from .run import RESULTS, comparison, frozen_targets
 from .schemas.common import now
 from . import provenance
@@ -587,7 +588,7 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
 
     for kind in ("targets", "actions"):
         for run in Curation(pkg, kind).load().llm_runs:
-            llm_runs.append({"kind": kind, "id": run.id, "model": run.call.model, "model_used": run.call.model_used, "effort": run.call.effort, "profile": run.call.profile,
+            llm_runs.append({"kind": kind, "id": run.id, "model": run.call.model, "model_used": run.call.model_used, "vetting": run.call.vetting, "effort": run.call.effort, "profile": run.call.profile,
                              "entries": len(run.entries), "rejected": len(run.rejected), "disabled": run.disabled})
     docs = {}
     for r in m.by_kind("extraction"):
@@ -646,7 +647,7 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
     attempts_blinding = next((j.blinding for j in first_jobs if j.blinding.status == attempts_file.attempts[0].blinding_status),
                              first_jobs[-1].blinding if first_jobs else None)
     env = Environment(loader=PackageLoader("reprocrowd", "templates"), undefined=StrictUndefined, autoescape=True, trim_blocks=True, lstrip_blocks=True)
-    env.filters.update(model_label=model_label, plain_reason=plain_reason, prose=prose, id_ranges=id_ranges, status_groups=status_groups, shortdate=shortdate, shorthash=shorthash, filesize=_filesize)
+    env.filters.update(model_label=model_label, vetting_label=vetted_models.label, plain_reason=plain_reason, prose=prose, id_ranges=id_ranges, status_groups=status_groups, shortdate=shortdate, shorthash=shorthash, filesize=_filesize)
     return env.get_template("_report.html.j2").render(
         title=_report_title(m, work, docs, pkg), identifiers=m.reprocrowd.identifiers,
         authors=", ".join(a.get("author", {}).get("display_name", "") for a in work.get("authorships", [])),

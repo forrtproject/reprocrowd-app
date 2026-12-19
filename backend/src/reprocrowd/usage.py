@@ -98,10 +98,33 @@ def opencode_steps(lines: Iterable[str]) -> list[Tokens]:
     return measured
 
 
+def agy_results(lines: Iterable[str]) -> list[Tokens]:
+    """Antigravity reports each run's totals in its result event. Cache reads are separate from the input (they can
+    exceed it, and its total leaves them out), so they are added to the input once, as for OpenCode; thinking tokens
+    are part of the output (seen with agy 1.6.0)."""
+    measured = []
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not (isinstance(event, dict) and event.get("event") == "result" and isinstance(event.get("result"), dict)):
+            continue
+        u = event["result"].get("usage")
+        if not isinstance(u, dict):
+            return []
+        i, o, r, c = u.get("input_tokens"), u.get("output_tokens"), u.get("thinking_tokens", 0), u.get("cache_read_tokens", 0)
+        if any(type(v) is not int or v < 0 for v in (i, o, r, c)) or r > o:
+            return []
+        measured.append(Tokens(input_tokens=i + c, cached_input_tokens=c, cache_write_input_tokens=None, output_tokens=o,
+                               reasoning_output_tokens=r, total_tokens=i + c + o))
+    return measured
+
+
 def _measure(row: Invocation, protocol: object, path: Path) -> Invocation:
     if not isinstance(protocol, str):
         return row
-    parser = {"codex-json": codex_turns, "opencode-json": opencode_steps}.get(protocol)
+    parser = {"codex-json": codex_turns, "opencode-json": opencode_steps, "agy-stream-json": agy_results}.get(protocol)
     if parser and path.is_file() and path.resolve() == path:
         try:
             with path.open(encoding="utf-8", errors="replace") as log:

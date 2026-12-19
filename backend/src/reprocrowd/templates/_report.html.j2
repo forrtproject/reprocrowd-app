@@ -73,7 +73,7 @@ Order: the deterministic headline, then the opt-in interpretive assessment (if a
 {% if run and run.request.get("code_context") in ("macos_sandbox_exec", "linux_bwrap") %}The OS restricted the analysis to selected study inputs.{% elif run and run.request.get("code_context") == "data_only" %}No excluded inputs were present. OS input isolation was unavailable.{% else %}No input isolation was recorded for this run.{% endif %}</div>{% else %}{{ evidence.track or "unspecified (older package)" }}{% endif %}</dd>
 <dt>Analysis code</dt><dd>{% if evidence.code_origin == "coding_agent_job" %}A code-generation job{% if codegen %} ({{ codegen.id }}){% endif %} succeeded before this run. The record doesn't show who wrote each line: a person may have edited the code since.{% elif evidence.code_origin == "not_recorded" and evidence.run %}Not recorded: no code-generation job succeeded before this run, so the code may have been written by hand, outside the app, or before such jobs were recorded.{% else %}Not recorded: the evidence doesn't establish whether a code-generation job preceded a recorded run.{% endif %}</dd>
 <dt>Pipeline</dt><dd>{{ tpl.label }} · <code>{{ tpl.command }}</code></dd>
-{% if codegen %}<dt>Code generation</dt><dd>Agent profile <code>{{ codegen.profile }}</code> · {{ codegen.request.get("model")|model_label(codegen.model_used) }}<div class="sub">Job {{ codegen.id }} · {{ codegen.status }}{% if codegen.result %} · {{ codegen.result.todo.remaining }} TODO markers left{% endif %}</div></dd>{% endif %}
+{% if codegen %}<dt>Code generation</dt><dd>Agent profile <code>{{ codegen.profile }}</code> · {{ codegen.request.get("model")|model_label(codegen.model_used) }} · {{ codegen.vetting|vetting_label }}<div class="sub">Job {{ codegen.id }} · {{ codegen.status }}{% if codegen.result %} · {{ codegen.result.todo.remaining }} TODO markers left{% endif %}</div></dd>{% endif %}
 <dt>Last run</dt><dd>{% if run %}{{ run.status|capitalize }} (exit {{ run.exit_code }}) in {{ "%.1f"|format((run.duration_ms or 0) / 1000) }} s on {{ run.created_at|shortdate }}{% else %}Not run through ReproCrowd{% endif %}{% if not evidence.run %}<div class="sub">No recorded run in the evidence.</div>{% endif %}</dd>
 <dt>Changed since the run</dt><dd>{% if evidence.stale is none %}Not known ({{ evidence.stale_reason }}){% else %}<ul><li>Inputs and scripts: {{ evidence.stale|join(", ") if evidence.stale else "none" }}</li><li>Files added: {{ evidence.added_since_run|join(", ") if evidence.added_since_run else "none" }}</li><li>Results file matches the recorded run: {{ "not known" if evidence.results_match_run is none else "yes" if evidence.results_match_run else "no" }}</li></ul>{% endif %}</dd>
 {% if evidence.isolation %}<dt>Clean room</dt><dd><ul>
@@ -144,12 +144,12 @@ if (dag) dag.querySelectorAll(".node").forEach((g) => g.addEventListener("click"
 </tbody></table></div>{% endif %}
 {% if llm_runs %}<h3>LLM extraction of targets and actions</h3>
 <div class="tw"><table><thead><tr><th>Run</th><th>Profile · model · effort</th><th class="n">Accepted</th><th class="n">Rejected</th></tr></thead><tbody>
-{% for x in llm_runs %}<tr><td>{{ x.kind }} {{ x.id }}{% if x.disabled %} (disabled){% endif %}</td><td>{{ x.profile }} · {{ x.model|model_label(x.model_used) }} · {{ x.effort or "default" }}</td><td class="n">{{ x.entries }}</td><td class="n">{{ x.rejected }}</td></tr>{% endfor %}
+{% for x in llm_runs %}<tr><td>{{ x.kind }} {{ x.id }}{% if x.disabled %} (disabled){% endif %}</td><td>{{ x.profile }} · {{ x.model|model_label(x.model_used) }} · {{ x.effort or "default" }} · {{ x.vetting|vetting_label }}</td><td class="n">{{ x.entries }}</td><td class="n">{{ x.rejected }}</td></tr>{% endfor %}
 </tbody></table></div>{% endif %}
 {% if assistants %}<h3>Original-code assistant</h3>
 <p class="src-note">The assistant can propose changes. Job status describes the assistant’s work. See the verdict for the results of running the authors’ code.</p>
 <div class="tw"><table><thead><tr><th>Job</th><th>Profile · model</th><th>Status</th></tr></thead><tbody>
-{% for j in assistants %}<tr><td>{{ j.id }}</td><td>{{ j.profile }} · {{ j.request.get("model")|model_label(j.model_used) }}</td><td>{{ j.status }}</td></tr>{% endfor %}
+{% for j in assistants %}<tr><td>{{ j.id }}</td><td>{{ j.profile }} · {{ j.request.get("model")|model_label(j.model_used) }} · {{ j.vetting|vetting_label }}</td><td>{{ j.status }}</td></tr>{% endfor %}
 </tbody></table></div>{% endif %}
 <h3>Package files</h3>
 <p class="prose src-note" style="margin:0 0 .4rem">Every file of the package is listed with its SHA-256 in <code>datapackage.json</code> (a Frictionless Data Package).</p>

@@ -49,3 +49,57 @@ def test_codex_events():
     assert list(parse_codex('{"type":"item.completed","item":{"type":"reasoning","text":"hm"}}')) == []
     assert list(parse_codex('{"type":"turn.failed","error":{"message":"no access"}}')) == [("result", "no access", None, True)]
     assert list(parse_codex("plain log")) == [("log", "plain log", None, None)]
+
+
+def test_agy_events_join_text_pieces_per_step():
+    """Antigravity (agy 1.6.0) streams the agent's text in pieces; a reader shows it once the step is done."""
+    from reprocrowd.events import AgyEvents
+    parse = AgyEvents()
+    step = lambda **kw: '{"event":"step_update","step_update":' + __import__("json").dumps(kw) + "}"
+    lines = [
+        '{"event":"init","init":{"model":"gemini-4-neon-low"}}',
+        step(step_index=0, state="DONE", step_type="user_input"),
+        step(step_index=1, state="ACTIVE", step_type="agent_response", text_delta="I will "),
+        step(step_index=1, state="ACTIVE", step_type="agent_response", text_delta="read it."),
+        step(step_index=1, state="DONE", step_type="agent_response", text_delta="\n"),
+        step(step_index=2, state="ACTIVE", step_type="tool", tool_name="run_command", tool_info={"parameters": {"CommandLine": "python3 a.py"}}),
+        step(step_index=2, state="DONE", step_type="tool", tool_name="run_command", tool_info={"parameters": {"CommandLine": "python3 a.py"}, "output": "ok"}),
+        step(step_index=3, state="ERROR", step_type="tool", tool_name="run_command", tool_info={"error": {"message": "Permission denied"}}),
+        '{"event":"result","result":{"status":"SUCCESS","usage":{"input_tokens":10,"output_tokens":5}}}',
+        "plain log",
+    ]
+    out = [e for line in lines for e in parse(line)]
+    assert out == [
+        ("start", "session started (gemini-4-neon-low)", None, None),
+        ("text", "I will read it.", None, None),
+        ("tool_use", "run_command python3 a.py", "run_command", None),
+        ("tool_result", "ok", None, False),
+        ("tool_use", "run_command", "run_command", None),
+        ("tool_result", "Permission denied", None, True),
+        ("result", "finished (10 input, 5 output tokens)", None, False),
+        ("log", "plain log", None, None),
+    ]
+    failed = '{"event":"result","result":{"status":"ERROR","error":"quota exhausted"}}'
+    assert list(AgyEvents()(failed)) == [("result", "quota exhausted", None, True)]
+    nested = '{"event":"result","result":{"status":"ERROR","error":{"code":429,"message":"quota exhausted"}}}'
+    assert list(AgyEvents()(nested)) == [("result", "quota exhausted", None, True)]
+    odd = '{"event":"step_update","step_update":{"step_index":[1],"state":"DONE","step_type":"tool","tool_name":"x"}}'
+    assert list(AgyEvents()(odd)) == [("log", odd, None, None)]  # an unusable step index, not a TypeError
+
+
+def test_agy_readers_do_not_share_text(tmp_path):
+    from reprocrowd.events import read_events
+    log = tmp_path / "out.jsonl"
+    log.write_text('{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"half"}}\n')
+    assert read_events(log, "agy-stream-json") == []  # the step isn't done yet; this reader keeps "half"
+    with log.open("a") as f:
+        f.write('{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response"}}\n')
+    # A second reader starts empty: with the first reader's text it would show "halfhalf".
+    assert [e.text for e in read_events(log, "agy-stream-json")] == ["half"]
+
+
+def test_agy_malformed_event_names_are_log_lines(tmp_path):
+    from reprocrowd.events import read_events
+    log = tmp_path / "out.jsonl"
+    log.write_text('{"event":["result"],"result":{}}\n{"event":{"x":1}}\n')
+    assert [e.kind for e in read_events(log, "agy-stream-json")] == ["log", "log"]
