@@ -150,6 +150,7 @@ clients) works without special cases.
 | `GET …/{pkg}/validation` | | `{valid, errors[], warnings[]}` (each with `stage`) | |
 | `POST` / `PUT …/{pkg}/metadata` | `{identifier?}` | 201 / 200 summary | `metadata_exists`, `identifier_conflict`, `no_identifier`, `openalex_not_found`, `openalex_failed` |
 | `GET …/{pkg}/metadata` | | the OpenAlex record | |
+| `GET` / `PUT` / `DELETE …/paper-sharing` | PUT `{results_permission, version?, source?, mismatch_confirmed?}` | check source · declare permission to share results · withdraw declaration | `results_permission_missing`, `paper_doi_mismatch`, `paper_source_missing`, `paper_version_missing`, `paper_sharing_stale`, … |
 | `GET …/fulltexts` · `GET …/fulltexts/{ft}[/content]` | | resources · the file | |
 | `GET …/fulltexts/candidates` | | `{candidates[], notes[]}` | `metadata_missing` |
 | `POST …/fulltexts` | `{path}` or `{candidate}`, `name?` | 201 resource | `integrity_check_failed` (+`problems`), `duplicate_fulltext`, `download_failed` |
@@ -187,13 +188,13 @@ clients) works without special cases.
 | `GET …/submissions[/{id}]` | | submissions · one, status refreshed from the database | |
 | `GET /v1/zenodo` · `POST /v1/zenodo:verify-token` · `GET /v1/zenodo/records?doi=` | `?sandbox` · `{zenodo_token, sandbox?}` | server status · token accepted · published ReproCrowd records for a DOI | `zenodo_token_invalid`, `zenodo_unreachable` |
 | `POST …/deposits:preview` · `POST …/deposits` | `{note?, exclude?, creators?, community?}` + `{zenodo_token?, sandbox?, publish?}` | metadata and file groups · 201 deposit (a draft with a reserved DOI, or published) | the submission preconditions, `duplicate_submission`, `zenodo_token_missing`, `zenodo_creators_missing`, `zenodo_rejected`, … |
-| `GET …/deposits[/{id}]` · `POST …/deposits/{id}:refresh` · `:publish` · `:discard` | `{zenodo_token?}` | deposits · status from Zenodo · publish a draft · delete a draft | `deposit_not_draft` |
+| `GET …/deposits[/{id}]` · `POST …/deposits/{id}:refresh` · `:publish` · `:discard` | `{zenodo_token?}` plus `submitter?` for publication | deposits · status from Zenodo · publish a draft · delete a draft | `deposit_not_draft`, `submitter_orcid_missing`, `orcid_invalid`, `paper_sharing_changed`, … |
 | `GET …/files` · `GET …/files/{path}` · `POST …/{pkg}:sync` | | files on disk with their resource · one file's content · `{added, updated, removed}` | `not_found`, `job_running` |
 
 **LLM error classes (reconcile, target/action runs):**
 - `llm_call_failed` (502): the configured command could not start or exited non-zero (stderr included).
-- `llm_timeout` (504): the call ran longer than the profile's `timeout_s`. The whole process group is
-  killed.
+- `llm_timeout` (504): the call ran longer than the profile's `timeout_s`. The service stops the
+  process tree using a POSIX process group or Windows Job Object.
 - `llm_output_invalid` (422): the call succeeded but its output is unusable. `stage` says where it failed:
   `json` (no parseable JSON object) or `schema` (does not validate). The raw output is kept in
   `llm-calls/<id>/stdout.txt`.
@@ -370,10 +371,10 @@ sequenceDiagram
   participant C as client
   participant S as service
   participant G as package git repo
-  participant A as agent (profile argv, cwd = package)
+  participant A as agent (profile argv, package or staged copy)
   C->>S: POST /v1/packages/{p}/jobs {type: codegen, profile?, allow_exec, instructions}
-  S->>G: sync manifest, commit "Before code generation (job)"
-  S->>A: spawn in its own process group, prompt on stdin
+  S->>G: sync manifest, try to commit the starting state
+  S->>A: spawn in a process group or Windows Job Object, prompt on stdin
   S-->>C: 202 Accepted, Location: …/jobs/{j}
   loop while running
     A-->>S: stream-json lines (jobs/{j}/stdout.log)
@@ -381,12 +382,16 @@ sequenceDiagram
     S-->>C: events: start · text · tool_use · tool_result · result
   end
   opt cancel
-    C->>S: DELETE …/jobs/{j} (SIGTERM, then SIGKILL, to the process group)
+    C->>S: DELETE …/jobs/{j} (stop the process tree)
   end
-  S->>G: sync manifest (new files → code/output resources), commit the agent's changes
+  S->>G: sync manifest and try to commit the agent's changes
   S-->>C: event: end, the job {status, exit_code, result: {todo, changed_files, commits}}
 ```
 
+- **Recreation boundary**: the first reveal of a comparison freezes the first attempt and its run
+  history. Subsequent coding jobs are informed revisions. Where the OS cannot mask files, the agent
+  works in a temporary copy with excluded material left out. It can still read other files by path.
+  See [blinding and revisions](../../docs/contracts.md#track-b-blinded-first-attempt-and-informed-revisions).
 - **Agent profiles** (`[agent.profiles.*]`) hold the command, model, effort, timeout, the always-allowed tools
   and the `exec_tools` added when the caller sets `allow_exec`. Callers pick a profile by name only.
 - **Prompt**: rendered from `templates/_AGENT_PROMPT.md.j2` with the template's own rule (`agent_rule` in
@@ -404,8 +409,8 @@ sequenceDiagram
   an agent changes them, validation reports it.
 - **One job per package** (409 `job_running`); script writes and `:sync` also wait for it. Job records
   (`jobs/<id>.json`, schema `job`) survive restarts. When the service shuts down it ends its running jobs
-  (SIGTERM to each process group, SIGKILL after 5 s), so no agent keeps changing a package unobserved; they
-  are recorded as `interrupted`, as is a job whose service died without shutting down. `GET /v1/jobs` lists
+  (process groups on POSIX, Job Objects on Windows). Jobs interrupted this way
+  are recorded as `interrupted`, as are jobs whose service died without shutting down. `GET /v1/jobs` lists
   the jobs running now, so clients can warn first.
 
 > **Implemented in:** `jobs.py` (job manager: start, watch, timeout, cancel, interrupted), `events.py`
@@ -424,11 +429,8 @@ no bash. `python3` falls back to `python` or `py -3` (Windows), passing over the
 events (Python is run unbuffered so lines arrive live). Jobs get the service's environment minus
 ReproCrowd's own virtualenv, so `python3`/`Rscript` are the user's.
 
-- `outputs/results.json` is removed before the run: a failed run never leaves stale results (the previous
-  file stays in git). The package is committed before and after the run.
-- After the run, new outputs are registered (kind `output`; `outputs/results.json` with the `results-output`
-  schema) and `results.json` is checked against the targets of `results_schema.json` (format errors vs.
-  coverage warnings); the job result carries both.
+- The run removes the old `outputs/results.json` before execution. Git history can recover an older file only if a commit actually captured it.
+- The app registers outputs and checks each run’s `outputs/results.json` against `results_schema.json` before judging repeatability. Format errors and coverage warnings are separate. A recreation script cannot set its own precision interval.
 - `GET …/comparison?rounding=reported|N&threshold=P` compares outputs with targets (ported from the plugin):
   numbers rounded to the reported decimals (or N), comparators honoured, deviations up to P % "within
   tolerance"; tables cell by cell (a reproduced table may omit the header row or label column); categorical
@@ -443,11 +445,10 @@ ReproCrowd's own virtualenv, so `python3`/`Rscript` are the user's.
 `PUT …/report {rounding, threshold}` writes `report.html` and `comparison.json` (schema `comparison`). The
 report (template `templates/_report.html.j2` with `_report_original_code.html.j2`,
 `_report_interpretation.html.j2`, `_report_descriptive.html.j2`, `_report_macros.j2` and the inline stylesheet `_report.css`; autoescaped)
-opens with the deterministic headline (counts and the results that did not match; for Track A the verdict), then
-the opt-in interpretive assessment if there is one, then every result (tables cell by cell, original and
-reproduced figures side by side; Track A groups unchecked targets by the verdict's reason and shows the opt-in
-descriptive reproducibility check if present), how it was run, the
-plan, each cited passage of the paper once (results link to it), the provenance diagram, sources with their
+opens with a badge summary and a link to **What was not checked**. The optional interpretation follows
+in the working report, with a link to its saved request. The report lists computational, descriptive and
+recreation results in that order. See [report order and badges](../../docs/contracts.md#report-order-and-badges).
+The report also shows how the analysis ran, the plan, cited passages, the provenance diagram, sources with their
 origin, the LLM extractions with profile/model/effort, and a summary of the package files with every file and
 its SHA-256 collapsed. Free text from the LLM goes through the `prose` filter (blank lines → paragraphs, `- `
 lines → lists, everything escaped). The stylesheet is inlined and nothing is loaded from the network; figures
@@ -477,7 +478,11 @@ flowchart TD
 
 `PUT …/archive` requires a valid package and a current report. It builds a separate Frictionless package
 with its own manifest and report in `archive/`. Raw paper files, extraction and curation histories, prompts,
-logs and advisory assessments stay in the working package. The ZIP includes passage fingerprints and may
+logs and the interpretation stay in the working package. A current Track A descriptive check is shared
+without paper quotes. Every Track A ZIP includes `repairs/patch.json`. Its status is `none` if no
+repairs were applied. For applied repairs it records the edits and source hashes, and the ZIP
+includes `repairs/apply_patch.py` to replay them. Track B includes the first attempt and revision
+record when available. The ZIP includes passage fingerprints and may
 include an annotated PDF and licensed quotes. See the [archive contract](../../docs/contracts.md#shareable-archives).
 The working manifest records the ZIP size and hash. `GET …/archive` downloads it.
 
@@ -542,7 +547,7 @@ sequenceDiagram
   participant D as package database
   participant U as user (browser)
   C->>S: POST …/submissions {note}
-  S->>S: checks: DOI · last run succeeded · archive up to date
+  S->>S: checks: DOI · run · archive · sharing declaration if needed
   S->>O: work record by DOI (title, authors, year, venue)
   S->>D: POST /api/uploads (ZIP, X-Package-Metadata)
   D-->>S: 201 {finish_url, status_url, expires}
@@ -575,9 +580,10 @@ sequenceDiagram
 
 ## Deposits on Zenodo
 
-The successor of the package database for citable public deposits (the desktop app supports both
-GitHub pilots and Zenodo deposits). In addition to the package database checks and OpenAlex metadata
-(`database.Prepared`), Zenodo and GitHub pilots refuse locally supplied paper files, including conversions.
+The desktop supports Zenodo deposits and GitHub pilots. All three publication routes, including
+the database, require permission to share results when a local paper or supplement is present.
+The declaration is bound to the local files and DOI. Without a DOI only Zenodo accepts a confirmed
+source title and version. See [publication rules](../../docs/contracts.md#publication-responsible-submitter-and-paper-source).
 
 ```mermaid
 sequenceDiagram
@@ -589,7 +595,8 @@ sequenceDiagram
   S->>Z: POST /api/deposit/depositions {metadata, prereserve_doi}
   S->>Z: PUT {bucket}/<stem>-reproduction.zip
   S-->>C: 201 deposit {status: draft, doi (reserved), url}
-  C->>S: POST …/deposits/{id}:publish {zenodo_token}
+  C->>S: POST …/deposits/{id}:publish {zenodo_token, submitter?}
+  S->>S: verify archive, declaration if needed and submitter ORCID
   S->>Z: POST …/actions/publish
   S-->>C: {status: published, doi, url}
 ```
@@ -597,16 +604,19 @@ sequenceDiagram
 - **Drafts first.** A published record and its DOI are permanent, so a deposit is a draft unless the request
   says `publish: true`; the user can check it on Zenodo, and publish there (`:refresh` notices) or through the API.
   `:discard` deletes a draft. A failed file upload deletes the new draft again.
+  Publishing via the service requires the responsible creator's checksum-valid ORCID iD.
+  The service records it as supplied. Publishing on Zenodo's own website bypasses this check.
 - **Token**: the user's personal access token (scopes `deposit:write`, `deposit:actions`), sent with each request
   and never stored; `[zenodo] token` is a fallback for local CLI use. zenodo.org and the sandbox have separate
   accounts and tokens; `sandbox` picks one per request (default `[zenodo] sandbox`).
 - **What is uploaded.** The shareable ZIP includes registered inputs by default, even unused ones.
   The only optional group is `inputs`. When the original-code source prohibits or restricts redistribution,
   the service requires its exclusion. When inputs are omitted, the upload copy lists those files and their hashes in `excluded-files.json`.
-  Input notes may remain in the report and `inputs.json`.
+  The input-free ZIP has an empty `inputs.json` and omits the input rows and notes from its report.
+  Its preview identifies references such as file names and hashes that remain elsewhere.
 - **Metadata**: title "Computational reproduction of: …", creators from the request (or `[zenodo] creators`),
-  `publication`/`report`, the configured license (`cc-by-4.0`), keywords incl. `ReproCrowd`, the paper's DOI
-  as related identifier with relation `reviews`, a description with the result counts, template and note,
+  `publication`/`report`, the configured license (`cc-by-4.0`), keywords incl. `ReproCrowd`, the paper’s DOI when available
+  (otherwise its source URL if supplied), a description with the result counts, template and note,
   and `[zenodo] community` if set. `GET /v1/zenodo/records?doi=` finds published records by that DOI and keyword.
 - Deposits are recorded in the manifest (`reprocrowd.deposits`); the same archive and exclusions on the same
   server again is `duplicate_submission`.
@@ -645,7 +655,7 @@ profile uses structured output; text profiles keep working for CLIs without it.
 
 ## TODO
 
-All planned phases are implemented. Possible next steps:
+See the [shared contract](../../docs/contracts.md#open-scope-and-policy-decisions) for open policy questions. Other possible improvements include
 
 - Reconcile and extraction runs as jobs (like code generation), for long documents.
 - Upload progress for large submissions (the plugin showed a progress bar).

@@ -18,11 +18,10 @@ uv run rc serve                                            # http://127.0.0.1:87
 
 In another terminal with the same environment activated, the commands below illustrate individual steps.
 AI commands can send paper text or other project material to the configured provider. Check permission
-before using them. Review the report and ZIP before any submission. A locally added paper file prevents
-Zenodo and GitHub pilot submission even if the package has a DOI. For those routes, use the full text
-retrieved for the DOI and skip the local paper example. The optional package database has a separate
-submission path. The standalone service defaults to production Zenodo unless configured otherwise.
-Use `--sandbox` for tests.
+before using them. Review the report and ZIP before submission. A local paper or supplement requires
+a [sharing declaration](../docs/contracts.md#publication-responsible-submitter-and-paper-source)
+for Zenodo, GitHub pilots and the package database. Local work needs no declaration. The standalone
+service defaults to production Zenodo unless configured otherwise. Use `--sandbox` for tests.
 
 ```sh
 rc package create ~/papers/phacking --id 10.1371/journal.pbio.1002106 --fetch
@@ -53,6 +52,9 @@ rc figures phacking                              # original figures: as publishe
 rc report phacking --open                        # report.html with provenance of every target
 rc interpret run phacking                        # optional LLM-assisted interpretive assessment
 rc archive phacking --download phacking.zip      # shareable ZIP with passage hashes and an annotated PDF when available and licensed
+rc sharing show phacking                         # check the source, version and DOI match before sharing
+# Only if local files need a declaration and you have permission, give the actual version, for example
+# rc sharing declare phacking --permission --version "accepted manuscript"
 rc pilot preview phacking                        # preview only. Use rc pilot submit for a public GitHub pilot
 rc submit phacking                               # upload to the package database; confirm in the browser
 REPROCROWD_ZENODO_TOKEN=… rc zenodo deposit phacking --sandbox --creator "Doe, Jane"   # or: a draft on Zenodo
@@ -69,6 +71,18 @@ shasum -a 256 outputs/figures/T005.png           # the reproduced figure you rev
 rc figures attest orig T005 --verdict match --by "Doe, Jane" --run JOB --reproduced-sha256 sha256:<hex> --paper   # or --original-sha256 for the crop
 rc descriptive run orig                          # optional LLM-assisted descriptive reproducibility check (paper vs code)
 ```
+
+For an uncertain source, check the file and version before proceeding. A mismatch needs an
+explicit `--confirm-mismatch`. Without a DOI, use `rc metadata search --title "Paper title"` to look for one or give
+`rc sharing declare` the confirmed `--title` and `--version` with `--permission`. Only Zenodo
+accepts a reproduction without a paper DOI. To publish through ReproCrowd, Zenodo needs the
+responsible submitter’s name and checksum-valid ORCID iD. The app records the iD as supplied.
+Publication does not imply review of each output.
+
+In Track B the first comparison reveal (including `rc compare` or creating the report) freezes the
+first attempt. Rerun after changing code or analysis inputs. Before publishing, verify that the
+report and ZIP reflect that run, that you can share the included material and that you disclosed
+any interventions. See [execution evidence](../docs/contracts.md#execution-evidence).
 
 ### Automated workflow
 
@@ -109,8 +123,10 @@ rc paper show papers/smith-2020                              # both packages, an
 ```
 
 `rc paper run` skips a track whose result is current, and resumes a paused pass. It exits 0 when everything is
-completed or current, 3 when something paused, and 1 when something failed. Track B in a paper folder needs the OS sandbox
-(macOS or Linux); without it, as on Windows, it pauses with `isolation_unavailable`.
+completed or current, 3 when something paused, and 1 when something failed. Without a working OS
+sandbox, including on Windows, Track B runs in a temporary copy excluding its Track A sibling.
+The sibling remains readable elsewhere on disk. Blinding is unverified. Automated Track A still
+requires a verified OS sandbox and pauses with `isolation_unavailable` without one.
 See the [paper folder contract](../docs/contracts.md#one-paper-both-tracks-paper-folders).
 
 `rc --help` lists all commands. `REPROCROWD_URL` and `REPROCROWD_TOKEN` point the client at another service; with a service on

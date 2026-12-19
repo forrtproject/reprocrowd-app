@@ -112,10 +112,12 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
 - **Two workflow tracks** across 7 numbered steps (1 Inputs → 2 Targets → 3 Analysis plan →
   4 Script / Original code → 5 Code generation / Mappings → 6 Run & compare → 7 Report & deposit):
   - **Recreation** (default): rebuilds the analysis from the paper's reported methods and data;
-    the app restricts model calls, coding agents and analysis runs to selected study inputs.
-    Mixed packages require macOS sandbox-exec or a working Linux bubblewrap installation.
-    On other systems, start a clean package with just the data and paper. External editors
-    operate outside these restrictions.
+    the app supplies selected inputs and excludes the authors' scripts. A working macOS or
+    Linux sandbox enforces file restrictions. Without it, including on Windows, each step
+    uses a temporary copy that omits the other projects and excluded files. The process can
+    still read files elsewhere on the computer, so the report marks blinding as unverified.
+    Other projects can stay registered. Track B refuses to run if its folder contains or
+    sits inside another registered package. External editors operate outside these controls.
   - **Original code**: discovers the authors' scripts, installs missing R/Python packages outside
     the sandbox (into an isolated per-package library by default), runs scripts inside an OS sandbox
     on macOS and Linux (Windows has no OS sandbox yet; unconfined runs cap the verdict at
@@ -143,7 +145,12 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
   [agent skill](.agents/skills/reprocrowd/SKILL.md) use the same `rc automation` workflow.
 - **Steps 2–3 (Reader & Table views)**: read the paper alongside extracted target or action cards
   linked to their source passages. Mark sentences, figures, or tables to extract from marked text
-  only, or switch to **Table** view to inspect all fields grouped by LLM run.
+  only, or switch to **Table** view to inspect all fields grouped by LLM run. All extracted
+  targets start selected. Leave out individual targets or a whole extraction run as needed.
+  Follow **What was not checked** in the report to see exclusions and unresolved results.
+- **Step 6 (Run & compare)**: in a recreation, the first reveal of a comparison freezes
+  the first attempt. You can debug before revealing it. The history keeps unsuccessful
+  runs, and the report distinguishes later revisions made with access to the comparison.
 - **Step 7 (Report, interpretive assessment & sharing)**:
   - **Report & archive**: builds a working `report.html` and a validated Frictionless ZIP.
     Keep the report alongside its linked files. Numerical comparisons go in `comparison.json`.
@@ -152,7 +159,18 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
     **Interpretive assessment** explaining discrepancies and flagging potential false assurances, and
     (on Track A) an opt-in **Descriptive reproducibility** check comparing the paper's methods
     narrative against the authors' scripts in `inputs/`. When the paper has a structured extraction,
-    parse supplements too so they enter the check. Both assessments stay out of the shareable ZIP.
+    parse supplements too so they enter the check. The local report shows the optional
+    interpretation below the summary. **View prompt used** opens the actual request, which
+    can include manuscript text, code and logs. The
+    [default template](backend/src/reprocrowd/prompts/interpretation.md) has placeholders
+    for this material. The ZIP omits the interpretation and request. It can include the
+    current descriptive check with paper quotes removed. Track A archives include
+    `repairs/patch.json` and, for applied repairs, a replay tool. When originals are omitted,
+    use the referenced source files with matching hashes.
+  - **Before sharing**, check the paper and version, your permission to share the results
+    and included files, and whether you have disclosed changes to the analysis. Rerun after
+    editing code or analysis inputs, then regenerate the report and archive. Taking
+    responsibility for a submission does not certify individual outputs as human-reviewed.
   - **Pilot on GitHub**: submits a public, **unreviewed** pre-release to
     [forrtproject/reprocrowd-pilots](https://github.com/forrtproject/reprocrowd-pilots) via `gh auth
     login`. Each reproduction gets one issue and each run gets an immutable, SHA-256-verified
@@ -165,8 +183,11 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
     says you entered the iD, as the app does not authenticate it. Publishing registers the DOI
     and makes the record public and permanent: a published record can't be deleted. The ZIP omits the original
     paper files. It can include an annotated PDF from an eligible licensed location. Check the full
-    input list before sharing, including unused files and author code. Excluding inputs removes the
-    files but can retain notes, names and hashes.
+    input list before sharing, including unused files and author code. Excluding inputs removes
+    their files and input notes. The upload preview shows retained references such as names
+    and hashes. To deposit without a paper DOI, add the paper from a local file, confirm its
+    title and version, and declare that you have permission to share the results. GitHub
+    pilots and the package database require a paper DOI.
 - **⚙ Settings**: creator identity (name, ORCID, affiliation), Zenodo server (sandbox by default)
   and keyring-encrypted tokens (`deposit:write`, `deposit:actions`), optional Zenodo community,
   GitHub pilots repository, packages folder, code editor, execution sandbox and package-install
@@ -225,10 +246,12 @@ package registry, per-package UI state, the activity log) lives in Electron's us
 
 ## Build
 
-Run these in `desktop/`:
+Run these commands in `desktop/`. If you are updating a checkout from before the directory
+move, reinstall dependencies here and rebuild any bundled backend you use. Run `uv` commands
+that specify `--project backend` from the repository root.
 
 ```sh
-npm install
+npm ci
 npm start                 # build and run (uses ../backend through uv if no bundled backend exists)
 npm run bundle-backend    # build/backend: standalone Python with reprocrowd installed
 npm run dist              # installers for this system in dist/ (with bundled backend)
@@ -238,7 +261,7 @@ node test/e2e.mjs         # end-to-end suite (after npm run build)
 node test/quit-early.mjs  # early-quit check (or pass a packaged binary path)
 node test/smoke.mjs       # offline check of packaged app in dist/ (after npm run dist)
 npm run test:backend      # backend test suite (pytest)
-npm run schemas           # regenerate backend/schemas and docs after model or API changes
+npm run schemas           # regenerate tracked schemas in ../backend/schemas
 ```
 
 ## Checking Windows, macOS and Linux before merging
@@ -280,13 +303,18 @@ after start (Settings → Updates; Help → Check for Updates…):
 - Development checkouts skip update checks. Set `REPROCROWD_UPDATES=off` to disable checks or
   `REPROCROWD_UPDATE_SERVER=<url>` to test against a local server (see `desktop/src/main/updater.ts`).
 
-`backend/` tracks the standalone `reprocrowd-cli` repository (shared with the ReproCrowd Zotero
-plugin) via `git subtree`:
+## Shared backend and interfaces
 
-```sh
-git subtree pull --prefix=backend ../reprocrowd-cli master   # pull standalone changes
-git subtree push --prefix=backend ../reprocrowd-cli app-sync # push app changes to a branch
-```
+Make service and CLI changes in [backend/](backend/README.md) and Electron changes in
+`desktop/`. Update the [contracts](docs/contracts.md), [tracked schemas](backend/schemas/),
+CLI and affected clients in the same pull request.
+
+The [monorepo plan](https://github.com/forrtproject/reprocrowd-app/issues/239) makes
+`backend/` the shared source of truth. Routine changes here no longer require a
+`git subtree` pull or push. The backend was imported with its history from the standalone
+`reprocrowd-cli` repository used by the Zotero plugin. If a change also needs to reach
+that separate checkout, coordinate with its maintainers and see the
+[original sync commands](https://github.com/forrtproject/reprocrowd-app/blob/165951a666480e052aed64163dedb2c30d5d8950/README.md#L283-L289).
 
 ## License
 
