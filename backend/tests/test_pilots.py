@@ -621,6 +621,21 @@ def test_the_action_checks_the_archived_comparison_and_licences():
             _from_zip(_zip(**bad))
 
 
+def test_the_action_pins_the_kind_of_a_recreations_attempts_record():
+    """attempts.json (the blinded first attempt and informed revisions) is optional, but when present it is the app's export: CC0."""
+    from reprocrowd.pilot_copy import Refused, _from_zip
+    cmp = {"policy": "reprocrowd-compare/3", "settings": {"threshold": 5, "rounding": "reported"}, "summary": {"match": 1}, "rows": [{"type": "number"}]}
+    files = [{"path": "comparison.json", "kind": "report", "rights": "ours", "license": "CC-BY-4.0"},
+             {"path": "licenses.json", "kind": "export", "rights": "ours", "license": "CC0-1.0"}]
+    attempts = {"path": "attempts.json", "kind": "export", "rights": "ours", "license": "CC0-1.0"}
+    zipped = {"comparison__json": cmp, "attempts__json": {"policy": "reprocrowd-attempts/1"}}
+    assert _from_zip(_zip(**zipped, licenses__json={"policy": "reprocrowd-licensing/1", "files": [*files, attempts]}))[0]["match"] == 1
+    assert _from_zip(_zip(comparison__json=cmp, licenses__json={"policy": "reprocrowd-licensing/1", "files": files}))[0]["match"] == 1  # optional
+    relabelled = {**attempts, "kind": "output", "license": "CC-BY-4.0"}  # what the policy would give an output, but not this file
+    with pytest.raises(Refused, match="attempts.json"):
+        _from_zip(_zip(**zipped, licenses__json={"policy": "reprocrowd-licensing/1", "files": [*files, relabelled]}))
+
+
 def _damaged(zipped: bytes, name: str, how: str) -> bytes:
     """The ZIP with one member damaged in the ways a submitter can: its bytes are left as they are and only that member breaks."""
     raw = bytearray(zipped)

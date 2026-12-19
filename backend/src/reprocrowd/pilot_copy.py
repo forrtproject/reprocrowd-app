@@ -115,6 +115,9 @@ ACTION_LOGIN = "github-actions[bot]"  # the Action comments as this account; rep
 THIRD_PARTY_KINDS = {"fulltext", "extraction", "figure", "input"}  # reprocrowd-licensing/1: not relicensed; every other kind is ours
 GENERATED = {"datapackage.json": "manifest", "licenses.json": "export", "report.html": "report", "comparison.json": "report",
              "evidence/execution.json": "report"}  # files the app writes itself: their kind (so their licence) is fixed
+#: a recreation's record of its blinded first attempt and informed revisions: optional (older and hand-coded packages lack it), and
+#: its kind, so its licence (CC0), fixed when present
+GENERATED_RECREATION = {**GENERATED, "attempts.json": "export"}
 GENERATED_ORIGINAL_CODE = {**GENERATED, "verdict.json": "report", "provisional.json": "report", "original_code.json": "curation",
                            "attestations.json": "curation", "REPRODUCTION-NOTES.txt": "export"}
 LABELS = {"reprocrowd-pilot": ("1d76db", "A ReproCrowd pilot record (one issue per reproduction)"),
@@ -448,7 +451,7 @@ def _from_zip(zipped: bytes) -> tuple[dict[str, Any], str]:
     if not ok:
         raise Refused("the archived `comparison.json` or `licenses.json` has values this repository doesn't accept")
     code = sorted({str(f.get("license")) for f in files if f.get("kind") in ("script", "code")})
-    generated = GENERATED_ORIGINAL_CODE if original else GENERATED
+    generated = GENERATED_ORIGINAL_CODE if original else GENERATED_RECREATION
     wrong = [str(f.get("path")) for f in files if f.get("license") != _policy_licence(f, code, generated)]
     unlisted = members - {str(f.get("path")) for f in files} - {"excluded-files.json"}
     if not set(code) <= CODE_LICENCES or wrong or unlisted:
