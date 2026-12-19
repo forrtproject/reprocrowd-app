@@ -1,4 +1,6 @@
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -15,6 +17,21 @@ def _toml_path(p: Path) -> str:
 
 def _profile(mode: str, timeout: int = 30) -> str:
     return f'[llm.profiles.{mode}]\nargv = ["{sys.executable.replace(chr(92), "/")}", "{_toml_path(HERE / "fake_llm.py")}", "{mode}", "--model", "{{model}}", "--effort", "{{effort}}"]\nmodel = "fake-1"\neffort = "low"\ntimeout_s = {timeout}\n'
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _own_temp_folder(tmp_path_factory):
+    """With pytest-xdist, each worker's temporary files go to its own folder: some tests list the temp folder to check that
+    nothing was left behind, and would otherwise see the files of tests running at the same time."""
+    if "PYTEST_XDIST_WORKER" not in os.environ:
+        yield
+        return
+    with pytest.MonkeyPatch.context() as mp:
+        base = str(tmp_path_factory.getbasetemp())  # holds every tmp_path, as the system's temp folder does
+        for name in ("TMPDIR", "TEMP", "TMP"):
+            mp.setenv(name, base)
+        mp.setattr(tempfile, "tempdir", base)
+        yield
 
 
 @pytest.fixture
