@@ -57,6 +57,16 @@ This project is in **alpha**. Fix awkward names, schemas, stored IDs, API shapes
 - **Cross-repo pilot copier:** `backend/src/reprocrowd/pilot_copy.py` is mirrored in `forrtproject/reprocrowd-pilots/.github/scripts/pilot_copy.py`; keep changes to verdict statuses or archived pilot artifacts in sync there.
 - **Offline, zero-cost defaults:** Default test suites must run without network access, live LLM calls, or external deposits.
 
+## Supported Python versions
+
+The backend follows [SPEC 0](https://scientific-python.org/specs/spec-0000/): it supports the Python versions released in the last three years, as the scientific Python libraries its users run alongside it do. Today that means Python 3.13 and later (`requires-python` in `backend/pyproject.toml`). The floor moves to 3.14 in October 2027.
+
+- **Raise the floor on the SPEC 0 schedule**, in a PR of its own, and never as a side effect of a feature that wants newer syntax.
+- **Lower it only when a user needs an older version.** Lowering breaks no one; raising does. So we don't promise versions ahead of demand.
+- **Write code for the floor.** CI runs the backend tests on the floor version (`--python` in `.github/workflows/test.yml`), which is the check that counts: static tools such as vermin miss some newer syntax and APIs.
+- **An optional extra may need a newer Python** without raising the floor for everyone.
+- **`backend/.python-version` is the development and bundled version, not the floor.** The desktop app ships its own interpreter, and `desktop/scripts/bundle-backend.mjs` reads this file. It may move ahead of the floor once the dependencies support the newer version; CI must then test both.
+
 ## Testing guidance
 
 Install checkout dependencies once with `npm ci` (in `desktop/`) and `uv sync --project backend --locked` (at the repository root). Run `npm` commands in `desktop/` and `uv` commands at the root.
