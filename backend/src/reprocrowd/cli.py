@@ -1477,6 +1477,19 @@ def archive_cmd(pkg: str, download: Optional[Path] = typer.Option(None, help="al
         typer.echo(f"saved {download}", err=True)
 
 
+@app.command("check-zip")
+def check_zip(path: Path):
+    """Check a shareable ZIP offline: its datapackage.json, licenses.json, inputs.json and excluded-files.json describe exactly the
+    files it holds, with their sizes and SHA-256. Needs no server."""
+    from .zip_inventory import check
+    problems = check(path)
+    for p in problems:
+        typer.echo(p, err=True)
+    if problems:
+        raise typer.Exit(1)
+    typer.echo(f"{path}: the inventories match the files")
+
+
 @app.command()
 def submit(pkg: str, note: str = "", open_: bool = typer.Option(True, "--open/--no-open", help="open the confirmation page in the browser")):
     """Submit the archive to the package database; confirm it in the browser."""

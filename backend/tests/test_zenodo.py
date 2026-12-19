@@ -3,6 +3,7 @@ import json
 import zipfile
 
 import httpx
+import pytest
 import respx
 
 from test_api import WORK, mock_openalex, problem
@@ -638,6 +639,24 @@ def consistent(z: zipfile.ZipFile):
     assert all("sha256:" + hashlib.sha256(z.read(p)).hexdigest() == r["hash"] and len(z.read(p)) == r["bytes"] for p, r in listed.items())
     licensed = {f["path"] for f in json.loads(z.read("licenses.json"))["files"]}
     assert licensed == set(z.namelist())
+    from lxml import html as lxml_html
+
+    from reprocrowd import zip_inventory
+    from reprocrowd.schemas.exports import ExcludedFiles, InputsList, LicenseMap
+    from reprocrowd.schemas.manifest import Manifest
+    assert zip_inventory.check(io.BytesIO(z.fp.getvalue()) if hasattr(z.fp, "getvalue") else z.filename) == []  # as a reader checks it
+    Manifest.model_validate_json(z.read("datapackage.json")), LicenseMap.model_validate_json(z.read("licenses.json"))
+    if "inputs.json" in listed:
+        InputsList.model_validate_json(z.read("inputs.json"))
+    if "excluded-files.json" in listed:
+        ExcludedFiles.model_validate_json(z.read("excluded-files.json"))
+    # the report's file list gives every file this ZIP holds, with its hash (but itself and the licences, written after it)
+    table = lxml_html.fromstring(z.read("report.html")).xpath("//details[starts-with(summary, 'Every file')]//table")[0]
+    trs = table.xpath("./tbody/tr")
+    rows = {tr.xpath("string(td[1])"): tr.xpath("string(td[@class='hash']/@title)") for tr in trs}
+    assert len(rows) == len(trs), "the report lists a file twice"
+    assert set(rows) == set(listed) - {"report.html", "licenses.json"}, set(rows) ^ (set(listed) - {"report.html", "licenses.json"})
+    assert all(rows[p] == listed[p]["hash"] for p in rows), "the report's file list is out of date"
     return listed
 
 
@@ -826,3 +845,85 @@ def test_cli_publish_names_the_submitter(client, pkg, monkeypatch):
     assert ok.exit_code == 0, ok.output
     assert "Responsible submitter: Roe, R (ORCID iD 0000-0002-1694-233X; entered by you, not confirmed by ORCID sign-in)" in ok.output
     assert json.loads(ok.stdout)["submitter"]["orcid"] == "0000-0002-1694-233X"
+
+
+def test_check_zip_finds_files_the_inventories_dont_describe(tmp_path):
+    import hashlib
+
+    from typer.testing import CliRunner
+
+    from reprocrowd import zip_inventory
+    from reprocrowd.cli import app
+
+    def entry(path, data):
+        return {"name": path, "path": path, "bytes": len(data), "hash": "sha256:" + hashlib.sha256(data).hexdigest()}
+
+    def write(path, members, manifest=None, extra=()):
+        with zipfile.ZipFile(path, "w") as z:
+            licenses = json.dumps({"files": [{"path": p} for p in ("datapackage.json", "licenses.json", *members)]}).encode()
+            files = {**members, "licenses.json": licenses}
+            z.writestr("datapackage.json", json.dumps(manifest if manifest is not None else {"resources": [entry(p, d) for p, d in files.items()]}))
+            for p, d in [*files.items(), *extra]:
+                z.writestr(p, d)
+        return path
+
+    data = b"a,b\n1,2\n"
+    good = write(tmp_path / "good.zip", {"d.csv": data})
+    assert zip_inventory.check(good) == [] and zip_inventory.check(io.BytesIO(good.read_bytes())) == []
+    assert CliRunner().invoke(app, ["check-zip", str(good)]).exit_code == 0
+
+    bad = tmp_path / "bad.zip"
+    with zipfile.ZipFile(good) as src, zipfile.ZipFile(bad, "w") as z:
+        for n in src.namelist():
+            z.writestr(n, b"a,b\n9,9\n" if n == "d.csv" else src.read(n))
+        z.writestr("secret.txt", b"x")
+        z.writestr("hidden/", b"payload")
+        z.writestr("inputs.json", json.dumps({"inputs": [{"path": "inputs/raw.csv"}, {"path": "d.csv"}]}))
+        z.writestr("excluded-files.json", json.dumps({"files": [{"path": "d.csv", "hash": "sha256:", "note": "n"}]}))
+    with pytest.warns(UserWarning):  # zipfile warns about the duplicate it writes
+        with zipfile.ZipFile(bad, "a") as z:
+            z.writestr("secret.txt", b"y")
+    problems = zip_inventory.check(bad)
+    for expected in ("d.csv: its SHA-256", "secret.txt is in the ZIP but not in datapackage.json", "licenses.json doesn't list secret.txt",
+                     "inputs.json lists inputs/raw.csv", "inputs.json lists d.csv, which datapackage.json doesn't give as an input",
+                     "names d.csv as left out", "gives no SHA-256 for d.csv", "excluded-files.json gives no size for d.csv", "carries the note of d.csv",
+                     "secret.txt is in the ZIP 2 times", "hidden/ is a directory entry"):
+        assert any(expected in p for p in problems), (expected, problems)
+    assert CliRunner().invoke(app, ["check-zip", str(bad)]).exit_code == 1
+
+    # a file list without sizes or hashes proves nothing; malformed inventories are problems, not crashes
+    unhashed = write(tmp_path / "unhashed.zip", {"d.csv": data}, {"resources": [{"path": "d.csv", "bytes": True}, {"path": "licenses.json"},
+                                                                                 {"path": "d.csv"}]})
+    problems = zip_inventory.check(unhashed)
+    assert {"datapackage.json gives no size for d.csv", "datapackage.json gives no SHA-256 for d.csv",
+            "datapackage.json lists d.csv 2 times"} <= set(problems), problems
+    for manifest in ([], 0, {"resources": 3}, {"resources": [None, "a", {"path": ["x"]}]}):
+        assert zip_inventory.check(write(tmp_path / "m.zip", {"d.csv": data}, manifest))
+    itself = write(tmp_path / "s.zip", {}, {"resources": [{"path": "datapackage.json"}]})
+    assert "datapackage.json lists itself" in zip_inventory.check(itself)
+    corrupt = bytearray(good.read_bytes())  # a member whose bytes no longer match their CRC
+    at = corrupt.index(data)
+    corrupt[at] ^= 1
+    assert any("d.csv can't be read" in p for p in zip_inventory.check(io.BytesIO(bytes(corrupt))))
+    assert zip_inventory.check(write(tmp_path / "l.zip", {}, extra=[("inputs.json", b"[1]")]))
+    unlisted = write(tmp_path / "i.zip", {"d.csv": data, "inputs.json": b'{"inputs": []}'},
+                     {"resources": [entry("d.csv", data) | {"reprocrowd": {"kind": "input"}}]})
+    assert "inputs.json doesn't list the input d.csv" in zip_inventory.check(unlisted)
+    assert zip_inventory.check(io.BytesIO(b"not a zip")) == ["not a readable ZIP: File is not a zip file"]
+
+
+@respx.mock
+def test_an_archive_that_misdescribes_its_files_is_not_kept(client, pkg, tmp_path, monkeypatch):
+    """The ZIPs are checked as a reader checks them before they replace the earlier ones."""
+    from reprocrowd import zip_inventory
+    from reprocrowd.package import Registry
+
+    mock_openalex()
+    P, _ = with_input(client, pkg, tmp_path)
+    p = Registry().get(pkg)
+    info = p.load().reprocrowd.archive
+    zips = lambda: {rel: p.path(rel).read_bytes() for rel in (info.path, info.without_inputs.path)}  # noqa: E731
+    before = zips()
+    monkeypatch.setattr(zip_inventory, "check", lambda path: ["licenses.json doesn't list x"])
+    assert "doesn't list x" in problem(client.put(P + "/archive"), 500, "archive_inventory_mismatch")["detail"]
+    assert zips() == before and p.load().reprocrowd.archive == info and not list(p.path("archive").glob("*.part"))
