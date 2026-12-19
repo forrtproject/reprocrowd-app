@@ -203,7 +203,8 @@ test/           contracts.mjs, e2e.mjs, quit-early.mjs, smoke.mjs
 ```
 
 The test scripts set `REPROCROWD_HIDDEN=1`: the app's windows render (and can be
-screenshotted) without appearing, and on macOS it gets no Dock icon or focus.
+screenshotted) without appearing, and on macOS it gets no Dock icon or focus. On Linux they
+render offscreen, because a window that is never shown gets too few frames for Playwright's clicks.
 
 The backend is chosen at start: Settings → Backend (Advanced: start command); else the
 bundled Python runtime (`build/backend`, or `resources/backend` when
