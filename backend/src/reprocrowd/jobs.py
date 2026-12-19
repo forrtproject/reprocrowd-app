@@ -132,53 +132,58 @@ def job_env(extra: dict[str, str] | None = None, base: Mapping[str, str] | None 
 
 def start(pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str, timeout_s: int, events_format: str,
           profile: str | None, request: dict[str, Any], finish: Callable[[Job], BaseModel | None], merge_stderr: bool = False, env: dict[str, str] | None = None,
-          env_pass: Iterable[str] = (), runs: int = 1, between_runs: Callable[[], None] | None = None,
-          exec_argv: list[str] | None = None, cleanup: Callable[[], None] | None = None) -> Job:
+          env_pass: Iterable[str] = (), runs: int = 1, between_runs: Callable[[], bool | None] | None = None,
+          exec_argv: list[str] | None = None, cleanup: Callable[[], None] | None = None, cwd: Path | None = None) -> Job:
     """merge_stderr: write stderr into stdout too (pipeline runs: errors belong in the log, in order).
     env: extra environment variables. runs > 1 repeats the command sequentially (stopping if an earlier run fails),
-    calling ``between_runs`` before each repeat. ``exec_argv`` overrides the OS command spawned while keeping
-    ``job.argv`` as the logical command; ``cleanup`` always runs when the job ends or fails to start."""
+    calling ``between_runs`` before each repeat; if it returns False, the remaining runs are skipped and the job fails. ``exec_argv`` overrides the OS command spawned while keeping
+    ``job.argv`` as the logical command; ``cleanup`` always runs when the job ends or fails to start. ``cwd``: where the
+    command starts (a staged Track B workspace); default the package folder. Logs stay in the package's jobs/ either way."""
     # Analysis scripts get the scripts' allowlist; agents their CLI's, plus the profile's env_pass (#91).
     base = childenv.for_script() if type == "run" else childenv.for_cli(argv, env_pass)
-    if type == "run" and request.get("code_context") in ("macos_sandbox_exec", "linux_bwrap"):
+    if type == "run" and request.get("code_context") in ("macos_sandbox_exec", "linux_bwrap", "staged"):
         # A host search path is neither a declared dependency nor a safe filesystem grant.
         base.pop("PYTHONPATH", None)
-    proc_env = job_env({**(env or {}), "PWD": str(pkg.root)}, base)  # PWD: some CLIs (OpenCode) resolve relative paths from it
+    workdir = cwd or pkg.root
+    proc_env = job_env({**(env or {}), "PWD": str(workdir)}, base)  # PWD: some CLIs (OpenCode) resolve relative paths from it
     resolved_argv = resolve_argv(exec_argv or argv)
     folder = pkg.path(f"jobs/{jid}")
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "stdin.txt").write_text(stdin, encoding="utf-8")
     job = Job(id=jid, type=type, status="running", profile=profile, argv=argv, request=request, created_at=datetime.now(timezone.utc),  # full precision: orders jobs
               stdout=f"jobs/{jid}/stdout.log", stderr=f"jobs/{jid}/stderr.log", events_format=events_format)
-    with _guard:
+    failure: Exception | None = None
+    with _guard:  # cleanup (a staged copy can take seconds to remove on Windows) happens after the guard is released
         if any(k.startswith(f"{pkg.root}::") for k in _procs):
-            if cleanup is not None:
-                cleanup()
-            raise conflict("job_running", "another job is running in this package")
-        out, err = open(pkg.path(job.stdout), "wb"), open(pkg.path(job.stderr), "wb")
-        try:
-            proc = _spawn(resolved_argv, cwd=pkg.root, stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT if merge_stderr else err,
-                          env=proc_env)
-        except OSError as e:
-            out.close(), err.close()
-            if cleanup is not None:
-                cleanup()
-            job.status, job.finished_at, job.error = "failed", now(), f"could not start: {e}"
-            _vet(pkg, job)
-            save(pkg, job)
-            raise ApiError(502, "job_start_failed", f"could not start {argv[0]}: {e}", {"job": jid})
-        _procs[_key(pkg, jid)] = proc
-        save(pkg, job)
+            failure = conflict("job_running", "another job is running in this package")
+        else:
+            out, err = open(pkg.path(job.stdout), "wb"), open(pkg.path(job.stderr), "wb")
+            try:
+                proc = _spawn(resolved_argv, cwd=workdir, stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT if merge_stderr else err,
+                              env=proc_env)
+            except OSError as e:
+                out.close(), err.close()
+                job.status, job.finished_at, job.error = "failed", now(), f"could not start: {e}"
+                _vet(pkg, job)
+                save(pkg, job)
+                failure = ApiError(502, "job_start_failed", f"could not start {argv[0]}: {e}", {"job": jid})
+            else:
+                _procs[_key(pkg, jid)] = proc
+                save(pkg, job)
+    if failure is not None:
+        if cleanup is not None:
+            cleanup()
+        raise failure
     threading.Thread(target=_watch, args=(pkg, job, proc, stdin, timeout_s, finish, out, err),
                      kwargs={"resolved_argv": resolved_argv, "proc_env": proc_env, "merge_stderr": merge_stderr,
-                             "runs": max(1, runs), "between_runs": between_runs, "cleanup": cleanup}, daemon=True).start()
+                             "runs": max(1, runs), "between_runs": between_runs, "cleanup": cleanup, "cwd": workdir}, daemon=True).start()
     return job
 
 
 def _watch(pkg: Package, job: Job, proc: subprocess.Popen, stdin: str, timeout_s: int, finish, out, err, *,
            resolved_argv: list[str] | None = None, proc_env: dict[str, str] | None = None,
-           merge_stderr: bool = False, runs: int = 1, between_runs: Callable[[], None] | None = None,
-           cleanup: Callable[[], None] | None = None) -> None:
+           merge_stderr: bool = False, runs: int = 1, between_runs: Callable[[], bool | None] | None = None,
+           cleanup: Callable[[], None] | None = None, cwd: Path | None = None) -> None:
     key = _key(pkg, job.id)
     t0 = time.monotonic()
     try:
@@ -203,8 +208,9 @@ def _watch(pkg: Package, job: Job, proc: subprocess.Popen, stdin: str, timeout_s
         for idx in range(2, runs + 1):
             if status != "succeeded":
                 break
-            if between_runs is not None:
-                between_runs()
+            if between_runs is not None and between_runs() is False:  # run 1's outputs were refused: no run 2
+                status = "failed"
+                break
             rem = timeout_s - (time.monotonic() - t0)
             if rem <= 0:
                 status, code = "timeout", -1
@@ -219,7 +225,7 @@ def _watch(pkg: Package, job: Job, proc: subprocess.Popen, stdin: str, timeout_s
                     status = "cancelled"
                     break
                 try:
-                    proc = _spawn(resolved_argv or resolve_argv(job.argv), cwd=pkg.root, stdin=subprocess.PIPE,
+                    proc = _spawn(resolved_argv or resolve_argv(job.argv), cwd=cwd or pkg.root, stdin=subprocess.PIPE,
                                   stdout=out, stderr=subprocess.STDOUT if merge_stderr else err, env=proc_env)
                 except OSError as e:
                     status, code = "failed", -1

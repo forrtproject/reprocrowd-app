@@ -50,8 +50,8 @@ class Blinding(Model):
         "unverified: no OS file mask, so the agent could open files that hold the expected values; "
         "not_blinded: the person started the job without blinding; not_recorded: made before blinding was recorded"))
     summary: str = Field(description="the status in plain words")
-    file_mask: str | None = Field(default=None, description="code_context of the job: macos_sandbox_exec, linux_bwrap or data_only")
-    withheld_files: list[str] = Field(default_factory=list, description="package paths the OS mask hid from the agent")
+    file_mask: str | None = Field(default=None, description="code_context of the job: macos_sandbox_exec, linux_bwrap, staged (a copy outside the project, no OS mask) or data_only (older records)")
+    withheld_files: list[str] = Field(default_factory=list, description="package paths the OS mask hid from the agent, or (file_mask staged) left out of its staged copy, where they stayed readable elsewhere on the computer")
     withheld_fields: list[str] = Field(default_factory=list, description="target fields left out of the targets the agent got")
     withheld_sections: list[str] = Field(default_factory=list, description="sections of the article left out because they report results")
     withheld_passages: list[str] = Field(default_factory=list, description="passages (extraction#id) that report a target, left out")

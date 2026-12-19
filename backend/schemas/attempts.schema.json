@@ -416,11 +416,11 @@
             }
           ],
           "default": null,
-          "description": "code_context of the job: macos_sandbox_exec, linux_bwrap or data_only",
+          "description": "code_context of the job: macos_sandbox_exec, linux_bwrap, staged (a copy outside the project, no OS mask) or data_only (older records)",
           "title": "File Mask"
         },
         "withheld_files": {
-          "description": "package paths the OS mask hid from the agent",
+          "description": "package paths the OS mask hid from the agent, or (file_mask staged) left out of its staged copy, where they stayed readable elsewhere on the computer",
           "items": {
             "type": "string"
           },

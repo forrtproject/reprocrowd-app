@@ -9,7 +9,7 @@ from __future__ import annotations
 import sys
 from typing import NamedTuple
 
-from . import attempts, blinding, files, gitrepo, jobs, recreation
+from . import attempts, blinding, files, gitrepo, jobs, recreation, staging
 from .providers import exec_restriction, stdin as cli_stdin, terminal_error
 from .childenv import cli_name
 from .config import CODEX_FILES_ARGS, AgentProfile, expand_argv, isolate_argv, resolve_effort, resolve_model, settings
@@ -78,6 +78,19 @@ def plan(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: s
     return Plan(name, prof, tpl, tools, argv, prompt, env, blind)
 
 
+#: What an agent may never change in a staged workspace (besides the paths blinding hides): inputs and bookkeeping.
+_AGENT_PROTECTED = {"inputs", "jobs", "llm-calls", "archive", ".git", ".reprocrowd", "schemas"}
+
+
+def agent_may_change(pkg: Package):
+    """Paths the coding agent's staged changes may update: anything but the study inputs, bookkeeping, and the files that
+    hold expected values or the article (blinding.SENSITIVE and their kind). Compared case-insensitively, as on Windows."""
+    protected = {n.lower() for n in (*_AGENT_PROTECTED, *blinding.SENSITIVE)}
+    protected |= {p.name.lower() for p in blinding.sensitive_paths(pkg)}
+    protected.discard("readme.md")  # the agent may document its code
+    return lambda rel: rel.split("/")[0].lower() not in protected
+
+
 def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: str, model: str | None = None, blind: bool = True) -> Job:
     name, prof, tpl, tools, argv, prompt, env, blind = plan(pkg, profile=profile, allow_exec=allow_exec, instructions=instructions,
                                                             model=model, blind=blind)
@@ -93,14 +106,23 @@ def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: 
         record = blinding.Blinding(status="not_blinded", file_mask=boundary.backend, planner_saw_results=blinding.planner_saw_results(pkg),
                                    summary="An informed revision: the comparison had been revealed.")
     jid = jobs.new_id(pkg)
+    # No OS mask: the agent works in a staged copy outside the project, and only what it may change comes back. Staged
+    # before the commit: if copying fails, nothing is committed or recorded.
+    stage = staging.prepare(pkg, boundary.hidden, boundary.allowed) if boundary.backend == "staged" else None
+    readme_hidden = any(p.name.lower() == "readme.md" for p in boundary.hidden)
     git_note, before = None, None
-    if gitrepo.available():
-        files.sync(pkg)
-        before = gitrepo.commit(pkg, f"Before code generation ({jid})") or gitrepo.head(pkg)
-    else:
-        git_note = "git not found: changes are not committed"
-    if record is not None:  # after the setup that can fail; a job that then fails to start is closed below
-        attempts.record_agent_start(pkg, jid, allow_exec=allow_exec, blinding=record)
+    try:
+        if gitrepo.available():
+            files.sync(pkg)
+            before = gitrepo.commit(pkg, f"Before code generation ({jid})") or gitrepo.head(pkg)
+        else:
+            git_note = "git not found: changes are not committed"
+        if record is not None:  # after the setup that can fail; a job that then fails to start is closed below
+            attempts.record_agent_start(pkg, jid, allow_exec=allow_exec, blinding=record)
+    except BaseException:
+        if stage is not None:
+            staging.cleanup(stage)
+        raise
 
     def finish(job: Job) -> CodegenResult:
         if job.status == "succeeded":
@@ -108,6 +130,14 @@ def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: 
                 failure = terminal_error(log, prof.events)
             if failure:
                 job.status, job.error = "failed", f"the agent reported an error: {failure}"
+        if stage is not None and job.status not in ("cancelled", "interrupted"):
+            try:
+                # .gitignore is the app's (it keeps jobs/ and archive/ out of git), and a README the blinded first attempt
+                # couldn't see stays the project's: an agent's version of either is dropped, not refused.
+                dropped = {".gitignore"} | ({"readme.md"} if readme_hidden else set())
+                staging.copy_back(stage, pkg, agent_may_change(pkg), discard=lambda rel: rel.lower() in dropped)
+            except staging.StagingRefused as e:
+                job.status, job.error = "failed", f"the agent's changes were not copied into the project: {e}"
         files.sync(pkg)
         if record is not None:
             attempts.record_agent_end(pkg, jid, job.status)
@@ -117,17 +147,20 @@ def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: 
             changed = gitrepo.changed_files(pkg, before, after)
         return CodegenResult(commit_before=before, commit_after=after, changed_files=changed, todo=todo_status(pkg, tpl), git_note=git_note)
 
-    request = {"profile": name, "model": resolve_model(name, prof, model), "effort": resolve_effort(name, prof), "allow_exec": allow_exec, "instructions": instructions,
-               "template": tpl.id, "tools": tools, "env": env,
-               # What restricted this run: "none" when execution was allowed, whatever the profile could have enforced.
-               "exec_restriction": "none" if allow_exec else exec_restriction(prof, tools),
-               "code_context": boundary.backend, "blind": record.status if record else None,
-               "code_files_on_disk": [r.path for r in pkg.load().by_kind("input") if recreation.author_code(r) and pkg.path(r.path).exists()]}
     try:
+        request = {"profile": name, "model": resolve_model(name, prof, model), "effort": resolve_effort(name, prof), "allow_exec": allow_exec, "instructions": instructions,
+                   "template": tpl.id, "tools": tools, "env": env,
+                   # What restricted this run: "none" when execution was allowed, whatever the profile could have enforced.
+                   "exec_restriction": "none" if allow_exec else exec_restriction(prof, tools),
+                   "code_context": boundary.backend, "blind": record.status if record else None,
+                   "code_files_on_disk": [r.path for r in pkg.load().by_kind("input") if recreation.author_code(r) and pkg.path(r.path).exists()]}
         return jobs.start(pkg, jid=jid, type="codegen", argv=argv, stdin=cli_stdin(prompt, prof.events), timeout_s=prof.timeout_s,
                           events_format=prof.events, profile=name, request=request, exec_argv=boundary.wrap(argv), finish=finish, env=env,
-                          env_pass=prof.env_pass)
-    except Exception:
+                          env_pass=prof.env_pass, cwd=stage.root if stage else None,
+                          cleanup=(lambda: staging.cleanup(stage)) if stage else None)
+    except BaseException:
+        if stage is not None:
+            staging.cleanup(stage)
         if record is not None:
             attempts.record_agent_end(pkg, jid, "not_started")
         raise

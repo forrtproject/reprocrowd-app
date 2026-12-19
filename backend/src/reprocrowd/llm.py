@@ -24,7 +24,7 @@ from string import Template
 from threading import Event
 from typing import Any
 
-from . import providers, sandbox, recreation, vetted_models
+from . import providers, sandbox, recreation, staging, vetted_models
 from . import childenv
 from .config import ISOLATION_ENV, LlmProfile, expand_argv, isolate_argv, resolve_effort, resolve_model, settings
 from .errors import ApiError
@@ -132,10 +132,28 @@ def _communicate(proc: subprocess.Popen[str], prompt: str, timeout: float, cance
 
 def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, template: str, instructions: str, read_files: bool = False,
         schema: str | None = None, model: str | None = None, cwd: Path | None = None, cancel: Event | None = None) -> LlmCall:
-    """``cwd``: where the CLI starts; default the package folder."""
+    """``cwd``: where the CLI starts; default the package folder, or, where no OS sandbox can mask a Track B project, a
+    staged copy of its permitted files and selected inputs (removed afterwards; nothing is copied back)."""
+    boundary = recreation.access(pkg)  # once: the staging decision and the enforced boundary are the same
+    if cwd is None and boundary.backend == "staged":
+        _, _, argv, _ = command(profile_name, read_files=read_files, schema=schema, model=model)
+        boundary.require_login(argv)  # an unusable profile fails before anything is copied
+        stage = staging.prepare(pkg, boundary.hidden, boundary.allowed, track=False)  # nothing comes back: no hashes
+        try:
+            return _run(pkg, task, prompt, profile_name=profile_name, template=template, instructions=instructions,
+                        read_files=read_files, schema=schema, model=model, cwd=stage.root, cancel=cancel, workspace="staged",
+                        boundary=boundary)
+        finally:
+            staging.cleanup(stage)
+    return _run(pkg, task, prompt, profile_name=profile_name, template=template, instructions=instructions, read_files=read_files,
+                schema=schema, model=model, cwd=cwd, cancel=cancel, boundary=boundary)
+
+
+def _run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, template: str, instructions: str, read_files: bool,
+         schema: str | None, model: str | None, cwd: Path | None, cancel: Event | None, workspace: str | None = None,
+         boundary: recreation.Access) -> LlmCall:
     name, p, argv, structured = command(profile_name, read_files=read_files, schema=schema, model=model)
     requested_model = resolve_model(name, p, model)
-    boundary = recreation.access(pkg)
     boundary.require_login(argv)
     call_id, folder = _new_call_folder(pkg, task)
     (folder / "prompt.txt").write_text(prompt, encoding="utf-8")
@@ -148,7 +166,7 @@ def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, templ
         call = LlmCall(id=call_id, task=task, profile=name, argv=argv, model=requested_model, model_used=used,
                        effort=resolve_effort(name, p), vetting=vetted_models.check(requested_model, used), template=template,
                        instructions=instructions, prompt=prompt, output=out, output_format=p.output, output_schema=structured, started_at=started,
-                       duration_ms=int((time.monotonic() - t0) * 1000), exit_code=code)
+                       duration_ms=int((time.monotonic() - t0) * 1000), exit_code=code, workspace=workspace)
         atomic_write(folder / "call.json", dump_json(call))
         return call
 

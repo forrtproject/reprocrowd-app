@@ -74,6 +74,9 @@ TAGS = [
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    from .. import staging
+
+    await run_in_threadpool(staging.sweep)  # staged Track B workspaces a stopped service left behind
     automation.start_accepting()
     try:
         yield

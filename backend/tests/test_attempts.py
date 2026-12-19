@@ -204,6 +204,31 @@ def test_without_an_os_mask_the_attempt_is_never_called_blinded(client, pkg, mon
     assert b["status"] == "unverified" and b["withheld_files"] == [] and "not called blinded" in b["summary"]
 
 
+def test_a_staged_first_attempt_holds_the_blinded_files_and_not_the_originals(client, pkg, monkeypatch):
+    """No OS sandbox (Windows): the agent and the runs work in staged copies. The agent's copy holds the blinded files and
+    not the originals, and is searched like a masked view; the attempt is still not called blinded, since the originals
+    stay readable on the computer. The first reveal freezes the attempt as usual."""
+    from reprocrowd import sandbox
+
+    monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "test"))
+    stages = lambda: set(Path(__import__("tempfile").gettempdir()).glob("reprocrowd-stage-*"))  # noqa: E731
+    before = stages()
+    root = first_attempt(client, pkg)
+    probe = json.loads((root / "probe.json").read_text())  # what the agent could read, copied back from its staged copy
+    assert probe["jobs/blind/targets.json"] and not probe["results_schema.json"] and not probe["targets.json"]
+    b = attempts(client, pkg)["record"]["attempts"][0]["agent_jobs"][0]["blinding"]
+    assert (b["status"], b["file_mask"]) == ("unverified", "staged") and "results_schema.json" in b["withheld_files"]
+    assert "staged copy" in b["summary"] and "not called blinded" in b["summary"]
+    job = run(client, pkg)
+    assert job["status"] == "succeeded" and job["request"]["code_context"] == "staged", job
+    assert (root / "outputs" / "probe.txt").read_text() == "hidden"  # the run's copy had no expected values either
+    c = client.get(P(pkg) + "/comparison").json()
+    assert c["summary"] == {"match": 3, "missing": 1}
+    first = attempts(client, pkg)["record"]["attempts"][0]
+    assert first["frozen"] and first["outcome"]["reason"] == "comparison_revealed"
+    assert stages() - before == set()  # every staged copy this test made was removed
+
+
 def test_code_written_without_the_agent_is_not_recorded_as_blinded(client, pkg):
     root = package_with_targets(client, pkg)
     (root / "analysis.py").write_text((Path(__file__).with_name("probe_analysis.py")).read_text())

@@ -3,8 +3,8 @@
 //   2. a reproduction is created from a local Markdown paper, which the backend parses (the only registered project)
 //   3. targets and a plan are added and a small Python analysis runs as a job (bash + python3, as for users)
 //   4. every workflow step renders; the report and the ZIP are built
-//   5. a bundled example opens (the packaged resources are found and the backend adopts the copy); with it registered,
-//      the analysis runs again where an OS sandbox hides the example, and is refused where none can (Windows)
+//   5. a bundled example opens (the packaged resources are found and the backend adopts the copy); beside it, and with the
+//      ZIP in archive/, the analysis runs again: confined by the OS sandbox, or (Windows) in a staged copy outside every project
 //   6. quitting leaves no backend behind; no page errors throughout
 // Nothing goes over the network; test/e2e.mjs covers DOI lookups, Zenodo and GitHub. Screenshots go to test-output/,
 // named after the platform and SMOKE_LABEL (CI: "unpacked", then "installed" for the copy the installer put in place).
@@ -122,6 +122,7 @@ try {
   fs.writeFileSync(path.join(folder, "analysis.py"), `import json, os
 os.makedirs("outputs", exist_ok=True)
 json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": "Yes"}, {"id": "T003", "table": [["A", 512.38]]}]}, open("outputs/results.json", "w"))
+open("outputs/summary.txt", "w").write("an extra output, kept between runs")
 print("analysis ran")
 `);
   const job = (await P("/jobs", "POST", { type: "run" })).data;
@@ -169,27 +170,31 @@ print("analysis ran")
   assert.equal(await call("openExample", examples[0].id), upgraded);
   assert.equal(fs.readFileSync(edit, "utf8"), "preserve");
 
-  step("with other projects registered, Track B runs only under an OS sandbox");
-  // The example is a second registered project. Where no OS sandbox can hide it (Windows), Track B must refuse to run.
+  step("beside other projects and an archived ZIP, the analysis runs again: confined, or in a staged copy");
+  // The example (and its edited earlier copy) are other registered projects, and the ZIP built above sits in this project's
+  // archive/. An OS sandbox hides them (macOS, Linux). Without one (Windows) the run works in a staged copy outside every
+  // project that holds only this project's permitted files, and records that it was staged, not isolated.
   const isolation = await call("service", "/v1/run-isolation");
   assert.equal(typeof isolation.available, "boolean", `the sandbox status: ${JSON.stringify(isolation)}`);
   assert.ok(process.platform !== "win32" || !isolation.available, "Windows never reports an OS sandbox");
   assert.ok(process.platform !== "darwin" || isolation.available, `macOS has its OS sandbox: ${JSON.stringify(isolation)}`);
-  console.log(`  OS sandbox: ${isolation.available ? isolation.backend : "none"}`);
+  console.log(`  OS sandbox: ${isolation.available ? isolation.backend : "none (staged workspace)"}`);
+  const stagedBefore = new Set(fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith("reprocrowd-stage-")));
+  // A second run replaces outputs/summary.txt from the first one: allowed, it is the run's own output.
   const again = await win.evaluate(async () => window.reprocrowd.call("pkg", ["POST", "/jobs", { type: "run" }]));
-  if (isolation.available) {
-    assert.equal(again.err, undefined, `the run job with other projects registered: ${JSON.stringify(again)}`);
-    let k;
-    for (let i = 0; i < 240; i++) {
-      k = (await P(`/jobs/${again.ok.data.id}`)).data;
-      if (k.status !== "running" && k.status !== "queued") break;
-      await sleep(500);
-    }
-    assert.equal(k.status, "succeeded", `the confined run job: ${JSON.stringify(k, null, 2)}`);
-  } else {
-    assert.equal(again.problem?.code, "isolation_unavailable", `an unconfined run beside another project is refused: ${JSON.stringify(again)}`);
-    assert.match(again.problem?.detail ?? "", /Other registered projects/, "refused because of the other project, not something else");
+  assert.equal(again.err, undefined, `the run job beside other projects: ${JSON.stringify(again)}`);
+  let k;
+  for (let i = 0; i < 240; i++) {
+    k = (await P(`/jobs/${again.ok.data.id}`)).data;
+    if (k.status !== "running" && k.status !== "queued") break;
+    await sleep(500);
   }
+  assert.equal(k.status, "succeeded", `the run job beside other projects: ${JSON.stringify(k, null, 2)}`);
+  assert.equal(k.request.code_context, isolation.available ? isolation.backend : "staged", `how the run was isolated: ${JSON.stringify(k.request)}`);
+  const left = fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith("reprocrowd-stage-") && !stagedBefore.has(name));
+  assert.deepEqual(left, [], "the staged workspace was removed");
+  const results = JSON.parse(fs.readFileSync(path.join(folder, "outputs", "results.json"), "utf8"));
+  assert.equal(results.results.length, 3, "the run's outputs came back into the project");
 } catch (e) {
   failed = e;
   await shot("failed").catch(() => {});

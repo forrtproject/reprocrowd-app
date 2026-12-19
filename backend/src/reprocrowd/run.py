@@ -25,7 +25,7 @@ import zlib
 from pathlib import Path
 from typing import Any, Literal
 
-from . import attempts, blinding, childenv, files, gitrepo, jobs, evidence, original_code, recreation, sandbox
+from . import attempts, blinding, childenv, files, gitrepo, jobs, evidence, original_code, recreation, sandbox, staging
 from .compare import check_output, compare
 from .config import settings
 from .errors import conflict
@@ -524,89 +524,125 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
     if use_git:
         before = gitrepo.commit(pkg, f"Before run ({jid})") or gitrepo.head(pkg)
 
-    scratch = Path(tempfile.mkdtemp(prefix="reprocrowd-run-"))
-    clean_env, isolation = _prepare_clean_env(argv, scratch)
-    if Path(argv[0]).name.lower().startswith("python"):
-        clean_env["PATH"] = interpreter_first(jobs.job_env(base=childenv.for_script()).get("PATH"), argv[0])
-    if boundary.backend in ("macos_sandbox_exec", "linux_bwrap"):
-        libraries = tuple(Path(p) for key in ("R_LIBS", "PYTHONUSERBASE")
-                          for p in clean_env.get(key, "").split(os.pathsep) if p)
+    # No OS mask: the analysis runs in a staged copy outside the project; only outputs/ comes back, after each run.
+    stage = staging.prepare(pkg, boundary.hidden, boundary.allowed, skip=["outputs"]) if boundary.backend == "staged" else None
+    scratch: Path | None = None
+    try:
+        if stage is not None:
+            pre_caches = set(_runtime_caches(stage.root))
+        scratch = Path(tempfile.mkdtemp(prefix="reprocrowd-run-"))
+        clean_env, isolation = _prepare_clean_env(argv, scratch)
         if Path(argv[0]).name.lower().startswith("python"):
-            libraries += tuple(python_runtime(argv[:1])[1])  # the interpreter's own standard library
-        exec_argv = boundary.wrap(argv, scratch=scratch, libraries=libraries,
-                                  logs=tuple(pkg.path(f"jobs/{jid}/{name}.log") for name in ("stdout", "stderr")))
-        isolation.network_denied_by = "namespace" if boundary.backend == "linux_bwrap" else "sandbox"
-    else:
-        exec_argv = _wrap_network(argv, isolation.network_denied_by)
+            clean_env["PATH"] = interpreter_first(jobs.job_env(base=childenv.for_script()).get("PATH"), argv[0])
+        if boundary.backend in ("macos_sandbox_exec", "linux_bwrap"):
+            libraries = tuple(Path(p) for key in ("R_LIBS", "PYTHONUSERBASE")
+                              for p in clean_env.get(key, "").split(os.pathsep) if p)
+            if Path(argv[0]).name.lower().startswith("python"):
+                libraries += tuple(python_runtime(argv[:1])[1])  # the interpreter's own standard library
+            exec_argv = boundary.wrap(argv, scratch=scratch, libraries=libraries,
+                                      logs=tuple(pkg.path(f"jobs/{jid}/{name}.log") for name in ("stdout", "stderr")))
+            isolation.network_denied_by = "namespace" if boundary.backend == "linux_bwrap" else "sandbox"
+        else:
+            exec_argv = _wrap_network(argv, isolation.network_denied_by)
 
-    run1_state: dict[str, Any] = {"captured": False, "results_bytes": None, "outputs": {}, "t_end": 0.0}
+        run1_state: dict[str, Any] = {"captured": False, "results_bytes": None, "outputs": {}, "t_end": 0.0}
+        refused: list[str] = []
 
-    def between_runs() -> None:
-        res_path = pkg.path(RESULTS)
-        run1_state["results_bytes"] = res_path.read_bytes() if res_path.is_file() else None
-        # Validate run 1 now, while its figures and other outputs still exist: run 2 replaces them.
-        try:
-            run1_state["errors"] = check_results(pkg, targets)[0] if res_path.is_file() else [NO_RESULTS]
-        except Exception as e:  # noqa: BLE001 - a failed check must not strand the job; it marks run 1 invalid
-            run1_state["errors"] = [f"could not be checked: {e}"]
-        run1_state["outputs"] = _snapshot_outputs(pkg.root)
-        run1_state["t_end"] = time.monotonic()
-        run1_state["captured"] = True
-        # Clean every run-1 output so run 2 must regenerate all artifacts from scratch.
-        res_path.unlink(missing_ok=True)
-        for rel in run1_state["outputs"]:
-            pkg.path(rel).unlink(missing_ok=True)
+        def bring_outputs() -> None:
+            """Staged: copy this run's outputs/ into the project (checked first; nothing on a violation). Anything else the
+            script wrote in its staged folder (Rplots.pdf, caches, scratch files) is discarded with the folder."""
+            if stage is None or refused:
+                return
+            try:
+                staging.copy_back(stage, pkg, lambda rel: True, only="outputs")
+            except staging.StagingRefused as e:
+                refused.extend(e.problems)
 
-    def finish(job: Job) -> RunResult:
-        files.sync(pkg)
-        errors: list[str] = []
-        warnings: list[str] = []
-        exists = pkg.path(RESULTS).exists()
-        if exists:
-            errors, warnings = check_results(pkg, targets)
-        new_caches = sorted(set(_runtime_caches(pkg.root)) - pre_caches)
-        final_isolation = isolation.model_copy(update={"runtime_caches": new_caches})
-        if new_caches:
-            warnings.append(f"run left runtime cache {'file' if len(new_caches) == 1 else 'files'} behind: {', '.join(new_caches)}")
-        hints: list[FailureHint] = []
-        if job.status in ("failed", "timeout"):
-            log_path = pkg.path(job.stdout)
-            if log_path.is_file():
-                try:
-                    raw = log_path.read_bytes()[-32768:].decode("utf-8", errors="replace")
-                    hints = classify_failure(raw, final_isolation.network_denied_by)
-                except OSError:
-                    pass
-        det: DeterminismCheck | None = None
-        if runs >= 2:
-            if not run1_state["captured"]:
-                det = DeterminismCheck(runs=runs, status="failed",
-                                       summary="Run 1 failed before the second run could start.")
-            else:
-                r2_bytes = pkg.path(RESULTS).read_bytes() if exists else None
-                r2_outputs = _snapshot_outputs(pkg.root)
-                elapsed = max(0.0, time.monotonic() - run1_state["t_end"])
-                run1_errors = run1_state["errors"]
-                invalid = [n for n, problems in ((1, run1_errors), (2, errors if exists else [NO_RESULTS])) if problems]
-                if job.status == "succeeded" and invalid:
-                    det = _invalid_runs(invalid, run1_errors, run1_state["results_bytes"], r2_bytes)
+        def between_runs() -> bool:
+            bring_outputs()
+            if refused:  # nothing came back from run 1: run 2 would prove nothing
+                return False
+            res_path = pkg.path(RESULTS)
+            run1_state["results_bytes"] = res_path.read_bytes() if res_path.is_file() else None
+            # Validate run 1 now, while its figures and other outputs still exist: run 2 replaces them.
+            try:
+                run1_state["errors"] = check_results(pkg, targets)[0] if res_path.is_file() else [NO_RESULTS]
+            except Exception as e:  # noqa: BLE001 - a failed check must not strand the job; it marks run 1 invalid
+                run1_state["errors"] = [f"could not be checked: {e}"]
+            run1_state["outputs"] = _snapshot_outputs(pkg.root)
+            run1_state["t_end"] = time.monotonic()
+            run1_state["captured"] = True
+            # Clean every run-1 output so run 2 must regenerate all artifacts from scratch.
+            res_path.unlink(missing_ok=True)
+            for rel in run1_state["outputs"]:
+                pkg.path(rel).unlink(missing_ok=True)
+            if stage is not None:  # run 2 starts from a staged copy without run 1's outputs, as the project does
+                if (stage.root / "outputs").exists():
+                    staging.remove(stage.root / "outputs")
+                staging.rebase(stage, pkg, "outputs")
+            return True
+
+        def finish(job: Job) -> RunResult:
+            if job.status not in ("cancelled", "interrupted"):
+                bring_outputs()
+            if refused:
+                job.status, job.error = "failed", f"the run's outputs were not copied into the project: {staging.StagingRefused(refused)}"
+            files.sync(pkg)
+            errors: list[str] = []
+            warnings: list[str] = []
+            exists = pkg.path(RESULTS).exists()
+            if exists:
+                errors, warnings = check_results(pkg, targets)
+            new_caches = sorted(set(_runtime_caches(stage.root if stage else pkg.root)) - pre_caches)
+            final_isolation = isolation.model_copy(update={"runtime_caches": new_caches})
+            if new_caches:
+                warnings.append(f"run left runtime cache {'file' if len(new_caches) == 1 else 'files'} behind: {', '.join(new_caches)}")
+            hints: list[FailureHint] = []
+            if job.status in ("failed", "timeout"):
+                log_path = pkg.path(job.stdout)
+                if log_path.is_file():
+                    try:
+                        raw = log_path.read_bytes()[-32768:].decode("utf-8", errors="replace")
+                        hints = classify_failure(raw, final_isolation.network_denied_by)
+                    except OSError:
+                        pass
+            det: DeterminismCheck | None = None
+            if runs >= 2:
+                if not run1_state["captured"]:
+                    det = DeterminismCheck(runs=runs, status="failed",
+                                           summary="Run 1's outputs could not be copied into the project, so run 2 did not start."
+                                           if refused else "Run 1 failed before the second run could start.")
                 else:
-                    det = _compare_runs(run1_state["results_bytes"], run1_state["outputs"], r2_bytes, r2_outputs,
-                                        elapsed, job.status == "succeeded").model_copy(update={"invalid_runs": [], "run1_output_errors": run1_errors})
-        result = RunResult(commit_before=before, snapshot=before_snapshot, results_sha256=evidence.digest(pkg, RESULTS),
-                           log_sha256=evidence.digest(pkg, job.stdout), command=tpl.command, log=job.stdout, results_file=exists,
-                           output_errors=errors, output_warnings=warnings, runs=runs, determinism=det,
-                           isolation=final_isolation, failure_hints=hints)
-        if job.status in ("succeeded", "failed", "timeout"):  # a cancelled or interrupted run is no attempt's outcome
-            attempts.record_run(pkg, job, result)
-        result.commit_after = gitrepo.commit(pkg, f"Run ({jid}, {job.status}, exit {job.exit_code})") if use_git else None
-        return result
+                    r2_bytes = pkg.path(RESULTS).read_bytes() if exists else None
+                    r2_outputs = _snapshot_outputs(pkg.root)
+                    elapsed = max(0.0, time.monotonic() - run1_state["t_end"])
+                    run1_errors = run1_state["errors"]
+                    invalid = [n for n, problems in ((1, run1_errors), (2, errors if exists else [NO_RESULTS])) if problems]
+                    if job.status == "succeeded" and invalid:
+                        det = _invalid_runs(invalid, run1_errors, run1_state["results_bytes"], r2_bytes)
+                    else:
+                        det = _compare_runs(run1_state["results_bytes"], run1_state["outputs"], r2_bytes, r2_outputs,
+                                            elapsed, job.status == "succeeded").model_copy(update={"invalid_runs": [], "run1_output_errors": run1_errors})
+            result = RunResult(commit_before=before, snapshot=before_snapshot, results_sha256=evidence.digest(pkg, RESULTS),
+                               log_sha256=evidence.digest(pkg, job.stdout), command=tpl.command, log=job.stdout, results_file=exists,
+                               output_errors=errors, output_warnings=warnings, runs=runs, determinism=det,
+                               isolation=final_isolation, failure_hints=hints)
+            if job.status in ("succeeded", "failed", "timeout"):  # a cancelled or interrupted run is no attempt's outcome
+                attempts.record_run(pkg, job, result)
+            result.commit_after = gitrepo.commit(pkg, f"Run ({jid}, {job.status}, exit {job.exit_code})") if use_git else None
+            return result
 
-    return jobs.start(pkg, jid=jid, type="run", argv=argv, exec_argv=exec_argv, stdin="", timeout_s=settings().run_timeout_s,
-                      events_format="text", profile=None, request={"template": tpl.id, "command": tpl.command, "runs": runs, "code_context": boundary.backend},
-                      finish=finish, merge_stderr=True, env=clean_env,
-                      runs=runs, between_runs=between_runs if runs >= 2 else None,
-                      cleanup=lambda: shutil.rmtree(scratch, ignore_errors=True))
+        return jobs.start(pkg, jid=jid, type="run", argv=argv, exec_argv=exec_argv, stdin="", timeout_s=settings().run_timeout_s,
+                          events_format="text", profile=None, request={"template": tpl.id, "command": tpl.command, "runs": runs, "code_context": boundary.backend},
+                          finish=finish, merge_stderr=True, env=clean_env,
+                          runs=runs, between_runs=between_runs if runs >= 2 else None, cwd=stage.root if stage else None,
+                          cleanup=lambda: (shutil.rmtree(scratch, ignore_errors=True), stage and staging.cleanup(stage)))
+    except BaseException:  # before the job owns them: a staged copy of the project must not be left behind
+        if scratch is not None:
+            shutil.rmtree(scratch, ignore_errors=True)
+        if stage is not None:
+            staging.cleanup(stage)
+        raise
 
 
 def start_original_code(pkg: Package, *, runs: int = 1, allow_unconfined: bool = False) -> Job:
