@@ -941,7 +941,7 @@ def pilot_zip(track="original_code", v=None, comparison=True, extra=None):
     if v.get("policy"):
         members["verdict.json"] = v
     kinds = {"datapackage.json": "manifest", "original_code.json": "curation", "comparison.json": "report", "verdict.json": "report", "provisional.json": "report",
-             "licenses.json": "export"}
+             "other_track.json": "report", "licenses.json": "export"}
     files = [{"path": p, "kind": kinds[p], "rights": "ours", "license": "CC-BY-4.0" if kinds[p] == "report" else "CC0-1.0"} for p in [*members, "licenses.json"]]
     members["licenses.json"] = {"policy": "reprocrowd-licensing/1", "files": files}
     buf = io.BytesIO()
@@ -949,6 +949,31 @@ def pilot_zip(track="original_code", v=None, comparison=True, extra=None):
         for name, data in members.items():
             z.writestr(name, json.dumps(data))
     return buf.getvalue()
+
+
+def _relicensed(zipped: bytes, path: str, **entry) -> bytes:
+    """The ZIP with one licenses.json entry changed, everything else as it was."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(zipped)) as src, zipfile.ZipFile(buf, "w") as z:
+        for name in src.namelist():
+            data = json.loads(src.read(name))
+            if name == "licenses.json":
+                data["files"] = [f | entry if f["path"] == path else f for f in data["files"]]
+            z.writestr(name, json.dumps(data))
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("track", ["original_code", "recreation"])
+def test_the_action_pins_the_kind_of_the_other_tracks_badges(track):
+    """other_track.json (the paper's other track as this report shows it) is the app's report in both tracks: optional, CC-BY-4.0."""
+    from reprocrowd.pilot_copy import Refused, _from_zip
+    v = None if track == "original_code" else {"policy": None}  # a recreation ZIP carries no verdict
+    other = {"other_track.json": {"package": "p2", "folder": "recreation", "badges": []}}
+    with_badges, without = pilot_zip(track, v=v, extra=other), pilot_zip(track, v=v)
+    assert _from_zip(with_badges)[0] == _from_zip(without)[0]  # optional, and it changes nothing the Action reads
+    for relabel in ({"kind": "export", "license": "CC0-1.0"}, {"kind": "input", "rights": "third-party", "license": None}):
+        with pytest.raises(Refused, match="other_track.json"):
+            _from_zip(_relicensed(with_badges, "other_track.json", **relabel))
 
 
 def test_the_action_checks_the_preliminary_verdict_against_the_official_one():
