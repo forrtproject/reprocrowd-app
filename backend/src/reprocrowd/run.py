@@ -558,8 +558,10 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
             except staging.StagingRefused as e:
                 refused.extend(e.problems)
 
-        def between_runs() -> None:
+        def between_runs() -> bool:
             bring_outputs()
+            if refused:  # nothing came back from run 1: run 2 would prove nothing
+                return False
             res_path = pkg.path(RESULTS)
             run1_state["results_bytes"] = res_path.read_bytes() if res_path.is_file() else None
             # Validate run 1 now, while its figures and other outputs still exist: run 2 replaces them.
@@ -575,14 +577,16 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
             for rel in run1_state["outputs"]:
                 pkg.path(rel).unlink(missing_ok=True)
             if stage is not None:  # run 2 starts from a staged copy without run 1's outputs, as the project does
-                shutil.rmtree(stage.root / "outputs", ignore_errors=True)
+                if (stage.root / "outputs").exists():
+                    staging.remove(stage.root / "outputs")
                 staging.rebase(stage, pkg, "outputs")
+            return True
 
         def finish(job: Job) -> RunResult:
             if job.status not in ("cancelled", "interrupted"):
                 bring_outputs()
             if refused:
-                job.status, job.error = "failed", f"the run's outputs were not copied into the project: {'; '.join(refused)}"
+                job.status, job.error = "failed", f"the run's outputs were not copied into the project: {staging.StagingRefused(refused)}"
             files.sync(pkg)
             errors: list[str] = []
             warnings: list[str] = []

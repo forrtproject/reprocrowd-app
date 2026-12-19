@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import stat
+import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterable
@@ -59,9 +60,12 @@ class Stage:
     #: path → sha256 of the staged copy, to see what the step changed
     staged: dict[str, str] = field(default_factory=dict)
 
+    #: path → size of the staged copy (an unchanged file is never held against the limits)
+    sizes: dict[str, int] = field(default_factory=dict)
+
     def key(self, rel: str) -> str:
-        """Windows and macOS compare names without case: so does the basis."""
-        return os.path.normcase(rel)
+        """Windows and macOS (by default) compare names without case: so does the basis."""
+        return rel.lower() if sys.platform in ("win32", "darwin") else rel
 
 
 def _is_link(path: Path, st: os.stat_result) -> bool:
@@ -99,15 +103,16 @@ def _outside_projects(root: Path, pkg: Package) -> None:
                            "Set TMP (TEMP on Windows) to a folder outside your projects.")
 
 
-def _plain_path(path: Path, root_dir: Path) -> bool:
-    """Every folder between root_dir and path (and path itself) is a plain folder or file, not a link."""
+def _plain_path(path: Path, root_dir: Path, *, folder: bool = False) -> bool:
+    """Every folder between root_dir and path is a plain folder, not a link; path itself is a plain file or folder (with
+    ``folder``, a folder)."""
     p = path
     while True:
         try:
             st = p.lstat()
-        except FileNotFoundError:
+        except OSError:  # gone, or a path through a file (NotADirectoryError)
             return False
-        if _is_link(p, st) or (p != path and not stat.S_ISDIR(st.st_mode)):
+        if _is_link(p, st) or ((p != path or folder) and not stat.S_ISDIR(st.st_mode)):
             return False
         if p == root_dir:
             return True
@@ -137,9 +142,10 @@ def prepare(pkg: Package, hidden: Iterable[Path], allowed: Iterable[Path], *, sk
                 for name in dirs:
                     p = base / name
                     key = norm(str(p))
-                    if key in skip_keys and track:
+                    link = _is_link(p, p.lstat())
+                    if key in skip_keys and track and not link and key not in hidden_keys and key not in never_keys:
                         _record_skipped(stage, root_dir, p)
-                    if not (_is_link(p, p.lstat()) or key in hidden_keys or key in never_keys or key in skip_keys):
+                    if not (link or key in hidden_keys or key in never_keys or key in skip_keys):
                         kept.append(name)
                 dirs[:] = kept
                 for name in names:
@@ -181,6 +187,7 @@ def _copy_in(stage: Stage, root_dir: Path, source: Path, track: bool) -> None:
     if track:
         digest = _copy_hashed(source, target)  # a copy, never a link: the step can't reach the original through it
         stage.basis[stage.key(rel)] = stage.staged[stage.key(rel)] = digest
+        stage.sizes[stage.key(rel)] = target.stat().st_size
     else:
         shutil.copyfile(source, target)
 
@@ -194,6 +201,7 @@ def rebase(stage: Stage, pkg: Package, prefix: str) -> None:
         del stage.basis[k]
     for k in [k for k in stage.staged if k.startswith(start)]:
         del stage.staged[k]
+        stage.sizes.pop(k, None)
     if (root_dir / prefix).is_dir() and _plain_path(root_dir / prefix, root_dir):
         _record_skipped(stage, root_dir, root_dir / prefix)
 
@@ -221,8 +229,12 @@ def copy_back(stage: Stage, pkg: Package, may_change: Callable[[str], bool], *, 
         raise error
 
     try:
-        if start.exists() or start.is_symlink():
-            if _is_link(start, start.lstat()) or not start.is_dir():
+        try:
+            start_st = start.lstat()
+        except FileNotFoundError:
+            start_st = None
+        if start_st is not None:
+            if _is_link(start, start_st) or not stat.S_ISDIR(start_st.st_mode):
                 problems.append(f"{only}: not a plain folder")
             else:
                 for folder, dirs, names in os.walk(start, followlinks=False, onerror=fail):
@@ -239,9 +251,13 @@ def copy_back(stage: Stage, pkg: Package, may_change: Callable[[str], bool], *, 
                         p = base / name
                         st = p.lstat()
                         rel = p.relative_to(stage.root).as_posix()
+                        k = stage.key(rel)
+                        if (k in stage.staged and stage.sizes.get(k) == st.st_size and stat.S_ISREG(st.st_mode)
+                                and not _is_link(p, st) and st.st_nlink == 1 and _sha(p) == stage.staged[k]):
+                            continue  # unchanged: a large staged input never counts against the limits
                         count += 1
                         if count > MAX_FILES:
-                            problems.append(f"more than {MAX_FILES} files")
+                            problems.append(f"more than {MAX_FILES} new or changed files")
                             raise StopIteration
                         if _is_link(p, st) or st.st_nlink != 1:
                             problems.append(f"{rel}: a link")
@@ -253,7 +269,7 @@ def copy_back(stage: Stage, pkg: Package, may_change: Callable[[str], bool], *, 
                             problems.append(f"{rel}: larger than {MAX_FILE_BYTES // 1024**2} MiB")
                             continue
                         digest = _sha(p)
-                        if stage.staged.get(stage.key(rel)) == digest:
+                        if stage.staged.get(k) == digest:
                             continue
                         if (why := _bad_name(rel)) or not may_change(rel):
                             problems.append(why or f"{rel}: this step may not change it")
@@ -273,15 +289,24 @@ def copy_back(stage: Stage, pkg: Package, may_change: Callable[[str], bool], *, 
                 for rel, _, _, _ in changed:
                     target = root_dir / rel
                     parent = target.parent
-                    while not parent.exists() and not parent.is_symlink() and parent != root_dir:
-                        parent = parent.parent
-                    if not _plain_path(parent, root_dir) or not target.resolve().is_relative_to(root_dir):
+                    while parent != root_dir:  # the nearest existing ancestor (lstat sees a broken junction too)
+                        try:
+                            parent.lstat()
+                            break
+                        except FileNotFoundError:
+                            parent = parent.parent
+                        except OSError:
+                            break
+                    if not _plain_path(parent, root_dir, folder=True) or not target.resolve().is_relative_to(root_dir):
                         problems.append(f"{rel}: outside the project, or under a link or a file")
                         continue
                     try:
                         st = target.lstat()
                     except FileNotFoundError:
                         st = None
+                    except OSError:
+                        problems.append(f"{rel}: outside the project, or under a link or a file")
+                        continue
                     if st is not None and (_is_link(target, st) or not stat.S_ISREG(st.st_mode)):
                         problems.append(f"{rel}: not a regular file in the project")
                     elif (_sha(target) if st is not None else None) != stage.basis.get(stage.key(rel)):
@@ -306,22 +331,30 @@ def copy_back(stage: Stage, pkg: Package, may_change: Callable[[str], bool], *, 
         finally:
             for tmp, _ in temps:
                 tmp.unlink(missing_ok=True)
-    for rel, _, digest, _ in changed:
+    for rel, _, digest, size in changed:
         stage.basis[stage.key(rel)] = stage.staged[stage.key(rel)] = digest
+        stage.sizes[stage.key(rel)] = size
     return [rel for rel, _, _, _ in changed]
 
 
 def _writable(func, path, *_):
-    """Windows can't remove a read-only file: make it writable and try again."""
+    """A read-only file (Windows) or folder can't be removed: make it and its folder writable, never through a link, and
+    try again."""
     try:
-        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+        for p in (os.path.dirname(path), path):
+            if p and not os.path.islink(p):
+                os.chmod(p, stat.S_IRWXU)
         func(path)
     except OSError:
         pass
 
 
-def _remove(root: Path) -> None:
+def remove(root: Path) -> None:
+    """Remove a staged folder or part of it, read-only files included."""
     shutil.rmtree(root, onexc=_writable)
+
+
+_remove = remove
 
 
 def cleanup(stage: Stage) -> None:
@@ -343,7 +376,8 @@ def sweep(older_than_s: float = 24 * 3600) -> None:
     now = time.time()
     for p in Path(tempfile.gettempdir()).glob(f"{PREFIX}*"):
         try:
-            if p.is_dir() and not p.is_symlink() and now - p.stat().st_mtime > older_than_s:
+            st = p.lstat()
+            if stat.S_ISDIR(st.st_mode) and not _is_link(p, st) and now - st.st_mtime > older_than_s:
                 _remove(p)
         except OSError:
             pass

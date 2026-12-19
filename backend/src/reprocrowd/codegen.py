@@ -85,8 +85,9 @@ _AGENT_PROTECTED = {"inputs", "jobs", "llm-calls", "archive", ".git", ".reprocro
 def agent_may_change(pkg: Package):
     """Paths the coding agent's staged changes may update: anything but the study inputs, bookkeeping, and the files that
     hold expected values or the article (blinding.SENSITIVE and their kind). Compared case-insensitively, as on Windows."""
-    protected = {n.lower() for n in (*_AGENT_PROTECTED, *blinding.SENSITIVE)} - {"readme.md"}  # the agent may document its code
+    protected = {n.lower() for n in (*_AGENT_PROTECTED, *blinding.SENSITIVE)}
     protected |= {p.name.lower() for p in blinding.sensitive_paths(pkg)}
+    protected.discard("readme.md")  # the agent may document its code
     return lambda rel: rel.split("/")[0].lower() not in protected
 
 
@@ -152,7 +153,7 @@ def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: 
                           events_format=prof.events, profile=name, request=request, exec_argv=boundary.wrap(argv), finish=finish, env=env,
                           env_pass=prof.env_pass, cwd=stage.root if stage else None,
                           cleanup=(lambda: staging.cleanup(stage)) if stage else None)
-    except Exception:
+    except BaseException:
         if stage is not None:
             staging.cleanup(stage)
         if record is not None:

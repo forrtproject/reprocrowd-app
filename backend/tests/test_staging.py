@@ -171,9 +171,12 @@ def test_a_file_where_a_folder_is_written_refuses_without_writing_anything(clien
         (stage.root / "notes").unlink()
         (stage.root / "notes").mkdir()
         (stage.root / "notes/new.R").write_text("x")
-        with pytest.raises(staging.StagingRefused):
+        (stage.root / "fresh").mkdir()
+        (stage.root / "fresh/first.R").write_text("x")  # a new folder before the bad one: not created either
+        with pytest.raises(staging.StagingRefused, match="notes/new.R: outside the project, or under a link or a file"):
             staging.copy_back(stage, package, lambda rel: True)
         assert (root / "analysis.R").read_text() == "before" and (root / "notes").read_text() == "a file"
+        assert not (root / "fresh").exists()
     finally:
         staging.cleanup(stage)
 
@@ -204,3 +207,44 @@ def test_only_reparse_points_that_name_another_path_count_as_links(tmp_path):
     for tag, link in ((0, False), (0x9000601A, False), (0x80000017, False), (0x80000013, False),   # cloud, WOF, dedup
                       (0xA0000003, True), (0xA000000C, True), (0x8000001B, True)):               # junction, symlink, app alias
         assert staging._is_link(p, SimpleNamespace(st_mode=regular, st_reparse_tag=tag)) is link, hex(tag)
+
+
+def test_a_large_unchanged_input_never_counts_against_the_limits(client, pkg, monkeypatch):
+    package = _package(client, pkg)
+    root = package.root.resolve()
+    monkeypatch.setattr(staging, "MAX_FILE_BYTES", 4)
+    monkeypatch.setattr(staging, "MAX_FILES", 1)
+    stage = staging.prepare(package, [root / "inputs"], [root / "inputs/data.csv"])
+    try:
+        assert (stage.root / "inputs/data.csv").stat().st_size > 4
+        (stage.root / "a.R").write_text("ok")
+        assert staging.copy_back(stage, package, lambda rel: not rel.startswith("inputs/")) == ["a.R"]
+    finally:
+        staging.cleanup(stage)
+
+
+def test_refused_outputs_after_run_1_stop_the_second_run(client, pkg, monkeypatch):
+    package = _package(client, pkg)
+    root = package.root.resolve()
+    url = f"/v1/packages/{pkg}"
+    assert client.put(url + "/script", json={"template": "python", "on_modified": "overwrite"}).is_success
+    (root / "analysis.py").write_text(
+        "import json, os\nfrom pathlib import Path\nPath('outputs').mkdir(exist_ok=True)\n"
+        "Path('outputs/results.json').write_text(json.dumps({'results': [{'id': 'T001', 'value': 2.31}]}))\n"
+        "Path('runs.txt').open('a').write('x')\nos.symlink('/etc/hosts', 'outputs/escape') if os.name != 'nt' else None\n")
+    if os.name == "nt":
+        pytest.skip("symlinks need privileges on Windows")
+    unconfined(monkeypatch)
+    job = wait(client, pkg, client.post(url + "/jobs", json={"type": "run", "runs": 2}).json()["id"], timeout=60)
+    assert job["status"] == "failed" and "outputs/escape: a link" in job["error"]
+    assert job["result"]["determinism"]["status"] == "failed" and "Run 1" in job["result"]["determinism"]["summary"]
+    assert not (root / "outputs/results.json").exists() and staged_dirs() == []
+
+
+def test_the_agent_may_update_the_readme(client, pkg):
+    from reprocrowd.codegen import agent_may_change
+
+    package = _package(client, pkg)
+    (package.root / "README.md").write_text("project notes")
+    allowed = agent_may_change(package)
+    assert allowed("README.md") and allowed("analysis.R") and not allowed("targets.json") and not allowed("Inputs/x.csv")

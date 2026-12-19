@@ -132,7 +132,7 @@ def job_env(extra: dict[str, str] | None = None, base: Mapping[str, str] | None 
 
 def start(pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str, timeout_s: int, events_format: str,
           profile: str | None, request: dict[str, Any], finish: Callable[[Job], BaseModel | None], merge_stderr: bool = False, env: dict[str, str] | None = None,
-          env_pass: Iterable[str] = (), runs: int = 1, between_runs: Callable[[], None] | None = None,
+          env_pass: Iterable[str] = (), runs: int = 1, between_runs: Callable[[], bool | None] | None = None,
           exec_argv: list[str] | None = None, cleanup: Callable[[], None] | None = None, cwd: Path | None = None) -> Job:
     """merge_stderr: write stderr into stdout too (pipeline runs: errors belong in the log, in order).
     env: extra environment variables. runs > 1 repeats the command sequentially (stopping if an earlier run fails),
@@ -158,25 +158,28 @@ def start(pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str,
         if cleanup is not None:
             cleanup()
         raise conflict("job_running", "another job is running in this package")
-    with _guard:
+    failure: Exception | None = None
+    with _guard:  # cleanup (a staged copy can take seconds to remove on Windows) happens after the guard is released
         if any(k.startswith(f"{pkg.root}::") for k in _procs):
-            if cleanup is not None:
-                cleanup()
-            raise conflict("job_running", "another job is running in this package")
-        out, err = open(pkg.path(job.stdout), "wb"), open(pkg.path(job.stderr), "wb")
-        try:
-            proc = _spawn(resolved_argv, cwd=workdir, stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT if merge_stderr else err,
-                          env=proc_env)
-        except OSError as e:
-            out.close(), err.close()
-            if cleanup is not None:
-                cleanup()
-            job.status, job.finished_at, job.error = "failed", now(), f"could not start: {e}"
-            _vet(pkg, job)
-            save(pkg, job)
-            raise ApiError(502, "job_start_failed", f"could not start {argv[0]}: {e}", {"job": jid})
-        _procs[_key(pkg, jid)] = proc
-        save(pkg, job)
+            failure = conflict("job_running", "another job is running in this package")
+        else:
+            out, err = open(pkg.path(job.stdout), "wb"), open(pkg.path(job.stderr), "wb")
+            try:
+                proc = _spawn(resolved_argv, cwd=workdir, stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT if merge_stderr else err,
+                              env=proc_env)
+            except OSError as e:
+                out.close(), err.close()
+                job.status, job.finished_at, job.error = "failed", now(), f"could not start: {e}"
+                _vet(pkg, job)
+                save(pkg, job)
+                failure = ApiError(502, "job_start_failed", f"could not start {argv[0]}: {e}", {"job": jid})
+            else:
+                _procs[_key(pkg, jid)] = proc
+                save(pkg, job)
+    if failure is not None:
+        if cleanup is not None:
+            cleanup()
+        raise failure
     threading.Thread(target=_watch, args=(pkg, job, proc, stdin, timeout_s, finish, out, err),
                      kwargs={"resolved_argv": resolved_argv, "proc_env": proc_env, "merge_stderr": merge_stderr,
                              "runs": max(1, runs), "between_runs": between_runs, "cleanup": cleanup, "cwd": workdir}, daemon=True).start()
@@ -185,7 +188,7 @@ def start(pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str,
 
 def _watch(pkg: Package, job: Job, proc: subprocess.Popen, stdin: str, timeout_s: int, finish, out, err, *,
            resolved_argv: list[str] | None = None, proc_env: dict[str, str] | None = None,
-           merge_stderr: bool = False, runs: int = 1, between_runs: Callable[[], None] | None = None,
+           merge_stderr: bool = False, runs: int = 1, between_runs: Callable[[], bool | None] | None = None,
            cleanup: Callable[[], None] | None = None, cwd: Path | None = None) -> None:
     key = _key(pkg, job.id)
     t0 = time.monotonic()
@@ -211,8 +214,9 @@ def _watch(pkg: Package, job: Job, proc: subprocess.Popen, stdin: str, timeout_s
         for idx in range(2, runs + 1):
             if status != "succeeded":
                 break
-            if between_runs is not None:
-                between_runs()
+            if between_runs is not None and between_runs() is False:  # run 1's outputs were refused: no run 2
+                status = "failed"
+                break
             rem = timeout_s - (time.monotonic() - t0)
             if rem <= 0:
                 status, code = "timeout", -1
