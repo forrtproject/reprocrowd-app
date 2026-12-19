@@ -1,6 +1,7 @@
 // Step 5: code generation. Either in the user's own editor (the package folder plus AGENT_PROMPT.md), or by the
 // backend's headless coding agent as a job: its messages and tool calls stream in while it works, the package's
 // files are listed (most recently changed first) with the TODO(LLM) markers left.
+import { stagedNote } from "../isolation";
 import { CLI_LABELS, cliModel, cliOf, host, pkg, modelCompatible, profileModelOption, RESTRICTION_LABELS } from "../api";
 import type { LlmModel, LlmModels } from "../api";
 import type { AgentProfile, AttemptsView, FileEntry, PromptPreview, ScriptState } from "../types";
@@ -98,7 +99,7 @@ export class CodegenStep implements Step {
           <button id="rp-gen" class="primary llm-action" ${running ? `aria-busy="true"` : ""} ${running || !ready || (unsupported && !st.allowExec) ? "disabled" : ""}>${running ? "Working…" : "Run agent…"}</button>
           <button id="rp-stop" ${running ? "" : "disabled"}>Stop</button>
         </div>
-        <div class="log-head"><h4>Agent activity</h4><span class="muted small">${j ? `${statusBadge(j)} · started ${esc(when(j.created_at))}` : ""}</span></div>
+        <div class="log-head"><h4>Agent activity</h4><span class="muted small">${j ? `${statusBadge(j)} · started ${esc(when(j.created_at))}` : ""}</span></div>${stagedNote(j, "agent")}
         ${res ? `<p class="small">${res.todo.remaining ? `<span class="warn-inline">${res.todo.remaining} TODO(LLM) ${res.todo.remaining === 1 ? "marker" : "markers"} left</span>` : `<span class="ok">✓ all TODO(LLM) markers implemented</span>`} · ${res.changed_files.length} ${res.changed_files.length === 1 ? "file" : "files"} changed${res.commit_after ? ` · commit <code>${esc(res.commit_after.slice(0, 10))}</code>` : ""}${res.git_note ? ` · ${esc(res.git_note)}` : ""}</p>` : ""}
         ${j?.error ? `<p class="warn">${esc(j.error)}</p>` : ""}
         ${j ? "" : `<p class="muted">No agent run yet.</p>`}

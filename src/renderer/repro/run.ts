@@ -2,7 +2,7 @@
 // results with the targets: numbers by the reported rounding and a tolerance, tables cell by cell, figures side by
 // side with crops of the originals.
 import { ApiError, host, pkg } from "../api";
-import { sandboxControls, sandboxPlatform } from "../isolation";
+import { sandboxControls, sandboxPlatform, stagedNote } from "../isolation";
 import type { AttemptsView, CodeCheckReport, Comparison, CompareRow, CropOutcome, DeterminismCheck, FailureHint, FigureAttestation, FigureOriginal, Blocker, PackageVerdict, ProvisionalVerdict, RunIsolation, RunIsolationStatus, ScriptState, Status } from "../types";
 import { FIGURE_HEIGHT } from "../state";
 import { blobUrl, dataUrl, esc, showError, trunc, when } from "../util";
@@ -173,8 +173,9 @@ export class RunStep implements Step {
         <label class="inline small" title="${original ? "Run in two independent staged workspaces and compare extracted claims" : "Run the master script twice sequentially and compare outputs/results.json and generated files"}"><input id="rp-twice" type="checkbox" ${twice ? "checked" : ""} ${running || (original && busy) ? "disabled" : ""} /> Check determinism (2 runs)</label>
         <button id="rp-run" class="primary" ${running || (original ? busy || !this.isolation || !this.hasEntrypoints || (unconfined && !this.allowUnconfined) : !this.script?.template) ? "disabled" : ""}>${running ? "Running…" : original ? (twice ? "Run original code (2×)" : "Run original code") : twice ? "Run twice" : "Run master script"}</button>
         <button id="rp-stop" ${running && (!original || !busy) ? "" : "disabled"}>Stop</button></div>
-      ${original ? this.originalRunHint(unconfined, !!running || busy) : `<p class="hint">Runs <code>${esc(this.script?.command ?? "(no master script yet)")}</code> in the package folder. Any previous <code>outputs/results.json</code> is cleared first.</p>`}
+      ${original ? this.originalRunHint(unconfined, !!running || busy) : `<p class="hint">Runs <code>${esc(this.script?.command ?? "(no master script yet)")}</code> in the package folder (in a staged copy of it where no OS sandbox is available). Any previous <code>outputs/results.json</code> is cleared first.</p>`}
       ${j ? `<p>${statusBadge(j)} · ${esc(when(j.created_at))}${res ? ` · results file ${res.results_file ? "✓" : "✗ missing"}` : ""}</p>` : ""}
+      ${!original ? stagedNote(j, "run") : ""}
       ${!original && res?.isolation ? isolationHtml(res.isolation) : ""}
       ${res?.failure_hints?.length ? failureHintsHtml(res.failure_hints) : ""}
       ${det ? determinismHtml(det, original) : ""}
