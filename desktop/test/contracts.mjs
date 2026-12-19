@@ -151,7 +151,7 @@ const codexProfile = { argv: ['codex', 'exec', '--json', '-'], model: '', effort
 assert.equal(parse(replaceProfile(original, 'agent', 'codex', codexProfile)).agent.profiles.codex.events, 'codex-json');
 // backend.ts imports Electron, so its default configuration is read from the source text.
 const DEFAULT_USER_CONFIG = (await import('node:fs')).readFileSync('src/main/backend.ts', 'utf8').match(/DEFAULT_USER_CONFIG = `([^`]*)`/)[1];
-const backendExample = (await import('node:fs')).readFileSync('backend/config.example.toml', 'utf8');
+const backendExample = (await import('node:fs')).readFileSync('../backend/config.example.toml', 'utf8');
 assert.deepEqual(parse(DEFAULT_USER_CONFIG).run, parse(backendExample).run);
 assert.equal(parse(DEFAULT_USER_CONFIG).run.enforce_sandbox, true);
 assert.equal(parse(DEFAULT_USER_CONFIG).run.dependency_install_scope, 'isolated');

@@ -20,23 +20,23 @@ This project is in **alpha**. Fix awkward names, schemas, stored IDs, API shapes
 
 | Path | Responsibility |
 | --- | --- |
-| `src/main/` | Electron main process (window lifecycle, backend spawning/shutdown, settings, profiles, updater, Docling helper) |
-| `src/preload/` | Electron preload bridge (`window.reprocrowd`) |
-| `src/renderer/` | Desktop UI (TypeScript + Vite, workflow steps under `src/renderer/repro/`) |
+| `desktop/src/main/` | Electron main process (window lifecycle, backend spawning/shutdown, settings, profiles, updater, Docling helper) |
+| `desktop/src/preload/` | Electron preload bridge (`window.reprocrowd`) |
+| `desktop/src/renderer/` | Desktop UI (TypeScript + Vite, workflow steps under `desktop/src/renderer/repro/`) |
 | `backend/src/reprocrowd/` | Python FastAPI service, `rc` CLI, schemas, runners/drivers, provenance, comparison, reporting, Zenodo/pilot submission |
 | `backend/tests/` | Backend pytest suite, offline scenario (`scenario.py`), provider conformance fakes (`conformance/`) |
-| `test/` | JS contract tests (`contracts.mjs`, `ensure-text.mjs`, `docling-version.mjs`), packaged `smoke.mjs`, live `e2e.mjs` |
-| `scripts/` | Build (`build.mjs`), backend bundler (`bundle-backend.mjs`), Linux/macOS installer (`install.sh`), macOS signing (`sign-mac.sh`) |
+| `desktop/test/` | JS contract tests (`contracts.mjs`, `ensure-text.mjs`, `docling-version.mjs`), packaged `smoke.mjs`, live `e2e.mjs` |
+| `desktop/scripts/` | Build (`build.mjs`), backend bundler (`bundle-backend.mjs`), Linux/macOS installer (`install.sh`), macOS signing (`sign-mac.sh`) |
 | `docs/contracts.md` | Authoritative policy & architecture contracts (tracks, comparison, evidence, interpretive pass, providers, licences) |
-| `resources/` | App icons and bundled example reproductions |
+| `desktop/resources/` | App icons and bundled example reproductions |
 
 ### Generated files
 
 | Path | Committed? | How to update |
 | --- | --- | --- |
-| `backend/schemas/*.schema.json` | **Yes** — never hand-edit | Run `uv run --project backend reprocrowd-schemas export backend` (or `npm run schemas`) and verify with `uv run --project backend reprocrowd-schemas check backend` |
+| `backend/schemas/*.schema.json` | **Yes** — never hand-edit | Run `uv run --project backend reprocrowd-schemas export backend` (or `npm run schemas` in `desktop/`) and verify with `uv run --project backend reprocrowd-schemas check backend` |
 | `backend/docs/schemas.md`, `backend/docs/openapi.json` | **No** (gitignored) | Generate the Markdown reference and OpenAPI snapshot locally with `uv run --project backend reprocrowd-schemas docs backend` |
-| `build/`, `dist/`, `test-output/` | **No** (gitignored) — never commit | Rebuilt locally via `npm run build`, `npm run bundle-backend`, `npm run dist`, or test runs |
+| `desktop/build/`, `desktop/dist/`, `test-output/` (also under `desktop/`) | **No** (gitignored) — never commit | Rebuilt locally via `npm run build`, `npm run bundle-backend`, `npm run dist`, or test runs |
 
 ## Change workflow
 
@@ -45,7 +45,7 @@ This project is in **alpha**. Fix awkward names, schemas, stored IDs, API shapes
 3. **Regenerate schemas and local documentation** after changing models or routes. Use the commands above.
 4. **Add or update tests** covering the new behavior or bug fix.
 5. **Run the offline checks** listed below before committing.
-6. **Do not bump `package.json`'s `version`** in feature/fix PRs — versions are bumped only when cutting a release tag `v<version>`.
+6. **Do not bump `desktop/package.json`'s `version`** in feature/fix PRs — versions are bumped only when cutting a release tag `v<version>`.
 
 ## What not to break
 
@@ -59,7 +59,7 @@ This project is in **alpha**. Fix awkward names, schemas, stored IDs, API shapes
 
 ## Testing guidance
 
-Install checkout dependencies once with `npm ci` and `uv sync --project backend --locked`.
+Install checkout dependencies once with `npm ci` (in `desktop/`) and `uv sync --project backend --locked` (at the repository root). Run `npm` commands in `desktop/` and `uv` commands at the root.
 
 ### Standard offline checks
 
@@ -76,7 +76,7 @@ npm run test:providers
 ### Additional targeted checks
 
 - **Deterministic end-to-end offline scenario** (keeps inspectable artifacts in `test-output/paper-scenario/`): `npm run test:scenario` (run twice to confirm identical projections; `test_scenario.py` also runs this inside `npm run test:backend`).
-- **Packaged app smoke test** (offline, isolated via temp `REPROCROWD_USER_DATA` and `REPROCROWD_UPDATES=off`): `node test/smoke.mjs [path/to/ReproCrowd]`.
+- **Packaged app smoke test** (offline, isolated via temp `REPROCROWD_USER_DATA` and `REPROCROWD_UPDATES=off`): `node test/smoke.mjs [path/to/ReproCrowd]` (in `desktop/`).
 - **Live checks** require explicit authorisation. Keep them out of CI and follow the billing safeguards in `docs/contracts.md`. After building, `npm run test:e2e` contacts OpenAlex. The provider and scenario examples below use a signed-in Codex CLI.
 
 ```sh
@@ -87,7 +87,7 @@ uv run --project backend python backend/tests/scenario.py --live --llm codex --a
 ### Environment caveats to note
 
 - The backend suite includes `test_scenario.py`. Its mutation check calls `python3 analysis.py`, so both the full suite and `npm run test:scenario` need `python3` on PATH. On Windows, a `py` launcher alone is insufficient.
-- `test/docling-version.mjs` skips on Windows (its fake `docling` binaries are POSIX shell scripts).
+- `desktop/test/docling-version.mjs` skips on Windows (its fake `docling` binaries are POSIX shell scripts).
 - Descendant-process cancellation in `npm run test:providers` is checked on POSIX and skipped elsewhere.
 - Some changes (native packaging, installers, OS-specific subprocess/sandbox behavior, live CLI providers) can only be verified on the target OS or real environment — state this explicitly rather than assuming it passed.
 
@@ -97,4 +97,4 @@ uv run --project backend python backend/tests/scenario.py --live --llm codex --a
 - In anything posted to GitHub (issue bodies, comments, PR descriptions, review replies, commit messages), write `#N` only for a real issue or PR you mean to link. For numbered items inside a document (audit findings, list points), write "finding N" / "point N", never `#N`.
 - Commit only source, docs, tests, and regenerated schema contracts (`backend/schemas/`). Keep local schema documentation and build outputs out of Git.
 - Describe **what was tested** and **what could not be tested locally** (such as other OSes, installers, or live LLM providers).
-- Add the **`build-all`** label on PRs that touch packaging, `package.json`/lock files, `src/main/`, `scripts/`, or backend dependencies so CI builds and smoke-tests Windows, macOS, and Linux installers before merge.
+- Add the **`build-all`** label on PRs that touch packaging, `desktop/package.json`/lock files, `desktop/src/main/`, `desktop/scripts/`, or backend dependencies so CI builds and smoke-tests Windows, macOS, and Linux installers before merge.

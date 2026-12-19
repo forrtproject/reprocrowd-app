@@ -20,7 +20,7 @@ To build from source on Linux or macOS, install [Node.js](https://nodejs.org) 20
 
 ```sh
 git clone https://github.com/forrtproject/reprocrowd-app
-reprocrowd-app/scripts/install.sh
+reprocrowd-app/desktop/scripts/install.sh
 ```
 
 This builds the app with a bundled Python backend and installs it to the Linux app menu
@@ -193,6 +193,8 @@ original-code tracks, interpretive assessment, descriptive reproducibility check
 
 ```
 backend/        ReproCrowd backend (FastAPI service + `rc` CLI); see backend/README.md
+docs/           contracts and research notes shared by backend and desktop
+desktop/        the Electron app (paths below are relative to it):
 src/main/       Electron main process
   index.ts        windows, app:// protocol, IPC, quit guard for active jobs
   backend.ts      launches bundled or dev backend on a free port; manages backend.toml
@@ -216,16 +218,18 @@ screenshotted) without appearing, and on macOS it gets no Dock icon or focus. On
 render offscreen, because a window that is never shown gets too few frames for Playwright's clicks.
 
 The backend is chosen at start: Settings → Backend (Advanced: start command); else the
-bundled Python runtime (`build/backend`, or `resources/backend` when
+bundled Python runtime (`desktop/build/backend`, or `resources/backend` when
 packaged); else, in a development checkout, `uv run --project backend`. The app's data (settings, tokens, backend config, the
 package registry, per-package UI state, the activity log) lives in Electron's userData folder
 (`~/.config/ReproCrowd` on Linux; `REPROCROWD_USER_DATA` overrides).
 
 ## Build
 
+Run these in `desktop/`:
+
 ```sh
 npm install
-npm start                 # build and run (uses backend/ through uv if no bundled backend exists)
+npm start                 # build and run (uses ../backend through uv if no bundled backend exists)
 npm run bundle-backend    # build/backend: standalone Python with reprocrowd installed
 npm run dist              # installers for this system in dist/ (with bundled backend)
 npm run test:contracts    # fast unit and contract checks (no Electron)
@@ -242,39 +246,39 @@ npm run schemas           # regenerate backend/schemas and docs after model or A
 The test workflow runs on every pull request, on Linux only. To check that the
 packaged app works on all three systems, add the label `build-all` to the pull
 request. The Release workflow then builds the installers on each system and runs
-`test/smoke.mjs` twice: on the unpacked app, and on the copy its installer puts in
+`desktop/test/smoke.mjs` twice: on the unpacked app, and on the copy its installer puts in
 place (NSIS installer, dmg, AppImage). The check starts the app, opens a bundled
 example, creates a reproduction from a local paper, runs a small Python analysis,
 builds the report and ZIP, and quits, all without network access. It runs again
 after each later push and takes about 5 minutes.
 
-Do this before merging changes to packaging, `package.json` or the lock files,
-`src/main/`, `scripts/` or the backend's dependencies. You can also run the Release
+Do this before merging changes to packaging, `desktop/package.json` or the lock files,
+`desktop/src/main/`, `desktop/scripts/` or the backend's dependencies. You can also run the Release
 workflow by hand on any branch from the Actions tab; that builds without releasing.
 
 ## Releases and updates
 
-Bump `version` in package.json, commit, and push a tag `v<version>`: the Release
+Bump `version` in desktop/package.json, commit, and push a tag `v<version>`: the Release
 workflow builds the Windows installer, the Linux AppImage and the macOS dmg and
 attaches them to a GitHub Release. Installed copies check that release a little
 after start (Settings → Updates; Help → Check for Updates…):
 
 - Windows (installer) and Linux (AppImage) download the new version and install it on restart.
-- macOS and Linux installs from `scripts/install.sh` are told about the new version and where
-  to get it. On macOS the updater always works this way (`src/main/updater.ts`); installing
+- macOS and Linux installs from `desktop/scripts/install.sh` are told about the new version and where
+  to get it. On macOS the updater always works this way (`desktop/src/main/updater.ts`); installing
   updates itself would need a Developer ID signature and a change to the updater.
 - The Windows installer isn't code-signed, and the macOS app is signed but not notarised. On
   Windows, SmartScreen asks first ("More info → Run anyway"). On macOS (Apple silicon only), use
   System Settings → Privacy & Security → Open Anyway, or if macOS reports the app as "damaged", run
   `xattr -cr /Applications/ReproCrowd.app`.
-- Released macOS builds are signed with an Apple Development certificate (`scripts/sign-mac.sh`)
+- Released macOS builds are signed with an Apple Development certificate (`desktop/scripts/sign-mac.sh`)
   stored in the `mac-signing` environment (`MAC_SIGNING_P12_BASE64`, `MAC_SIGNING_P12_PASSWORD`,
   restricted to `main` and `v*` tags) so the Team ID stays stable and Keychain access ("ReproCrowd
   Safe Storage") persists across updates. Builds from other branches stay ad-hoc signed, and a tag
   release fails without the certificate. Renew before 20 November 2027 in Xcode (Settings → Accounts →
   Manage Certificates), export with Apple's WWDR G3 intermediate as `.p12`, and update both secrets.
 - Development checkouts skip update checks. Set `REPROCROWD_UPDATES=off` to disable checks or
-  `REPROCROWD_UPDATE_SERVER=<url>` to test against a local server (see `src/main/updater.ts`).
+  `REPROCROWD_UPDATE_SERVER=<url>` to test against a local server (see `desktop/src/main/updater.ts`).
 
 `backend/` tracks the standalone `reprocrowd-cli` repository (shared with the ReproCrowd Zotero
 plugin) via `git subtree`:

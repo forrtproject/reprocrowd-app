@@ -403,7 +403,7 @@ def test_app_default_config_matches_backend_defaults():
     do. The app's Claude Code profile is named claude-opus; the backend's is claude."""
     import re, tomllib
     from pathlib import Path
-    ts = (Path(__file__).parents[2] / "src/main/backend.ts").read_text()
+    ts = (Path(__file__).parents[2] / "desktop/src/main/backend.ts").read_text()
     app_cfg = tomllib.loads(re.search(r"DEFAULT_USER_CONFIG = `([^`]*)`", ts).group(1))
     app_names = {"claude": ("claude-opus",), "opencode": ("opencode",), "codex": ("codex",), "antigravity": ("antigravity",)}
     for name, prof in _default_agents().items():
@@ -485,7 +485,7 @@ def test_exported_archive_schema_constraints():
     assert not paper.is_valid(closed | {"passages": [passage | {"pdf_page": 1}]})
 
     targets = Draft202012Validator(schema("targets"))
-    example = Path(__file__).parents[2] / "resources/examples/geers-lassiter-2003/targets.json"
+    example = Path(__file__).parents[2] / "desktop/resources/examples/geers-lassiter-2003/targets.json"
     doc = json.loads(example.read_text())
     doc["manual"][0].update(type="categorical", expected="yes", comparator=None, decimals=None, printed=None)
     assert targets.is_valid(doc)

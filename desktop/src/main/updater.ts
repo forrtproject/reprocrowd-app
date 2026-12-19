@@ -6,7 +6,7 @@
 //           the start page says a new version is out and downloads it only when the user asks; it installs on
 //           "Restart and install". With the "autoUpdate" setting it downloads in the background and also installs on quit.
 //   notify  macOS (the builds aren't signed with an Apple Developer ID, and macOS only lets signed apps replace
-//           themselves) and Linux installs made by scripts/install.sh: we read the latest release from the GitHub API
+//           themselves) and Linux installs made by desktop/scripts/install.sh: we read the latest release from the GitHub API
 //           and tell the user where to get it.
 //   off     a development checkout, or REPROCROWD_UPDATES=off.
 // An auto check that can't run (the release lacks this platform's latest*.yml, or electron-updater reports itself
@@ -90,13 +90,13 @@ export function updateMode(): { mode: UpdateMode; explain: string } {
   if (process.platform === "win32") return auto();
   if (process.platform === "linux" && process.env.APPIMAGE) return auto();
   if (process.platform === "darwin") return { mode: "notify", explain: "On macOS, ReproCrowd tells you about new versions; install them by downloading the new .dmg." };
-  if (installedByScript()) return { mode: "notify", explain: "ReproCrowd tells you about new versions; this copy was installed with scripts/install.sh, so update it by running that again." };
+  if (installedByScript()) return { mode: "notify", explain: "ReproCrowd tells you about new versions; this copy was installed with desktop/scripts/install.sh, so update it by running that again." };
   return { mode: "notify", explain: "ReproCrowd tells you about new versions; install them by downloading the new AppImage." };
 }
 
 function howTo(): string {
   if (process.platform === "darwin") return "Download the .dmg from the release page, open it, and drag ReproCrowd into Applications to replace the existing copy. Your reproductions and settings stay.";
-  if (installedByScript()) return "In your ReproCrowd source folder, run: git pull && scripts/install.sh. Your reproductions and settings stay.";
+  if (installedByScript()) return "In your ReproCrowd source folder, run: git pull && desktop/scripts/install.sh. Your reproductions and settings stay.";
   if (process.platform === "win32") return "Download and run the Setup .exe from the release page. Your reproductions and settings stay.";
   return "Download the new .AppImage from the release page to replace this copy. Your reproductions and settings stay.";
 }

@@ -1,14 +1,14 @@
 name: Release
 
 # Build ReproCrowd for Windows, Linux and macOS and attach the installers to a GitHub Release. Installed copies look
-# for updates there (src/main/updater.ts):
+# for updates there (desktop/src/main/updater.ts):
 #   Windows  ReproCrowd-<version>-setup.exe + latest.yml        installs itself (electron-updater)
 #   Linux    ReproCrowd-<version>.AppImage  + latest-linux.yml  replaces itself (electron-updater)
 #   macOS    ReproCrowd-<version>-arm64.dmg                     signed, not notarized: the app points users to the download
-# Each build is started and checked with test/smoke.mjs: the app opens, its bundled backend answers, and quitting
+# Each build is started and checked with desktop/test/smoke.mjs: the app opens, its bundled backend answers, and quitting
 # leaves no backend behind.
 # Triggers:
-#   - push a tag v<version> matching package.json's version (e.g. v0.2.0): build, smoke test, release
+#   - push a tag v<version> matching desktop/package.json's version (e.g. v0.2.0): build, smoke test, release
 #   - add the label "build-all" to a pull request: build and smoke test now and on each later push
 #   - run it by hand from the Actions tab: build and smoke test the chosen branch (no release)
 
@@ -38,24 +38,27 @@ jobs:
           - os: windows-latest
             builder: --win nsis
             files: |
-              dist/*.exe
-              dist/*.exe.blockmap
-              dist/latest.yml
+              desktop/dist/*.exe
+              desktop/dist/*.exe.blockmap
+              desktop/dist/latest.yml
           - os: ubuntu-latest
             builder: --linux AppImage
             files: |
-              dist/*.AppImage
-              dist/latest-linux.yml
+              desktop/dist/*.AppImage
+              desktop/dist/latest-linux.yml
           - os: macos-latest
             builder: --mac dir # signed below, then packed into the dmg
             files: |
-              dist/*.dmg
+              desktop/dist/*.dmg
     runs-on: ${{ matrix.os }}
     # The macOS signing certificate lives in the "mac-signing" environment, which only main and v* tags may use. Other
     # refs (manual runs on a branch, pull requests) build without it and stay ad-hoc signed.
     environment: ${{ matrix.os == 'macos-latest' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && 'mac-signing' || '' }}
     permissions:
       contents: read
+    defaults:
+      run:
+        working-directory: desktop
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -72,6 +75,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
+          cache-dependency-path: desktop/package-lock.json
 
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
         with:
@@ -92,7 +96,7 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: "false" # no signing certificates (yet)
 
       # macOS: signed with an Apple Development certificate (free Xcode Personal Team), so every release has the same
-      # Team ID and updates may go on reading the app's keychain item without asking (scripts/sign-mac.sh). Only runs
+      # Team ID and updates may go on reading the app's keychain item without asking (desktop/scripts/sign-mac.sh). Only runs
       # in the mac-signing environment (main, v* tags) see the certificate; a release must not be built without it.
       - name: Sign the app (macOS)
         if: runner.os == 'macOS' && github.event_name != 'pull_request'
@@ -174,7 +178,7 @@ jobs:
         if: always()
         with:
           name: smoke-screens-${{ runner.os }}
-          path: test-output/smoke-*.png
+          path: desktop/test-output/smoke-*.png
           retention-days: 7
           if-no-files-found: ignore
 

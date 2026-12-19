@@ -339,7 +339,7 @@ export const logTail = (n = 40) => log.slice(-n).join("\n");
 
 const bundleDir = () => (app.isPackaged ? path.join(process.resourcesPath, "backend") : path.join(app.getAppPath(), "build", "backend"));
 const bundledPython = () => path.join(bundleDir(), "python", process.platform === "win32" ? "python.exe" : path.join("bin", "python3"));
-const devProject = () => path.join(app.getAppPath(), "backend");
+const devProject = () => path.join(app.getAppPath(), "..", "backend");
 
 function launch(host: string, port: number): { argv: string[]; kind: BackendStatus["kind"]; env: Record<string, string> } {
   const custom = loadSettings().backendCmd.trim();
@@ -353,7 +353,7 @@ function launch(host: string, port: number): { argv: string[]; kind: BackendStat
     const uv = which("uv");
     if (uv) return { argv: [uv, "run", "--project", devProject(), "python", ...serve], kind: "development", env: {} };
   }
-  throw new Error("No ReproCrowd backend found: this build has no bundled backend, and there is no backend/ source with uv to run it. Set a start command in Settings → Backend → Advanced: start command.");
+  throw new Error("No ReproCrowd backend found: this build has no bundled backend, and there is no ../backend/ source with uv to run it. Set a start command in Settings → Backend → Advanced: start command.");
 }
 
 function freePort(): Promise<number> {
