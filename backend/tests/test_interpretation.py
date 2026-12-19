@@ -446,7 +446,7 @@ def test_interpretation_placement_and_title_fallback(client, pkg, confined, pkg_
         < html_a.index('<section id="targets">')
         < html_a.index('<section id="code"')
     )
-    assert html_a.index('href="#summary"') < html_a.index('href="#interpretive-assessment"') < html_a.index('href="#targets"')
+    assert html_a.index('href="#summary"') < html_a.index('href="#interpretive-assessment"') < html_a.index('href="#computational"') < html_a.index('href="#targets"')
     assert '<a href="#summary">Summary</a>' in html_a and '<a href="#computational">Computational reproducibility</a>' in html_a
     assert f'href="llm-calls/{json.loads(pkg_a.path("interpretation.json").read_text())["provenance"]["llm_call_id"]}/prompt.txt"' in html_a
 

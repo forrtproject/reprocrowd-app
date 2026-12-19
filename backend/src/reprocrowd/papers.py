@@ -7,7 +7,8 @@
 The paper folder is not a package, and each package stays an ordinary, separately registered package with its own
 manifest, targets, runs, report and archive. ``paper.json`` is the only link: packages are never paired by their DOI.
 ``other_track(pkg)`` gives the other track's package for the same paper and whether its recorded result is current;
-``snapshot(pkg)`` turns it into the badges a report shows for that track (other_track.json). Nothing here changes either package.
+``snapshot(pkg)`` turns it into the badges a report shows for that track (other_track.json). ``update_other(pkg)`` refreshes the
+other track's report and other_track.json when those badges change; nothing else in either package is changed.
 """
 from __future__ import annotations
 
@@ -70,6 +71,7 @@ class TrackResult(BaseModel):
     verdict: str | None = Field(default=None, description="Track A: verdict.json")
     provisional: str | None = Field(default=None, description="Track A: provisional.json (the preliminary, machine-confirmed verdict)")
     descriptive: str | None = Field(default=None, description="Track A: descriptive.json, only while present and current (advisory)")
+    descriptive_stale: bool = Field(default=False, description="Track A: descriptive.json is present but out of date or unreadable")
 
 
 class PaperSummary(BaseModel):
@@ -148,7 +150,8 @@ def result(pkg: Package) -> TrackResult:
     return TrackResult(id=pkg.id, path=str(pkg.root), track=track, current=reason is None, stale_reason=reason,
                        report=existing(report.REPORT), comparison=existing(report.COMPARISON),
                        verdict=existing(verdict.FILE) if track == "original_code" else None,
-                       provisional=existing(verdict.PROVISIONAL_FILE) if track == "original_code" else None, descriptive=desc)
+                       provisional=existing(verdict.PROVISIONAL_FILE) if track == "original_code" else None, descriptive=desc,
+                       descriptive_stale=track == "original_code" and desc is None and existing(descriptive.FILE) is not None)
 
 
 def _sibling(pkg: Package) -> Package | None:
@@ -210,7 +213,7 @@ def snapshot(pkg: Package) -> OtherTrack | None:
             # the descriptive check doesn't depend on the run or the report: current while descriptive.json is
             try:
                 bs.append(badges.descriptive(Descriptive.model_validate_json(Path(other.descriptive).read_bytes())) if other.descriptive
-                          else badges.not_assessed("descriptive", "Not run."))
+                          else badges.not_assessed("descriptive", "Its descriptive check is out of date." if other.descriptive_stale else "Not run."))
             except (OSError, ValueError):
                 log.warning("descriptive check of %s unreadable", other.id, exc_info=True)
                 bs.append(badges.not_assessed("descriptive", "Its descriptive check can't be read."))

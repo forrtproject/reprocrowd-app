@@ -336,12 +336,14 @@ def test_the_preliminary_layer_is_archived_and_labelled(confined, pkg_a, tmp_pat
     # exception (the person-confirmed claim) is marked
     for text in ("Machine-generated reproduction report · not reviewed by a person", "Machine-generated, not reviewed by a person:</b>",
                  "4 of 5 results rest on an AI model's work (finding the result in the code's output; judging why a result can't be checked); "
-                 "the 1 a person confirmed is marked", "the certified verdict is <b>partially reproduced</b>", "person-confirmed</span>",
+                 "the 1 result a person confirmed is marked", "the certified verdict is <b>partially reproduced</b>", "person-confirmed</span>",
                  "Not computed by the authors&#39; code", "the scripts never compute it", "(suggested by the AI model, not reviewed)"):
         assert text in html, text
-    # the summary leads with the machine-generated badge, then names the certified verdict once; so does the verdict's section
+    # the summary leads with the machine-generated badge, then names the certified verdict once; the verdict's section is headed by its badge
     summary = html[html.index('<section id="summary">'):html.index('<section id="computational">')]
     assert summary.index('aria-label="Computational — not earned"') < summary.index("the certified verdict is <b>partially reproduced</b>")
+    computational = html[html.index('<section id="computational">'):html.index('<section id="targets">')]
+    assert computational.index('aria-label="Computational — not earned"') < computational.index('<div class="headline">')
     assert html.count('<p class="machine-caveat">') == 1 and "Machine-generated: see the caveat in the" in html  # once, where it leads
     assert "not reviewed by a person:</b> computational reproducibility. In the computational verdict" in summary  # nothing else ran
     assert 'marked in the <a href="#targets">results</a>' in summary

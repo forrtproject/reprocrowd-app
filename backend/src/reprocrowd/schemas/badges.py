@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator, model_validator
 
 from .common import Model
 from .original_code import PackageStatus
@@ -25,6 +25,12 @@ class Badge(Model):
     certified: PackageStatus | None = Field(default=None, description="computational, while machine-generated: the status of the certified verdict "
                                                             "(verdict.json), which stands until a person reviews the model's work")
 
+    @model_validator(mode="after")
+    def _certified_only_for_machine_computational(self):
+        if self.certified is not None and not (self.kind == "computational" and self.machine):
+            raise ValueError("certified is given only for a machine-generated computational badge")
+        return self
+
 
 class OtherTrack(Model):
     """other_track.json: the other track's package of the same paper (from paper.json in the parent folder) and its badges,
@@ -33,9 +39,24 @@ class OtherTrack(Model):
     schema_version: Literal["1"] = "1"
     package_id: str
     track: Literal["original_code", "recreation"]
-    folder: str = Field(description="its sub-folder in the paper folder (one path component)")
+    folder: str = Field(pattern=r"^[^/\\]+$", description="its sub-folder in the paper folder (one path component)")
     taken_at: datetime
     current: bool = Field(description="its recorded result was current then (the checks archiving makes passed)")
     has_report: bool = Field(description="it had a report.html then (the report links to it, except in the ZIP)")
     badges: list[Badge] = Field(description="original_code: computational and descriptive; recreation: recreation. Not assessed while "
                                             "the result is not current")
+
+    @field_validator("folder")
+    @classmethod
+    def _one_component(cls, v: str) -> str:
+        if v in (".", ".."):
+            raise ValueError("folder is one sub-folder of the paper folder")
+        return v
+
+    @model_validator(mode="after")
+    def _badges_match_the_track(self):
+        kinds = [b.kind for b in self.badges]
+        allowed = {"computational", "descriptive"} if self.track == "original_code" else {"recreation"}
+        if len(set(kinds)) != len(kinds) or not set(kinds) <= allowed:
+            raise ValueError(f"badges of a {self.track} package: at most one each of {sorted(allowed)}")
+        return self

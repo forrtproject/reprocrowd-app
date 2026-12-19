@@ -314,7 +314,7 @@ def test_unpaired_tracks_and_unsafe_folder_names(client, tmp_path):
     assert client.get(f"/v1/packages/{b}/other-track").json() is None
 
 
-def test_each_report_shows_the_three_checks_of_both_tracks(client, tmp_path, sandboxed, unmasked, rc):
+def test_each_report_shows_the_three_checks_of_both_tracks(client, tmp_path, sandboxed, unmasked, rc, monkeypatch):
     """Each report heads with three badges and gives the other track's check a short section; other_track.json records the
     other track as it stood. The ZIP keeps it without links out of the package, and the descriptive badge leaves with its check."""
     import zipfile
@@ -365,6 +365,12 @@ def test_each_report_shows_the_three_checks_of_both_tracks(client, tmp_path, san
         assert json.loads(z.read("other_track.json")) == other_a and "schemas/other-track.schema.json" in z.namelist()
         shared = z.read("report.html").decode()
     assert 'aria-label="Recreation — earned"' in shared and "../" not in shared and "details in that package's own report" in shared
+
+    # an out-of-date descriptive check is not shown as one that never ran
+    from reprocrowd import descriptive, papers
+    with monkeypatch.context() as m:
+        m.setattr(descriptive, "staleness", lambda pkg: (True, "the code changed"))
+        assert papers.snapshot(b).badges[1].line == "Its descriptive check is out of date."
 
     # removing A's descriptive check takes it out of B's report too: its badge, its section and the caveat
     assert client.delete(f"/v1/packages/{a.id}/descriptive").status_code == 204

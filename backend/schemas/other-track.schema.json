@@ -96,6 +96,7 @@
     },
     "folder": {
       "description": "its sub-folder in the paper folder (one path component)",
+      "pattern": "^[^/\\\\]+$",
       "title": "Folder",
       "type": "string"
     },

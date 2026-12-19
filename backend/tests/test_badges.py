@@ -13,7 +13,8 @@ def verdict(status, total=4, machine=0, **counts):
 
 
 @pytest.mark.parametrize("status, level", [
-    ("reproduced_original", "earned"), ("reproduced_with_technical_adaptations", "earned"), ("reproduced_with_code_corrections", "earned"),
+    ("reproduced_original", "earned"), ("reproduced_with_technical_adaptations", "earned"), ("reproduced_with_translation", "earned"),
+    ("reproduced_with_approved_changes", "earned"), ("reproduced_with_translation_and_approved_changes", "earned"),
     ("partial_reproduction", "partial"), ("failed_reproduction", "not_earned"),
     ("blocked", "not_assessed"), ("inconclusive", "not_assessed"), ("stale_or_invalid", "not_assessed")])
 def test_computational_follows_the_package_status(status, level):
@@ -104,3 +105,18 @@ def test_the_caveat_names_only_the_checks_resting_on_ai_work():
     html = caveat("computational", certified="partial_reproduction")
     assert "its certified verdict is <b>partially reproduced</b>" in html
     assert "its certified verdict is <b>some new status</b>" in caveat("computational", certified="some_new_status")  # no crash
+
+
+def test_a_damaged_other_track_file_fails_validation():
+    from pydantic import ValidationError
+
+    from reprocrowd.schemas.badges import Badge, OtherTrack
+
+    with pytest.raises(ValidationError):  # a certified verdict belongs only to a machine-generated computational badge
+        Badge(kind="recreation", level="earned", line="x", machine=True, certified="blocked")
+    ok = {"package_id": "p", "track": "original_code", "folder": "original_code", "taken_at": "2026-12-19T00:00:00Z", "current": True,
+          "has_report": True, "badges": [{"kind": "computational", "level": "earned", "line": "x", "machine": False}]}
+    OtherTrack.model_validate(ok)
+    for bad in ({"folder": ".."}, {"folder": "a/b"}, {"track": "recreation"}, {"badges": ok["badges"] * 2}):
+        with pytest.raises(ValidationError):
+            OtherTrack.model_validate({**ok, **bad})
