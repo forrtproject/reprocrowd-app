@@ -487,3 +487,57 @@ for (const sandbox of [true, false]) {
   assert.match(orcidProblem('0000-0002-1825-0098'), /check digit/);
   assert.match(orcidProblem('1234'), /isn't an ORCID iD/);
 }
+
+// The activity log and problem reports (src/main/report-text.ts): secrets masked in the log, the home folder hidden in a
+// report, and a report link short enough for GitHub.
+{
+  const { maskSecrets, anonymise, formatEntry, issueUrl, ISSUES_URL } = await load('src/main/report-text.ts');
+  assert.equal(maskSecrets('Authorization: Bearer abc.DEF-123_x'), 'Authorization: ***');
+  assert.equal(maskSecrets('curl -H "x: Bearer abc.DEF"'), 'curl -H "x: Bearer ***"');
+  assert.equal(maskSecrets('token = "s3cr3t"\napi_key=XYZ, next'), 'token = "***"\napi_key=***, next');
+  assert.equal(maskSecrets('GET /deposit?access_token=abc&x=1'), 'GET /deposit?access_token=***&x=1');
+  assert.equal(maskSecrets('the quote field is not permitted'), 'the quote field is not permitted');
+  assert.equal(anonymise('/home/ann/ReproCrowd/pkg failed', '/home/ann'), '~/ReproCrowd/pkg failed');
+  assert.equal(anonymise('C:\\Users\\ann\\x and C:/Users/ann/y', 'C:\\Users\\ann'), '~\\x and ~/y');
+  assert.equal(formatEntry('backend', 'Traceback:\n  File "x"\n', new Date('2026-12-19T06:00:00Z')),
+    '2026-12-19T06:00:00.000Z [backend] Traceback:\n      File "x"\n');
+  const ctx = { version: '0.1.1', platform: 'linux', arch: 'x64', electron: '45.0.0', backend: 'bundled, running' };
+  const small = issueUrl('ValidationError: 60 validation errors', 'While: Loading step 2\nat /home/ann/x', ctx, 'line 1\nline 2');
+  assert.ok(small.url.startsWith(`${ISSUES_URL}?`));
+  assert.equal(small.shortened, false);
+  const q = new URL(small.url).searchParams;
+  assert.equal(q.get('title'), 'ValidationError: 60 validation errors');
+  assert.match(q.get('body'), /ReproCrowd 0\.1\.1 · linux x64 · Electron 45\.0\.0 · backend: bundled, running/);
+  assert.match(q.get('body'), /line 1\nline 2/);
+  assert.match(q.get('body'), /This issue is public/);
+  // a backtick fence in the error can't end the block it is quoted in
+  assert.match(new URL(issueUrl('x', 'a ``` b', ctx, '').url).searchParams.get('body'), /````\nWhile|````\na ``` b\n````/);
+  const huge = issueUrl('boom', 'x'.repeat(20000), ctx, Array.from({ length: 500 }, (_, i) => `log line ${i} ${'y'.repeat(40)}`).join('\n'));
+  assert.ok(huge.url.length <= 7800, `report link too long: ${huge.url.length}`);
+  assert.equal(huge.shortened, true);
+  assert.match(new URL(huge.url).searchParams.get('body'), /Shortened to fit a link/);
+  // a long error is cut first, so the end of the log (the backend's traceback) still fits
+  assert.match(new URL(huge.url).searchParams.get('body'), /log line 499 /);
+}
+
+// The problem banner's texts (src/renderer/errors.ts): one line for the banner, everything for the details.
+{
+  // one bundle, so the test's ApiError is the class errors.ts checks for
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join, resolve } = await import('node:path');
+  const entry = join(mkdtempSync(join(tmpdir(), 'rc-errors-')), 'entry.ts');
+  writeFileSync(entry, `export { summarise, describe } from ${JSON.stringify(resolve('src/renderer/errors.ts'))};\nexport { ApiError } from ${JSON.stringify(resolve('src/renderer/api.ts'))};\n`);
+  const { summarise, describe, ApiError } = await load(entry);
+  const validation = new ApiError('ValidationError: 60 validation errors for TargetsFile\nllm_runs.0.entries.0.base.quote\n  Extra inputs are not permitted',
+    { status: 500, code: 'internal_error', title: 'Internal error', request_id: 'r1', type: '/v1/problems/internal_error', instance: '/v1/packages/p/targets' });
+  assert.equal(summarise(validation), 'ValidationError: 60 validation errors for TargetsFile');
+  assert.equal(summarise(new Error('x'.repeat(300))).length, 158);
+  const d = describe('Loading step 2 (Targets)', validation);
+  assert.match(d, /^While: Loading step 2 \(Targets\)\nValidationError: 60 validation errors/);
+  assert.match(d, /Backend problem: internal_error \(HTTP 500\) · Internal error · request r1/);
+  assert.match(d, /Extra inputs are not permitted/);
+  assert.doesNotMatch(d, /\/v1\/problems/);
+  assert.match(describe('', new TypeError('boom')), /TypeError: boom/);
+}
+console.log('Activity log, problem reports and banner texts passed.');

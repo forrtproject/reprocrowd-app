@@ -3,6 +3,7 @@
 // loads, and polls steps that watch long-running jobs. The route in the header shows where you are; Back and Next in
 // the footer move between the steps.
 import { isBackendDown, type Info } from "../api";
+import { reportProblem } from "../errors";
 import type { UiState } from "../state";
 import type { Document, PackageSummary } from "../types";
 import { $, esc, showError } from "../util";
@@ -107,7 +108,8 @@ export class Wizard {
       if (seq !== this.seq) return;
       this.body.innerHTML = isBackendDown(e)
         ? `<div class="card"><p class="muted">Waiting for the ReproCrowd backend (see the message at the top). This step loads again when it's back.</p><button id="rp-retry">Retry</button></div>`
-        : `<div class="card"><p class="warn">Couldn't load this step: ${esc((e as Error).message)}</p><button id="rp-retry">Retry</button></div>`;
+        : `<div class="card"><p class="warn">Couldn't load this step. The banner at the top has the details.</p><button id="rp-retry">Retry</button></div>`;
+      if (!isBackendDown(e)) reportProblem(`Loading step ${i + 1} (${s.title})`, e);
       $("#rp-retry", this.body).addEventListener("click", () => this.render());
       return;
     }
