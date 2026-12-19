@@ -155,13 +155,14 @@ class Prepared:
 
 
 def _code_origin(path: Path) -> str:
-    """What the archived execution evidence in the ZIP records about the code that ran (pilot_copy.CODE_ORIGINS); not recorded
-    when it says nothing usable or can't be read."""
-    from .pilot_copy import code_origin_of
+    """What the archived execution evidence in the ZIP records about the code that ran (pilot_copy.CODE_ORIGINS), read against
+    the ZIP's manifest track as the pilot Action reads it; not recorded when it says nothing usable or can't be read."""
+    from .pilot_copy import _track, code_origin_of
 
     try:
         with zipfile.ZipFile(path) as z:
-            return code_origin_of(json.loads(z.read("evidence/execution.json"))) or "not_recorded"
+            track = _track(json.loads(z.read("datapackage.json")))
+            return code_origin_of(json.loads(z.read("evidence/execution.json")), track) or "not_recorded"
     except (KeyError, OSError, ValueError, zipfile.BadZipFile):
         return "not_recorded"
 

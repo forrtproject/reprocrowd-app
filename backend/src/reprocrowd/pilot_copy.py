@@ -180,11 +180,11 @@ def disclaimer(track: str | None, code_origin: str | None = None) -> str:
             f"a certificate of the study's validity, or an endorsement.{blinding}")
 
 
-def code_origin_of(evidence: Any) -> str | None:
+def code_origin_of(evidence: Any, track: Any) -> str | None:
     """``code_origin`` of archived execution evidence, if it is one of CODE_ORIGINS; anything else (older evidence) counts as unknown.
-    ``authors_code`` holds only for original-code evidence: elsewhere it isn't what the app records, so it counts as unknown too."""
+    ``authors_code`` holds only for a ZIP whose manifest ``track`` is original code, whatever the evidence itself claims."""
     origin = evidence.get("code_origin") if isinstance(evidence, dict) else None
-    if origin == "authors_code" and evidence.get("track") != "original_code":
+    if origin == "authors_code" and track != "original_code":
         return None
     return origin if origin in CODE_ORIGINS else None
 
@@ -433,10 +433,8 @@ def _from_zip(zipped: bytes) -> tuple[dict[str, Any], str]:
         origin = None
         if not original and "evidence/execution.json" in members:
             try:
-                origin = code_origin_of(_json_member(z, "evidence/execution.json"))
+                origin = code_origin_of(_json_member(z, "evidence/execution.json"), track)
             except Refused:  # optional evidence: an unreadable one counts as not recorded, and the run is still copied
-                origin = None
-            if origin == "authors_code":  # the ZIP's track isn't original code, whatever its evidence claims
                 origin = None
         lic = _json_member(z, "licenses.json")
     if not isinstance(cmp, dict) or not isinstance(lic, dict):

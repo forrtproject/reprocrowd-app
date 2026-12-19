@@ -308,7 +308,7 @@ def _evidence(plan: Plan) -> dict[str, Any]:
     if not isinstance(ev, dict):
         return {"recorded": False, "code_origin": "not_recorded"}
     return {"recorded": True, "stale": ev.get("stale"), "added_since_run": ev.get("added_since_run") or [],
-            "results_match_run": ev.get("results_match_run"), "code_origin": pilot_copy.code_origin_of(ev) or "not_recorded"}
+            "results_match_run": ev.get("results_match_run"), "code_origin": pilot_copy.code_origin_of(ev, plan.p.m.reprocrowd.track) or "not_recorded"}
 
 
 def _statement(plan: Plan) -> str:

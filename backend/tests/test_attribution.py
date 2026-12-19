@@ -82,6 +82,15 @@ def test_the_action_reads_the_method_from_the_zip(track, ev, expected):
     assert (s["track"], s["code_origin"]) == expected
 
 
+@pytest.mark.parametrize("track,expected", [("original_code", "authors_code"), ("recreation", "not_recorded"), (None, "not_recorded")])
+def test_the_database_reads_the_origin_against_the_zips_track(tmp_path, track, expected):
+    """As the pilot Action does: authors_code stands only in a ZIP whose manifest says original code, whatever the evidence claims."""
+    from reprocrowd.database import _code_origin
+    path = tmp_path / "run.zip"
+    path.write_bytes(_member_zip(track, {"code_origin": "authors_code", "track": "original_code"}))
+    assert _code_origin(path) == expected
+
+
 def _no_track(client, pkg):
     with Registry().get(pkg).edit() as m:
         m.reprocrowd.track = None
