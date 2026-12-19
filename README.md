@@ -177,6 +177,14 @@ LLM calls and coding agents run the commands configured as profiles (Claude Code
 writing TOML. Selecting a model never switches profiles silently.
 Master scripts and original code run using your installed R, Python, or Stata runtimes.
 
+When something goes wrong unexpectedly, a banner under the header says so in one line. **Details**
+shows the raw error and the end of the activity log, with **Report on GitHub…** (opens a prefilled
+issue in your browser, home folder and tokens hidden; nothing is sent until you submit it there),
+**Copy**, and **Show the log file**. The activity log is `logs/reprocrowd.log` in the app's data
+folder (see below): it keeps app starts and ends, errors, and the backend's output across restarts,
+so an error can be looked into after the app was closed (Help → Show Activity Log). It rolls over to
+`reprocrowd.1.log` at 5 MB.
+
 See [docs/contracts.md](docs/contracts.md) for printed-precision comparison, recreation versus
 original-code tracks, interpretive assessment, descriptive reproducibility checks, sandboxing, and provider contracts.
 
@@ -209,7 +217,7 @@ render offscreen, because a window that is never shown gets too few frames for P
 The backend is chosen at start: Settings → Backend (Advanced: start command); else the
 bundled Python runtime (`build/backend`, or `resources/backend` when
 packaged); else, in a development checkout, `uv run --project backend`. The app's data (settings, tokens, backend config, the
-package registry, per-package UI state) lives in Electron's userData folder
+package registry, per-package UI state, the activity log) lives in Electron's userData folder
 (`~/.config/ReproCrowd` on Linux; `REPROCROWD_USER_DATA` overrides).
 
 ## Build
