@@ -198,7 +198,10 @@ profile reprocrowd $EXE flags=(unconfined) {
 
   include if exists <local/reprocrowd>
 }"
-    if [ "$(cat "$PROFILE" 2>/dev/null)" != "$WANT" ]; then
+    # Also when the file is right but the profile isn't loaded: an earlier run may have written it and then failed to
+    # load it. sudo is still open from the copy above, so this asks for no password.
+    if [ "$(cat "$PROFILE" 2>/dev/null)" != "$WANT" ] ||
+      ! sudo grep -q '^reprocrowd ' /sys/kernel/security/apparmor/profiles 2>/dev/null; then
       say "Adding the AppArmor profile $PROFILE for $EXE…"
       if printf '%s\n' "$WANT" | sudo tee "$PROFILE" >/dev/null && sudo apparmor_parser -r "$PROFILE"; then
         say "AppArmor profile loaded."
