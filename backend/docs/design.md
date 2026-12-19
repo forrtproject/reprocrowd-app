@@ -416,7 +416,9 @@ sequenceDiagram
   the jobs running now, so clients can warn first.
 
 > **Implemented in:** `jobs.py` (job manager: start, watch, timeout, cancel, interrupted; the process running a job
-> holds the package's job slot, a lock file, so other processes see the job as running and never close it), `events.py`
+> holds the package's job slot, a lock file, so other processes see the job as running and never close it, where lock
+> files can be made and locked; elsewhere a process closes any running record it doesn't own, as before), `locks.py`
+> (package locks and the job slot: `job_slot`, `hold`, `probe`), `events.py`
 > (stdout → events), `codegen.py` (agent job, git, finish hook), `gitrepo.py`, `files.py` (listing, sync),
 > `scripts.py` (`todo_status`, `agent_prompt`, `TODO_RE`), `templates/_AGENT_PROMPT.md.j2`, `schemas/jobs.py`,
 > `config.py` (`AgentProfile`), routes and SSE in `api/app.py`, CLI `rc codegen`, `rc job …`.
