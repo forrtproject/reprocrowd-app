@@ -19,9 +19,36 @@ from .schemas.manifest import ExtractionMeta, Resource
 from .schemas.common import now
 
 
+FROZEN = (("results_schema.json", "results"), ("analysis_plan.json", "steps"))
+
+
+def _cited(item: dict) -> set:
+    refs = item.get("refs")
+    return {r.get("extraction") for r in refs if isinstance(r, dict)} if isinstance(refs, list) else set()
+
+
+def _frozen_cites(pkg: Package, rel: str, key: str) -> list[tuple[str, set]]:
+    """Each frozen item with the extractions it cites: the targets or plan steps, and in results_schema.json the left-out targets
+    and the extraction runs its selection records (the report names them). Raises if the file can't be read."""
+    data = pkg.read_json(rel)
+    items = data[key]
+    if not isinstance(items, list):
+        raise TypeError(key)
+    out = [(f"{rel}:{i.get('id')}", _cited(i)) for i in items if isinstance(i, dict)]
+    selection = data.get("selection") if rel == "results_schema.json" else None
+    if selection is not None:
+        left_out, runs = (selection.get("left_out", []), selection.get("extraction_runs", [])) if isinstance(selection, dict) else (None, None)
+        if not isinstance(left_out, list) or not isinstance(runs, list):
+            raise TypeError("selection")
+        out += [(f"{rel}:selection:{i.get('id')}", _cited(i)) for i in left_out if isinstance(i, dict)]
+        out += [(f"{rel}:selection:{r.get('run')}", {r.get("extraction")}) for r in runs if isinstance(r, dict)]
+    return out
+
+
 def users(pkg: Package, name: str) -> list[str]:
-    """What cites passages of an extraction: curated targets and actions (left-out ones included), and the targets and plan
-    steps frozen in results_schema.json and analysis_plan.json, which can outlive a curated item. Call under the package lock."""
+    """What cites passages of an extraction: curated targets and actions (left-out ones included), and the targets, left-out
+    targets and extraction runs frozen in results_schema.json and the plan steps in analysis_plan.json, which can outlive a
+    curated item. Call under the package lock."""
     from .curation import CURATIONS, Curation  # avoid import cycle
 
     out = [i.id for kind in CURATIONS for i, _ in Curation(pkg, kind).effective(include_disabled=True)
@@ -29,20 +56,15 @@ def users(pkg: Package, name: str) -> list[str]:
     # a model's item keeps the refs it was extracted with under a person's edit, and dropping the edit restores them
     out += [e.base.id for kind in CURATIONS for run in Curation(pkg, kind).load().llm_runs for e in run.entries
             if any(ref.extraction == name for ref in e.base.refs)]
-    for rel, key in (("results_schema.json", "results"), ("analysis_plan.json", "steps")):
+    for rel, key in FROZEN:
         if not pkg.path(rel).is_file():
             continue
         try:
-            items = pkg.read_json(rel)[key]
-            if not isinstance(items, list):
-                raise TypeError(key)
+            cites = _frozen_cites(pkg, rel, key)
         except (OSError, ValueError, KeyError, TypeError):
             out.append(f"{rel} (unreadable)")  # it may cite the extraction: refuse until it is fixed or frozen again
             continue
-        for item in items:
-            refs = item.get("refs") if isinstance(item, dict) else None
-            if isinstance(refs, list) and any(isinstance(r, dict) and r.get("extraction") == name for r in refs):
-                out.append(f"{rel}:{item.get('id')}")
+        out += [label for label, names in cites if name in names]
     return list(dict.fromkeys(out))
 
 
@@ -52,14 +74,12 @@ def replaced_after_freezing(pkg: Package) -> list[str]:
     m = pkg.load()
     order = {r.name: i for i, r in enumerate(m.resources)}  # Package.put moves a rewritten resource to the end
     out: list[str] = []
-    for rel, key in (("results_schema.json", "results"), ("analysis_plan.json", "steps")):
+    for rel, key in FROZEN:
         frozen = next((r for r in m.resources if r.path == rel), None)
         if frozen is None or not pkg.path(rel).is_file():
             continue
         try:
-            items = pkg.read_json(rel)[key]
-            cited = {ref.get("extraction") for item in items if isinstance(item, dict)
-                     for ref in item.get("refs") or [] if isinstance(ref, dict)}
+            cited = set().union(*(names for _, names in _frozen_cites(pkg, rel, key)))
         except (OSError, ValueError, KeyError, TypeError):  # unreadable: package validation reports it when archiving
             continue
         out += [n for n in sorted(c for c in cited if isinstance(c, str))

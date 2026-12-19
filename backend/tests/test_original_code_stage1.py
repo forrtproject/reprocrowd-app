@@ -225,11 +225,14 @@ def test_freeze_is_track_neutral_and_discloses_disabled_targets(client, pkg, mon
     assert Target.model_validate(one["results"][0]).printed == "1.23"
 
 
-def test_script_step_writes_results_schema_as_before(client, pkg):
+def test_script_step_writes_results_schema_with_its_selection(client, pkg):
+    """The script step keeps its format (no freeze fields) and records the scope of the check, as the Track A freeze does."""
     from test_run import package_with_targets
 
     root = package_with_targets(client, pkg)
-    assert set(json.loads((root / "results_schema.json").read_text())) == {"schema_version", "paper", "results"}
+    frozen = json.loads((root / "results_schema.json").read_text())
+    assert set(frozen) == {"schema_version", "paper", "results", "selection"}
+    assert frozen["selection"]["selected"] == frozen["selection"]["by_hand"] == ["T001", "T002", "T003", "T004"]
 
 
 # ---------- original_code.json ----------

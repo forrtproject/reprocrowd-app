@@ -1,0 +1,72 @@
+{#- The scope of the check and what it did not check, for both tracks. Imported with context by _report.html.j2 (section) and the
+headlines (scope line). Context: coverage (coverage.Coverage or none, for a package without frozen targets). Reads only frozen and
+recorded files, so the shareable report states the scope at the time of the check; the curation history stays local. -#}
+{% import "_report_macros.j2" as rm with context %}
+{%- macro plural(n, one, many) -%}{{ n }} {{ one if n == 1 else many }}{%- endmacro -%}
+
+{#- One line under the headline: how many results were selected, how many were left out or not checked, and the link. -#}
+{%- macro scope() -%}
+{% set c = coverage %}{% if c is not none %}
+<p class="scope-line">Scope: {{ plural(c.selected, "selected result", "selected results") }}
+{%- if c.recorded %}{% if c.left_out %} · {{ plural(c.left_out, "more extracted result was", "more extracted results were") }} left out{% elif c.selection.extraction_runs %} · every extracted result selected{% endif %}
+{%- elif c.left_out %} · {{ plural(c.left_out, "more was", "more were") }} left out
+{%- else %} · whether any were left out was not recorded{% endif %}
+{%- if c.unchecked_count %} · {{ c.unchecked_count }} of the selected could not be checked{% endif %}
+ · <a href="#what-was-not-checked">What was not checked</a></p>
+{% endif %}
+{%- endmacro -%}
+
+{#- Track A: one sentence for the end of the headline paragraph, ending in the link. -#}
+{%- macro headline_link() -%}
+{% set c = coverage %}{% if c is not none %}
+{%- if c.recorded %}{% if c.left_out %} {{ plural(c.left_out, "more extracted result was", "more extracted results were") }} left out before checking.{% elif c.selection.extraction_runs %} Every extracted result was selected.{% endif %}
+{%- elif c.left_out %} {{ plural(c.left_out, "result was", "results were") }} left out before checking ({{ (c.legacy_left_out|id_ranges)|join(", ") }}).{% endif %}
+ <a href="#what-was-not-checked">What was not checked</a>{% endif %}
+{%- endmacro -%}
+
+{#- Track A: unchecked results by reason, each id linking to its entry under the results. -#}
+{%- macro summary(groups) -%}<ul>{% for g in groups %}<li>{{ g.label }} ({{ g.items|length }}): {% for i in g.items %}<a href="#target-{{ i.id }}">{{ i.id }}</a>{{ ", " if not loop.last }}{% endfor %}</li>{% endfor %}</ul>{%- endmacro -%}
+
+{%- macro ids(refs) -%}{% for r in refs %}<code>{{ r.extraction }} {{ r.id }}</code>{{ ", " if not loop.last }}{% endfor %}{%- endmacro -%}
+
+{%- macro section(ns) -%}
+{% set c = coverage %}{% if c is not none %}
+<section id="what-was-not-checked"><h2>{{ rm.num(ns) }}What was not checked</h2>
+<p class="prose">This report checks the {{ plural(c.selected, "selected result", "selected results") }} only. Results that were checked and differ from the paper are listed with the results, not here. Selecting every extracted result does not show that the extraction found every result in the paper: whether it did is not known.</p>
+
+<h3>Left out before the check ({{ c.left_out if c.recorded or c.left_out else "not recorded" }})</h3>
+{% if c.recorded %}{% if c.selection.left_out %}
+<ul class="left-out">{% for t in c.selection.left_out %}<li id="left-out-{{ t.id }}"><b>{{ t.id }}</b> {{ t.description }} <span class="rep">· {{ t.type }}{% if t.where %} · in {{ t.where|join(", ") }}{% endif %}{% if t.refs %} · {{ ids(t.refs) }}{% endif %}</span>
+<span class="why">{% if t.reason %}Reason: {{ t.reason }}{% else %}No reason given{% endif %}{% if t.left_out == "run" %} (its whole extraction run, {{ t.run }}, was left out){% endif %}.</span></li>{% endfor %}</ul>
+{% elif c.selection.extraction_runs %}<p>None: every extracted result was selected.</p>{% else %}<p>None: no model extracted targets.</p>{% endif %}
+{% elif c.legacy_left_out %}<p>{{ plural(c.legacy_left_out|length, "target was", "targets were") }} disabled before the targets were frozen: {{ (c.legacy_left_out|id_ranges)|join(", ") }}. This package was frozen before ReproCrowd recorded their descriptions and reasons.</p>
+{% else %}<p>Not recorded: the targets were frozen before ReproCrowd kept the scope of the check.</p>{% endif %}
+
+<h3>Selected but not checked ({{ c.unchecked_count }})</h3>
+{% if not c.unchecked %}<p>None: every selected result was checked.</p>
+{% elif c.track_a %}
+<p>Each result is listed with its details under Results{% if blocked_groups %}, in <a href="#not-checked">Could not be checked</a> or with the figures{% endif %}.</p>
+{% if c.awaiting_person %}<h4>Awaiting a person ({{ c.awaiting_person|map(attribute="items")|map("length")|sum }})</h4>
+<p>The computation can decide these once a person confirms a mapping, compares a figure or reviews a suggested blocker.</p>
+{{ summary(c.awaiting_person) }}{% endif %}
+{% if c.not_computed %}<h4>Could not be computed ({{ c.not_computed|map(attribute="items")|map("length")|sum }})</h4>
+{{ summary(c.not_computed) }}{% endif %}
+{% else %}
+{% for g in c.unchecked %}<div class="group"><h4>{{ g.label }} <span class="sub">· {{ plural(g.items|length, "result", "results") }}{% if g.awaiting_person %} · awaiting a person{% endif %}</span></h4>
+<ul>{% for i in g.items %}<li><a href="#target-{{ i.id }}">{{ i.id }}</a> {{ i.description }}{% if i.detail %}<span class="why">{{ i.detail|plain_reason }}</span>{% endif %}</li>{% endfor %}</ul></div>{% endfor %}
+{% endif %}
+
+{% if c.cells %}<h3>Table cells not compared</h3>
+<ul>{% for t in c.cells %}<li><a href="#target-{{ t.id }}">{{ t.id }}</a> {{ t.description }} <span class="rep">·{% if t.missing %} {{ plural(t.missing, "cell", "cells") }} missing from the output{% endif %}{% if t.missing and t.not_produced %};{% endif %}{% if t.not_produced %} {{ plural(t.not_produced, "cell", "cells") }} not produced by the code{% endif %}</span>{% if t.reasons %}<span class="why">Reason{{ "s" if t.reasons|length != 1 }}: {{ t.reasons|join("; ") }}</span>{% endif %}</li>{% endfor %}</ul>{% endif %}
+
+<h3>What the extraction covered</h3>
+{% if c.recorded %}
+{% set runs = c.selection.extraction_runs %}
+{% if runs %}<ul>{% for r in runs %}<li><b>{{ r.run }}</b>{% if r.left_out %} (left out){% endif %}: {% if r.whole_document %}shown the whole of <code>{{ r.extraction }}</code>{% else %}shown {% if r.sections %}{{ plural(r.sections|length, "section", "sections") }}{% endif %}{% if r.sections and r.items %} and {% endif %}{% if r.items %}{{ plural(r.items|length, "marked passage", "marked passages") }}{% endif %} of <code>{{ r.extraction }}</code>{% if r.not_shown is none %}; what it was not shown is not known{% elif r.not_shown %}; not shown (sections: not in full): {% for x in r.not_shown %}{{ x.title }}{{ ", " if not loop.last }}{% endfor %}{% endif %}{% endif %}.</li>{% endfor %}</ul>
+{% else %}<p>No model extracted the targets.</p>{% endif %}
+{% if c.selection.by_hand %}<p>{{ plural(c.selection.by_hand|length, "selected target was", "selected targets were") }} added by hand or imported ({{ (c.selection.by_hand|id_ranges)|join(", ") }}); no extraction scope applies to {{ "it" if c.selection.by_hand|length == 1 else "them" }}.</p>{% endif %}
+<p class="src-note">Only extracted targets that were left out are listed above; targets deleted before the check leave no record. An extraction holds what its parser or model found in the full text, which may itself be incomplete.</p>
+{% else %}<p>Not recorded for this package.</p>{% endif %}
+</section>
+{% endif %}
+{%- endmacro -%}

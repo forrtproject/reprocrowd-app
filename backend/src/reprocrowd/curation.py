@@ -21,7 +21,7 @@ from .numbers import parse_printed
 from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
 from .extractions import Passages, Scope, check_scope, listing_with_ids
 from .extractions import get as get_extraction
-from .package import Package, dump_json
+from .package import Package
 from .schemas import json_schema
 from .schemas.common import now
 from .schemas.manifest import Resource
@@ -40,7 +40,7 @@ from .schemas.curation import (
     TargetLlmItem,
     TargetsFile,
 )
-from .schemas.exports import Paper, ResultsSchema
+from .schemas.exports import ExtractionScope, LeftOutTarget, Paper, PassageRef, ResultsSchema, TargetSelection
 from .schemas.manifest import Manifest, OtherMeta
 
 Kind = Literal["targets", "actions"]
@@ -159,7 +159,10 @@ class Curation:
                 if disabled and not include_disabled:
                     continue
                 item = self.spec.item.model_validate(e.base.model_dump() | (e.edit or {}))
-                out.append((item, {"source": "llm", "run": run.id, "edited": bool(e.edit), "disabled": disabled}))
+                origin = {"source": "llm", "run": run.id, "edited": bool(e.edit), "disabled": disabled}
+                if disabled and (reason := left_out_reason(run, e)):
+                    origin["disabled_reason"] = reason
+                out.append((item, origin))
         return out
 
     def effective(self, include_disabled: bool = False) -> list[tuple[Any, dict]]:
@@ -258,10 +261,11 @@ class Curation:
 
     def patch(self, item_id: str, patch: dict[str, Any]) -> tuple[Any, dict]:
         editable = set(self.spec.fields.model_fields)
-        unknown = set(patch) - editable - {"disabled"}
+        control = {"disabled", "disabled_reason"}
+        unknown = set(patch) - editable - control
         if unknown:
-            raise invalid("schema_invalid", f"cannot change {', '.join(sorted(unknown))}", {"editable": sorted(editable | {'disabled'})})
-        changes = {k: v for k, v in patch.items() if k != "disabled"}
+            raise invalid("schema_invalid", f"cannot change {', '.join(sorted(unknown))}", {"editable": sorted(editable | control)})
+        changes = {k: v for k, v in patch.items() if k not in control}
         if self.spec.kind == "targets" and changes.get("type", "number") != "number":
             # Number-only fields don't carry over to another type; explicitly sent ones are validated as usual.
             for k in ("printed", "decimals", "comparator"):
@@ -292,7 +296,7 @@ class Curation:
                     changes["comparator"] = typed
             try:
                 if run is None:
-                    if "disabled" in patch:
+                    if control & set(patch):
                         raise conflict("manual_item", "manual items are deleted, not disabled")
                     new = self.spec.item.model_validate(item.model_dump() | changes)
                     f.manual = [new if i.id == item_id else i for i in f.manual]
@@ -304,6 +308,12 @@ class Curation:
                     entry.edit = edit or None
                     if "disabled" in patch:
                         entry.disabled = bool(patch["disabled"])
+                    if "disabled_reason" in patch:
+                        entry.disabled_reason = _reason(patch["disabled_reason"])
+                    if not entry.disabled:
+                        if _reason(patch.get("disabled_reason")):
+                            raise invalid("reason_without_disable", f"{item_id} is used; a reason is given only when leaving it out")
+                        entry.disabled_reason = None  # a reason describes a current exclusion only
             except ValidationError as e:
                 raise invalid("target_contradiction" if any(x["type"] == "target_contradiction" for x in e.errors()) else "schema_invalid", f"{item_id}: the edited item is invalid", {"errors": pydantic_errors(e)})
             self._check(f, new)
@@ -317,7 +327,7 @@ class Curation:
             _, run, entry = self._locate(f, item_id)
             if run is None:
                 raise conflict("manual_item", f"{item_id} was added by hand; it has no LLM version to restore")
-            entry.edit, entry.disabled = None, False
+            entry.edit, entry.disabled, entry.disabled_reason = None, False, None
             self._check(f, entry.base)
             self._save(f)
             return entry.base
@@ -330,13 +340,16 @@ class Curation:
             raise not_found("run", run_id)
         return run
 
-    def patch_run(self, run_id: str, disabled: bool) -> LlmRun:
+    def patch_run(self, run_id: str, disabled: bool, reason: str | None = None) -> LlmRun:
         with self.pkg.locked():
             f = self.load()
             run = next((r for r in f.llm_runs if r.id == run_id), None)
             if run is None:
                 raise not_found("run", run_id)
+            if not disabled and _reason(reason):
+                raise invalid("reason_without_disable", f"{run_id} is used; a reason is given only when leaving it out")
             run.disabled = disabled
+            run.disabled_reason = _reason(reason) if disabled else None
             if self.spec.kind == "actions" and (cycle := find_cycle([a for a, _ in self._effective_of(f, False)])):
                 raise invalid("invalid_reference", f"enabling {run_id} creates a dependency cycle", {"cycle": cycle})
             self._save(f)
@@ -477,6 +490,16 @@ class Curation:
         return "\n".join(rows) or "(no targets defined yet)"
 
 
+def left_out_reason(run, entry) -> str | None:
+    """Why an extracted item is left out: its run's reason when the whole run is, else (or when the run gave none) its own."""
+    return (run.disabled_reason if run.disabled else None) or (entry.disabled_reason if entry.disabled else None)
+
+
+def _reason(text: str | None) -> str | None:
+    """A reason for leaving an item out, trimmed; empty means none."""
+    return (text or "").strip() or None
+
+
 def _sanitize_options(raw: Any) -> Any:
     """A model's item with ``options`` that aren't a list of strings left out, before the item is validated: a malformed
     list of answers (a null or a number among them) drops the list, never the target."""
@@ -576,6 +599,66 @@ def load_frozen(pkg: Package) -> ResultsSchema | None:
     return ResultsSchema.model_validate(pkg.read_json("results_schema.json")) if p.exists() else None
 
 
+def _title(text: str, words: int = 8) -> str:
+    """A section title or float label short enough never to count as a quotation of the paper in the shareable package."""
+    parts = text.split()
+    return " ".join(parts[:words]) + ("…" if len(parts) > words else "")
+
+
+def _not_shown(pkg: Package, extraction: str, scope: Scope) -> list[PassageRef] | None:
+    """Sections, figures and tables of an extraction that a run with this scope was not shown (see listing_with_ids)."""
+    if scope.empty():
+        return []
+    try:
+        _, doc = get_extraction(pkg, extraction)
+        _, shown = listing_with_ids(doc, scope)
+    except (ApiError, ValueError, OSError):
+        return None
+    # a section of which only some sentences were marked counts as not shown: the rest of it was not
+    out = [PassageRef(id=sec.id, title=_title(sec.title)) for sec in doc.sections
+           if sec.id not in scope.sections and not all(s.id in shown for p in sec.paragraphs for s in p.sentences)]
+    return out + [PassageRef(id=f.id, title=_title(f.label)) for f in [*doc.figures, *doc.tables] if f.id not in shown]
+
+
+def target_selection(pkg: Package) -> TargetSelection:
+    """The scope of the check: which targets are selected, which extracted ones are left out (and why), and what each
+    extraction run was shown. Call under the package lock, with the targets about to be frozen."""
+    f = Curation(pkg, "targets").load()
+    passages = Passages(pkg)
+
+    def where(refs: list[Ref]) -> list[str]:
+        out: list[str] = []
+        seen: set[str] = set()
+        for ref in refs:
+            doc = passages.doc(ref.extraction)
+            if doc is None:
+                continue
+            head = ref.id.split(".")[0]
+            title = (next((x.label for x in [*doc.figures, *doc.tables] if x.id == head), None)
+                     or next((x.title for x in doc.sections if x.id == head), None))
+            if title and title not in seen:
+                seen.add(title)
+                out.append(_title(title))
+        return out
+
+    selected = sorted(i.id for i in f.manual) + [e.base.id for r in f.llm_runs if not r.disabled for e in r.entries if not e.disabled]
+    left_out, runs = [], []
+    for r in f.llm_runs:
+        for e in r.entries:
+            if r.disabled or e.disabled:
+                t = Target.model_validate(e.base.model_dump() | (e.edit or {}))
+                left_out.append(LeftOutTarget(id=t.id, type=t.type, description=t.description, refs=t.refs, where=where(t.refs), run=r.id,
+                                              left_out="run" if r.disabled else "entry",
+                                              reason=left_out_reason(r, e)))
+        scope = Scope(list((r.request.get("scope") or {}).get("sections") or []), list((r.request.get("scope") or {}).get("items") or []))
+        extraction = r.request.get("extraction")
+        if isinstance(extraction, str):
+            runs.append(ExtractionScope(run=r.id, extraction=extraction, whole_document=scope.empty(), sections=scope.sections, items=scope.items,
+                                        not_shown=_not_shown(pkg, extraction, scope), left_out=r.disabled))
+    return TargetSelection(selected=sorted(selected), by_hand=sorted(i.id for i in f.manual), left_out=sorted(left_out, key=lambda x: x.id),
+                           extraction_runs=runs)
+
+
 def freeze_targets(pkg: Package) -> ResultsSchema:
     """Write the enabled targets to results_schema.json, without needing actions or a master script. In an original-code
     package, mapping confirmations given for another set of targets are cleared."""
@@ -587,9 +670,19 @@ def freeze_targets(pkg: Package) -> ResultsSchema:
         everything = cur.effective(include_disabled=True)
         targets = sorted((t for t, o in everything if not o.get("disabled")), key=lambda t: t.id)
         frozen = ResultsSchema(paper=paper_of(pkg.load()), results=targets, target_set_sha256=target_set_sha256(targets),
-                               disabled_targets=sorted(t.id for t, o in everything if o.get("disabled")))
-        p = pkg.path("results_schema.json")
-        if not p.exists() or p.read_bytes() != dump_json(frozen):  # freezing the same targets again changes nothing
+                               disabled_targets=sorted(t.id for t, o in everything if o.get("disabled")), selection=target_selection(pkg))
+        try:
+            before = load_frozen(pkg)
+        except (OSError, ValueError):  # unreadable or not a valid results schema: rewritten below
+            before = None
+        same = ("paper", "results", "target_set_sha256", "disabled_targets")
+        if before is not None and all(getattr(before, k) == getattr(frozen, k) for k in same) and (
+                before.selection is None or before.selection == frozen.selection):
+            # The same targets and exclusions: the file stays as it is, so a run and a verdict made from it stay current, also
+            # when a newer version would record more (a file frozen before the selection was kept: a run recorded from it holds
+            # the hash of its bytes). A changed selection (a reason, a paraphrased description) is written: no run reads it.
+            frozen = before
+        else:
             with pkg.edit() as m:
                 pkg.write_json(m, "results-schema", "results_schema.json", frozen, schema="results-schema", meta=OtherMeta(kind="export", added_at=now()))
         original_code.on_freeze(pkg, frozen)
