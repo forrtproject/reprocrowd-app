@@ -197,7 +197,11 @@ export class ReportStep implements Step {
     const exNow = [...exclusions].sort().join();
     const depositsHere = this.deposits.filter((d) => d.sandbox === a?.sandbox);
     const already = archive && depositsHere.find((d) => (d.status === "draft" || d.status === "published") && d.archive_sha256 === archive.sha256 && [...d.exclude].sort().join() === exNow);
-    const ready = checks.every(([ok]) => ok) && !!pv && !already && !this.w.running.has("deposit");
+    // Leaving out the inputs uploads the copy made without them; a ZIP from before that copy existed must be made again.
+    const leavesOutInputs = !!pv && exclusions.has("inputs") && !!pv.contents.groups.inputs?.resources.length;
+    const noCopy = leavesOutInputs && !pv!.contents.files_without_inputs;
+    const unusable = leavesOutInputs ? pv!.contents.unusable_without_inputs : null;
+    const ready = checks.every(([ok]) => ok) && !!pv && !already && !noCopy && !unusable && !this.w.running.has("deposit");
     const c = st.compare;
     const others = Array.isArray(this.records) ? this.records.filter((r) => !depositsHere.some((d) => d.deposition_id === Number(r.id))) : [];
     const groups = pv ? Object.entries(pv.contents.groups).filter(([, g]) => g.resources.length) : [];
@@ -243,7 +247,7 @@ export class ReportStep implements Step {
           <p class="hint">A Zenodo record is public and permanent. ${original ? "The ZIP includes the targets, verdict and report, with outputs and comparison when available." : "The ZIP always holds the targets, plan, script, outputs, comparison and report."}</p>
           <div class="groups">${groups.map(([g, info]) => `<label class="inline"><input type="checkbox" data-group="${esc(g)}" ${exclusions.has(g) ? "" : "checked"} ${g === "inputs" && this.inputsRestricted ? "disabled" : ""} /> ${esc(GROUP_LABEL[g] ?? info.description)} <span class="muted small">(${info.resources.length} file${info.resources.length === 1 ? "" : "s"}, ${sizeText(info.bytes)})</span></label>`).join("") || `<span class="muted small">Nothing optional in this package.</span>`}</div>
           ${lic ? `<p class="small">Annotated PDF source licence · <b>${esc(lic)}</b></p>` : ""}
-          ${pv.contents.groups.inputs?.resources.length ? `<p class="hint">${this.inputsRestricted ? "" : "Only include inputs you can redistribute. "}Excluding files can still leave their names, hashes and notes in the ZIP.</p>` : ""}
+          ${pv.contents.groups.inputs?.resources.length ? `<p class="hint">${this.inputsRestricted ? "" : "Only include inputs you can redistribute. "}${unusable ? `<span class="warn-inline">${esc(unusable)}</span>` : noCopy ? `<span class="warn-inline">This ZIP predates the copy made without the inputs: recreate the ZIP before uploading without them.</span>` : exclusions.has("inputs") && pv.contents.retained_without_inputs ? esc(pv.contents.retained_without_inputs) : "Leaving out the inputs uploads a copy of the ZIP made without them, with its own file list, report and licences."}</p>` : ""}
           ${this.fileList(pv)}
           <label>Note for the record (optional) <textarea id="rp-note" rows="2" placeholder="e.g. what didn't reproduce and why">${esc(this.note)}</textarea></label>
           <div class="actions"><button id="rp-deposit" class="primary big" ${ready ? "" : "disabled"}>${this.w.running.has("deposit") ? "Uploading…" : `Upload to ${server} as a draft`}</button><button id="rp-metadata">Show metadata</button></div>
@@ -324,8 +328,9 @@ export class ReportStep implements Step {
   private interpretationCard() {
     const view = this.interpretation;
     const it = view?.interpretation;
-    const busy = this.w.running.has("interpretation");
-    const disabled = !this.report || busy ? "disabled" : "";
+    const busy = this.w.running.has("interpretation"); // generating (removing is local, and only disables)
+    const removing = this.w.running.has("interpretation-rm");
+    const disabled = !this.report || busy || removing ? "disabled" : "";
     const counts = it
       ? [
           `${it.claim_assessments.length} claim assessment${it.claim_assessments.length === 1 ? "" : "s"}`,
@@ -344,9 +349,9 @@ export class ReportStep implements Step {
         <p class="small muted">${esc(counts)} · Profile <code>${esc(it.provenance.profile)}</code> · ${esc(modelLabel(it.provenance.model, it.provenance.model_used))} · ${esc(vettingLabel(it.provenance.vetting))} · ${esc(when(it.provenance.generated_at))}</p>
       </div>` : ""}
       <div class="actions">
-        <button id="rp-interp-run" ${view?.stale ? `class="primary" ` : ""}${disabled}>${busy ? "Generating…" : it ? "Regenerate interpretation…" : "Generate interpretive assessment…"}</button>
+        <button id="rp-interp-run" class="llm-action${view?.stale ? " primary" : ""}" ${busy ? `aria-busy="true"` : ""} ${disabled}>${busy ? "Generating…" : it ? "Regenerate interpretation…" : "Generate interpretive assessment…"}</button>
         ${it ? `<button id="rp-interp-prompt" title="The prompt saved with this assessment, including any custom instructions">View prompt used</button>` : ""}
-        ${it || this.interpretationError ? `<button id="rp-interp-show">Show JSON</button><button id="rp-interp-rm" ${busy ? "disabled" : ""}>Remove</button>` : ""}
+        ${it || this.interpretationError ? `<button id="rp-interp-show">Show JSON</button><button id="rp-interp-rm" ${busy || removing ? "disabled" : ""}>Remove</button>` : ""}
       </div>
       ${!this.report ? `<p class="hint">Create the deterministic report first.</p>` : ""}
     </section>`;
@@ -356,7 +361,8 @@ export class ReportStep implements Step {
   private descriptiveCard() {
     const view = this.descriptive;
     const d = view?.descriptive;
-    const busy = this.w.running.has("descriptive");
+    const busy = this.w.running.has("descriptive"); // checking (removing is local, and only disables)
+    const removing = this.w.running.has("descriptive-rm");
     const counts = d
       ? [
           `${d.counts.consistent ?? 0} consistent`,
@@ -401,8 +407,8 @@ export class ReportStep implements Step {
         <p class="small muted">${esc(counts)} · code quotes ${esc(d.basis.code_quotes)} · Profile <code>${esc(d.provenance.profile)}</code> · ${esc(modelLabel(d.provenance.model, d.provenance.model_used))} · ${esc(vettingLabel(d.provenance.vetting))} · ${esc(when(d.provenance.generated_at))}</p>
       </div>` : ""}
       <div class="actions">
-        <button id="rp-desc-run" ${view?.stale ? `class="primary" ` : ""}${busy ? "disabled" : ""}>${busy ? "Checking…" : d ? "Regenerate descriptive check…" : "Run descriptive check…"}</button>
-        ${d || this.descriptiveError ? `<button id="rp-desc-show">Show JSON</button><button id="rp-desc-rm" ${busy ? "disabled" : ""}>Remove</button>` : ""}
+        <button id="rp-desc-run" class="llm-action${view?.stale ? " primary" : ""}" ${busy ? `aria-busy="true" disabled` : removing ? "disabled" : ""}>${busy ? "Checking…" : d ? "Regenerate descriptive check…" : "Run descriptive check…"}</button>
+        ${d || this.descriptiveError ? `<button id="rp-desc-show">Show JSON</button><button id="rp-desc-rm" ${busy || removing ? "disabled" : ""}>Remove</button>` : ""}
       </div>
     </section>`;
   }
@@ -435,7 +441,7 @@ export class ReportStep implements Step {
       <menu>
         <button type="button" class="show-prompt">Show prompt</button>
         <button value="cancel" formnovalidate>Cancel</button>
-        <button value="ok" class="primary">${esc(opts.submitLabel)}</button>
+        <button value="ok" class="primary llm-action">${esc(opts.submitLabel)}</button>
       </menu>
     </form>`);
     const form = dlg.querySelector("form")!;
@@ -552,7 +558,7 @@ export class ReportStep implements Step {
       true,
     );
     if (!ok) return;
-    await this.w.busy("interpretation", "Removing interpretive assessment", () => pkg.deleteInterpretation());
+    await this.w.busy("interpretation-rm", "Removing interpretive assessment", () => pkg.deleteInterpretation());
   }
 
   private async removeDescriptive() {
@@ -563,13 +569,15 @@ export class ReportStep implements Step {
       true,
     );
     if (!ok) return;
-    await this.w.busy("descriptive", "Removing descriptive reproducibility check", () => pkg.deleteDescriptive());
+    await this.w.busy("descriptive-rm", "Removing descriptive reproducibility check", () => pkg.deleteDescriptive());
   }
 
   /** Every file the upload would hold (#91), flagged ones first and named above the list. */
   private fileList(pv: DepositPreview) {
     const excluded = new Set(this.excludeList());
-    const sent = (pv.contents.files ?? []).filter((f) => !f.group || !excluded.has(f.group));
+    const sent = excluded.has("inputs") && pv.contents.files_without_inputs
+      ? pv.contents.files_without_inputs
+      : (pv.contents.files ?? []).filter((f) => !f.group || !excluded.has(f.group));
     if (!sent.length) return "";
     const flagged = sent.filter((f) => f.flags.length);
     const unchecked = sent.filter((f) => !f.checked).length;

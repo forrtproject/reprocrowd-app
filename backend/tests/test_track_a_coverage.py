@@ -6,6 +6,7 @@ from decimal import Decimal
 import pytest
 from pydantic import ValidationError
 
+from reprocrowd.curation import canonical_sha256
 from reprocrowd.compare import coarse_outcome, compare_target, output_interval, target_exponent, undecided
 from reprocrowd.numbers import compare_num, decide_interval
 from reprocrowd.extractor import extract
@@ -426,11 +427,30 @@ def test_blockers_are_not_launch_evidence_but_mappings_are(confined, pkg_a, tmp_
     record = json.loads(path.read_text())
     record["result"]["snapshot"]["original_code.json"] = "sha256:" + sha256_file(pkg_a.path("original_code.json"))
     path.write_text(json.dumps(record))
-    assert evidence.snapshot(pkg_a)["original_code.json"].startswith("launch-sha256:")
+    assert evidence.snapshot(pkg_a)["original_code.json"].startswith("launch2-sha256:")
     assert stale() == []
     s["blockers"] = []
     assert confined.put(url + "/original-code", json=s).status_code == 200
     assert stale() == ["original_code.json"]  # an old record can't tell which bytes changed
+    # where the authors' deposit can be obtained changes no run: it can be added after the run (repairs/patch.json names it)
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded" and stale() == []
+    s = confined.get(url + "/original-code").json()
+    s["source_bundle"] |= {"source_url": "https://example.org/other", "record_id": "10.5281/zenodo.2", "commit": "abc"}
+    assert confined.put(url + "/original-code", json=s).status_code == 200
+    assert stale() == []
+    # a run recorded with the earlier launch hash (blockers left out, the locator not): current while that hash is the same
+    run = next(j for j in reversed(jobs.list_jobs(pkg_a)) if j.type == "run")
+    path = pkg_a.path(f"jobs/{run.id}.json")
+    record = json.loads(path.read_text())
+    data = json.loads(pkg_a.path("original_code.json").read_bytes())
+    earlier = "launch-" + canonical_sha256({k: v for k, v in data.items() if k not in ("blockers", "suggested_blockers")})
+    record["result"]["snapshot"]["original_code.json"] = earlier
+    path.write_text(json.dumps(record))
+    assert stale() == []
+    s["source_bundle"]["source_url"] = "https://example.org/third"
+    assert confined.put(url + "/original-code", json=s).status_code == 200
+    assert stale() == ["original_code.json"]
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded" and stale() == []
     # a mapping is launch evidence
     assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded" and stale() == []
     s = confined.get(url + "/original-code").json()

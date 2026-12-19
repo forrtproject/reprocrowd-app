@@ -3,6 +3,43 @@
   "$id": "https://reprocrowd.example/schemas/datapackage.schema.json",
   "title": "Manifest (datapackage.json)",
   "$defs": {
+    "ArchiveCopy": {
+      "additionalProperties": false,
+      "description": "A copy of the ZIP that leaves a group of files out, made with it: its own file list, licences and report.",
+      "properties": {
+        "path": {
+          "description": "package-relative, under archive/ (not itself a resource)",
+          "title": "Path",
+          "type": "string"
+        },
+        "bytes": {
+          "title": "Bytes",
+          "type": "integer"
+        },
+        "sha256": {
+          "title": "Sha256",
+          "type": "string"
+        },
+        "manifest_sha256": {
+          "description": "hash of the datapackage.json inside the copy",
+          "title": "Manifest Sha256",
+          "type": "string"
+        },
+        "files": {
+          "title": "Files",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "bytes",
+        "sha256",
+        "manifest_sha256",
+        "files"
+      ],
+      "title": "ArchiveCopy",
+      "type": "object"
+    },
     "ArchiveInfo": {
       "additionalProperties": false,
       "description": "The last ZIP of the package (PUT …/archive).",
@@ -160,6 +197,18 @@
           ],
           "default": null,
           "title": "Annotated Passages"
+        },
+        "without_inputs": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArchiveCopy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the copy uploaded when the inputs are left out (none if the package has no inputs, or the ZIP predates such copies)"
         }
       },
       "required": [

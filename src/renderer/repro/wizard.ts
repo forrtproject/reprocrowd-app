@@ -1,10 +1,11 @@
 // The numbered workflow: seven reproduction steps, each backed by the ReproCrowd backend. A step
 // loads what it shows from the backend (load), then draws it (draw); the wizard runs them in that order, drops stale
 // loads, and polls steps that watch long-running jobs. The route in the header shows where you are; Back and Next in
-// the footer move between the steps.
-import { isBackendDown, type Info } from "../api";
+// the footer move between the steps. Each step in the route also shows its state (done, running, failed, not
+// started) from what the package records, with an icon and its name for screen readers as well as a colour.
+import { isBackendDown, pkg, type Info } from "../api";
 import type { UiState } from "../state";
-import type { Document, PackageSummary } from "../types";
+import type { AutomationState, Document, Job, PackageSummary } from "../types";
 import { $, esc, showError } from "../util";
 import { LookupMappingsStep } from "./mappings";
 import { CodegenStep } from "./codegen";
@@ -13,6 +14,7 @@ import { InputsStep } from "./inputs";
 import { ReportStep } from "./report";
 import { RunStep } from "./run";
 import { OriginalCodeStep, ScriptStep } from "./script";
+import { STATE_ICON, STATE_LABEL, StepState, stepStates } from "./step-states";
 
 export interface AppContext {
   readonly state: UiState;
@@ -47,6 +49,10 @@ export class Wizard {
   private seq = 0;
   private drawnStep = -1;
   private started = false;
+  /** The route's step states, from the package's records (refreshed on every load and while any step is running). */
+  private states: (StepState | undefined)[] = [];
+  private statesSeq = 0;
+  private statesTimer?: number;
 
   /** Uses the page's #route (header), #rp-body, #rp-back and #rp-next (footer). */
   constructor(readonly app: AppContext) {
@@ -113,6 +119,7 @@ export class Wizard {
     }
     if (seq !== this.seq) return; // a newer render started meanwhile
     this.draw();
+    void this.refreshStates();
   }
 
   /** Redraw the current step from what it already loaded (keeps the scroll position). */
@@ -127,9 +134,45 @@ export class Wizard {
     this.managePolling();
   }
 
+  /** Reads what the route shows for each step. If the manifest or jobs can't be read, the states shown before stay; an
+   *  unreadable target or analysis-step list leaves just that step without a state. Reads again while a step or the
+   *  automated workflow runs (from any step: its stages between jobs record nothing a step shows as running), and stops
+   *  while the backend is unreachable, whose reconnection redraws and so reads again. */
+  async refreshStates() {
+    clearTimeout(this.statesTimer);
+    const seq = ++this.statesSeq;
+    let automating = false;
+    try {
+      const [manifest, jobs, targets, actions, auto] = await Promise.all([
+        pkg.get<{ resources?: { path: string; reprocrowd?: { kind?: string } }[] }>("/manifest"),
+        pkg.get<Job[]>("/jobs"),
+        pkg.get<unknown[]>("/targets").then((v) => v.length).catch(() => undefined),
+        this.originalCode ? undefined : pkg.get<unknown[]>("/actions").then((v) => v.length).catch(() => undefined),
+        pkg.get<AutomationState | null>("/automation").catch(() => null),
+      ]);
+      if (seq !== this.statesSeq) return;
+      automating = auto?.status === "running";
+      const resources = (manifest.resources ?? []).map((r) => ({ path: r.path, kind: r.reprocrowd?.kind ?? "" }));
+      const next = stepStates({ originalCode: this.originalCode, resources, jobs, targets, actions });
+      if (next.join() !== this.states.join()) {
+        this.states = next;
+        this.drawNav();
+      }
+    } catch (e) {
+      if (isBackendDown(e)) return; // keep what is shown; reconnecting redraws
+    }
+    if (seq === this.statesSeq && (automating || this.states.includes("running"))) this.statesTimer = window.setTimeout(() => void this.refreshStates(), 4000);
+  }
+
   private drawNav() {
     const i = this.step;
-    $("#route").innerHTML = this.steps.map((s, k) => `<button data-step="${k}" class="${k === i ? "on" : k < i ? "done" : ""}">${k + 1}. ${esc(s.title)}</button>`).join(`<span class="route-sep">›</span>`);
+    $("#route").innerHTML = this.steps
+      .map((s, k) => {
+        const st = this.states[k];
+        const label = `Step ${k + 1}, ${s.title}${st ? `: ${STATE_LABEL[st]}` : ""}`; // aria-current says which is the current one
+        return `<button data-step="${k}" class="${k === i ? "on" : ""} ${st ? `st-${st}` : ""}" ${k === i ? `aria-current="step"` : ""} aria-label="${esc(label)}" title="${esc(label)}">${st ? `<span class="route-state" aria-hidden="true">${STATE_ICON[st]}</span>` : ""}${k + 1}. ${esc(s.title)}</button>`;
+      })
+      .join(`<span class="route-sep" aria-hidden="true">›</span>`);
     const back = $<HTMLButtonElement>("#rp-back");
     back.disabled = i === 0;
     back.textContent = i > 0 ? `← Back: ${this.steps[i - 1].title}` : "← Back";
@@ -146,7 +189,8 @@ export class Wizard {
     const ms = s.pollMs?.() ?? 3000;
     const i = this.step;
     this.pollTimer = window.setInterval(() => {
-      if (this.step === i) s.poll!().catch(() => {});
+      if (this.step !== i) return;
+      s.poll!().catch(() => {});
     }, ms);
   }
 

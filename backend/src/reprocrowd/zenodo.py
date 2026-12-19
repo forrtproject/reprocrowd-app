@@ -20,7 +20,6 @@ The service never stores the user's Zenodo token: clients send it with each requ
 """
 from __future__ import annotations
 
-import json
 import re
 import secrets
 import shutil
@@ -33,14 +32,16 @@ from typing import Any, Iterable
 
 import httpx
 
-from . import __version__, identifiers, licensing, paper_export, paper_sharing, verdict as verdict_rules
+from . import __version__, identifiers, licensing, paper_export, paper_sharing, publication_archive, repairs, verdict as verdict_rules
 from .config import settings
 from .database import Prepared, verify_archive_contents
 from .errors import ApiError, conflict, invalid, not_found
 from .package import MANIFEST, Package, sha256_file
 from .report import archive_path
 from .schemas.common import now
+from .schemas.exports import ExcludedFiles
 from .schemas.manifest import PaperSharing, Resource, Submitter, ZenodoCreator, ZenodoDeposit
+from .schemas.original_code import RepairPatchRecord
 
 GROUPS = {"inputs": "the input files (data and code of the original study)"}
 KEYWORDS = ["ReproCrowd", "computational reproducibility", "reproduction"]
@@ -238,40 +239,113 @@ def contents(pkg: Package, p: Prepared) -> dict[str, Any]:
             groups[g]["bytes"] += r.bytes or 0
         files.append(entry(r.path, r.bytes, g))
     default = ["inputs"] if licensing.redistribution_restricted(pkg) else []
-    return {"groups": groups, "paper_license": p.paper_license, "default_exclude": [g for g in default if groups[g]["resources"]], "files": files}
+    copy, naming = _copy_files(pkg) if groups["inputs"]["resources"] else (None, [])
+    unusable = None
+    if groups["inputs"]["resources"]:
+        try:
+            _require_patch_without_inputs(pkg)
+        except ApiError as e:  # shown before the inputs are left out; the upload refuses the same way
+            if e.code != "repair_patch_unusable":
+                raise
+            unusable = e.message
+    return {"groups": groups, "paper_license": p.paper_license, "default_exclude": [g for g in default if groups[g]["resources"]], "files": files,
+            "files_without_inputs": copy, "retained_without_inputs": _retained(naming) if copy is not None else None,
+            "unusable_without_inputs": unusable}
+
+
+def _retained(naming: list[str]) -> str:
+    """What an upload without the inputs still says about them."""
+    also = f" These files of the upload also name them (paths or hashes): {', '.join(naming)}." if naming else ""
+    return ("Left out: the input files and their notes. Kept: excluded-files.json lists each one's path, size, hash and where it "
+            f"came from.{also}")
+
+
+_NAMES_READ = 20 * 2**20  # bytes of each member searched for the names of the files left out
+
+
+def _copy_files(pkg: Package) -> tuple[list[dict[str, Any]] | None, list[str]]:
+    """Every file of the copy uploaded without the inputs, flagged as ``contents`` flags the archive's (None if it can't be used),
+    and the members other than excluded-files.json that still name a file left out, by path, file name or hash."""
+    info = pkg.load().reprocrowd.archive
+    if info is None or info.without_inputs is None:
+        return None, []
+    path = pkg.path(info.without_inputs.path)
+    try:
+        copy = publication_archive.manifest(pkg, path, without_inputs=True)
+        with zipfile.ZipFile(path) as z:
+            left = ExcludedFiles.model_validate_json(z.read(publication_archive.EXCLUDED)).files
+            names = re.compile("|".join(
+                [re.escape(f.hash.removeprefix("sha256:")) for f in left] +
+                [rf"(?<![\w.\-/]){re.escape(p)}(?![\w.\-])" for f in left for p in {f.path, f.path.rsplit("/", 1)[-1]}]))
+            budget, names_budget, out, naming = _SCAN_TOTAL, _SCAN_TOTAL, [], []
+            for path_, size, digest in [(MANIFEST, z.getinfo(MANIFEST).file_size, None), *sorted((r.path, r.bytes, r.hash) for r in copy.resources)]:
+                found = None
+                if digest is None or digest in _scanned or budget > 0:
+                    budget -= 0 if digest in _scanned else min(size or 0, _SCAN_BYTES)
+                    found = _looks_secret(pkg, path_, digest, z)
+                out.append({"path": path_, "bytes": size, "group": None, "checked": found is not None,
+                            "flags": _name_flags(path_) + ([_KEY_SECRET] if found else [])})
+                if path_ != publication_archive.EXCLUDED and left and names_budget > 0:
+                    names_budget -= min(size or 0, _NAMES_READ)
+                    with z.open(path_) as f:
+                        if names.search(f.read(_NAMES_READ).decode("utf-8", "replace")):
+                            naming.append(path_)
+    except (ApiError, OSError, ValueError, zipfile.BadZipFile):
+        return None, []
+    return out, naming
 
 
 def exclusions(pkg: Package, c: dict[str, Any], exclude: list[str] | None) -> list[str]:
     """The groups to leave out: the default, or the caller's choice, which must leave out inputs that may not be redistributed."""
     if exclude is None:
-        return c["default_exclude"]
-    if "inputs" not in exclude and licensing.redistribution_restricted(pkg):
+        chosen = c["default_exclude"]
+    elif "inputs" not in exclude and licensing.redistribution_restricted(pkg):
         raise conflict("redistribution_restricted", "the licence recorded for the authors' code and data doesn't allow redistributing them; "
                        "leave out the inputs (exclude: inputs)")
-    return [g for g in exclude if c["groups"][g]["resources"]]
+    else:
+        chosen = [g for g in exclude if c["groups"][g]["resources"]]
+    if "inputs" in chosen:
+        without = pkg.load().reprocrowd.archive.without_inputs
+        if without is None:
+            raise conflict("archive_stale", "the ZIP predates the copy that leaves out the inputs; recreate it before sharing")
+        publication_archive.verify_bytes(pkg, pkg.path(without.path), without_inputs=True)  # previews refuse what uploads would
+        _require_patch_without_inputs(pkg)
+    return chosen
 
 
-def _publication_zip(p: Prepared, archive: Path, exclude: set[str], out_dir: Path) -> tuple[Path, list[Resource]]:
-    """The archive without the excluded groups (the archive itself if nothing is left out)."""
+def _require_patch_without_inputs(pkg: Package) -> None:
+    """An upload without inputs/ must still let a reader recreate the repaired code: the patch must say where the originals are."""
+    if pkg.load().reprocrowd.track != "original_code":
+        return
+    try:
+        with zipfile.ZipFile(archive_path(pkg)) as z:
+            record = RepairPatchRecord.model_validate_json(z.read(repairs.PATCH))
+    except (KeyError, OSError, ValueError, zipfile.BadZipFile) as exc:
+        raise conflict("archive_stale", f"the ZIP's {repairs.PATCH} is missing or can't be read; recreate the ZIP") from exc
+    if record.status == "patched" and not repairs.has_locator(record):
+        raise conflict("repair_patch_unusable", "the inputs are left out, but the patch of the repaired code doesn't say where the authors' "
+                       "original files can be obtained, so no reader could apply it. Record the source deposit in original_code.json "
+                       "(source_bundle: source_url, repository or record_id; the run stays current), regenerate the report and "
+                       "recreate the ZIP; or include the inputs, if their licence allows it.")
+
+
+def _publication_zip(pkg: Package, p: Prepared, archive: Path, exclude: set[str], out_dir: Path) -> tuple[Path, list[Resource]]:
+    """The archive, or, when the inputs are left out, a snapshot of its checked copy without them (made with the archive: its own
+    file list, inputs.json, report, licences and excluded-files.json), and the resources left out."""
     left_out = [r for r in p.archive.resources if _group(r) in exclude]
     if not left_out:
         return archive, []
-    out = out_dir / archive.name
-    names = {r.name for r in left_out}
-    with zipfile.ZipFile(archive) as src, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        manifest = json.loads(src.read(MANIFEST))
-        manifest["resources"] = [r for r in manifest.get("resources", []) if r.get("name") not in names]
-        z.writestr(src.getinfo(MANIFEST), json.dumps(manifest, indent=2, ensure_ascii=False))
-        skip = {r.path for r in left_out}
-        for info in src.infolist():
-            if info.filename != MANIFEST and info.filename not in skip:
-                with src.open(info) as f, z.open(info, "w") as dest:
-                    shutil.copyfileobj(f, dest)
-        listing = [{"name": r.name, "path": r.path, "kind": r.reprocrowd.kind, "group": _group(r), "bytes": r.bytes, "hash": r.hash,
-                    "origin": r.reprocrowd.origin.model_dump(exclude_none=True) if getattr(r.reprocrowd, "origin", None) else None}
-                   for r in left_out]
-        z.writestr(zipfile.ZipInfo("excluded-files.json"), json.dumps({"note": "Files of the package that this copy leaves out; their hashes "
-                                                               "identify them.", "files": listing}, indent=2, ensure_ascii=False))
+    info = pkg.load().reprocrowd.archive
+    if info.without_inputs is None:
+        raise conflict("archive_stale", "the ZIP predates the copy that leaves out the inputs; recreate it before sharing")
+    try:
+        out = Path(shutil.copyfile(pkg.path(info.without_inputs.path), out_dir / archive.name))
+    except OSError as exc:
+        raise conflict("archive_stale", "the copy without the inputs is missing or unreadable; recreate the ZIP before sharing") from exc
+    publication_archive.verify_bytes(pkg, out, without_inputs=True)  # the snapshot itself, as it will be uploaded
+    copy = publication_archive.manifest(pkg, out, without_inputs=True)
+    if {r.path for r in copy.resources} & {r.path for r in left_out}:
+        raise conflict("archive_stale", "the copy without the inputs holds an input; recreate the ZIP before sharing")
     return out, left_out
 
 
@@ -330,7 +404,7 @@ def metadata(p: Prepared, creators: list[ZenodoCreator], note: str, excluded: li
         outcome = (f"<p><b>Verdict ({escape(v.policy)}):</b> {escape(label)} (<code>{escape(v.package_status)}</code>). "
                    f"{escape(v.reason)} Of {v.total_targets} {noun}: {escape(counts)}. Not a certificate of the study's validity.</p>")
         holds = ("frozen targets, entrypoints (<code>original_code.json</code>), any disclosed repairs or translations "
-                 "(<code>REPRODUCTION-NOTES.txt</code>), outputs, verdict, any preliminary verdict that counts a model's unconfirmed mappings "
+                 "(<code>REPRODUCTION-NOTES.txt</code>) with a patch any reader can apply to the authors' files (<code>repairs/patch.json</code>), outputs, verdict, any preliminary verdict that counts a model's unconfirmed mappings "
                  "(<code>provisional.json</code>, machine-confirmed and not reviewed by a person), and <code>report.html</code>.")
     else:
         agent = p.code_origin == "coding_agent_job"
@@ -454,7 +528,7 @@ def create(pkg: Package, *, token: str | None, sandbox: bool | None, exclude: li
                     raise conflict("duplicate_submission", f"this archive is already on Zenodo ({d.status}, {d.url}); change the package "
                                                            "and create the archive again for a new deposit", {"existing": d.model_dump(mode="json")})
             md = metadata(p, creators, note, ex, community, sharing)
-            zip_path, left_out = _publication_zip(p, archive_path(pkg), set(ex), Path(tmp))
+            zip_path, left_out = _publication_zip(pkg, p, archive_path(pkg), set(ex), Path(tmp))
             if zip_path == archive_path(pkg):
                 zip_path = Path(shutil.copy2(zip_path, Path(tmp) / zip_path.name))
             _creating.add(key := (str(pkg.root), archive_sha))  # until the draft is recorded: a second request can't pass the check
