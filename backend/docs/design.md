@@ -79,7 +79,9 @@ flowchart LR
 ```
 
 > **Implemented in:** `package.py` (`init_package` writes the minimal package; `Package.edit()` is the only way
-> manifests change: lock, load, validate, atomic write).
+> manifests change: lock, load, validate, atomic write). The package lock (`locks.py`) holds across processes, so the
+> service, `rc` and scripts can share a package: an OS file lock in `~/.local/share/reprocrowd/locks/` (or
+> `$REPROCROWD_LOCK_DIR`), named after the package folder's device and inode, so nothing is added to the package.
 
 ## User flow and calls
 

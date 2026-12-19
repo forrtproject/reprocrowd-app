@@ -52,4 +52,4 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --project backend --python 3.13 --locked
-      - run: uv run --project backend pytest backend/tests/test_windows_lifecycle.py backend/tests/test_sandbox.py -v
+      - run: uv run --project backend pytest backend/tests/test_windows_lifecycle.py backend/tests/test_sandbox.py backend/tests/test_locks.py -v

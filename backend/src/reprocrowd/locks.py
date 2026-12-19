@@ -1,0 +1,175 @@
+"""Locks that hold across processes.
+
+The desktop app's service, ``rc``, and scripts using the library may all touch one package at once, so a package lock
+must stop other processes as well as other threads. Each lock is an OS lock on a file (``fcntl.flock`` on Linux and
+macOS, ``msvcrt.locking`` on Windows), taken by the outermost holder in this process; an ``RLock`` in front of it keeps
+the lock reentrant for the thread holding it and keeps this process's other threads out.
+
+A package's lock file is kept outside the package, in this user's ``lock_dir()``, named after the package folder's identity
+on disk (device and inode): nothing is added to the package (whose folders are listed, staged, committed and checked
+for changes an agent made), a package folder can be renamed or deleted while it is locked (Windows refuses both while a
+file inside is open), and every spelling of the folder's path (links, letter case) names the same lock.
+"""
+from __future__ import annotations
+
+import errno
+import hashlib
+import logging
+import os
+import threading
+import time
+from pathlib import Path
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
+
+log = logging.getLogger("reprocrowd.locks")
+
+#: Beside the default registry, on every system; not from the configuration, which other processes may not share.
+#: ``$REPROCROWD_LOCK_DIR`` overrides it (tests do): every process touching the same packages must use the same one.
+DEFAULT_LOCK_DIR = "~/.local/share/reprocrowd/locks"
+
+
+def lock_dir() -> Path:
+    # Absolute: a relative override would name another folder in a process started elsewhere (the service, rc, a script).
+    return Path(os.path.abspath(Path(os.environ.get("REPROCROWD_LOCK_DIR") or DEFAULT_LOCK_DIR).expanduser()))
+
+
+#: OS locks are per open file, so one process must not lock the same file twice: one FileLock per path.
+_locks: dict[str, FileLock] = {}
+_locks_guard = threading.Lock()
+
+
+def file_lock(path: Path) -> FileLock:
+    """The lock on ``path`` (created when first taken), shared by everything in this process that names the same path."""
+    with _locks_guard:
+        return _locks.setdefault(str(path), FileLock(path))
+
+
+def package_lock(root: Path) -> FileLock:
+    """The lock of the package folder ``root``. A folder that doesn't exist (yet, or any more) is named by its path."""
+    try:
+        st = root.stat()
+        name = f"package-{st.st_dev:x}-{st.st_ino:x}.lock"
+    except OSError:
+        name = f"path-{hashlib.sha256(os.path.normcase(os.path.abspath(root)).encode()).hexdigest()[:32]}.lock"
+    return file_lock(lock_dir() / name)
+
+
+class FileLock:
+    """Reentrant for the thread that holds it, exclusive across threads and processes.
+
+    Where the lock file can't be made or locked (a lock folder that can't be written, a file system without locks), it
+    keeps out only this process's threads, as package locks did before, and logs why once, rather than make the package
+    unusable.
+    """
+
+    def __init__(self, path: Path):
+        self.path = path
+        self._rlock = threading.RLock()
+        self._depth = 0  # changed only by the thread holding _rlock
+        self._owner: int | None = None  # that thread
+        self._fd: int | None = None
+
+    def acquire(self, blocking: bool = True) -> bool:
+        """Like ``threading.RLock.acquire``; without ``blocking``, False while another thread or process holds it."""
+        if not self._rlock.acquire(blocking):
+            return False
+        try:
+            if self._depth == 0:
+                fd = _acquire(self.path, blocking)
+                if fd is _BUSY:
+                    self._rlock.release()
+                    return False
+                self._fd = fd
+                self._owner = threading.get_ident()
+            self._depth += 1
+        except BaseException:
+            self._rlock.release()
+            raise
+        return True
+
+    def release(self) -> None:
+        # Checked first: a release from another thread must not drop the file lock its holder still relies on.
+        if self._owner != threading.get_ident():
+            raise RuntimeError("cannot release un-acquired lock")
+        try:
+            self._depth -= 1
+            if self._depth == 0:
+                self._owner = None
+                if self._fd is not None:
+                    fd, self._fd = self._fd, None
+                    _release(fd)
+        finally:
+            self._rlock.release()
+
+    def __enter__(self) -> FileLock:
+        self.acquire()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.release()
+
+
+_warned: set[str] = set()
+
+
+def _unlocked(path: Path, why: OSError) -> None:
+    if str(path) not in _warned:
+        _warned.add(str(path))
+        log.warning("%s can't be locked against other processes (%s); only this process's threads are kept out", path, why)
+
+
+_BUSY = -1  # held elsewhere, from a lock that was not to wait
+
+
+def _acquire(path: Path, blocking: bool = True) -> int | None:
+    """The locked file's descriptor; None when it can't be locked at all (see FileLock), _BUSY when held and not blocking."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as e:
+        _unlocked(path, e)
+        return None
+    try:
+        if os.name == "nt":
+            # LK_LOCK gives up after ten seconds; a package can be held longer (an archive being written), so wait.
+            while True:
+                try:
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # the first byte; the file is at offset 0
+                    break
+                except OSError as e:
+                    if e.errno not in (errno.EACCES, errno.EDEADLK):
+                        raise
+                    if not blocking:
+                        os.close(fd)
+                        return _BUSY
+                    time.sleep(0.02)
+        else:
+            fcntl.flock(fd, fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return _BUSY
+    except OSError as e:
+        os.close(fd)
+        if e.errno in (errno.ENOLCK, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):  # no locks on this file system
+            _unlocked(path, e)
+            return None
+        raise
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _release(fd: int) -> None:
+    try:
+        if os.name == "nt":
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)  # releases it in any case
