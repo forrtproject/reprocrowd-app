@@ -420,7 +420,7 @@ def test_a_failed_probe_is_not_remembered_and_home_is_never_granted(monkeypatch,
     exe.write_text("")
     answers = [SimpleNamespace(returncode=69, stdout=""), SimpleNamespace(returncode=0, stdout=json.dumps([str(exe)])),  # no prefixes
                SimpleNamespace(returncode=0, stdout=json.dumps([str(exe), str(tmp_path), str(Path.home().parent)]))]
-    monkeypatch.setattr(run.subprocess, "run", lambda *a, **k: answers.pop(0))
+    monkeypatch.setattr(run.sandbox, "run", lambda *a, **k: answers.pop(0))  # the probe goes through sandbox.run
     run._cached_python_info.cache_clear()
     assert run.python_runtime([str(launcher)]) == ([str(launcher)], [])
     assert run.python_runtime([str(launcher)]) == ([str(launcher)], [])  # an answer without prefixes is no answer

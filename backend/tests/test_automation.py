@@ -8,7 +8,7 @@ from pathlib import Path
 from queue import Queue
 from threading import Event, Thread
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 from fastapi.testclient import TestClient
@@ -301,32 +301,35 @@ def test_cancel_after_llm_exit_does_not_save_extracted_targets(client, tmp_path,
     assert runs(client, url, "targets") == []
 
 
-def test_windows_cancellation_terminates_tree_and_bounds_pipe_drain(client, tmp_path, monkeypatch):
+def test_windows_cancellation_terminates_tree_and_keeps_partial_output(client, tmp_path, monkeypatch):
     from reprocrowd.errors import ApiError
     from reprocrowd.package import Registry
 
     url = new_package(client, tmp_path)
     pkg = Registry().get(url.rsplit("/", 1)[-1])
     proc = Mock()
-    proc.communicate.side_effect = subprocess.TimeoutExpired("wrapper", 2, output=b"partial result")
-    processes = Mock(wraps=subprocess)
-    processes.Popen.return_value = proc
-    processes.TimeoutExpired = subprocess.TimeoutExpired
-    attach, kill = Mock(return_value=True), Mock()
+    spawn, kill = Mock(return_value=proc), Mock()
+    waits = []
+
+    def communicate(p, prompt, *, timeout, stop):  # waits for the CLI, not its pipes; a cancel ends the Job Object
+        waits.append((p, prompt, timeout))
+        assert stop()
+        raise llm.sandbox.Stopped("partial result", "")
+
     monkeypatch.setattr(llm, "os", SimpleNamespace(name="nt"))
-    monkeypatch.setattr(llm, "subprocess", processes)
-    monkeypatch.setattr(llm.sandbox, "assign_to_job_object", attach)
+    monkeypatch.setattr(llm.sandbox, "popen", spawn)  # creates the CLI suspended inside its Job Object
+    monkeypatch.setattr(llm.sandbox, "communicate", communicate)
     monkeypatch.setattr(llm.sandbox, "kill_process_tree", kill)
-    proc._reprocrowd_job = None
     cancel = Event()
     cancel.set()
 
     with pytest.raises(ApiError) as error:
         llm.run(pkg, "targets", "fixture prompt", profile_name=None, template="default", instructions="", cancel=cancel)
     assert error.value.code == "llm_call_cancelled"
-    attach.assert_called_once_with(proc)
-    kill.assert_called_once_with(proc, grace_s=1)
-    proc.communicate.assert_called_once_with(timeout=2)
+    spawn.assert_called_once()
+    assert waits[0][:2] == (proc, "fixture prompt")
+    assert kill.call_args_list == [call(proc, grace_s=1)]  # and its Job Object is closed
+    proc.communicate.assert_not_called()
     assert next(pkg.path("llm-calls").glob("*/stdout.txt")).read_text() == "partial result"
 
 
@@ -590,6 +593,66 @@ def test_original_code_failed_attempt_still_gets_a_report(client, tmp_path, sand
     assert s["status"] == "completed", s
     assert (s["outcome"]["run_status"], s["outcome"]["package_status"]) == ("failed", "blocked")
     assert pkg.path("report.html").exists() and json.loads(pkg.path("verdict.json").read_text())["package_status"] == s["outcome"]["package_status"]
+
+
+def test_original_code_run_without_results_reports_what_is_missing(client, tmp_path, sandboxed):
+    url, pkg = original(client, tmp_path)
+    wrong = cell(file="other.csv", author="llm", confirmed_by="Tester")  # the script writes res.csv
+    put = client.put(url + "/original-code", json=spec(author_root="inputs/orig", entrypoints=[py()], mappings=[wrong]))
+    assert put.status_code in (200, 201), put.text
+    post(client, url, action="start", allow_execution=True)
+    s = settle(client, url)
+    assert s["status"] == "completed", s
+    o = s["outcome"]
+    assert (o["run_status"], o["package_status"], o["unmapped"]) == ("succeeded", "inconclusive", [])
+    assert o["not_extracted"] == [{"target_id": "T001", "entrypoint": "E01", "artifact_relpath": "other.csv"}] and "run again" in o["hint"]
+    assert pkg.path("report.html").exists() and not pkg.path("comparison.json").exists()
+    recorded = json.loads(pkg.path("verdict.json").read_text())
+    assert recorded["package_status"] == "inconclusive" and recorded["basis"].get("results_sha256") is None
+    assert (recorded["claims"][0]["entrypoint"], recorded["claims"][0]["artifact_relpath"]) == ("E01", "other.csv")
+    archived = client.put(url + "/archive")  # an inconclusive report without results stays local: no ZIP, so no submission
+    assert (archived.status_code, archived.json()["code"]) == (409, "results_missing")
+
+    post(client, url, expect=409, action="resume")  # a completed pass isn't resumed: the hint says to start again
+    assert "rc automation start" in o["hint"]
+
+    # no mapping at all: the outcome says so; after adding it, the workflow runs again (the old run is stale) and reports results
+    put = client.put(url + "/original-code", json=spec(author_root="inputs/orig", entrypoints=[py()], mappings=[]))
+    assert put.status_code in (200, 201), put.text
+    post(client, url, action="start", allow_execution=True)
+    s = settle(client, url)
+    assert (s["status"], s["outcome"]["unmapped"], s["outcome"]["not_extracted"]) == ("completed", ["T001"], []), s
+    first = s["outcome"]["run_job"]
+    put = client.put(url + "/original-code", json=spec(author_root="inputs/orig", entrypoints=[py()], mappings=[cell(author="llm", confirmed_by="Tester")]))
+    assert put.status_code in (200, 201), put.text
+    post(client, url, action="start", allow_execution=True)
+    s = settle(client, url)
+    assert s["status"] == "completed", s
+    assert (s["outcome"]["package_status"], s["outcome"]["unmapped"], s["outcome"]["not_extracted"], s["outcome"]["hint"]) == (
+        "reproduced_original", [], [], None)
+    assert s["outcome"]["run_job"] != first and pkg.path("comparison.json").exists()
+
+
+def test_a_pass_that_failed_reporting_a_run_without_results_resumes_to_its_report(client, tmp_path, sandboxed, monkeypatch):
+    """As before the fix: the pass failed at the report (results_missing). Resuming reuses the finished run and writes the report."""
+    from reprocrowd import report as report_mod
+
+    url, pkg = original(client, tmp_path)
+    put = client.put(url + "/original-code", json=spec(author_root="inputs/orig", entrypoints=[py()],
+                                                       mappings=[cell(file="other.csv", author="llm", confirmed_by="Tester")]))
+    assert put.status_code in (200, 201), put.text
+    real = report_mod.write_report
+    monkeypatch.setattr(report_mod, "write_report", lambda *a, **k: (_ for _ in ()).throw(conflict("results_missing", "outputs/results.json doesn't exist")))
+    post(client, url, action="start", allow_execution=True)
+    s = settle(client, url)
+    assert (s["status"], s["stage"], s["problem"]["code"]) == ("failed", "report", "results_missing"), s
+    first = s["problem"]["data"]["run_job"]
+    monkeypatch.setattr(report_mod, "write_report", real)
+    post(client, url, action="resume")
+    s = settle(client, url)
+    assert s["status"] == "completed", s
+    assert (s["outcome"]["run_job"], s["outcome"]["package_status"], [x["target_id"] for x in s["outcome"]["not_extracted"]]) == (first, "inconclusive", ["T001"])
+    assert pkg.path("report.html").exists() and len([j for j in client.get(url + "/jobs").json() if j["type"] == "run"]) == 1
 
 
 def test_original_code_run_that_never_started_scripts_gets_no_report(client, tmp_path, sandboxed):

@@ -1,0 +1,43 @@
+// What the route in the header shows for each workflow step, from what the package records: files present, items
+// curated, and the last job of each kind. A step whose state isn't recorded anywhere (e.g. the lookup mappings of an
+// original-code package) shows none rather than a guess. Each state has an icon and a word, not only a colour.
+import type { Job, JobStatus } from "../types";
+
+export type StepState = "done" | "running" | "failed" | "stopped" | "todo";
+
+export const STATE_ICON: Record<StepState, string> = { done: "✓", running: "↻", failed: "✕", stopped: "■", todo: "○" };
+export const STATE_LABEL: Record<StepState, string> = { done: "done", running: "running", failed: "failed", stopped: "stopped before finishing", todo: "not started" };
+
+export interface PackageFacts {
+  originalCode: boolean;
+  /** Resource paths and kinds from datapackage.json. */
+  resources: { path: string; kind: string }[];
+  jobs: Job[];
+  /** Effective (used) targets and analysis steps; undefined if they couldn't be read. */
+  targets?: number;
+  actions?: number;
+}
+
+const JOB_STATE: Record<JobStatus, StepState> = { running: "running", succeeded: "done", failed: "failed", timeout: "stopped", cancelled: "stopped", interrupted: "stopped" };
+
+function lastJob(jobs: Job[], type: Job["type"]): StepState {
+  const j = [...jobs].reverse().find((x) => x.type === type);
+  return j ? JOB_STATE[j.status] : "todo";
+}
+
+const count = (n: number | undefined): StepState | undefined => (n === undefined ? undefined : n > 0 ? "done" : "todo");
+
+/** The state of each of the seven steps, in their order (undefined: not recorded). */
+export function stepStates(f: PackageFacts): (StepState | undefined)[] {
+  const has = (kind: string) => f.resources.some((r) => r.kind === kind);
+  return [
+    has("input") ? "done" : "todo",
+    count(f.targets),
+    f.originalCode ? undefined : count(f.actions), // the original-code verdict doesn't use the analysis plan
+    f.originalCode ? (f.jobs.some((j) => j.type === "original_code_assist") ? lastJob(f.jobs, "original_code_assist") : undefined) : has("script") ? "done" : "todo",
+    // Code written without the agent (e.g. by hand) leaves no codegen job: once the package has run, that isn't "not started".
+    f.originalCode ? undefined : f.jobs.some((j) => j.type === "codegen") ? lastJob(f.jobs, "codegen") : f.jobs.some((j) => j.type === "run") ? undefined : "todo",
+    lastJob(f.jobs, "run"),
+    f.resources.some((r) => r.path === "report.html") ? "done" : "todo",
+  ];
+}

@@ -10,7 +10,7 @@ from typing import Any
 from jinja2 import Environment, PackageLoader, StrictUndefined
 from markupsafe import Markup, escape
 
-from . import attempts, descriptive, evidence, interpretation, jobs, licensing, lint, original_code, publication_archive, repairs, verdict
+from . import attempts, coverage as coverage_mod, descriptive, evidence, interpretation, jobs, licensing, lint, original_code, publication_archive, repairs, verdict
 from .errors import conflict
 from .figures import listing as figure_listing
 from .package import Package, atomic_write
@@ -19,7 +19,7 @@ from . import vetted_models
 from .run import RESULTS, comparison, frozen_targets
 from .schemas.common import now
 from . import provenance
-from .extractions import Passages
+from .extractions import Passages, refuse_replaced_extractions
 from .extractions import get as get_extraction
 from .schemas.attempts import BLINDING_LABELS, REVISION_BASIS_LABELS
 from .schemas.comparison import STATUS_LABEL, CompareSettings, Comparison
@@ -365,6 +365,14 @@ def write_report(pkg: Package, st: CompareSettings) -> dict[str, Any]:
         return _write_recreation(pkg, st)
 
 
+def _codegen(pkg: Package, execution) -> Any:
+    """The code-generation job the evidence names (the last that succeeded before the run), never simply the latest."""
+    if getattr(execution, "code_origin", None) != "coding_agent_job":  # older evidence: what it can't show stays unknown
+        return None
+    cid = (execution.codegen or {}).get("id")
+    return next((j for j in jobs.list_jobs(pkg) if j.type == "codegen" and j.id == cid), None) if cid else None
+
+
 def _write_recreation(pkg: Package, st: CompareSettings) -> dict[str, Any]:
     tpl = current_template(pkg)
     cmp = comparison(pkg, st, "report")  # raises script_missing / results_missing; freezes the first attempt before comparing
@@ -375,10 +383,10 @@ def _write_recreation(pkg: Package, st: CompareSettings) -> dict[str, Any]:
     raw_out = pkg.read_json(RESULTS)
     raw_out = raw_out if isinstance(raw_out, dict) else {}
     outputs = {r.get("id"): r.get("step") for r in raw_out.get("results", []) if isinstance(r, dict)}
-    codegen = [j for j in jobs.list_jobs(pkg) if j.type == "codegen"]
+    codegen = _codegen(pkg, execution)
     numeric = [r for r in cmp.rows if r.type != "figure"]
     interp, interp_stale = _interpretation_context(pkg, cmp, None)
-    html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=cmp, outputs=outputs, tpl=tpl, codegen=codegen[-1] if codegen else None,
+    html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=cmp, outputs=outputs, tpl=tpl, codegen=codegen,
                    reproduced=sum(r.status in ("match", "within") for r in numeric), numeric=len(numeric), verdict=None, original=None,
                    interpretation=interp, interpretation_stale=interp_stale, descriptive=None, descriptive_stale=None)
     with pkg.edit() as m:
@@ -404,15 +412,37 @@ def _put_report(pkg: Package, m, html: str) -> None:
     pkg.put(m, pkg.describe("report", REPORT, type="file", format="html", mediatype="text/html", meta=OtherMeta(kind="report", added_at=now())))
 
 
+def _finished_attempt(pkg: Package) -> bool:
+    """Whether the latest run is a finished attempt of the authors' code: some script ran, and it wasn't cancelled or interrupted
+    (those, and a run the runner refused before any script, get no report)."""
+    from .schemas.jobs import RunResult
+
+    run = evidence.latest_run(pkg)
+    return bool(run and run.status not in ("running", "cancelled", "interrupted") and isinstance(run.result, RunResult) and run.result.entrypoints)
+
+
 def _write_original_code(pkg: Package, st: CompareSettings) -> dict[str, Any]:
-    """The verdict first: it never depends on the comparison's settings, nor on files written here. A blocked package gets a
-    report without results and without a comparison."""
+    """The verdict first: it never depends on the comparison's settings, nor on files written here.
+
+    The comparison needs the results of a run. A blocked package that was never run gets a report without results (a leftover
+    results.json is removed, as a run would) and without a comparison; so does a finished run that extracted nothing, whose
+    verdict says what is missing. Before any run, a package that isn't blocked has nothing to report (results_missing)."""
     targets = frozen_targets(pkg)  # raises script_missing
     v = verdict.evaluate(pkg)
+    if v.basis.attempt_job_id is None and v.package_status == "blocked" and pkg.path(RESULTS).is_file():
+        with pkg.edit() as m:  # not from any run: it would publish a comparison of results nobody computed
+            if (r := next((x for x in m.resources if x.path == RESULTS), None)):
+                pkg.remove(m, r.name)
+            pkg.path(RESULTS).unlink(missing_ok=True)
+        v = verdict.evaluate(pkg)
     prov = verdict.provisional(pkg, v)
     cmp = None
-    if pkg.path(RESULTS).is_file() or v.package_status != "blocked":
-        cmp = comparison(pkg, st)  # raises results_missing
+    if pkg.path(RESULTS).is_file():
+        cmp = comparison(pkg, st)
+    elif (not _finished_attempt(pkg)) if evidence.latest_run(pkg) else v.package_status != "blocked":
+        # a blocked package that was never run gets its report; once there is a run, only a finished attempt does (a cancelled
+        # run blocks every target, but it reports nothing)
+        raise conflict("results_missing", f"{RESULTS} doesn't exist; run the authors’ code first")
     try:
         spec = original_code.load_spec(pkg)
     except ValueError as e:
@@ -489,9 +519,9 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None, descr
             raw_out = pkg.read_json(RESULTS)
             raw_out = raw_out if isinstance(raw_out, dict) else {}
             outputs = {r.get("id"): r.get("step") for r in raw_out.get("results", []) if isinstance(r, dict)}
-            codegen = [j for j in jobs.list_jobs(pkg) if j.type == "codegen"]
+            codegen = _codegen(pkg, execution)
             numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
-            html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=cmp, outputs=outputs, tpl=tpl, codegen=codegen[-1] if codegen else None,
+            html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=cmp, outputs=outputs, tpl=tpl, codegen=codegen,
                            reproduced=sum(r.status in ("match", "within") for r in numeric), numeric=len(numeric), verdict=None, original=None,
                            interpretation=interp, interpretation_stale=interp_stale, descriptive=None, descriptive_stale=None, paper=paper, exported=exported)
         return html
@@ -631,6 +661,10 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
             blocked_groups.setdefault(c.reason, []).append(c)
         else:
             checked.append(c)
+    from .curation import load_frozen
+
+    frozen = load_frozen(pkg)
+    cov = coverage_mod.build(frozen, cmp, shown) if frozen is not None else None
     spec = (context.get("original") or {}).get("spec")
     disclosure = repairs.disclosure(pkg, spec) if v is not None else {"patches": [], "ports": []}
     code_checks = lint.check_package(pkg)
@@ -657,7 +691,7 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         passage_anchors={f"{d['extraction']}:{d['id']}" for d in passage_list}, paper_export=paper, inventory=_inventory(inventory), checked_claims=checked, figure_claims=figure_claims,
         blocked_groups=sorted(blocked_groups.items(), key=lambda kv: -len(kv[1])), disclosure=disclosure, inputs_left_out=inputs_left_out,
         attempts=attempts_summary, attempts_file=attempts_file, attempts_blinding=attempts_blinding, attempts_sha=evidence.digest(pkg, attempts.FILE),
-        blinding_labels=BLINDING_LABELS, basis_labels=REVISION_BASIS_LABELS, change_labels=_CHANGE_LABELS, run_labels=_RUN_LABELS, **context)
+        blinding_labels=BLINDING_LABELS, basis_labels=REVISION_BASIS_LABELS, change_labels=_CHANGE_LABELS, run_labels=_RUN_LABELS, coverage=cov, why_not=coverage_mod.WHY_NOT, **context)
 
 
 def _inventory(m) -> list[dict[str, Any]]:
@@ -694,6 +728,10 @@ def write_archive(pkg: Package) -> ArchiveInfo:
         if not m.get("report"):
             raise conflict("report_missing", "create the report first (PUT …/report)")
         cmp, v = recorded(pkg)  # with provisional.json, archived and labelled as preliminary and machine-confirmed
+        if cmp is None and v is not None and v.package_status != "blocked":
+            # an inconclusive verdict is a finding when results were compared; a run that extracted none has nothing to share
+            raise conflict("results_missing", "the run extracted no results for the targets, so its report stays local; fix the scripts or "
+                                              "the mappings and run again")
         current_interp = interpretation.require_current_if_present(pkg, cmp=cmp, v=v)
         current_desc = descriptive.require_current(pkg)
         html_on_disk = pkg.path(REPORT).read_text(encoding="utf-8")
@@ -708,6 +746,7 @@ def write_archive(pkg: Package) -> ArchiveInfo:
         if not report.valid:
             raise conflict("package_invalid", "the package doesn't validate; fix it before archiving",
                            {"errors": [e.model_dump(exclude_none=True) for e in report.errors][:50]})
+        refuse_replaced_extractions(pkg)
         patch = repairs.patch_record(pkg) if v is not None else None  # before anything is written: refused if it can't be replayed
         with pkg.edit() as m:  # inputs.json: the input list in the package database's format
             entries = [InputEntry(path=r.path, role=r.reprocrowd.role, note=r.reprocrowd.note, used=r.reprocrowd.used,
@@ -749,11 +788,11 @@ def archive_path(pkg: Package) -> Path:
 
 def recorded(pkg: Package) -> tuple[Comparison | None, PackageVerdict | None]:
     """What the report publishes, refused (``report_stale``) if the package has moved on: the comparison, and for original code
-    the verdict. A blocked original-code package has no results, so no comparison."""
+    the verdict. An original-code package without results (blocked, or a run that extracted nothing) has no comparison."""
     if pkg.load().reprocrowd.track != "original_code":
         return recorded_comparison(pkg), None
     v = recorded_verdict(pkg)
-    if v.package_status == "blocked" and v.basis.results_sha256 is None:
+    if v.basis.results_sha256 is None:  # blocked, or a run that extracted nothing
         if pkg.path(COMPARISON).exists():
             raise conflict("report_stale", "there is a comparison but no results; regenerate the report and archive")
         return None, v

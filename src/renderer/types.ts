@@ -164,10 +164,11 @@ export interface LlmCall {
 /** GET …/interpretation/prompt: the prompt saved with the stored assessment's own LLM call. */
 export interface InterpretationPrompt { call_id: string; path: string; template: "default" | "custom"; instructions: string; profile: string; model: string; effort: string; argv: string[]; started_at: string; prompt: string }
 export interface PromptPreview { available: boolean; output_protocol: string; exec_restriction: "tool_allowlist" | "cli_settings" | "unsupported" | "not_applicable"; timeout_s: number; structured_output: boolean; prompt: string; argv: string[]; profile: string; model: string; effort: string; output_schema?: string | null; env?: Record<string, string> }
-export interface LlmEntry<T> { base: T; edit?: Partial<T> | null; disabled?: boolean }
+export interface LlmEntry<T> { base: T; edit?: Partial<T> | null; disabled?: boolean; disabled_reason?: string | null }
 export interface LlmRun<T> {
   id: string;
   disabled?: boolean;
+  disabled_reason?: string | null;
   request: { extraction?: string; scope?: { sections?: string[]; items?: string[] }; instructions?: string; [k: string]: unknown };
   call: LlmCall;
   entries: LlmEntry<T>[];
@@ -716,8 +717,10 @@ export interface AttestationCreate {
   verdict: "match" | "mismatch";
   attested_by: string;
   note?: string;
-  expected_reproduced_figure_sha256?: string | null;
-  expected_original_figure_sha256?: string | null;
+  expected_attempt_job_id: string;
+  expected_reproduced_figure_sha256: string;
+  /** null: there was no crop, the person compared with the paper. */
+  expected_original_figure_sha256: string | null;
 }
 export interface FigureAttestation {
   target_id: string;
@@ -876,6 +879,7 @@ export interface AutomationProblem { code: string; detail: string; data: Record<
 export interface AutomationOutcome {
   report: string | null; run_job: string | null; run_status: string | null; matched: number | null; reproduced: string | null;
   package_status: string | null; claim_counts: Record<string, number> | null; figures_pending: string[];
+  unmapped: string[]; not_extracted: { target_id: string; entrypoint: string | null; artifact_relpath: string | null }[]; hint: string | null;
 }
 export interface AutomationOptions {
   extraction?: string | null;

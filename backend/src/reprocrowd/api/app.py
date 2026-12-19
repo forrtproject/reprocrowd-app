@@ -586,7 +586,7 @@ def delete_fulltext(pkg: Pkg, name: str):
 
 # ---------- extractions ----------
 
-EXTRACTION_ERRORS = errors("not_found", "not_parseable", "parse_failed", "extraction_exists", "no_sources", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed",
+EXTRACTION_ERRORS = errors("not_found", "not_parseable", "parse_failed", "extraction_exists", "in_use", "no_sources", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed",
                            "llm_call_failed", "llm_timeout", "llm_output_invalid")
 
 
@@ -722,7 +722,7 @@ def acquire_preview(pkg: Pkg, body: M.AcquireCreate):
 def curation_routes(kind: str, fields: type, view: type, patch_model: type, blinded_view: type | None = None) -> None:
     noun = kind[:-1]
     base = f"/packages/{{pkg}}/{kind}"
-    run_errors = errors("not_found", "unknown_ids", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_output_invalid")
+    run_errors = errors("not_found", "unknown_ids", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_output_invalid", "extraction_changed")
     LlmRunModel = curation.LlmRun[curation.CURATIONS[kind].item]
     FileModel = curation.CURATIONS[kind].file_model
     Views = Literal["effective", "raw", "blinded"] if blinded_view else Literal["effective", "raw"]
@@ -775,9 +775,9 @@ def curation_routes(kind: str, fields: type, view: type, patch_model: type, blin
         return curation.Curation(pkg, kind).get_run(run)
 
     @api.patch(base + "/runs/{run}", tags=[kind], response_model=LlmRunModel, summary="Enable or disable a whole run",
-               responses=errors("not_found", "invalid_reference"))
+               responses=errors("not_found", "invalid_reference", "reason_without_disable"))
     def patch_run(pkg: Pkg, run: str, body: M.RunPatch):
-        return curation.Curation(pkg, kind).patch_run(run, body.disabled)
+        return curation.Curation(pkg, kind).patch_run(run, body.disabled, body.disabled_reason)
 
     @api.delete(base + "/runs/{run}", tags=[kind], status_code=204, summary=f"Delete an LLM run and its {noun}s",
                 responses=errors("not_found", "in_use"))
@@ -794,7 +794,7 @@ def curation_routes(kind: str, fields: type, view: type, patch_model: type, blin
     @api.patch(base + "/{item_id}", tags=[kind], response_model=view, summary=f"Edit or disable a {noun} (JSON merge patch)",
                description="Manual items are changed in place. LLM entries keep the LLM's version; the change is stored as an "
                            "edit on top of it (restore with `DELETE …/edit`). `disabled` applies to LLM entries only.",
-               responses=errors("not_found", "schema_invalid", "target_contradiction", "invalid_reference", "manual_item"))
+               responses=errors("not_found", "schema_invalid", "target_contradiction", "invalid_reference", "manual_item", "reason_without_disable"))
     def patch_item(pkg: Pkg, item_id: str, body: patch_model):  # type: ignore[valid-type]
         i, o = curation.Curation(pkg, kind).patch(item_id, body.model_dump(exclude_unset=True))
         return {"item": i, "origin": o}
@@ -1244,7 +1244,9 @@ def get_attestations(pkg: Pkg):
 
 @api.put("/packages/{pkg}/figures/{target}/attestation", tags=["original-code"], response_model=FigureAttestation, summary="Attest how a reproduced figure compares",
          description="Bound to the latest run, its reproduced figure and the original in `targets/figures/` (if there is one); replaces the target's "
-                     "earlier attestation. The run stays current, but the report has to be created again.",
+                     "earlier attestation. The request names the run and both figures the person reviewed (`expected_original_figure_sha256: null` when "
+                     "they compared with the paper, there being no crop); if any of them differs when saving, even a newer run with identical "
+                     "bytes, it is refused with `attestation_stale`. The run stays current, but the report has to be created again.",
          responses=errors("track_mismatch", "not_found", "not_a_figure_target", "figure_not_reproduced", "attestation_stale", "schema_invalid", "job_running"))
 def put_attestation(pkg: Pkg, target: str, body: M.AttestationCreate):
     return attestations.attest(pkg, target, **body.model_dump())
@@ -1292,7 +1294,7 @@ def list_figures(pkg: Pkg):
 @api.get("/packages/{pkg}/figures/{target}", tags=["report"], response_class=FileResponse, summary="The crop (PNG)", responses=errors("not_found"))
 def get_figure(pkg: Pkg, target: str):
     r = pkg.load().get(f"figure-{target.lower()}")
-    if r is None:
+    if r is None or not pkg.path(r.path).is_file():
         raise not_found("figure crop", target)
     return FileResponse(pkg.path(r.path), media_type="image/png")
 
@@ -1449,8 +1451,9 @@ def delete_descriptive(pkg: Pkg):
          description="Builds the shareable Frictionless ZIP from a validated working package and current report. Includes paper "
                      "passage hashes and, when the exact PDF source licence permits it, an annotated PDF. An original-code ZIP holds "
                      "`repairs/patch.json`: the approved repairs as a patch, replayed before the ZIP is written.",
-         responses={201: {"model": ArchiveInfo, "description": "created"}, **errors("package_invalid", "report_missing", "report_stale",
-                     "descriptive_invalid", "job_running", "verbatim_overlap", "paper_scan_failed", "repair_patch_unavailable")})
+         responses={201: {"model": ArchiveInfo, "description": "created"}, **errors("package_invalid", "report_missing", "report_stale", "extraction_replaced",
+                     "descriptive_invalid", "job_running", "verbatim_overlap", "paper_scan_failed", "repair_patch_unavailable", "archive_inventory_mismatch",
+                     "results_missing")})
 def put_archive(pkg: Pkg, response: Response):
     first = pkg.load().reprocrowd.archive is None
     info = report.write_archive(pkg)
@@ -1462,7 +1465,7 @@ def put_archive(pkg: Pkg, response: Response):
 @api.get("/packages/{pkg}/archive", tags=["report"], response_class=FileResponse, summary="Download the ZIP",
          description="Downloads the current shareable archive. The service refuses a stale report or opt-in assessment (`report_stale`) and "
                      "a ZIP that differs from the current working package or predates the paper access policy (`archive_stale`).",
-         responses=errors("archive_missing", "archive_stale", "report_stale", "interpretation_invalid", "descriptive_invalid"))
+         responses=errors("archive_missing", "archive_stale", "extraction_replaced", "report_stale", "interpretation_invalid", "descriptive_invalid"))
 def get_archive(pkg: Pkg):
     with pkg.locked():  # checked and opened together: a new archive (written aside, then renamed) doesn't change what this sends
         path = report.require_archive_matches(pkg)
@@ -1477,7 +1480,7 @@ def get_archive(pkg: Pkg):
 
 
 @api.get("/packages/{pkg}/archive/status", tags=["report"], response_model=ArchiveInfo, summary="Check the ZIP before revealing it on disk",
-         responses=errors("archive_missing", "archive_stale", "report_stale", "interpretation_invalid", "descriptive_invalid"))
+         responses=errors("archive_missing", "archive_stale", "extraction_replaced", "report_stale", "interpretation_invalid", "descriptive_invalid"))
 def check_archive(pkg: Pkg):
     with pkg.locked():
         report.require_archive_matches(pkg)
@@ -1503,7 +1506,7 @@ def database_packages(doi: Annotated[str, Query(min_length=3)]):
                       "run that succeeded and an up-to-date archive, whose inputs may be redistributed. With `database_token` (the user's token for the database) "
                       "the package is published at once (`status: submitted`). Without it, the submission waits for the user "
                       "to sign in and confirm at `finish_url`; `GET …/submissions/{id}` reports whether that happened.",
-          responses=errors("database_not_configured", "no_doi", "paper_sharing_undeclared", "paper_sharing_stale", "run_not_succeeded", "archive_missing", "archive_stale", "report_stale", "openalex_record_missing",
+          responses=errors("database_not_configured", "no_doi", "paper_sharing_undeclared", "paper_sharing_stale", "run_not_succeeded", "archive_missing", "archive_stale", "extraction_replaced", "report_stale", "openalex_record_missing",
                            "redistribution_restricted", "paper_access_changed", "paper_scan_failed", "verbatim_overlap", "doi_changed", "duplicate_submission", "submission_rejected", "database_token_invalid", "database_forbidden",
                            "database_unreachable", "database_error", "job_running"))
 def submit(pkg: Pkg, response: Response, body: M.SubmissionCreate = Body(default_factory=M.SubmissionCreate)):
@@ -1525,7 +1528,7 @@ def get_submission(pkg: Pkg, sub: str):
 
 # ---------- Zenodo ----------
 
-DEPOSIT_PRECONDITIONS = ("paper_sharing_undeclared", "paper_sharing_stale", "no_doi", "run_not_succeeded", "archive_missing", "archive_stale", "report_stale", "openalex_record_missing", "job_running",
+DEPOSIT_PRECONDITIONS = ("paper_sharing_undeclared", "paper_sharing_stale", "no_doi", "run_not_succeeded", "archive_missing", "archive_stale", "extraction_replaced", "report_stale", "openalex_record_missing", "job_running",
                          "redistribution_restricted", "paper_access_changed", "paper_scan_failed", "verbatim_overlap", "repair_patch_unusable")
 
 
@@ -1593,7 +1596,7 @@ def refresh_deposit(pkg: Pkg, dep: str, body: M.ZenodoAuth = Body(default_factor
           description="Registers the DOI for a draft of the current shareable ZIP. Rechecks the source licence of an included annotated PDF. "
                       "The responsible submitter (`submitter`, else the draft's first creator) needs an ORCID iD with a valid check digit; "
                       "they become the record's first creator and are named in its description as having supplied the iD themselves.",
-          responses=errors("not_found", "deposit_not_draft", "deposit_server_unknown", "archive_missing", "archive_stale", "report_stale",
+          responses=errors("not_found", "deposit_not_draft", "deposit_server_unknown", "archive_missing", "archive_stale", "extraction_replaced", "report_stale",
                            "paper_sharing_undeclared", "paper_sharing_stale", "paper_sharing_changed",
                            "paper_access_changed", "job_running", "no_doi", "run_not_succeeded", "doi_changed", "interpretation_invalid",
                            "openalex_record_missing", "zenodo_token_missing", "zenodo_token_invalid", "submitter_orcid_missing", "orcid_invalid",

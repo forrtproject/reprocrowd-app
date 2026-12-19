@@ -1,5 +1,6 @@
 """Live and archived evidence of what the local process actually ran."""
 import json
+from typing import Any
 
 from . import jobs, recreation
 from .curation import canonical_sha256, load_frozen
@@ -17,12 +18,14 @@ def digest(pkg: Package, path: str) -> str | None:
     return f"sha256:{sha256_file(p)}" if p.is_file() else None
 
 
-#: Fields of original_code.json that change no run: blockers say why claims can't be checked, and the verdict reads the
-#: current ones; the source bundle's locator says where the authors' deposit can be obtained (repairs/patch.json names it).
-#: Editing them leaves the run current (the report still goes stale), unless the run was recorded with the hash of the file's
-#: bytes (before launch hashes existed): any change to the bytes makes that run stale.
+#: Fields of a launched file that change no run. Editing them leaves the run current (the report still goes stale), unless the
+#: run was recorded with the hash of the file's bytes (before launch hashes existed): any change to the bytes makes that run stale.
+#: original_code.json: blockers say why claims can't be checked, and the verdict reads the current ones; the source bundle's
+#: locator says where the authors' deposit can be obtained (repairs/patch.json names it).
 NOT_LAUNCHED = ("blockers", "suggested_blockers")
 NOT_LAUNCHED_SOURCE = ("source_url", "repository", "record_id", "commit", "archive_name", "archive_sha256")
+#: results_schema.json: the selection records which extracted targets were left out and why, which no script reads.
+NOT_LAUNCHED_SCHEMA = ("selection",)
 
 
 def _launched(data: dict) -> dict:
@@ -32,22 +35,28 @@ def _launched(data: dict) -> dict:
     return out
 
 
-def _spec(pkg: Package) -> dict | None:
+def _json(pkg: Package, path: str) -> dict | None:
     try:
-        data = json.loads(pkg.path("original_code.json").read_bytes())
+        data = json.loads(pkg.path(path).read_bytes())
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
 
 
+def _spec(pkg: Package) -> dict | None:
+    return _json(pkg, "original_code.json")
+
+
 def launch_digest(pkg: Package, path: str) -> str | None:
-    """The hash of what a run is launched from: the bytes, except for original_code.json, whose hash leaves out what changes
-    no run (falling back to the bytes if it can't be read as a JSON object)."""
+    """The hash of what a run is launched from: the bytes, except for original_code.json and results_schema.json, whose hash
+    leaves out what changes no run (falling back to the bytes if the file can't be read as a JSON object)."""
     h = digest(pkg, path)
-    if h is None or path != "original_code.json" or (data := _spec(pkg)) is None:
+    if h is None or path not in ("original_code.json", "results_schema.json") or (data := _json(pkg, path)) is None:
         return h
     try:
-        return "launch2-" + canonical_sha256(_launched(data))
+        if path == "original_code.json":
+            return "launch2-" + canonical_sha256(_launched(data))
+        return "launch-" + canonical_sha256({k: v for k, v in data.items() if k not in NOT_LAUNCHED_SCHEMA})
     except ValueError:  # not hashable as JSON (NaN)
         return h
 
@@ -80,7 +89,7 @@ def snapshot(pkg: Package) -> dict[str, str]:
     paths |= {r.path for r in m.resources if (r.reprocrowd.kind in ("script", "code") and not r.path.startswith("inputs/") or
               r.reprocrowd.kind == "input" and recreation.selected(pkg, r)) and
               not r.path.startswith(("outputs/", "evidence/"))}
-    return {p: h for p in sorted(paths) if (h := digest(pkg, p)) is not None}
+    return {p: h for p in sorted(paths) if (h := launch_digest(pkg, p)) is not None}
 
 
 def latest_run(pkg: Package):
@@ -102,6 +111,17 @@ def get(pkg: Package) -> ExecutionEvidence:
         return ev
 
 
+def codegen_before(history: list, run) -> Any:
+    """The code-generation job the latest run can rest on: the last that succeeded and finished before the run started. A later
+    job, or one that failed, says nothing about the code that ran; a successful one says only that an agent's job ran on the code
+    first, not who wrote each line."""
+    if run is None:
+        return None
+    # created before the run too: finished_at is kept to the second, so a job started just after the run could read as finished first
+    return next((j for j in reversed(history) if j.type == "codegen" and j.status == "succeeded" and j.finished_at is not None
+                 and j.created_at < run.created_at and j.finished_at <= run.created_at), None)
+
+
 def collect(pkg: Package) -> ExecutionEvidence:
     """Process facts used to compute a verdict, independent of any saved verdict."""
     from .run import frozen_targets, load_plan, RESULTS
@@ -120,9 +140,11 @@ def collect(pkg: Package) -> ExecutionEvidence:
         result = run.result
         if result and result.type == "run" and result.snapshot is not None:
             current = ev.launch_basis if ev.launch_basis is not None else snapshot(pkg)
-            # older runs hold an earlier hash of original_code.json: still current while it gives the same
+            # older runs hold an earlier hash of original_code.json, and runs from before the selection was left out the bytes'
+            # hash of results_schema.json: still current while it gives the same
             earlier = _earlier_launch_digests(pkg) if not result.snapshot.get("original_code.json", "").startswith("launch2-") else set()
-            ev.stale = [p for p, h in result.snapshot.items() if current.get(p) != h and not (p == "original_code.json" and h in earlier)]
+            ev.stale = [p for p, h in result.snapshot.items() if current.get(p) != h and not (p == "original_code.json" and h in earlier)
+                        and not (p == "results_schema.json" and digest(pkg, p) == h)]
             ev.added_since_run = sorted(set(current) - set(result.snapshot))
             ev.stale_hashes = {p: current.get(p) for p in sorted(set(ev.stale) | set(ev.added_since_run))}
             ev.stale_reason = None
@@ -139,14 +161,18 @@ def collect(pkg: Package) -> ExecutionEvidence:
                                "no snapshot (older run)")
         # A log edited after the run no longer matches its recorded hash; it is not offered as the run's log.
         ev.log_path = run.stdout if pkg.path(run.stdout).is_file() and (ev.log_sha256 is None or digest(pkg, run.stdout) == ev.log_sha256) else None
-    cg = next((j for j in reversed(history) if j.type == "codegen"), None)
+    cg = codegen_before(history, run)
     if cg:
-        ev.codegen = {"profile": cg.profile, "model": cg.request.get("model"), "model_used": cg.model_used, "allow_exec": cg.request.get("allow_exec"),
+        ev.codegen = {"id": cg.id, "status": cg.status, "finished_at": cg.finished_at.isoformat() if cg.finished_at else None,
+                      # null when unknown (no result, or git was skipped), never an empty list that reads as "nothing changed"
+                      "changed_files": cg.result.changed_files if cg.result and cg.result.type == "codegen" and not cg.result.git_note else None,
+                      "profile": cg.profile, "model": cg.request.get("model"), "model_used": cg.model_used, "allow_exec": cg.request.get("allow_exec"),
                       "exec_restriction": cg.request.get("exec_restriction", "unknown"),
                       "code_context": cg.request.get("code_context", "unknown"),
                       "code_files_on_disk": cg.request.get("code_files_on_disk", [])}
         if cg.vetting:  # absent for jobs recorded before the vetted-model list, so their evidence is unchanged
             ev.codegen["vetting"] = cg.vetting.model_dump(mode="json")
+    ev.code_origin = "authors_code" if ev.track == "original_code" else "coding_agent_job" if cg else "not_recorded"
     if ev.track == "original_code":
         _original_code(pkg, ev, run)
         return ev

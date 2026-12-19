@@ -325,6 +325,7 @@ class Origin(BaseModel):
     run: str | None = None
     edited: bool | None = Field(default=None, description="LLM entries: the user changed fields")
     disabled: bool | None = None
+    disabled_reason: str | None = Field(default=None, description="LLM entries: why the entry (or its whole run) was left out, if given")
 
 
 class TargetView(BaseModel):
@@ -439,8 +440,10 @@ class AttestationCreate(Req):
     verdict: Literal["match", "mismatch"]
     attested_by: str = Field(min_length=1, description="who compared the two figures")
     note: str = ""
-    expected_reproduced_figure_sha256: str | None = Field(default=None, description="the reproduced figure as the person saw it; another one is refused")
-    expected_original_figure_sha256: str | None = Field(default=None, description="the original figure as the person saw it; another one is refused")
+    expected_attempt_job_id: str = Field(min_length=1, description="the run whose figure the person reviewed; a newer run is refused, even with identical bytes")
+    expected_reproduced_figure_sha256: str = Field(pattern=SHA256, description="the reproduced figure as the person saw it; another one is refused")
+    expected_original_figure_sha256: str | None = Field(pattern=SHA256, description="the original figure as the person saw it, or null when there "
+                                                        "was none and they compared with the paper; required, and anything else is refused")
 
 
 class ActionView(BaseModel):
@@ -464,12 +467,15 @@ class RunCreate(Req):
 
 class RunPatch(Req):
     disabled: bool
+    disabled_reason: str | None = Field(default=None, max_length=500, description="why the run is left out (optional; only with disabled: true)")
 
 
 def _patch_model(name: str, fields: type[BaseModel]) -> type[BaseModel]:
     """All fields of the item optional, plus ``disabled``: a JSON merge patch body."""
     defs: dict[str, Any] = {k: (Optional[f.annotation], None) for k, f in fields.model_fields.items()}
     defs["disabled"] = (Optional[bool], Field(default=None, description="LLM entries only: exclude from the effective list"))
+    defs["disabled_reason"] = (Optional[str], Field(default=None, max_length=500, description="LLM entries only: why the entry is left out "
+                                                                                                "(optional; shown under “What was not checked” in the report)"))
     return create_model(name, __config__=ConfigDict(extra="forbid"), __doc__="JSON merge patch (RFC 7396) of the item's fields.", **defs)
 
 

@@ -185,6 +185,20 @@
           "default": false,
           "title": "Disabled",
           "type": "boolean"
+        },
+        "disabled_reason": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "why the entry was left out (optional; cleared when it is used again)",
+          "title": "Disabled Reason"
         }
       },
       "required": [
@@ -206,6 +220,20 @@
           "description": "true: none of the run's entries are effective",
           "title": "Disabled",
           "type": "boolean"
+        },
+        "disabled_reason": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "why the whole run was left out (optional; cleared when it is used again)",
+          "title": "Disabled Reason"
         },
         "request": {
           "additionalProperties": true,

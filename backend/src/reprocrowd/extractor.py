@@ -723,7 +723,7 @@ def _regex_worker_many(selectors: list[dict], log: str) -> dict:
 def _run_regex(mode: str, payload: list, run_process: Callable | None) -> dict:
     # Run user-provided regexes out of process: Python's regex engine has no deadline.
     try:
-        runner = run_process or (lambda argv, **kwargs: subprocess.run(argv, capture_output=True, **kwargs))
+        runner = run_process or (lambda argv, **kwargs: sandbox.run(argv, capture_output=True, **kwargs))
         result = runner([sys.executable, "-I", "-m", "reprocrowd.extractor", mode], input=json.dumps(payload).encode(), timeout=5, check=True)
     except subprocess.TimeoutExpired as error:
         raise _ExtractionError("extraction_timeout", "The log regex exceeded its execution deadline.") from error
@@ -763,7 +763,7 @@ def _r_runtime(program: tuple[str, ...]) -> tuple[Path, tuple[Path, ...]]:
     # This command discovers the installed runtime and libraries. It never opens the artifact.
     from . import childenv
 
-    result = subprocess.run(
+    result = sandbox.run(
         [*program, "--vanilla", "-e", 'cat(c(R.home(), .libPaths()), sep = "\\n")'],
         cwd=Path(program[0]).resolve().parent, env=childenv.for_script(), text=True, capture_output=True,
         check=True, timeout=10,
@@ -822,9 +822,7 @@ def _rds(data: bytes, steps: Any, run_process: Callable | None, read_deny: Seque
             if run_process is not None:
                 status = run_process(argv, cwd=scratch, env=env, timeout=30).returncode
             else:
-                with subprocess.Popen(
-                    argv, cwd=scratch, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
-                ) as process:
+                with sandbox.popen(argv, cwd=scratch, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as process:
                     try:
                         status = process.wait(timeout=30)
                     finally:

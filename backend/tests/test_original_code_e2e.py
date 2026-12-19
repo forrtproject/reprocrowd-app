@@ -1,6 +1,8 @@
 """Track A from the run to the verdict, the report, the archive and its publication. Synthetic author code only."""
+import hashlib
 import io
 import json
+import re
 import zipfile
 
 import httpx
@@ -403,7 +405,33 @@ def test_results_are_needed_unless_blocked(confined, pkg_a, tmp_path):
     run_job(confined, pkg_a, url, runs=2)  # runs, but writes nothing
     v = verdict_of(confined, url)
     assert (v["package_status"], claim(v)["blocker_code"]) == ("inconclusive", "artifact_missing")
+    # a finished attempt gets its local report, which says what is missing and invents no comparison
+    r = report(confined, url)
+    assert (r["package_status"], r["comparison"]) == ("inconclusive", None) and not pkg_a.path("comparison.json").exists()
+    assert "The run did not produce res.csv, the file the mapping reads (from E01)." in pkg_a.path("report.html").read_text()
+    assert read(pkg_a, "verdict.json")["basis"].get("results_sha256") is None
+    problem(confined.put(url + "/archive"), 409, "results_missing")  # nothing to share
+    jid = latest(confined, url)
+    job = read(pkg_a, f"jobs/{jid}.json")
+    pkg_a.path(f"jobs/{jid}.json").write_text(json.dumps(job | {"status": "cancelled"}))  # a cancelled run gets no report
     problem(confined.put(url + "/report", json={}), 409, "results_missing")
+    assert pkg_a.path("evidence/execution.json").exists() and confined.get(url + "/evidence").json()["stale"] == []
+
+
+def test_a_blocked_report_leaves_out_results_no_run_computed(confined, pkg_a, tmp_path):
+    from reprocrowd.schemas.manifest import OtherMeta
+    from reprocrowd.schemas.common import now
+
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": "x = 1\n"}, entrypoints=[], mappings=[])
+    with pkg_a.edit() as m:  # left over, from no run: e.g. an earlier configuration
+        pkg_a.write_json(m, "results", "outputs/results.json", {"results": [{"id": "T001", "value": 42}]}, schema=None, meta=OtherMeta(kind="output", added_at=now()))
+    pkg_a.path("comparison.json").write_text("{}")
+    v = verdict_of(confined, url)
+    assert v["package_status"] == "blocked" and v["basis"]["attempt_job_id"] is None
+    assert report(confined, url)["comparison"] is None
+    assert not pkg_a.path("outputs/results.json").exists() and not pkg_a.path("comparison.json").exists()
+    assert all(r.path != "outputs/results.json" for r in pkg_a.load().resources)
+    assert confined.put(url + "/archive").status_code == 201
 
 
 def test_all_failed_entrypoints_block_unmapped_targets(confined, pkg_a, tmp_path):
@@ -495,8 +523,18 @@ def figure_package(client, pkg, tmp_path, data=PNG):
     return url
 
 
+def seen(client, url, target="T001"):
+    """What the desktop sends: the run it shows, and the digests of the two images it fetched (the original: None without a crop)."""
+    def digest(r):
+        return "sha256:" + hashlib.sha256(r.content).hexdigest() if r.status_code == 200 else None
+    v = client.get(url + "/verdict").json()
+    return {"expected_attempt_job_id": (v.get("basis") or {}).get("attempt_job_id") or "none",
+            "expected_reproduced_figure_sha256": digest(client.get(url + f"/files/outputs/figures/{target}.png")) or "sha256:" + "0" * 64,
+            "expected_original_figure_sha256": digest(client.get(url + f"/figures/{target}"))}
+
+
 def attest(client, url, verdict_="match", **kw):
-    return client.put(url + "/figures/T001/attestation", json={"verdict": verdict_, "attested_by": "LW"} | kw)
+    return client.put(url + "/figures/T001/attestation", json={"verdict": verdict_, "attested_by": "LW"} | seen(client, url) | kw)
 
 
 def put_original(pkg, data=b"original"):
@@ -584,8 +622,8 @@ def test_attestations_are_refused(confined, client, pkg, pkg_a, tmp_path):
     url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n")},
                        targets=[target(None, type="figure"), target(42)], mappings=[cell("T002")])
     problem(attest(confined, url), 409, "figure_not_reproduced")
-    problem(confined.put(url + "/figures/T002/attestation", json={"verdict": "match", "attested_by": "LW"}), 422, "not_a_figure_target")
-    problem(confined.put(url + "/figures/T009/attestation", json={"verdict": "match", "attested_by": "LW"}), 404, "not_found")
+    problem(confined.put(url + "/figures/T002/attestation", json={"verdict": "match", "attested_by": "LW"} | seen(confined, url)), 422, "not_a_figure_target")
+    problem(confined.put(url + "/figures/T009/attestation", json={"verdict": "match", "attested_by": "LW"} | seen(confined, url)), 404, "not_found")
     problem(attest(confined, url, attested_by=" "), 422, "schema_invalid")
     problem(attest(confined, url, "perfect"), 422, "request_invalid")
 
@@ -596,9 +634,41 @@ def test_an_attestation_names_what_was_seen(confined, pkg_a, tmp_path):
     bad = "sha256:" + "0" * 64
     problem(attest(confined, url, expected_reproduced_figure_sha256=bad), 409, "attestation_stale")
     problem(attest(confined, url, expected_original_figure_sha256=bad), 409, "attestation_stale")
+    problem(attest(confined, url, expected_original_figure_sha256=None), 409, "attestation_stale")  # reviewed against the paper, but a crop came since
     digests = {"expected_reproduced_figure_sha256": evidence.digest(pkg_a, "outputs/figures/T001.png"),
                "expected_original_figure_sha256": evidence.digest(pkg_a, "targets/figures/T001.png")}
+    assert digests == {k: v for k, v in seen(confined, url).items() if k in digests}
     assert attest(confined, url, **digests).status_code == 200
+
+
+def test_a_review_must_say_what_it_saw(confined, pkg_a, tmp_path):
+    url = figure_package(confined, pkg_a, tmp_path)
+    body = {"verdict": "match", "attested_by": "LW"} | seen(confined, url)
+    assert body["expected_original_figure_sha256"] is None  # no crop: compared with the paper
+    for field in ("expected_attempt_job_id", "expected_reproduced_figure_sha256", "expected_original_figure_sha256"):
+        # an unspecified original is not the same as having compared with the paper
+        problem(confined.put(url + "/figures/T001/attestation", json={k: v for k, v in body.items() if k != field}), 422, "request_invalid")
+    problem(attest(confined, url, expected_original_figure_sha256=evidence.digest(pkg_a, "outputs/figures/T001.png")), 409, "attestation_stale")
+    assert not pkg_a.path("attestations.json").exists()
+    r = confined.put(url + "/figures/T001/attestation", json=body)  # the paper-side review
+    assert r.status_code == 200 and r.json()["original_figure_sha256"] is None
+    assert claim(verdict_of(confined, url))["match_basis"] == "figure_attested"
+
+
+def test_a_pending_review_does_not_carry_over_to_a_newer_run(confined, pkg_a, tmp_path):
+    url = figure_package(confined, pkg_a, tmp_path)
+    put_original(pkg_a)
+    pending = seen(confined, url)
+    run_job(confined, pkg_a, url, runs=2)  # the same figure, byte for byte, from a run nobody reviewed
+    now = seen(confined, url)
+    assert now["expected_attempt_job_id"] != pending["expected_attempt_job_id"]
+    assert {k: v for k, v in now.items() if k != "expected_attempt_job_id"} == {k: v for k, v in pending.items() if k != "expected_attempt_job_id"}
+    assert problem(attest(confined, url, **pending), 409, "attestation_stale")["field"] == "run"
+    assert not pkg_a.path("attestations.json").exists() and claim(verdict_of(confined, url))["blocker_code"] == "figure_pending_visual"
+    put_original(pkg_a, b"another crop")  # and a review of an image that has since been replaced
+    problem(attest(confined, url, **now), 409, "attestation_stale")
+    r = attest(confined, url)
+    assert r.status_code == 200 and r.json()["attempt_job_id"] == now["expected_attempt_job_id"]
 
 
 # ---------- tampering ----------
@@ -1041,18 +1111,20 @@ def test_the_actions_package_rules_are_the_apps():
 
 
 def test_the_action_reads_track_and_verdict_from_the_zip():
-    from reprocrowd.pilot_copy import DISCLAIMER, ORIGINAL_CODE_DISCLAIMER, Refused, _from_zip, _release_body, disclaimer, summary_line
+    from reprocrowd.pilot_copy import ORIGINAL_CODE_DISCLAIMER, Refused, _from_zip, _release_body, disclaimer, summary_line
     s, code = _from_zip(pilot_zip())
     assert s["track"] == "original_code" and s["verdict"]["package_status"] == "reproduced_original" and code == "none in this package"
     assert "1 verified" in summary_line(s) and "1 of 1 match" in summary_line(s)
     pilot = {"reproduction_id": "repro-0123456789", "run_key": "k", "tag": "t", "paper": {"doi": "10.1234/x"}}
     body = _release_body(pilot, s | {"version": 1}, code, "alice", 1, [])
-    assert ORIGINAL_CODE_DISCLAIMER in body and DISCLAIMER not in body and "reproduced_original" in body
+    assert ORIGINAL_CODE_DISCLAIMER in body and "machine-run" not in body and "reproduced_original" in body
     # Track B, and packages without a track: nothing of this, even with a file called verdict.json
     for track in ("recreation", None):
         s, _ = _from_zip(pilot_zip(track))
-        assert set(s) == {"match", "within", "numeric", "threshold", "rounding", "policy"} and DISCLAIMER in _release_body(pilot, s | {"version": 1}, code, "alice", 1, [])
-    assert disclaimer("recreation") == disclaimer(None) == DISCLAIMER
+        assert set(s) == {"match", "within", "numeric", "threshold", "rounding", "policy", "track", "code_origin"}
+        assert (s["track"], s["code_origin"]) == (track, "not_recorded")
+        assert disclaimer(track, "not_recorded") in _release_body(pilot, s | {"version": 1}, code, "alice", 1, [])
+    assert disclaimer("recreation") != disclaimer(None) and "AI coding agent" not in disclaimer(None)
     for provenance, status in (("approved_change", "reproduced_with_approved_changes"), ("translated", "reproduced_with_translation"),
                                ("translated_with_approved_change", "reproduced_with_translation_and_approved_changes"),
                                ("technical_adaptation", "reproduced_with_technical_adaptations"), ("unmodified_author_code", "reproduced_original")):
@@ -1153,7 +1225,16 @@ def test_cli(confined, tmp_path, monkeypatch):
     assert wait(confined, pkg.id, job["id"], timeout=55)["status"] == "succeeded"
     text = rc("verdict", pkg.id)
     assert text.startswith("partial_reproduction:") and "figure_pending_visual" in text
-    assert rc("figures", "attest", pkg.id, "T002", "--verdict", "match", "--by", "LW")["attested_by"] == "LW"
+    run_id = text.splitlines()[1].removeprefix("run ")
+    assert run_id == rc("verdict", pkg.id, "--json")["basis"]["attempt_job_id"]
+    reproduced = evidence.digest(pkg, "outputs/figures/T002.png")
+    attest_args = ("figures", "attest", pkg.id, "T002", "--verdict", "match", "--by", "LW", "--run", run_id, "--reproduced-sha256", reproduced)
+    usage = re.sub(r"\x1b\[[0-9;]*m|[│╭╮╰╯─\s]", "", rc(*attest_args, code=2))  # rich colours and wraps it in a terminal
+    assert "--original-sha256" in usage and "--paper" in usage  # neither the crop nor --paper
+    rc(*attest_args, "--original-sha256", reproduced, "--paper", code=2)  # both is as ambiguous as neither
+    assert "attestation_stale" in rc(*attest_args, "--original-sha256", reproduced, code=1)
+    assert "attestation_stale" in rc(*attest_args[:-4], "--run", "other", "--reproduced-sha256", reproduced, "--paper", code=1)
+    assert rc(*attest_args, "--paper")["attested_by"] == "LW"
     assert len(rc("figures", "attestations", pkg.id)["figures"]) == 1
     v = rc("verdict", pkg.id, "--json")
     assert (v["package_status"], v["provenance_counts"]) == ("reproduced_with_technical_adaptations", {"technical_adaptation": 2})

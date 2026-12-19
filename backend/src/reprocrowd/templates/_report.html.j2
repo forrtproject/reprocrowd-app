@@ -2,6 +2,7 @@
 Order: the deterministic headline, then the opt-in interpretive assessment (if any) in its own advisory section, then the full results
 (for Track A also the opt-in descriptive check), then a numbered appendix. -#}
 {% import "_report_macros.j2" as rm with context %}
+{% import "_report_coverage.html.j2" as cov with context %}
 {% set ns = namespace(i=0) %}
 {% set track_a = verdict is not none %}
 {% set has_interp = interpretation is not none or interpretation_stale %}
@@ -13,6 +14,7 @@ Order: the deterministic headline, then the opt-in interpretive assessment (if a
 {% else %}
 {% set toc = [("summary", "Results at a glance", "")] + ([("interpretive-assessment", "Interpretive assessment", "ai")] if has_interp else []) + ([("attempts", "First attempt and revisions", "")] if attempts else []) + [("results", "All results", ""), ("method", "How it was run", ""), ("plan", "Analysis plan", "")] %}
 {% endif %}
+{% set toc = toc + ([("what-was-not-checked", "What was not checked", "")] if coverage is not none else []) %}
 {% set toc = toc + ([("passages", "Source passages", "")] if passage_list else []) + [("provenance", "Provenance", ""), ("files", "Sources and files", "")] %}
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -38,7 +40,8 @@ Order: the deterministic headline, then the opt-in interpretive assessment (if a
 <section id="summary"><h2>{{ rm.num(ns) }}Results at a glance</h2>
 <p class="src-note">Deterministic comparison · <code>comparison.json</code> · policy {{ cmp.policy }} · rounding mode {{ cmp.rounding_mode }}</p>
 <div class="headline"><div>
-<p class="verdict-line">{% if numeric %}{{ n_match }} of {{ numeric }} results match the paper{% if cmp.table_cells and cmp.table_cells.total %} · {{ cmp.table_cells.matched }} of {{ cmp.table_cells.total }} table cells{% endif %}{% else %}No results to compare automatically{% endif %}</p>
+<p class="verdict-line">{% if numeric %}{{ n_match }} of {{ numeric }} selected results compared automatically match the paper{% if cmp.table_cells and cmp.table_cells.total %} · {{ cmp.table_cells.matched }} of {{ cmp.table_cells.total }} table cells{% endif %}{% else %}No results to compare automatically{% endif %}</p>
+{{ cov.scope() }}
 <p class="prose">Numbers, text, and tables are compared automatically{% if n_fig %}; {{ n_fig }} figure{{ "s" if n_fig != 1 }} {{ "are" if n_fig != 1 else "is" }} compared visually (see <a href="#results">All results</a>){% endif %}. Numbers are compared {{ "at the precision printed in the paper" if settings.rounding == "reported" else "rounded to " ~ settings.rounding ~ " decimals" }}. Text comparisons ignore case and extra whitespace. {% if n_within %}Another {{ n_within }} {{ "is" if n_within == 1 else "are" }} within {{ settings.threshold }}% of the printed value (exploratory tolerance; does not count as a match).{% else %}Deviations above {{ settings.threshold }}% are flagged.{% endif %}</p>
 <ul class="caveats">
 {% if evidence.determinism %}<li>Determinism check ({{ evidence.determinism.runs }} runs): {{ evidence.determinism.status }}. {{ evidence.determinism.summary }}</li>{% endif %}
@@ -53,7 +56,7 @@ Order: the deterministic headline, then the opt-in interpretive assessment (if a
 {% if off %}<h3>Results that did not match ({{ off|length }})</h3>
 {{ rm.cmp_table(off, anchor=false, with_trace=false, link=true) }}
 <p class="src-note" style="margin-top:.5rem">Each ID links to its full entry under <a href="#results">All results</a>.</p>
-{% elif cmp.rows and not n_fig %}<p>Every result matches.</p>{% elif numeric %}<p>Every result that is compared automatically matches; the figures are compared visually.</p>{% endif %}
+{% elif cmp.rows and not n_fig %}<p>Every selected result matches.</p>{% elif numeric %}<p>Every selected result that is compared automatically matches; the figures are compared visually.</p>{% endif %}
 </section>
 {% include "_report_interpretation.html.j2" %}
 {% include "_report_attempts.html.j2" %}
@@ -71,6 +74,7 @@ Order: the deterministic headline, then the opt-in interpretive assessment (if a
 {% elif codegen %}The agent ran without recorded input isolation.
 {% endif %}
 {% if run and run.request.get("code_context") in ("macos_sandbox_exec", "linux_bwrap") %}The OS restricted the analysis to selected study inputs.{% elif run and run.request.get("code_context") == "data_only" %}No excluded inputs were present. OS input isolation was unavailable.{% else %}No input isolation was recorded for this run.{% endif %}</div>{% else %}{{ evidence.track or "unspecified (older package)" }}{% endif %}</dd>
+<dt>Analysis code</dt><dd>{% if evidence.code_origin == "coding_agent_job" %}A code-generation job{% if codegen %} ({{ codegen.id }}){% endif %} succeeded before this run. The record doesn't show who wrote each line: a person may have edited the code since.{% elif evidence.code_origin == "not_recorded" and evidence.run %}Not recorded: no code-generation job succeeded before this run, so the code may have been written by hand, outside the app, or before such jobs were recorded.{% else %}Not recorded: the evidence doesn't establish whether a code-generation job preceded a recorded run.{% endif %}</dd>
 <dt>Pipeline</dt><dd>{{ tpl.label }} · <code>{{ tpl.command }}</code></dd>
 {% if codegen %}<dt>Code generation</dt><dd>Agent profile <code>{{ codegen.profile }}</code> · {{ codegen.request.get("model")|model_label(codegen.model_used) }} · {{ codegen.vetting|vetting_label }}<div class="sub">Job {{ codegen.id }} · {{ codegen.status }}{% if codegen.result %} · {{ codegen.result.todo.remaining }} TODO markers left{% endif %}</div></dd>{% endif %}
 <dt>Last run</dt><dd>{% if run %}{{ run.status|capitalize }} (exit {{ run.exit_code }}) in {{ "%.1f"|format((run.duration_ms or 0) / 1000) }} s on {{ run.created_at|shortdate }}{% else %}Not run through ReproCrowd{% endif %}{% if not evidence.run %}<div class="sub">No recorded run in the evidence.</div>{% endif %}</dd>
@@ -100,6 +104,8 @@ Order: the deterministic headline, then the opt-in interpretive assessment (if a
 {% endfor %}{% if not plan.steps %}<p>No steps.</p>{% endif %}
 </section>
 {% endif %}
+
+{{ cov.section(ns) }}
 
 {% if passage_list %}
 <section id="passages" class="appendix"><h2>{{ rm.num(ns) }}Source passages</h2>

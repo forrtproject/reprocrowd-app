@@ -15,7 +15,7 @@ import { changedCommands, confirmCommands, confirmToolSettings, preconfirmComman
 import { detectLlmModels, LlmModel } from "./models";
 import { openInTerminal, searchPath, spawnDetached, splitCommand, which } from "./processes";
 import { get, post, request, ResponseType, ServiceError } from "./service";
-import { loadSettings, saveSettings, secretStorageKind, serverOf, setSecret, getSecret, userData, zenodoKey, ZenodoServer } from "./settings";
+import { applyTheme, loadSettings, saveSettings, secretStorageKind, serverOf, setSecret, getSecret, userData, zenodoKey, ZenodoServer } from "./settings";
 import * as updater from "./updater";
 import type { PackageTrack, RunIsolationStatus } from "../renderer/types";
 
@@ -542,6 +542,8 @@ export function makeApi(wc: WebContents) {
     openUrl: openOutside,
 
     // ---------- settings, backend, Zenodo account ----------
+    /** Just the saved appearance, without the token and keychain lookups of getConfig. */
+    getTheme: async () => loadSettings().theme,
     getConfig: async () => {
       const s = loadSettings();
       return {
@@ -559,6 +561,7 @@ export function makeApi(wc: WebContents) {
       await confirmCommands(win(), settingsCommands(before, patch));
       const after = saveSettings(patch);
       if (before.autoUpdate !== after.autoUpdate) updater.applyUpdateSettings();
+      if (before.theme !== after.theme) applyTheme(after.theme);
       // The backend gets the Zenodo choices and its start command at start.
       if (before.backendCmd !== after.backendCmd || before.zenodo.sandbox !== after.zenodo.sandbox || before.zenodo.community !== after.zenodo.community) await backend.restart().catch(() => {});
     },

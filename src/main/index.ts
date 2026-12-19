@@ -1,6 +1,6 @@
 // ReproCrowd desktop app: windows, the app:// protocol serving the UI, the IPC bridge to api.ts, and the backend's
 // lifetime (it is stopped when the app quits; with jobs still running, the app asks first).
-import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, shell, WebContents } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, protocol, shell, WebContents } from "electron";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import * as applog from "./applog";
@@ -9,6 +9,7 @@ import * as docling from "./docling";
 import { Api, bindPackage, makeApi } from "./api";
 import { get } from "./service";
 import { initUpdater, promptUpdate } from "./updater";
+import { applyTheme, loadSettings } from "./settings";
 
 // DevTools give whoever can type into them the renderer's whole API (#91), so packaged builds have none unless
 // REPROCROWD_DEBUG=1 is set; builds run from source keep them.
@@ -59,7 +60,7 @@ export function createWindow(hash = "") {
     minHeight: 600,
     title: "ReproCrowd",
     icon: icon(),
-    backgroundColor: "#fbfaf8",
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#1c191e" : "#fbfaf8", // the page's --bg, shown before it loads
     show: false,
     webPreferences: {
       preload: path.join(app.getAppPath(), "build", "preload", "index.js"),
@@ -191,6 +192,7 @@ app.on("second-instance", () => {
 });
 
 app.whenReady().then(() => {
+  applyTheme(loadSettings().theme);
   if (hidden) app.dock?.hide();
   serveUi();
   menu();

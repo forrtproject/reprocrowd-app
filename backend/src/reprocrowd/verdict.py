@@ -578,6 +578,10 @@ def _unverified(c: _Context, t: Target) -> tuple[tuple[str, str] | None, bool]:
         if x["error_code"] == "insufficient_precision":
             return ("insufficient_precision", "A console value is printed to too few decimals to decide a condition of the predicate."), False
         # only the code: the detail, kept with the run, can quote the output
+        if x["error_code"] == "artifact_missing" and not x.get("artifact_sha256"):  # the mapped file itself, not a log it also reads
+            return ("artifact_missing", f"The run did not produce {m.artifact_relpath}, the file the mapping reads (from {m.entrypoint})."), False
+        if x["error_code"] == "artifact_missing":
+            return ("artifact_missing", f"The run did not produce a file the mapping also reads: {public_text(c.pkg, x.get('error_detail'))}"), False
         return (x["error_code"] or "unverified_extraction", "The extraction failed; the run's extraction record says why."), False
     if x["copied_from_workspace"]:
         return ("copied_from_workspace", "The file is identical to one shipped with the code, so the run didn't compute it."), False

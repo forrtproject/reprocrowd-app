@@ -11,7 +11,7 @@
 // database, the Zenodo choices from Settings, and [converters.docling] argv for the app's own Docling install unless
 // the user's part sets it).
 import { app } from "electron";
-import { ChildProcess, spawn } from "node:child_process";
+import { ChildProcess, execFile, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
@@ -63,20 +63,86 @@ export const userConfigFile = () => path.join(userData(), "backend.toml");
 const configFile = () => path.join(userData(), "backend", "config.toml");
 const pidFile = () => path.join(userData(), "backend", "pid");
 
-/** A backend a previous run left behind (the app was killed): stop it, if it is still that process. Only where the
- * command line can be checked (Linux), so an unrelated process that got the same pid is never touched. */
-function stopStale() {
-  try {
-    const pid = Number(fs.readFileSync(pidFile(), "utf8").trim());
-    fs.rmSync(pidFile(), { force: true });
-    if (!pid || process.platform !== "linux") return;
-    const cmd = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").join(" ");
-    if (cmd.includes("reprocrowd") && cmd.includes(" serve ")) {
-      process.kill(pid, "SIGTERM");
-      remember(`(stopped a backend left over from an earlier run, pid ${pid})`);
+const run = (file: string, args: string[], timeout: number) =>
+  new Promise<string>((resolve, reject) =>
+    execFile(file, args, { encoding: "utf8", timeout, windowsHide: true }, (error, stdout) => (error ? reject(error) : resolve(stdout))));
+
+const identityFile = () => path.join(userData(), "backend", "pid-identity.json");
+
+/** When a process started and its command line, where both can be read (Linux and Windows); null if it is gone; undefined
+ * where it can't be told (macOS). Throws if the answer is incomplete (the caller then keeps its record and tries later).
+ * The start time tells a recycled pid apart from the process it once named. */
+async function identity(pid: number): Promise<{ started: string; cmd: string } | null | undefined> {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  if (process.platform === "linux") {
+    let stat: string;
+    try {
+      stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    } catch {
+      return null;
     }
+    const started = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+    return { started, cmd: fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").join(" ") };
+  }
+  if (process.platform !== "win32") return undefined;
+  const powershell = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const script = `$ErrorActionPreference = 'Stop'; $p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { @{ started = "$($p.CreationDate.ToUniversalTime().Ticks)"; cmd = $p.CommandLine } | ConvertTo-Json -Compress }`;
+  const out = (await run(powershell, ["-NoProfile", "-NonInteractive", "-Command", script], 15_000)).trim();
+  if (!out) return null;
+  const { started, cmd } = JSON.parse(out);
+  if (!/^\d+$/.test(String(started)) || typeof cmd !== "string") throw new Error(`incomplete process record for ${pid}`);
+  return { started: String(started), cmd };
+}
+
+/** Note who the backend just started is, so a later start can recognise it if the app is killed. */
+async function rememberIdentity(pid: number, port: number, kind: string) {
+  try {
+    const id = await identity(pid);
+    if (id && fs.existsSync(pidFile()) && fs.readFileSync(pidFile(), "utf8").trim() === String(pid))
+      fs.writeFileSync(identityFile(), JSON.stringify({ pid, port, kind, started: id.started }));
   } catch {
-    /* none, or already gone */
+    /* no record: a backend left behind is then not stopped */
+  }
+}
+
+/** A backend a previous run left behind (the app was killed): stop it, only if it is provably that process — the same
+ * pid, start time and `reprocrowd serve --port` command line recorded when it started. Where that can't be checked
+ * (macOS, or no record), nothing is touched; if the check itself fails, the record is kept for the next start. Returns
+ * what was done, for the log. The bundled backend alone is ended (its Job Object ends the jobs it started); a wrapper
+ * (development `uv run`, a custom command) with what it started. */
+async function stopStale(): Promise<string | undefined> {
+  let pid: number;
+  let known: { pid?: number; port?: number; kind?: string; started?: string } | undefined;
+  try {
+    pid = Number(fs.readFileSync(pidFile(), "utf8").trim());
+    known = fs.existsSync(identityFile()) ? JSON.parse(fs.readFileSync(identityFile(), "utf8")) : undefined;
+  } catch {
+    return undefined; // no record
+  }
+  const forget = (): undefined => {
+    try {
+      fs.rmSync(pidFile(), { force: true });
+      fs.rmSync(identityFile(), { force: true });
+    } catch {
+      /* a record that can't be removed now never stops the backend from starting */
+    }
+    return undefined;
+  };
+  if (!pid || known?.pid !== pid || !known.started || !known.port) return forget();
+  try {
+    const now = await identity(pid);
+    if (now === undefined) return forget();
+    const cmd = ` ${now?.cmd ?? ""} `;
+    const same = now !== null && now.started === known.started && cmd.includes("reprocrowd") && cmd.includes(" serve ")
+      && (cmd.includes(` --port ${known.port} `) || cmd.includes(` --port=${known.port} `));
+    if (same) {
+      if (process.platform === "win32") await run(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe"), ["/PID", String(pid), ...(known.kind === "bundled" ? [] : ["/T"]), "/F"], 15_000);
+      else process.kill(pid, "SIGTERM");
+    }
+    forget();
+    return same ? `(stopped a backend left over from an earlier run, pid ${pid})` : undefined;
+  } catch {
+    return undefined; // couldn't tell now: keep the record and try at the next start
   }
 }
 
@@ -365,12 +431,14 @@ async function start(): Promise<Running> {
   const port = await freePort();
   if (cancelled()) throw new Cancelled("The backend was stopped while it was starting.");
   const token = crypto.randomBytes(24).toString("base64url");
-  stopStale();
+  const stale = await stopStale();
+  if (cancelled()) throw new Cancelled("The backend was stopped while it was starting.");
   writeConfig(port, token);
   const { argv, kind, env } = launch(host, port);
   const exe = which(argv[0]);
   if (!exe) throw new Error(`Can't start the backend: “${argv[0]}” isn't installed, or not on the PATH.`);
   log.length = 0;
+  if (stale) remember(stale);
   remember(`$ ${argv.join(" ")}`);
   const proc = spawn(exe, argv.slice(1), {
     cwd: userData(),
@@ -378,7 +446,13 @@ async function start(): Promise<Running> {
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
   });
-  if (proc.pid) fs.writeFileSync(pidFile(), String(proc.pid));
+  // Recorded while the backend starts (PowerShell is slow on Windows) and finished before it counts as ready, so only a
+  // kill during the start itself can leave a backend the next start won't recognise.
+  let identityRecorded: Promise<void> = Promise.resolve();
+  if (proc.pid) {
+    fs.writeFileSync(pidFile(), String(proc.pid));
+    identityRecorded = rememberIdentity(proc.pid, port, kind ?? "custom");
+  }
   const base = `http://${host}:${port}`;
   const me: Running = { proc, base, token, argv, kind, ready: Promise.resolve() };
   launching = me;
@@ -387,7 +461,10 @@ async function start(): Promise<Running> {
   const spawnError = new Promise<Error>((resolve) => proc.on("error", resolve));
   proc.on("exit", (code, signal) => {
     me.exited = code;
-    if (fs.existsSync(pidFile()) && fs.readFileSync(pidFile(), "utf8").trim() === String(proc.pid)) fs.rmSync(pidFile(), { force: true });
+    if (fs.existsSync(pidFile()) && fs.readFileSync(pidFile(), "utf8").trim() === String(proc.pid)) {
+      fs.rmSync(pidFile(), { force: true });
+      fs.rmSync(identityFile(), { force: true });
+    }
     remember(`(exited with ${code !== null ? `code ${code}` : `signal ${signal}`})`);
     if (running === me) running = undefined;
     if (launching === me) launching = undefined;
@@ -403,6 +480,7 @@ async function start(): Promise<Running> {
     }
     if (me.exited !== undefined) throw new Error(`The backend stopped right away (exit code ${me.exited}).\n\n${logTail(20)}`);
     if (await healthy(base, token)) {
+      await identityRecorded;
       if (cancelled()) throw new Cancelled("The backend was stopped while it was starting.");
       launching = undefined;
       running = me;

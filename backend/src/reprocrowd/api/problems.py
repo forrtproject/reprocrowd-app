@@ -23,6 +23,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "not_found": (404, "No such resource"),
     "method_not_allowed": (405, "Method not allowed on this resource"),
     "internal_error": (500, "Unexpected server error"),
+    "archive_inventory_mismatch": (500, "The ZIP made doesn't describe its own files"),
     # packages and paths
     "invalid_path": (400, "Invalid package-relative path"),
     "path_not_allowed": (403, "Path is outside the configured allowed roots"),
@@ -70,6 +71,8 @@ CATALOG: dict[str, tuple[int, str]] = {
     "llm_call_failed": (502, "The LLM command could not start or exited with an error"),
     "llm_timeout": (504, "The LLM call exceeded the profile's timeout"),
     "llm_call_cancelled": (409, "The LLM call was cancelled"),
+    "extraction_changed": (409, "The extraction changed while the model read it; nothing was added"),
+    "extraction_replaced": (409, "A cited extraction was replaced after the targets or the plan were frozen"),
     "llm_output_invalid": (422, "The LLM call succeeded but its output is not valid (see stage and errors)"),
     # inputs
     "invalid_archive": (422, "The zip archive is corrupt or unsafe"),
@@ -80,6 +83,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "invalid_reference": (422, "References (text, inputs, targets, actions) don't resolve"),
     "llm_entry": (409, "LLM entries are disabled, not deleted"),
     "manual_item": (409, "Not applicable to items added by hand"),
+    "reason_without_disable": (422, "A reason is given only when leaving an item out"),
     "duplicate_external_id": (409, "The external id is repeated, or already stands for another target"),
     # original code (Track A)
     "track_mismatch": (409, "Not available in this package's track"),
@@ -96,7 +100,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "original_code_blocked": (409, "The authors' code can't be run; see the blockers"),
     "staging_collision": (409, "Two inputs would be staged at the same path"),
     "figure_not_reproduced": (409, "The latest run has no reproduced figure for this target"),
-    "attestation_stale": (409, "The figure changed since it was attested"),
+    "attestation_stale": (409, "The run or a figure changed since it was reviewed"),
     "redistribution_restricted": (409, "The source's licence doesn't allow redistributing the inputs"),
     "repair_patch_unavailable": (409, "The approved repairs can't be published as a patch that replays to the staged code"),
     "repair_patch_unusable": (409, "Without the inputs, the patch of the repaired code doesn't say where to get the originals"),

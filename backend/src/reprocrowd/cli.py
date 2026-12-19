@@ -135,9 +135,11 @@ def serve(host: Optional[str] = None, port: Optional[int] = None, reload: bool =
     """Run the API service (docs at /docs and /redoc)."""
     import uvicorn
 
+    from . import sandbox
     from .config import settings
 
     cfg = settings()
+    sandbox.contain_service()  # Windows: the Desktop app's stop ends the service abruptly; its children end with it
     # On stop, requests still running (a PDF conversion, a job's event stream) get 2 s; then the shutdown hook stops
     # conversions and jobs, within the 10 s the Desktop app waits before killing the service.
     uvicorn.run("reprocrowd.api.app:app", host=host or cfg.host, port=port or cfg.port, reload=reload, timeout_graceful_shutdown=2)
@@ -429,10 +431,15 @@ def curation_commands(kind: str) -> typer.Typer:
 
     @t.command("edit", help="Change fields (LLM entries keep their original; restore undoes) or disable/enable.")
     def edit(pkg: str, item_id: str, set_: list[str] = typer.Option([], "--set", help="field=value (JSON-parsed), repeatable"),
-             disabled: Optional[bool] = typer.Option(None, "--disable/--enable", help="LLM entries only")):
+             disabled: Optional[bool] = typer.Option(None, "--disable/--enable", help="LLM entries only"),
+             reason: Optional[str] = typer.Option(None, help="with --disable: why it is left out (shown in the report)")):
         body = key_values(set_)
+        if reason is not None and disabled is False:
+            raise typer.BadParameter("--reason goes with --disable")
         if disabled is not None:
             body["disabled"] = disabled
+        if reason is not None:
+            body["disabled_reason"] = reason
         out(call("PATCH", f"/packages/{pkg}/{kind}/{item_id}", body))
 
     @t.command("restore")
@@ -446,10 +453,13 @@ def curation_commands(kind: str) -> typer.Typer:
         out(call("DELETE", f"/packages/{pkg}/{kind}/{item_id}"))
 
     @t.command("runs")
-    def runs(pkg: str, run: Optional[str] = typer.Argument(None), disabled: Optional[bool] = typer.Option(None, "--disable/--enable")):
+    def runs(pkg: str, run: Optional[str] = typer.Argument(None), disabled: Optional[bool] = typer.Option(None, "--disable/--enable"),
+             reason: Optional[str] = typer.Option(None, help="with --disable: why the run is left out (shown in the report)")):
         """List LLM runs, show one, or enable/disable a whole run."""
+        if reason is not None and not (run and disabled):
+            raise typer.BadParameter("--reason needs a RUN and --disable")
         if run and disabled is not None:
-            out(call("PATCH", f"/packages/{pkg}/{kind}/runs/{run}", {"disabled": disabled}))
+            out(call("PATCH", f"/packages/{pkg}/{kind}/runs/{run}", {"disabled": disabled, "disabled_reason": reason}))
         else:
             out(call("GET", f"/packages/{pkg}/{kind}/runs" + (f"/{run}" if run else "")))
 
@@ -728,12 +738,18 @@ app.add_typer(fig, name="figures")
 @fig.command("attest")
 def figures_attest(pkg: str, target: str, verdict: str = typer.Option(..., help="match or mismatch"),
                    by: str = typer.Option(..., "--by", help="who compared the two figures"), note: str = "",
-                   reproduced_sha256: Optional[str] = typer.Option(None, help="the reproduced figure you looked at; another one is refused"),
-                   original_sha256: Optional[str] = typer.Option(None, help="the original figure you looked at; another one is refused")):
-    """Original code: record how the latest run's figure compares with the original."""
+                   run: str = typer.Option(..., "--run", help="the run whose figure you reviewed (shown by `rc verdict`)"),
+                   reproduced_sha256: str = typer.Option(..., help="the reproduced figure you reviewed: sha256:<hex> of outputs/figures/<TARGET>.* (as the comparison lists it)"),
+                   original_sha256: Optional[str] = typer.Option(None, help="the original figure you reviewed: sha256:<hex> of targets/figures/<TARGET>.png"),
+                   paper: bool = typer.Option(False, "--paper", help="there was no crop: you compared with the figure in the paper")):
+    """Original code: record how the latest run's figure compares with the original.
+
+    Name what you reviewed: the run, the reproduced figure, and either the crop or --paper. If any of them changed since, it is refused."""
+    if paper == (original_sha256 is not None):
+        raise typer.BadParameter("give either --original-sha256 (the crop you reviewed) or --paper (no crop, compared with the paper)")
     out(call("PUT", f"/packages/{pkg}/figures/{target}/attestation", {
-        "verdict": verdict, "attested_by": by, "note": note, "expected_reproduced_figure_sha256": reproduced_sha256,
-        "expected_original_figure_sha256": original_sha256}))
+        "verdict": verdict, "attested_by": by, "note": note, "expected_attempt_job_id": run,
+        "expected_reproduced_figure_sha256": reproduced_sha256, "expected_original_figure_sha256": original_sha256}))
 
 
 @fig.command("attestations")
@@ -935,6 +951,12 @@ def _auto_report(state: dict | None) -> None:
         o = state.get("outcome") or {}
         typer.echo(f"completed: {o.get('report')}" + (f"; verdict {o['package_status']}" if o.get("package_status") else f"; {o.get('reproduced')} reproduced")
                    + (f"; figures awaiting visual attestation: {', '.join(o['figures_pending'])}" if o.get("figures_pending") else ""), err=True)
+        if o.get("unmapped"):
+            typer.echo(f"no mapping: {', '.join(o['unmapped'])}", err=True)
+        for x in o.get("not_extracted") or []:
+            typer.echo(f"not extracted: {x['target_id']} (expected {x.get('artifact_relpath') or 'output'} from {x.get('entrypoint') or 'the scripts'})", err=True)
+        if o.get("hint"):
+            typer.echo(f"next: {o['hint']}", err=True)
     raise typer.Exit(AUTO_EXIT.get(state["status"], 1) if state else 1)
 
 
@@ -1248,6 +1270,8 @@ def verdict_cmd(pkg: str, as_json: bool = typer.Option(False, "--json", help="th
         out(v)
         return
     typer.echo(f"{v['package_status']}: {v['reason']}")
+    if v["basis"].get("attempt_job_id"):
+        typer.echo(f"run {v['basis']['attempt_job_id']}")
     typer.echo("  ".join(f"{k}: {n}/{v['total_targets']}" for k, n in v["counts"].items()))
     for c in v["claims"]:
         basis = f" [{c['match_basis']}]" if c.get("match_basis") else ""
@@ -1459,6 +1483,19 @@ def archive_cmd(pkg: str, download: Optional[Path] = typer.Option(None, help="al
                 typer.echo(f"download interrupted: {e}", err=True)
                 raise typer.Exit(1) from None
         typer.echo(f"saved {download}", err=True)
+
+
+@app.command("check-zip")
+def check_zip(path: Path):
+    """Check a shareable ZIP offline: its datapackage.json, licenses.json, inputs.json and excluded-files.json describe exactly the
+    files it holds, with their sizes and SHA-256. Needs no server."""
+    from .zip_inventory import check
+    problems = check(path)
+    for p in problems:
+        typer.echo(p, err=True)
+    if problems:
+        raise typer.Exit(1)
+    typer.echo(f"{path}: the inventories match the files")
 
 
 @app.command()
