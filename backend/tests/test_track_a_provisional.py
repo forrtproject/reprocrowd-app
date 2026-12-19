@@ -342,8 +342,8 @@ def test_the_preliminary_layer_is_archived_and_labelled(confined, pkg_a, tmp_pat
     # the summary leads with the machine-generated badge, then names the certified verdict once; so does the verdict's section
     summary = html[html.index('<section id="summary">'):html.index('<section id="computational">')]
     assert summary.index('aria-label="Computational — not earned"') < summary.index("the certified verdict is <b>partially reproduced</b>")
-    section = html[html.index('<section id="computational">'):]
-    assert section.index("Did not reproduce") < section.index("partially reproduced")
+    assert html.count('<p class="machine-caveat">') == 1 and "Machine-generated: see the caveat in the" in html  # once, where it leads
+    assert "no person has reviewed: computational reproducibility." in summary  # neither other check was run
     assert "<dt>Blockers</dt><dd>1 suggested by the AI model, not reviewed · <a href=\"#not-checked\">which results</a>" in html
     for text in ("machine-confirmed</span>", "Preliminary", "not counted in this verdict"):  # the counted suggestion is a blocker here
         assert text not in html, text

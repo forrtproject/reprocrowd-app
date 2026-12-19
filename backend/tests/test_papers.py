@@ -334,8 +334,15 @@ def test_each_report_shows_the_three_checks_of_both_tracks(client, tmp_path, san
     assert '<section id="recreation" class="check-stub">' in html_a and 'href="../recreation/report.html"' in html_a and b.id in html_a
     assert '<section id="computational" class="check-stub">' in html_b and '<section id="descriptive" class="check-stub">' in html_b
     assert 'href="../original_code/report.html"' in html_b and "<!--rc:descriptive" not in html_b  # never this package's check
+    # one caveat, in the summary, naming the checks that rest on AI work: here not A's verdict, which a person's mapping decides
+    for html in (html_a, html_b):
+        assert html.count('<p class="machine-caveat">') == 1 and "machine-generated, not reviewed" not in html
+        assert "Until a person reviews" not in html
+    assert "no person has reviewed: <!--rc:descriptive-->descriptive reproducibility · <!--/rc:descriptive-->recreation." in html_a
+    assert "no person has reviewed: descriptive reproducibility · recreation." in html_b  # B's copy of A's check isn't marked
     stripped = report.strip_block(html_a, "descriptive", "Removed.")
     assert 'aria-label="Descriptive' not in stripped and stripped.count('<li class="check">') == 2
+    assert "no person has reviewed: recreation." in stripped
 
     arc = client.put(f"/v1/packages/{a.id}/archive", json={})
     assert arc.status_code == 201, arc.text

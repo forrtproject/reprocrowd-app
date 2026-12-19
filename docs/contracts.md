@@ -152,7 +152,7 @@ Badges have four levels: earned, partial, not earned and not assessed. The award
 - **Recreation**, from `comparison.json` without figures: every result matching earns it; at least half matching is partial; fewer is not earned; nothing to compare is not assessed. A result within a tolerance is not a match.
 - **Descriptive**, from a current `descriptive.json`: every reported analysis consistent, no unreported analysis or variant in the code, and complete coverage earn it; at least one consistent analysis is partial; none is not earned.
 
-A badge that rests on an AI model's unreviewed work is labelled "machine-generated, not reviewed". The computational badge carries the label while the report leads with the machine-generated verdict, and the summary then names the certified verdict in one caveat. The recreation and descriptive badges always carry it.
+The summary holds the report's one caveat about AI work, under the badges. It names the checks that rest on an AI model's work that no person has reviewed: the computational verdict while the report leads with the machine-generated verdict (`badges.Badge.machine`), and the recreation and the descriptive check always. A check it doesn't name gets no label either way. The caveat gives the machine-generated verdict's share of results that rest on the model's work and the certified verdict that stands until a person reviews that work. The badges carry no labels of their own, and the verdict section points to the caveat. This package's own descriptive check is named between `rc:descriptive` markers, so withdrawing the check takes it out of the caveat as well.
 
 ## Interpretive assessment (opt-in, advisory)
 
