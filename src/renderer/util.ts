@@ -1,6 +1,7 @@
 // Small DOM and formatting helpers shared by the views and dialogs.
 import { ApiError, isBackendDown, RESTRICTION_LABELS, type PilotRecord } from "./api";
 import type { ModelVetting, PackageTrack, PromptPreview } from "./types";
+import { reportProblem } from "./errors";
 
 export const $ = <T extends HTMLElement = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector<T>(sel)!;
 export const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -100,6 +101,9 @@ export const confirmDialog = async (title: string, messageHtml: string, ok = "OK
 export function showError(label: string, e: unknown) {
   if (isBackendDown(e)) return;
   const p = e instanceof ApiError ? e.problem : undefined;
+  // A failure inside the backend (an unexpected exception there) isn't something to read in a pop-up: the banner says
+  // that something went wrong and keeps the details, the log and a bug report one click away.
+  if (p && p.status >= 500 && (p.code === "internal_error" || p.code === "backend_error")) return reportProblem(label, e);
   const html = e instanceof ApiError ? e.html : undefined;
   const msg = (e as Error)?.message ?? String(e);
   const extra = p ? Object.entries(p).filter(([k]) => !["type", "title", "status", "detail", "code", "instance", "request_id"].includes(k)) : [];

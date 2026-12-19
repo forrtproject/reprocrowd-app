@@ -520,4 +520,24 @@ for (const sandbox of [true, false]) {
   assert.match(new URL(huge.url).searchParams.get('body'), /log line 499 /);
 }
 
-console.log('Activity log and problem reports passed.');
+// The problem banner's texts (src/renderer/errors.ts): one line for the banner, everything for the details.
+{
+  // one bundle, so the test's ApiError is the class errors.ts checks for
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join, resolve } = await import('node:path');
+  const entry = join(mkdtempSync(join(tmpdir(), 'rc-errors-')), 'entry.ts');
+  writeFileSync(entry, `export { summarise, describe } from ${JSON.stringify(resolve('src/renderer/errors.ts'))};\nexport { ApiError } from ${JSON.stringify(resolve('src/renderer/api.ts'))};\n`);
+  const { summarise, describe, ApiError } = await load(entry);
+  const validation = new ApiError('ValidationError: 60 validation errors for TargetsFile\nllm_runs.0.entries.0.base.quote\n  Extra inputs are not permitted',
+    { status: 500, code: 'internal_error', title: 'Internal error', request_id: 'r1', type: '/v1/problems/internal_error', instance: '/v1/packages/p/targets' });
+  assert.equal(summarise(validation), 'ValidationError: 60 validation errors for TargetsFile');
+  assert.equal(summarise(new Error('x'.repeat(300))).length, 158);
+  const d = describe('Loading step 2 (Targets)', validation);
+  assert.match(d, /^While: Loading step 2 \(Targets\)\nValidationError: 60 validation errors/);
+  assert.match(d, /Backend problem: internal_error \(HTTP 500\) · Internal error · request r1/);
+  assert.match(d, /Extra inputs are not permitted/);
+  assert.doesNotMatch(d, /\/v1\/problems/);
+  assert.match(describe('', new TypeError('boom')), /TypeError: boom/);
+}
+console.log('Activity log, problem reports and banner texts passed.');

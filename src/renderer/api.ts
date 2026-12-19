@@ -243,6 +243,10 @@ export const pkg = {
 export const host = {
   // library
   appInfo: () => call<{ version: string; platform: string; backend: BackendStatus }>("appInfo"),
+  logWindowError: (text: string) => call<void>("logWindowError", text),
+  activityLog: (lines = 200) => call<string>("activityLog", lines),
+  revealLog: () => call<void>("revealLog"),
+  reportIssue: (summary: string, details: string) => call<{ shortened: boolean }>("reportIssue", summary, details),
   checkForUpdates: () => call<UpdateStatus>("checkForUpdates"),
   updateInfo: () => call<UpdateInfo>("updateInfo"),
   downloadUpdate: () => call<UpdateStatus>("downloadUpdate"),
