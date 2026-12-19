@@ -28,6 +28,7 @@ WHY_NOT = {
     "not_computed_by_code": "Not computed by the authors' code",
     "bound_in_output": "The code prints an inequality (such as < .001), not a value",
     "insufficient_precision": "The code's output is too rounded to check",
+    "unresolved_outcome": "The code's output doesn't single out one of the claim's answers",
     "no_mapping": "Not located in the code's output",
     "unconfirmed_mapping": "Located in the output, awaiting a person's review",
     "figure_pending_visual": "Figure awaiting a person's visual comparison",

@@ -99,8 +99,10 @@ def test_options_are_edited_with_the_target(client, pkg_a):
 
 
 def predicate(tid, yes, no):
-    return mapping(tid, artifact_relpath="res.csv", kind="categorical_predicate", selector={
-        "conditions": [{"left": {"row": 1, "col": "aic1"}, "op": "<", "right": {"row": 1, "col": "aic2"}}], "when_true": yes, "when_false": no})
+    """Three answers, so each label the predicate gives has its own conditions (test_predicate_outcomes)."""
+    a, b = {"row": 1, "col": "aic1"}, {"row": 1, "col": "aic2"}
+    return mapping(tid, artifact_relpath="res.csv", kind="categorical_predicate", selector={"outcomes": [
+        {"label": yes, "conditions": [{"left": a, "op": "<", "right": b}]}, {"label": no, "conditions": [{"left": a, "op": ">", "right": b}]}]})
 
 
 def test_the_assistant_sees_sorted_options_and_must_use_them(confined, assist, pkg_a, tmp_path):

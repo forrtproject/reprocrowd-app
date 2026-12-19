@@ -460,14 +460,29 @@ def _compound_table(data: bytes, selector: TableCellsSelector | CategoricalPredi
 
     operands: list[tuple[str, str]] = []
     matches: list[bool | None] = []
-    for condition in selector.conditions:
+    for condition in selector.all_conditions:
         left, right = operand(condition.left), operand(condition.right)
         matches.append(_decide(condition.op, left, right))
         operands.append((left.text, right.text))
     if None in matches:
         undecided = ", ".join(str(i + 1) for i, m in enumerate(matches) if m is None)
         raise _ExtractionError("insufficient_precision", f"The printed precision of a console operand can't decide condition {undecided}.")
-    return {"value": selector.when_true if all(matches) else selector.when_false, "operand_values": operands}
+    if selector.outcomes is None:
+        return {"value": selector.when_true if all(matches) else selector.when_false, "operand_values": operands}
+    # each outcome must be established by its own conditions: a label is given only when exactly one outcome holds
+    held, start = [], 0
+    for outcome in selector.outcomes:
+        if all(matches[start:start + len(outcome.conditions)]):
+            held.append(outcome.label)
+        start += len(outcome.conditions)
+    shown = "; ".join(f"{left} vs {right}" for left, right in operands)
+    if not held:
+        raise _ExtractionError("unresolved_outcome", "No outcome's conditions all hold, so the output establishes none of the mapped "
+                               f"answers ({', '.join(repr(o.label) for o in selector.outcomes)}). Operands: {shown}.")
+    if len(held) > 1:
+        raise _ExtractionError("unresolved_outcome", f"The conditions of {' and '.join(repr(x) for x in held)} all hold, so the "
+                               f"mapping can't tell those answers apart. Operands: {shown}.")
+    return {"value": held[0], "operand_values": operands}
 
 
 def _json_object(pairs: list[tuple]) -> dict:

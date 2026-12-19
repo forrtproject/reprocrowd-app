@@ -18,7 +18,8 @@ from .schemas.curation import answer_key
 from .schemas.exports import ResultsSchema
 from .schemas.jobs import DeterminismCheck, DeterminismDiff
 from .schemas.manifest import Manifest, OtherMeta, Resource
-from .schemas.original_code import Blocker, EntrypointSpec, ExtractionMapping, OriginalCodeSpec, SourceBundle, TableCellsSelector, safe_relative
+from .schemas.original_code import (Blocker, CategoricalPredicateSelector, EntrypointSpec, ExtractionMapping, OriginalCodeSpec, SourceBundle,
+                                    TableCellsSelector, safe_relative)
 
 FILE = "original_code.json"
 RESOURCE = "original-code"
@@ -275,13 +276,20 @@ def target_options(pkg: Package, frozen: ResultsSchema | None) -> dict[str, list
 
 
 def option_errors(x: ExtractionMapping, options: list[str] | None) -> list[str]:
-    """A categorical predicate's labels that aren't among its target's answers."""
+    """A categorical predicate that can give an answer its output doesn't establish: a label that isn't among its target's
+    answers, or a ``when_false`` that stands for several of them (a two-label predicate for a target with three or more)."""
     if not options or x.kind != "categorical_predicate":
         return []
+    selector = CategoricalPredicateSelector.model_validate(x.selector)
     keys = {answer_key(o) for o in options}
-    bad = [label for label in (x.selector.get("when_true"), x.selector.get("when_false")) if answer_key(label) not in keys]
-    return [f"mapping {x.target_id}: {', '.join(repr(b) for b in bad)} isn't one of the target's answers "
-            f"({' | '.join(sorted(options, key=answer_key))})"] if bad else []
+    listed = " | ".join(sorted(options, key=answer_key))
+    bad = [label for label in selector.labels if answer_key(label) not in keys]
+    errors = [f"mapping {x.target_id}: {', '.join(repr(b) for b in bad)} isn't one of the target's answers ({listed})"] if bad else []
+    if selector.outcomes is None and len(options) != 2:
+        errors.append(f"mapping {x.target_id}: when_true and when_false can only decide between two answers, and the target has "
+                      f"{len(options)} ({listed}): when_false would give {selector.when_false!r} whenever the conditions fail, which "
+                      "doesn't establish it. Give each answer the output can establish its own conditions under outcomes")
+    return errors
 
 
 def label_errors(spec: OriginalCodeSpec, options: dict[str, list[str]], before: OriginalCodeSpec | None = None) -> list[str]:
