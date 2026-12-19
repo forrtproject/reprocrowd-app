@@ -107,7 +107,7 @@ async function rememberIdentity(pid: number, port: number, kind: string) {
 
 /** A backend a previous run left behind (the app was killed): stop it, only if it is provably that process — the same
  * pid, start time and `reprocrowd serve --port` command line recorded when it started. Where that can't be checked
- * (macOS, or no record), nothing is touched; if the check itself fails, the record is kept for the next start. Returns
+ * (macOS, or no record), or if the check itself fails, nothing is touched; the record stays until this start replaces it. Returns
  * what was done, for the log. The bundled backend alone is ended (its Job Object ends the jobs it started); a wrapper
  * (development `uv run`, a custom command) with what it started. */
 async function stopStale(): Promise<string | undefined> {
@@ -142,7 +142,10 @@ async function stopStale(): Promise<string | undefined> {
     forget();
     return same ? `(stopped a backend left over from an earlier run, pid ${pid})` : undefined;
   } catch {
-    return undefined; // couldn't tell now: keep the record and try at the next start
+    // Couldn't tell now: that process is left alone, and the record stays. Once this start writes its own backend's record
+    // the old one is gone; if this start fails before that, the next start checks it again and stops the process only if
+    // it then proves to be that backend (never a wrong process; see the contracts).
+    return undefined;
   }
 }
 

@@ -228,3 +228,22 @@ def test_an_abruptly_ended_service_takes_its_children_along(tmp_path):
         grandchild = _grandchild(pidfile)
         proc.kill()
     assert _gone(grandchild)
+
+
+def test_a_job_probe_returns_when_its_program_exits(package, tmp_path):
+    """JobContext.run (Track A's runtime probes): a grandchild holding the pipes no longer keeps the probe waiting for its
+    timeout; the output comes back and the grandchild ends with the probe's Job Object."""
+    argv, pidfile = _leader(tmp_path, "exit")
+    seen = {}
+
+    def worker(ctx):
+        t0 = time.monotonic()
+        result = ctx.run(argv, timeout=60)
+        seen.update(seconds=time.monotonic() - t0, out=result.stdout, code=result.returncode)
+        return "succeeded", 0
+
+    job = jobs.start_custom(package, jid=jobs.new_id(package), type="run", argv=argv, stdin="", timeout_s=120,
+                            events_format="text", profile=None, request={}, worker=worker, finish=lambda job: None)
+    assert jobs.wait(package, job.id, 90).status == "succeeded"
+    assert seen["code"] == 0 and b"leader started" in seen["out"] and seen["seconds"] < 30, seen
+    assert _gone(_grandchild(pidfile))

@@ -640,6 +640,7 @@ def contain_service() -> bool:
             _service_job = job
             return True
         if job is not None:
+            log.warning("AssignProcessToJobObject for the service failed (Windows error %s)", w.ctypes.get_last_error())
             w.k.CloseHandle(job)
     except Exception:  # the service still starts; every child it launches is contained on its own or refused
         log.exception("could not set up the service's Job Object")
