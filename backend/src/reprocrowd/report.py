@@ -917,7 +917,8 @@ def recorded_comparison(pkg: Package) -> Comparison:
             spec = original_code.load_spec(pkg)
         except ValueError as error:
             raise conflict("package_invalid", f"{original_code.FILE} can't be read: {error}") from error
-        if any(r.target in original_code.unsupported_predicates(spec, frozen_targets(pkg)) and r.status != "missing" for r in saved.rows):
+        unsupported = original_code.unsupported_predicates(spec, frozen_targets(pkg))
+        if any(r.target in unsupported and r.status != "missing" for r in saved.rows):
             # recorded before such predicates were refused: it compares the answer one named
             raise conflict("report_stale", "the recorded comparison counts a result of a predicate that can give an answer its output "
                            "doesn't establish; regenerate the report and archive")
