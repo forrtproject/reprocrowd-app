@@ -222,7 +222,7 @@ export class CurationStep implements Step {
         <div class="seg" id="rp-view"><button data-view="reader" class="${view === "reader" ? "on" : ""}" title="The paper, with each ${NOUN[this.kind]} next to its passage">Reader</button><button data-view="table" class="${view === "table" ? "on" : ""}" title="All fields, grouped by LLM run">Table</button></div>
         <span class="spacer"></span>
         <button id="rp-add">+ Add ${NOUN[this.kind]}…</button>
-        <button id="rp-llm" class="primary" ${generating || !sources.length ? "disabled" : ""}>${generating ? "Generating…" : "Generate with LLM…"}</button></div>
+        <button id="rp-llm" class="primary llm-action" ${generating ? `aria-busy="true"` : ""} ${generating || !sources.length ? "disabled" : ""}>${generating ? "Generating…" : "Generate with LLM…"}</button></div>
       <p class="hint">${isT ? "The reported results to check against the paper." : this.w.originalCode ? "Not used by the original-code verdict: the authors' scripts are configured in step 4 and run in step 6." : "Analysis steps from the paper, linked to inputs (step 1) and targets (step 2). Load and results-writing steps are added automatically when you create the master script."}
         ${view === "reader" ? `Each ${NOUN[this.kind]} sits next to the passage it comes from. Click sentences, figures or tables to mark them, then add a ${NOUN[this.kind]} or let the LLM read just those. Click a card, or step through them with Prev/Next or the j and k keys, to line it up with its passage.` : "Rows from an LLM run are grouped under it."} Your changes to LLM entries are stored on top of the LLM's version and can be restored. Unticked ${NOUN[this.kind]}s are not used.</p>
       <datalist id="rp-input-names">${this.inputs.map((i) => `<option value="${esc(i.name)}">${esc(i.path)}</option>`).join("")}</datalist>
@@ -307,7 +307,7 @@ export class CurationStep implements Step {
       onMark: () => {},
       barHtml: (n) => `<span><b>${n}</b> marked</span><span class="spacer"></span>
         <button data-act="add" class="primary">+ Add ${noun} from the marked text…</button>
-        <button data-act="generate" ${this.w.running.has(`llm-${this.kind}`) ? "disabled" : ""}>Generate ${noun}s from the marked text…</button>
+        <button data-act="generate" class="llm-action" ${this.w.running.has(`llm-${this.kind}`) ? `disabled aria-busy="true"` : ""}>${this.w.running.has(`llm-${this.kind}`) ? "Generating…" : `Generate ${noun}s from the marked text…`}</button>
         <button data-act="clear">Clear marks</button>`,
       onBar: (act) => {
         if (act === "clear") {
@@ -457,6 +457,7 @@ export class CurationStep implements Step {
         await pkg.patch(`${P}/${encodeURIComponent(id)}`, patch);
         await this.refresh();
         // Redraw only for changes that alter the row's layout; otherwise keep focus on the next field.
+        if (el.dataset.act === "toggle") void this.w.refreshStates(); // the route counts the items in use
         if (el.dataset.act === "toggle" || el.dataset.f === "type") return this.w.draw();
         const now = this.find(id);
         if (now) {
@@ -624,7 +625,7 @@ export class CurationStep implements Step {
         <label>Extra instructions <textarea name="instructions" rows="4" placeholder="optional, e.g. only the main analyses"></textarea></label>
         <p class="hint">The selected provider receives the prompt, including paper text and source IDs. Check <b>Show prompt</b> before sending. You can review the prompt and answer later in Call details.</p>
       </section></div>
-      <menu><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Generate</button></menu></form>`);
+      <menu><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary llm-action">Generate</button></menu></form>`);
     const form = dlg.querySelector("form")!;
     const profileSel = form.querySelector<HTMLSelectElement>("[name=profile]")!;
     const modelRow = form.querySelector<HTMLElement>(".model-row")!;
