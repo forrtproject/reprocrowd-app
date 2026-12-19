@@ -90,3 +90,43 @@ def test_a_lock_folder_that_cant_be_written_keeps_out_only_threads(tmp_path, mon
     with Package("-", root).locked():
         pass
     assert "can't be locked against other processes" in caplog.text
+
+
+def test_a_relative_lock_folder_is_made_absolute(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("REPROCROWD_LOCK_DIR", "locks")
+    assert locks.lock_dir() == tmp_path / "locks"
+
+
+def test_only_the_holding_thread_can_release(tmp_path):
+    root = tmp_path / "pkg"
+    root.mkdir()
+    lock = Package("-", root)._lock
+    errors = []
+
+    def other():
+        try:
+            lock.release()
+        except RuntimeError as e:
+            errors.append(e)
+
+    with lock:
+        t = threading.Thread(target=other)
+        t.start()
+        t.join(10)
+        assert errors and lock.acquire(blocking=False)  # still held here, so reentrant
+        lock.release()
+        assert _holder_waits(root)  # and still held against other processes
+
+
+HOLD_NB = """
+import sys
+from pathlib import Path
+from reprocrowd.package import Package
+print("free" if Package("-", Path(sys.argv[1]))._lock.acquire(blocking=False) else "held")
+"""
+
+
+def _holder_waits(root: Path) -> bool:
+    out = subprocess.run([sys.executable, "-c", HOLD_NB, str(root)], capture_output=True, text=True, timeout=30, env=os.environ.copy())
+    return out.stdout.strip() == "held"

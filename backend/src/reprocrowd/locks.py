@@ -33,7 +33,9 @@ DEFAULT_LOCK_DIR = "~/.local/share/reprocrowd/locks"
 
 
 def lock_dir() -> Path:
-    return Path(os.environ.get("REPROCROWD_LOCK_DIR") or DEFAULT_LOCK_DIR).expanduser()
+    # Absolute: a relative override would name another folder in a process started elsewhere (the service, rc, a script).
+    return Path(os.path.abspath(Path(os.environ.get("REPROCROWD_LOCK_DIR") or DEFAULT_LOCK_DIR).expanduser()))
+
 
 #: OS locks are per open file, so one process must not lock the same file twice: one FileLock per path.
 _locks: dict[str, FileLock] = {}
@@ -68,6 +70,7 @@ class FileLock:
         self.path = path
         self._rlock = threading.RLock()
         self._depth = 0  # changed only by the thread holding _rlock
+        self._owner: int | None = None  # that thread
         self._fd: int | None = None
 
     def acquire(self, blocking: bool = True) -> bool:
@@ -81,6 +84,7 @@ class FileLock:
                     self._rlock.release()
                     return False
                 self._fd = fd
+                self._owner = threading.get_ident()
             self._depth += 1
         except BaseException:
             self._rlock.release()
@@ -88,11 +92,16 @@ class FileLock:
         return True
 
     def release(self) -> None:
+        # Checked first: a release from another thread must not drop the file lock its holder still relies on.
+        if self._owner != threading.get_ident():
+            raise RuntimeError("cannot release un-acquired lock")
         try:
             self._depth -= 1
-            if self._depth == 0 and self._fd is not None:
-                fd, self._fd = self._fd, None
-                _release(fd)
+            if self._depth == 0:
+                self._owner = None
+                if self._fd is not None:
+                    fd, self._fd = self._fd, None
+                    _release(fd)
         finally:
             self._rlock.release()
 
