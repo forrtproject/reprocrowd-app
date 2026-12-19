@@ -20,7 +20,7 @@ from pydantic import BaseModel
 
 from .config import settings
 from .errors import ApiError, conflict, not_found
-from .locks import FileLock, file_lock, package_lock
+from .locks import FileLock, file_lock, held_elsewhere, job_slot, package_lock
 from .schemas import SCHEMAS, json_schema_text, schema_path
 from .schemas.common import Identifier, now
 from .schemas.curation import ActionsFile, TargetsFile
@@ -89,7 +89,15 @@ class Package:
         except FileNotFoundError:
             raise ApiError(410, "package_missing", f"{self.root / MANIFEST} no longer exists")
 
+    def _ensure_no_job_elsewhere(self) -> None:
+        """While another process runs a job here, only it changes the manifest: an original-code run's check takes any
+        change it didn't make itself for the agent's (and puts it aside)."""
+        if held_elsewhere(job_slot(self.root)):
+            raise conflict("job_running", "a job is running in this package in another process; until it ends, only that "
+                           "process changes the package", {"elsewhere": True})
+
     def save(self, m: Manifest) -> None:
+        self._ensure_no_job_elsewhere()
         data = dump_json(m)
         atomic_write(self.root / MANIFEST, data)
         _saved[str(self.root)] = data
@@ -106,6 +114,7 @@ class Package:
     @contextmanager
     def edit(self) -> Iterator[Manifest]:
         with self._lock:
+            self._ensure_no_job_elsewhere()  # before the block changes anything
             m = self.load()
             yield m
             self.save(Manifest.model_validate(m.model_dump()))  # re-validate before writing

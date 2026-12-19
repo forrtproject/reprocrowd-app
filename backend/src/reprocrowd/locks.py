@@ -68,14 +68,19 @@ def job_slot(root: Path) -> Path:
     return lock_dir() / f"{_package_name(root)}.job.lock"
 
 
+_held_here: set[str] = set()  # the paths of the Held locks this process has
+
+
 class Held:
     """A lock this process holds on a file, released by any of its threads (a job is started by one and ended by another)."""
 
-    def __init__(self, fd: int | None):
-        self._fd = fd
+    def __init__(self, path: Path, fd: int | None):
+        self._path, self._fd = path, fd
+        _held_here.add(str(path))
 
     def release(self) -> None:
         fd, self._fd = self._fd, None
+        _held_here.discard(str(self._path))
         if fd is not None:
             _release(fd)
 
@@ -86,10 +91,15 @@ def hold(path: Path, tries: int = 5) -> Held | None:
     for attempt in range(tries):
         fd = _acquire(path, blocking=False)
         if fd is not _BUSY:
-            return Held(fd)
+            return Held(path, fd)
         if attempt < tries - 1:
             time.sleep(0.01)
     return None
+
+
+def held_elsewhere(path: Path) -> bool:
+    """Whether another process holds the lock on ``path`` (never when this process holds it through ``hold``)."""
+    return str(path) not in _held_here and bool(probe(path))
 
 
 def probe(path: Path) -> bool | None:

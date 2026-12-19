@@ -83,3 +83,20 @@ def test_starting_a_job_closes_the_records_ended_processes_left_running(client, 
     jobs.wait(package, _start_here(package).id)
     # Read from disk, not through load(): the start itself closed it, so another process never takes it for the new job's.
     assert json.loads((root / "jobs" / "job-old-1.json").read_text())["status"] == "interrupted"
+
+
+def test_while_another_process_runs_a_job_only_it_changes_the_manifest(client, pkg):
+    """An original-code run's check takes a manifest change it didn't make for the agent's, so other processes are refused."""
+    package = Registry().get(pkg)
+    other, jid = _owner(pkg)
+    try:
+        with pytest.raises(ApiError) as e:
+            with package.edit():
+                raise AssertionError("the block must not run")
+        assert e.value.code == "job_running" and e.value.details == {"elsewhere": True}
+        with pytest.raises(ApiError):
+            package.save(package.load())
+    finally:
+        other.communicate("\n", timeout=30)
+    with package.edit():  # the job ended
+        pass
