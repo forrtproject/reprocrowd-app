@@ -11,6 +11,7 @@ This is not isolation: without an OS sandbox the child can still read any file t
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import os
@@ -135,7 +136,10 @@ def prepare(pkg: Package, hidden: Iterable[Path], allowed: Iterable[Path], *, sk
     stage = Stage(Path(tempfile.mkdtemp(prefix=PREFIX)).resolve())
     try:
         _outside_projects(stage.root, pkg)
-        with pkg.locked():
+        _owner(stage.root).write_text(str(os.getpid()), encoding="utf-8")  # beside the folder: the step can't change it
+        # A step that brings nothing back (a model call) copies without the package lock: a moment's inconsistency costs
+        # nothing, and other package operations needn't wait for the copy.
+        with pkg.locked() if track else contextlib.nullcontext():
             for folder, dirs, names in os.walk(root_dir, followlinks=False):
                 base = Path(folder)
                 kept = []
@@ -202,7 +206,7 @@ def rebase(stage: Stage, pkg: Package, prefix: str) -> None:
     for k in [k for k in stage.staged if k.startswith(start)]:
         del stage.staged[k]
         stage.sizes.pop(k, None)
-    if (root_dir / prefix).is_dir() and _plain_path(root_dir / prefix, root_dir):
+    if _plain_path(root_dir / prefix, root_dir, folder=True):
         _record_skipped(stage, root_dir, root_dir / prefix)
 
 
@@ -323,8 +327,30 @@ def copy_back(stage: Stage, pkg: Package, may_change: Callable[[str], bool], *, 
                         break
             if problems:
                 raise StagingRefused(problems)
-            for tmp, target in temps:
-                os.replace(tmp, target)
+            done: list[tuple[Path, Path | None]] = []  # target, and where its earlier version waits
+            try:
+                for tmp, target in temps:
+                    backup = None
+                    if target.exists():
+                        fd, name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.old.")
+                        os.close(fd)
+                        backup = Path(name)
+                        os.replace(target, backup)
+                    done.append((target, backup))
+                    os.replace(tmp, target)
+            except OSError:
+                for target, backup in reversed(done):  # put every replaced file back as it was
+                    try:
+                        if backup is not None:
+                            os.replace(backup, target)
+                        else:
+                            target.unlink(missing_ok=True)
+                    except OSError:
+                        log.exception("could not restore %s", target)
+                raise
+            for _, backup in done:
+                if backup is not None:
+                    backup.unlink(missing_ok=True)
             temps.clear()
         except OSError as e:
             raise StagingRefused([*problems, f"copying into the project failed: {e}"]) from e
@@ -337,24 +363,55 @@ def copy_back(stage: Stage, pkg: Package, may_change: Callable[[str], bool], *, 
     return [rel for rel, _, _, _ in changed]
 
 
-def _writable(func, path, *_):
-    """A read-only file (Windows) or folder can't be removed: make it and its folder writable, never through a link, and
-    try again."""
-    try:
-        for p in (os.path.dirname(path), path):
-            if p and not os.path.islink(p):
-                os.chmod(p, stat.S_IRWXU)
-        func(path)
-    except OSError:
-        pass
-
-
 def remove(root: Path) -> None:
-    """Remove a staged folder or part of it, read-only files included."""
-    shutil.rmtree(root, onexc=_writable)
+    """Remove a staged folder or part of it, read-only files and folders included. Permissions change only inside root,
+    never through a link or junction."""
+    inside = os.path.normcase(str(root))
+
+    def writable(func, path, *_):
+        try:
+            for p in (os.path.dirname(path), path):
+                q = os.path.normcase(str(p))
+                if (q == inside or q.startswith(inside + os.sep)) and not _is_link(Path(p), os.lstat(p)):
+                    os.chmod(p, stat.S_IRWXU)
+            func(path)
+        except OSError:
+            pass
+
+    for _ in range(2):  # a folder made readable on the first pass is emptied on the second
+        if not os.path.lexists(root):
+            return
+        shutil.rmtree(root, onexc=writable)
 
 
 _remove = remove
+
+
+def _owner(root: Path) -> Path:
+    return root.with_name(root.name + ".owner")
+
+
+def _alive(pid: int) -> bool:
+    if pid == os.getpid():
+        return True
+    if os.name == "nt":
+        from .sandbox import _win32
+
+        w = _win32()
+        handle = w.k.OpenProcess(0x1000 | 0x00100000, False, pid)  # query, synchronize
+        if not handle:
+            return False
+        try:
+            return w.k.WaitForSingleObject(handle, 0) == 0x102  # still running
+        finally:
+            w.k.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
 
 
 def cleanup(stage: Stage) -> None:
@@ -366,18 +423,29 @@ def cleanup(stage: Stage) -> None:
         except OSError:
             pass
         if not stage.root.exists():
+            _owner(stage.root).unlink(missing_ok=True)
             return
         time.sleep(0.25)
     log.warning("could not remove the staged workspace %s", stage.root)
 
 
 def sweep(older_than_s: float = 24 * 3600) -> None:
-    """At service start: remove staged workspaces a stopped service left behind."""
+    """At service start: remove staged workspaces a stopped or crashed service left behind: those whose service is gone,
+    and any older than a day (a recycled process id, or no owner record)."""
     now = time.time()
     for p in Path(tempfile.gettempdir()).glob(f"{PREFIX}*"):
+        if p.name.endswith(".owner"):
+            continue
         try:
             st = p.lstat()
-            if stat.S_ISDIR(st.st_mode) and not _is_link(p, st) and now - st.st_mtime > older_than_s:
+            if not stat.S_ISDIR(st.st_mode) or _is_link(p, st):
+                continue
+            try:
+                owner = int(_owner(p).read_text(encoding="utf-8").strip())
+            except (OSError, ValueError):
+                owner = None
+            if now - st.st_mtime > older_than_s or (owner is not None and not _alive(owner)):
                 _remove(p)
+                _owner(p).unlink(missing_ok=True)
         except OSError:
             pass

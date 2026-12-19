@@ -136,7 +136,7 @@ def start(pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str,
           exec_argv: list[str] | None = None, cleanup: Callable[[], None] | None = None, cwd: Path | None = None) -> Job:
     """merge_stderr: write stderr into stdout too (pipeline runs: errors belong in the log, in order).
     env: extra environment variables. runs > 1 repeats the command sequentially (stopping if an earlier run fails),
-    calling ``between_runs`` before each repeat. ``exec_argv`` overrides the OS command spawned while keeping
+    calling ``between_runs`` before each repeat; if it returns False, the remaining runs are skipped and the job fails. ``exec_argv`` overrides the OS command spawned while keeping
     ``job.argv`` as the logical command; ``cleanup`` always runs when the job ends or fails to start. ``cwd``: where the
     command starts (a staged Track B workspace); default the package folder. Logs stay in the package's jobs/ either way."""
     # Analysis scripts get the scripts' allowlist; agents their CLI's, plus the profile's env_pass (#91).
@@ -152,12 +152,6 @@ def start(pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str,
     (folder / "stdin.txt").write_text(stdin, encoding="utf-8")
     job = Job(id=jid, type=type, status="running", profile=profile, argv=argv, request=request, created_at=datetime.now(timezone.utc),  # full precision: orders jobs
               stdout=f"jobs/{jid}/stdout.log", stderr=f"jobs/{jid}/stderr.log", events_format=events_format)
-    with _guard:
-        busy = any(k.startswith(f"{pkg.root}::") for k in _procs)
-    if busy:  # cleaned up outside the guard: removing a staged copy can take seconds on Windows
-        if cleanup is not None:
-            cleanup()
-        raise conflict("job_running", "another job is running in this package")
     failure: Exception | None = None
     with _guard:  # cleanup (a staged copy can take seconds to remove on Windows) happens after the guard is released
         if any(k.startswith(f"{pkg.root}::") for k in _procs):

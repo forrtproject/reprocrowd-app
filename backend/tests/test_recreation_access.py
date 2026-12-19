@@ -157,7 +157,8 @@ def test_without_a_sandbox_a_mixed_project_runs_staged(client, pkg, tmp_path, mo
     r = client.post(url + "/jobs", json={"type": "codegen", "allow_exec": True, "profile": "ok"})
     assert r.status_code == 202, r.text
     assert r.json()["request"]["code_context"] == "staged"
-    wait(client, pkg, r.json()["id"])
+    job = wait(client, pkg, r.json()["id"])
+    assert job["status"] == "succeeded", job
     assert staged_dirs() == []
 
 
@@ -206,7 +207,8 @@ def test_registered_author_package_no_longer_blocks_an_unconfined_agent(client, 
     unconfined(monkeypatch)
     r = client.post(url + "/jobs", json={"type": "codegen", "profile": "ok"})
     assert r.status_code == 202 and r.json()["request"]["code_context"] == "staged", r.text
-    wait(client, pkg, r.json()["id"])
+    job = wait(client, pkg, r.json()["id"])
+    assert job["status"] == "succeeded", job
 
 
 def test_bundled_example_contains_only_independent_inputs(client, tmp_path):

@@ -7,7 +7,7 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
-from reprocrowd import cli, papers, recreation, sandbox
+from reprocrowd import cli, papers, recreation, sandbox, staging
 from reprocrowd.errors import ApiError
 from reprocrowd.package import Registry
 from test_automation import FIXTURES, client, new_package, original, post, sandboxed, settle  # noqa: F401 (fixtures)
@@ -226,7 +226,7 @@ def test_track_b_in_a_paper_runs_staged_without_the_os_sandbox(client, tmp_path,
     monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "test"))
     post(client, url, action="start", allow_execution=True)
     s = settle(client, url)
-    assert (s.get("problem") or {}).get("code") != "isolation_unavailable", s
+    assert s["status"] == "completed", s
 
 
 # ---------- rc paper ----------
@@ -290,7 +290,15 @@ def test_track_b_never_sees_the_other_folder_of_its_paper_registered_or_not(clie
     assert recreation._paper_siblings(pkg_b.root.resolve()) == [Path(a["path"])]
     monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "test"))
     staged = recreation.access(pkg_b)  # a staged copy holds the recreation folder alone, never its paper's other folder
-    assert staged.backend == "staged" and not Path(a["path"]).resolve().is_relative_to(pkg_b.root.resolve())
+    assert staged.backend == "staged"
+    (Path(a["path"]) / "author.R").write_text("original analysis")
+    stage = staging.prepare(pkg_b, staged.hidden, staged.allowed)
+    try:
+        copied = {p.name for p in stage.root.rglob("*")}
+        assert "author.R" not in copied and not any(p.is_relative_to(Path(a["path"]).resolve()) for p in stage.root.rglob("*"))
+        assert not stage.root.is_relative_to(Path(paper["path"]).resolve())
+    finally:
+        staging.cleanup(stage)
     monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("linux", "linux_bwrap", True, True, "test"))
     monkeypatch.setattr(recreation.shutil, "which", lambda name: "/usr/bin/" + name)
     assert Path(a["path"]) in recreation.access(pkg_b).hidden

@@ -134,25 +134,26 @@ def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, templ
         schema: str | None = None, model: str | None = None, cwd: Path | None = None, cancel: Event | None = None) -> LlmCall:
     """``cwd``: where the CLI starts; default the package folder, or, where no OS sandbox can mask a Track B project, a
     staged copy of its permitted files and selected inputs (removed afterwards; nothing is copied back)."""
-    if cwd is None:
-        boundary = recreation.access(pkg)
-        if boundary.backend == "staged":
-            command(profile_name, read_files=read_files, schema=schema, model=model)  # an unusable profile fails before staging
-            stage = staging.prepare(pkg, boundary.hidden, boundary.allowed, track=False)  # nothing comes back: no hashes
-            try:
-                return _run(pkg, task, prompt, profile_name=profile_name, template=template, instructions=instructions,
-                            read_files=read_files, schema=schema, model=model, cwd=stage.root, cancel=cancel, workspace="staged")
-            finally:
-                staging.cleanup(stage)
+    boundary = recreation.access(pkg)  # once: the staging decision and the enforced boundary are the same
+    if cwd is None and boundary.backend == "staged":
+        _, _, argv, _ = command(profile_name, read_files=read_files, schema=schema, model=model)
+        boundary.require_login(argv)  # an unusable profile fails before anything is copied
+        stage = staging.prepare(pkg, boundary.hidden, boundary.allowed, track=False)  # nothing comes back: no hashes
+        try:
+            return _run(pkg, task, prompt, profile_name=profile_name, template=template, instructions=instructions,
+                        read_files=read_files, schema=schema, model=model, cwd=stage.root, cancel=cancel, workspace="staged",
+                        boundary=boundary)
+        finally:
+            staging.cleanup(stage)
     return _run(pkg, task, prompt, profile_name=profile_name, template=template, instructions=instructions, read_files=read_files,
-                schema=schema, model=model, cwd=cwd, cancel=cancel)
+                schema=schema, model=model, cwd=cwd, cancel=cancel, boundary=boundary)
 
 
 def _run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, template: str, instructions: str, read_files: bool,
-         schema: str | None, model: str | None, cwd: Path | None, cancel: Event | None, workspace: str | None = None) -> LlmCall:
+         schema: str | None, model: str | None, cwd: Path | None, cancel: Event | None, workspace: str | None = None,
+         boundary: recreation.Access) -> LlmCall:
     name, p, argv, structured = command(profile_name, read_files=read_files, schema=schema, model=model)
     requested_model = resolve_model(name, p, model)
-    boundary = recreation.access(pkg)
     boundary.require_login(argv)
     call_id, folder = _new_call_folder(pkg, task)
     (folder / "prompt.txt").write_text(prompt, encoding="utf-8")

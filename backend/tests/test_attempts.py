@@ -211,6 +211,8 @@ def test_a_staged_first_attempt_holds_the_blinded_files_and_not_the_originals(cl
     from reprocrowd import sandbox
 
     monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "test"))
+    stages = lambda: set(Path(__import__("tempfile").gettempdir()).glob("reprocrowd-stage-*"))  # noqa: E731
+    before = stages()
     root = first_attempt(client, pkg)
     probe = json.loads((root / "probe.json").read_text())  # what the agent could read, copied back from its staged copy
     assert probe["jobs/blind/targets.json"] and not probe["results_schema.json"] and not probe["targets.json"]
@@ -224,7 +226,7 @@ def test_a_staged_first_attempt_holds_the_blinded_files_and_not_the_originals(cl
     assert c["summary"] == {"match": 3, "missing": 1}
     first = attempts(client, pkg)["record"]["attempts"][0]
     assert first["frozen"] and first["outcome"]["reason"] == "comparison_revealed"
-    assert not list(Path(__import__("tempfile").gettempdir()).glob("reprocrowd-stage-*"))
+    assert stages() - before == set()  # every staged copy this test made was removed
 
 
 def test_code_written_without_the_agent_is_not_recorded_as_blinded(client, pkg):

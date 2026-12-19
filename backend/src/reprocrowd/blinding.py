@@ -6,7 +6,7 @@ The coding agent of the first attempt may run and debug its code, but never sees
   text labels), the analysis plan, and the article's text without the sections that report results and without the passages
   the targets cite. Expected values left elsewhere in that text are replaced by ``[withheld]``.
 - The OS file mask (macOS sandbox-exec, Linux bubblewrap) hides the files that hold the expected values: targets,
-  extractions, full texts, metadata, comparison, report, evidence and this record. Without a mask (Windows) the agent works
+  extractions, full texts, metadata, comparison, report, evidence and this record. Without a mask (Windows, or no working OS sandbox) the agent works
   in a staged copy that leaves them out (staging.py), but could still open the originals, so the attempt is never called
   blinded.
 - The prompt and every readable text file are searched for the withheld values; the record lists what was found.

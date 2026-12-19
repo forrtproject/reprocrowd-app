@@ -4,6 +4,7 @@ import sys
 import time
 
 import pytest
+from pathlib import Path
 
 from reprocrowd import staging
 from reprocrowd.config import AgentProfile, settings
@@ -132,13 +133,47 @@ def test_a_cancelled_staged_job_copies_nothing_and_cleans_up(client, pkg, monkey
     assert staged_dirs() == []
 
 
-def test_sweep_removes_only_old_leftovers(tmp_path, monkeypatch):
+def test_sweep_removes_old_leftovers_and_those_of_a_stopped_service(tmp_path, monkeypatch):
     monkeypatch.setattr(staging.tempfile, "gettempdir", lambda: str(tmp_path))
-    old, new = tmp_path / f"{staging.PREFIX}old", tmp_path / f"{staging.PREFIX}new"
-    old.mkdir(), new.mkdir()
+    old, new, orphan, mine = (tmp_path / f"{staging.PREFIX}{n}" for n in ("old", "new", "orphan", "mine"))
+    for d in (old, new, orphan, mine):
+        d.mkdir()
     os.utime(old, (time.time() - 2 * 86400,) * 2)
+    monkeypatch.setattr(staging, "_alive", lambda pid: pid == os.getpid())
+    staging._owner(orphan).write_text("999999")       # its service is gone
+    staging._owner(mine).write_text(str(os.getpid()))  # still running
     staging.sweep()
-    assert not old.exists() and new.exists()
+    assert not old.exists() and not orphan.exists() and not staging._owner(orphan).exists()
+    assert new.exists() and mine.exists()
+
+
+def test_a_failed_replace_puts_every_earlier_file_back(client, pkg, monkeypatch):
+    package = _package(client, pkg)
+    root = package.root.resolve()
+    (root / "a.R").write_text("a before")
+    (root / "b.R").write_text("b before")
+    stage = staging.prepare(package, [root / "inputs"], [])
+    try:
+        (stage.root / "a.R").write_text("a after")
+        (stage.root / "b.R").write_text("b after")
+        (stage.root / "c.R").write_text("new")
+        real, calls = os.replace, []
+
+        def flaky(src, dst):  # the third new file to go in fails, after two were replaced
+            if ".old." not in Path(dst).name and ".old." not in Path(src).name:
+                calls.append(dst)
+                if len(calls) == 3:
+                    raise OSError("disk full")
+            return real(src, dst)
+
+        monkeypatch.setattr(staging.os, "replace", flaky)
+        with pytest.raises(staging.StagingRefused, match="disk full"):
+            staging.copy_back(stage, package, lambda rel: True)
+        monkeypatch.setattr(staging.os, "replace", real)
+        assert (root / "a.R").read_text() == "a before" and (root / "b.R").read_text() == "b before"
+        assert len(calls) == 3 and not (root / "c.R").exists() and not [p for p in root.iterdir() if ".old." in p.name or p.name.startswith(".a.R")]
+    finally:
+        staging.cleanup(stage)
 
 
 def test_a_second_run_replaces_its_own_outputs_and_scratch_files_stay_behind(client, pkg, monkeypatch):

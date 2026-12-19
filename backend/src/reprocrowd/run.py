@@ -610,7 +610,8 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
             if runs >= 2:
                 if not run1_state["captured"]:
                     det = DeterminismCheck(runs=runs, status="failed",
-                                           summary="Run 1 failed before the second run could start.")
+                                           summary="Run 1's outputs could not be copied into the project, so run 2 did not start."
+                                           if refused else "Run 1 failed before the second run could start.")
                 else:
                     r2_bytes = pkg.path(RESULTS).read_bytes() if exists else None
                     r2_outputs = _snapshot_outputs(pkg.root)

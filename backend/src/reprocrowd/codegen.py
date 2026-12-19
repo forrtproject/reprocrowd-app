@@ -106,15 +106,16 @@ def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: 
         record = blinding.Blinding(status="not_blinded", file_mask=boundary.backend, planner_saw_results=blinding.planner_saw_results(pkg),
                                    summary="An informed revision: the comparison had been revealed.")
     jid = jobs.new_id(pkg)
-    git_note, before = None, None
-    if gitrepo.available():
-        files.sync(pkg)
-        before = gitrepo.commit(pkg, f"Before code generation ({jid})") or gitrepo.head(pkg)
-    else:
-        git_note = "git not found: changes are not committed"
-    # No OS mask: the agent works in a staged copy outside the project, and only what it may change comes back.
+    # No OS mask: the agent works in a staged copy outside the project, and only what it may change comes back. Staged
+    # before the commit: if copying fails, nothing is committed or recorded.
     stage = staging.prepare(pkg, boundary.hidden, boundary.allowed) if boundary.backend == "staged" else None
+    git_note, before = None, None
     try:
+        if gitrepo.available():
+            files.sync(pkg)
+            before = gitrepo.commit(pkg, f"Before code generation ({jid})") or gitrepo.head(pkg)
+        else:
+            git_note = "git not found: changes are not committed"
         if record is not None:  # after the setup that can fail; a job that then fails to start is closed below
             attempts.record_agent_start(pkg, jid, allow_exec=allow_exec, blinding=record)
     except BaseException:
