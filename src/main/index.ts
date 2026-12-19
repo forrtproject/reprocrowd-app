@@ -23,6 +23,10 @@ app.setName("ReproCrowd");
 // Automated runs (test/*.mjs): windows render and can be screenshotted but never appear, and on macOS the app gets no
 // Dock icon and doesn't take focus, so tests can run while someone works.
 const hidden = !!process.env.REPROCROWD_HIDDEN;
+// On Linux (Wayland and X11 alike) a window that is never shown gets about one animation frame a second, so
+// Playwright's actionability checks, which wait for an element to stay put across frames, time out on clicks.
+// Offscreen rendering draws at a steady 60 frames a second without a window.
+const offscreen = hidden && process.platform === "linux";
 
 protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
 
@@ -63,6 +67,7 @@ export function createWindow(hash = "") {
       spellcheck: true,
       devTools,
       backgroundThrottling: !hidden, // a never-shown window would otherwise pause its timers and animations
+      offscreen,
     },
   });
   // No menu bar in the window (Windows/Linux): everything it offered is in the UI. The application menu stays set,
