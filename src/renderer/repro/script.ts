@@ -497,7 +497,7 @@ export class OriginalCodeStep implements Step {
       <h3>Assist with coding agent</h3>
       <div class="form-row">
         <label>Profile <select id="oc-agent-profile" ${disabled}>
-          ${this.profiles.map((profile) => `<option value="${esc(profile.name)}" ${profile === p ? "selected" : ""}>${esc(profile.name)} · ${esc(profile.model || "default")}</option>`).join("")}
+          ${this.profiles.map((profile) => `<option value="${esc(profile.name)}" ${profile === p ? "selected" : ""}>${esc(profile.name)} · ${esc(profile.model || "no model")}</option>`).join("")}
         </select></label>
         <label>Model <select id="oc-agent-model" ${disabled}>${agentModelOptions(this.models, p)}</select></label>
       </div>
@@ -505,8 +505,8 @@ export class OriginalCodeStep implements Step {
         Allow package installation
       </label>
       <p class="hint">Editing-only by default: drafts repairs and translations without modifying <code>inputs/</code>. <a href="#" id="oc-assist-info">Permissions &amp; safety…</a></p>
-      ${!p ? `<p class="hint">Configure a coding agent in Settings → Backend.</p>`
-        : p.available === false ? `<p class="warn">Executable not found on PATH. Check the command in Settings → Backend.</p>`
+      ${!p ? `<p class="hint">Add a coding-agent profile with the LLM button (open a CLI's row, then + Add profile).</p>`
+        : p.available === false ? `<p class="warn">Executable not found on PATH. Check the command (LLM button → its CLI's row → Edit…).</p>`
         : editingUnsupported ? `<p class="warn">Choose a profile that supports editing-only mode.</p>` : ""}
       <label>Extra instructions <textarea id="oc-agent-instructions" rows="2" ${disabled} placeholder="optional">${esc(this.instructions)}</textarea></label>
       <div class="actions">
@@ -555,7 +555,7 @@ export class OriginalCodeStep implements Step {
         const access = req.allow_install ? commandAccess : RESTRICTION_LABELS[p.exec_restriction];
         const ok = (await choose("Run the original-code assistant?", `
           <div class="kv">
-            <span>Profile</span><span>${esc(p.profile)} · ${esc(p.model || "default")}</span>
+            <span>Profile</span><span>${esc(p.profile)} · ${esc(p.model || "no model")}</span>
             <span>Command</span><code>${esc(commandLine(p.argv))}</code>
             <span>Permissions</span><span>${esc(access)}</span>
           </div>`, [["cancel", "Cancel"], ["ok", "Run agent", "primary llm-action"]])) === "ok";

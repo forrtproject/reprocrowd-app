@@ -140,3 +140,35 @@ def test_extract_json_without_an_object_is_an_error():
     for text in ("no json here", "[1, 2, 3]", "{not json} and {also: not}"):
         with pytest.raises(ValueError):
             llm.extract_json(text)
+
+
+def test_every_run_names_its_model_and_effort():
+    """A run never falls back on a CLI's default model or effort: the picked model wins, else the profile's; a missing
+    model or effort is refused, and so is a command line that has nowhere to pass either."""
+    import pytest
+
+    from reprocrowd.config import AgentProfile, LlmProfile, Settings, resolve_effort, resolve_model
+    from reprocrowd.errors import ApiError
+
+    def refused(code, check, *args):
+        with pytest.raises(ApiError) as e:
+            check(*args)
+        assert (e.value.status, e.value.code) == (409, code)
+
+    argv = ["cli", "--model", "{model}", "--effort", "{effort}"]
+    p = LlmProfile(argv=argv, model="m-1", effort="low")
+    assert resolve_model("p", p) == resolve_model("p", p, "") == resolve_model("p", p, "  ") == "m-1"
+    assert resolve_model("p", p, "m-2") == "m-2"
+    assert llm.build_argv(p, False, resolve_model("p", p), resolve_effort("p", p)) == ["cli", "--model", "m-1", "--effort", "low"]
+    refused("model_missing", resolve_model, "blank", LlmProfile(argv=argv, effort="low"), None)
+    refused("model_missing", resolve_model, "blank", AgentProfile(argv=argv, model=" ", effort="low"), "")
+    assert resolve_model("blank", LlmProfile(argv=argv), "picked") == "picked"
+    refused("model_not_passed", resolve_model, "hidden", LlmProfile(argv=["cli", "--effort", "{effort}"], model="m-1"))
+    refused("effort_missing", resolve_effort, "blank", AgentProfile(argv=argv, model="m-1", effort=" "))
+    refused("effort_not_passed", resolve_effort, "hidden", LlmProfile(argv=["cli", "--model", "{model}"], effort="low"))
+    # The shipped profiles all pass both; all but OpenCode's (the user's providers decide its models) name both.
+    s = Settings()
+    for group in (s.llm_profiles, s.agent_profiles):
+        for name, prof in group.items():
+            assert any("{model}" in a for a in prof.argv) and any("{effort}" in a for a in prof.argv), name
+            assert bool(prof.model) == bool(prof.effort) == (name != "opencode"), name

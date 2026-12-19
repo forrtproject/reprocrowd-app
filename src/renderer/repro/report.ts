@@ -2,10 +2,10 @@
 // reserved DOI) that you can look at on Zenodo; publishing registers the DOI for good and is a separate step here or
 // on Zenodo. The archive applies the paper access policy. Inputs can be omitted from the upload.
 // A GitHub pilot is the lighter, unreviewed alternative: an issue per reproduction, the files of each run in a release.
-import { ApiError, cliModel, DepositPreview, host, LlmModel, LlmModels, modelCompatible, PilotAccount, PilotPreview, PilotRecord, pkg, ZenodoAccount, ZenodoRecord } from "../api";
+import { ApiError, cliModel, DepositPreview, profileModelOption, host, LlmModel, LlmModels, modelCompatible, PilotAccount, PilotPreview, PilotRecord, pkg, ZenodoAccount, ZenodoRecord } from "../api";
 import { settingsDialog } from "../settings";
 import type { ArchiveInfo, DescriptiveBudgets, DescriptiveRequest, DescriptiveView, GithubPilot, InterpretationPrompt, InterpretationView, Job, LlmProfile, OverallAssessment, PackageSummary, PackageVerdict, PromptPreview, ProvisionalVerdict, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
-import { choose, confirmDialog, dataUrl, esc, modal, modelLabel, orcidProblem, pilotLabel, showError, showPrompt, sizeText, when } from "../util";
+import { choose, confirmDialog, dataUrl, esc, modal, modelLabel, orcidProblem, pilotLabel, showError, showPrompt, sizeText, vettingLabel, when } from "../util";
 import { claimCountsHtml, claimsRest, machineCaveat, provenanceLabel, verdictBadge, verdictLabel } from "./original-code";
 import { PaperSharingPanel } from "./paper-sharing";
 import { packageImage, STATUS_LABEL, tableCellsText } from "./run";
@@ -197,7 +197,11 @@ export class ReportStep implements Step {
     const exNow = [...exclusions].sort().join();
     const depositsHere = this.deposits.filter((d) => d.sandbox === a?.sandbox);
     const already = archive && depositsHere.find((d) => (d.status === "draft" || d.status === "published") && d.archive_sha256 === archive.sha256 && [...d.exclude].sort().join() === exNow);
-    const ready = checks.every(([ok]) => ok) && !!pv && !already && !this.w.running.has("deposit");
+    // Leaving out the inputs uploads the copy made without them; a ZIP from before that copy existed must be made again.
+    const leavesOutInputs = !!pv && exclusions.has("inputs") && !!pv.contents.groups.inputs?.resources.length;
+    const noCopy = leavesOutInputs && !pv!.contents.files_without_inputs;
+    const unusable = leavesOutInputs ? pv!.contents.unusable_without_inputs : null;
+    const ready = checks.every(([ok]) => ok) && !!pv && !already && !noCopy && !unusable && !this.w.running.has("deposit");
     const c = st.compare;
     const others = Array.isArray(this.records) ? this.records.filter((r) => !depositsHere.some((d) => d.deposition_id === Number(r.id))) : [];
     const groups = pv ? Object.entries(pv.contents.groups).filter(([, g]) => g.resources.length) : [];
@@ -243,7 +247,7 @@ export class ReportStep implements Step {
           <p class="hint">A Zenodo record is public and permanent. ${original ? "The ZIP includes the targets, verdict and report, with outputs and comparison when available." : "The ZIP always holds the targets, plan, script, outputs, comparison and report."}</p>
           <div class="groups">${groups.map(([g, info]) => `<label class="inline"><input type="checkbox" data-group="${esc(g)}" ${exclusions.has(g) ? "" : "checked"} ${g === "inputs" && this.inputsRestricted ? "disabled" : ""} /> ${esc(GROUP_LABEL[g] ?? info.description)} <span class="muted small">(${info.resources.length} file${info.resources.length === 1 ? "" : "s"}, ${sizeText(info.bytes)})</span></label>`).join("") || `<span class="muted small">Nothing optional in this package.</span>`}</div>
           ${lic ? `<p class="small">Annotated PDF source licence · <b>${esc(lic)}</b></p>` : ""}
-          ${pv.contents.groups.inputs?.resources.length ? `<p class="hint">${this.inputsRestricted ? "" : "Only include inputs you can redistribute. "}Excluding files can still leave their names, hashes and notes in the ZIP.</p>` : ""}
+          ${pv.contents.groups.inputs?.resources.length ? `<p class="hint">${this.inputsRestricted ? "" : "Only include inputs you can redistribute. "}${unusable ? `<span class="warn-inline">${esc(unusable)}</span>` : noCopy ? `<span class="warn-inline">This ZIP predates the copy made without the inputs: recreate the ZIP before uploading without them.</span>` : exclusions.has("inputs") && pv.contents.retained_without_inputs ? esc(pv.contents.retained_without_inputs) : "Leaving out the inputs uploads a copy of the ZIP made without them, with its own file list, report and licences."}</p>` : ""}
           ${this.fileList(pv)}
           <label>Note for the record (optional) <textarea id="rp-note" rows="2" placeholder="e.g. what didn't reproduce and why">${esc(this.note)}</textarea></label>
           <div class="actions"><button id="rp-deposit" class="primary big" ${ready ? "" : "disabled"}>${this.w.running.has("deposit") ? "Uploading…" : `Upload to ${server} as a draft`}</button><button id="rp-metadata">Show metadata</button></div>
@@ -342,7 +346,7 @@ export class ReportStep implements Step {
       ${it && !view?.stale ? `<div class="original-note">
         <span class="badge ${it.overall_assessment === "conclusions_supported" ? "ok-badge" : "warn-badge"}">${esc(OVERALL_LABEL[it.overall_assessment] ?? it.overall_assessment)}</span>
         <p>${esc(it.executive_summary)}</p>
-        <p class="small muted">${esc(counts)} · Profile <code>${esc(it.provenance.profile)}</code> · ${esc(modelLabel(it.provenance.model, it.provenance.model_used))} · ${esc(when(it.provenance.generated_at))}</p>
+        <p class="small muted">${esc(counts)} · Profile <code>${esc(it.provenance.profile)}</code> · ${esc(modelLabel(it.provenance.model, it.provenance.model_used))} · ${esc(vettingLabel(it.provenance.vetting))} · ${esc(when(it.provenance.generated_at))}</p>
       </div>` : ""}
       <div class="actions">
         <button id="rp-interp-run" class="llm-action${view?.stale ? " primary" : ""}" ${busy ? `aria-busy="true"` : ""} ${disabled}>${busy ? "Generating…" : it ? "Regenerate interpretation…" : "Generate interpretive assessment…"}</button>
@@ -400,7 +404,7 @@ export class ReportStep implements Step {
         </p>
         <p>${esc(d.summary)}</p>
         ${d.code_only.length ? `<p class="small muted">Additional observations from the scripts (${d.code_only.length}) are listed separately and do not affect the assessment of reported analyses.</p>` : ""}
-        <p class="small muted">${esc(counts)} · code quotes ${esc(d.basis.code_quotes)} · Profile <code>${esc(d.provenance.profile)}</code> · ${esc(modelLabel(d.provenance.model, d.provenance.model_used))} · ${esc(when(d.provenance.generated_at))}</p>
+        <p class="small muted">${esc(counts)} · code quotes ${esc(d.basis.code_quotes)} · Profile <code>${esc(d.provenance.profile)}</code> · ${esc(modelLabel(d.provenance.model, d.provenance.model_used))} · ${esc(vettingLabel(d.provenance.vetting))} · ${esc(when(d.provenance.generated_at))}</p>
       </div>` : ""}
       <div class="actions">
         <button id="rp-desc-run" class="llm-action${view?.stale ? " primary" : ""}" ${busy ? `aria-busy="true" disabled` : removing ? "disabled" : ""}>${busy ? "Checking…" : d ? "Regenerate descriptive check…" : "Run descriptive check…"}</button>
@@ -429,7 +433,7 @@ export class ReportStep implements Step {
       <p class="hint">${opts.description}</p>
       <div class="form-row">
         <label>LLM profile <select name="profile">${this.llmProfiles.map((p) => `<option value="${esc(p.name)}" ${p.name === defProfile ? "selected" : ""}>${esc(p.name)}${p.available ? "" : " (CLI not found)"}</option>`).join("") || `<option value="">(default)</option>`}</select></label>
-        <label class="model-row" hidden>Model <select name="model"><option value="">(profile default)</option></select></label>
+        <label class="model-row" hidden>Model <select name="model"></select></label>
         ${opts.budgets ? `<label title="How many characters of paper text are sent (default ${opts.budgets.paper.toLocaleString("en")}, set in the backend configuration under [descriptive]). Over it, small documents such as supplements and the methods and results are kept first and the rest is excerpted, so coverage is partial. A larger budget makes the call longer and more expensive.">Paper budget (characters) <input name="paper_budget" type="number" min="1000" max="5000000" step="1" value="${opts.budgets.paper}" style="width:8em" /></label>
         <label title="How many characters of the authors' scripts are sent in total (default ${opts.budgets.code.toLocaleString("en")}, set in the backend configuration under [descriptive]). Scripts that don't fit are left out whole and listed. A larger budget makes the call longer and more expensive.">Code budget (characters) <input name="code_budget" type="number" min="1000" max="5000000" step="1" value="${opts.budgets.code}" style="width:8em" /></label>` : ""}
       </div>
@@ -450,13 +454,15 @@ export class ReportStep implements Step {
       const argv = this.llmProfiles.find((p) => p.name === profileSel.value)?.argv;
       const byProv = new Map<string, LlmModel[]>();
       for (const x of models.available) {
-        if (!models.disabled.includes(x.id) && modelCompatible(x, argv)) {
+        if (modelCompatible(x, argv)) {
           const arr = byProv.get(x.provider) ?? [];
           arr.push(x);
           byProv.set(x.provider, arr);
         }
       }
-      modelSel.innerHTML = `<option value="">(profile default)</option>${[...byProv.entries()]
+      const profileModel = this.llmProfiles.find((p) => p.name === profileSel.value)?.model;
+      modelSel.required = !profileModel; // without a model of its own, the profile runs only with one picked here
+      modelSel.innerHTML = `${profileModelOption(profileModel)}${[...byProv.entries()]
         .map(([p, arr]) => `<optgroup label="${esc(p)}">${arr.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}</optgroup>`)
         .join("")}`;
       modelRow.hidden = false;
@@ -533,7 +539,7 @@ export class ReportStep implements Step {
     <p class="hint">Saved on this computer with the assessment's LLM call. It stays out of the shareable ZIP.</p>
     <div class="kv">
       <span>Call</span><span><code>${esc(p.call_id)}</code> · ${esc(when(p.started_at))}</span>
-      <span>Profile</span><span>${esc(p.profile)} · model ${esc(p.model || "default")} · effort ${esc(p.effort || "default")}</span>
+      <span>Profile</span><span>${esc(p.profile)} · model ${esc(p.model || "none")} · effort ${esc(p.effort || "none")}</span>
       <span>Template</span><span>${p.template === "custom" ? "Custom prompt template" : "Default prompt template"}</span>
       <span>Instructions</span><span>${p.instructions ? esc(p.instructions) : "None"}</span>
       <span>File</span><code>${esc(p.path)}</code>
@@ -569,7 +575,9 @@ export class ReportStep implements Step {
   /** Every file the upload would hold (#91), flagged ones first and named above the list. */
   private fileList(pv: DepositPreview) {
     const excluded = new Set(this.excludeList());
-    const sent = (pv.contents.files ?? []).filter((f) => !f.group || !excluded.has(f.group));
+    const sent = excluded.has("inputs") && pv.contents.files_without_inputs
+      ? pv.contents.files_without_inputs
+      : (pv.contents.files ?? []).filter((f) => !f.group || !excluded.has(f.group));
     if (!sent.length) return "";
     const flagged = sent.filter((f) => f.flags.length);
     const unchecked = sent.filter((f) => !f.checked).length;

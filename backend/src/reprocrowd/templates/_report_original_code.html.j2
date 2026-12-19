@@ -104,6 +104,7 @@ part "summary" (the verdict) and part "body" (everything after it). -#}
 <div class="meta">{% if p.output_changing %}<span class="imp imp-qualifying">Approved change: may change output</span>{% else %}<span>Technical adaptation: does not change output</span>{% endif %}<span>{{ words(p.category) }}</span>{% if p.attested_by == "auto:technical_adaptation" %}<span>approved automatically after line-level checks{% if p.attested_at %}, {{ p.attested_at|shortdate }}{% endif %}</span>{% elif p.attested_by %}<span>approved by {{ p.attested_by }}{% if p.attested_at %}, {{ p.attested_at|shortdate }}{% endif %}</span>{% endif %}</div>
 <p>{{ p.rationale }}</p>
 <p class="hash">{{ p.file_sha256|shorthash }}… → {{ p.resulting_sha256|shorthash }}…</p></div>{% endfor %}
+<p class="src-note" style="margin:.6rem 0 0">To recreate the repaired scripts byte for byte, use <code>repairs/patch.json</code> in the shareable ZIP: it records every change as edits of the authors' files, quoting only the inserted text. Run <code>python repairs/apply_patch.py --out staged</code>, adding <code>--source &lt;folder&gt;</code> with the authors' files if the ZIP leaves out the inputs. The script finds each original by its hash, refuses any other version and checks every result.</p>
 {% else %}<p>None: the authors' code was not changed.</p>{% endif %}
 {% if disclosure.ports %}<h3>Translated scripts</h3>
 {% for e in disclosure.ports %}<div class="repair"><h4>{{ e.id }} · <a href="{{ e.path }}"><code>{{ e.path }}</code></a>, translated from <code>{{ e.ported_from }}</code></h4>

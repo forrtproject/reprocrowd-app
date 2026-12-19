@@ -66,7 +66,7 @@ export interface BackendStatus {
   configFile: string;
   userConfigFile: string;
 }
-export interface LlmModel { cli: "claude" | "opencode" | "codex" | "t3"; provider: string; id: string; name: string }
+export interface LlmModel { cli: "claude" | "opencode" | "codex" | "t3" | "agy"; provider: string; id: string; name: string }
 /** Model availability belongs to a CLI, independently of its output parser. Never auto-route. */
 /** The CLI a command runs, by the executable's name (no promise about wrappers). */
 export function cliOf(argv: string[] | undefined): string {
@@ -76,12 +76,21 @@ export function cliOf(argv: string[] | undefined): string {
 export function modelCompatible(model: LlmModel | undefined, argv: string[] | undefined): boolean {
   return !!model && cliOf(argv) === model.cli;
 }
-export const CLI_LABELS: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
+export const CLI_LABELS: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode", t3: "T3 Code", agy: "Antigravity" };
 
-export interface LlmModels { available: LlmModel[]; disabled: string[]; claudeNeedsLogin: boolean; needsLogin: LlmModel["cli"][] }
-/** The model as its CLI takes it: Claude Code and Codex models are listed as `claude/<alias>` and `codex/<slug>` (each
- * its own family), but their --model/-m takes the bare name; OpenCode's ids (`provider/model`) are used as they are. */
-export const cliModel = (id: string) => id.replace(/^(claude|codex)\//, "");
+/** installed: the supported CLIs found on PATH (absent from an older main process). */
+export interface LlmModels { available: LlmModel[]; claudeNeedsLogin: boolean; needsLogin: LlmModel["cli"][]; installed?: LlmModel["cli"][]; loginUnknown?: LlmModel["cli"][] }
+/** The model as its CLI takes it: Claude Code, Codex and Antigravity models are listed as `claude/<name>`, `codex/<slug>`
+ * and `agy/<id>` (each its own family), but their --model/-m takes the bare name; OpenCode's ids (`provider/model`) are
+ * used as they are. */
+export const cliModel = (id: string) => id.replace(/^(claude|codex|agy)\//, "");
+/** The first entry of a per-run model picker: the profile's own model, or, when the profile names none, a prompt to
+ * choose one. Runs never fall back on a CLI's default model (the backend refuses them: model_missing). The text is
+ * escaped here, so callers can insert it as it is. */
+export const profileModelOption = (model: string | undefined) => {
+  const text = model ? `profile's model (${cliModel(model)})` : "choose a model (the profile names none)";
+  return `<option value="">${text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</option>`;
+};
 export interface Config {
   packagesRoot: string;
   editorCmd: string;
@@ -141,6 +150,12 @@ export interface DepositPreview {
     groups: Record<string, { description: string; resources: string[]; bytes: number }>; paper_license: string | null; default_exclude: string[];
     /** Every file of the package; group null: always uploaded. flags: why it may not belong in a public record. */
     files: { path: string; bytes: number; group: string | null; flags: string[]; checked: boolean }[];
+    /** The upload when the inputs are left out: a copy built with the ZIP (its own file list, report, licences and excluded-files.json). */
+    files_without_inputs: { path: string; bytes: number; group: string | null; flags: string[]; checked: boolean }[] | null;
+    /** What that copy still says about the inputs. */
+    retained_without_inputs: string | null;
+    /** Why an upload without the inputs would be refused (a repair patch that names no source for the originals), or null. */
+    unusable_without_inputs: string | null;
   };
   exclude: string[];
   /** The responsible submitter (the first creator) if their ORCID iD is valid; else why the draft can't be published yet. */
@@ -265,7 +280,6 @@ export const host = {
     confirmSettings: (patch: { editorCmd?: string; backendCmd?: string }, backendConfig?: string) => call<void>("confirmSettings", patch, backendConfig),
     setConfig: (patch: { packagesRoot?: string; editorCmd?: string; backendCmd?: string; checkUpdates?: boolean; autoUpdate?: boolean; theme?: Config["theme"]; zenodo?: { sandbox?: boolean; community?: string; creator?: Partial<Creator> }; github?: { repo?: string } }) => call<void>("setConfig", patch),
     llmModels: (refresh?: boolean) => call<LlmModels>("llmModels", refresh),
-    setLlmModels: (disabled: string[]) => call<void>("setLlmModels", disabled),
     claudeLogin: () => call<string>("claudeLogin"),
     cliLogin: (cli: string) => call<string>("cliLogin", cli),
   setZenodoToken: (server: "zenodo" | "sandbox", token: string | null) => call<void>("setZenodoToken", server, token),
@@ -275,6 +289,8 @@ export const host = {
   runIsolation: () => host.service<RunIsolationStatus>("/v1/run-isolation"),
   saveSandboxEnforcement: (enforce: boolean) => call<string>("saveSandboxEnforcement", enforce),
   saveDependencyInstallScope: (scope: DependencyInstallScope) => call<string>("saveDependencyInstallScope", scope),
+  /** Make a profile the default for text parsing (llm) or code generation (agent); restarts the backend. */
+  setDefaultProfile: (kind: "llm" | "agent", name: string) => call<void>("setDefaultProfile", kind, name),
   runningJobs: () => call<unknown[]>("runningJobs"),
   commandFound: (command: string) => call<boolean>("commandFound", command),
   checkGithubToken: (repo?: string) => call<GithubCheck>("checkGithubToken", repo),

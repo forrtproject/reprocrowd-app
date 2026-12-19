@@ -87,11 +87,15 @@ api_key = ""
 [llm]
 default_profile = "fixture"
 [llm.profiles.fixture]
-argv = ["{exe}", "{path(HERE / 'fake_llm.py')}", "scenario"]
+argv = ["{exe}", "{path(HERE / 'fake_llm.py')}", "scenario", "--model", "{{model}}", "--effort", "{{effort}}"]
+model = "fake-1"
+effort = "low"
 [agent]
 default_profile = "fixture"
 [agent.profiles.fixture]
-argv = ["{exe}", "{path(HERE / 'fake_agent.py')}", "python-ok", "--tools", "{{tools}}"]
+argv = ["{exe}", "{path(HERE / 'fake_agent.py')}", "python-ok", "--model", "{{model}}", "--effort", "{{effort}}", "--tools", "{{tools}}"]
+model = "fake-agent-1"
+effort = "low"
 ''')
     old_config = os.environ.get("REPROCROWD_CONFIG")
     stages = []

@@ -1,6 +1,6 @@
 // Small DOM and formatting helpers shared by the views and dialogs.
 import { ApiError, isBackendDown, RESTRICTION_LABELS, type PilotRecord } from "./api";
-import type { PackageTrack, PromptPreview } from "./types";
+import type { ModelVetting, PackageTrack, PromptPreview } from "./types";
 
 export const $ = <T extends HTMLElement = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector<T>(sel)!;
 export const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -8,6 +8,12 @@ export const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => ({
 export function modelLabel(requested: string, used?: string | null): string {
   if (!used) return requested ? `requested ${requested}` : "CLI default (model unknown)";
   return used === requested ? used : `${used} (requested ${requested || "CLI default"})`;
+}
+/** Whether the model was on the vetted-model list that applied when the record was made. */
+export function vettingLabel(v?: ModelVetting | null): string {
+  if (!v) return "not checked against the vetted-model list";
+  const text = v.vetted ? `vetted model (list ${v.list_version})` : `not on the vetted-model list (${v.list_version})`;
+  return v.mismatch ? `${text}; the CLI reported ${v.reported}, not the requested ${v.requested}` : text;
 }
 export const trackBadge = (track: PackageTrack | null) => track === "original_code"
   ? `<span class="badge track-badge original-track">original code</span>`
@@ -131,7 +137,7 @@ export async function showPrompt(title: string, preview: () => Promise<PromptPre
   modal("dlg-wide", `<h3>${esc(title)}</h3>
     <p class="hint">This is what would be sent now. Nothing has been run.</p>
     <div class="kv">
-      <span>Profile</span><span>${esc(p.profile)} · model ${esc(p.model || "default")} · effort ${esc(p.effort || "default")}${p.output_schema ? ` · structured output (${esc(p.output_schema)})` : ""}</span>
+      <span>Profile</span><span>${esc(p.profile)} · model ${esc(p.model || "none")} · effort ${esc(p.effort || "none")}${p.output_schema ? ` · structured output (${esc(p.output_schema)})` : ""}</span>
       <span>Command</span><code>${esc(commandLine(p.argv))}</code>
       <span>Availability</span><span>${p.available ? "Executable found" : "Executable not found"} · ${esc(p.output_protocol)} · timeout ${p.timeout_s}s</span>
       ${p.env && Object.keys(p.env).length ? `<span>Environment</span><code>${esc(Object.entries(p.env).map(([k, v]) => `${k}=${v}`).join(" "))}</code>` : ""}

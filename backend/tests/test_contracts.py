@@ -68,7 +68,7 @@ def test_code_context_and_noexec(client, pkg, tmp_path):
         assert job["request"]["code_context"] == sandbox.probe_sandbox().backend
     else:
         problem(response, 409, "isolation_unavailable")
-    settings().agent_profiles["unrestricted"] = AgentProfile(argv=["missing-agent", "--auto"], events="opencode-json")
+    settings().agent_profiles["unrestricted"] = AgentProfile(argv=["missing-agent", "--auto", "-m", "{model}", "--variant", "{effort}"], model="m-1", effort="low", events="opencode-json")
     body["profile"] = "unrestricted"
     count = len(client.get(p + "/jobs").json())
     problem(client.post(p + "/jobs:preview", json=body), 409, "exec_restriction_unsupported")
@@ -162,6 +162,49 @@ def test_codex_errors_and_answer():
         assert envelope(out) == {"type": "result", "result": "a\u2028b"}
 
 
+def test_agy_stdin_errors_and_answer():
+    """Antigravity (agy 1.6.0): stdin is one stream-json user message; the answer and failures come from the result event."""
+    import json as _json
+    from reprocrowd.providers import model_used, recorded_output, stdin
+    sent = stdin('Read "a.txt"\nthen answer.', "agy-stream-json")
+    assert sent.endswith("\n") and sent.count("\n") == 1  # one message line; newlines in the prompt are escaped
+    assert _json.loads(sent) == {"event": "user", "message": {"content": 'Read "a.txt"\nthen answer.'}}
+    assert stdin("as is", "codex-json") == "as is"
+    init = '{"event":"init","conversation_id":"c","init":{"model":"gemini-4-neon-low","cwd":"/home/x/pkg","tools":["run_command"]}}'
+    denied = ('{"event":"step_update","step_update":{"step_index":1,"state":"ERROR","step_type":"tool","tool_name":"run_command",'
+              '"tool_info":{"name":"run_command","error":{"type":"TOOL_ERROR","message":"Permission denied"}}}}')
+    ok = '{"event":"result","result":{"status":"SUCCESS","response":"{\\"a\\": 1}\\n","usage":{}}}'
+    out = "\n".join([init, denied, ok])
+    assert terminal_error(out, "agy-stream-json") is None  # a denied tool is recoverable
+    assert answer(out, "agy-stream-json") == '{"a": 1}\n'
+    assert model_used(out, "agy-stream-json") == "gemini-4-neon-low"
+    structured = '{"event":"result","result":{"status":"SUCCESS","response":"x","structured_output":{"mean_ms":512.4}}}'
+    assert answer(structured, "agy-stream-json") == {"mean_ms": 512.4}
+    failed = '{"event":"result","result":{"status":"ERROR","response":"","error":"invalid model selection","finished_reason":"error"}}'
+    assert terminal_error("\n".join([init, failed]), "agy-stream-json") == "invalid model selection"
+    assert terminal_error("opaque log", "agy-stream-json") is None and answer("opaque log", "agy-stream-json") == ""
+    kept = recorded_output(out, "agy-stream-json")  # no init (local path, tool list) and no tool steps in shared records
+    assert kept.count("\n") == 0 and '"result"' in kept and "/home/x" not in kept and "Permission" not in kept
+    assert answer(kept, "agy-stream-json") == answer(out, "agy-stream-json")
+
+
+def test_agy_profiles_deny_commands_only_without_analysis():
+    """The shipped Antigravity profiles: MCP and URL tools are always denied; no-analysis runs and text parsing also
+    deny commands, text parsing writes as well. The no-analysis settings repeat the base ones (a later --settings wins
+    or merges with agy 1.6.0, so the superset applies either way)."""
+    import json as _json
+    from reprocrowd.config import _default_agents, _default_profiles
+    agent, llm_ = _default_agents()["antigravity"], _default_profiles()["antigravity"]
+    deny = lambda argv: _json.loads(argv[argv.index("--settings") + 1])["permissions"]["deny"]
+    base = {"mcp(*)", "read_url(*)", "execute_url(*)"}
+    assert set(deny(agent.argv)) == base and "--dangerously-skip-permissions" in agent.argv
+    assert set(deny(agent.no_exec_argv)) == base | {"command(*)"}
+    assert set(deny(llm_.argv)) == base | {"command(*)", "write_file(*)"} and "--dangerously-skip-permissions" not in llm_.argv
+    for p in (agent, llm_):
+        assert "--disable-slash-commands" in p.argv and p.argv[p.argv.index("--input-format") + 1] == "stream-json"
+    assert exec_restriction(agent) == "cli_settings"
+
+
 def test_shipped_argv_expansion_unchanged():
     """The empty-placeholder rule drops `-c key={effort}`; shipped profiles expand as before."""
     values = {"model": "m", "effort": "e", "tools": "Read"}
@@ -178,6 +221,8 @@ def test_cli_settings_restriction(client, pkg, monkeypatch):
     """Codex and OpenCode run editing-only through declared CLI settings; a profile without settings is refused."""
     for name in ("codex", "opencode", "claude"):
         monkeypatch.setitem(settings().agent_profiles, name, _default_agents()[name])
+    # OpenCode ships without a model and effort (the user's providers decide them); runs need both.
+    settings().agent_profiles["opencode"] = settings().agent_profiles["opencode"].model_copy(update={"model": "deepseek/deepseek-v4-pro", "effort": "high"})
     monkeypatch.setitem(settings().agent_profiles, "bare", _default_agents()["opencode"].model_copy(update={"no_exec_env": {}}))
     ready_package(client, pkg)
     p = f"/v1/packages/{pkg}"
@@ -342,32 +387,44 @@ def test_run_records_drop_tool_outputs():
 def test_no_exec_env_reaches_the_agent(client, pkg, monkeypatch):
     import sys
     script = "import os, pathlib, sys; sys.stdin.read(); pathlib.Path('env-probe.txt').write_text(os.environ.get('RC_NO_EXEC', 'missing') + ' ' + ' '.join(sys.argv[1:])); pathlib.Path('pwd.txt').write_text(os.environ['PWD'])"
-    monkeypatch.setitem(settings().agent_profiles, "probe", AgentProfile(argv=[sys.executable, "-c", script], events="text", tools=[], exec_tools=[],
+    monkeypatch.setitem(settings().agent_profiles, "probe", AgentProfile(argv=[sys.executable, "-c", script, "--model={model}", "--effort={effort}"], model="m-1", effort="low", events="text", tools=[], exec_tools=[],
                                                                           no_exec_argv=["--no-shell"], no_exec_env={"RC_NO_EXEC": "1"}))
     root = ready_package(client, pkg)
     job = wait(client, pkg, client.post(f"/v1/packages/{pkg}/jobs", json={"type": "codegen", "profile": "probe", "allow_exec": False}).json()["id"])
     assert job["status"] == "succeeded" and job["request"]["env"] == {"RC_NO_EXEC": "1"} and job["request"]["exec_restriction"] == "cli_settings"
-    assert (root / "env-probe.txt").read_text() == "1 --no-shell"
+    assert (root / "env-probe.txt").read_text() == "1 --model=m-1 --effort=low --no-shell"
     assert Path((root / "pwd.txt").read_text()).resolve() == root.resolve()  # OpenCode resolves relative paths from $PWD
     job = wait(client, pkg, client.post(f"/v1/packages/{pkg}/jobs", json={"type": "codegen", "profile": "probe", "allow_exec": True}).json()["id"])
-    assert (root / "env-probe.txt").read_text() == "missing " and job["request"]["exec_restriction"] == "none"  # nothing restricted this run
+    assert (root / "env-probe.txt").read_text() == "missing --model=m-1 --effort=low" and job["request"]["exec_restriction"] == "none"  # nothing restricted this run
 
 
 def test_app_default_config_matches_backend_defaults():
-    """New installs get backend.toml from src/main/backend.ts; its shipped agent/LLM profiles must equal the backend's."""
+    """New installs get backend.toml from src/main/backend.ts; its shipped agent/LLM profiles must run what the backend's
+    do. The app's Claude Code profile is named claude-opus; the backend's is claude."""
     import re, tomllib
     from pathlib import Path
     ts = (Path(__file__).parents[2] / "src/main/backend.ts").read_text()
     app_cfg = tomllib.loads(re.search(r"DEFAULT_USER_CONFIG = `([^`]*)`", ts).group(1))
+    app_names = {"claude": ("claude-opus",), "opencode": ("opencode",), "codex": ("codex",), "antigravity": ("antigravity",)}
     for name, prof in _default_agents().items():
-        got = AgentProfile.model_validate(app_cfg["agent"]["profiles"][name])
-        assert (got.argv, got.no_exec_argv, got.no_exec_env, got.events) == (prof.argv, prof.no_exec_argv, prof.no_exec_env, prof.events), name
-    for name in ("claude", "opencode", "codex"):
-        assert LlmProfile.model_validate(app_cfg["llm"]["profiles"][name]).argv == _default_profiles()[name].argv, name
+        for app_name in app_names[name]:
+            got = AgentProfile.model_validate(app_cfg["agent"]["profiles"][app_name])
+            assert (got.argv, got.no_exec_argv, got.no_exec_env, got.events) == (prof.argv, prof.no_exec_argv, prof.no_exec_env, prof.events), app_name
+    for name in ("claude", "opencode", "codex", "antigravity"):
+        for app_name in app_names[name]:
+            got, want = LlmProfile.model_validate(app_cfg["llm"]["profiles"][app_name]), _default_profiles()[name]
+            same = ("argv", "output", "read_files_argv", "json_schema_argv")  # the command and how its answer is read
+            assert [getattr(got, f) for f in same] == [getattr(want, f) for f in same], app_name
+    assert {app_cfg["llm"]["default_profile"], app_cfg["agent"]["default_profile"]} <= set(app_cfg["llm"]["profiles"]) & set(app_cfg["agent"]["profiles"])
     example = load_settings(Path(__file__).parents[1] / "config.example.toml")  # the documented example agrees too
     for name, prof in _default_agents().items():
         got = example.agent_profiles[name]
         assert (got.argv, got.no_exec_argv, got.no_exec_env) == (prof.argv, prof.no_exec_argv, prof.no_exec_env), name
+    shared = _default_profiles().keys() & example.llm_profiles.keys()  # the example shows no Codex text-parsing profile
+    assert {"claude", "opencode", "antigravity"} <= shared
+    for name in shared:
+        got, prof = example.llm_profiles[name], _default_profiles()[name]
+        assert [getattr(got, f) for f in same] == [getattr(prof, f) for f in same], name
 
 
 def test_evidence_survives_bad_inputs_and_rejects_edited_logs(client, pkg):

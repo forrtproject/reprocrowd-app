@@ -63,6 +63,10 @@ CATALOG: dict[str, tuple[int, str]] = {
     "unknown_ids": (422, "Ids are not in the extraction"),
     # LLM calls
     "unknown_profile": (400, "No LLM profile with this name is configured"),
+    "model_missing": (409, "Neither the profile nor the request names a model; runs never use a CLI's default model"),
+    "model_not_passed": (409, "The profile's command line has no {model} placeholder, so the CLI would use its own default"),
+    "effort_missing": (409, "The profile names no effort level; runs never use a CLI's default effort"),
+    "effort_not_passed": (409, "The profile's command line has no {effort} placeholder, so the CLI would use its own default"),
     "llm_call_failed": (502, "The LLM command could not start or exited with an error"),
     "llm_timeout": (504, "The LLM call exceeded the profile's timeout"),
     "llm_call_cancelled": (409, "The LLM call was cancelled"),
@@ -94,6 +98,8 @@ CATALOG: dict[str, tuple[int, str]] = {
     "figure_not_reproduced": (409, "The latest run has no reproduced figure for this target"),
     "attestation_stale": (409, "The figure changed since it was attested"),
     "redistribution_restricted": (409, "The source's licence doesn't allow redistributing the inputs"),
+    "repair_patch_unavailable": (409, "The approved repairs can't be published as a patch that replays to the staged code"),
+    "repair_patch_unusable": (409, "Without the inputs, the patch of the repaired code doesn't say where to get the originals"),
     # scripts
     "unknown_template": (400, "No such master-script template"),
     "nothing_to_script": (422, "At least one enabled target and one enabled action are needed"),

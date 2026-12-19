@@ -262,7 +262,7 @@ NOTHING_COMPARED = "Every number the table prints is marked as not produced by t
 def table_facts(t: Target, out: OutputResult, layout: TableCellsSelector | None = None) -> tuple[str | None, str, MatchBasis | None, bool]:
     """(why cells are missing, row status, basis, whether a bound is satisfied), from the raw cells in the comparison's alignment."""
     exp, rep = t.expected, out.table or []
-    (cells, _, _), row_off, col_off = align_table(exp, rep, _STRICT, layout)
+    (cells, _, _), row_off, col_off = align_table(exp, rep, _STRICT, layout, t.description)
     numeric: list[MatchBasis] = []
     texts = 0
     missing = wrong = False
@@ -323,6 +323,8 @@ def checked_attempt(pkg: Package, job: Job) -> tuple[dict[str, Any], list[Output
         raise ValueError("the repeat count disagrees with the job")
     if (attempt["status"], attempt["exit_code"], attempt["applied_patches"]) != (job.status, job.exit_code, result.applied_patches):
         raise ValueError("the attempt and job disagree about completion or repairs")
+    if attempt.get("staged_sha256", {}) != result.staged_sha256:
+        raise ValueError("the attempt and job disagree about the staged files")
     isolation = result.isolation.model_dump(mode="json", exclude_none=True) if result.isolation else None
     if attempt["isolation"] != isolation or (isolation and isolation.get("confined") and any(
             not (r["isolation"] or {}).get("confined") for r in runs)):

@@ -73,21 +73,26 @@ export async function preconfirmCommands(win: BrowserWindow | null, changes: str
   approved = { changes: new Set(changes), until: Date.now() + 60_000 };
 }
 
-// Project settings of coding tools that a package folder from someone else may carry (#91). The agents ReproCrowd
-// starts are told to skip the first group (backend: config.isolate_argv); OpenCode documents no switch for its
-// project config, and Codex's project config depends on its trust list.
+// Project settings of coding tools that a package folder from someone else may carry (#91). Claude Code and Codex, as
+// ReproCrowd starts them, skip the first group (backend: config.isolate_argv). OpenCode documents no switch for its
+// project config, and Codex's depends on its trust list. Antigravity (agy 1.6.0) has no switch either: it reads
+// AGENTS.md, GEMINI.md, .agents/ (or .agent/, _agents/, _agent/) and skills under .claude/, .gemini/ and .cursor/.
+// A file can be in two groups: each line names its own tools, so the lines never contradict each other.
 const SKIPPED = [".claude", ".mcp.json", "CLAUDE.md", "AGENTS.md"];
 const READ = ["opencode.json", "opencode.jsonc", ".opencode", ".codex"];
+const ANTIGRAVITY = ["AGENTS.md", "GEMINI.md", ".agents", ".agent", "_agents", "_agent", ".claude/skills", ".gemini/skills", ".cursor/skills"];
 
 /** Before adopting a folder: name the tool settings it carries and ask. True when there are none or the user goes on. */
 export async function confirmToolSettings(win: BrowserWindow | null, dir: string): Promise<boolean> {
   const present = (names: string[]) => names.filter((n) => fs.existsSync(path.join(dir, n)));
   const skipped = present(SKIPPED);
   const read = present(READ);
-  if (!skipped.length && !read.length) return true;
+  const agy = present(ANTIGRAVITY);
+  if (!skipped.length && !read.length && !agy.length) return true;
   const lines = [
     ...(read.length ? [`OpenCode or Codex may still use: ${read.join(", ")}. Don't use those agents for this package unless you have checked these files, or remove them first.`] : []),
-    ...(skipped.length ? [`The coding agents that ReproCrowd starts ignore: ${skipped.join(", ")}.`] : []),
+    ...(agy.length ? [`Antigravity uses: ${agy.join(", ")}. Don't use it for this package unless you have checked these files, or remove them first.`] : []),
+    ...(skipped.length ? [`Claude Code and Codex, as ReproCrowd starts them, ignore: ${skipped.join(", ")}.`] : []),
     "These files can make a coding tool run commands or follow instructions. If you open this folder in a coding tool yourself, they take effect there.",
   ];
   const opts = {
