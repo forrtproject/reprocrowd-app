@@ -142,7 +142,9 @@ async function stopStale(): Promise<string | undefined> {
     forget();
     return same ? `(stopped a backend left over from an earlier run, pid ${pid})` : undefined;
   } catch {
-    return undefined; // couldn't tell now: keep the record and try at the next start
+    // Couldn't tell now: that process is left alone. The record stays only until this start writes its own backend's, so a
+    // left-over backend that can't be checked is not stopped later either (never a wrong process; see the contracts).
+    return undefined;
   }
 }
 
