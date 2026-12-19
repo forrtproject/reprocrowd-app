@@ -316,3 +316,17 @@ def test_an_agents_gitignore_is_dropped_not_refused(client, pkg, monkeypatch):
     job = wait(client, pkg, client.post(f"/v1/packages/{pkg}/jobs", json={"type": "codegen", "profile": "probe", "allow_exec": True}).json()["id"])
     assert job["status"] == "succeeded", job
     assert (root / "analysis.R").read_text() == "new code" and (root / ".gitignore").read_text() != "*\n"
+
+
+def test_a_blinded_agents_readme_is_dropped_not_refused(client, pkg, monkeypatch):
+    """The blinded first attempt can't see README.md (it may quote the paper's results); an agent that writes its own keeps
+    its code, and the project's README stays."""
+    from test_attempts import package_with_targets
+
+    root = package_with_targets(client, pkg)
+    unconfined(monkeypatch)
+    before = (root / "README.md").read_text()
+    _agent(monkeypatch, "from pathlib import Path\nPath('README.md').write_text('mine')\nPath('analysis.py').write_text('new code')\n")
+    job = wait(client, pkg, client.post(f"/v1/packages/{pkg}/jobs", json={"type": "codegen", "profile": "probe", "allow_exec": True}).json()["id"])
+    assert job["status"] == "succeeded" and job["request"]["blind"] == "unverified", job
+    assert (root / "analysis.py").read_text() == "new code" and (root / "README.md").read_text() == before

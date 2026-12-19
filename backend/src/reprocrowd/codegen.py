@@ -109,6 +109,7 @@ def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: 
     # No OS mask: the agent works in a staged copy outside the project, and only what it may change comes back. Staged
     # before the commit: if copying fails, nothing is committed or recorded.
     stage = staging.prepare(pkg, boundary.hidden, boundary.allowed) if boundary.backend == "staged" else None
+    readme_hidden = any(p.name.lower() == "readme.md" for p in boundary.hidden)
     git_note, before = None, None
     try:
         if gitrepo.available():
@@ -131,8 +132,10 @@ def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: 
                 job.status, job.error = "failed", f"the agent reported an error: {failure}"
         if stage is not None and job.status not in ("cancelled", "interrupted"):
             try:
-                # .gitignore is the app's (it keeps jobs/ and archive/ out of git): an agent's version is dropped, not refused
-                staging.copy_back(stage, pkg, agent_may_change(pkg), discard=lambda rel: rel.lower() == ".gitignore")
+                # .gitignore is the app's (it keeps jobs/ and archive/ out of git), and a README the blinded first attempt
+                # couldn't see stays the project's: an agent's version of either is dropped, not refused.
+                dropped = {".gitignore"} | ({"readme.md"} if readme_hidden else set())
+                staging.copy_back(stage, pkg, agent_may_change(pkg), discard=lambda rel: rel.lower() in dropped)
             except staging.StagingRefused as e:
                 job.status, job.error = "failed", f"the agent's changes were not copied into the project: {e}"
         files.sync(pkg)
