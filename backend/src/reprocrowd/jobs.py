@@ -370,10 +370,11 @@ class JobContext:
         with self.process(argv, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs) as proc:
             if os.name == "nt":  # wait for the program, not for pipes a process it left behind holds open
                 try:
+                    # stop: a cancel or shutdown only; the job's deadline is in the timeout, as on POSIX (TimeoutExpired)
                     stdout, stderr = sandbox.communicate(proc, input, timeout=min(timeout, self.remaining()),
-                                                         stop=lambda: self.stop_status() is not None)
+                                                         stop=lambda: _stop_status(self._key) is not None)
                 except sandbox.Stopped:
-                    raise JobStopped(self.stop_status() or "cancelled") from None
+                    raise JobStopped(_stop_status(self._key) or "cancelled") from None
             else:
                 stdout, stderr = proc.communicate(input, timeout=min(timeout, self.remaining()))
         if status := self.stop_status():
