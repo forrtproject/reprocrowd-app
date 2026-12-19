@@ -274,7 +274,7 @@ def test_refreezing_the_same_targets_keeps_an_older_file_and_its_run_current(con
 
 
 def test_a_changed_reason_is_frozen_again_and_the_run_stays_current(confined, pkg_a, tmp_path):
-    """The selection is not launched (evidence.NOT_LAUNCHED): a corrected reason or a paraphrased description is written
+    """The selection is not launched (evidence.NOT_LAUNCHED_SCHEMA): a corrected reason or a paraphrased description is written
     without making the run stale; the report, which shows it, has to be made again."""
     url = f"/v1/packages/{pkg_a.id}"
     for t in (target("42"), target("7")):
@@ -294,6 +294,34 @@ def test_a_changed_reason_is_frozen_again_and_the_run_stays_current(confined, pk
     assert confined.get(url + "/evidence").json()["stale"] == []
     report(confined, url)
     assert "Reason: second reason" in section(pkg_a.path("report.html").read_text())
+
+
+def test_a_run_recorded_with_the_bytes_hash_stays_current_only_while_the_bytes_are(confined, pkg_a, tmp_path):
+    """A run from before the selection was left out of the launch hash holds the hash of results_schema.json's bytes."""
+    from reprocrowd import evidence, jobs
+    from reprocrowd.package import sha256_file
+
+    url = f"/v1/packages/{pkg_a.id}"
+    for t in (target("42"), target("7")):
+        assert confined.post(url + "/targets", json=t).status_code == 201
+    _left_out_llm_target(pkg_a, "T003", "first reason")
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n,m\n42,7\n")}, entrypoints=[py()],
+                       mappings=[cell("T001", confirmed_by="Reviewer")], targets=[])
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    assert evidence.snapshot(pkg_a)["results_schema.json"].startswith("launch-sha256:")
+    run = next(j for j in reversed(jobs.list_jobs(pkg_a)) if j.type == "run")
+    path = pkg_a.path(f"jobs/{run.id}.json")
+    record = json.loads(path.read_text())
+    record["result"]["snapshot"]["results_schema.json"] = "sha256:" + sha256_file(pkg_a.path("results_schema.json"))
+    path.write_text(json.dumps(record))
+    assert confined.get(url + "/evidence").json()["stale"] == []
+    with pkg_a.locked():
+        cur = Curation(pkg_a, "targets")
+        f = cur.load()
+        f.llm_runs[0].entries[0].disabled_reason = "second reason"
+        cur._save(f)
+    assert confined.post(url + "/targets:freeze").status_code == 200
+    assert confined.get(url + "/evidence").json()["stale"] == ["results_schema.json"]  # an old record can't tell what changed
 
 
 def test_one_rule_says_why_an_item_is_left_out():
