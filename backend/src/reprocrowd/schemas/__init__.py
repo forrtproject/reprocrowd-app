@@ -4,6 +4,7 @@ To add a schema, define the model in one of the modules here and list it in SCHE
 from __future__ import annotations
 
 import json
+from functools import lru_cache
 from typing import Any
 
 from pydantic import BaseModel
@@ -62,15 +63,19 @@ def schema_path(name: str) -> str:
 
 
 def json_schema(name: str) -> dict[str, Any]:
+    """The schema as a new dict, which the caller may change."""
+    return json.loads(json_schema_text(name))
+
+
+@lru_cache(maxsize=None)
+def json_schema_text(name: str) -> str:
+    """The schema as written to files. Cached: the models don't change while the program runs, and every package gets copies."""
     model, describes = SCHEMAS[name]
     s = model.model_json_schema()
-    return {
+    schema = {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": f"https://reprocrowd.example/schemas/{name}.schema.json",
         "title": f"{s.get('title', name)} ({describes})",
         **{k: v for k, v in s.items() if k != "title"},
     }
-
-
-def json_schema_text(name: str) -> str:
-    return json.dumps(json_schema(name), indent=2, ensure_ascii=False) + "\n"
+    return json.dumps(schema, indent=2, ensure_ascii=False) + "\n"
