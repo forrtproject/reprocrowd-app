@@ -202,6 +202,13 @@ class OriginalCodeAssistResult(Model):
 JobResult = Annotated[Union[CodegenResult, RunResult, InstallDepsResult, OriginalCodeAssistResult], Field(discriminator="type")]
 
 
+class JobOwner(Model):
+    """The process a job runs in, named when another process asks about the job (it can't cancel it)."""
+
+    pid: int
+    host: str
+
+
 class Job(Model):
     """jobs/<id>.json"""
 
@@ -222,3 +229,4 @@ class Job(Model):
     vetting: ModelVetting | None = Field(default=None, description="the model checked against the vetted-model list when the record was made; absent in records made before the list")
     result: JobResult | None = None
     error: str | None = None
+    owner: JobOwner | None = Field(default=None, description="the process that ran the job; absent in records made before it was recorded")

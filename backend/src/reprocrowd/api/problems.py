@@ -172,6 +172,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     # jobs
     "job_running": (409, "Another job is running in this package"),
     "job_finished": (409, "The job is not running"),
+    "job_elsewhere": (409, "The job runs in another process; cancel it there"),
     "job_start_failed": (502, "The job's command could not be started"),
     "program_not_found": (409, "The program the template runs (Python, R, Snakemake) isn't installed or can't be found"),
     # automated workflow (statuses of a pass; the pause and failure codes are in its `problem`, documented here too)

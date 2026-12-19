@@ -178,7 +178,7 @@ clients) works without special cases.
 | `GET …/jobs` · `GET …/jobs/{j}` · `GET …/jobs/{j}/stdout` | | jobs · job · raw output | |
 | `GET /v1/jobs` | | `[{package, job}]`: the jobs running now in all packages (to warn before stopping the service) | |
 | `GET …/jobs/{j}/events` | `?after=N`; `Accept: text/event-stream`, `Last-Event-ID` | events (JSON) or live SSE ending with `end` | |
-| `DELETE …/jobs/{j}` | | 202, cancels | `job_finished` |
+| `DELETE …/jobs/{j}` | | 202, cancels | `job_finished`, `job_elsewhere` |
 | `POST …/jobs` | `{type:"run"}` | 202 job; result: results file present, output errors/warnings, commit | `script_missing`, `job_running` |
 | `GET …/comparison` | `?rounding=reported\|N&threshold=P` | per-target status, deviation, table cells; summary | `script_missing`, `results_missing` |
 | `PUT …/figures/{target}` · `PUT …/figures` · `GET …/figures` · `GET …/figures/{target}` | `{pdf?, scale?}` | published image, crop or full page · per-target outcomes · the originals · the PNG | `not_a_figure_target`, `no_figure_reference`, `no_coordinates`, `pdf_unknown` |
@@ -415,7 +415,8 @@ sequenceDiagram
   are recorded as `interrupted`, as are jobs whose service died without shutting down. `GET /v1/jobs` lists
   the jobs running now, so clients can warn first.
 
-> **Implemented in:** `jobs.py` (job manager: start, watch, timeout, cancel, interrupted), `events.py`
+> **Implemented in:** `jobs.py` (job manager: start, watch, timeout, cancel, interrupted; the process running a job
+> holds the package's job slot, a lock file, so other processes see the job as running and never close it), `events.py`
 > (stdout → events), `codegen.py` (agent job, git, finish hook), `gitrepo.py`, `files.py` (listing, sync),
 > `scripts.py` (`todo_status`, `agent_prompt`, `TODO_RE`), `templates/_AGENT_PROMPT.md.j2`, `schemas/jobs.py`,
 > `config.py` (`AgentProfile`), routes and SSE in `api/app.py`, CLI `rc codegen`, `rc job …`.

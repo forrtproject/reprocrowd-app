@@ -48,14 +48,59 @@ def file_lock(path: Path) -> FileLock:
         return _locks.setdefault(str(path), FileLock(path))
 
 
-def package_lock(root: Path) -> FileLock:
-    """The lock of the package folder ``root``. A folder that doesn't exist (yet, or any more) is named by its path."""
+def _package_name(root: Path) -> str:
+    """The package folder's name among the lock files. A folder that doesn't exist (yet, or any more) is named by its path."""
     try:
         st = root.stat()
-        name = f"package-{st.st_dev:x}-{st.st_ino:x}.lock"
+        return f"package-{st.st_dev:x}-{st.st_ino:x}"
     except OSError:
-        name = f"path-{hashlib.sha256(os.path.normcase(os.path.abspath(root)).encode()).hexdigest()[:32]}.lock"
-    return file_lock(lock_dir() / name)
+        return f"path-{hashlib.sha256(os.path.normcase(os.path.abspath(root)).encode()).hexdigest()[:32]}"
+
+
+def package_lock(root: Path) -> FileLock:
+    """The lock of the package folder ``root``."""
+    return file_lock(lock_dir() / f"{_package_name(root)}.lock")
+
+
+def job_slot(root: Path) -> Path:
+    """The lock file held by the process running a job in the package folder ``root``, for as long as the job runs. Its
+    holder is never in doubt: the system releases the lock when the process ends, however it ends."""
+    return lock_dir() / f"{_package_name(root)}.job.lock"
+
+
+class Held:
+    """A lock this process holds on a file, released by any of its threads (a job is started by one and ended by another)."""
+
+    def __init__(self, fd: int | None):
+        self._fd = fd
+
+    def release(self) -> None:
+        fd, self._fd = self._fd, None
+        if fd is not None:
+            _release(fd)
+
+
+def hold(path: Path, tries: int = 5) -> Held | None:
+    """Take the lock on ``path`` without waiting, or None while another process holds it. A few quick retries ride out a
+    ``probe`` of the same file. Where it can't be locked at all (see FileLock), a Held that holds nothing."""
+    for attempt in range(tries):
+        fd = _acquire(path, blocking=False)
+        if fd is not _BUSY:
+            return Held(fd)
+        if attempt < tries - 1:
+            time.sleep(0.01)
+    return None
+
+
+def probe(path: Path) -> bool | None:
+    """Whether another process (or another open file in this one) holds the lock on ``path``; None when it can't be told."""
+    fd = _acquire(path, blocking=False)
+    if fd is _BUSY:
+        return True
+    if fd is None:
+        return None
+    _release(fd)
+    return False
 
 
 class FileLock:
