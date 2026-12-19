@@ -736,12 +736,18 @@ app.add_typer(fig, name="figures")
 @fig.command("attest")
 def figures_attest(pkg: str, target: str, verdict: str = typer.Option(..., help="match or mismatch"),
                    by: str = typer.Option(..., "--by", help="who compared the two figures"), note: str = "",
-                   reproduced_sha256: Optional[str] = typer.Option(None, help="the reproduced figure you looked at; another one is refused"),
-                   original_sha256: Optional[str] = typer.Option(None, help="the original figure you looked at; another one is refused")):
-    """Original code: record how the latest run's figure compares with the original."""
+                   run: str = typer.Option(..., "--run", help="the run whose figure you reviewed (shown by `rc verdict`)"),
+                   reproduced_sha256: str = typer.Option(..., help="the reproduced figure you reviewed: sha256:<hex> of outputs/figures/<TARGET>.* (as the comparison lists it)"),
+                   original_sha256: Optional[str] = typer.Option(None, help="the original figure you reviewed: sha256:<hex> of targets/figures/<TARGET>.png"),
+                   paper: bool = typer.Option(False, "--paper", help="there was no crop: you compared with the figure in the paper")):
+    """Original code: record how the latest run's figure compares with the original.
+
+    Name what you reviewed: the run, the reproduced figure, and either the crop or --paper. If any of them changed since, it is refused."""
+    if paper == (original_sha256 is not None):
+        raise typer.BadParameter("give either --original-sha256 (the crop you reviewed) or --paper (no crop, compared with the paper)")
     out(call("PUT", f"/packages/{pkg}/figures/{target}/attestation", {
-        "verdict": verdict, "attested_by": by, "note": note, "expected_reproduced_figure_sha256": reproduced_sha256,
-        "expected_original_figure_sha256": original_sha256}))
+        "verdict": verdict, "attested_by": by, "note": note, "expected_attempt_job_id": run,
+        "expected_reproduced_figure_sha256": reproduced_sha256, "expected_original_figure_sha256": original_sha256}))
 
 
 @fig.command("attestations")
@@ -1256,6 +1262,8 @@ def verdict_cmd(pkg: str, as_json: bool = typer.Option(False, "--json", help="th
         out(v)
         return
     typer.echo(f"{v['package_status']}: {v['reason']}")
+    if v["basis"].get("attempt_job_id"):
+        typer.echo(f"run {v['basis']['attempt_job_id']}")
     typer.echo("  ".join(f"{k}: {n}/{v['total_targets']}" for k, n in v["counts"].items()))
     for c in v["claims"]:
         basis = f" [{c['match_basis']}]" if c.get("match_basis") else ""

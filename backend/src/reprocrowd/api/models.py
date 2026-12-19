@@ -440,8 +440,10 @@ class AttestationCreate(Req):
     verdict: Literal["match", "mismatch"]
     attested_by: str = Field(min_length=1, description="who compared the two figures")
     note: str = ""
-    expected_reproduced_figure_sha256: str | None = Field(default=None, description="the reproduced figure as the person saw it; another one is refused")
-    expected_original_figure_sha256: str | None = Field(default=None, description="the original figure as the person saw it; another one is refused")
+    expected_attempt_job_id: str = Field(min_length=1, description="the run whose figure the person reviewed; a newer run is refused, even with identical bytes")
+    expected_reproduced_figure_sha256: str = Field(pattern=SHA256, description="the reproduced figure as the person saw it; another one is refused")
+    expected_original_figure_sha256: str | None = Field(pattern=SHA256, description="the original figure as the person saw it, or null when there "
+                                                        "was none and they compared with the paper; required, and anything else is refused")
 
 
 class ActionView(BaseModel):
