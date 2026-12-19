@@ -953,8 +953,8 @@ def pilot_zip(track="original_code", v=None, comparison=True, extra=None):
 
 def _relicensed(zipped: bytes, path: str, **entry) -> bytes:
     """The ZIP with one licenses.json entry changed, everything else as it was."""
-    src, buf = zipfile.ZipFile(io.BytesIO(zipped)), io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as z:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(zipped)) as src, zipfile.ZipFile(buf, "w") as z:
         for name in src.namelist():
             data = json.loads(src.read(name))
             if name == "licenses.json":
