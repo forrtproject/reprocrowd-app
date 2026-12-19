@@ -114,7 +114,8 @@ def check(path: str | os.PathLike[str] | IO[bytes]) -> list[str]:
             problems += [f"{LICENSES} lists {p}, which isn't in the ZIP" for p in sorted(licensed - set(members))]
         if INPUTS in members and (entries := _entries(z, INPUTS, "inputs", problems)) is not None:
             named = {e["path"] for e in entries}
-            inputs = {p for p, r in listed.items() if isinstance(r.get("reprocrowd"), dict) and r["reprocrowd"].get("kind") == "input"}
+            inputs = {p for p, r in listed.items()  # a listed input the ZIP lacks is reported above
+                      if p in members and isinstance(r.get("reprocrowd"), dict) and r["reprocrowd"].get("kind") == "input"}
             problems += [f"{INPUTS} lists {p}, which isn't in the ZIP" for p in sorted(named - set(members))]
             problems += [f"{INPUTS} lists {p}, which {MANIFEST} doesn't give as an input" for p in sorted((named & set(members)) - inputs)]
             problems += [f"{INPUTS} doesn't list the input {p}" for p in sorted(inputs - named)]
