@@ -146,11 +146,24 @@ class Prepared:
         from . import attempts
 
         self.m, self.doi, self.work = m, doi, work
+        self.code_origin = _code_origin(path)
         self.template = current_template(pkg)
         self.attempts = attempts.summarize(pkg) if m.reprocrowd.track != "original_code" else None  # the report checked it is current
         self.authors = [a["author"].get("display_name", "") for a in work.get("authorships") or [] if a.get("author")]
         self.year = work.get("publication_year") if isinstance(work.get("publication_year"), int) else None
         self.venue = ((work.get("primary_location") or {}).get("source") or {}).get("display_name")
+
+
+def _code_origin(path: Path) -> str:
+    """What the archived execution evidence in the ZIP records about the code that ran (pilot_copy.CODE_ORIGINS); not recorded
+    when it says nothing usable or can't be read."""
+    from .pilot_copy import code_origin_of
+
+    try:
+        with zipfile.ZipFile(path) as z:
+            return code_origin_of(json.loads(z.read("evidence/execution.json"))) or "not_recorded"
+    except (KeyError, OSError, ValueError, zipfile.BadZipFile):
+        return "not_recorded"
 
 
 def submit(pkg: Package, note: str = "", token: str | None = None) -> Submission:
@@ -181,7 +194,9 @@ def submit(pkg: Package, note: str = "", token: str | None = None) -> Submission
         "authors": ", ".join(p.authors),
         "year": p.year,
         "venue": p.venue,
-        "summary": {"statuses": p.cmp.summary if p.cmp else {}} | ({"track": "original_code", "verdict": verdict.summary(p.verdict)} if p.verdict else {}),
+        # how the run was made, as the archived evidence records it (pilot_copy.disclaimer reads the same): never implied by a template
+        "summary": {"statuses": p.cmp.summary if p.cmp else {}, "code_origin": p.code_origin}
+                   | ({"track": m.reprocrowd.track} if m.reprocrowd.track else {}) | ({"verdict": verdict.summary(p.verdict)} if p.verdict else {}),
         "template": tpl.label if tpl else None,
         "command": tpl.command if tpl else None,
         "note": note or None,
