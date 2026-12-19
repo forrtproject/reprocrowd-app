@@ -11,8 +11,8 @@ from pathlib import Path
 from lxml import html as html_doc
 from pydantic_core import to_json
 
-from . import descriptive, licensing, paper_export
-from .errors import conflict
+from . import descriptive, licensing, paper_export, zip_inventory
+from .errors import ApiError, conflict
 from .files import TEXT_SUFFIXES
 from .package import MANIFEST, Package, dump_json, sha256_file, slug
 from .repairs import APPLIER, PATCH
@@ -214,6 +214,9 @@ def build(pkg: Package, m: Manifest, targets, plan, render, *, patch: RepairPatc
                     z.writestr(r.path, files[r.path])
                 else:
                     _write_verified(z, pkg.path(r.path), r)
+        if problems := zip_inventory.check(tmp):  # as a reader checks it offline (rc check-zip)
+            raise ApiError(500, "archive_inventory_mismatch", f"{rel} doesn't describe its own files: " + "; ".join(problems[:5]),
+                           {"problems": problems})
         return tmp, raw
 
     # the copy without the inputs (if there are any) and the ZIP, both put in place only once both are written
