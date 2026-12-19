@@ -1211,6 +1211,7 @@
         "claude-stream-json",
         "opencode-json",
         "codex-json",
+        "agy-stream-json",
         "text"
       ],
       "title": "Events Format",

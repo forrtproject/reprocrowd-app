@@ -573,4 +573,5 @@ PLACES: dict[str, Place] = {
     "unknown_template": "script", "program_not_found": "run", "original_code_blocked": "original_code", "port_unapproved": "original_code",
     "port_stale": "original_code", "patch_stale": "original_code", "staging_collision": "original_code", "isolation_unavailable": "run",
     "llm_call_failed": "settings", "llm_timeout": "settings", "llm_output_invalid": "targets", "results_missing": "run", "job_running": "run",
+    "blinding_leak": "codegen", "run_required": "run",
 }

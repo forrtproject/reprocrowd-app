@@ -21,6 +21,20 @@ if mode == "python-ok":
     Path("analysis.py").write_text(Path(__file__).with_name("scenario_analysis.py").read_text())
     emit({"type": "result", "subtype": "success", "is_error": False, "result": "Installed the deterministic fixture analysis."})
     sys.exit(0)
+if mode == "probe":
+    # A blinded first attempt: record what the agent could open, write an analysis, and write results without a run.
+    def readable(name):
+        try:
+            return bool(Path(name).read_bytes())
+        except OSError:
+            return False
+    Path("probe.json").write_text(json.dumps({n: readable(n) for n in ("results_schema.json", "targets.json", "comparison.json",
+                                                                         "jobs/blind/targets.json", "jobs/blind/paper.md")}))
+    Path("analysis.py").write_text(Path(__file__).with_name("probe_analysis.py").read_text())
+    Path("outputs").mkdir(exist_ok=True)
+    Path("outputs/results.json").write_text(json.dumps({"results": [{"id": "T001", "value": 2.3149, "step": "A01"}]}))
+    emit({"type": "result", "subtype": "success", "is_error": False, "result": "Wrote the analysis."})
+    sys.exit(0)
 if mode == "fail":
     print("agent crashed", file=sys.stderr)
     sys.exit(2)

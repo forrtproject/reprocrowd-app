@@ -171,7 +171,8 @@
             "text",
             "claude-json",
             "opencode-json",
-            "codex-json"
+            "codex-json",
+            "agy-stream-json"
           ],
           "title": "Output Format",
           "type": "string"

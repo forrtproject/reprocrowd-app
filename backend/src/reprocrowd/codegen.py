@@ -9,8 +9,8 @@ from __future__ import annotations
 import sys
 from typing import NamedTuple
 
-from . import files, gitrepo, jobs, recreation
-from .providers import exec_restriction, terminal_error
+from . import attempts, blinding, files, gitrepo, jobs, recreation
+from .providers import exec_restriction, stdin as cli_stdin, terminal_error
 from .childenv import cli_name
 from .config import CODEX_FILES_ARGS, AgentProfile, expand_argv, isolate_argv, settings
 from .errors import ApiError, conflict
@@ -36,6 +36,7 @@ class Plan(NamedTuple):
     argv: list[str]
     prompt: str
     env: dict[str, str]
+    blind: bool
 
 
 def command(name: str, prof: AgentProfile, *, allow_exec: bool, model: str | None) -> tuple[list[str], list[str], dict[str, str]]:
@@ -43,7 +44,7 @@ def command(name: str, prof: AgentProfile, *, allow_exec: bool, model: str | Non
     tools = prof.tools + (prof.exec_tools if allow_exec else [])
     restriction = exec_restriction(prof, tools)
     if not allow_exec and restriction == "unsupported":
-        raise conflict("exec_restriction_unsupported", f"Profile {name!r} has neither a tool allowlist ({{tools}} with editing and execution tools) nor no-analysis settings (no_exec_argv/no_exec_env); it cannot honor no-analysis mode. Re-apply its preset in Settings (Claude Code, Codex and OpenCode presets support it) or explicitly allow execution.")
+        raise conflict("exec_restriction_unsupported", f"Profile {name!r} has neither a tool allowlist ({{tools}} with editing and execution tools) nor no-analysis settings (no_exec_argv/no_exec_env); it cannot honor no-analysis mode. Re-apply its preset in the app (LLM button → its CLI's row → Edit…; Claude Code, Codex, OpenCode and Antigravity presets support it) or explicitly allow execution.")
     argv = expand_argv(prof.argv, {"model": model or prof.model, "effort": prof.effort, "tools": ",".join(tools)})
     restricted = not allow_exec and restriction == "cli_settings"
     # {python}: the backend's interpreter, for helper servers such as reprocrowd.mcp_files (Codex's read-only file tools).
@@ -51,8 +52,9 @@ def command(name: str, prof: AgentProfile, *, allow_exec: bool, model: str | Non
     return tools, isolate_argv(argv), dict(prof.no_exec_env) if restricted else {}
 
 
-def plan(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: str, model: str | None = None) -> Plan:
-    """What a code-generation job would run; nothing is written."""
+def plan(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: str, model: str | None = None, blind: bool = True) -> Plan:
+    """What a code-generation job would run; nothing is written. The first attempt of a recreation is blinded unless the
+    request turns that off (``blind``); a revision, after the comparison was revealed, never is."""
     if allow_exec and pkg.load().reprocrowd.track == "original_code":
         raise conflict("track_exec_disallowed", "in an original-code package an agent may not execute code; results come only from the authors' code")
     name, prof = agent_profile(profile)
@@ -60,7 +62,8 @@ def plan(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: s
     if tpl is None:
         raise conflict("script_missing", "create the master script first (PUT …/script)")
     tools, argv, env = command(name, prof, allow_exec=allow_exec, model=model)
-    prompt = agent_prompt(pkg, tpl, instructions, allow_exec=allow_exec)
+    blind = blind and attempts.applies(pkg) and attempts.stage(pkg) == "first"
+    prompt = agent_prompt(pkg, tpl, instructions, allow_exec=allow_exec, blind=blind)
     # With a second OS sandbox around Codex, its own patch helper can require
     # interactive approval. Give only the app's editing-only profile a scoped writer.
     if (not allow_exec and pkg.load().reprocrowd.track == "recreation" and cli_name(argv) == "codex"
@@ -69,22 +72,34 @@ def plan(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: s
         prompt += (f"\nUse rc_files.write_script to save {tpl.master} and its dependency file. "
                    "Pass the complete file contents. Use this tool instead of apply_patch.\n")
         if sys.platform == "win32":
-            prompt += "Direct PDF reading is disabled on Windows. Use the article text in extractions/ instead.\n"
-    return Plan(name, prof, tpl, tools, argv, prompt, env)
+            prompt += ("Direct PDF reading is disabled on Windows. Use the article text in "
+                       f"{blinding.FILES['paper'] if blind else 'extractions/'} instead.\n")
+    return Plan(name, prof, tpl, tools, argv, prompt, env, blind)
 
 
-def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: str, model: str | None = None) -> Job:
-    name, prof, tpl, tools, argv, prompt, env = plan(pkg, profile=profile, allow_exec=allow_exec, instructions=instructions, model=model)
+def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: str, model: str | None = None, blind: bool = True) -> Job:
+    name, prof, tpl, tools, argv, prompt, env, blind = plan(pkg, profile=profile, allow_exec=allow_exec, instructions=instructions,
+                                                            model=model, blind=blind)
     jobs.ensure_idle(pkg)
     boundary = recreation.access(pkg)
+    boundary.require_login(argv, env)  # before blinding writes anything
+    track_b = attempts.applies(pkg)
+    first = track_b and attempts.stage(pkg) == "first"
+    record = None
+    if first:  # the blinded files, the mask and the search; refuses (blinding_leak) before anything is committed
+        boundary, record = blinding.prepare(pkg, boundary, prompt, blind=blind)
+    elif track_b:
+        record = blinding.Blinding(status="not_blinded", file_mask=boundary.backend, planner_saw_results=blinding.planner_saw_results(pkg),
+                                   summary="An informed revision: the comparison had been revealed.")
     jid = jobs.new_id(pkg)
-
     git_note, before = None, None
     if gitrepo.available():
         files.sync(pkg)
         before = gitrepo.commit(pkg, f"Before code generation ({jid})") or gitrepo.head(pkg)
     else:
         git_note = "git not found: changes are not committed"
+    if record is not None:  # after the setup that can fail; a job that then fails to start is closed below
+        attempts.record_agent_start(pkg, jid, allow_exec=allow_exec, blinding=record)
 
     def finish(job: Job) -> CodegenResult:
         if job.status == "succeeded":
@@ -93,6 +108,8 @@ def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: 
             if failure:
                 job.status, job.error = "failed", f"the agent reported an error: {failure}"
         files.sync(pkg)
+        if record is not None:
+            attempts.record_agent_end(pkg, jid, job.status)
         after, changed = None, []
         if git_note is None:
             after = gitrepo.commit(pkg, f"Code generated by the agent ({jid}, {job.status}, exit {job.exit_code})")
@@ -103,7 +120,13 @@ def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: 
                "template": tpl.id, "tools": tools, "env": env,
                # What restricted this run: "none" when execution was allowed, whatever the profile could have enforced.
                "exec_restriction": "none" if allow_exec else exec_restriction(prof, tools),
-               "code_context": boundary.backend,
+               "code_context": boundary.backend, "blind": record.status if record else None,
                "code_files_on_disk": [r.path for r in pkg.load().by_kind("input") if recreation.author_code(r) and pkg.path(r.path).exists()]}
-    return jobs.start(pkg, jid=jid, type="codegen", argv=argv, stdin=prompt, timeout_s=prof.timeout_s, events_format=prof.events,
-                      profile=name, request=request, exec_argv=boundary.wrap(argv), finish=finish, env=env, env_pass=prof.env_pass)
+    try:
+        return jobs.start(pkg, jid=jid, type="codegen", argv=argv, stdin=cli_stdin(prompt, prof.events), timeout_s=prof.timeout_s,
+                          events_format=prof.events, profile=name, request=request, exec_argv=boundary.wrap(argv), finish=finish, env=env,
+                          env_pass=prof.env_pass)
+    except Exception:
+        if record is not None:
+            attempts.record_agent_end(pkg, jid, "not_started")
+        raise

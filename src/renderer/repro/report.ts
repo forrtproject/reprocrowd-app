@@ -217,7 +217,7 @@ export class ReportStep implements Step {
             ${provenance.length ? `<p class="small">Target provenance · ${provenance.map(([kind, count]) => `${esc(provenanceLabel(kind))} (${count})`).join(" · ")}</p>` : ""}
             ${comparison ? "" : `<p class="hint">This report has no reproduced results to compare.${packageStatus === "blocked" && this.lastRun?.status !== "succeeded" ? " You can still create a local ZIP." : ""}</p>`}
           </div>` : ""}
-          ${comparison && this.reportResult?.comparison != null ? `<p class="ok">✓ ${this.reportResult.matched} of ${esc(this.reportResult.reproduced.split("/")[1] ?? "?")} match; ${this.reportResult.within} more within tolerance (exploratory) · ${Object.entries(this.reportResult.summary).map(([k, v]) => `${STATUS_LABEL[k as keyof typeof STATUS_LABEL] ?? k}: ${v}`).join(", ")}${this.reportResult.table_cells?.total ? ` · ${esc(tableCellsText(this.reportResult.table_cells))}` : ""}</p>` : ""}
+          ${comparison && this.reportResult?.comparison != null ? `<p class="ok">✓ ${this.reportResult.matched} of ${esc(this.reportResult.reproduced.split("/")[1] ?? "?")} match; ${this.reportResult.within} more within tolerance (exploratory) · ${Object.entries(this.reportResult.summary).map(([k, v]) => `${STATUS_LABEL[k as keyof typeof STATUS_LABEL] ?? k}: ${v}`).join(", ")}${this.reportResult.table_cells?.total ? ` · ${esc(tableCellsText(this.reportResult.table_cells))}` : ""}</p>${this.reportResult.attempts ? `<p>${esc(this.reportResult.attempts.headline)}</p>` : ""}` : ""}
         </section>
         ${this.interpretationCard()}
         ${original ? this.descriptiveCard() : ""}
@@ -448,7 +448,7 @@ export class ReportStep implements Step {
       const argv = this.llmProfiles.find((p) => p.name === profileSel.value)?.argv;
       const byProv = new Map<string, LlmModel[]>();
       for (const x of models.available) {
-        if (!models.disabled.includes(x.id) && modelCompatible(x, argv)) {
+        if (modelCompatible(x, argv)) {
           const arr = byProv.get(x.provider) ?? [];
           arr.push(x);
           byProv.set(x.provider, arr);

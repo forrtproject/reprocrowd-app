@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, create_model, mode
 
 from .. import deps
 from ..activity import PackageActivity
+from ..schemas.attempts import AttemptsFile, AttemptsSummary, RevisionChange
 from ..schemas.common import Identifier, Model
 from ..schemas.comparison import TableCellCounts
 from ..schemas.curation import Action, ActionFields, Comparator, Ref, Target, TargetFields, TargetType
@@ -39,7 +40,7 @@ class LlmProfileView(BaseModel):
     model: str
     effort: str
     timeout_s: int
-    output: str = Field(description="how stdout is read (text, claude-json, opencode-json, codex-json); whether the profile takes a chosen model")
+    output: str = Field(description="how stdout is read (text, claude-json, opencode-json, codex-json, agy-stream-json); whether the profile takes a chosen model")
 
 
 class PromptPreview(BaseModel):
@@ -531,6 +532,22 @@ class CodegenJobCreate(Req):
     allow_exec: bool = Field(default=True, description="let the agent run the analysis (the profile's exec_tools)")
     instructions: str = Field(default="", description="added to the agent prompt")
     model: str | None = Field(default=None, description="override the profile's model, e.g. a model chosen from the CLI's available ones")
+    blind: bool = Field(default=True, description=(
+        "first attempt of a recreation: withhold the expected values from the agent (blinded files in jobs/blind/, OS file mask, "
+        "search). false starts it without blinding, recorded as not_blinded. Revisions, after the comparison was revealed, are never blinded"))
+
+
+class RevisionCreate(Req):
+    """Why an informed revision is made, and the basis of each change."""
+
+    rationale: str | None = Field(default=None, max_length=8000, description="why this revision was made")
+    changes: list[RevisionChange] = Field(default_factory=list)
+
+
+class AttemptsView(BaseModel):
+    record: AttemptsFile | None = Field(description="attempts.json; null before any coding-agent job or run")
+    summary: AttemptsSummary | None
+    stage: Literal["first", "revision"] = Field(description="what a coding agent started now would be")
 
 
 class RunJobCreate(Req):
@@ -634,6 +651,7 @@ class ReportResult(BaseModel):
     interpretation_stale: bool = Field(default=False, description="true when an earlier interpretation.json exists but is out of date")
     descriptive: str | None = Field(default=None, description="path of descriptive.json if an opt-in Track A descriptive check exists and is current")
     descriptive_stale: bool = Field(default=False, description="true when an earlier descriptive.json exists but is out of date")
+    attempts: AttemptsSummary | None = Field(default=None, description="recreation: the first attempt and the informed revisions (attempts.json)")
 
 
 class LlmPassRequest(Req):

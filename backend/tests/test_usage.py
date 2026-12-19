@@ -124,3 +124,14 @@ def test_corrupt_records_do_not_hide_other_usage(client, pkg):
     assert report["totals"]["total_tokens"] == 5
     assert report["unmeasured"] == 3
     assert {row["id"] for row in report["calls"] if row["usage"] is None} == {"invalid", "missing", "job-broken"}
+
+
+def test_agy_usage_adds_cache_reads_to_input_once():
+    """Antigravity (agy 1.6.0): cache reads are separate from the input (they can exceed it; its total leaves them out),
+    thinking tokens are part of the output."""
+    from reprocrowd.usage import agy_results
+    line = '{"event":"result","result":{"status":"SUCCESS","usage":{"input_tokens":21496,"output_tokens":689,"thinking_tokens":406,"cache_read_tokens":42390,"total_tokens":22185}}}'
+    (t,) = agy_results(["not json", '{"event":"step_update","step_update":{"usage":{"input_tokens":1}}}', line])
+    assert (t.input_tokens, t.cached_input_tokens, t.output_tokens, t.reasoning_output_tokens, t.total_tokens) == (63886, 42390, 689, 406, 64575)
+    assert agy_results(['{"event":"result","result":{"usage":{"input_tokens":5}}}']) == []  # no output count: unmeasured
+    assert agy_results(['{"event":"result","result":{"usage":{"input_tokens":5,"output_tokens":2,"thinking_tokens":3}}}']) == []  # inconsistent

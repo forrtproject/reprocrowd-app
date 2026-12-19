@@ -7,9 +7,11 @@ can grant access to scripts or the containers from which they were unpacked.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import shutil
 import zipfile
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -24,6 +26,12 @@ from .schemas.manifest import Resource
 _DOCUMENTS = {"xlsx", "docx", "ods", "odt", "pptx", "npz"}
 _ALLOWED = DATA_EXT | _DOCUMENTS | {"pdf", "md", "rtf", "png", "jpg", "jpeg", "tif", "tiff", "wav", "mp3", "mp4"}
 _PRIVATE = (".git", "archive", "jobs", "llm-calls")
+# Antigravity's agy keeps its settings and conversations under ~/.gemini (shared with Google's other CLIs).
+AGY_STATE = [".gemini"]
+# CLIs whose desktop sign-in lives in the system keyring (Secret Service over
+# the session D-Bus, macOS Keychain), which the sandbox does not expose. They
+# work inside it only with an API key from the environment.
+KEYRING_LOGIN = {"agy": ("Antigravity", "GEMINI_API_KEY")}
 
 
 def author_code(r: Resource) -> bool:
@@ -57,6 +65,16 @@ class Access:
     allowed: list[Path]
     hidden: list[Path]
 
+    def require_login(self, argv: list[str], env: Mapping[str, str] | None = None) -> None:
+        """Refuse a model CLI that cannot sign in inside this sandbox, before anything is recorded."""
+        if self.backend not in ("macos_sandbox_exec", "linux_bwrap"):
+            return
+        entry = KEYRING_LOGIN.get(Path(argv[0]).stem.lower()) if argv else None
+        if entry and not {**os.environ, **(env or {})}.get(entry[1]):
+            name, key = entry
+            raise conflict("isolation_unavailable", f"{name} keeps its sign-in in the system keyring, which Track B's sandbox does not "
+                           f"expose. Set {key} to use it in Track B, or choose another profile.")
+
     def wrap(self, argv: list[str], *, scratch: Path | None = None, libraries: tuple[Path, ...] = (),
              logs: tuple[Path, ...] = ()) -> list[str]:
         """``logs``: the files under jobs/ the child inherits as stdout and stderr. They stay unreadable; the child may only
@@ -79,6 +97,7 @@ class Access:
                 "codex": [".codex"],
                 "claude": [".claude", ".claude.json"],
                 "opencode": [".config/opencode", ".local/share/opencode", ".local/state/opencode", ".cache/opencode"],
+                "agy": AGY_STATE,
             }
             state = [home / name for name in locations.get(cli, [])]
             runtime.extend([Path(__file__).resolve().parent, home / ".local/share/uv/python"])
@@ -131,6 +150,8 @@ class Access:
         for p in self.hidden:
             if p.is_dir():
                 cmd += ["--tmpfs", str(p)]
+            elif p.exists():  # a hidden file (results_schema.json, say) reads as empty
+                cmd += ["--ro-bind", "/dev/null", str(p)]
         for p in self.allowed:
             cmd += ["--ro-bind", str(p), str(p)]
         for p in self.hidden:

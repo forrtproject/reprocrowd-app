@@ -4,6 +4,7 @@ One parser per output format, selected by the agent profile's ``events`` setting
 - claude-stream-json: Claude Code's ``--output-format stream-json`` (one JSON object per line);
 - opencode-json: OpenCode's ``run --format json``;
 - codex-json: Codex's ``exec --json`` (thread/turn/item events);
+- agy-stream-json: Antigravity's ``--output-format stream-json`` (init, step_update, result events);
 - text: every line is a "log" event (pipeline runs, other agents).
 """
 from __future__ import annotations
@@ -142,15 +143,82 @@ def parse_codex(line: str) -> Iterable[Raw]:
         yield ("log", str(ev.get("message") or "error"), None, None)
 
 
+class AgyEvents:
+    """Antigravity's stream-json. The agent's text arrives in pieces (``text_delta``) over a step's updates, so this
+    parser keeps them per step and shows the text once the step is done: one per reader (see EventReader)."""
+
+    _ARGS = ("CommandLine", "Path", "AbsolutePath", "DirectoryPath", "SearchPath", "Query", "query", "Url", "url", "ToolName")
+
+    def __init__(self):
+        self.text: dict[object, str] = {}
+        self.shown: set[object] = set()
+
+    def _summary(self, name: str, info: dict) -> str:
+        args = info.get("parameters") if isinstance(info.get("parameters"), dict) else {}
+        for key in self._ARGS:
+            if isinstance(args.get(key), str):
+                return f"{name} {args[key]}"[:TOOL_RESULT_MAX]
+        return name
+
+    def __call__(self, line: str) -> Iterable[Raw]:
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            yield ("log", line, None, None)
+            return
+        if not isinstance(ev, dict):
+            yield ("log", line, None, None)
+            return
+        kind = ev.get("event")
+        if not isinstance(kind, str):
+            yield ("log", line, None, None)
+            return
+        body = ev.get(kind) if isinstance(ev.get(kind), dict) else {}
+        if kind == "init":
+            yield ("start", f"session started ({body.get('model') or 'default model'})", None, None)
+        elif kind == "step_update":
+            step, state, what = body.get("step_index"), body.get("state"), body.get("step_type")
+            if not isinstance(step, (int, str, type(None))):  # used as a key below; a list would raise
+                yield ("log", line, None, None)
+                return
+            if what == "agent_response":
+                if isinstance(body.get("text_delta"), str):
+                    self.text[step] = self.text.get(step, "") + body["text_delta"]
+                if state != "ACTIVE" and self.text.get(step, "").strip():
+                    yield ("text", self.text.pop(step).strip(), None, None)
+            elif what == "tool":
+                name = str(body.get("tool_name") or "tool")
+                info = body.get("tool_info") if isinstance(body.get("tool_info"), dict) else {}
+                if step not in self.shown:  # shown when it starts, so a long command is visible
+                    self.shown.add(step)
+                    yield ("tool_use", self._summary(name, info), name, None)
+                if state == "ERROR":  # recoverable: the agent goes on (a denied command, a missing file)
+                    err = info.get("error") if isinstance(info.get("error"), dict) else {}
+                    yield ("tool_result", str(err.get("message") or "tool error")[:TOOL_RESULT_MAX], None, True)
+                elif state == "DONE" and info.get("output") is not None:
+                    yield ("tool_result", str(info["output"])[:TOOL_RESULT_MAX], None, False)
+        elif kind == "result":
+            u = body.get("usage") if isinstance(body.get("usage"), dict) else {}
+            if body.get("status") == "SUCCESS":
+                yield ("result", f"finished ({u.get('input_tokens', '?')} input, {u.get('output_tokens', '?')} output tokens)", None, False)
+            else:
+                err = body.get("error") or body.get("finished_reason")  # a string or {"message": …}, as providers.terminal_error reads it
+                if isinstance(err, dict):
+                    err = err.get("message") or err.get("text") or err.get("error")
+                yield ("result", str(err or body.get("status") or "failed")[:TOOL_RESULT_MAX], None, True)
+
+
 PARSERS: dict[str, Callable[[str], Iterable[Raw]]] = {"claude-stream-json": parse_claude, "opencode-json": parse_opencode, "codex-json": parse_codex,
                                                      "text": parse_text}
+# Parsers that keep state between lines: a new one for each reader.
+STATEFUL: dict[str, Callable[[], Callable[[str], Iterable[Raw]]]] = {"agy-stream-json": AgyEvents}
 
 
 class EventReader:
     """Incremental reader: each poll() returns the events of lines completed since the last poll."""
 
     def __init__(self, path: Path, fmt: str):
-        self.path, self.parse = path, PARSERS[fmt]
+        self.path, self.parse = path, (STATEFUL[fmt]() if fmt in STATEFUL else PARSERS[fmt])
         self.pos, self.seq, self.partial = 0, 0, b""
 
     def poll(self, final: bool = False) -> list[JobEvent]:

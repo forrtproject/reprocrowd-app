@@ -143,8 +143,11 @@ class Prepared:
             self.paper_license = paper.pdf.source_license
         from .scripts import current_template
 
+        from . import attempts
+
         self.m, self.doi, self.work = m, doi, work
         self.template = current_template(pkg)
+        self.attempts = attempts.summarize(pkg) if m.reprocrowd.track != "original_code" else None  # the report checked it is current
         self.authors = [a["author"].get("display_name", "") for a in work.get("authorships") or [] if a.get("author")]
         self.year = work.get("publication_year") if isinstance(work.get("publication_year"), int) else None
         self.venue = ((work.get("primary_location") or {}).get("source") or {}).get("display_name")

@@ -199,7 +199,8 @@ def test_a_missing_program_changes_nothing(client, pkg, monkeypatch):
     monkeypatch.setattr(run, "find_program", lambda name: None)
     problem(client.post(f"/v1/packages/{pkg}/jobs", json={"type": "run"}), 409, "program_not_found")
     assert (root / "outputs" / "results.json").read_text() == "{}"
-    assert not (root / "jobs").exists() or not any((root / "jobs").iterdir())
+    # No job record (jobs/blind/ holds the blinded copies written with the master script).
+    assert not (root / "jobs").exists() or not [p for p in (root / "jobs").iterdir() if p.name != "blind"]
     if gitrepo.available():
         assert gitrepo.head(run.Package(pkg, root)) == head
 

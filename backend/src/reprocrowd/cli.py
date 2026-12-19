@@ -575,9 +575,12 @@ def start_job(pkg: str, body: dict, follow_: bool) -> None:
 @app.command()
 def codegen(pkg: str, profile: Optional[str] = typer.Option(None, help="agent profile (rc agents)"),
             exec_: bool = typer.Option(True, "--exec/--no-exec", help="let the agent run the analysis"),
-            instructions: str = "", follow_: bool = typer.Option(True, "--follow/--detach", help="print progress until the agent ends")):
+            instructions: str = "", follow_: bool = typer.Option(True, "--follow/--detach", help="print progress until the agent ends"),
+            blind: bool = typer.Option(True, "--blind/--no-blind", help="first attempt: withhold the expected values from the agent "
+                                       "(--no-blind is recorded as not blinded; revisions are never blinded)")):
     """Let the coding agent implement the master script's TODO(LLM): markers (a job)."""
-    job = call("POST", f"/packages/{pkg}/jobs", {"type": "codegen", "profile": profile, "allow_exec": exec_, "instructions": instructions})
+    job = call("POST", f"/packages/{pkg}/jobs", {"type": "codegen", "profile": profile, "allow_exec": exec_, "instructions": instructions,
+                                                 "blind": blind})
     if not follow_:
         out(job)
         return
@@ -646,7 +649,7 @@ def check_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="machin
 
 @app.command("usage")
 def usage_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="per-call usage and measured totals")):
-    """Show requested and reported models and count Codex and OpenCode tokens, including retries."""
+    """Show requested and reported models and count Codex, OpenCode and Antigravity tokens, including retries."""
     data = call("GET", f"/packages/{pkg}/usage")
     if json_:
         out(data)
@@ -693,7 +696,8 @@ def _comparison_options(rounding: str, threshold: float) -> dict:
 @app.command("compare")
 def compare_cmd(pkg: str, rounding: str = typer.Option("reported", help='"reported" or 0–10 decimals'),
                 threshold: float = typer.Option(5, help="% deviation counted as within tolerance"), as_json: bool = typer.Option(False, "--json")):
-    """Compare the reproduced results with the targets."""
+    """Compare the reproduced results with the targets. For a recreation this reveals the comparison, which freezes the first
+    attempt (rc attempts show)."""
     c = call("GET", f"/packages/{pkg}/comparison", params=_comparison_options(rounding, threshold))
     if as_json:
         out(c)
@@ -1150,6 +1154,67 @@ def paper_run(paths: list[str] = typer.Argument(..., help="one or more paper fol
     typer.echo(json.dumps(results, indent=2, ensure_ascii=False))
     codes = [_paper_exit(r) for r in results]
     raise typer.Exit(1 if 1 in codes else 3 if 3 in codes else 0)
+
+
+attempts_cli = typer.Typer(help="Track B: the blinded first attempt and the informed revisions after the comparison (attempts.json).",
+                           no_args_is_help=True)
+app.add_typer(attempts_cli, name="attempts")
+
+
+def _changes(change: list[str]) -> list[dict]:
+    out = []
+    for c in change:
+        basis, _, rest = c.partition(":")
+        targets, _, note = rest.partition(":")
+        if basis not in ("ambiguity", "departure", "correction") or not note.strip():
+            raise typer.BadParameter(f"--change BASIS:TARGETS:NOTE with BASIS ambiguity, departure or correction: {c!r}")
+        out.append({"basis": basis, "targets": [t for t in targets.split(",") if t], "note": note.strip()})
+    return out
+
+
+_CHANGE_HELP = ("BASIS:TARGETS:NOTE, repeatable. BASIS: ambiguity (the paper leaves it open), departure (departs from a method the paper "
+                "states) or correction (fixes a coding error); TARGETS: comma-separated ids, may be empty")
+
+
+@attempts_cli.command("show")
+def attempts_show(pkg: str, as_json: bool = typer.Option(False, "--json", help="the record and its summary")):
+    """First-attempt and latest counts, per-target changes and each revision's rationale."""
+    v = call("GET", f"/packages/{pkg}/attempts")
+    if as_json:
+        out(v)
+        return
+    s = v["summary"]
+    if not s:
+        typer.echo("No attempts recorded yet. A coding agent started now joins the "
+                   + ("first attempt; the record will say whether it was blinded (earlier code generation or runs make it 'not recorded')."
+                      if v["stage"] == "first" else "next revision."))
+        return
+    typer.echo(s["headline"])
+    for b in s["attempts"]:
+        label = "first attempt" if b["kind"] == "first" else f"revision {b['number'] - 1}"
+        counts = f"{b['matched']} of {b['total']} matched" if b["matched"] is not None else (b["run_status"] or "no outcome yet")
+        why = "" if b["kind"] == "first" else f" · {b['rationale'] or 'no rationale recorded'}"
+        typer.echo(f"  {b['number']}. {label} ({b['blinding_status']}): {counts}{why}")
+    for c in s["changes"]:
+        if c["change"] != "unchanged" or c["lost_in"]:
+            lost = ", ".join(str(n - 1) for n in c["lost_in"] if not (c["change"] == "lost" and n == c["changed_in"]))
+            typer.echo(f"  {c['target']}: {c['first'] or '—'} → {c['latest'] or '—'} ({c['change']}"
+                       f"{', revision ' + str(c['changed_in'] - 1) if c['changed_in'] else ''}"
+                       f"{'; stopped matching in revision ' + lost if lost else ''})")
+
+
+@attempts_cli.command("revise")
+def attempts_revise(pkg: str, rationale: str = typer.Option(..., help="why this revision is made"),
+                    change: list[str] = typer.Option([], help=_CHANGE_HELP)):
+    """Open an informed revision with its rationale (freezes an open first attempt as it stands)."""
+    out(call("POST", f"/packages/{pkg}/attempts", {"rationale": rationale, "changes": _changes(change)}))
+
+
+@attempts_cli.command("rationale")
+def attempts_rationale(pkg: str, number: int, rationale: str = typer.Option(..., help="why this revision was made"),
+                       change: list[str] = typer.Option([], help=_CHANGE_HELP)):
+    """Record (or replace) the rationale of revision NUMBER (the attempt number; the first attempt is 1)."""
+    out(call("PUT", f"/packages/{pkg}/attempts/{number}/rationale", {"rationale": rationale, "changes": _changes(change)}))
 
 
 @app.command("verdict")
