@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import sandbox
+from . import childenv, sandbox
 from .errors import conflict
 from .inputs import DATA_EXT, guess_role
 from .package import Package, Registry
@@ -34,8 +34,10 @@ AGY_STATE = [".gemini"]
 KEYRING_LOGIN = {"agy": ("Antigravity", "GEMINI_API_KEY")}
 # Claude Code keeps its macOS sign-in in the login keychain (its Linux sign-in is a
 # file under ~/.claude). sandbox-exec denies reads of the home folder, so the
-# keychain file must be readable for the CLI to sign in. Secrets in it stay behind
-# securityd's per-item access control.
+# keychain file must be readable for the CLI to sign in. The keychain API still
+# enforces per-item permissions, but the networked CLI and its children can read
+# and copy the encrypted file itself: a residual risk to host credentials, outside
+# Track B's package-isolation guarantee.
 MACOS_KEYCHAIN_LOGIN = {"claude": ["Library/Keychains/login.keychain-db"]}
 
 
@@ -106,7 +108,7 @@ class Access:
                 "agy": AGY_STATE,
             }
             state = [home / name for name in locations.get(cli, [])]
-            keychain = [home / name for name in MACOS_KEYCHAIN_LOGIN.get(cli, [])]
+            keychain = [home / name for name in MACOS_KEYCHAIN_LOGIN.get(childenv.cli_name(argv), [])]  # not claude.py
             runtime.extend([Path(__file__).resolve().parent, home / ".local/share/uv/python"])
             # A configured interpreter may launch a provider adapter by absolute
             # path. Only sibling Python modules need their contents exposed.
