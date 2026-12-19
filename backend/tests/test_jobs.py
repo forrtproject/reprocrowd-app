@@ -190,10 +190,15 @@ def test_codegen_needs_script_and_interrupted_jobs(client, pkg, tmp_path):
            "stdout": "jobs/job-old-1/stdout.log", "stderr": "jobs/job-old-1/stderr.log", "events_format": "text"}
     (root / "jobs" / "job-old-1.json").write_text(json.dumps(rec))
     assert client.get(f"/v1/packages/{pkg}/jobs/job-old-1").json()["status"] == "interrupted"
-    agent = {**rec, "id": "job-old-2", "profile": "claude-opus", "request": {"model": "claude-opus-5-5"}}
+    agent = {**rec, "id": "job-old-2", "profile": "claude-opus", "request": {"model": "claude-opus-5-5"}, "events_format": "claude-stream-json",
+             "stdout": "jobs/job-old-2/stdout.log"}
+    (root / "jobs" / "job-old-2").mkdir()
+    (root / "jobs" / "job-old-2" / "stdout.log").write_text(json.dumps({"type": "system", "subtype": "init", "model": "claude-sonnet-5-5"}) + "\n")
     (root / "jobs" / "job-old-2.json").write_text(json.dumps(agent))
-    job = client.get(f"/v1/packages/{pkg}/jobs/job-old-2").json()  # an agent job the service died under is vetted when it is closed
-    assert job["status"] == "interrupted" and (job["vetting"]["requested"], job["vetting"]["vetted"]) == ("claude-opus-5-5", True)
+    job = client.get(f"/v1/packages/{pkg}/jobs/job-old-2").json()  # an agent job the service died under is vetted from its log when closed
+    assert job["status"] == "interrupted" and job["model_used"] == "claude-sonnet-5-5"
+    assert (job["vetting"]["requested"], job["vetting"]["reported"], job["vetting"]["mismatch"], job["vetting"]["vetted"]) == (
+        "claude-opus-5-5", "claude-sonnet-5-5", True, False)
 
 
 def test_poll_overlapping_the_end_of_a_job_keeps_its_outcome(tmp_path, monkeypatch):

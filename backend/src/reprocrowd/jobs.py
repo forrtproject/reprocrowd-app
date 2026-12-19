@@ -78,7 +78,7 @@ def load(pkg: Package, jid: str) -> Job:
                 job = Job.model_validate_json(p.read_bytes())  # it may have just ended: the watcher saves before it deregisters
                 if job.status == "running":
                     job.status, job.finished_at = "interrupted", now()  # the service stopped while it ran
-                    _vet(job)
+                    _vet(pkg, job)  # whatever log the CLI wrote before the service stopped
                     save(pkg, job)
     return job
 
@@ -154,7 +154,7 @@ def start(pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str,
             if cleanup is not None:
                 cleanup()
             job.status, job.finished_at, job.error = "failed", now(), f"could not start: {e}"
-            _vet(job)
+            _vet(pkg, job)
             save(pkg, job)
             raise ApiError(502, "job_start_failed", f"could not start {argv[0]}: {e}", {"job": jid})
         _procs[_key(pkg, jid)] = proc
@@ -221,16 +221,7 @@ def _watch(pkg: Package, job: Job, proc: subprocess.Popen, stdin: str, timeout_s
         out.close(), err.close()
         job.status, job.exit_code = status, code
         _finish(key, job, t0, finish)
-        if job.events_format in ("claude-stream-json", "agy-stream-json"):
-            # Optional metadata must never prevent Track A's post-job checks or change the job outcome.
-            path = pkg.path(job.stdout)
-            try:
-                if path.is_file() and path.resolve() == path:
-                    with path.open(encoding="utf-8", errors="replace") as stream:
-                        job.model_used = providers.model_used(stream, job.events_format)
-            except (OSError, RuntimeError) as e:
-                log.warning("job %s: could not read the session model: %s", job.id, e)
-        _vet(job)
+        _vet(pkg, job)
     except Exception as e:  # never leave a record that says "running" for a job that ended
         log.exception("job %s: watcher failed", job.id)
         job.status = "failed" if job.status == "running" else job.status
@@ -244,8 +235,18 @@ def _watch(pkg: Package, job: Job, proc: subprocess.Popen, stdin: str, timeout_s
         _settle(pkg, key, job)
 
 
-def _vet(job: Job) -> None:
-    """Agent jobs: check the model passed to the CLI (the request's) and the one it reported against the vetted-model list."""
+def _vet(pkg: Package, job: Job) -> None:
+    """Agent jobs: read the session model from the log, when the CLI reports one, and check it and the model passed to the
+    CLI (the request's) against the vetted-model list. Every path that ends a job calls this."""
+    if job.events_format in ("claude-stream-json", "agy-stream-json"):
+        # Optional metadata must never prevent Track A's post-job checks or change the job outcome.
+        path = pkg.path(job.stdout)
+        try:
+            if path.is_file() and path.resolve() == path:
+                with path.open(encoding="utf-8", errors="replace") as stream:
+                    job.model_used = providers.model_used(stream, job.events_format)
+        except (OSError, RuntimeError) as e:
+            log.warning("job %s: could not read the session model: %s", job.id, e)
     if job.profile:
         requested = job.request.get("model")
         job.vetting = vetted_models.check(requested if isinstance(requested, str) else None, job.model_used)
