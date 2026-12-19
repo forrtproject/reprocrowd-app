@@ -464,17 +464,24 @@ def _compound_table(data: bytes, selector: TableCellsSelector | CategoricalPredi
         left, right = operand(condition.left), operand(condition.right)
         matches.append(_decide(condition.op, left, right))
         operands.append((left.text, right.text))
-    if None in matches:
-        undecided = ", ".join(str(i + 1) for i, m in enumerate(matches) if m is None)
-        raise _ExtractionError("insufficient_precision", f"The printed precision of a console operand can't decide condition {undecided}.")
+    undecided = ", ".join(str(i + 1) for i, m in enumerate(matches) if m is None)
     if selector.outcomes is None:
+        if undecided:
+            raise _ExtractionError("insufficient_precision", f"The printed precision of a console operand can't decide condition {undecided}.")
         return {"value": selector.when_true if all(matches) else selector.when_false, "operand_values": operands}
-    # each outcome must be established by its own conditions: a label is given only when exactly one outcome holds
-    held, start = [], 0
+    # each outcome must be established by its own conditions: a label is given only when exactly one outcome holds. An outcome
+    # fails if any of its conditions fails, so an undecided condition matters only in an outcome that no condition rules out
+    held, open_, start = [], [], 0
     for outcome in selector.outcomes:
-        if all(matches[start:start + len(outcome.conditions)]):
-            held.append(outcome.label)
+        own = matches[start:start + len(outcome.conditions)]
         start += len(outcome.conditions)
+        if all(m is True for m in own):
+            held.append(outcome.label)
+        elif False not in own:
+            open_.append(outcome.label)
+    if open_:
+        raise _ExtractionError("insufficient_precision", f"The printed precision of a console operand can't decide condition {undecided}, "
+                               f"so it can't tell whether {', '.join(repr(x) for x in open_)} holds.")
     shown = "; ".join(f"{left} vs {right}" for left, right in operands)
     if not held:
         raise _ExtractionError("unresolved_outcome", "No outcome's conditions all hold, so the output establishes none of the mapped "

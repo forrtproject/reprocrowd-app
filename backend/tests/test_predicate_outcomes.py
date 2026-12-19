@@ -107,6 +107,23 @@ def test_a_console_value_that_cant_decide_an_outcome_blocks_it(tmp_path):
     assert (o.ok, o.value, o.operand_values) == (True, "significant", [("0.01 (out.log)", "0.05"), ("0.01 (out.log)", "0.05")])
 
 
+def test_an_outcome_a_condition_rules_out_needs_no_more_precision(tmp_path):
+    """A null effect printed as estimate = 0.00: its sign is undecided, but with p = 0.80 both significant outcomes fail."""
+    est, p = ({"console": {"pattern": rf"^{name} = (.+)$", "artifact_relpath": "out.log"}} for name in ("estimate", "p"))
+    selector = {"outcomes": [{"label": POS, "conditions": [{"left": est, "op": ">", "right": "0"}, {"left": p, "op": "<", "right": "0.05"}]},
+                             {"label": NS, "conditions": [{"left": p, "op": ">=", "right": "0.05"}]},
+                             {"label": NEG, "conditions": [{"left": est, "op": "<", "right": "0"}, {"left": p, "op": "<", "right": "0.05"}]}]}
+
+    def run_log(text):
+        (tmp_path / "out.log").write_text(text)
+        return extract({"artifact_relpath": "out.log", "kind": "categorical_predicate", "selector": selector}, tmp_path)
+
+    assert run_log("estimate = 0.00\np = 0.80\n").value == NS
+    o = run_log("estimate = 0.00\np = 0.01\n")  # significant, but in which direction?
+    assert (o.ok, o.error_code) == (False, "insufficient_precision")
+    assert f"can't tell whether '{POS}', '{NEG}' holds" in o.error_detail
+
+
 @pytest.mark.parametrize(("selector", "why"), [
     ({"outcomes": [{"label": "a", "conditions": [cond(1, "p", "<", "1")]}], "when_true": "a"}, "takes no conditions"),
     ({"conditions": [cond(1, "p", "<", "1")], "when_true": "a"}, "either conditions"),
@@ -204,6 +221,21 @@ def test_a_two_label_mapping_run_before_the_check_credits_nothing(confined, pkg_
     assert claim(p)["status"] == "unverifiable_blocked" and p["counts"].get("verified", 0) == 0
     errors = [e["message"] for e in confined.get(url + "/validation").json()["errors"]]
     assert any("can only decide between two answers" in e for e in errors)
+    # the report's comparison counts the published "not significant" as missing, not as the paper's answer
+    report(confined, url)
+    rows = {r["target"]: r["status"] for r in json.loads(pkg_a.path("comparison.json").read_bytes())["rows"]}
+    assert rows["T001"] == "missing"
+    assert "1 of 1 results match" not in pkg_a.path("report.html").read_text()
+    # the mapping review flags it, and confirming it again is refused
+    review = confined.get(url + "/original-code/mappings").json()
+    assert [t["incompatible"] for t in review["targets"]] == [True]
+    shas = {"expected_spec_sha256": review["spec_sha256"], "expected_target_set_sha256": review["target_set_sha256"]}
+    problem(confined.put(url + "/original-code/mappings/T001", json=shas | {"mapping": {"reviewer": "LW"}}), 422, "invalid_reference")
+    # a new run doesn't extract it: nothing is published for the target
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    results = pkg_a.path("outputs/results.json")
+    assert not results.exists() or "T001" not in [r["id"] for r in json.loads(results.read_bytes())["results"]]
+    assert claim(verdict_of(confined, url))["status"] == "unverifiable_blocked"
     # replacing it with outcomes is accepted, and once run gives the established answer
     s = confined.get(url + "/original-code").json()
     s["mappings"] = [predicate("T001", signs("r2"), confirmed_by="LW")]

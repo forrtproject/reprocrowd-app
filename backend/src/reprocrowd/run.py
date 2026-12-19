@@ -833,6 +833,11 @@ def comparison(pkg: Package, st: CompareSettings, reveal: Literal["comparison_re
         raise conflict("package_invalid", f"{original_code.FILE} can't be read: {e}")
     if not track_a:
         attempts.reveal(pkg, reveal)  # freezes the first attempt before anyone sees how it did
+    unsupported = original_code.unsupported_predicates(pkg) if track_a else set()
+    if unsupported and isinstance(raw, dict) and isinstance(raw.get("results"), list):
+        # results a run published from a predicate that can give an answer its output doesn't establish (run before such
+        # predicates were refused): compared as missing, never as the answer they name
+        raw = raw | {"results": [r for r in raw["results"] if not (isinstance(r, dict) and r.get("id") in unsupported)]}
     plan = None if track_a else load_plan(pkg)
     result = compare(targets, raw, st, root=pkg.root, table_layouts=layouts, plan=plan, trusted_intervals=track_a)
     result.basis = ComparisonBasis(policy=CURRENT_POLICY, results_sha256=evidence.digest(pkg, RESULTS), results_schema_sha256=evidence.digest(pkg, "results_schema.json"), created_at=now())

@@ -300,7 +300,8 @@ def label_errors(spec: OriginalCodeSpec, options: dict[str, list[str]], before: 
     errors: list[str] = []
     for x in spec.mappings:
         old = stored.get(x.target_id)
-        if old and (old.kind, old.selector) == (x.kind, x.selector) and (not x.confirmed_by or x.confirmed_by == old.confirmed_by):
+        if old and (old.kind, old.selector) == (x.kind, x.selector) and (
+                not x.confirmed_by or (x.confirmed_by, x.confirmed_at) == (old.confirmed_by, old.confirmed_at)):
             continue
         errors += option_errors(x, options.get(x.target_id))
     return errors
@@ -315,6 +316,15 @@ def package_label_errors(pkg: Package) -> list[tuple[str, bool]]:
     frozen = load_frozen(pkg)
     options, disabled = target_options(pkg, frozen), set(frozen.disabled_targets) if frozen else set()
     return [(msg, x.target_id in disabled) for x in spec.mappings for msg in option_errors(x, options.get(x.target_id))]
+
+
+def unsupported_predicates(pkg: Package) -> set[str]:
+    """Targets whose stored predicate fails ``option_errors``: a result it gave is no evidence of the answer it names."""
+    spec = load_spec(pkg)
+    if spec is None:
+        return set()
+    options = target_options(pkg, load_frozen(pkg))
+    return {x.target_id for x in spec.mappings if option_errors(x, options.get(x.target_id))}
 
 
 def mapping_reference_errors(x: ExtractionMapping, entrypoints: set[str], targets: set[str]) -> list[str]:
