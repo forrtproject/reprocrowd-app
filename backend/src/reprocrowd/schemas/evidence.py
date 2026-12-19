@@ -34,7 +34,13 @@ class ExecutionEvidence(Model):
     results_match_run: bool | None = None
     determinism: DeterminismCheck | None = Field(default=None, description="two-run determinism check recorded by the latest run, if run twice")
     isolation: RunIsolation | None = Field(default=None, description="clean-room isolation recorded by the latest run")
-    codegen: dict[str, Any] | None = None
+    codegen: dict[str, Any] | None = Field(default=None, description=(
+        "the last code-generation job that succeeded and finished before the latest run started (null: none, or no run)"))
+    code_origin: Literal["authors_code", "coding_agent_job", "not_recorded"] | None = Field(default=None, description=(
+        "what the record shows about the code the latest run ran, never who wrote each line. authors_code: original code (the "
+        "authors' scripts, with any disclosed changes); coding_agent_job: a code-generation job (codegen) succeeded before the run, "
+        "and a person may have edited its code since; not_recorded: no such job (written by hand, outside the app, or before jobs "
+        "were recorded)"))
     targets: list[TargetEvidence] = Field(default_factory=list)
     log_path: str | None = None
     log_truncated: bool = False

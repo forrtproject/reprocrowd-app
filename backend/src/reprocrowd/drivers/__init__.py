@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping, Sequence
 
+from .. import sandbox
 from .stata import check_stata_completion, find_stata_cli, stage_stata_wrapper
 
 __all__ = [
@@ -69,7 +70,7 @@ def check_pandoc(env: Mapping[str, str] | None = None) -> bool:
     if not pandoc:
         return False
     try:
-        return subprocess.run([pandoc, "--version"], env=env, capture_output=True, timeout=10).returncode == 0
+        return sandbox.run([pandoc, "--version"], env=env, capture_output=True, timeout=10).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
 

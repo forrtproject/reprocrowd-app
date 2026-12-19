@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta
 import json
 import subprocess
 import time
@@ -88,8 +89,13 @@ def test_codegen_job(client, pkg):
     assert (job["request"]["model"], job["model_used"]) == ("fake-alias", "fake-agent-1")  # asked for; what the CLI's session-start event says ran
     assert job["vetting"] == {"list_version": vetted_models.CURRENT, "requested": "fake-alias", "reported": "fake-agent-1", "mismatch": True,
                               "vetted": False, "entry": None}  # the reported model is checked, and differs from the request
-    assert client.get(P + "/evidence").json()["codegen"]["vetting"] == job["vetting"]
+    assert client.get(P + "/evidence").json().get("codegen") is None  # no run yet: no code ran, so no job it rests on
     record = root / "jobs" / f"{job['id']}.json"
+    later = datetime.fromisoformat(job["finished_at"].replace("Z", "+00:00")) + timedelta(seconds=1)
+    (root / "jobs" / "job-29990101-000000-0run.json").write_text(json.dumps(  # a run after it (its own result doesn't matter here)
+        json.loads(record.read_text()) | {"id": "job-29990101-000000-0run", "type": "run", "created_at": later.isoformat(),
+                                          "finished_at": later.isoformat(), "result": None, "vetting": None}))
+    assert client.get(P + "/evidence").json()["codegen"]["vetting"] == job["vetting"]
     older = {k: v for k, v in json.loads(record.read_text()).items() if k != "vetting"}  # a job recorded before the list
     record.write_text(json.dumps(older))
     assert "vetting" not in client.get(P + "/evidence").json()["codegen"]

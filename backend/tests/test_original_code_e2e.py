@@ -1111,18 +1111,20 @@ def test_the_actions_package_rules_are_the_apps():
 
 
 def test_the_action_reads_track_and_verdict_from_the_zip():
-    from reprocrowd.pilot_copy import DISCLAIMER, ORIGINAL_CODE_DISCLAIMER, Refused, _from_zip, _release_body, disclaimer, summary_line
+    from reprocrowd.pilot_copy import ORIGINAL_CODE_DISCLAIMER, Refused, _from_zip, _release_body, disclaimer, summary_line
     s, code = _from_zip(pilot_zip())
     assert s["track"] == "original_code" and s["verdict"]["package_status"] == "reproduced_original" and code == "none in this package"
     assert "1 verified" in summary_line(s) and "1 of 1 match" in summary_line(s)
     pilot = {"reproduction_id": "repro-0123456789", "run_key": "k", "tag": "t", "paper": {"doi": "10.1234/x"}}
     body = _release_body(pilot, s | {"version": 1}, code, "alice", 1, [])
-    assert ORIGINAL_CODE_DISCLAIMER in body and DISCLAIMER not in body and "reproduced_original" in body
+    assert ORIGINAL_CODE_DISCLAIMER in body and "machine-run" not in body and "reproduced_original" in body
     # Track B, and packages without a track: nothing of this, even with a file called verdict.json
     for track in ("recreation", None):
         s, _ = _from_zip(pilot_zip(track))
-        assert set(s) == {"match", "within", "numeric", "threshold", "rounding", "policy"} and DISCLAIMER in _release_body(pilot, s | {"version": 1}, code, "alice", 1, [])
-    assert disclaimer("recreation") == disclaimer(None) == DISCLAIMER
+        assert set(s) == {"match", "within", "numeric", "threshold", "rounding", "policy", "track", "code_origin"}
+        assert (s["track"], s["code_origin"]) == (track, "not_recorded")
+        assert disclaimer(track, "not_recorded") in _release_body(pilot, s | {"version": 1}, code, "alice", 1, [])
+    assert disclaimer("recreation") != disclaimer(None) and "AI coding agent" not in disclaimer(None)
     for provenance, status in (("approved_change", "reproduced_with_approved_changes"), ("translated", "reproduced_with_translation"),
                                ("translated_with_approved_change", "reproduced_with_translation_and_approved_changes"),
                                ("technical_adaptation", "reproduced_with_technical_adaptations"), ("unmodified_author_code", "reproduced_original")):
