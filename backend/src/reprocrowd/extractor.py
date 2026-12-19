@@ -479,16 +479,16 @@ def _compound_table(data: bytes, selector: TableCellsSelector | CategoricalPredi
             held.append(outcome.label)
         elif False not in own:
             open_.append(outcome.label)
-    if open_:
-        raise _ExtractionError("insufficient_precision", f"The printed precision of a console operand can't decide condition {undecided}, "
-                               f"so it can't tell whether {', '.join(repr(x) for x in open_)} holds.")
     shown = "; ".join(f"{left} vs {right}" for left, right in operands)
-    if not held:
-        raise _ExtractionError("unresolved_outcome", "No outcome's conditions all hold, so the output establishes none of the mapped "
-                               f"answers ({', '.join(repr(o.label) for o in selector.outcomes)}). Operands: {shown}.")
     if len(held) > 1:
         raise _ExtractionError("unresolved_outcome", f"The conditions of {' and '.join(repr(x) for x in held)} all hold, so the "
                                f"mapping can't tell those answers apart. Operands: {shown}.")
+    if open_:  # several holding is unresolved whatever the open ones give; otherwise one might still hold
+        raise _ExtractionError("insufficient_precision", f"The printed precision of a console operand can't decide condition {undecided}, "
+                               f"so it can't tell whether {', '.join(repr(x) for x in open_)} holds.")
+    if not held:
+        raise _ExtractionError("unresolved_outcome", "No outcome's conditions all hold, so the output establishes none of the mapped "
+                               f"answers ({', '.join(repr(o.label) for o in selector.outcomes)}). Operands: {shown}.")
     return {"value": held[0], "operand_values": operands}
 
 

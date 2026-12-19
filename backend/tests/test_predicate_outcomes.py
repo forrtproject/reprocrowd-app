@@ -122,6 +122,12 @@ def test_an_outcome_a_condition_rules_out_needs_no_more_precision(tmp_path):
     o = run_log("estimate = 0.00\np = 0.01\n")  # significant, but in which direction?
     assert (o.ok, o.error_code) == (False, "insufficient_precision")
     assert f"can't tell whether '{POS}', '{NEG}' holds" in o.error_detail
+    # two outcomes that both hold are unresolved even while a third is open
+    selector["outcomes"][1]["conditions"].append({"left": est, "op": ">", "right": "-1"})
+    selector["outcomes"].append({"label": "printed", "conditions": [{"left": p, "op": ">", "right": "0"}]})
+    selector["outcomes"].append({"label": "positive", "conditions": [{"left": est, "op": ">", "right": "0"}]})  # open
+    o = run_log("estimate = 0.00\np = 0.80\n")
+    assert (o.ok, o.error_code) == (False, "unresolved_outcome") and f"'{NS}' and 'printed' all hold" in o.error_detail
 
 
 @pytest.mark.parametrize(("selector", "why"), [
