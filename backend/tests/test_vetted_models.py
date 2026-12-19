@@ -34,15 +34,18 @@ def test_the_reported_model_wins_and_both_are_recorded():
 
 
 @pytest.mark.parametrize("requested, reported", [
-    ("opus", "claude-opus-5-5"), ("opus[1m]", "claude-opus-5-5"), ("sonnet", "claude-sonnet-5-5"),
-    ("claude-opus-5-5", "claude-opus-5-5"), ("claude-opus-5-5", "claude-opus-5-5-20261101"), ("gemini-4-neon", "gemini-4-neon-high"),
+    ("opus", "claude-opus-5-5"), ("opus[1m]", "claude-opus-5-5"), ("sonnet", "claude-sonnet-5-5"), ("OPUS", "claude-opus-5-5"), ("opus", "claude-opus-4"),
+    ("claude-opus-5-5", "claude-opus-5-5"), ("claude-opus-5-5", "claude-opus-5-5-20261101"), ("claude-opus-5-5[1m]", "claude-opus-5-5"),
+    ("anthropic/claude-opus-5-5", "claude-opus-5-5"), ("gemini-4-neon-high", "gemini-4-neon-high"),
 ])
-def test_an_alias_or_dated_name_is_no_mismatch(requested, reported):
+def test_known_spellings_of_the_same_model_are_no_mismatch(requested, reported):
     assert check(requested, reported).mismatch is False
 
 
 @pytest.mark.parametrize("requested, reported", [
     ("opus", "claude-sonnet-5-5"), ("claude-opus-5-5", "claude-opus-4-1"), ("gemini-4-neon-high", "gemini-4-neon-low"), ("[1m]", "claude-opus-5-5"),
+    ("gpt-6.2-sol", "gpt-6.2-sol-mini"), ("claude-opus-5-5", "claude-opus-5-5-fast"), ("gemini-4-neon", "gemini-4-neon-high"), ("opus", "opus-lite"),
+    ("claude-opus-5", "claude-opus-5-5"),
 ])
 def test_a_different_model_is_a_mismatch(requested, reported):
     assert check(requested, reported).mismatch is True
@@ -56,7 +59,8 @@ def test_records_without_a_model_are_not_checked():
 
 def test_inconsistent_records_do_not_validate():
     ok = check("claude-opus-5-5", None).model_dump()
-    for bad in ({"vetted": False}, {"entry": None}, {"mismatch": False}, {"requested": None}):
+    for bad in ({"vetted": False}, {"entry": None}, {"mismatch": False}, {"requested": None}, {"requested": ""},
+                {"reported": "", "mismatch": False}):
         with pytest.raises(ValidationError):
             ModelVetting.model_validate({**ok, **bad})
 

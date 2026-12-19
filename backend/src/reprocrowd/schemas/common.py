@@ -43,12 +43,13 @@ class ModelVetting(Model):
     reported model is the one checked when the CLI output identifies one; otherwise the requested model is."""
 
     list_version: str = Field(description="version of the vetted-model list checked against (docs/contracts.md lists every version)")
-    requested: str | None = Field(default=None, description="the model passed to the CLI")
-    reported: str | None = Field(default=None, description="the model identified from the CLI output: named by Claude's stream-json and "
+    requested: str | None = Field(default=None, min_length=1, description="the model passed to the CLI")
+    reported: str | None = Field(default=None, min_length=1, description="the model identified from the CLI output: named by Claude's stream-json and "
                                                           "Antigravity's init event, inferred from Claude's modelUsage. None when the output "
                                                           "does not identify it (Codex, OpenCode, ambiguous modelUsage)")
-    mismatch: bool | None = Field(default=None, description="whether the reported model differs from the requested one (an alias such as "
-                                                           "'opus' reported as 'claude-opus-5-5' is no mismatch); None unless both are known")
+    mismatch: bool | None = Field(default=None, description="whether the reported model differs from the requested one. Case, a bracketed "
+                                                           "CLI option, a provider prefix, a dated snapshot suffix and a Claude tier alias "
+                                                           "('opus' reported as 'claude-opus-5-5') are no difference; None unless both are known")
     vetted: bool = Field(description="whether the checked model matched an entry of that list version")
     entry: str | None = Field(default=None, description="the list entry it matched, exactly when vetted")
 

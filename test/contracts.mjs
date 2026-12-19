@@ -14,11 +14,11 @@ assert.match(statusBadge({ ...agent, model_used: 'claude-sonnet-5-5' }), /claude
 assert.match(statusBadge({ ...agent, type: 'codegen' }), /requested sonnet/);
 assert.match(statusBadge({ ...agent, model_used: '<model>', request: {} }), /&lt;model&gt; \(requested CLI default\)/);
 assert.doesNotMatch(statusBadge({ ...agent, type: 'run' }), /sonnet|model/);
+// The backend decides vetted and mismatch; the badge only states them.
 const opus = { list_version: '2026-12-19', requested: 'opus', reported: 'claude-opus-5-5', mismatch: false, vetted: true, entry: 'opus' };
-assert.match(statusBadge({ ...agent, model_used: 'claude-opus-5-5', vetting: opus }), /vetted model \(list 2026-12-19\)/);
-assert.doesNotMatch(statusBadge({ ...agent, model_used: 'claude-opus-5-5', vetting: opus }), /CLI reported/);  // an alias is no mismatch
-assert.match(statusBadge({ ...agent, vetting: { ...opus, reported: 'claude-sonnet-5-5', mismatch: true, vetted: false, entry: null } }),
-  /not on the vetted-model list \(2026-12-19\); the CLI reported claude-sonnet-5-5, not the requested opus/);
+assert.match(statusBadge({ ...agent, request: { model: 'opus' }, model_used: 'claude-opus-5-5', vetting: opus }), /vetted model \(list 2026-12-19\)/);
+assert.match(statusBadge({ ...agent, model_used: 'claude-haiku-5-5', vetting: { ...opus, requested: 'sonnet', reported: 'claude-haiku-5-5', mismatch: true, vetted: false, entry: null } }),
+  /not on the vetted-model list \(2026-12-19\); the CLI reported claude-haiku-5-5, not the requested sonnet/);
 assert.match(statusBadge(agent), /not checked against the vetted-model list/);  // a job recorded before the list
 // the preliminary layer's texts: a verb that agrees with one claim, and the step where each kind of item is confirmed
 const { claimsRest, machineCaveat } = await load('src/renderer/repro/original-code.ts');

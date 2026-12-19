@@ -523,6 +523,7 @@
         "requested": {
           "anyOf": [
             {
+              "minLength": 1,
               "type": "string"
             },
             {
@@ -536,6 +537,7 @@
         "reported": {
           "anyOf": [
             {
+              "minLength": 1,
               "type": "string"
             },
             {
@@ -556,7 +558,7 @@
             }
           ],
           "default": null,
-          "description": "whether the reported model differs from the requested one (an alias such as 'opus' reported as 'claude-opus-5-5' is no mismatch); None unless both are known",
+          "description": "whether the reported model differs from the requested one. Case, a bracketed CLI option, a provider prefix, a dated snapshot suffix and a Claude tier alias ('opus' reported as 'claude-opus-5-5') are no difference; None unless both are known",
           "title": "Mismatch"
         },
         "vetted": {

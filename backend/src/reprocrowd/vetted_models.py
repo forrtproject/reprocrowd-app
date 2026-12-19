@@ -5,9 +5,9 @@ against. A record written under an older list keeps its flag: the version says w
 never edited in place; a change adds a new version and makes it CURRENT, so every stored version stays resolvable here.
 
 The model checked is the one the CLI output identifies, when it does, else the one passed to the CLI. Both are recorded,
-and a reported model that differs from the request is flagged as a mismatch.
+and a reported model that differs from the request is flagged as a mismatch (see ``_differs``).
 
-An entry matches a model whose name contains it as a whole ASCII token (split on anything but a-z and 0-9): "opus"
+An entry matches a model whose name, ignoring case, contains it as a whole ASCII token (split on anything but a-z and 0-9): "opus"
 matches ``claude-opus-5-5``, ``opus`` and ``opus[1m]``; "neon" matches ``gemini-4-neon-high``; "sol" matches
 ``gpt-6.2-sol``. Being off the list is a flag in the records and the report, never a refusal.
 """
@@ -27,12 +27,24 @@ def _tokens(model: str) -> list[str]:
     return [t for t in re.split(r"[^a-z0-9]+", model.lower()) if t]
 
 
+CLAUDE_TIERS = frozenset({"opus", "sonnet", "haiku", "fable"})
+
+
+def _name(model: str) -> str:
+    """A model's identity for comparison: case, a bracketed CLI option (``[1m]``), a provider prefix (OpenCode's
+    ``anthropic/``) and a dated snapshot suffix (``-20261101``) don't change which model it is."""
+    name = model.strip().lower().split("[", 1)[0].rsplit("/", 1)[-1]
+    return re.sub(r"-\d{8}$", "", name)
+
+
 def _differs(requested: str, reported: str) -> bool:
-    """A request names its model by alias or in full: ``opus``, ``sonnet[1m]`` and ``gemini-4-neon`` match a report that
-    contains all of the request's tokens (``claude-opus-5-5``, ``claude-sonnet-5-5``, ``gemini-4-neon-high``). A context
-    suffix in brackets is a CLI option, not part of the name."""
-    asked = set(_tokens(requested.split("[", 1)[0]))
-    return not asked or not asked <= set(_tokens(reported))
+    """Whether the CLI ran another model than the one requested. Only known spellings of the same model agree: a Claude tier
+    alias (``opus``) and any ``claude-opus-<version>`` it resolves to, or names equal after ``_name``. Any other
+    difference, such as an extra variant token (``gpt-6.2-sol`` reported as ``gpt-6.2-sol-mini``), is a mismatch."""
+    asked, ran = _name(requested), _name(reported)
+    if asked in CLAUDE_TIERS:
+        return re.fullmatch(rf"claude-{asked}(-\d+)*", ran) is None
+    return not asked or asked != ran
 
 
 def check(requested: str | None, reported: str | None, version: str = CURRENT) -> ModelVetting | None:

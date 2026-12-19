@@ -78,6 +78,7 @@ def load(pkg: Package, jid: str) -> Job:
                 job = Job.model_validate_json(p.read_bytes())  # it may have just ended: the watcher saves before it deregisters
                 if job.status == "running":
                     job.status, job.finished_at = "interrupted", now()  # the service stopped while it ran
+                    _vet(job)
                     save(pkg, job)
     return job
 
