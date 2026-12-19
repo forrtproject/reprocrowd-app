@@ -652,7 +652,9 @@ def consistent(z: zipfile.ZipFile):
         ExcludedFiles.model_validate_json(z.read("excluded-files.json"))
     # the report's file list gives every file this ZIP holds, with its hash (but itself and the licences, written after it)
     table = lxml_html.fromstring(z.read("report.html")).xpath("//details[starts-with(summary, 'Every file')]//table")[0]
-    rows = {tr.xpath("string(td[1])"): tr.xpath("string(td[@class='hash']/@title)") for tr in table.xpath("./tbody/tr")}
+    trs = table.xpath("./tbody/tr")
+    rows = {tr.xpath("string(td[1])"): tr.xpath("string(td[@class='hash']/@title)") for tr in trs}
+    assert len(rows) == len(trs), "the report lists a file twice"
     assert set(rows) == set(listed) - {"report.html", "licenses.json"}, set(rows) ^ (set(listed) - {"report.html", "licenses.json"})
     assert all(rows[p] == listed[p]["hash"] for p in rows), "the report's file list is out of date"
     return listed
@@ -876,14 +878,15 @@ def test_check_zip_finds_files_the_inventories_dont_describe(tmp_path):
             z.writestr(n, b"a,b\n9,9\n" if n == "d.csv" else src.read(n))
         z.writestr("secret.txt", b"x")
         z.writestr("hidden/", b"payload")
-        z.writestr("inputs.json", json.dumps({"inputs": [{"path": "inputs/raw.csv"}]}))
+        z.writestr("inputs.json", json.dumps({"inputs": [{"path": "inputs/raw.csv"}, {"path": "d.csv"}]}))
         z.writestr("excluded-files.json", json.dumps({"files": [{"path": "d.csv", "hash": "sha256:", "note": "n"}]}))
     with pytest.warns(UserWarning):  # zipfile warns about the duplicate it writes
         with zipfile.ZipFile(bad, "a") as z:
             z.writestr("secret.txt", b"y")
     problems = zip_inventory.check(bad)
     for expected in ("d.csv: its SHA-256", "secret.txt is in the ZIP but not in datapackage.json", "licenses.json doesn't list secret.txt",
-                     "inputs.json lists inputs/raw.csv", "names d.csv as left out", "gives no SHA-256 for d.csv", "carries the note of d.csv",
+                     "inputs.json lists inputs/raw.csv", "inputs.json lists d.csv, which datapackage.json doesn't give as an input",
+                     "names d.csv as left out", "gives no SHA-256 for d.csv", "excluded-files.json gives no size for d.csv", "carries the note of d.csv",
                      "secret.txt is in the ZIP 2 times", "hidden/ is a directory entry"):
         assert any(expected in p for p in problems), (expected, problems)
     assert CliRunner().invoke(app, ["check-zip", str(bad)]).exit_code == 1
@@ -894,9 +897,18 @@ def test_check_zip_finds_files_the_inventories_dont_describe(tmp_path):
     problems = zip_inventory.check(unhashed)
     assert {"datapackage.json gives no size for d.csv", "datapackage.json gives no SHA-256 for d.csv",
             "datapackage.json lists d.csv 2 times"} <= set(problems), problems
-    for manifest in ([], None, {"resources": 3}, {"resources": [None, "a", {"path": ["x"]}]}):
-        assert zip_inventory.check(write(tmp_path / "m.zip", {"d.csv": data}, manifest if manifest is not None else 0))
+    for manifest in ([], 0, {"resources": 3}, {"resources": [None, "a", {"path": ["x"]}]}):
+        assert zip_inventory.check(write(tmp_path / "m.zip", {"d.csv": data}, manifest))
+    itself = write(tmp_path / "s.zip", {}, {"resources": [{"path": "datapackage.json"}]})
+    assert "datapackage.json lists itself" in zip_inventory.check(itself)
+    corrupt = bytearray(good.read_bytes())  # a member whose bytes no longer match their CRC
+    at = corrupt.index(data)
+    corrupt[at] ^= 1
+    assert any("d.csv can't be read" in p for p in zip_inventory.check(io.BytesIO(bytes(corrupt))))
     assert zip_inventory.check(write(tmp_path / "l.zip", {}, extra=[("inputs.json", b"[1]")]))
+    unlisted = write(tmp_path / "i.zip", {"d.csv": data, "inputs.json": b'{"inputs": []}'},
+                     {"resources": [entry("d.csv", data) | {"reprocrowd": {"kind": "input"}}]})
+    assert "inputs.json doesn't list the input d.csv" in zip_inventory.check(unlisted)
     assert zip_inventory.check(io.BytesIO(b"not a zip")) == ["not a readable ZIP: File is not a zip file"]
 
 
