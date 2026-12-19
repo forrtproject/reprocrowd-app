@@ -1,0 +1,29 @@
+"""paper.json: the folder that holds one paper's packages, one per track."""
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from .common import Identifier
+from .manifest import unsafe_parts
+
+
+class PaperFile(BaseModel):
+    """``paper.json`` in a paper folder."""
+
+    model_config = {"extra": "forbid"}
+
+    schema_version: Literal["1"] = "1"
+    identifier: Identifier | None = None
+    created_at: datetime
+    packages: dict[Literal["recreation", "original_code"], str] = Field(description="track → the sub-folder (one path component) that "
+                                                                                    "holds its package", min_length=1)
+
+    def folder(self, root: Path, track: str) -> Path | None:
+        name = self.packages.get(track)  # type: ignore[call-overload]
+        if not name or name == "." or "/" in name or "\\" in name or unsafe_parts([name]):
+            return None
+        return root / name
