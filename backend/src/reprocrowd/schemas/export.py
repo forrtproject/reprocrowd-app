@@ -74,9 +74,10 @@ def schemas_markdown() -> str:
         "",
     ]
     documented: set[str] = set()
-    for name, (_, describes) in SCHEMAS.items():
+    for name, entry in SCHEMAS.items():
+        describes = entry.describes
         s = json_schema(name)
-        out += [f"## `{name}`: {describes}", "", f"File: `schemas/{name}.schema.json`", ""]
+        out += [f"## `{name}`: {describes}", "", f"File: `schemas/{name}.schema.json`. Kind: `{entry.kind}`, version `{entry.version}`.", ""]
         out += _model_doc("Root", s, "###")
         for def_name, d in s.get("$defs", {}).items():
             if def_name in documented:  # shared definitions are documented once, at first use

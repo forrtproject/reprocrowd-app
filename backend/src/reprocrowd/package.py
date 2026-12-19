@@ -221,7 +221,7 @@ def init_package(root: Path, name: str, identifier: Identifier | None) -> None:
     root.mkdir(parents=True, exist_ok=True)
     m = Manifest(name=slug(name), reprocrowd=PackageMeta(created_at=now(), identifier=identifier))
     pkg = Package("-", root)
-    for sname in SCHEMAS:
+    for sname in (n for n, e in SCHEMAS.items() if e.copied):
         rel = schema_path(sname)
         atomic_write(pkg.path(rel), json_schema_text(sname).encode())
         pkg.put(m, pkg.describe(f"schema-{sname}", rel, type="json", format="json", mediatype="application/schema+json",

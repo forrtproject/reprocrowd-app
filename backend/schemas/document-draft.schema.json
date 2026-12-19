@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://reprocrowd.example/schemas/document-draft.schema.json",
-  "title": "DocumentDraft (parser / reconcile-LLM output, before ids are assigned)",
+  "title": "DocumentDraft (parser / reconcile-LLM output, before ids are assigned; prompt format 1)",
   "$defs": {
     "Box": {
       "additionalProperties": false,
