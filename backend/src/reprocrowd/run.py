@@ -25,7 +25,7 @@ import zlib
 from pathlib import Path
 from typing import Any, Literal
 
-from . import attempts, blinding, childenv, files, gitrepo, jobs, evidence, original_code, recreation, sandbox
+from . import attempts, blinding, childenv, files, gitrepo, jobs, evidence, original_code, recreation, sandbox, staging
 from .compare import check_output, compare
 from .config import settings
 from .errors import conflict
@@ -524,6 +524,10 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
     if use_git:
         before = gitrepo.commit(pkg, f"Before run ({jid})") or gitrepo.head(pkg)
 
+    # No OS mask: the analysis runs in a staged copy outside the project; only outputs/ comes back, after each run.
+    stage = staging.prepare(pkg, boundary.hidden, boundary.allowed, skip=["outputs"]) if boundary.backend == "staged" else None
+    if stage is not None:
+        pre_caches = set(_runtime_caches(stage.root))
     scratch = Path(tempfile.mkdtemp(prefix="reprocrowd-run-"))
     clean_env, isolation = _prepare_clean_env(argv, scratch)
     if Path(argv[0]).name.lower().startswith("python"):
@@ -540,8 +544,21 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
         exec_argv = _wrap_network(argv, isolation.network_denied_by)
 
     run1_state: dict[str, Any] = {"captured": False, "results_bytes": None, "outputs": {}, "t_end": 0.0}
+    refused: list[str] = []
+
+    def bring_outputs() -> None:
+        """Staged: copy this run's outputs/ into the project (checked first; nothing on a violation)."""
+        if stage is None:
+            return
+        try:
+            staging.copy_back(stage, pkg, lambda rel: rel.split("/")[0].lower() == "outputs")
+        except staging.StagingRefused as e:
+            refused.extend(e.problems)
 
     def between_runs() -> None:
+        bring_outputs()
+        if stage is not None:  # run 2 starts from a staged copy without run 1's outputs, as the project does
+            shutil.rmtree(stage.root / "outputs", ignore_errors=True)
         res_path = pkg.path(RESULTS)
         run1_state["results_bytes"] = res_path.read_bytes() if res_path.is_file() else None
         # Validate run 1 now, while its figures and other outputs still exist: run 2 replaces them.
@@ -558,13 +575,17 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
             pkg.path(rel).unlink(missing_ok=True)
 
     def finish(job: Job) -> RunResult:
+        if job.status not in ("cancelled", "interrupted"):
+            bring_outputs()
+        if refused:
+            job.status, job.error = "failed", f"the run's outputs were not copied into the project: {'; '.join(refused)}"
         files.sync(pkg)
         errors: list[str] = []
         warnings: list[str] = []
         exists = pkg.path(RESULTS).exists()
         if exists:
             errors, warnings = check_results(pkg, targets)
-        new_caches = sorted(set(_runtime_caches(pkg.root)) - pre_caches)
+        new_caches = sorted(set(_runtime_caches(stage.root if stage else pkg.root)) - pre_caches)
         final_isolation = isolation.model_copy(update={"runtime_caches": new_caches})
         if new_caches:
             warnings.append(f"run left runtime cache {'file' if len(new_caches) == 1 else 'files'} behind: {', '.join(new_caches)}")
@@ -605,8 +626,8 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
     return jobs.start(pkg, jid=jid, type="run", argv=argv, exec_argv=exec_argv, stdin="", timeout_s=settings().run_timeout_s,
                       events_format="text", profile=None, request={"template": tpl.id, "command": tpl.command, "runs": runs, "code_context": boundary.backend},
                       finish=finish, merge_stderr=True, env=clean_env,
-                      runs=runs, between_runs=between_runs if runs >= 2 else None,
-                      cleanup=lambda: shutil.rmtree(scratch, ignore_errors=True))
+                      runs=runs, between_runs=between_runs if runs >= 2 else None, cwd=stage.root if stage else None,
+                      cleanup=lambda: (shutil.rmtree(scratch, ignore_errors=True), stage and staging.cleanup(stage)))
 
 
 def start_original_code(pkg: Package, *, runs: int = 1, allow_unconfined: bool = False) -> Job:

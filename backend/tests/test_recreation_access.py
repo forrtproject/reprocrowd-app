@@ -38,6 +38,35 @@ def deposit(client, pkg, tmp_path):
     return root, url
 
 
+def unconfined(monkeypatch):
+    """No OS sandbox (as on Windows): Track B steps run in a staged copy of the project."""
+    monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "test"))
+
+
+def mode(request, monkeypatch):
+    if request == "staged":
+        unconfined(monkeypatch)
+    elif not sandbox.probe_sandbox().available:
+        pytest.skip("mixed-project enforcement requires an OS sandbox")
+    return "staged" if request == "staged" else sandbox.probe_sandbox().backend
+
+
+def staged_dirs():
+    import tempfile
+    from pathlib import Path
+
+    return sorted(Path(tempfile.gettempdir()).glob("reprocrowd-stage-*"))
+
+
+def not_the_project(root) -> str:
+    """Checks for a staged child: its folder, environment and input name neither the project nor its author code."""
+    return f"""
+import os, sys
+ROOT = {str(root)!r}
+assert ROOT not in os.getcwd() and all(ROOT not in v for v in os.environ.values()), "the project's path reached the child"
+"""
+
+
 PROBE = """
 from pathlib import Path
 assert Path("inputs/supplement/data.csv").read_text().strip().endswith("42")
@@ -56,16 +85,16 @@ else:
 """
 
 
+@pytest.mark.parametrize("context", ["os", "staged"])
 @pytest.mark.parametrize("allow_exec", [False, True])
-def test_agent_and_run_cannot_read_author_code(client, pkg, tmp_path, monkeypatch, allow_exec):
+def test_agent_and_run_cannot_read_author_code(client, pkg, tmp_path, monkeypatch, allow_exec, context):
     root, url = deposit(client, pkg, tmp_path)
     for name in ("AGENT_PROMPT.md", "analysis_plan.json", "analysis.R"):
         text = (root / name).read_text()
         assert "supplement/data.csv" in text
         assert all(word not in text for word in ("renamed.csv", "renamed.xlsx", "model.PY", "private.txt", "original method", "supplement.zip", "supplement/analysis.R"))
-    if not sandbox.probe_sandbox().available:
-        pytest.skip("mixed-project enforcement requires an OS sandbox")
-    script = PROBE + """
+    backend = mode(context, monkeypatch)
+    script = PROBE + (not_the_project(root) if context == "staged" else "") + """
 Path("probe.txt").write_text("done")
 """
     monkeypatch.setitem(settings().agent_profiles, "probe", AgentProfile(argv=[sys.executable, "-c", script, "{tools}", "--model", "{model}", "--effort", "{effort}"], model="m-1", effort="low", events="text"))
@@ -73,12 +102,14 @@ Path("probe.txt").write_text("done")
     assert response.status_code == 202, response.text
     job = wait(client, pkg, response.json()["id"])
     assert job["status"] == "succeeded", (root / job["stderr"]).read_text()
-    assert job["request"]["code_context"] == sandbox.probe_sandbox().backend
+    assert job["request"]["code_context"] == backend
     assert set(job["request"]["code_files_on_disk"]) >= {"inputs/model.PY", "inputs/private.txt"}
     assert (root / "inputs/private.txt").read_text() == "original analysis"
+    assert (root / "probe.txt").read_text() == "done"  # staged: what the agent wrote came back
+    assert staged_dirs() == []
     assert client.put(url + "/script", json={"template": "python", "on_modified": "overwrite"}).is_success
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
-    (root / "analysis.py").write_text(PROBE + '''
+    (root / "analysis.py").write_text(PROBE + (not_the_project(root) if context == "staged" else "") + '''
 import os
 assert "PYTHONPATH" not in os.environ
 Path("outputs").mkdir(exist_ok=True)
@@ -88,13 +119,15 @@ Path("outputs/results.json").write_text('{"results":[{"id":"T001","value":2.31}]
     assert run["status"] == "succeeded", (root / run["stdout"]).read_text()
     assert run["result"]["determinism"]["status"] == "identical"
     assert "inputs/model.PY" not in run["result"]["snapshot"]
+    assert run["request"]["code_context"] == backend and json.loads((root / "outputs/results.json").read_text())["results"][0]["value"] == 2.31
+    assert staged_dirs() == []
 
 
-def test_model_call_has_the_same_boundary(client, pkg, tmp_path, monkeypatch):
+@pytest.mark.parametrize("context", ["os", "staged"])
+def test_model_call_has_the_same_boundary(client, pkg, tmp_path, monkeypatch, context):
     root, url = deposit(client, pkg, tmp_path)
-    if not sandbox.probe_sandbox().available:
-        pytest.skip("mixed-project enforcement requires an OS sandbox")
-    script = PROBE + """\nimport sys
+    mode(context, monkeypatch)
+    script = PROBE + (not_the_project(root) if context == "staged" else "") + """\nimport sys
 assert 'original method' not in sys.stdin.read()
 """
     action = {"kind": "analysis", "summary": "Estimate", "refs": ["sec2.p1.s1"]}
@@ -109,15 +142,23 @@ assert 'original method' not in sys.stdin.read()
     assert r.is_success, r.text
     assert len(r.json()["entries"]) == 1
     assert [entry["item"]["key"] for entry in r.json()["rejected"]] == ["hidden", "dependent"]
+    if context == "staged":
+        call = json.loads(next((root / "llm-calls").glob("*/call.json")).read_text())
+        assert call["workspace"] == "staged" and staged_dirs() == []
 
 
-def test_mixed_project_fails_closed_before_launch(client, pkg, tmp_path, monkeypatch):
+def test_without_a_sandbox_a_mixed_project_runs_staged(client, pkg, tmp_path, monkeypatch):
+    """#115/#126: excluded inputs, another project's author code and archived material no longer stop the run: they stay
+    out of the staged copy (the probe tests above check what the child can read)."""
     root, url = deposit(client, pkg, tmp_path)
-    monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "test"))
-    before = client.get(url + "/jobs").json()
-    for body in ({"type": "codegen", "allow_exec": True}, {"type": "run", "allow_unconfined": True}):
-        problem(client.post(url + "/jobs", json=body), 409, "isolation_unavailable")
-    assert client.get(url + "/jobs").json() == before
+    (root / "archive").mkdir(exist_ok=True)
+    (root / "archive/old.zip").write_bytes(b"PK")
+    unconfined(monkeypatch)
+    r = client.post(url + "/jobs", json={"type": "codegen", "allow_exec": True, "profile": "ok"})
+    assert r.status_code == 202, r.text
+    assert r.json()["request"]["code_context"] == "staged"
+    wait(client, pkg, r.json()["id"])
+    assert staged_dirs() == []
 
 
 @pytest.mark.parametrize("link", ["symlink", "hardlink"])
@@ -132,7 +173,7 @@ def test_linked_input_is_never_granted(client, pkg, tmp_path, link):
     problem(client.post(url + "/jobs", json={"type": "codegen"}), 409, "package_invalid")
 
 
-def test_deleted_author_script_in_history_blocks_unconfined_launch(client, pkg, monkeypatch):
+def test_deleted_author_script_in_history_stays_out_of_the_staged_copy(client, pkg, monkeypatch, tmp_path):
     from reprocrowd import gitrepo
     from reprocrowd.package import Registry
 
@@ -147,11 +188,14 @@ def test_deleted_author_script_in_history_blocks_unconfined_launch(client, pkg, 
     gitrepo.commit(package, "mixed inputs")
     source.unlink()
     gitrepo.commit(package, "remove author script")
-    monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "test"))
-    problem(client.post(url + "/jobs", json={"type": "codegen"}), 409, "isolation_unavailable")
+    unconfined(monkeypatch)
+    script = "from pathlib import Path\nassert not Path('.git').exists() and not Path('inputs/removed.R').exists()\nPath('seen.txt').write_text('ok')\n"
+    monkeypatch.setitem(settings().agent_profiles, "probe", AgentProfile(argv=[sys.executable, "-c", script, "{tools}", "--model", "{model}", "--effort", "{effort}"], model="m-1", effort="low", events="text"))
+    job = wait(client, pkg, client.post(url + "/jobs", json={"type": "codegen", "profile": "probe", "allow_exec": True}).json()["id"])
+    assert job["status"] == "succeeded" and job["request"]["code_context"] == "staged" and (root / "seen.txt").read_text() == "ok"
 
 
-def test_registered_author_package_blocks_unconfined_agent(client, pkg, monkeypatch, tmp_path):
+def test_registered_author_package_no_longer_blocks_an_unconfined_agent(client, pkg, monkeypatch, tmp_path):
     ready_package(client, pkg)
     url = f"/v1/packages/{pkg}"
     assert client.put(url + "/script", json={"template": "r"}).is_success
@@ -159,8 +203,10 @@ def test_registered_author_package_blocks_unconfined_agent(client, pkg, monkeypa
     source = tmp_path / "author.R"
     source.write_text("original analysis")
     assert client.post(f"/v1/packages/{other}/inputs", json={"path": str(source)}).is_success
-    monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "test"))
-    problem(client.post(url + "/jobs", json={"type": "codegen"}), 409, "isolation_unavailable")
+    unconfined(monkeypatch)
+    r = client.post(url + "/jobs", json={"type": "codegen", "profile": "ok"})
+    assert r.status_code == 202 and r.json()["request"]["code_context"] == "staged", r.text
+    wait(client, pkg, r.json()["id"])
 
 
 def test_bundled_example_contains_only_independent_inputs(client, tmp_path):
@@ -193,9 +239,9 @@ def test_missing_used_data_prevents_plan(client, pkg, tmp_path):
     problem(client.put(url + "/script", json={"template": "python", "on_modified": "overwrite"}), 409, "package_invalid")
 
 
-def test_no_mask_rejects_changed_input_history(client, pkg, monkeypatch):
+def test_no_mask_stages_around_changed_input_history(client, pkg, monkeypatch):
+    """Earlier input versions in git no longer stop a run without a sandbox: .git never enters the staged copy."""
     from reprocrowd import gitrepo, recreation
-    from reprocrowd.errors import ApiError
     from reprocrowd.package import Registry
 
     if not gitrepo.available():
@@ -205,13 +251,12 @@ def test_no_mask_rejects_changed_input_history(client, pkg, monkeypatch):
     data = root / "inputs/data.csv"
     body = data.read_bytes()
     gitrepo.commit(package, "initial")
-    monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "test"))
-    assert recreation.access(package).backend == "data_only"
     data.write_bytes(body + b"old data\n")
     gitrepo.commit(package, "previous contents")
     data.write_bytes(body)
-    with pytest.raises(ApiError, match="isolate excluded"):
-        recreation.access(package)
+    unconfined(monkeypatch)
+    access = recreation.access(package)
+    assert access.backend == "staged" and root.resolve() / ".git" in access.hidden
 
 
 def test_linux_recreation_run_uses_private_network_and_runtime_mounts(tmp_path):

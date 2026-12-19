@@ -6,8 +6,9 @@ The coding agent of the first attempt may run and debug its code, but never sees
   text labels), the analysis plan, and the article's text without the sections that report results and without the passages
   the targets cite. Expected values left elsewhere in that text are replaced by ``[withheld]``.
 - The OS file mask (macOS sandbox-exec, Linux bubblewrap) hides the files that hold the expected values: targets,
-  extractions, full texts, metadata, comparison, report, evidence and this record. Without a mask (data_only, Windows) the
-  agent could open them, so the attempt is never called blinded.
+  extractions, full texts, metadata, comparison, report, evidence and this record. Without a mask (Windows) the agent works
+  in a staged copy that leaves them out (staging.py), but could still open the originals, so the attempt is never called
+  blinded.
 - The prompt and every readable text file are searched for the withheld values; the record lists what was found.
 
 Values are matched as printed numbers (``.170`` = ``0.170``, sign ignored). Values with fewer than three significant digits,
@@ -339,7 +340,7 @@ def sensitive_paths(pkg: Package, m: Manifest | None = None) -> list[Path]:
 
 def masked(boundary: recreation.Access, pkg: Package, allowed: list[Path] = ()) -> recreation.Access:
     """The boundary with the sensitive paths hidden too (and the blinded files readable)."""
-    if boundary.backend not in ("macos_sandbox_exec", "linux_bwrap"):
+    if boundary.backend not in ("macos_sandbox_exec", "linux_bwrap", "staged"):
         return boundary
     hidden = list(boundary.hidden)
     hidden += [p for p in sensitive_paths(pkg) if not any(p.is_relative_to(h) for h in hidden)]
@@ -409,10 +410,11 @@ def prepare(pkg: Package, boundary: recreation.Access, prompt: str, *, blind: bo
     allowed = [pkg.path(FILES[k]) for k in texts]
     access = masked(boundary, pkg, allowed)
     mask = access.backend in ("macos_sandbox_exec", "linux_bwrap")
-    hidden = access.hidden if mask else []
+    staged = access.backend == "staged"  # a copy without the originals, but no OS mask
+    hidden = access.hidden if mask or staged else []
     root = pkg.root.resolve()
     # Without a mask the original files are readable anyway: they are not searched (the attempt is "unverified").
-    readable, not_scanned = _readable(pkg, hidden) if mask else ([], ["the package's other files (no OS file mask)"])
+    readable, not_scanned = _readable(pkg, hidden) if mask or staged else ([], ["the package's other files (no OS file mask)"])
     scanned = [FileDigest(path="prompt", sha256=_digest(prompt))]
     redactor = Redactor(view.redact.values)
     redactor(prompt)
@@ -420,14 +422,20 @@ def prepare(pkg: Package, boundary: recreation.Access, prompt: str, *, blind: bo
         rel = p.relative_to(root).as_posix()
         text = p.read_text(encoding="utf-8")
         scanned.append(FileDigest(path=rel, sha256=sha256_file(p)))
-        if mask:
+        if mask or staged:
             leaks += [Leak(where=rel, target=v.target, value=v.printed) for v in redactor.find(text)]
         redactor(text)
     for text in texts.values():
         redactor(text)
     not_scanned = sorted({*not_scanned, "inputs/ (study inputs)", "outputs/ (the agent's own results)"})
     short = sorted(view.redact.short_seen | redactor.short_seen)
-    if not mask:
+    if staged:
+        status, summary = "unverified", (
+            "No OS file mask on this system. The agent worked in a staged copy that held the blinded files and not the "
+            "originals" + (", but a withheld value was found in what it held" if leaks or short else ", and no withheld value "
+                           "was found in it") + ". Without OS isolation it could still have opened the originals elsewhere on "
+            "this computer, so the attempt is not called blinded.")
+    elif not mask:
         status, summary = "unverified", ("No OS file mask on this system: the agent got the blinded files, but could have opened "
                                          "the targets, the extractions or the full texts. The attempt is not called blinded.")
     elif leaks or short:
@@ -442,11 +450,14 @@ def prepare(pkg: Package, boundary: recreation.Access, prompt: str, *, blind: bo
     if planner_saw_results(pkg):
         limits.append("A model extracted the analysis plan from the whole article, results included; the agent got its text after "
                       "redaction and the search.")
-    if not mask:
+    if staged:
+        limits.insert(0, "The staged copy left out results_schema.json, the extractions and the full texts, but without an OS "
+                         "file mask the agent could still have opened the project's originals.")
+    elif not mask:
         limits.insert(0, "Without an OS file mask the agent could open results_schema.json, the extractions and the full texts.")
     return access, Blinding(
         status=status, summary=summary, file_mask=boundary.backend,
-        withheld_files=[p.relative_to(root).as_posix() for p in hidden if p.is_relative_to(root)] if mask else [],
+        withheld_files=[p.relative_to(root).as_posix() for p in hidden if p.is_relative_to(root)] if mask or staged else [],
         withheld_fields=WITHHELD_FIELDS, withheld_sections=sorted(set(view.sections)), withheld_passages=view.withheld_passages(),
         redacted_values=sorted(view.redact.redacted), short_values_visible=short, provided=provided, scanned=scanned,
         not_scanned=not_scanned, leaks=leaks, planner_saw_results=planner_saw_results(pkg), limits=limits)

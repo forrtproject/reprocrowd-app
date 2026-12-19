@@ -214,8 +214,9 @@ def test_a_report_written_before_the_other_track_has_one_links_nothing(client, t
     assert client.get(url + "/verdict").json()["package_status"] == "reproduced_original"
 
 
-def test_track_b_in_a_paper_needs_the_os_sandbox(client, tmp_path, monkeypatch):
-    """The sibling Track A package (the authors' code) can only be kept from Track B by the OS mask: without it, Track B pauses."""
+def test_track_b_in_a_paper_runs_staged_without_the_os_sandbox(client, tmp_path, monkeypatch):
+    """Without the OS mask Track B no longer pauses for its Track A sibling: each step runs in a staged copy of the recreation
+    folder alone, outside the paper folder (test_recreation_access checks what the child can read)."""
     paper = make_paper(client, tmp_path)
     b = paper["packages"]["recreation"]["id"]
     url = f"/v1/packages/{b}"
@@ -225,7 +226,7 @@ def test_track_b_in_a_paper_needs_the_os_sandbox(client, tmp_path, monkeypatch):
     monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "test"))
     post(client, url, action="start", allow_execution=True)
     s = settle(client, url)
-    assert (s["status"], s["problem"]["code"]) == ("paused", "isolation_unavailable"), s
+    assert (s.get("problem") or {}).get("code") != "isolation_unavailable", s
 
 
 # ---------- rc paper ----------
@@ -288,9 +289,8 @@ def test_track_b_never_sees_the_other_folder_of_its_paper_registered_or_not(clie
     pkg_b = Registry().get(b["id"])
     assert recreation._paper_siblings(pkg_b.root.resolve()) == [Path(a["path"])]
     monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "test"))
-    with pytest.raises(ApiError) as e:
-        recreation.access(pkg_b)
-    assert e.value.code == "isolation_unavailable"
+    staged = recreation.access(pkg_b)  # a staged copy holds the recreation folder alone, never its paper's other folder
+    assert staged.backend == "staged" and not Path(a["path"]).resolve().is_relative_to(pkg_b.root.resolve())
     monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("linux", "linux_bwrap", True, True, "test"))
     monkeypatch.setattr(recreation.shutil, "which", lambda name: "/usr/bin/" + name)
     assert Path(a["path"]) in recreation.access(pkg_b).hidden

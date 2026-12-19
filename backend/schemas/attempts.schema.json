@@ -416,7 +416,7 @@
             }
           ],
           "default": null,
-          "description": "code_context of the job: macos_sandbox_exec, linux_bwrap or data_only",
+          "description": "code_context of the job: macos_sandbox_exec, linux_bwrap, staged (a copy outside the project, no OS mask) or data_only (older records)",
           "title": "File Mask"
         },
         "withheld_files": {

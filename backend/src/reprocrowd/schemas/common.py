@@ -85,3 +85,6 @@ class LlmCall(Model):
     started_at: datetime
     duration_ms: int
     exit_code: int | None = None
+    workspace: Literal["staged"] | None = Field(default=None, description="staged: the CLI started in a temporary copy of the "
+                                                "project's permitted files, outside the project, because no OS sandbox could mask "
+                                                "it; other files on the computer stayed readable. Absent: it started in the project folder")

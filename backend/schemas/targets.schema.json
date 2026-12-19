@@ -142,6 +142,20 @@
           ],
           "default": null,
           "title": "Exit Code"
+        },
+        "workspace": {
+          "anyOf": [
+            {
+              "const": "staged",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "staged: the CLI started in a temporary copy of the project's permitted files, outside the project, because no OS sandbox could mask it; other files on the computer stayed readable. Absent: it started in the project folder",
+          "title": "Workspace"
         }
       },
       "required": [
