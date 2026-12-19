@@ -131,7 +131,8 @@ def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: 
                 job.status, job.error = "failed", f"the agent reported an error: {failure}"
         if stage is not None and job.status not in ("cancelled", "interrupted"):
             try:
-                staging.copy_back(stage, pkg, agent_may_change(pkg))
+                # .gitignore is the app's (it keeps jobs/ and archive/ out of git): an agent's version is dropped, not refused
+                staging.copy_back(stage, pkg, agent_may_change(pkg), discard=lambda rel: rel.lower() == ".gitignore")
             except staging.StagingRefused as e:
                 job.status, job.error = "failed", f"the agent's changes were not copied into the project: {e}"
         files.sync(pkg)

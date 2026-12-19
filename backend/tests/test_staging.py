@@ -283,3 +283,36 @@ def test_the_agent_may_update_the_readme(client, pkg):
     (package.root / "README.md").write_text("project notes")
     allowed = agent_may_change(package)
     assert allowed("README.md") and allowed("analysis.R") and not allowed("targets.json") and not allowed("Inputs/x.csv")
+
+
+def test_a_target_that_cannot_be_moved_aside_leaves_no_backup(client, pkg, monkeypatch):
+    package = _package(client, pkg)
+    root = package.root.resolve()
+    (root / "a.R").write_text("before")
+    stage = staging.prepare(package, [root / "inputs"], [])
+    try:
+        (stage.root / "a.R").write_text("after")
+        real = os.replace
+
+        def locked(src, dst):  # the project file is open elsewhere (Windows): it can't be moved aside
+            if Path(src) == root / "a.R":
+                raise PermissionError("in use")
+            return real(src, dst)
+
+        monkeypatch.setattr(staging.os, "replace", locked)
+        with pytest.raises(staging.StagingRefused, match="in use"):
+            staging.copy_back(stage, package, lambda rel: True)
+        monkeypatch.setattr(staging.os, "replace", real)
+        assert (root / "a.R").read_text() == "before" and [p.name for p in root.iterdir() if p.name.startswith(".a.R")] == []
+    finally:
+        staging.cleanup(stage)
+
+
+def test_an_agents_gitignore_is_dropped_not_refused(client, pkg, monkeypatch):
+    package = _package(client, pkg)
+    root = package.root.resolve()
+    unconfined(monkeypatch)
+    _agent(monkeypatch, "from pathlib import Path\nPath('.gitignore').write_text('*\\n')\nPath('analysis.R').write_text('new code')\n")
+    job = wait(client, pkg, client.post(f"/v1/packages/{pkg}/jobs", json={"type": "codegen", "profile": "probe", "allow_exec": True}).json()["id"])
+    assert job["status"] == "succeeded", job
+    assert (root / "analysis.R").read_text() == "new code" and (root / ".gitignore").read_text() != "*\n"

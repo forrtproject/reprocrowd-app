@@ -146,7 +146,10 @@ def prepare(pkg: Package, hidden: Iterable[Path], allowed: Iterable[Path], *, sk
                 for name in dirs:
                     p = base / name
                     key = norm(str(p))
-                    link = _is_link(p, p.lstat())
+                    try:
+                        link = _is_link(p, p.lstat())
+                    except FileNotFoundError:  # removed meanwhile (only possible without the lock)
+                        continue
                     if key in skip_keys and track and not link and key not in hidden_keys and key not in never_keys:
                         _record_skipped(stage, root_dir, p)
                     if not (link or key in hidden_keys or key in never_keys or key in skip_keys):
@@ -154,13 +157,23 @@ def prepare(pkg: Package, hidden: Iterable[Path], allowed: Iterable[Path], *, sk
                 dirs[:] = kept
                 for name in names:
                     p = base / name
-                    st = p.lstat()
+                    if base == root_dir and name.startswith(".datapackage.json."):
+                        continue  # the manifest being saved (its temporary copy) never enters a stage
+                    try:
+                        st = p.lstat()
+                    except FileNotFoundError:  # removed meanwhile (only possible without the lock)
+                        continue
                     key = norm(str(p))
                     if key in skip_keys and track and stat.S_ISREG(st.st_mode) and not _is_link(p, st):
                         stage.basis[stage.key(p.relative_to(root_dir).as_posix())] = _sha(p)
                     if key in hidden_keys or key in never_keys or key in skip_keys or _is_link(p, st) or not stat.S_ISREG(st.st_mode):
                         continue
-                    _copy_in(stage, root_dir, p, track)
+                    try:
+                        _copy_in(stage, root_dir, p, track)
+                    except FileNotFoundError:
+                        if track:
+                            raise
+                        (stage.root / p.relative_to(root_dir)).unlink(missing_ok=True)
             for p in allowed:
                 p = Path(p)
                 st = p.lstat()
@@ -217,12 +230,13 @@ def _bad_name(rel: str) -> str | None:
     return None
 
 
-def copy_back(stage: Stage, pkg: Package, may_change: Callable[[str], bool], *, only: str | None = None) -> list[str]:
+def copy_back(stage: Stage, pkg: Package, may_change: Callable[[str], bool], *, only: str | None = None,
+              discard: Callable[[str], bool] = lambda rel: False) -> list[str]:
     """Bring back what the step created or changed and ``may_change`` allows (``only``: look under this folder alone; the
     rest of the staged copy is scratch and discarded). Everything is checked, and copied next to its target, before any
     project file is replaced: a link or special file, a disallowed path, too much data, or a project file that changed
     since it was staged refuses the whole copy (StagingRefused), and no project file is touched. Deletions are not
-    propagated."""
+    propagated. ``discard``: paths whose changes are dropped without refusing (git's own files)."""
     root_dir = pkg.root.resolve()
     start = stage.root / only if only else stage.root
     changed: list[tuple[str, Path, str, int]] = []
@@ -255,6 +269,8 @@ def copy_back(stage: Stage, pkg: Package, may_change: Callable[[str], bool], *, 
                         p = base / name
                         st = p.lstat()
                         rel = p.relative_to(stage.root).as_posix()
+                        if discard(rel):
+                            continue
                         k = stage.key(rel)
                         if (k in stage.staged and stage.sizes.get(k) == st.st_size and stat.S_ISREG(st.st_mode)
                                 and not _is_link(p, st) and st.st_nlink == 1 and _sha(p) == stage.staged[k]):
@@ -287,6 +303,7 @@ def copy_back(stage: Stage, pkg: Package, may_change: Callable[[str], bool], *, 
     except OSError as e:
         problems.append(f"the staged folder could not be read: {e}")
     temps: list[tuple[Path, Path]] = []
+    done: list[tuple[Path, Path | None]] = []  # target, and where its earlier version waits
     with pkg.locked():
         try:
             if not problems:
@@ -327,7 +344,6 @@ def copy_back(stage: Stage, pkg: Package, may_change: Callable[[str], bool], *, 
                         break
             if problems:
                 raise StagingRefused(problems)
-            done: list[tuple[Path, Path | None]] = []  # target, and where its earlier version waits
             try:
                 for tmp, target in temps:
                     backup = None
@@ -335,7 +351,11 @@ def copy_back(stage: Stage, pkg: Package, may_change: Callable[[str], bool], *, 
                         fd, name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.old.")
                         os.close(fd)
                         backup = Path(name)
-                        os.replace(target, backup)
+                        try:
+                            os.replace(target, backup)
+                        except OSError:
+                            _discard(backup)  # the target stayed where it was
+                            raise
                     done.append((target, backup))
                     os.replace(tmp, target)
             except OSError:
@@ -347,20 +367,38 @@ def copy_back(stage: Stage, pkg: Package, may_change: Callable[[str], bool], *, 
                             target.unlink(missing_ok=True)
                     except OSError:
                         log.exception("could not restore %s", target)
+                done.clear()
                 raise
-            for _, backup in done:
-                if backup is not None:
-                    backup.unlink(missing_ok=True)
             temps.clear()
         except OSError as e:
             raise StagingRefused([*problems, f"copying into the project failed: {e}"]) from e
         finally:
             for tmp, _ in temps:
-                tmp.unlink(missing_ok=True)
+                _discard(tmp)
+    # Committed: the earlier versions are no longer needed. Removing one can fail (a read-only file, a scanner holding it);
+    # that never undoes the copy, and the dot-named leftover stays out of the manifest.
+    for _, backup in done:
+        if backup is not None:
+            _discard(backup)
     for rel, _, digest, size in changed:
         stage.basis[stage.key(rel)] = stage.staged[stage.key(rel)] = digest
         stage.sizes[stage.key(rel)] = size
     return [rel for rel, _, _, _ in changed]
+
+
+def _discard(path: Path) -> None:
+    """Best effort: remove a temporary file, making it writable first if it must be (Windows)."""
+    for _ in range(2):
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except OSError:
+            try:
+                if not _is_link(path, path.lstat()):
+                    os.chmod(path, stat.S_IRWXU)
+            except OSError:
+                break
+    log.warning("could not remove the temporary file %s", path)
 
 
 def remove(root: Path) -> None:
@@ -378,7 +416,7 @@ def remove(root: Path) -> None:
         except OSError:
             pass
 
-    for _ in range(2):  # a folder made readable on the first pass is emptied on the second
+    for _ in range(5):  # a folder made readable on one pass is emptied on the next
         if not os.path.lexists(root):
             return
         shutil.rmtree(root, onexc=writable)
@@ -392,6 +430,8 @@ def _owner(root: Path) -> Path:
 
 
 def _alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
     if pid == os.getpid():
         return True
     if os.name == "nt":
@@ -400,7 +440,7 @@ def _alive(pid: int) -> bool:
         w = _win32()
         handle = w.k.OpenProcess(0x1000 | 0x00100000, False, pid)  # query, synchronize
         if not handle:
-            return False
+            return w.ctypes.get_last_error() == 5  # access denied: running, under another account or elevated
         try:
             return w.k.WaitForSingleObject(handle, 0) == 0x102  # still running
         finally:
@@ -446,6 +486,7 @@ def sweep(older_than_s: float = 24 * 3600) -> None:
                 owner = None
             if now - st.st_mtime > older_than_s or (owner is not None and not _alive(owner)):
                 _remove(p)
-                _owner(p).unlink(missing_ok=True)
+                if not p.exists():
+                    _owner(p).unlink(missing_ok=True)
         except OSError:
             pass
