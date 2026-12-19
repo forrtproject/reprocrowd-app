@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -161,12 +162,35 @@ def test_a_start_that_fails_after_taking_the_slot_lets_go_of_it(client, pkg, mon
     from reprocrowd import locks
 
     package = Registry().get(pkg)
+    slot = locks.job_slot(package.root)
     monkeypatch.setattr(jobs, "save", lambda *a: (_ for _ in ()).throw(OSError("disk full")))
+    real_kill, held_while_killed = jobs._kill, []
+    monkeypatch.setattr(jobs, "_kill", lambda proc, *a: (held_while_killed.append(locks.probe(slot, tries=1)), real_kill(proc, *a)))
     with pytest.raises(OSError):
         jobs.start(package, jid=jobs.new_id(package), type="run", argv=[sys.executable, "-c", "import time; time.sleep(30)"], stdin="",
                    timeout_s=30, events_format="text", profile=None, request={}, finish=lambda job: None)
     assert not any(k.startswith(f"{package.root}::") for k in jobs._procs)
-    assert locks.probe(locks.job_slot(package.root)) is False
+    assert held_while_killed == [True]  # the package stays taken until the process that was started has ended
+    assert locks.probe(slot) is False
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows can't rename a folder with open files in it")
+def test_a_job_lets_go_of_its_slot_when_its_folder_was_renamed_meanwhile(client, pkg, tmp_path):
+    import threading
+
+    from reprocrowd import locks
+
+    package = Registry().get(pkg)
+    slot = locks.job_slot(package.root)
+    release = threading.Event()
+    job = jobs.start_custom(package, jid=jobs.new_id(package), type="run", argv=[], stdin="", timeout_s=30, events_format="text",
+                            profile=None, request={}, worker=lambda ctx: (release.wait(10), ("succeeded", 0))[1], finish=lambda job: None)
+    package.root.rename(tmp_path / "moved")
+    release.set()
+    end = time.monotonic() + 30
+    while any(k.startswith(f"{package.root}::") for k in jobs._procs) and time.monotonic() < end:
+        time.sleep(0.05)
+    assert locks.probe(slot) is False and not jobs._claimed, job.id
 
 
 def test_a_job_in_another_process_waits_for_an_edit_under_way(client, pkg):

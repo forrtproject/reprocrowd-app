@@ -42,6 +42,7 @@ _interrupted: set[str] = set()  # ended by stop_all
 _closing: set[str] = set()  # records of jobs the service died under, being closed as interrupted by load()
 _finishing: set[str] = set()
 _slots: dict[str, locks.Held] = {}  # job slot (its lock file, so every spelling of the folder is one) → held by this process while its job runs there
+_claimed: dict[str, str] = {}  # job key → the slot it claimed: released by that, even if the folder was renamed or removed meanwhile
 _guard = threading.Lock()
 KILL_GRACE_S = 5
 
@@ -69,18 +70,20 @@ def _slot(pkg: Package) -> str:
     return str(locks.job_slot(pkg.root))
 
 
-def _claim(pkg: Package) -> None:
+def _claim(pkg: Package, key: str) -> None:
     """Under the package lock and _guard, once this process runs no job in the package: take its job slot, or refuse
     (another process runs one). The package lock: no job starts while a change to the package (edit()) is under way."""
     held = locks.hold(locks.job_slot(pkg.root))
     if held is None:
         raise conflict("job_running", "another job is running in this package, in another process")
-    _slots[_slot(pkg)] = held
+    _slots[slot := _slot(pkg)] = held
+    _claimed[key] = slot
 
 
-def _unclaim(pkg: Package) -> None:
-    """Under _guard, after the job's last record is saved."""
-    held = _slots.pop(_slot(pkg), None)
+def _unclaim(key: str) -> None:
+    """Under _guard, after the job's last record is saved (and its process has ended)."""
+    slot = _claimed.pop(key, None)
+    held = _slots.pop(slot, None) if slot is not None else None
     if held is not None:
         held.release()
 
@@ -116,18 +119,31 @@ def save(pkg: Package, job: Job) -> None:
     atomic_write(_record_path(pkg, job.id), dump_json(job))
 
 
+def _read(p: Path) -> Job:
+    for attempt in range(50):
+        try:
+            return Job.model_validate_json(p.read_bytes())
+        except PermissionError:
+            # Windows refuses to open a file while another thread or process replaces it (atomic_write, which waits
+            # likewise for readers): wait for the writer rather than fail the read.
+            if os.name != "nt" or attempt == 49:
+                raise
+            time.sleep(0.02)
+    raise AssertionError("unreachable")
+
+
 def load(pkg: Package, jid: str) -> Job:
     p = _record_path(pkg, jid)
     if not jid.startswith("job-") or not p.exists():
         raise not_found("job", jid)
-    job = Job.model_validate_json(p.read_bytes())
+    job = _read(p)
     if job.status != "running":
         return job
     key = _key(pkg, jid)
     with _guard:
         if key in _procs or key in _closing:
             return job
-        job = Job.model_validate_json(p.read_bytes())  # it may have just ended: the watcher saves before it deregisters
+        job = _read(p)  # it may have just ended: the watcher saves before it deregisters
         if job.status != "running":
             return job
         mine = _slot(pkg) in _slots  # this process runs another job there, so this one's process is gone
@@ -135,7 +151,7 @@ def load(pkg: Package, jid: str) -> Job:
     try:
         if not mine and locks.probe(locks.job_slot(pkg.root)):
             return job  # it runs in another process
-        job = Job.model_validate_json(p.read_bytes())  # its process may have saved the outcome before it let go of the slot
+        job = _read(p)  # its process may have saved the outcome before it let go of the slot
         if job.status != "running":
             return job
         job.status, job.finished_at = "interrupted", now()  # its process stopped while it ran
@@ -223,7 +239,7 @@ def start(pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str,
             failure = conflict("job_running", "another job is running in this package")
         else:
             try:
-                _claim(pkg)
+                _claim(pkg, _key(pkg, jid))
             except ApiError as e:
                 failure = e
         if failure is None:
@@ -235,7 +251,7 @@ def start(pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str,
                     out.close()
                     raise
             except Exception as e:
-                _unclaim(pkg)
+                _unclaim(_key(pkg, jid))
                 failure = e
         if failure is None:
             try:
@@ -248,7 +264,7 @@ def start(pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str,
                 try:
                     save(pkg, job)
                 finally:
-                    _unclaim(pkg)
+                    _unclaim(_key(pkg, jid))
                 failure = ApiError(502, "job_start_failed", f"could not start {argv[0]}: {e}", {"job": jid})
             else:
                 _procs[_key(pkg, jid)] = proc
@@ -256,12 +272,15 @@ def start(pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str,
                     save(pkg, job)
                 except Exception as e:  # no watcher will end it: stop it below, outside the guard (_kill takes it)
                     _procs.pop(_key(pkg, jid), None)
-                    _unclaim(pkg)
                     out.close(), err.close()
                     orphan, failure = proc, e
     if failure is not None:
         if orphan is not None:
-            _kill(orphan)
+            try:
+                _kill(orphan)
+            finally:
+                with _guard:
+                    _unclaim(_key(pkg, jid))  # once it has ended: until then the package isn't free for another process
         if cleanup is not None:
             cleanup()
         raise failure
@@ -411,7 +430,7 @@ def _settle(pkg: Package, key: str, job: Job) -> None:
         save(pkg, job)
     finally:
         with _guard:
-            _unclaim(pkg)  # after the last record: whoever finds the slot free finds the outcome
+            _unclaim(key)  # after the last record: whoever finds the slot free finds the outcome
             _procs.pop(key, None)
             _cancelled.discard(key)
             _interrupted.discard(key)
@@ -494,7 +513,7 @@ def start_custom(
     with locks.package_lock(pkg.root), _guard:
         if any(k.startswith(f"{pkg.root}::") for k in _procs):
             raise conflict("job_running", "another job is running in this package")
-        _claim(pkg)
+        _claim(pkg, key)
         try:
             folder.mkdir(parents=True, exist_ok=True)
             (folder / "stdin.txt").write_text(stdin, encoding="utf-8")
@@ -502,7 +521,7 @@ def start_custom(
             pkg.path(job.stderr).touch()
             save(pkg, job)
         except BaseException:
-            _unclaim(pkg)
+            _unclaim(key)
             raise
         _procs[key] = None
     _close_orphans(pkg, jid)
