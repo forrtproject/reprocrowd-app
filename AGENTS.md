@@ -69,7 +69,7 @@ Run `npm run typecheck` locally before opening a PR. The Linux job in `.github/w
 npm run test:contracts
 npm run build
 uv run --project backend reprocrowd-schemas check backend
-uv run --project backend pytest backend/tests -q
+uv run --project backend pytest backend/tests -q -n auto --dist worksteal
 npm run test:providers
 ```
 
