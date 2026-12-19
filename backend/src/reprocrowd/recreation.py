@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import gitrepo, sandbox
+from . import sandbox
 from .errors import conflict
 from .inputs import DATA_EXT, guess_role
 from .package import Package, Registry
@@ -186,15 +186,15 @@ def access(pkg: Package) -> Access:
             raise conflict("package_invalid", "Recreation inputs must be regular files inside inputs/ without symbolic links.")
         if selected(pkg, r):
             allowed.append(p)
-    visible = set(allowed)
-    excluded = False
     for p in folder.rglob("*"):
         if p.is_symlink() or (p.is_file() and p.stat().st_nlink != 1):
             raise conflict("package_invalid", "Recreation cannot use linked inputs. Import a regular copy instead.")
-        if p.is_file() and p not in visible:
-            excluded = True
     # The other folders of a paper folder (Track A's holds the authors' code), registered or not.
     siblings = _paper_siblings(root)
+    for other in Registry().list():
+        path = other.root.resolve()
+        if path != root and path.is_dir() and (path.is_relative_to(root) or root.is_relative_to(path)):
+            raise conflict("package_invalid", "Keep nested packages in separate folders before running Track B.")
     cap = sandbox.probe_sandbox()
     program = {"macos_sandbox_exec": "sandbox-exec", "linux_bwrap": "bwrap"}.get(cap.backend)
     if cap.available and program and shutil.which(program):
@@ -205,21 +205,10 @@ def access(pkg: Package) -> Access:
             path = other.root.resolve()
             if path == root or not path.is_dir():
                 continue
-            if path.is_relative_to(root) or root.is_relative_to(path):
-                raise conflict("package_invalid", "Keep nested packages in separate folders before running Track B.")
             if not any(path.is_relative_to(parent) for parent in hidden):
                 hidden.append(path)
         return Access(cap.backend, allowed, hidden)
-    # Without a filesystem mask, never infer safe contents from archive
-    # member names or a sibling project's manifest.
-    if any((root / "archive").glob("*")):
-        excluded = True
-    if (root / ".git").exists() and not excluded:
-        excluded = not gitrepo.only_current_inputs(pkg, visible)
-    if siblings or any(other.root.resolve() != root and other.root.is_dir() for other in Registry().list()):
-        raise conflict("isolation_unavailable", "Other registered projects, or the other track of this paper folder, cannot be isolated. "
-                       "Enable the OS sandbox.")
-    if excluded:
-        raise conflict("isolation_unavailable", "Track B cannot isolate excluded files on this system. "
-                       "Use a fresh project with only the paper and data, or enable the OS sandbox.")
-    return Access("data_only", [], [])
+    # No OS mask: each step runs in a staged copy outside every project (staging.py) holding only what the boundary
+    # allows. Other projects, the other track, excluded inputs, archives and history stay out of the copy, so they no
+    # longer stop the run; the host's other files stay readable, which the record says.
+    return Access("staged", allowed, hidden)

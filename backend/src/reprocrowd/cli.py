@@ -138,8 +138,11 @@ def serve(host: Optional[str] = None, port: Optional[int] = None, reload: bool =
     from . import sandbox
     from .config import settings
 
+    from . import staging
+
     cfg = settings()
     sandbox.contain_service()  # Windows: the Desktop app's stop ends the service abruptly; its children end with it
+    staging.sweep()  # staged Track B workspaces a stopped service left behind
     # On stop, requests still running (a PDF conversion, a job's event stream) get 2 s; then the shutdown hook stops
     # conversions and jobs, within the 10 s the Desktop app waits before killing the service.
     uvicorn.run("reprocrowd.api.app:app", host=host or cfg.host, port=port or cfg.port, reload=reload, timeout_graceful_shutdown=2)

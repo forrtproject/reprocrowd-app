@@ -1,0 +1,141 @@
+"""Staged Track B workspaces (no OS sandbox): what is staged, what may come back, and that the folder goes away."""
+import os
+import sys
+import time
+
+import pytest
+
+from reprocrowd import staging
+from reprocrowd.config import AgentProfile, settings
+from test_jobs import ready_package, wait
+from test_recreation_access import staged_dirs, unconfined
+
+
+def _package(client, pkg):
+    from reprocrowd.package import Registry
+
+    ready_package(client, pkg)
+    return Registry().get(pkg)
+
+
+def test_what_is_staged_and_where(client, pkg, tmp_path):
+    package = _package(client, pkg)
+    root = package.root.resolve()
+    (root / "inputs/secret.R").write_text("original analysis")
+    (root / "notes.txt").write_text("mine")
+    stage = staging.prepare(package, [root / "inputs"], [root / "inputs/data.csv"], skip=["outputs"])
+    try:
+        names = {p.relative_to(stage.root).as_posix() for p in stage.root.rglob("*") if p.is_file()}
+        assert "inputs/data.csv" in names and "notes.txt" in names
+        assert not {"inputs/secret.R", "datapackage.json"} & names and not any(n.startswith((".git/", "jobs/")) for n in names)
+        assert not stage.root.is_relative_to(root) and stage.root.name.startswith(staging.PREFIX)
+    finally:
+        staging.cleanup(stage)
+    assert not stage.root.exists()
+
+
+def test_copy_back_checks_everything_before_writing_anything(client, pkg):
+    package = _package(client, pkg)
+    root = package.root.resolve()
+    (root / "analysis.R").write_text("before")
+    stage = staging.prepare(package, [root / "inputs"], [])
+    try:
+        (stage.root / "analysis.R").write_text("after")       # allowed
+        (stage.root / "targets.json").write_text("{}")        # protected
+        with pytest.raises(staging.StagingRefused) as refused:
+            staging.copy_back(stage, package, lambda rel: rel != "targets.json")
+        assert any("targets.json" in p for p in refused.value.problems)
+        assert (root / "analysis.R").read_text() == "before"  # nothing written
+        (stage.root / "targets.json").unlink()
+        assert staging.copy_back(stage, package, lambda rel: True) == ["analysis.R"]
+        assert (root / "analysis.R").read_text() == "after"
+    finally:
+        staging.cleanup(stage)
+
+
+@pytest.mark.parametrize("name", ["aux.txt", "data.csv.", "evil:stream", "trailing "])
+def test_names_windows_would_misread_are_refused(client, pkg, name):
+    package = _package(client, pkg)
+    stage = staging.prepare(package, [package.root / "inputs"], [])
+    try:
+        try:
+            (stage.root / name).write_text("x")
+        except OSError:
+            pytest.skip("this file system refuses the name itself")
+        if not (stage.root / name).exists() or name not in os.listdir(stage.root):
+            pytest.skip("this file system changes the name")
+        with pytest.raises(staging.StagingRefused, match="Windows"):
+            staging.copy_back(stage, package, lambda rel: True)
+    finally:
+        staging.cleanup(stage)
+
+
+def test_links_and_project_edits_meanwhile_are_refused(client, pkg, tmp_path):
+    package = _package(client, pkg)
+    root = package.root.resolve()
+    (root / "analysis.R").write_text("before")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("host file")
+    stage = staging.prepare(package, [root / "inputs"], [])
+    try:
+        (stage.root / "out.txt").symlink_to(outside)
+        with pytest.raises(staging.StagingRefused, match="a link"):
+            staging.copy_back(stage, package, lambda rel: True)
+        (stage.root / "out.txt").unlink()
+        (stage.root / "analysis.R").write_text("agent")
+        (root / "analysis.R").write_text("person")  # edited in the project while the step ran
+        with pytest.raises(staging.StagingRefused, match="changed in the project"):
+            staging.copy_back(stage, package, lambda rel: True)
+        assert (root / "analysis.R").read_text() == "person"
+    finally:
+        staging.cleanup(stage)
+
+
+def test_the_temporary_folder_must_be_outside_every_project(client, pkg, monkeypatch):
+    package = _package(client, pkg)
+    monkeypatch.setattr(staging.tempfile, "mkdtemp", lambda prefix: str((package.root / "tmp-inside").mkdir() or package.root / "tmp-inside"))
+    from reprocrowd.errors import ApiError
+
+    with pytest.raises(ApiError, match="inside a project"):
+        staging.prepare(package, [package.root / "inputs"], [])
+    assert not (package.root / "tmp-inside").exists()
+
+
+def _agent(monkeypatch, script):
+    monkeypatch.setitem(settings().agent_profiles, "probe", AgentProfile(
+        argv=[sys.executable, "-c", script, "{tools}", "--model", "{model}", "--effort", "{effort}"], model="m-1", effort="low", events="text"))
+
+
+def test_an_agent_that_writes_into_inputs_changes_nothing(client, pkg, monkeypatch):
+    package = _package(client, pkg)
+    root = package.root.resolve()
+    unconfined(monkeypatch)
+    _agent(monkeypatch, "from pathlib import Path\nPath('inputs/data.csv').write_text('tampered')\nPath('analysis.R').write_text('new code')\n")
+    job = wait(client, pkg, client.post(f"/v1/packages/{pkg}/jobs", json={"type": "codegen", "profile": "probe", "allow_exec": True}).json()["id"])
+    assert job["status"] == "failed" and "inputs/data.csv" in job["error"]
+    assert (root / "inputs/data.csv").read_text() != "tampered" and (root / "analysis.R").read_text() != "new code"
+    assert staged_dirs() == []
+
+
+def test_a_cancelled_staged_job_copies_nothing_and_cleans_up(client, pkg, monkeypatch):
+    package = _package(client, pkg)
+    root = package.root.resolve()
+    unconfined(monkeypatch)
+    _agent(monkeypatch, "import time\nfrom pathlib import Path\nPath('analysis.R').write_text('half done')\nPath('started').write_text('1')\ntime.sleep(60)\n")
+    jid = client.post(f"/v1/packages/{pkg}/jobs", json={"type": "codegen", "profile": "probe", "allow_exec": True}).json()["id"]
+    end = time.monotonic() + 30
+    while not any((d / "started").exists() for d in staged_dirs()) and time.monotonic() < end:
+        time.sleep(0.1)
+    assert client.delete(f"/v1/packages/{pkg}/jobs/{jid}").status_code == 202
+    job = wait(client, pkg, jid)
+    assert job["status"] == "cancelled" and (root / "analysis.R").read_text() != "half done"
+    assert staged_dirs() == []
+
+
+def test_sweep_removes_only_old_leftovers(tmp_path, monkeypatch):
+    monkeypatch.setattr(staging.tempfile, "gettempdir", lambda: str(tmp_path))
+    old, new = tmp_path / f"{staging.PREFIX}old", tmp_path / f"{staging.PREFIX}new"
+    old.mkdir(), new.mkdir()
+    os.utime(old, (time.time() - 2 * 86400,) * 2)
+    staging.sweep()
+    assert not old.exists() and new.exists()
