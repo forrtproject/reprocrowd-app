@@ -15,13 +15,18 @@ from . import descriptive, licensing, paper_export
 from .errors import conflict
 from .files import TEXT_SUFFIXES
 from .package import MANIFEST, Package, dump_json, sha256_file, slug
+from .repairs import APPLIER, PATCH
 from .schemas import schema_path, json_schema_text
 from .schemas.common import now
 from .schemas.descriptive import Descriptive
 from .schemas.evidence import ExecutionEvidence
-from .schemas.manifest import ArchiveInfo, Manifest, OtherMeta, Resource
+from .schemas.exports import ExcludedFile, ExcludedFiles, InputsList
+from .schemas.manifest import ArchiveCopy, ArchiveInfo, Manifest, OtherMeta, Resource
+from .schemas.original_code import RepairPatchRecord
 
 ARCHIVE_DIR = "archive"
+EXCLUDED, WITHOUT_INPUTS = "excluded-files.json", "without-inputs"
+APPLIER_SOURCE = Path(__file__).with_name("apply_patch.py")  # shipped as is: the script that verified the patch
 _LOCAL = {"targets.json", "actions.json", "metadata/openalex.json", "interpretation.json", "evidence/run.log", "AGENT_PROMPT.md"}
 _PAPER_KINDS = {"fulltext", "extraction", "figure"}
 _SOURCE_COMMENT = re.compile(
@@ -103,8 +108,9 @@ def _write_verified(z: zipfile.ZipFile, path: Path, r: Resource) -> None:
         raise conflict("package_invalid", f"{r.path} changed while the ZIP was being built")
 
 
-def build(pkg: Package, m: Manifest, targets, plan, render) -> ArchiveInfo:
-    """Project export bytes without rewriting the working report, code or scientific records."""
+def build(pkg: Package, m: Manifest, targets, plan, render, *, patch: RepairPatchRecord | None = None) -> ArchiveInfo:
+    """Project export bytes without rewriting the working report, code or scientific records. ``patch``: an original-code
+    package's repairs (repairs/patch.json, and the script that applies it when there are any)."""
     from .extractions import Passages
 
     rows, snippets = paper_export.passage_evidence(Passages(pkg), targets, plan)
@@ -124,11 +130,12 @@ def build(pkg: Package, m: Manifest, targets, plan, render) -> ArchiveInfo:
     export_meta = OtherMeta(kind="export", added_at=exported_at)
     private_hashes = {r.hash for r in m.resources if r.bytes and (r.reprocrowd.kind in _PAPER_KINDS or r.path in _LOCAL)}
 
-    def store(name, rel, data, *, meta=export_meta, format="json", media="application/json", schema=None):
-        blobs[rel] = data
-        return pkg.put(exported, Resource(name=name, path=rel, type="json" if format == "json" else "file",
-                                          mediatype=media, format=format, bytes=len(data), hash="sha256:" + hashlib.sha256(data).hexdigest(),
-                                          jsonSchema=schema, reprocrowd=meta))
+    def store(name, rel, data, *, meta=export_meta, format="json", media="application/json", schema=None, into=None):
+        target, files = into or (exported, blobs)
+        files[rel] = data
+        return pkg.put(target, Resource(name=name, path=rel, type="json" if format == "json" else "file",
+                                        mediatype=media, format=format, bytes=len(data), hash="sha256:" + hashlib.sha256(data).hexdigest(),
+                                        jsonSchema=schema, reprocrowd=meta))
 
     for r in m.resources:
         rel, kind = r.path, r.reprocrowd.kind
@@ -163,53 +170,99 @@ def build(pkg: Package, m: Manifest, targets, plan, render) -> ArchiveInfo:
         if updated != raw:
             store(r.name, rel, updated, meta=r.reprocrowd, format=r.format, media=r.mediatype, schema=r.jsonSchema)
 
-    def add_schema(name: str) -> str:
+    def add_schema(name: str, into=None) -> str:
         rel = schema_path(name)
         store(f"schema-{name}", rel, json_schema_text(name).encode(),
-              meta=OtherMeta(kind="schema", added_at=exported_at), media="application/schema+json")
+              meta=OtherMeta(kind="schema", added_at=exported_at), media="application/schema+json", into=into)
         return rel
 
+    if patch is not None:
+        patch_json = dump_json(patch)
+        _check_file(check, PATCH, patch_json.decode())
+        store("repair-patch", PATCH, patch_json, schema=add_schema("repair-patch"))
+        if patch.status == "patched":
+            store("repair-patch-applier", APPLIER, APPLIER_SOURCE.read_bytes(), meta=OtherMeta(kind="code", added_at=exported_at),
+                  format="py", media="text/plain; charset=utf-8")
     store("paper-evidence", paper_export.FILE, dump_json(paper), schema=add_schema("paper-evidence"))
     if pdf is not None:
         store("annotated-paper", paper_export.PDF, pdf, meta=pdf_meta, format="pdf", media="application/pdf")
-    html = render(paper, exported)
-    body = html_doc.fromstring(html).find("body")
-    for content in body.xpath(".//text()[not(ancestor::header or ancestor::script or ancestor::style or ancestor::td[@class='n'] or ancestor::table[@class='cells'])]"):
-        check.check("report.html", str(content))
-    report = m.get("report")
-    store(report.name, report.path, html.encode(), format=report.format, media=report.mediatype, meta=report.reprocrowd)
-    license_schema = add_schema("licenses")
-    licenses = licensing.license_map(pkg, manifest=exported, paper=paper)
-    store("licenses", licensing.FILE, dump_json(licenses.model_dump(mode="json")), schema=license_schema)
-
     stem = slug(m.reprocrowd.identifiers.get("doi") or m.name).replace(".", "-")
-    rel = f"{ARCHIVE_DIR}/{stem}-reproduction.zip"
-    out = pkg.path(rel)
-    out.parent.mkdir(exist_ok=True)
-    tmp = out.with_suffix(".zip.part")
-    manifest = dump_json(exported)
-    try:
+
+    parts: list[tuple[Path, Path]] = []
+
+    def finish(target: Manifest, files: dict[str, bytes], rel: str) -> tuple[Path, bytes]:
+        """Add the report and licences of exactly these files, and write the ZIP (as a .part file, put in place with the others)."""
+        html = render(paper, target)
+        body = html_doc.fromstring(html).find("body")
+        for content in body.xpath(".//text()[not(ancestor::header or ancestor::script or ancestor::style or ancestor::td[@class='n'] or ancestor::table[@class='cells'])]"):
+            check.check("report.html", str(content))
+        report = m.get("report")
+        into = (target, files)
+        store(report.name, report.path, html.encode(), format=report.format, media=report.mediatype, meta=report.reprocrowd, into=into)
+        license_schema = add_schema("licenses", into=into)
+        licenses = licensing.license_map(pkg, manifest=target, paper=paper)
+        store("licenses", licensing.FILE, dump_json(licenses.model_dump(mode="json")), schema=license_schema, into=into)
+        out = pkg.path(rel)
+        out.parent.mkdir(exist_ok=True)
+        tmp = out.with_suffix(".zip.part")
+        parts.append((tmp, out))
+        raw = dump_json(target)
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
-            z.writestr(MANIFEST, manifest)
-            for r in sorted(exported.resources, key=lambda r: r.path):
-                if r.path in blobs:
-                    z.writestr(r.path, blobs[r.path])
+            z.writestr(MANIFEST, raw)
+            for r in sorted(target.resources, key=lambda r: r.path):
+                if r.path in files:
+                    z.writestr(r.path, files[r.path])
                 else:
                     _write_verified(z, pkg.path(r.path), r)
-        tmp.replace(out)
+        return tmp, raw
+
+    # the copy without the inputs (if there are any) and the ZIP, both put in place only once both are written
+    try:
+        left_out = [r for r in exported.resources if r.reprocrowd.kind == "input"]
+        copy = None
+        copy_rel = f"{ARCHIVE_DIR}/{stem}-reproduction-{WITHOUT_INPUTS}.zip"
+        if left_out:
+            # The copy uploaded without the inputs: its own file list, inputs.json, report and licences, and the record of what it
+            # leaves out. Made here, with the same checks, so that every upload is a ZIP the app built and verified.
+            target, files = exported.model_copy(deep=True), dict(blobs)
+            names = {r.name for r in left_out}
+            target.resources = [r for r in target.resources if r.name not in names and r.path != "inputs.json"]
+            inputs_list = next((r for r in m.resources if r.path == "inputs.json"), None)
+            if inputs_list is not None:
+                store(inputs_list.name, inputs_list.path, dump_json(InputsList(inputs=[])), meta=inputs_list.reprocrowd,
+                      schema=inputs_list.jsonSchema, into=(target, files))
+            record = ExcludedFiles(note="Files of the package that this copy leaves out; their hashes identify them. Their contents and "
+                                        "notes are not in this copy.", files=[
+                ExcludedFile(name=r.name, path=r.path, kind=r.reprocrowd.kind, group="inputs", bytes=r.bytes, hash=r.hash,
+                             origin=r.reprocrowd.origin.model_dump(exclude_none=True) if getattr(r.reprocrowd, "origin", None) else None)
+                for r in sorted(left_out, key=lambda r: r.path)])
+            excluded_json = dump_json(record)
+            _check_file(check, EXCLUDED, excluded_json.decode())
+            store("excluded-files", EXCLUDED, excluded_json, schema=add_schema("excluded-files", into=(target, files)), into=(target, files))
+            path, raw = finish(target, files, copy_rel)
+            copy = ArchiveCopy(path=copy_rel, bytes=path.stat().st_size, sha256=sha256_file(path), manifest_sha256=hashlib.sha256(raw).hexdigest(),
+                               files=len(target.resources) + 1)
+        rel = f"{ARCHIVE_DIR}/{stem}-reproduction.zip"
+        out, manifest = finish(exported, blobs, rel)
+        info = ArchiveInfo(path=rel, bytes=out.stat().st_size, sha256=sha256_file(out), created_at=exported_at,
+                           manifest_sha256=hashlib.sha256(manifest).hexdigest(), files=len(exported.resources) + 1,
+                           source_manifest_sha256=_basis(m), paper_access=paper.access, pdf_status=paper.pdf_status,
+                           annotated_passages=sum(row.pdf_page is not None for row in rows), without_inputs=copy)
+        for tmp, final in parts:
+            tmp.replace(final)
+        if copy is None:
+            pkg.path(copy_rel).unlink(missing_ok=True)  # a copy from before the inputs were removed
+        with pkg.edit() as current:
+            current.reprocrowd.archive = info
+        return info
     finally:
-        tmp.unlink(missing_ok=True)
-    info = ArchiveInfo(path=rel, bytes=out.stat().st_size, sha256=sha256_file(out), created_at=exported_at,
-                       manifest_sha256=hashlib.sha256(manifest).hexdigest(), files=len(exported.resources) + 1,
-                       source_manifest_sha256=_basis(m), paper_access=paper.access, pdf_status=paper.pdf_status,
-                       annotated_passages=sum(row.pdf_page is not None for row in rows))
-    with pkg.edit() as current:
-        current.reprocrowd.archive = info
-    return info
+        for tmp, _ in parts:
+            tmp.unlink(missing_ok=True)
 
 
-def manifest(pkg: Package, path: Path) -> Manifest:
-    """Validate the projected manifest and the working package it came from."""
+def manifest(pkg: Package, path: Path, *, without_inputs: bool = False) -> Manifest:
+    """Validate the projected manifest and the working package it came from. ``without_inputs``: of the copy that leaves the
+    inputs out (``path`` is that copy)."""
     from .extractions import refuse_replaced_extractions
 
     refuse_replaced_extractions(pkg)  # a ZIP made before extractions were protected (#172) can carry moved citations
@@ -219,13 +272,18 @@ def manifest(pkg: Package, path: Path) -> Manifest:
         raise conflict("archive_stale", "the ZIP predates the paper access policy; recreate it before sharing")
     if info.source_manifest_sha256 != _basis(current):
         raise conflict("archive_stale", "the package changed since the ZIP was made; recreate it before sharing")
+    expected = info.manifest_sha256
+    if without_inputs:
+        if info.without_inputs is None:
+            raise conflict("archive_stale", "the ZIP predates the copy that leaves out the inputs; recreate it before sharing")
+        expected = info.without_inputs.manifest_sha256
     try:
         with zipfile.ZipFile(path) as z:
             sizes = {i.filename: i.file_size for i in z.infolist() if not i.is_dir()}
             if len(sizes) != len(z.infolist()) or sizes.get(MANIFEST, 0) > 20 * 2**20:
                 raise ValueError("unexpected ZIP members or manifest size")
             raw = z.read(MANIFEST)
-            if hashlib.sha256(raw).hexdigest() != info.manifest_sha256:
+            if hashlib.sha256(raw).hexdigest() != expected:
                 raise ValueError("the ZIP's file list changed")
             exported = Manifest.model_validate_json(raw)
             if set(sizes) != {MANIFEST, *(r.path for r in exported.resources)}:
@@ -234,6 +292,16 @@ def manifest(pkg: Package, path: Path) -> Manifest:
                 raise ValueError("a member has a different size than the ZIP's file list records")
             if not {licensing.FILE, paper_export.FILE} <= set(sizes):
                 raise ValueError(f"the ZIP lacks {licensing.FILE} or {paper_export.FILE}")
+            if exported.reprocrowd.track == "original_code":
+                if PATCH not in sizes:  # its size is the one the verified file list records
+                    raise ValueError(f"the ZIP lacks {PATCH}, the record of the changes made to the authors' code")
+                patch = json.loads(z.read(PATCH))
+                if not isinstance(patch, dict):
+                    raise ValueError(f"{PATCH} isn't a patch record")
+                if patch.get("status") == "patched" and APPLIER not in sizes:
+                    raise ValueError(f"the ZIP lacks {APPLIER}, the script that applies its patch")
+            if without_inputs and (EXCLUDED not in sizes or any(r.reprocrowd.kind == "input" for r in exported.resources)):
+                raise ValueError(f"the copy without the inputs holds inputs or lacks {EXCLUDED}")
             paper_files = [r.path for r in exported.resources if r.reprocrowd.kind in _PAPER_KINDS]
             if paper_files != ([paper_export.PDF] if info.paper_access == "open" else []):
                 raise ValueError("article files differ from the recorded paper access")
@@ -268,8 +336,13 @@ def require_comparison_matches(pkg: Package, path: Path, exported: Manifest) -> 
         raise conflict("archive_stale", f"the ZIP's {rel} isn't the recorded comparison; recreate the ZIP")
 
 
-def verify_bytes(pkg: Package, path: Path) -> None:
+def verify_bytes(pkg: Package, path: Path, *, without_inputs: bool = False) -> None:
     """Check the actual bytes before handing out a ZIP or taking an upload snapshot."""
     info = pkg.load().reprocrowd.archive
-    if path.stat().st_size != info.bytes or sha256_file(path) != info.sha256:
-        raise conflict("archive_stale", "the ZIP bytes have changed; recreate it before sharing")
+    want = info.without_inputs if without_inputs else info
+    try:
+        changed = want is None or path.stat().st_size != want.bytes or sha256_file(path) != want.sha256
+    except OSError:
+        changed = True
+    if changed:
+        raise conflict("archive_stale", "the ZIP bytes have changed or are missing; recreate it before sharing")

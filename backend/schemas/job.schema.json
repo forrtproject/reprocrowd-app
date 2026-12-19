@@ -513,6 +513,82 @@
       "title": "InstallDepsResult",
       "type": "object"
     },
+    "ModelVetting": {
+      "additionalProperties": false,
+      "description": "Whether the model behind a record was on the project's vetted-model list, and which list version decided it. The\nreported model is the one checked when the CLI output identifies one; otherwise the requested model is.",
+      "properties": {
+        "list_version": {
+          "description": "version of the vetted-model list checked against (docs/contracts.md lists every version)",
+          "title": "List Version",
+          "type": "string"
+        },
+        "requested": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the model passed to the CLI",
+          "title": "Requested"
+        },
+        "reported": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the model identified from the CLI output: named by Claude's stream-json and Antigravity's init event, inferred from Claude's modelUsage. None when the output does not identify it (Codex, OpenCode, ambiguous modelUsage)",
+          "title": "Reported"
+        },
+        "mismatch": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "whether the reported model differs from the requested one. Case, a bracketed CLI option, a provider prefix, a dated snapshot suffix and a Claude tier alias ('opus' reported as 'claude-opus-5-5') are no difference; None unless both are known",
+          "title": "Mismatch"
+        },
+        "vetted": {
+          "description": "whether the checked model matched an entry of that list version",
+          "title": "Vetted",
+          "type": "boolean"
+        },
+        "entry": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the list entry it matched, exactly when vetted",
+          "title": "Entry"
+        }
+      },
+      "required": [
+        "list_version",
+        "vetted"
+      ],
+      "title": "ModelVetting",
+      "type": "object"
+    },
     "OriginalCodeAssistResult": {
       "additionalProperties": false,
       "description": "What the assistant of an original-code package left behind, after the server's checks.",
@@ -805,7 +881,7 @@
             }
           ],
           "default": null,
-          "description": "package path -> \"sha256:<hex>\" of the targets, plan, scripts/code and used inputs at launch; null for older runs. original_code.json: \"launch-sha256:<hex>\" of its content without blockers and suggested_blockers",
+          "description": "package path -> \"sha256:<hex>\" of the targets, plan, scripts/code and used inputs at launch; null for older runs. original_code.json: \"launch2-sha256:<hex>\" of its content without blockers, suggested_blockers and the source locator (older runs: \"launch-sha256:<hex>\" or the bytes' hash)",
           "title": "Snapshot"
         },
         "results_sha256": {
@@ -966,6 +1042,14 @@
           },
           "title": "Applied Patches",
           "type": "array"
+        },
+        "staged_sha256": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "original code: each file as it was staged in the run's workspace (with any approved repairs), by its path there; empty for older runs",
+          "title": "Staged Sha256",
+          "type": "object"
         },
         "environment_snapshot": {
           "anyOf": [
@@ -1229,6 +1313,18 @@
       "default": null,
       "description": "session model reported by the agent CLI, if known",
       "title": "Model Used"
+    },
+    "vetting": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ModelVetting"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "the model checked against the vetted-model list when the record was made; absent in records made before the list"
     },
     "result": {
       "anyOf": [

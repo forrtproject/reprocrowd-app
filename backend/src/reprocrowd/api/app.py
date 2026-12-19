@@ -33,7 +33,7 @@ from ..schemas.exports import ResultsSchema
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, ProvisionalVerdict, RepairPatch, RepairsFile
 from .. import attempts, attestations, automation, evidence, extractor, lint, providers, sandbox, usage, verdict
 from .. import __version__, acquire, papers, converters, openalex, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
-from ..config import settings
+from ..config import resolve_effort, resolve_model, settings
 from ..activity import activity as package_activity
 from ..errors import ApiError, conflict, not_found
 from ..extractions import Scope
@@ -586,13 +586,13 @@ def delete_fulltext(pkg: Pkg, name: str):
 
 # ---------- extractions ----------
 
-EXTRACTION_ERRORS = errors("not_found", "not_parseable", "parse_failed", "extraction_exists", "in_use", "no_sources", "unknown_profile",
+EXTRACTION_ERRORS = errors("not_found", "not_parseable", "parse_failed", "extraction_exists", "in_use", "no_sources", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed",
                            "llm_call_failed", "llm_timeout", "llm_output_invalid")
 
 
 def _llm_preview(prompt: str, profile: str | None, *, read_files: bool = False, schema: str, model: str | None = None) -> M.PromptPreview:
     name, p, argv, structured = llm.command(profile, read_files=read_files, schema=schema, model=model)
-    return M.PromptPreview(prompt=prompt, argv=argv, profile=name, model=p.model if model is None else model, effort=p.effort, output_schema=structured, **providers.preview(p, argv))
+    return M.PromptPreview(prompt=prompt, argv=argv, profile=name, model=resolve_model(name, p, model), effort=resolve_effort(name, p), output_schema=structured, **providers.preview(p, argv))
 
 
 def _make_extraction(pkg: Package, body, name: str | None, replace: bool) -> Resource:
@@ -619,7 +619,7 @@ def create_extraction(pkg: Pkg, body: Annotated[M.ExtractionCreate, Body()], res
 
 @api.post("/packages/{pkg}/extractions:preview", tags=["extractions"], response_model=M.PromptPreview, summary="Show the prompt of a reconcile call",
           description="Takes the body of `POST …/extractions` with `method: reconcile` and returns what would be sent. Runs nothing and stores nothing.",
-          responses=errors("not_found", "no_sources", "unknown_profile"))
+          responses=errors("not_found", "no_sources", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed"))
 def preview_reconcile(pkg: Pkg, body: M.ExtractionReconcile):
     _, text = extractions.reconcile_prompt(pkg, body.sources, prompt=body.prompt, instructions=body.instructions)
     return _llm_preview(text, body.profile, read_files=True, schema=extractions.RECONCILE_SCHEMA, model=body.model)
@@ -722,7 +722,7 @@ def acquire_preview(pkg: Pkg, body: M.AcquireCreate):
 def curation_routes(kind: str, fields: type, view: type, patch_model: type, blinded_view: type | None = None) -> None:
     noun = kind[:-1]
     base = f"/packages/{{pkg}}/{kind}"
-    run_errors = errors("not_found", "unknown_ids", "unknown_profile", "llm_call_failed", "llm_timeout", "llm_output_invalid", "extraction_changed")
+    run_errors = errors("not_found", "unknown_ids", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_output_invalid", "extraction_changed")
     LlmRunModel = curation.LlmRun[curation.CURATIONS[kind].item]
     FileModel = curation.CURATIONS[kind].file_model
     Views = Literal["effective", "raw", "blinded"] if blinded_view else Literal["effective", "raw"]
@@ -764,7 +764,7 @@ def curation_routes(kind: str, fields: type, view: type, patch_model: type, blin
 
     @api.post(base + "/runs:preview", tags=[kind], response_model=M.PromptPreview, summary=f"Show the prompt of a {noun} extraction",
               description=f"Takes the body of `POST …/{kind}/runs` and returns what would be sent. Runs nothing and stores nothing.",
-              responses=errors("not_found", "unknown_ids", "unknown_profile"))
+              responses=errors("not_found", "unknown_ids", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed"))
     def preview_run(pkg: Pkg, body: M.RunCreate):
         c = curation.Curation(pkg, kind)
         text = c.render_prompt(body.extraction, Scope(body.scope.sections, body.scope.items), instructions=body.instructions, prompt=body.prompt)
@@ -1006,7 +1006,7 @@ def run_isolation():
                       "author code; packages that don't exist are listed in the result and don't make it fail. `type: original_code_assist` "
                       "runs a coding agent that proposes repairs and translated scripts; whatever it may not change is undone and makes the "
                       "job fail, and nothing it proposes is approved. Returns 202 at once; follow the job at its `Location`, its progress at `…/events`.",
-          responses=errors("script_missing", "track_exec_disallowed", "job_running", "unknown_profile", "exec_restriction_unsupported",
+          responses=errors("script_missing", "track_exec_disallowed", "job_running", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "exec_restriction_unsupported",
                            "job_start_failed", "program_not_found", "original_code_blocked", "isolation_unavailable", "staging_collision", "patch_stale",
                            "port_unapproved", "port_stale", "track_mismatch", "library_unusable", "schema_invalid"))
 def create_job(pkg: Pkg, body: Annotated[M.JobCreate, Body()], response: Response):
@@ -1042,13 +1042,13 @@ def running_jobs(page: Paged):
 @api.post("/packages/{pkg}/jobs:preview", tags=["jobs"], response_model=M.PromptPreview, summary="Show the prompt of a coding agent's job",
           description="Takes the body of `POST …/jobs` with `type: codegen` or `type: original_code_assist` and returns what would be sent. Starts no "
                       "agent and stores nothing.",
-          responses=errors("script_missing", "track_exec_disallowed", "track_mismatch", "unknown_profile", "exec_restriction_unsupported"))
+          responses=errors("script_missing", "track_exec_disallowed", "track_mismatch", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "exec_restriction_unsupported"))
 def preview_job(pkg: Pkg, body: Annotated[M.AgentJobCreate, Body()]):
     if isinstance(body, M.OriginalCodeAssistJobCreate):
         p = original_code_agent.plan(pkg, **body.model_dump(exclude={"type"}))
     else:
         p = codegen.plan(pkg, profile=body.profile, allow_exec=body.allow_exec, instructions=body.instructions, model=body.model, blind=body.blind)
-    return M.PromptPreview(prompt=p.prompt, argv=p.argv, profile=p.name, model=body.model or p.profile.model, effort=p.profile.effort, env=p.env,
+    return M.PromptPreview(prompt=p.prompt, argv=p.argv, profile=p.name, model=resolve_model(p.name, p.profile, body.model), effort=resolve_effort(p.name, p.profile), env=p.env,
                            **providers.preview(p.profile, p.argv))
 
 
@@ -1347,14 +1347,14 @@ def get_interpretation_prompt(pkg: Pkg):
 @api.post("/packages/{pkg}/interpretation:preview", tags=["report"], response_model=M.PromptPreview,
           summary="Show the prompt of the opt-in interpretive reporting pass",
           description="Builds the grounded interpretive prompt (paper passages, comparison/verdict, logs, notes) without calling an LLM or writing files.",
-          responses=errors("report_missing", "report_stale", "unknown_profile"))
+          responses=errors("report_missing", "report_stale", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed"))
 def preview_interpretation(pkg: Pkg, body: M.InterpretationRequest = Body(default_factory=M.InterpretationRequest)):
     text, _, name, prof, argv, structured = interpretation.preview(
         pkg, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model
     )
     return M.PromptPreview(
-        prompt=text, argv=argv, profile=name, model=prof.model if body.model is None else body.model,
-        effort=prof.effort, output_schema=structured, **providers.preview(prof, argv)
+        prompt=text, argv=argv, profile=name, model=resolve_model(name, prof, body.model),
+        effort=resolve_effort(name, prof), output_schema=structured, **providers.preview(prof, argv)
     )
 
 
@@ -1364,7 +1364,7 @@ def preview_interpretation(pkg: Pkg, body: M.InterpretationRequest = Body(defaul
                      "citation-grounded assessment (`interpretation.json`) and refreshes `report.html`. Never alters `comparison.json` or `verdict.json`. "
                      "201 the first time, 200 when replacing.",
          responses={201: {"model": M.InterpretationView, "description": "created"},
-                    **errors("report_missing", "report_stale", "interpretation_changed", "job_running", "unknown_profile", "llm_call_failed", "llm_timeout", "llm_output_invalid")})
+                    **errors("report_missing", "report_stale", "interpretation_changed", "job_running", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_output_invalid")})
 def put_interpretation(pkg: Pkg, response: Response, body: M.InterpretationRequest = Body(default_factory=M.InterpretationRequest)):
     saved, first = interpretation.generate(
         pkg, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model
@@ -1405,15 +1405,15 @@ def descriptive_budgets():
 @api.post("/packages/{pkg}/descriptive:preview", tags=["report"], response_model=M.PromptPreview,
           summary="Show the prompt of the opt-in Track A descriptive reproducibility check",
           description="Builds the grounded descriptive-check prompt (paper excerpts and author scripts in `inputs/`) without calling an LLM or writing files.",
-          responses=errors("track_mismatch", "descriptive_inputs_missing", "unknown_profile"))
+          responses=errors("track_mismatch", "descriptive_inputs_missing", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed"))
 def preview_descriptive(pkg: Pkg, body: M.DescriptiveRequest = Body(default_factory=M.DescriptiveRequest)):
     text, _, name, prof, argv, structured = descriptive.preview(
         pkg, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model,
         paper_budget=body.paper_budget, code_budget=body.code_budget,
     )
     return M.PromptPreview(
-        prompt=text, argv=argv, profile=name, model=prof.model if body.model is None else body.model,
-        effort=prof.effort, output_schema=structured, **providers.preview(prof, argv)
+        prompt=text, argv=argv, profile=name, model=resolve_model(name, prof, body.model),
+        effort=resolve_effort(name, prof), output_schema=structured, **providers.preview(prof, argv)
     )
 
 
@@ -1425,7 +1425,7 @@ def preview_descriptive(pkg: Pkg, body: M.DescriptiveRequest = Body(default_fact
                      "201 the first time, 200 when replacing.",
          responses={201: {"model": M.DescriptiveView, "description": "created"},
                     **errors("track_mismatch", "descriptive_inputs_missing", "descriptive_changed", "report_stale", "job_running",
-                             "unknown_profile", "llm_call_failed", "llm_timeout", "llm_output_invalid")})
+                             "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_output_invalid")})
 def put_descriptive(pkg: Pkg, response: Response, body: M.DescriptiveRequest = Body(default_factory=M.DescriptiveRequest)):
     saved, first, in_report = descriptive.generate(
         pkg, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model,
@@ -1447,9 +1447,10 @@ def delete_descriptive(pkg: Pkg):
 
 @api.put("/packages/{pkg}/archive", tags=["report"], response_model=ArchiveInfo, summary="Create or replace the ZIP of the package",
          description="Builds the shareable Frictionless ZIP from a validated working package and current report. Includes paper "
-                     "passage hashes and, when the exact PDF source licence permits it, an annotated PDF.",
+                     "passage hashes and, when the exact PDF source licence permits it, an annotated PDF. An original-code ZIP holds "
+                     "`repairs/patch.json`: the approved repairs as a patch, replayed before the ZIP is written.",
          responses={201: {"model": ArchiveInfo, "description": "created"}, **errors("package_invalid", "report_missing", "report_stale", "extraction_replaced",
-                     "descriptive_invalid", "job_running", "verbatim_overlap", "paper_scan_failed")})
+                     "descriptive_invalid", "job_running", "verbatim_overlap", "paper_scan_failed", "repair_patch_unavailable")})
 def put_archive(pkg: Pkg, response: Response):
     first = pkg.load().reprocrowd.archive is None
     info = report.write_archive(pkg)
@@ -1525,7 +1526,7 @@ def get_submission(pkg: Pkg, sub: str):
 # ---------- Zenodo ----------
 
 DEPOSIT_PRECONDITIONS = ("paper_sharing_undeclared", "paper_sharing_stale", "no_doi", "run_not_succeeded", "archive_missing", "archive_stale", "extraction_replaced", "report_stale", "openalex_record_missing", "job_running",
-                         "redistribution_restricted", "paper_access_changed", "paper_scan_failed", "verbatim_overlap")
+                         "redistribution_restricted", "paper_access_changed", "paper_scan_failed", "verbatim_overlap", "repair_patch_unusable")
 
 
 def _tok(body: M.ZenodoAuth) -> str | None:

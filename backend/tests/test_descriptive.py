@@ -28,7 +28,7 @@ FIXTURE_DIR = Path(__file__).parent / "fixtures" / "descriptive"
 def _add_fake_profiles(monkeypatch):
     for mode in ("ok", "badschema", "badref", "badpath", "badline", "nonverbatim", "leakline", "crossfile", "structured"):
         prof = LlmProfile(
-            argv=[sys.executable, FAKE_LLM, mode],
+            argv=[sys.executable, FAKE_LLM, mode, "--model", "{model}", "--effort", "{effort}"],
             model=f"fake-{mode}",
             effort="low",
             timeout_s=30,
@@ -291,6 +291,10 @@ def test_full_track_a_run_coexistence_with_interpretation_and_isolation(pkg_a, t
     assert r_desc.json()["descriptive"]["provenance"]["profile"] == "desc-structured"
     assert r_desc.json()["descriptive"]["provenance"]["model_used"] == "fake-1-2026"
     assert "fake-1-2026 (requested fake-structured)" in (root / "report.html").read_text()
+    v = r_desc.json()["descriptive"]["provenance"]["vetting"]
+    assert (v["requested"], v["reported"], v["mismatch"], v["vetted"]) == ("fake-structured", "fake-1-2026", True, False)
+    assert ("not on the vetted-model list (2026-12-19); the CLI reported fake-1-2026, not the requested fake-structured"
+            in (root / "report.html").read_text())
 
     # Deterministic files + interpretation.json are byte-identical!
     assert _sha(root / "comparison.json") == cmp_sha
@@ -601,7 +605,7 @@ def _custom_profile(monkeypatch, name: str, payload: dict):
     monkeypatch.setitem(
         settings().llm_profiles,
         name,
-        LlmProfile(argv=[sys.executable, "-c", script], model=f"custom-{name}", effort="low", timeout_s=30, output="text"),
+        LlmProfile(argv=[sys.executable, "-c", script, "--model", "{model}", "--effort", "{effort}"], model=f"custom-{name}", effort="low", timeout_s=30, output="text"),
     )
 
 

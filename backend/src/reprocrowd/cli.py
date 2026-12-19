@@ -21,6 +21,7 @@ import typer
 import typer.core
 
 from .providers import model_label
+from .vetted_models import label as vetting_label
 
 app = typer.Typer(help="Client of the ReproCrowd API. Every command is one HTTP request and prints the JSON response; "
                   "errors go to stderr with exit code 1. Start the service with `rc serve`.",
@@ -537,7 +538,7 @@ def summarize(job: dict) -> None:
     res = job.get("result") or {}
     typer.echo(f"\n{job['id']}: {job['status']} (exit {job.get('exit_code')}, {(job.get('duration_ms') or 0) / 1000:.0f} s)", err=True)
     if job.get("type") in ("codegen", "original_code_assist"):
-        typer.echo(f"Model: {model_label(job['request'].get('model'), job.get('model_used'))}", err=True)
+        typer.echo(f"Model: {model_label(job['request'].get('model'), job.get('model_used'))} · {vetting_label(job.get('vetting'))}", err=True)
     if res.get("type") == "codegen":
         typer.echo(f"TODO(LLM): markers left: {res['todo']['remaining']}; changed: {', '.join(res['changed_files']) or '—'}; "
                    f"commit {res.get('commit_after') or '—'}", err=True)
@@ -877,6 +878,21 @@ def repairs_approve(pkg: str, patch: str, by: str = typer.Option(..., "--by", he
 def repairs_reject(pkg: str, patch: str):
     """Reject a repair, or withdraw its approval."""
     out(call("POST", f"/packages/{pkg}/repairs/{patch}:reject"))
+
+
+@rp.command("replay")
+def repairs_replay(patch_file: Path = typer.Argument(..., help="repairs/patch.json from an unpacked reproduction ZIP"),
+                   source: Optional[list[Path]] = typer.Option(None, "--source", help="folder with the original files (repeatable; default: "
+                                                               "the unpacked ZIP above repairs/, with its inputs/)"),
+                   out_dir: Optional[Path] = typer.Option(None, "--out", help="new, empty folder for the repaired files"),
+                   check: bool = typer.Option(False, help="verify only; write nothing")):
+    """Recreate the repaired scripts a published run executed, offline (no service needed): the same as python repairs/apply_patch.py."""
+    from . import apply_patch
+
+    sources = source or [patch_file.resolve().parent.parent]
+    args = ["--patch", str(patch_file), *[a for s in sources for a in ("--source", str(s))]]
+    args += ["--check"] if check else ["--out", str(out_dir)] if out_dir else []
+    raise typer.Exit(apply_patch.main(args))
 
 
 # ---------- automated workflow ----------
@@ -1296,7 +1312,7 @@ def interpret_show(pkg: str, as_json: bool = typer.Option(False, "--json", help=
     it = data["interpretation"]
     if data.get("stale"):
         typer.echo(f"WARNING: STALE — {data.get('stale_reason')}", err=True)
-    typer.echo(f"[{it['overall_assessment']}] (opt-in LLM-assisted · {it['provenance']['profile']} / {model_label(it['provenance']['model'], it['provenance'].get('model_used'))})")
+    typer.echo(f"[{it['overall_assessment']}] (opt-in LLM-assisted · {it['provenance']['profile']} / {model_label(it['provenance']['model'], it['provenance'].get('model_used'))} · {vetting_label(it['provenance'].get('vetting'))})")
     typer.echo(it["executive_summary"])
     if it["claim_assessments"]:
         typer.echo("\nClaim assessments:")
@@ -1394,7 +1410,7 @@ def descriptive_show(pkg: str, as_json: bool = typer.Option(False, "--json", hel
         typer.echo("An analysis marked “not found” may be in an omitted script.")
     c = d["counts"]
     typer.echo(
-        f"Descriptive check ({d['provenance']['profile']} / {model_label(d['provenance']['model'], d['provenance'].get('model_used'))} · code quotes {d['basis']['code_quotes']}): "
+        f"Descriptive check ({d['provenance']['profile']} / {model_label(d['provenance']['model'], d['provenance'].get('model_used'))} · {vetting_label(d['provenance'].get('vetting'))} · code quotes {d['basis']['code_quotes']}): "
         f"{c['consistent']} consistent in the material inspected, {c['differs']} differs, {c['not_found_in_code']} not found, {c['unclear']} unclear"
     )
     typer.echo(d["summary"])

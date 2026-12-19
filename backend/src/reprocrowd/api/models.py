@@ -682,7 +682,7 @@ class InterpretationPrompt(BaseModel):
     template: Literal["default", "custom"]
     instructions: str = Field(description="custom instructions included in the prompt; empty if none")
     profile: str
-    model: str = Field(description='model passed to the CLI; "" = the CLI default')
+    model: str = Field(description='model passed to the CLI; runs without one are refused, so it is empty only in records made before that')
     effort: str
     argv: list[str]
     started_at: datetime

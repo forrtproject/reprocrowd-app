@@ -51,9 +51,9 @@ requires (R, Python, Stata, etc.).
    opens Claude Code's, Codex's or Antigravity's login. T3 Code is listed when installed,
    for its model list only: ReproCrowd has no preset for it, and its steps don't support it.
 2. Open a CLI's row (▸) to see the profiles that run it, with their model and effort and
-   an **Edit…** button. Out of the box there are two Claude Code profiles, `claude-opus`
-   (Opus 5.5) and `claude-sonnet` (Sonnet 5.5), both at high effort: Sonnet parses text,
-   Opus generates code. Claude Code's models are
+   an **Edit…** button. Out of the box Claude Code runs as `claude-opus` (Opus 5.5, high
+   effort) for both text parsing and code generation; Codex uses GPT-6.2-Sol and
+   Antigravity Gemini Neon, also at high effort. Claude Code's models are
    offered by version (Opus 5.5, Sonnet 5.5, Haiku 5.5, …), not as "opus"/"sonnet", so a
    run says which version it asked for; Fable models need usage credits on top of a
    subscription. With Claude Code on Amazon Bedrock or Google Vertex AI, set your provider's
@@ -203,7 +203,8 @@ test/           contracts.mjs, e2e.mjs, quit-early.mjs, smoke.mjs
 ```
 
 The test scripts set `REPROCROWD_HIDDEN=1`: the app's windows render (and can be
-screenshotted) without appearing, and on macOS it gets no Dock icon or focus.
+screenshotted) without appearing, and on macOS it gets no Dock icon or focus. On Linux they
+render offscreen, because a window that is never shown gets too few frames for Playwright's clicks.
 
 The backend is chosen at start: Settings → Backend (Advanced: start command); else the
 bundled Python runtime (`build/backend`, or `resources/backend` when

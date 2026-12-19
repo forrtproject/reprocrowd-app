@@ -1,6 +1,6 @@
 // ReproCrowd desktop app: windows, the app:// protocol serving the UI, the IPC bridge to api.ts, and the backend's
 // lifetime (it is stopped when the app quits; with jobs still running, the app asks first).
-import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, shell, WebContents } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, protocol, shell, WebContents } from "electron";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import * as backend from "./backend";
@@ -8,6 +8,7 @@ import * as docling from "./docling";
 import { Api, bindPackage, makeApi } from "./api";
 import { get } from "./service";
 import { initUpdater, promptUpdate } from "./updater";
+import { applyTheme, loadSettings } from "./settings";
 
 // DevTools give whoever can type into them the renderer's whole API (#91), so packaged builds have none unless
 // REPROCROWD_DEBUG=1 is set; builds run from source keep them.
@@ -23,6 +24,10 @@ app.setName("ReproCrowd");
 // Automated runs (test/*.mjs): windows render and can be screenshotted but never appear, and on macOS the app gets no
 // Dock icon and doesn't take focus, so tests can run while someone works.
 const hidden = !!process.env.REPROCROWD_HIDDEN;
+// On Linux (Wayland and X11 alike) a window that is never shown gets about one animation frame a second, so
+// Playwright's actionability checks, which wait for an element to stay put across frames, time out on clicks.
+// Offscreen rendering draws at a steady 60 frames a second without a window.
+const offscreen = hidden && process.platform === "linux";
 
 protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
 
@@ -53,7 +58,7 @@ export function createWindow(hash = "") {
     minHeight: 600,
     title: "ReproCrowd",
     icon: icon(),
-    backgroundColor: "#fbfaf8",
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#1c191e" : "#fbfaf8", // the page's --bg, shown before it loads
     show: false,
     webPreferences: {
       preload: path.join(app.getAppPath(), "build", "preload", "index.js"),
@@ -63,6 +68,7 @@ export function createWindow(hash = "") {
       spellcheck: true,
       devTools,
       backgroundThrottling: !hidden, // a never-shown window would otherwise pause its timers and animations
+      offscreen,
     },
   });
   // No menu bar in the window (Windows/Linux): everything it offered is in the UI. The application menu stays set,
@@ -180,6 +186,7 @@ app.on("second-instance", () => {
 });
 
 app.whenReady().then(() => {
+  applyTheme(loadSettings().theme);
   if (hidden) app.dock?.hide();
   serveUi();
   menu();
