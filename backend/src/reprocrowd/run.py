@@ -828,12 +828,13 @@ def comparison(pkg: Package, st: CompareSettings, reveal: Literal["comparison_re
     except ValueError as e:
         raw = {"error": str(e)}
     try:
-        layouts = original_code.table_layouts(original_code.load_spec(pkg)) if track_a else {}
+        spec = original_code.load_spec(pkg) if track_a else None
     except ValueError as e:
         raise conflict("package_invalid", f"{original_code.FILE} can't be read: {e}")
+    layouts = original_code.table_layouts(spec) if track_a else {}
     if not track_a:
         attempts.reveal(pkg, reveal)  # freezes the first attempt before anyone sees how it did
-    unsupported = original_code.unsupported_predicates(pkg) if track_a else set()
+    unsupported = original_code.unsupported_predicates(spec, targets)
     if unsupported and isinstance(raw, dict) and isinstance(raw.get("results"), list):
         # results a run published from a predicate that can give an answer its output doesn't establish (run before such
         # predicates were refused): compared as missing, never as the answer they name

@@ -122,7 +122,9 @@ export class LookupMappingsStep implements Step {
     const seen = this.hasRun || m?.outputs_seen;
     const dlg = modal("dlg-mapping", `<h3>${advanced ? "Review mapping" : "Map output"} · ${esc(t.id)}</h3>
       <p>${esc(t.description)}</p>
-      ${t.incompatible && m ? `<p class="warn">The saved ${esc(m.kind)} selector cannot produce this ${esc(t.type)} target.
+      ${t.incompatible && m ? `<p class="warn">${m.kind === "categorical_predicate" && t.type === "categorical"
+        ? "The saved predicate can give an answer its output doesn't establish: its labels aren't among the target's answers, or it uses two labels for a target with more than two."
+        : `The saved ${esc(m.kind)} selector cannot produce this ${esc(t.type)} target.`}
         Saving replaces the selector. You can also edit it in step 4.</p>` : ""}
       <form>${advanced ? `<div>${location(m)}</div><pre>${esc(JSON.stringify(m.selector, null, 2))}</pre>
         <p class="hint">Edit this advanced selector in step 4. Confirmation keeps it unchanged.</p>` : `

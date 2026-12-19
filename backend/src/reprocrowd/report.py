@@ -909,6 +909,15 @@ def recorded_comparison(pkg: Package) -> Comparison:
         raise conflict("report_stale", "this report predates recorded comparisons; regenerate the report and archive")
     if pkg.load().reprocrowd.track != "original_code" and pkg.path(REPORT).is_file() and shown_attempts(pkg.path(REPORT).read_text(encoding="utf-8")) != evidence.digest(pkg, attempts.FILE):
         raise conflict("report_stale", "the record of attempts changed since the report; regenerate the report and archive")
+    if pkg.load().reprocrowd.track == "original_code":
+        try:
+            unsupported = original_code.unsupported_predicates(original_code.load_spec(pkg), frozen_targets(pkg))
+        except ValueError as error:
+            raise conflict("package_invalid", f"{original_code.FILE} can't be read: {error}") from error
+        if any(r.target in unsupported and r.status != "missing" for r in saved.rows):
+            # recorded before such predicates were refused: it compares the answer one named
+            raise conflict("report_stale", "the recorded comparison counts a result of a predicate that can give an answer its output "
+                           "doesn't establish; regenerate the report and archive")
     if (saved.basis.results_sha256 != evidence.digest(pkg, RESULTS) or
             saved.basis.results_schema_sha256 != evidence.digest(pkg, "results_schema.json")):
         raise conflict("report_stale", "results or targets changed; regenerate the report and archive")

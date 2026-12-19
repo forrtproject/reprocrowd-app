@@ -14,7 +14,7 @@ from .curation import Curation, canonical_sha256, find_cycle, freeze_targets, lo
 from .errors import conflict, invalid, not_found
 from .package import Package, dump_json, sha256_file
 from .schemas.common import now
-from .schemas.curation import answer_key
+from .schemas.curation import Target, answer_key
 from .schemas.exports import ResultsSchema
 from .schemas.jobs import DeterminismCheck, DeterminismDiff
 from .schemas.manifest import Manifest, OtherMeta, Resource
@@ -300,8 +300,7 @@ def label_errors(spec: OriginalCodeSpec, options: dict[str, list[str]], before: 
     errors: list[str] = []
     for x in spec.mappings:
         old = stored.get(x.target_id)
-        if old and (old.kind, old.selector) == (x.kind, x.selector) and (
-                not x.confirmed_by or (x.confirmed_by, x.confirmed_at) == (old.confirmed_by, old.confirmed_at)):
+        if old and (old.kind, old.selector) == (x.kind, x.selector) and (not x.confirmed_by or _same_confirmation(x, old)):
             continue
         errors += option_errors(x, options.get(x.target_id))
     return errors
@@ -318,13 +317,11 @@ def package_label_errors(pkg: Package) -> list[tuple[str, bool]]:
     return [(msg, x.target_id in disabled) for x in spec.mappings for msg in option_errors(x, options.get(x.target_id))]
 
 
-def unsupported_predicates(pkg: Package) -> set[str]:
-    """Targets whose stored predicate fails ``option_errors``: a result it gave is no evidence of the answer it names."""
-    spec = load_spec(pkg)
-    if spec is None:
-        return set()
-    options = target_options(pkg, load_frozen(pkg))
-    return {x.target_id for x in spec.mappings if option_errors(x, options.get(x.target_id))}
+def unsupported_predicates(spec: OriginalCodeSpec | None, targets: list[Target]) -> set[str]:
+    """Of these (frozen) targets, those whose stored predicate fails ``option_errors``: a result it gave is no evidence of the
+    answer it names."""
+    options = {t.id: t.options for t in targets if t.options}
+    return {x.target_id for x in spec.mappings if x.target_id in options and option_errors(x, options[x.target_id])} if spec else set()
 
 
 def mapping_reference_errors(x: ExtractionMapping, entrypoints: set[str], targets: set[str]) -> list[str]:
@@ -364,6 +361,13 @@ def _reference_errors(pkg: Package, spec: OriginalCodeSpec, staged: dict[str, st
 
 def _utc(d: datetime) -> datetime:
     return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
+def _same_confirmation(x: ExtractionMapping, old: ExtractionMapping) -> bool:
+    """Whether ``x`` carries the stored confirmation of unchanged content (as ``_complete`` keeps it), so no new one is given."""
+    return (old.confirmed_by == x.confirmed_by and old.confirmed_at is not None and x.confirmed_at is not None
+            and _utc(old.confirmed_at) == _utc(x.confirmed_at)
+            and old.mapping_fingerprint == mapping_fingerprint(x.model_copy(update={"target_freeze_sha256": old.target_freeze_sha256})))
 
 
 def _complete(x: ExtractionMapping, old: ExtractionMapping | None, frozen_sha: str | None) -> ExtractionMapping:

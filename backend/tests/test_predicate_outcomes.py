@@ -8,6 +8,8 @@ import pytest
 from pydantic import ValidationError
 
 from reprocrowd import original_code
+from reprocrowd.errors import ApiError
+from reprocrowd.report import recorded_comparison
 from reprocrowd.extractor import extract
 from reprocrowd.schemas.original_code import CategoricalPredicateSelector, ExtractionMapping, console_selections
 from test_api import problem
@@ -218,7 +220,11 @@ def test_a_two_label_mapping_run_before_the_check_credits_nothing(confined, pkg_
                        mappings=[predicate("T001", binary("r2"), confirmed_by="LW")], targets=[cat(NS, options=SIGNS)])
     assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
     assert (claim(verdict_of(confined, url))["status"], claim(verdict_of(confined, url))["observed_raw"]) == ("verified", NS)  # the defect
+    report(confined, url)  # its comparison counts "not significant" as a match
     monkeypatch.setattr(original_code, "option_errors", checked)
+    with pytest.raises(ApiError) as stale:  # the recorded comparison is no longer accepted for archiving or depositing
+        recorded_comparison(pkg_a)
+    assert stale.value.code == "report_stale"
 
     v = verdict_of(confined, url)
     assert v["package_status"] == "stale_or_invalid"
@@ -237,6 +243,11 @@ def test_a_two_label_mapping_run_before_the_check_credits_nothing(confined, pkg_
     assert [t["incompatible"] for t in review["targets"]] == [True]
     shas = {"expected_spec_sha256": review["spec_sha256"], "expected_target_set_sha256": review["target_set_sha256"]}
     problem(confined.put(url + "/original-code/mappings/T001", json=shas | {"mapping": {"reviewer": "LW"}}), 422, "invalid_reference")
+    # saved unchanged it is kept; an edit that keeps its confirmation would confirm other content, and is refused
+    s = confined.get(url + "/original-code").json()
+    assert confined.put(url + "/original-code", json=s).status_code == 200
+    s["mappings"][0]["specification_status"], s["mappings"][0]["specification_note"] = "different", "other controls"
+    assert "can only decide between two answers" in json.dumps(problem(confined.put(url + "/original-code", json=s), 422, "invalid_reference"))
     # a new run doesn't extract it: nothing is published for the target
     assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
     results = pkg_a.path("outputs/results.json")
