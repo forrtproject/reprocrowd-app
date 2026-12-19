@@ -35,6 +35,7 @@ log = logging.getLogger("reprocrowd.jobs")
 _procs: dict[str, subprocess.Popen | None] = {}  # present even between steps
 _cancelled: set[str] = set()
 _interrupted: set[str] = set()  # ended by stop_all
+_closing: set[str] = set()  # records of jobs the service died under, being closed as interrupted by load()
 _finishing: set[str] = set()
 _guard = threading.Lock()
 KILL_GRACE_S = 5
@@ -72,18 +73,23 @@ def load(pkg: Package, jid: str) -> Job:
     if not jid.startswith("job-") or not p.exists():
         raise not_found("job", jid)
     job = Job.model_validate_json(p.read_bytes())
-    if job.status == "running":
-        closed = False
+    if job.status != "running":
+        return job
+    key = _key(pkg, jid)
+    with _guard:
+        if key in _procs or key in _closing:
+            return job
+        job = Job.model_validate_json(p.read_bytes())  # it may have just ended: the watcher saves before it deregisters
+        if job.status != "running":
+            return job
+        _closing.add(key)  # claimed: the log may be long, so it is read outside the lock, and nobody else closes this record
+    try:
+        job.status, job.finished_at = "interrupted", now()  # the service stopped while it ran
+        _vet(pkg, job)  # whatever log the CLI wrote before the service stopped
+        save(pkg, job)  # one write: a record never says interrupted without its vetting
+    finally:
         with _guard:
-            if _key(pkg, jid) not in _procs:
-                job = Job.model_validate_json(p.read_bytes())  # it may have just ended: the watcher saves before it deregisters
-                if job.status == "running":
-                    job.status, job.finished_at = "interrupted", now()  # the service stopped while it ran
-                    save(pkg, job)
-                    closed = True
-        if closed:  # no process writes the record any more; the log may be long, so it is read outside the lock
-            _vet(pkg, job)  # whatever log the CLI wrote before the service stopped
-            save(pkg, job)
+            _closing.discard(key)
     return job
 
 
