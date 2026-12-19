@@ -48,14 +48,95 @@ def file_lock(path: Path) -> FileLock:
         return _locks.setdefault(str(path), FileLock(path))
 
 
-def package_lock(root: Path) -> FileLock:
-    """The lock of the package folder ``root``. A folder that doesn't exist (yet, or any more) is named by its path."""
+def _package_name(root: Path) -> str:
+    """The package folder's name among the lock files. A folder that doesn't exist (yet, or any more) is named by its path."""
     try:
         st = root.stat()
-        name = f"package-{st.st_dev:x}-{st.st_ino:x}.lock"
+        return f"package-{st.st_dev:x}-{st.st_ino:x}"
     except OSError:
-        name = f"path-{hashlib.sha256(os.path.normcase(os.path.abspath(root)).encode()).hexdigest()[:32]}.lock"
-    return file_lock(lock_dir() / name)
+        return f"path-{hashlib.sha256(os.path.normcase(os.path.abspath(root)).encode()).hexdigest()[:32]}"
+
+
+def package_lock(root: Path) -> FileLock:
+    """The lock of the package folder ``root``."""
+    return file_lock(lock_dir() / f"{_package_name(root)}.lock")
+
+
+def job_slot(root: Path) -> Path:
+    """The lock file held by the process running a job in the package folder ``root``, for as long as the job runs. Its
+    holder is never in doubt: the system releases the lock when the process ends, however it ends."""
+    return lock_dir() / f"{_package_name(root)}.job.lock"
+
+
+_held_here: set[str] = set()  # the paths of the Held locks this process has
+_held_guard = threading.Lock()  # a Held's mark changes with its OS lock; probes in this process take turns
+
+
+class Held:
+    """A lock this process holds on a file, released by any of its threads (a job is started by one and ended by another)."""
+
+    def __init__(self, path: Path, fd: int | None):
+        self._path, self._fd = path, fd
+
+    def release(self) -> None:
+        with _held_guard:
+            fd, self._fd = self._fd, None
+            try:
+                if fd is not None:
+                    _release(fd)
+            finally:
+                _held_here.discard(str(self._path))  # after the OS lock: never "not ours" while it is still held
+
+
+def hold(path: Path, tries: int = 5) -> Held | None:
+    """Take the lock on ``path`` without waiting, or None while another process holds it. A few quick retries ride out a
+    probe of the same file. Where it can't be locked at all (see FileLock), a Held that holds nothing."""
+    for attempt in range(tries):
+        with _held_guard:
+            fd = _acquire(path, blocking=False)
+            if fd is not _BUSY:
+                _held_here.add(str(path))
+                return Held(path, fd)
+        if attempt < tries - 1:
+            time.sleep(0.01)
+    return None
+
+
+def held_elsewhere(path: Path, tries: int = 5) -> bool:
+    """Whether another process holds the lock on ``path`` (never when this process holds it through ``hold``)."""
+    for attempt in range(tries):
+        with _held_guard:
+            if str(path) in _held_here:
+                return False
+            busy = _probe_once(path)
+        if not busy:  # free, or can't be told
+            return False
+        if attempt < tries - 1:
+            time.sleep(0.01)  # it may be another process's probe, which lets go at once
+    return True
+
+
+def probe(path: Path, tries: int = 5) -> bool | None:
+    """Whether another process (or another open file in this one) holds the lock on ``path``; None when it can't be told.
+    Busy only if it stays busy over a few quick retries, so another probe isn't taken for a holder."""
+    for attempt in range(tries):
+        with _held_guard:
+            busy = _probe_once(path)
+        if not busy:
+            return busy
+        if attempt < tries - 1:
+            time.sleep(0.01)
+    return True
+
+
+def _probe_once(path: Path) -> bool | None:
+    fd = _acquire(path, blocking=False)
+    if fd is _BUSY:
+        return True
+    if fd is None:
+        return None
+    _release(fd)
+    return False
 
 
 class FileLock:

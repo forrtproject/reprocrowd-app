@@ -56,6 +56,16 @@ def refused(job, *texts):
     return job["result"]
 
 
+def test_a_manifest_another_process_wrote_before_the_job_is_not_the_agents(assist, study, pkg_a):
+    """The check compares the manifest with what the server last wrote, and the start rewrites it (files.sync): a manifest
+    another process (a script, say) wrote before the job counts as the server's."""
+    path = pkg_a.path("datapackage.json")
+    path.write_bytes(json.dumps(json.loads(path.read_bytes())).encode())  # the same manifest, written by someone else
+    written = path.read_bytes()
+    ok(assist(""))
+    assert json.loads(path.read_bytes()) == json.loads(written)
+
+
 # ---------- what is sent ----------
 
 

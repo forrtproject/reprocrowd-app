@@ -4,14 +4,18 @@ A job is a configured command run in the package folder in its own process group
 written to jobs/<id>/. Its record (jobs/<id>.json, schema "job") is written when it starts and when it ends.
 A ``finish`` hook (sync files, git commit, count TODOs, check outputs) produces the job's result.
 
-At most one job runs per package: jobs change the package's files. When the service shuts down it ends its
-running jobs (stop_all), which are recorded as "interrupted"; so is a job whose service died without that.
+At most one job runs per package: jobs change the package's files. That holds across processes (the app's service,
+rc, scripts): the process running a job holds the package's job slot (locks.job_slot) until the job's record is final,
+so a record that says "running" is live while another process holds the slot, and left behind by a process that ended
+when nobody does. When the service shuts down it ends its running jobs (stop_all), which are recorded as
+"interrupted"; so is a job whose process died without that.
 """
 from __future__ import annotations
 
 import logging
 import os
 import secrets
+import socket
 import subprocess
 import sys
 import threading
@@ -24,12 +28,12 @@ from typing import Any, BinaryIO, Callable, Iterable, Iterator, Mapping
 from pydantic import BaseModel
 
 from .errors import ApiError, conflict, not_found
-from . import childenv, providers, sandbox, vetted_models
+from . import childenv, locks, providers, sandbox, vetted_models
 from .config import ISOLATION_ENV
 from .llm import resolve_argv
 from .package import Package, atomic_write, dump_json
 from .schemas.common import now
-from .schemas.jobs import Job, JobStatus, JobType
+from .schemas.jobs import Job, JobOwner, JobStatus, JobType
 
 log = logging.getLogger("reprocrowd.jobs")
 _procs: dict[str, subprocess.Popen | None] = {}  # present even between steps
@@ -37,6 +41,8 @@ _cancelled: set[str] = set()
 _interrupted: set[str] = set()  # ended by stop_all
 _closing: set[str] = set()  # records of jobs the service died under, being closed as interrupted by load()
 _finishing: set[str] = set()
+_slots: dict[str, locks.Held] = {}  # job slot (its lock file, so every spelling of the folder is one) → held by this process while its job runs there
+_claimed: dict[str, str] = {}  # job key → the slot it claimed: released by that, even if the folder was renamed or removed meanwhile
 _guard = threading.Lock()
 KILL_GRACE_S = 5
 
@@ -60,6 +66,51 @@ def new_id(pkg: Package) -> str:
             continue
 
 
+def _slot(pkg: Package) -> str:
+    return str(locks.job_slot(pkg.root))
+
+
+def _claim(pkg: Package, key: str) -> None:
+    """Under the package lock and _guard, once this process runs no job in the package: take its job slot, or refuse
+    (another process runs one). The package lock: no job starts while a change to the package (edit()) is under way."""
+    held = locks.hold(locks.job_slot(pkg.root))
+    if held is None:
+        raise conflict("job_running", "another job is running in this package, in another process")
+    _slots[slot := _slot(pkg)] = held
+    _claimed[key] = slot
+
+
+def _unclaim(key: str) -> None:
+    """Under _guard, after the job's last record is saved (and its process has ended)."""
+    slot = _claimed.pop(key, None)
+    held = _slots.pop(slot, None) if slot is not None else None
+    if held is not None:
+        held.release()
+
+
+def _owner() -> JobOwner:
+    return JobOwner(pid=os.getpid(), host=socket.gethostname())
+
+
+def _elsewhere(pkg: Package) -> bool:
+    """Whether another process runs a job in the package now. Where that can't be told (no lock files), it doesn't."""
+    with _guard:
+        if _slot(pkg) in _slots:
+            return False
+    return bool(locks.probe(locks.job_slot(pkg.root)))
+
+
+def _close_orphans(pkg: Package, own: str) -> None:
+    """Holding the package's job slot, close the records that processes which ended left "running": load() does, now that
+    it knows they aren't running anywhere."""
+    for p in sorted(pkg.path("jobs").glob("job-*.json")):
+        if p.stem != own:
+            try:
+                load(pkg, p.stem)
+            except Exception:
+                log.exception("job %s: could not close its record", p.stem)
+
+
 def _record_path(pkg: Package, jid: str) -> Path:
     return pkg.path(f"jobs/{jid}.json")
 
@@ -68,23 +119,42 @@ def save(pkg: Package, job: Job) -> None:
     atomic_write(_record_path(pkg, job.id), dump_json(job))
 
 
+def _read(p: Path) -> Job:
+    for attempt in range(50):
+        try:
+            return Job.model_validate_json(p.read_bytes())
+        except PermissionError:
+            # Windows refuses to open a file while another thread or process replaces it (atomic_write, which waits
+            # likewise for readers): wait for the writer rather than fail the read.
+            if os.name != "nt" or attempt == 49:
+                raise
+            time.sleep(0.02)
+    raise AssertionError("unreachable")
+
+
 def load(pkg: Package, jid: str) -> Job:
     p = _record_path(pkg, jid)
     if not jid.startswith("job-") or not p.exists():
         raise not_found("job", jid)
-    job = Job.model_validate_json(p.read_bytes())
+    job = _read(p)
     if job.status != "running":
         return job
     key = _key(pkg, jid)
     with _guard:
         if key in _procs or key in _closing:
             return job
-        job = Job.model_validate_json(p.read_bytes())  # it may have just ended: the watcher saves before it deregisters
+        job = _read(p)  # it may have just ended: the watcher saves before it deregisters
         if job.status != "running":
             return job
+        mine = _slot(pkg) in _slots  # this process runs another job there, so this one's process is gone
         _closing.add(key)  # claimed: the log may be long, so it is read outside the lock, and nobody else closes this record
     try:
-        job.status, job.finished_at = "interrupted", now()  # the service stopped while it ran
+        if not mine and locks.probe(locks.job_slot(pkg.root)):
+            return job  # it runs in another process
+        job = _read(p)  # its process may have saved the outcome before it let go of the slot
+        if job.status != "running":
+            return job
+        job.status, job.finished_at = "interrupted", now()  # its process stopped while it ran
         _vet(pkg, job)  # whatever log the CLI wrote before the service stopped
         save(pkg, job)  # one write: a record never says interrupted without its vetting
     finally:
@@ -101,9 +171,16 @@ def list_jobs(pkg: Package) -> list[Job]:
 
 
 def active(pkg: Package) -> Job | None:
+    """The job running in the package, in this process or another."""
     with _guard:
         keys = [k for k in _procs if k.startswith(f"{pkg.root}::")]
-    return load(pkg, keys[0].split("::", 1)[1]) if keys else None
+    if keys:
+        return load(pkg, keys[0].split("::", 1)[1])
+    if not _elsewhere(pkg):
+        return None
+    d = pkg.path("jobs")  # another process holds the slot: its job is the record still running (None while it writes it)
+    running = [j for p in d.glob("job-*.json") if (j := load(pkg, p.stem)).status == "running"] if d.is_dir() else []
+    return max(running, key=lambda j: j.created_at, default=None)
 
 
 def running() -> list[tuple[Path, str]]:
@@ -116,6 +193,8 @@ def running() -> list[tuple[Path, str]]:
 def ensure_idle(pkg: Package) -> None:
     if job := active(pkg):
         raise conflict("job_running", f"{job.id} ({job.type}) is running in this package; wait for it or cancel it", {"job": job.id})
+    if _elsewhere(pkg):  # another process has taken the slot and not yet written the job's record
+        raise conflict("job_running", "a job is starting in this package in another process; wait for it", {"job": None})
 
 
 def job_env(extra: dict[str, str] | None = None, base: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -151,13 +230,30 @@ def start(pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str,
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "stdin.txt").write_text(stdin, encoding="utf-8")
     job = Job(id=jid, type=type, status="running", profile=profile, argv=argv, request=request, created_at=datetime.now(timezone.utc),  # full precision: orders jobs
-              stdout=f"jobs/{jid}/stdout.log", stderr=f"jobs/{jid}/stderr.log", events_format=events_format)
+              stdout=f"jobs/{jid}/stdout.log", stderr=f"jobs/{jid}/stderr.log", events_format=events_format, owner=_owner())
     failure: Exception | None = None
-    with _guard:  # cleanup (a staged copy can take seconds to remove on Windows) happens after the guard is released
+    orphan: subprocess.Popen | None = None
+    # cleanup (a staged copy can take seconds to remove on Windows) happens after the locks are released
+    with locks.package_lock(pkg.root), _guard:
         if any(k.startswith(f"{pkg.root}::") for k in _procs):
             failure = conflict("job_running", "another job is running in this package")
         else:
-            out, err = open(pkg.path(job.stdout), "wb"), open(pkg.path(job.stderr), "wb")
+            try:
+                _claim(pkg, _key(pkg, jid))
+            except ApiError as e:
+                failure = e
+        if failure is None:
+            try:
+                out = open(pkg.path(job.stdout), "wb")
+                try:
+                    err = open(pkg.path(job.stderr), "wb")
+                except BaseException:
+                    out.close()
+                    raise
+            except Exception as e:
+                _unclaim(_key(pkg, jid))
+                failure = e
+        if failure is None:
             try:
                 proc = _spawn(resolved_argv, cwd=workdir, stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT if merge_stderr else err,
                               env=proc_env)
@@ -165,15 +261,30 @@ def start(pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str,
                 out.close(), err.close()
                 job.status, job.finished_at, job.error = "failed", now(), f"could not start: {e}"
                 _vet(pkg, job)
-                save(pkg, job)
+                try:
+                    save(pkg, job)
+                finally:
+                    _unclaim(_key(pkg, jid))
                 failure = ApiError(502, "job_start_failed", f"could not start {argv[0]}: {e}", {"job": jid})
             else:
                 _procs[_key(pkg, jid)] = proc
-                save(pkg, job)
+                try:
+                    save(pkg, job)
+                except Exception as e:  # no watcher will end it: stop it below, outside the guard (_kill takes it)
+                    _procs.pop(_key(pkg, jid), None)
+                    out.close(), err.close()
+                    orphan, failure = proc, e
     if failure is not None:
+        if orphan is not None:
+            try:
+                _kill(orphan)
+            finally:
+                with _guard:
+                    _unclaim(_key(pkg, jid))  # once it has ended: until then the package isn't free for another process
         if cleanup is not None:
             cleanup()
         raise failure
+    _close_orphans(pkg, jid)
     threading.Thread(target=_watch, args=(pkg, job, proc, stdin, timeout_s, finish, out, err),
                      kwargs={"resolved_argv": resolved_argv, "proc_env": proc_env, "merge_stderr": merge_stderr,
                              "runs": max(1, runs), "between_runs": between_runs, "cleanup": cleanup, "cwd": workdir}, daemon=True).start()
@@ -319,6 +430,7 @@ def _settle(pkg: Package, key: str, job: Job) -> None:
         save(pkg, job)
     finally:
         with _guard:
+            _unclaim(key)  # after the last record: whoever finds the slot free finds the outcome
             _procs.pop(key, None)
             _cancelled.discard(key)
             _interrupted.discard(key)
@@ -396,17 +508,23 @@ def start_custom(
     folder = pkg.path(f"jobs/{jid}")
     job = Job(id=jid, type=type, status="running", profile=profile, argv=argv, request=request,
               created_at=datetime.now(timezone.utc), stdout=f"jobs/{jid}/stdout.log",
-              stderr=f"jobs/{jid}/stderr.log", events_format=events_format)
+              stderr=f"jobs/{jid}/stderr.log", events_format=events_format, owner=_owner())
     key = _key(pkg, jid)
-    with _guard:
+    with locks.package_lock(pkg.root), _guard:
         if any(k.startswith(f"{pkg.root}::") for k in _procs):
             raise conflict("job_running", "another job is running in this package")
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / "stdin.txt").write_text(stdin, encoding="utf-8")
-        pkg.path(job.stdout).touch()
-        pkg.path(job.stderr).touch()
-        save(pkg, job)
+        _claim(pkg, key)
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "stdin.txt").write_text(stdin, encoding="utf-8")
+            pkg.path(job.stdout).touch()
+            pkg.path(job.stderr).touch()
+            save(pkg, job)
+        except BaseException:
+            _unclaim(key)
+            raise
         _procs[key] = None
+    _close_orphans(pkg, jid)
 
     def watch() -> None:
         if prepare is not None:
@@ -473,6 +591,10 @@ def cancel(pkg: Package, jid: str) -> Job:
     key = _key(pkg, jid)
     with _guard:
         proc = _procs.get(key)
+        if job.status == "running" and key not in _procs and key not in _closing:  # load() found it live in another process
+            where = f" (process {job.owner.pid} on {job.owner.host})" if job.owner else ""
+            raise conflict("job_elsewhere", f"{jid} is running in another process{where}; cancel it there",
+                           {"job": jid, "owner": job.owner.model_dump() if job.owner else None})
         if job.status != "running" or key not in _procs or key in _finishing:
             raise conflict("job_finished", f"{jid} is not running (status {job.status})")
         _cancelled.add(key)

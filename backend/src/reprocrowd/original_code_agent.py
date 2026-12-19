@@ -11,6 +11,7 @@ that is not a sandbox, which is why it is asked for explicitly.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -516,14 +517,23 @@ def start(pkg: Package, *, profile: str | None = None, model: str | None = None,
     if allow_install and scope == "isolated":
         for lang in deps.LIBS:
             deps.make_isolated_lib(pkg, lang)
+    request: dict[str, Any] = {"profile": p.name, "model": resolve_model(p.name, p.profile, model), "effort": resolve_effort(p.name, p.profile), "allow_install": allow_install,
+                               "instructions": instructions, "tools": p.tools, "env": p.env, "scope": scope,
+                               "exec_restriction": "none" if allow_install else exec_restriction(p.profile, p.tools)}
     jid = jobs.new_id(pkg)
-    with pkg.locked():
-        files.sync(pkg)
+    # The package lock, from the snapshot until the job holds the package's job slot: until then another process could
+    # change the manifest unrefused, and the check would take its change for the agent's.
+    held = contextlib.ExitStack()
+    with held:
+        held.enter_context(pkg.locked())
+        jobs.ensure_idle(pkg)  # again: a job needs this lock to start, so none can start from here on, but one may have before
+        files.sync(pkg)  # rewrites the manifest, so what the server trusts is the manifest as it is now, whoever wrote it last
         short = gitrepo.commit(pkg, f"Before the original-code assistant ({jid})", force=_TREES) or gitrepo.head(pkg)
         commit = gitrepo.full_head(pkg)
         if commit is None:
             raise conflict("package_invalid", "the package's git repository has no commit to return to")
         before = _snapshot(pkg, jid, commit)
+        held = held.pop_all()  # kept past this block, released below once the job has started (or failed to); nothing in between can raise
 
     def finish(job: Job) -> OriginalCodeAssistResult:
         if job.status == "succeeded":
@@ -553,8 +563,6 @@ def start(pkg: Package, *, profile: str | None = None, model: str | None = None,
                                         repairs_proposed=before.proposed, rejected=before.rejected, violations=before.violations,
                                         allow_install=allow_install, git_note=note)
 
-    request: dict[str, Any] = {"profile": p.name, "model": resolve_model(p.name, p.profile, model), "effort": resolve_effort(p.name, p.profile), "allow_install": allow_install,
-                               "instructions": instructions, "tools": p.tools, "env": p.env, "scope": scope,
-                               "exec_restriction": "none" if allow_install else exec_restriction(p.profile, p.tools)}
-    return jobs.start(pkg, jid=jid, type="original_code_assist", argv=p.argv, stdin=cli_stdin(p.prompt, p.profile.events), timeout_s=p.profile.timeout_s,
-                      events_format=p.profile.events, profile=p.name, request=request, finish=finish, env=p.env, env_pass=p.profile.env_pass)
+    with held:
+        return jobs.start(pkg, jid=jid, type="original_code_assist", argv=p.argv, stdin=cli_stdin(p.prompt, p.profile.events), timeout_s=p.profile.timeout_s,
+                          events_format=p.profile.events, profile=p.name, request=request, finish=finish, env=p.env, env_pass=p.profile.env_pass)

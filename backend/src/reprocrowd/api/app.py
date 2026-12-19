@@ -1068,7 +1068,8 @@ def get_job(pkg: Pkg, job: str):
 
 @api.delete("/packages/{pkg}/jobs/{job}", tags=["jobs"], status_code=202, response_model=Job, summary="Cancel a running job",
             description="Stops the whole process group (SIGTERM, then SIGKILL). The job then ends with status `cancelled`; "
-                        "the record is kept.", responses=errors("not_found", "job_finished"))
+                        "the record is kept. A job another process runs (the app's service, `rc`, a script) is cancelled "
+                        "there: `job_elsewhere` names its process.", responses=errors("not_found", "job_finished", "job_elsewhere"))
 def cancel_job(pkg: Pkg, job: str):
     return jobs.cancel(pkg, job)
 

@@ -513,6 +513,26 @@
       "title": "InstallDepsResult",
       "type": "object"
     },
+    "JobOwner": {
+      "additionalProperties": false,
+      "description": "The process a job runs in, named when another process asks about the job (it can't cancel it).",
+      "properties": {
+        "pid": {
+          "title": "Pid",
+          "type": "integer"
+        },
+        "host": {
+          "title": "Host",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pid",
+        "host"
+      ],
+      "title": "JobOwner",
+      "type": "object"
+    },
     "ModelVetting": {
       "additionalProperties": false,
       "description": "Whether the model behind a record was on the project's vetted-model list, and which list version decided it. The\nreported model is the one checked when the CLI output identifies one; otherwise the requested model is.",
@@ -1371,6 +1391,18 @@
       ],
       "default": null,
       "title": "Error"
+    },
+    "owner": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/JobOwner"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "the process that ran the job; absent in records made before it was recorded"
     }
   },
   "required": [
