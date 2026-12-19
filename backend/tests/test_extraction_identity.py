@@ -158,3 +158,29 @@ def test_an_unused_extraction_with_a_broken_file_can_be_deleted(client, pkg):
     (root / "extractions" / "ex-paper-tei.json").write_text("{broken")
     assert client.delete(P + "/extractions/ex-paper-tei").status_code == 204
     problem(client.delete(P + "/extractions/ex-paper-tei"), 404, "not_found")
+
+
+def test_left_out_targets_frozen_in_the_selection_protect_their_extraction(client, pkg, tmp_path):
+    """The report's "What was not checked" names left-out targets and what each run was shown, by passage id."""
+    from reprocrowd import curation, extractions
+    from reprocrowd.package import Registry
+
+    P = f"/v1/packages/{pkg}"
+    client.post(P + "/fulltexts", json={"path": str(FIXTURES / "paper.tei.xml")})
+    client.post(P + "/fulltexts", json={"path": str(changed_copy(tmp_path))})
+    client.post(P + "/extractions", json={"method": "parse", "fulltext": "ft-paper-tei"})
+    run = client.post(P + "/targets/runs", json={"extraction": "ex-paper-tei"}).json()
+    assert client.patch(f"{P}/targets/runs/{run['id']}", json={"disabled": True, "disabled_reason": "out of scope"}).status_code == 200
+    curation.freeze_targets(Registry().get(pkg))
+    assert client.delete(f"{P}/targets/runs/{run['id']}").status_code == 204  # the curated items are gone, the frozen record stays
+    e = problem(client.put(P + "/extractions/ex-paper-tei", json={"method": "parse", "fulltext": "ft-changed-tei"}), 409, "in_use")
+    left = run["entries"][0]["base"]["id"]
+    assert f"results_schema.json:selection:{left}" in e["used_by"] and f"results_schema.json:selection:{run['id']}" in e["used_by"]
+    problem(client.delete(P + "/extractions/ex-paper-tei"), 409, "in_use")
+
+    package = Registry().get(pkg)  # a selection that can't be read may cite it too
+    data = package.read_json("results_schema.json")
+    for broken in ("broken", "", {}):
+        data["selection"] = {"left_out": broken}
+        package.path("results_schema.json").write_text(json.dumps(data))
+        assert extractions.users(package, "ex-paper-tei") == ["results_schema.json (unreadable)"]

@@ -82,6 +82,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "invalid_reference": (422, "References (text, inputs, targets, actions) don't resolve"),
     "llm_entry": (409, "LLM entries are disabled, not deleted"),
     "manual_item": (409, "Not applicable to items added by hand"),
+    "reason_without_disable": (422, "A reason is given only when leaving an item out"),
     "duplicate_external_id": (409, "The external id is repeated, or already stands for another target"),
     # original code (Track A)
     "track_mismatch": (409, "Not available in this package's track"),
