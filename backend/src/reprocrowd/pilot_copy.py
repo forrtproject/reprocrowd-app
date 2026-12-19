@@ -114,7 +114,8 @@ MAINTAINERS = ("OWNER", "MEMBER", "COLLABORATOR")
 ACTION_LOGIN = "github-actions[bot]"  # the Action comments as this account; replies by anyone else are ignored
 THIRD_PARTY_KINDS = {"fulltext", "extraction", "figure", "input"}  # reprocrowd-licensing/1: not relicensed; every other kind is ours
 GENERATED = {"datapackage.json": "manifest", "licenses.json": "export", "report.html": "report", "comparison.json": "report",
-             "evidence/execution.json": "report"}  # files the app writes itself: their kind (so their licence) is fixed
+             "evidence/execution.json": "report",
+             "other_track.json": "report"}  # files the app writes itself: their kind (so their licence) is fixed; any may be absent
 #: a recreation's record of its blinded first attempt and informed revisions: optional (older and hand-coded packages lack it), and
 #: its kind, so its licence (CC0), fixed when present
 GENERATED_RECREATION = {**GENERATED, "attempts.json": "export"}
