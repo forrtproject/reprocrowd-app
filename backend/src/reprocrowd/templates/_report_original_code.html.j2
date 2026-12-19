@@ -1,7 +1,8 @@
 {#- Sections of the report of an original-code package (Track A), included twice by _report.html.j2:
-part "summary" (the verdict) and part "body" (everything after it). -#}
+part "summary" (the computational-reproducibility section: the verdict) and part "body" (everything after it). -#}
 {% import "_report_macros.j2" as rm with context %}
 {% import "_report_coverage.html.j2" as cov with context %}
+{% import "_report_checks.html.j2" as chk with context %}
 {% set spec = original.spec %}
 {%- macro reported(t) -%}{% if t.type == "table" %}table{% elif t.type == "figure" %}figure{% else %}{{ t.comparator or "" }} {{ t.printed or t.expected }}{{ " " ~ t.unit if t.unit else "" }}{% endif %}{%- endmacro -%}
 {%- macro words(s) -%}{{ (s or "")|replace("_", " ") }}{%- endmacro -%}
@@ -15,12 +16,12 @@ part "summary" (the verdict) and part "body" (everything after it). -#}
 {%- macro blocker_item(b) -%}{{ why_not.get(b.code, words(b.code)|capitalize) }}{% if b.entrypoint %} in <code>{{ b.entrypoint }}</code>{% endif %}{% if b.target_ids %} ({{ rm.tid_links(b.target_ids) }}){% endif %}: {{ b.detail }}{%- endmacro -%}
 {% if part == "summary" %}
 {% set k = V.counts %}{% set ok = k.verified + k.verified_within_rounding %}
-<section id="summary"><h2>{{ rm.num(ns) }}Verdict</h2>
+<section id="computational"><h2>{{ rm.num(ns) }}Computational reproducibility</h2>
+{{ chk.head("computational") }}
 <div class="headline"><div>
 <p class="verdict-line"><span class="tag st-{{ V.package_status }}">{{ original.package_label[V.package_status] }}</span><br>{{ V.reason }}</p>
 <p class="prose">{% if V.total_targets %}Of {{ V.total_targets }} selected result{{ "s" if V.total_targets != 1 }} reported in the paper, {{ ok }} reproduced{% if k.verified_within_rounding %} ({% if k.verified_within_rounding == ok %}{{ "within rounding" if ok == 1 else "all within rounding" }}{% else %}{{ k.verified_within_rounding }} of them within rounding{% endif %}){% endif %}, {{ k.failed_verification }} did not{% if k.different_specification %}, {{ k.different_specification }} {{ "was" if k.different_specification == 1 else "were" }} computed differently from the paper{% endif %}, and {{ k.unverifiable_blocked }} could not be checked. Numbers count as reproduced only when they match the paper's values at the precision the paper prints.{% else %}No results reported in the paper were selected for checking.{% endif %}{% if coverage is not none %}{{ cov.headline_link() }}{% elif verdict.disabled_targets %} {{ verdict.disabled_targets|length }} result{{ "s were" if verdict.disabled_targets|length != 1 else " was" }} excluded before checking ({{ (verdict.disabled_targets|id_ranges)|join(", ") }}).{% endif %}</p>
-{% if P %}<p class="machine-caveat"><b>Machine-generated, not reviewed by a person.</b> {{ P.machine_confirmed }} of {{ P.total_targets }} result{{ "s" if P.total_targets != 1 }} rest{{ "s" if P.machine_confirmed == 1 }} on an AI model's work{% if P.machine_mappings or P.machine_blockers %} ({% if P.machine_mappings %}finding the result in the code's output{% endif %}{% if P.machine_mappings and P.machine_blockers %}; {% endif %}{% if P.machine_blockers %}judging why a result can't be checked{% endif %}){% endif %}{% if P.person_confirmed %}; the {{ P.person_confirmed }} a person confirmed {{ "are" if P.person_confirmed != 1 else "is" }} marked{% endif %}. Until a person reviews this work, the certified verdict is <b>{{ original.package_label[verdict.package_status]|lower }}</b>.</p>
-{% else %}<p class="prose src-note">{% if k.failed_verification %}“Did not reproduce” says that a result differed in this environment, not why. {% endif %}This verdict concerns computational reproducibility, not the study's validity.</p>{% endif %}
+<p class="prose src-note">{% if P %}Machine-generated: see the caveat in the <a href="#summary">summary</a>. {% endif %}{% if k.failed_verification %}“Did not reproduce” says that a result differed in this environment, not why. {% endif %}This verdict concerns computational reproducibility, not the study's validity.</p>
 </div><div>{% set items = [] %}{% for s, c in k.items() if c or s in ("verified", "failed_verification", "unverifiable_blocked") %}{% set _ = items.append((s, original.status_label[s], c)) %}{% endfor %}{{ rm.counts(items, V.total_targets) }}</div></div>
 {% if evidence.claim_determinism and evidence.claim_determinism.differences %}<ul class="caveats">{% for d in evidence.claim_determinism.differences %}<li><code>{{ d.target }}</code>: {{ d.detail }}</li>{% endfor %}</ul>{% endif %}
 <dl class="facts" style="margin-top:1.2rem">
@@ -66,6 +67,7 @@ part "summary" (the verdict) and part "body" (everything after it). -#}
 </section>
 
 {% include "_report_descriptive.html.j2" %}
+{{ chk.stub("recreation", ns) }}
 
 <section id="code" class="appendix"><h2>{{ rm.num(ns) }}Code and changes</h2>
 {% if spec %}{% set b = spec.source_bundle %}{% set lic = b.license_info %}

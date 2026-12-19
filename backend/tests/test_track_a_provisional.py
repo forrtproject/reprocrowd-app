@@ -334,12 +334,19 @@ def test_the_preliminary_layer_is_archived_and_labelled(confined, pkg_a, tmp_pat
     html = pkg_a.path("report.html").read_text()
     # a machine-generated report: the machine verdict leads, with one caveat that names the certified verdict; only the
     # exception (the person-confirmed claim) is marked
-    for text in ("Machine-generated reproduction report · not reviewed by a person", "Machine-generated, not reviewed by a person.",
+    for text in ("Machine-generated reproduction report · not reviewed by a person", "Machine-generated, not reviewed by a person:</b>",
                  "4 of 5 results rest on an AI model's work (finding the result in the code's output; judging why a result can't be checked); "
-                 "the 1 a person confirmed is marked", "the certified verdict is <b>partially reproduced</b>", "person-confirmed</span>",
+                 "the 1 result a person confirmed is marked", "the certified verdict is <b>partially reproduced</b>", "person-confirmed</span>",
                  "Not computed by the authors&#39; code", "the scripts never compute it", "(suggested by the AI model, not reviewed)"):
         assert text in html, text
-    assert html.index("Did not reproduce") < html.index("partially reproduced")
+    # the summary leads with the machine-generated badge, then names the certified verdict once; the verdict's section is headed by its badge
+    summary = html[html.index('<section id="summary">'):html.index('<section id="computational">')]
+    assert summary.index('aria-label="Computational — not earned"') < summary.index("the certified verdict is <b>partially reproduced</b>")
+    computational = html[html.index('<section id="computational">'):html.index('<section id="targets">')]
+    assert computational.index('aria-label="Computational — not earned"') < computational.index('<div class="headline">')
+    assert html.count('<p class="machine-caveat">') == 1 and "Machine-generated: see the caveat in the" in html  # once, where it leads
+    assert "not reviewed by a person:</b> computational reproducibility. In the computational verdict" in summary  # nothing else ran
+    assert 'marked in the <a href="#targets">results</a>' in summary
     assert "<dt>Blockers</dt><dd>1 suggested by the AI model, not reviewed · <a href=\"#not-checked\">which results</a>" in html
     for text in ("machine-confirmed</span>", "Preliminary", "not counted in this verdict"):  # the counted suggestion is a blocker here
         assert text not in html, text
@@ -358,7 +365,7 @@ def test_the_preliminary_layer_is_archived_and_labelled(confined, pkg_a, tmp_pat
     licences = {f["path"]: f["license"] for f in json.loads(z.read("licenses.json"))["files"]}
     assert licences["provisional.json"] == "CC-BY-4.0"
     shared = z.read("report.html").decode()
-    for text in ("Machine-generated, not reviewed by a person.", "provisional.json", "partially reproduced"):
+    for text in ("Machine-generated, not reviewed by a person:", "provisional.json", "partially reproduced"):
         assert text in shared, text
     # the pilots repository's Action checks it against verdict.json and labels the run
     summary, _ = pilot_copy._from_zip(zipped)

@@ -199,6 +199,21 @@ def test_other_track_is_current_after_the_report_and_stale_after_an_edit(client,
     assert other["current"] is False and other["stale_reason"] and other["verdict"] == str(pkg.path("verdict.json"))
 
 
+def test_a_report_written_before_the_other_track_has_one_links_nothing(client, tmp_path, sandboxed):
+    paper = make_paper(client, tmp_path)
+    url, pkg = configure_track_a(client, paper["packages"]["original_code"]["id"], tmp_path)
+    post(client, url, action="start", allow_execution=True)
+    assert settle(client, url)["status"] == "completed"
+    other = json.loads(pkg.path("other_track.json").read_text())
+    assert (other["track"], other["has_report"], other["current"]) == ("recreation", False, False)
+    assert [(b["kind"], b["level"], b["line"]) for b in other["badges"]] == [("recreation", "not_assessed", "There is no report yet.")]
+    html = pkg.path("report.html").read_text()
+    assert "../recreation/report.html" not in html and 'class="check-stub"' not in html
+    # other_track.json is generated: damaged, it changes nothing about the verdict
+    pkg.path("other_track.json").write_text("{ not json")
+    assert client.get(url + "/verdict").json()["package_status"] == "reproduced_original"
+
+
 def test_track_b_in_a_paper_needs_the_os_sandbox(client, tmp_path, monkeypatch):
     """The sibling Track A package (the authors' code) can only be kept from Track B by the OS mask: without it, Track B pauses."""
     paper = make_paper(client, tmp_path)
@@ -297,6 +312,72 @@ def test_unpaired_tracks_and_unsafe_folder_names(client, tmp_path):
     assert client.get(f"/v1/packages/{a}/other-track").json() is None
     (Path(paper["packages"]["original_code"]["path"]) / "datapackage.json").write_text("{broken")
     assert client.get(f"/v1/packages/{b}/other-track").json() is None
+
+
+def test_each_report_shows_the_three_checks_of_both_tracks(client, tmp_path, sandboxed, unmasked, rc, monkeypatch):
+    """Each report heads with three badges and gives the other track's check a short section; other_track.json records the
+    other track as it stood. The ZIP keeps it without links out of the package, and the descriptive badge leaves with its check."""
+    import zipfile
+
+    from reprocrowd import report
+    from reprocrowd.validation import validate_package
+
+    root = tmp_path / "smith-2020"
+    ids = {t: p["id"] for t, p in json.loads(rc("paper", "create", str(root), "--id", DOI).stdout)["packages"].items()}
+    assert rc("paper", "fulltext", str(root), str(FIXTURES / "scenario.jats.xml")).exit_code == 0
+    assert rc("paper", "input", str(root), str(FIXTURES / "data.csv")).exit_code == 0
+    configure_track_a(client, ids["original_code"], tmp_path)
+    r = rc("paper", "run", str(root), "--allow-execution", "--descriptive")
+    assert r.exit_code == 0, r.output
+    a, b = Registry().get(ids["original_code"]), Registry().get(ids["recreation"])
+    # A's report was written before B had one, B's before the descriptive check: each later result updated the other's report
+    report.recorded(a), report.recorded(b)  # which is no change to the recorded result
+    assert validate_package(a).valid and validate_package(b).valid
+    assert client.get(f"/v1/packages/{a.id}/other-track").json()["current"] and client.get(f"/v1/packages/{b.id}/other-track").json()["current"]
+
+    other_a, other_b = (json.loads(p.path("other_track.json").read_text()) for p in (a, b))
+    assert (other_a["package_id"], other_a["track"], other_a["folder"], other_a["current"]) == (b.id, "recreation", "recreation", True)
+    assert [(x["kind"], x["level"], x["machine"]) for x in other_a["badges"]] == [("recreation", "earned", True)]
+    assert (other_b["package_id"], other_b["folder"]) == (a.id, "original_code")
+    assert [(x["kind"], x["level"]) for x in other_b["badges"]][0] == ("computational", "earned")
+    assert other_b["badges"][1]["kind"] == "descriptive" and other_b["badges"][1]["level"] != "not_assessed"
+
+    html_a, html_b = (p.path("report.html").read_text() for p in (a, b))
+    for html in (html_a, html_b):  # summary, then the sections in a fixed order
+        assert html.count('<li class="check">') == 3
+        assert html.index('<section id="summary">') < html.index('<section id="computational"') < html.index('id="descriptive') < html.index('<section id="recreation"')
+    assert '<section id="recreation" class="check-stub">' in html_a and 'href="../recreation/report.html"' in html_a and b.id in html_a
+    assert '<section id="computational" class="check-stub">' in html_b and '<section id="descriptive" class="check-stub">' in html_b
+    assert 'href="../original_code/report.html"' in html_b and "<!--rc:descriptive" not in html_b  # never this package's check
+    # one caveat, in the summary, naming the checks that rest on AI work: here not A's verdict, which a person's mapping decides
+    for html in (html_a, html_b):
+        assert html.count('<p class="machine-caveat">') == 1 and "machine-generated, not reviewed" not in html
+        assert "Until a person reviews" not in html
+    assert "not reviewed by a person:</b> <!--rc:descriptive-->descriptive reproducibility · <!--/rc:descriptive-->recreation.</p>" in html_a
+    assert "not reviewed by a person:</b> descriptive reproducibility · recreation.</p>" in html_b  # B's copy of A's check isn't marked
+    stripped = report.strip_block(html_a, "descriptive", "Removed.")
+    assert 'aria-label="Descriptive' not in stripped and stripped.count('<li class="check">') == 2
+    assert "not reviewed by a person:</b> recreation.</p>" in stripped
+
+    arc = client.put(f"/v1/packages/{a.id}/archive", json={})
+    assert arc.status_code == 201, arc.text
+    with zipfile.ZipFile(a.root / arc.json()["path"]) as z:
+        assert json.loads(z.read("other_track.json")) == other_a and "schemas/other-track.schema.json" in z.namelist()
+        shared = z.read("report.html").decode()
+    assert 'aria-label="Recreation — earned"' in shared and "../" not in shared and "details in that package's own report" in shared
+
+    # an out-of-date descriptive check is not shown as one that never ran
+    from reprocrowd import descriptive, papers
+    with monkeypatch.context() as m:
+        m.setattr(descriptive, "staleness", lambda pkg: (True, "the code changed"))
+        assert papers.snapshot(b).badges[1].line == "Its descriptive check is out of date."
+
+    # removing A's descriptive check takes it out of B's report too: its badge, its section and the caveat
+    assert client.delete(f"/v1/packages/{a.id}/descriptive").status_code == 204
+    other_b = json.loads(b.path("other_track.json").read_text())
+    assert (other_b["badges"][1]["level"], other_b["badges"][1]["line"]) == ("not_assessed", "Not run.")
+    html_b = b.path("report.html").read_text()
+    assert 'id="descriptive" class="check-stub"' not in html_b and "not reviewed by a person:</b> recreation.</p>" in html_b
 
 
 def test_an_edited_comparison_is_not_current(client, tmp_path, sandboxed):

@@ -44,6 +44,9 @@ def test_report_and_archive(client, pkg, tmp_path):
     text = html.text
     assert "3 of 4 selected results compared automatically match the paper" in text and "at the precision printed in the paper. Text comparisons ignore case and extra whitespace" in text and "✓ match" in text and "<svg" in text and "local file" in text
     assert "<script>alert" not in text and "&lt;script&gt;alert(1)&lt;/script&gt;" in text  # paper/LLM text is escaped
+    # not in a paper folder: the other tracks' checks are not assessed, and there is no other_track.json
+    assert not (root / "other_track.json").exists() and 'aria-label="Computational — not assessed"' in text and 'aria-label="Recreation — partial"' in text
+    assert "This paper&#39;s folder has no original-code (Track A) package." in text and 'class="check-stub"' not in text
     # This script was written manually. The comparison is automatic regardless of authorship.
     assert "the recreation agent wrote" not in text and "recreation agent's code" not in text
     assert "Machine-confirmed means" in text and text.count('who-machine">machine-confirmed</span>') == 3 and "Preliminary" not in text
@@ -140,7 +143,7 @@ def test_provenance_graph(client, pkg):
     wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])
     client.put(P + "/report", json={})
     html = (root / "report.html").read_text()
-    svg = html[html.index("<svg"):html.index("</svg>")]
+    svg = html[html.index('<div class="dagwrap">'):html.index("</svg>", html.index('<div class="dagwrap">'))]
     assert 'width="1040"' in svg  # fixed width: no sideways scrolling
     layers = re.findall(r'class="layer"[^>]*>([^<]+)<', svg)
     # OUT (collect results) is pruned too: each target is attributed to the action that computes it

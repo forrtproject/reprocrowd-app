@@ -116,7 +116,7 @@ def test_track_b_interpretation_lifecycle_isolation_and_archive(client, pkg, tmp
     # Report HTML embeds the clearly labeled opt-in section and escapes HTML in LLM output.
     html = (root / "report.html").read_text()
     assert "<h2><span class=\"num\">2</span>Interpretive assessment</h2>" in html  # right after the headline, ahead of the full results
-    assert '<a href="#summary">Results at a glance</a>' in html
+    assert '<a href="#recreation">Recreation</a>' in html
     assert "Opt-in · LLM-assisted" in html
     assert "interpretation.json" in html
     assert 'href="#target-T001"' in html
@@ -406,8 +406,9 @@ def test_interpretation_placement_and_title_fallback(client, pkg, confined, pkg_
     deterministic_b = (root / "report.html").read_text(encoding="utf-8")
     assert client.put(p + "/interpretation", json={}).status_code == 201
     html_b = (root / "report.html").read_text(encoding="utf-8")
-    assert html_b.index("</header>") < html_b.index('<section id="summary">') < html_b.index('id="interpretive-assessment"') < html_b.index('<section id="results">') < html_b.index('<section id="method"')
-    assert html_b.index('href="#summary"') < html_b.index('href="#interpretive-assessment"') < html_b.index('href="#results"')
+    assert (html_b.index("</header>") < html_b.index('<section id="summary">') < html_b.index('id="interpretive-assessment"')
+            < html_b.index('<section id="recreation">') < html_b.index('<section id="results">') < html_b.index('<section id="method"'))
+    assert html_b.index('href="#summary"') < html_b.index('href="#interpretive-assessment"') < html_b.index('href="#recreation"') < html_b.index('href="#results"')
 
     def body(html: str, first: str) -> str:  # the deterministic sections, without the assessment, numbers, generation time and blank lines
         import re
@@ -416,6 +417,7 @@ def test_interpretation_placement_and_title_fallback(client, pkg, confined, pkg_
         return re.sub(r"\n\s*\n", "\n", html)  # blank lines are not content
 
     assert body(html_b, '<section id="summary">') == body(deterministic_b, '<section id="summary">')
+    assert '<a href="#summary">Summary</a>' in html_b and '<a href="#recreation">Recreation</a>' in html_b
 
     # Track A: the interpretive assessment follows the verdict and comes ahead of the results and the code.
     from test_original_code_e2e import configure, run_job, target
@@ -440,11 +442,12 @@ def test_interpretation_placement_and_title_fallback(client, pkg, confined, pkg_
         html_a.index("</header>")
         < html_a.index('<section id="summary">')
         < html_a.index('id="interpretive-assessment"')
+        < html_a.index('<section id="computational">')
         < html_a.index('<section id="targets">')
         < html_a.index('<section id="code"')
     )
-    assert html_a.index('href="#summary"') < html_a.index('href="#interpretive-assessment"') < html_a.index('href="#targets"')
-    assert '<a href="#summary">Verdict</a>' in html_a
+    assert html_a.index('href="#summary"') < html_a.index('href="#interpretive-assessment"') < html_a.index('href="#computational"') < html_a.index('href="#targets"')
+    assert '<a href="#summary">Summary</a>' in html_a and '<a href="#computational">Computational reproducibility</a>' in html_a
     assert f'href="llm-calls/{json.loads(pkg_a.path("interpretation.json").read_text())["provenance"]["llm_call_id"]}/prompt.txt"' in html_a
 
 

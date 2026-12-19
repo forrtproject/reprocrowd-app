@@ -1,8 +1,10 @@
 {#- Reproduction report. Context: see report._render. Figures and files are linked by package-relative path.
-Order: the deterministic headline, then the opt-in interpretive assessment (if any) in its own advisory section, then the full results
-(for Track A also the opt-in descriptive check), then a numbered appendix. -#}
+Order: a summary of the paper's three checks as badges (_report_checks.html.j2), then the opt-in interpretive assessment (if any)
+in its own advisory section, then a section per check in a fixed order (computational reproducibility with its results, descriptive
+reproducibility, recreation; a check the other track's package reports gets a short section pointing to it), then a numbered appendix. -#}
 {% import "_report_macros.j2" as rm with context %}
 {% import "_report_coverage.html.j2" as cov with context %}
+{% import "_report_checks.html.j2" as chk with context %}
 {% set ns = namespace(i=0) %}
 {% set track_a = verdict is not none %}
 {% set has_interp = interpretation is not none or interpretation_stale %}
@@ -10,9 +12,9 @@ Order: the deterministic headline, then the opt-in interpretive assessment (if a
 {#- No template (a script whose template this version doesn't know): say so where the pipeline and its command are named. #}
 {% set template_known = tpl is not none %}{% if not track_a and not template_known %}{% set tpl = {"label": "template unavailable (unrecognised template)", "command": "command unknown"} %}{% endif %}
 {% if track_a %}
-{% set toc = [("summary", "Verdict", "")] + ([("interpretive-assessment", "Interpretive assessment", "ai")] if has_interp else []) + [("targets", "Results", "")] + ([("descriptive-reproducibility", "Descriptive reproducibility", "ai")] if has_desc else []) + [("code", "Code and changes", ""), ("environment", "Environment", ""), ("exploratory", "Exploratory comparison", ""), ("evidence", "Execution evidence", "")] %}
+{% set toc = [("summary", "Summary", "")] + ([("interpretive-assessment", "Interpretive assessment", "ai")] if has_interp else []) + [("computational", "Computational reproducibility", ""), ("targets", "Results", "")] + ([("descriptive-reproducibility", "Descriptive reproducibility", "ai")] if has_desc else []) + other_sections + [("code", "Code and changes", ""), ("environment", "Environment", ""), ("exploratory", "Exploratory comparison", ""), ("evidence", "Execution evidence", "")] %}
 {% else %}
-{% set toc = [("summary", "Results at a glance", "")] + ([("interpretive-assessment", "Interpretive assessment", "ai")] if has_interp else []) + ([("attempts", "First attempt and revisions", "")] if attempts else []) + [("results", "All results", ""), ("method", "How it was run", ""), ("plan", "Analysis plan", "")] %}
+{% set toc = [("summary", "Summary", "")] + ([("interpretive-assessment", "Interpretive assessment", "ai")] if has_interp else []) + other_sections + [("recreation", "Recreation", "")] + ([("attempts", "First attempt and revisions", "")] if attempts else []) + [("results", "All results", ""), ("method", "How it was run", ""), ("plan", "Analysis plan", "")] %}
 {% endif %}
 {% set toc = toc + ([("what-was-not-checked", "What was not checked", "")] if coverage is not none else []) %}
 {% set toc = toc + ([("passages", "Source passages", "")] if passage_list else []) + [("provenance", "Provenance", ""), ("files", "Sources and files", "")] %}
@@ -22,7 +24,7 @@ Order: the deterministic headline, then the opt-in interpretive assessment (if a
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%93%91%3C/text%3E%3C/svg%3E">
 <style>{{ css }}</style></head><body><main>
 <header>
-<p class="kicker">{% if track_a and provisional is not none and provisional.machine_confirmed %}Machine-generated reproduction report · not reviewed by a person{% else %}Computational reproduction report{% endif %}</p>
+<p class="kicker">{% if track_a and provisional is not none and provisional.machine_confirmed %}Machine-generated reproduction report · not reviewed by a person{% else %}Reproduction report{% endif %}</p>
 <h1>{{ title }}</h1>
 <p class="byline">{% if authors %}<span>{{ authors }}</span>{% endif %}{% for k, v in identifiers.items() %}<span>{{ k }} {% if k == "doi" %}<a href="https://doi.org/{{ v }}">{{ v }}</a>{% else %}{{ v }}{% endif %}</span>{% endfor %}</p>
 <p class="byline"><span>{% if track_a %}Authors' original code{% elif evidence.track == "recreation" %}Track B · recreation from the paper{% else %}Track unspecified (older package){% endif %}</span><span>Generated {{ generated_at|shortdate }} by ReproCrowd</span>{% if interpretation is not none %}<!--rc:interpretation--><span>Includes an LLM-assisted interpretive assessment</span><!--/rc:interpretation-->{% endif %}{% if descriptive is not none %}<!--rc:descriptive--><span>Includes a machine-assessed (LLM) descriptive reproducibility check</span><!--/rc:descriptive-->{% endif %}</p>
@@ -30,14 +32,18 @@ Order: the deterministic headline, then the opt-in interpretive assessment (if a
 <nav class="toc" aria-label="Contents"><ol>{% for a, l, c in toc %}<li{% if c %} class="{{ c }}"{% endif %}><a href="#{{ a }}">{{ l }}</a></li>{% endfor %}</ol></nav>
 </header>
 
+{{ chk.summary(ns) }}
+{% include "_report_interpretation.html.j2" %}
 {% if track_a %}
 {% set part = "summary" %}{% include "_report_original_code.html.j2" %}
-{% include "_report_interpretation.html.j2" %}
 {% set part = "body" %}{% include "_report_original_code.html.j2" %}
 {% else %}
+{{ chk.stub("computational", ns) }}
+{{ chk.stub("descriptive", ns) }}
 {% set n_match = cmp.summary.get("match", 0) %}{% set n_within = cmp.summary.get("within", 0) %}
 {% set off = cmp.rows|rejectattr("status", "in", ["match", "figure"])|list %}{% set n_fig = cmp.rows|selectattr("status", "equalto", "figure")|list|length %}
-<section id="summary"><h2>{{ rm.num(ns) }}Results at a glance</h2>
+<section id="recreation"><h2>{{ rm.num(ns) }}Recreation</h2>
+{{ chk.head("recreation") }}
 <p class="src-note">Deterministic comparison · <code>comparison.json</code> · policy {{ cmp.policy }} · rounding mode {{ cmp.rounding_mode }}</p>
 <div class="headline"><div>
 <p class="verdict-line">{% if numeric %}{{ n_match }} of {{ numeric }} selected results compared automatically match the paper{% if cmp.table_cells and cmp.table_cells.total %} · {{ cmp.table_cells.matched }} of {{ cmp.table_cells.total }} table cells{% endif %}{% else %}No results to compare automatically{% endif %}</p>
@@ -58,7 +64,6 @@ Order: the deterministic headline, then the opt-in interpretive assessment (if a
 <p class="src-note" style="margin-top:.5rem">Each ID links to its full entry under <a href="#results">All results</a>.</p>
 {% elif cmp.rows and not n_fig %}<p>Every selected result matches.</p>{% elif numeric %}<p>Every selected result that is compared automatically matches; the figures are compared visually.</p>{% endif %}
 </section>
-{% include "_report_interpretation.html.j2" %}
 {% include "_report_attempts.html.j2" %}
 <section id="results"><h2>{{ rm.num(ns) }}All results</h2>
 <p class="src-note">Deterministic comparison · rounding {{ "as reported in the paper" if settings.rounding == "reported" else settings.rounding ~ " decimals" }} · deviations above {{ settings.threshold }}% flagged{% if evidence.track == "recreation" %} · matches are machine-confirmed{% endif %}</p>
