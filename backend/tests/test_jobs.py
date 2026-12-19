@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from conftest import FIXTURES
-from reprocrowd import jobs
+from reprocrowd import jobs, vetted_models
 from test_api import problem
 
 
@@ -45,6 +45,20 @@ def test_service_shutdown_ends_running_jobs(client, pkg):
     assert client.get("/v1/jobs").json() == []
 
 
+def test_an_agent_job_that_cannot_start_is_still_vetted(client, pkg, monkeypatch):
+    ready_package(client, pkg)
+    P = f"/v1/packages/{pkg}"
+
+    def no_such_cli(*args, **kwargs):
+        raise FileNotFoundError("no such CLI")
+
+    monkeypatch.setattr(jobs, "_spawn", no_such_cli)
+    problem(client.post(P + "/jobs", json={"type": "codegen", "model": "claude-opus-5-5"}), 502, "job_start_failed")
+    job, = client.get(P + "/jobs").json()
+    assert job["status"] == "failed" and job["vetting"] == {"list_version": vetted_models.CURRENT, "requested": "claude-opus-5-5", "reported": None,
+                                                            "mismatch": None, "vetted": True, "entry": "opus"}
+
+
 def test_todo_count_skips_header(client, pkg):
     root = ready_package(client, pkg)
     script = (root / "analysis.R").read_text()
@@ -72,8 +86,14 @@ def test_codegen_job(client, pkg):
     job = wait(client, pkg, job["id"])
     assert job["status"] == "succeeded" and job["exit_code"] == 0, job
     assert (job["request"]["model"], job["model_used"]) == ("fake-alias", "fake-agent-1")  # asked for; what the CLI's session-start event says ran
-    from reprocrowd import vetted_models
-    assert job["vetting"] == {"list_version": vetted_models.CURRENT, "model": "fake-agent-1", "basis": "reported", "vetted": False, "entry": None}
+    assert job["vetting"] == {"list_version": vetted_models.CURRENT, "requested": "fake-alias", "reported": "fake-agent-1", "mismatch": True,
+                              "vetted": False, "entry": None}  # the reported model is checked, and differs from the request
+    assert client.get(P + "/evidence").json()["codegen"]["vetting"] == job["vetting"]
+    record = root / "jobs" / f"{job['id']}.json"
+    older = {k: v for k, v in json.loads(record.read_text()).items() if k != "vetting"}  # a job recorded before the list
+    record.write_text(json.dumps(older))
+    assert "vetting" not in client.get(P + "/evidence").json()["codegen"]
+    record.write_text(json.dumps({**older, "vetting": job["vetting"]}))
 
     res = job["result"]
     # the fake agent leaves the package-loading marker and the last step

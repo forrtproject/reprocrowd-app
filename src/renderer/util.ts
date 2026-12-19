@@ -12,7 +12,8 @@ export function modelLabel(requested: string, used?: string | null): string {
 /** Whether the model was on the vetted-model list that applied when the record was made. */
 export function vettingLabel(v?: ModelVetting | null): string {
   if (!v) return "not checked against the vetted-model list";
-  return v.vetted ? `vetted model (list ${v.list_version})` : `not on the vetted-model list (${v.list_version})`;
+  const text = v.vetted ? `vetted model (list ${v.list_version})` : `not on the vetted-model list (${v.list_version})`;
+  return v.mismatch ? `${text}; the CLI reported ${v.reported}, not the requested ${v.requested}` : text;
 }
 export const trackBadge = (track: PackageTrack | null) => track === "original_code"
   ? `<span class="badge track-badge original-track">original code</span>`

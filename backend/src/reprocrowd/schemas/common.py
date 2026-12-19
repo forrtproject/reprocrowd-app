@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 def now() -> datetime:
@@ -39,14 +39,28 @@ class Identifier(Model):
 
 
 class ModelVetting(Model):
-    """Whether the model behind a record was on the project's vetted-model list, and which list version decided it."""
+    """Whether the model behind a record was on the project's vetted-model list, and which list version decided it. The
+    reported model is the one checked when the CLI output identifies one; otherwise the requested model is."""
 
     list_version: str = Field(description="version of the vetted-model list checked against (docs/contracts.md lists every version)")
-    model: str = Field(min_length=1, description="the model name that was checked")
-    basis: Literal["reported", "requested"] = Field(description="'reported': the model the CLI said it used; 'requested': the model passed to the CLI, "
-                                                              "used when the CLI does not report one (Codex, OpenCode)")
-    vetted: bool = Field(description="whether the model matched an entry of that list version")
-    entry: str | None = Field(default=None, description="the list entry it matched, when vetted")
+    requested: str | None = Field(default=None, description="the model passed to the CLI")
+    reported: str | None = Field(default=None, description="the model identified from the CLI output: named by Claude's stream-json and "
+                                                          "Antigravity's init event, inferred from Claude's modelUsage. None when the output "
+                                                          "does not identify it (Codex, OpenCode, ambiguous modelUsage)")
+    mismatch: bool | None = Field(default=None, description="whether the reported model differs from the requested one (an alias such as "
+                                                           "'opus' reported as 'claude-opus-5-5' is no mismatch); None unless both are known")
+    vetted: bool = Field(description="whether the checked model matched an entry of that list version")
+    entry: str | None = Field(default=None, description="the list entry it matched, exactly when vetted")
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "ModelVetting":
+        if not (self.requested or self.reported):
+            raise ValueError("a vetting names the requested or the reported model")
+        if (self.mismatch is None) != (self.reported is None or self.requested is None):
+            raise ValueError("mismatch is set exactly when both the requested and the reported model are")
+        if (self.entry is not None) != self.vetted:
+            raise ValueError("entry is set exactly when the model is vetted")
+        return self
 
 
 class LlmCall(Model):

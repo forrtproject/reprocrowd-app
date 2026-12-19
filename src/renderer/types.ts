@@ -123,12 +123,17 @@ export interface Action extends Referenced {
 }
 export type Item = Target | Action;
 
-/** Whether a record's model was on the project's vetted-model list, and which list version decided it. */
+/** Whether a record's model was on the project's vetted-model list, and which list version decided it.
+ * The reported model is checked when the CLI output identifies one, else the requested one. */
 export interface ModelVetting {
   list_version: string;
-  model: string;
-  /** "reported": the model the CLI said it used; "requested": the model passed to it (Codex, OpenCode don't report one). */
-  basis: "reported" | "requested";
+  /** The model passed to the CLI. */
+  requested?: string | null;
+  /** The model identified from the CLI output (named by Claude stream-json and Antigravity, inferred from Claude's
+   * modelUsage); null for Codex, OpenCode and ambiguous modelUsage. */
+  reported?: string | null;
+  /** The reported model differs from the requested one (an alias is no mismatch); null unless both are known. */
+  mismatch?: boolean | null;
   vetted: boolean;
   entry?: string | null;
 }

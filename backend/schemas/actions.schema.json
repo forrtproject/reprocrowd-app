@@ -323,30 +323,54 @@
     },
     "ModelVetting": {
       "additionalProperties": false,
-      "description": "Whether the model behind a record was on the project's vetted-model list, and which list version decided it.",
+      "description": "Whether the model behind a record was on the project's vetted-model list, and which list version decided it. The\nreported model is the one checked when the CLI output identifies one; otherwise the requested model is.",
       "properties": {
         "list_version": {
           "description": "version of the vetted-model list checked against (docs/contracts.md lists every version)",
           "title": "List Version",
           "type": "string"
         },
-        "model": {
-          "description": "the model name that was checked",
-          "minLength": 1,
-          "title": "Model",
-          "type": "string"
-        },
-        "basis": {
-          "description": "'reported': the model the CLI said it used; 'requested': the model passed to the CLI, used when the CLI does not report one (Codex, OpenCode)",
-          "enum": [
-            "reported",
-            "requested"
+        "requested": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
           ],
-          "title": "Basis",
-          "type": "string"
+          "default": null,
+          "description": "the model passed to the CLI",
+          "title": "Requested"
+        },
+        "reported": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the model identified from the CLI output: named by Claude's stream-json and Antigravity's init event, inferred from Claude's modelUsage. None when the output does not identify it (Codex, OpenCode, ambiguous modelUsage)",
+          "title": "Reported"
+        },
+        "mismatch": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "whether the reported model differs from the requested one (an alias such as 'opus' reported as 'claude-opus-5-5' is no mismatch); None unless both are known",
+          "title": "Mismatch"
         },
         "vetted": {
-          "description": "whether the model matched an entry of that list version",
+          "description": "whether the checked model matched an entry of that list version",
           "title": "Vetted",
           "type": "boolean"
         },
@@ -360,14 +384,12 @@
             }
           ],
           "default": null,
-          "description": "the list entry it matched, when vetted",
+          "description": "the list entry it matched, exactly when vetted",
           "title": "Entry"
         }
       },
       "required": [
         "list_version",
-        "model",
-        "basis",
         "vetted"
       ],
       "title": "ModelVetting",
