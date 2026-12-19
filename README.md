@@ -116,7 +116,8 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
     Linux sandbox enforces file restrictions. Without it, including on Windows, each step
     uses a temporary copy that omits the other projects and excluded files. The process can
     still read files elsewhere on the computer, so the report marks blinding as unverified.
-    You can keep other projects registered. External editors operate outside these controls.
+    Other projects can stay registered. Track B refuses to run if its folder contains or
+    sits inside another registered package. External editors operate outside these controls.
   - **Original code**: discovers the authors' scripts, installs missing R/Python packages outside
     the sandbox (into an isolated per-package library by default), runs scripts inside an OS sandbox
     on macOS and Linux (Windows has no OS sandbox yet; unconfined runs cap the verdict at
@@ -184,7 +185,8 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
     paper files. It can include an annotated PDF from an eligible licensed location. Check the full
     input list before sharing, including unused files and author code. Excluding inputs removes
     their files and input notes. The upload preview shows retained references such as names
-    and hashes. Without a paper DOI, confirm the title and version to use Zenodo. GitHub
+    and hashes. To deposit without a paper DOI, add the paper from a local file, confirm its
+    title and version, and declare that you have permission to share the results. GitHub
     pilots and the package database require a paper DOI.
 - **⚙ Settings**: creator identity (name, ORCID, affiliation), Zenodo server (sandbox by default)
   and keyring-encrypted tokens (`deposit:write`, `deposit:actions`), optional Zenodo community,

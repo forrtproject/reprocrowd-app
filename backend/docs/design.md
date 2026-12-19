@@ -479,8 +479,10 @@ flowchart TD
 `PUT …/archive` requires a valid package and a current report. It builds a separate Frictionless package
 with its own manifest and report in `archive/`. Raw paper files, extraction and curation histories, prompts,
 logs and the interpretation stay in the working package. A current Track A descriptive check is shared
-without paper quotes. For repaired runs Track A includes a replayable patch and source hashes. Track B includes
-the first attempt and revision record when available. The ZIP includes passage fingerprints and may
+without paper quotes. Every Track A ZIP includes `repairs/patch.json`. Its status is `none` if no
+repairs were applied. For applied repairs it records the edits and source hashes, and the ZIP
+includes `repairs/apply_patch.py` to replay them. Track B includes the first attempt and revision
+record when available. The ZIP includes passage fingerprints and may
 include an annotated PDF and licensed quotes. See the [archive contract](../../docs/contracts.md#shareable-archives).
 The working manifest records the ZIP size and hash. `GET …/archive` downloads it.
 
