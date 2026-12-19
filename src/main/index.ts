@@ -3,6 +3,7 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, protocol, shell, WebContents } from "electron";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import * as applog from "./applog";
 import * as backend from "./backend";
 import * as docling from "./docling";
 import { Api, bindPackage, makeApi } from "./api";
@@ -21,6 +22,7 @@ const icon = () => path.join(app.isPackaged ? process.resourcesPath : path.join(
 
 if (process.env.REPROCROWD_USER_DATA) app.setPath("userData", path.resolve(process.env.REPROCROWD_USER_DATA));
 app.setName("ReproCrowd");
+applog.captureMainProcess();
 // Automated runs (test/*.mjs): windows render and can be screenshotted but never appear, and on macOS the app gets no
 // Dock icon and doesn't take focus, so tests can run while someone works.
 const hidden = !!process.env.REPROCROWD_HIDDEN;
@@ -124,6 +126,8 @@ ipcMain.handle("call", async (e, method: string, args: unknown[]) => {
   }
 });
 
+const backendLabel = () => `${backend.status().kind ?? "none"}, ${backend.status().state}`;
+
 function menu() {
   const isMac = process.platform === "darwin";
   Menu.setApplicationMenu(
@@ -139,6 +143,8 @@ function menu() {
           { label: "Check for Updates…", click: () => promptUpdate() },
           { label: "About ReproCrowd (forrt.org)", click: () => shell.openExternal("https://forrt.org/reprocrowd/") },
           { label: "Backend log", click: () => dialog.showMessageBox({ type: "info", title: "Backend log", message: "The last lines the backend printed", detail: backend.logTail(60) || "(nothing yet)" }) },
+          { label: "Show Activity Log", click: () => { applog.write("app", "Activity log shown"); shell.showItemInFolder(applog.logFile()); } },
+          { label: "Report a Problem…", click: () => shell.openExternal(applog.reportUrl("", "(describe the problem)", backendLabel()).url) },
         ],
       },
     ]),

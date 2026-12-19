@@ -18,6 +18,7 @@ import net from "node:net";
 import path from "node:path";
 import { applyProfileChange, replaceDependencyInstallScope, replaceProfile, replaceSandboxEnforcement, setDefaultProfile, upgradeShippedProfiles, configuredProfiles, type ProfileKind, type Profile } from "./profiles";
 import { parse, stringify } from "smol-toml";
+import * as applog from "./applog";
 import * as docling from "./docling";
 import { searchPath, splitCommand, which } from "./processes";
 import { loadSettings, userData } from "./settings";
@@ -326,6 +327,7 @@ function writeUserConfig(text: string) {
 }
 
 function remember(line: string) {
+  applog.write("backend", line);
   log.push(line);
   if (log.length > LOG_LINES) log.splice(0, log.length - LOG_LINES);
 }

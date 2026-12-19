@@ -710,3 +710,13 @@ button.llm-action[aria-busy=true]::before { content: "" / ""; display: inline-bl
 .badge.st-sandbox { background: #fde7e4; color: #a12a1e; }
 .badge.st-not-run, .badge.st-unknown { background: var(--surface-3); color: var(--ink-soft); }
 @media (prefers-color-scheme: dark) { .badge.st-reported, .badge.st-ran { color: var(--accent); } .badge.st-sandbox { background: #4a2420; color: #f5b4aa; } }
+
+/* ---------- problem banner (errors.ts): under the header, like .banner; its details grow downwards ---------- */
+#problem-banner { flex: none; background: var(--caution-strong); border-bottom: 1px solid var(--caution-line); color: var(--caution); font-size: 13px; }
+#problem-banner .pb-head { display: flex; gap: 8px; align-items: center; padding: 5px 8px 5px 12px; }
+#problem-banner .pb-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#problem-banner .pb-head button { color: inherit; flex: none; }
+#problem-banner .pb-details { border-top: 1px solid var(--caution-line); padding: 8px 12px 10px; max-height: 50vh; overflow: auto; color: var(--ink); background: var(--panel); }
+#problem-banner details summary { cursor: pointer; margin: 4px 0; }
+#problem-banner pre { white-space: pre-wrap; word-break: break-word; font-size: 12px; max-height: 30vh; overflow: auto; background: var(--code-bg); padding: 8px; border-radius: 6px; margin: 4px 0 8px; }
+#problem-banner .pb-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }

@@ -4,9 +4,10 @@
 // the footer move between the steps. Each step in the route also shows its state (done, running, failed, not
 // started) from what the package records, with an icon and its name for screen readers as well as a colour.
 import { isBackendDown, pkg, type Info } from "../api";
+import { reportProblem } from "../errors";
 import type { UiState } from "../state";
 import type { AutomationState, Document, Job, PackageSummary } from "../types";
-import { $, esc, showError } from "../util";
+import { $, esc, isBackendFailure, showError } from "../util";
 import { LookupMappingsStep } from "./mappings";
 import { CodegenStep } from "./codegen";
 import { CurationStep } from "./curation";
@@ -113,7 +114,8 @@ export class Wizard {
       if (seq !== this.seq) return;
       this.body.innerHTML = isBackendDown(e)
         ? `<div class="card"><p class="muted">Waiting for the ReproCrowd backend (see the message at the top). This step loads again when it's back.</p><button id="rp-retry">Retry</button></div>`
-        : `<div class="card"><p class="warn">Couldn't load this step: ${esc((e as Error).message)}</p><button id="rp-retry">Retry</button></div>`;
+        : `<div class="card"><p class="warn">Couldn't load this step. The banner at the top has the details.</p><button id="rp-retry">Retry</button></div>`;
+      if (!isBackendDown(e)) reportProblem(`Loading step ${i + 1} (${s.title})`, e);
       $("#rp-retry", this.body).addEventListener("click", () => this.render());
       return;
     }
@@ -203,7 +205,8 @@ export class Wizard {
     this.app.status(msg, kind);
   }
 
-  /** Run fn with `key` marked as running (buttons disable), errors in a pop-up, then reload the step. */
+  /** Run fn with `key` marked as running (buttons disable), errors in a pop-up (or the problem banner), then reload
+   * the step. */
   async busy<T>(key: string, label: string, fn: () => Promise<T>): Promise<T | undefined> {
     this.running.add(key);
     this.setStatus(`⏳ ${label}…`);
@@ -213,7 +216,8 @@ export class Wizard {
       this.setStatus(`${label}: done`);
       return r;
     } catch (e) {
-      this.setStatus(isBackendDown(e) ? `${label} failed: the ReproCrowd backend isn't available` : `${label} failed (details in the pop-up)`, "error");
+      const where = isBackendFailure(e) ? "details in the banner above" : "details in the pop-up";
+      this.setStatus(isBackendDown(e) ? `${label} failed: the ReproCrowd backend isn't available` : `${label} failed (${where})`, "error");
       showError(label, e);
       return undefined;
     } finally {

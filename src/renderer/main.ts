@@ -7,6 +7,9 @@ import "@fontsource/domine/600.css";
 import "@fontsource/domine/700.css";
 import "@fontsource/jetbrains-mono/400.css";
 import "./style.css";
+import { installErrorCatcher } from "./errors";
+
+installErrorCatcher();
 
 const id = new URLSearchParams(location.hash.slice(1)).get("pkg");
 document.body.classList.add(id ? "view-package" : "view-library");

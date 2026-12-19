@@ -8,6 +8,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import * as applog from "./applog";
 import * as backend from "./backend";
 import * as docling from "./docling";
 import { changedCommands, confirmCommands, confirmToolSettings, preconfirmCommands } from "./confirm";
@@ -347,6 +348,23 @@ export function makeApi(wc: WebContents) {
   return {
     // ---------- library ----------
     appInfo: async () => ({ version: (await import("electron")).app.getVersion(), platform: process.platform, backend: backend.status() }),
+    // ---------- activity log and problem reports (applog.ts) ----------
+    /** An unexpected error the window showed, for the activity log. */
+    logWindowError: async (text: string) => applog.windowError(String(text).slice(0, 20_000)),
+    /** The end of the activity log, secrets masked. */
+    activityLog: async (lines = 200) => applog.tail(Math.min(Math.max(1, Number(lines) || 200), 2000)),
+    revealLog: async () => {
+      applog.write("app", "Activity log shown"); // the file exists afterwards, so there is something to show
+      shell.showItemInFolder(applog.logFile());
+    },
+    /** Opens a new GitHub issue in the browser, filled in with the error, the environment and the end of the log
+     * (home folder and secrets hidden). Nothing is sent: the person reads it there and submits it, or not. */
+    reportIssue: async (summary: string, details: string) => {
+      const st = backend.status();
+      const { url, shortened } = applog.reportUrl(String(summary), String(details), `${st.kind ?? "none"}, ${st.state}`);
+      await shell.openExternal(url);
+      return { shortened };
+    },
     // ---------- updates ----------
     checkForUpdates: () => updater.checkForUpdates(),
     updateInfo: async () => updater.updateInfo(),

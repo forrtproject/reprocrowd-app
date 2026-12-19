@@ -6,6 +6,7 @@ import { backendProblem, TITLES } from "./backend";
 import { llmButton } from "./llm";
 import { withProgress } from "./progress";
 import { Wizard } from "./repro/wizard";
+import { reportProblem, summarise } from "./errors";
 import { BACKEND_CONFIG_SAVED, settingsDialog } from "./settings";
 import { loadUiState, UiState } from "./state";
 import type { Document, PackageSummary, Resource } from "./types";
@@ -131,7 +132,8 @@ function offline(e: unknown) {
     return;
   }
   if (!isBackendDown(e)) {
-    el.innerHTML = `<div class="offline-card"><h2>Couldn't open the package</h2><p>${esc((e as Error).message)}</p>
+    reportProblem("Opening the package", e);
+    el.innerHTML = `<div class="offline-card"><h2>Couldn't open the package</h2><p>${esc(summarise(e))}</p><p class="hint">The banner at the top has the details.</p>
       <div class="actions"><button class="primary" id="retry">Retry</button><button id="back-lib">← Library</button></div></div>`;
     $("#retry").addEventListener("click", () => location.reload());
     $("#back-lib").addEventListener("click", () => $("#library-btn").click());
