@@ -257,7 +257,7 @@ def test_a_report_on_a_persons_work_leads_with_the_certified_verdict(confined, p
     assert "This verdict concerns computational reproducibility" in html and "Machine-generated" not in html
     summary = html[html.index('<section id="summary">'):]
     assert summary.index('<span class="tag st-reproduced_original">') < summary.index("This verdict concerns computational reproducibility")
-    assert "Of 1 result reported in the paper, 1 reproduced" in html and "person-confirmed" not in html  # nothing to set apart
+    assert "Of 1 selected result reported in the paper, 1 reproduced" in html and "person-confirmed" not in html  # nothing to set apart
     # a suggestion for a mapped target never counts: the report names it as awaiting review
     assert "<dt>Blockers</dt><dd>1 more suggested and awaiting review, not counted in this verdict" in html
 

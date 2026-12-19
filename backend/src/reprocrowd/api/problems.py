@@ -23,6 +23,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "not_found": (404, "No such resource"),
     "method_not_allowed": (405, "Method not allowed on this resource"),
     "internal_error": (500, "Unexpected server error"),
+    "archive_inventory_mismatch": (500, "The ZIP made doesn't describe its own files"),
     # packages and paths
     "invalid_path": (400, "Invalid package-relative path"),
     "path_not_allowed": (403, "Path is outside the configured allowed roots"),
@@ -82,6 +83,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "invalid_reference": (422, "References (text, inputs, targets, actions) don't resolve"),
     "llm_entry": (409, "LLM entries are disabled, not deleted"),
     "manual_item": (409, "Not applicable to items added by hand"),
+    "reason_without_disable": (422, "A reason is given only when leaving an item out"),
     "duplicate_external_id": (409, "The external id is repeated, or already stands for another target"),
     # original code (Track A)
     "track_mismatch": (409, "Not available in this package's track"),

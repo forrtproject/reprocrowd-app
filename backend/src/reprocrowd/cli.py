@@ -429,10 +429,15 @@ def curation_commands(kind: str) -> typer.Typer:
 
     @t.command("edit", help="Change fields (LLM entries keep their original; restore undoes) or disable/enable.")
     def edit(pkg: str, item_id: str, set_: list[str] = typer.Option([], "--set", help="field=value (JSON-parsed), repeatable"),
-             disabled: Optional[bool] = typer.Option(None, "--disable/--enable", help="LLM entries only")):
+             disabled: Optional[bool] = typer.Option(None, "--disable/--enable", help="LLM entries only"),
+             reason: Optional[str] = typer.Option(None, help="with --disable: why it is left out (shown in the report)")):
         body = key_values(set_)
+        if reason is not None and disabled is False:
+            raise typer.BadParameter("--reason goes with --disable")
         if disabled is not None:
             body["disabled"] = disabled
+        if reason is not None:
+            body["disabled_reason"] = reason
         out(call("PATCH", f"/packages/{pkg}/{kind}/{item_id}", body))
 
     @t.command("restore")
@@ -446,10 +451,13 @@ def curation_commands(kind: str) -> typer.Typer:
         out(call("DELETE", f"/packages/{pkg}/{kind}/{item_id}"))
 
     @t.command("runs")
-    def runs(pkg: str, run: Optional[str] = typer.Argument(None), disabled: Optional[bool] = typer.Option(None, "--disable/--enable")):
+    def runs(pkg: str, run: Optional[str] = typer.Argument(None), disabled: Optional[bool] = typer.Option(None, "--disable/--enable"),
+             reason: Optional[str] = typer.Option(None, help="with --disable: why the run is left out (shown in the report)")):
         """List LLM runs, show one, or enable/disable a whole run."""
+        if reason is not None and not (run and disabled):
+            raise typer.BadParameter("--reason needs a RUN and --disable")
         if run and disabled is not None:
-            out(call("PATCH", f"/packages/{pkg}/{kind}/runs/{run}", {"disabled": disabled}))
+            out(call("PATCH", f"/packages/{pkg}/{kind}/runs/{run}", {"disabled": disabled, "disabled_reason": reason}))
         else:
             out(call("GET", f"/packages/{pkg}/{kind}/runs" + (f"/{run}" if run else "")))
 
@@ -1473,6 +1481,19 @@ def archive_cmd(pkg: str, download: Optional[Path] = typer.Option(None, help="al
                 typer.echo(f"download interrupted: {e}", err=True)
                 raise typer.Exit(1) from None
         typer.echo(f"saved {download}", err=True)
+
+
+@app.command("check-zip")
+def check_zip(path: Path):
+    """Check a shareable ZIP offline: its datapackage.json, licenses.json, inputs.json and excluded-files.json describe exactly the
+    files it holds, with their sizes and SHA-256. Needs no server."""
+    from .zip_inventory import check
+    problems = check(path)
+    for p in problems:
+        typer.echo(p, err=True)
+    if problems:
+        raise typer.Exit(1)
+    typer.echo(f"{path}: the inventories match the files")
 
 
 @app.command()
