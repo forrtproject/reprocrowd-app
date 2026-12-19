@@ -14,11 +14,12 @@ from .curation import Curation, canonical_sha256, find_cycle, freeze_targets, lo
 from .errors import conflict, invalid, not_found
 from .package import Package, dump_json, sha256_file
 from .schemas.common import now
-from .schemas.curation import answer_key
+from .schemas.curation import Target, answer_key
 from .schemas.exports import ResultsSchema
 from .schemas.jobs import DeterminismCheck, DeterminismDiff
 from .schemas.manifest import Manifest, OtherMeta, Resource
-from .schemas.original_code import Blocker, EntrypointSpec, ExtractionMapping, OriginalCodeSpec, SourceBundle, TableCellsSelector, safe_relative
+from .schemas.original_code import (Blocker, CategoricalPredicateSelector, EntrypointSpec, ExtractionMapping, OriginalCodeSpec, SourceBundle,
+                                    TableCellsSelector, safe_relative)
 
 FILE = "original_code.json"
 RESOURCE = "original-code"
@@ -275,13 +276,20 @@ def target_options(pkg: Package, frozen: ResultsSchema | None) -> dict[str, list
 
 
 def option_errors(x: ExtractionMapping, options: list[str] | None) -> list[str]:
-    """A categorical predicate's labels that aren't among its target's answers."""
+    """A categorical predicate that can give an answer its output doesn't establish: a label that isn't among its target's
+    answers, or a ``when_false`` that stands for several of them (a two-label predicate for a target with three or more)."""
     if not options or x.kind != "categorical_predicate":
         return []
+    selector = CategoricalPredicateSelector.model_validate(x.selector)
     keys = {answer_key(o) for o in options}
-    bad = [label for label in (x.selector.get("when_true"), x.selector.get("when_false")) if answer_key(label) not in keys]
-    return [f"mapping {x.target_id}: {', '.join(repr(b) for b in bad)} isn't one of the target's answers "
-            f"({' | '.join(sorted(options, key=answer_key))})"] if bad else []
+    listed = " | ".join(sorted(options, key=answer_key))
+    bad = [label for label in selector.labels if answer_key(label) not in keys]
+    errors = [f"mapping {x.target_id}: {', '.join(repr(b) for b in bad)} isn't one of the target's answers ({listed})"] if bad else []
+    if selector.outcomes is None and len(options) != 2:
+        errors.append(f"mapping {x.target_id}: when_true and when_false can only decide between two answers, and the target has "
+                      f"{len(options)} ({listed}): when_false would give {selector.when_false!r} whenever the conditions fail, which "
+                      "doesn't establish it. Give each answer the output can establish its own conditions under outcomes")
+    return errors
 
 
 def label_errors(spec: OriginalCodeSpec, options: dict[str, list[str]], before: OriginalCodeSpec | None = None) -> list[str]:
@@ -292,7 +300,7 @@ def label_errors(spec: OriginalCodeSpec, options: dict[str, list[str]], before: 
     errors: list[str] = []
     for x in spec.mappings:
         old = stored.get(x.target_id)
-        if old and (old.kind, old.selector) == (x.kind, x.selector) and (not x.confirmed_by or x.confirmed_by == old.confirmed_by):
+        if old and (old.kind, old.selector) == (x.kind, x.selector) and (not x.confirmed_by or _same_confirmation(x, old)):
             continue
         errors += option_errors(x, options.get(x.target_id))
     return errors
@@ -307,6 +315,13 @@ def package_label_errors(pkg: Package) -> list[tuple[str, bool]]:
     frozen = load_frozen(pkg)
     options, disabled = target_options(pkg, frozen), set(frozen.disabled_targets) if frozen else set()
     return [(msg, x.target_id in disabled) for x in spec.mappings for msg in option_errors(x, options.get(x.target_id))]
+
+
+def unsupported_predicates(spec: OriginalCodeSpec | None, targets: list[Target]) -> set[str]:
+    """Of these (frozen) targets, those whose stored predicate fails ``option_errors``: a result it gave is no evidence of the
+    answer it names."""
+    options = {t.id: t.options for t in targets if t.options}
+    return {x.target_id for x in spec.mappings if x.target_id in options and option_errors(x, options[x.target_id])} if spec else set()
 
 
 def mapping_reference_errors(x: ExtractionMapping, entrypoints: set[str], targets: set[str]) -> list[str]:
@@ -346,6 +361,14 @@ def _reference_errors(pkg: Package, spec: OriginalCodeSpec, staged: dict[str, st
 
 def _utc(d: datetime) -> datetime:
     return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
+def _same_confirmation(x: ExtractionMapping, old: ExtractionMapping) -> bool:
+    """Whether ``x`` carries the stored confirmation of unchanged content (as ``_complete`` keeps it), so no new one is given."""
+    return (old.confirmed_by == x.confirmed_by and old.confirmed_at is not None and x.confirmed_at is not None
+            and _utc(old.confirmed_at) == _utc(x.confirmed_at) and x.mapping_fingerprint in (None, old.mapping_fingerprint)
+            and x.target_freeze_sha256 in (None, old.target_freeze_sha256)
+            and old.mapping_fingerprint == mapping_fingerprint(x.model_copy(update={"target_freeze_sha256": old.target_freeze_sha256})))
 
 
 def _complete(x: ExtractionMapping, old: ExtractionMapping | None, frozen_sha: str | None) -> ExtractionMapping:

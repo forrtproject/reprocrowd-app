@@ -912,6 +912,16 @@ def recorded_comparison(pkg: Package) -> Comparison:
     if (saved.basis.results_sha256 != evidence.digest(pkg, RESULTS) or
             saved.basis.results_schema_sha256 != evidence.digest(pkg, "results_schema.json")):
         raise conflict("report_stale", "results or targets changed; regenerate the report and archive")
+    if pkg.load().reprocrowd.track == "original_code":  # after the hash check: the frozen targets are the recorded ones
+        try:
+            spec = original_code.load_spec(pkg)
+        except ValueError as error:
+            raise conflict("package_invalid", f"{original_code.FILE} can't be read: {error}") from error
+        unsupported = original_code.unsupported_predicates(spec, frozen_targets(pkg))
+        if any(r.target in unsupported and r.status != "missing" for r in saved.rows):
+            # recorded before such predicates were refused: it compares the answer one named
+            raise conflict("report_stale", "the recorded comparison counts a result of a predicate that can give an answer its output "
+                           "doesn't establish; regenerate the report and archive")
     if min(int(p.rsplit("/", 1)[1]) for p in (saved.policy, saved.basis.policy) if p) < 8 and pkg.load().reprocrowd.track != "original_code" and _recreation_intervals(pkg):
         # earlier policies let a recreation script's own interval upgrade a deviation to a match
         raise conflict("report_stale", "the recorded comparison accepted an interval the recreation script declared; regenerate the report and archive")

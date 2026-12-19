@@ -381,6 +381,11 @@ def _extract(folder: Path, repeat: Repeat, spec: OriginalCodeSpec, targets: dict
         if digest is None and (mapping.kind != "rds_path" or confined):
             row.update(error_code="artifact_missing", error_detail="No fresh artifact was copied for this mapping.")
             continue
+        if problems := original_code.option_errors(mapping, targets[mapping.target_id].options):
+            # a stored predicate that can give an answer its output doesn't establish: package validation reports it, and its
+            # label is never published as a result
+            row.update(error_code="invalid_selector", error_detail="; ".join(problems))
+            continue
         try:
             outcome = extractor.extract(mapping, folder / entry.id, expected_sha256=digest.removeprefix("sha256:") if digest else None,
                                         artifact_hashes={k: v.removeprefix("sha256:") for k, v in entry.artifacts.items()},

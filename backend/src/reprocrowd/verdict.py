@@ -578,6 +578,9 @@ def _unverified(c: _Context, t: Target) -> tuple[tuple[str, str] | None, bool]:
     if not x["ok"]:
         if x["error_code"] == "insufficient_precision":
             return ("insufficient_precision", "A console value is printed to too few decimals to decide a condition of the predicate."), False
+        if x["error_code"] == "unresolved_outcome":
+            return ("unresolved_outcome", "The output doesn't single out one of the claim's answers: the conditions of none, or of "
+                    "several, of the mapping's outcomes hold."), False
         # only the code: the detail, kept with the run, can quote the output
         if x["error_code"] == "artifact_missing" and not x.get("artifact_sha256"):  # the mapped file itself, not a log it also reads
             return ("artifact_missing", f"The run did not produce {m.artifact_relpath}, the file the mapping reads (from {m.entrypoint})."), False

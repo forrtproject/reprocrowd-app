@@ -376,17 +376,45 @@ class PredicateCondition(Model):
         return value
 
 
-class CategoricalPredicateSelector(DelimitedSelector):
+class PredicateOutcome(Model):
+    """One answer a predicate can establish: ``label`` when every condition holds."""
+
+    label: str
     conditions: list[PredicateCondition] = Field(min_length=1, max_length=16)
-    when_true: str
-    when_false: str
+
+
+class CategoricalPredicateSelector(DelimitedSelector):
+    """Either two labels, ``when_true`` if every condition holds and ``when_false`` otherwise (only for a target with two answers,
+    or one that lists none), or ``outcomes``: each answer the output can establish with its own conditions. The value is the label
+    of the one outcome whose conditions all hold; if none or several do, the outcome is unresolved."""
+
+    conditions: list[PredicateCondition] | None = Field(default=None, min_length=1, max_length=16)
+    when_true: str | None = None
+    when_false: str | None = None
+    outcomes: list[PredicateOutcome] | None = Field(default=None, min_length=1, max_length=8)
 
     @model_validator(mode="after")
     def _labels(self):
-        yes, no = (" ".join(label.lower().split()) for label in (self.when_true, self.when_false))
-        if not yes or not no or yes == no:
+        binary = (self.conditions, self.when_true, self.when_false)
+        if self.outcomes is None:
+            if any(x is None for x in binary):
+                raise ValueError("a predicate needs either conditions, when_true and when_false, or outcomes")
+        elif any(x is not None for x in binary):
+            raise ValueError("a predicate with outcomes takes no conditions, when_true or when_false of its own")
+        keys = [" ".join(label.lower().split()) for label in self.labels]
+        if not all(keys) or len(set(keys)) != len(keys):
             raise ValueError("outcome labels must be nonempty and distinct")
+        if self.outcomes is not None and sum(len(o.conditions) for o in self.outcomes) > 16:
+            raise ValueError("a predicate holds at most 16 conditions in all")
         return self
+
+    @property
+    def labels(self) -> list[str]:
+        return [o.label for o in self.outcomes] if self.outcomes is not None else [self.when_true or "", self.when_false or ""]
+
+    @property
+    def all_conditions(self) -> list[PredicateCondition]:
+        return [c for o in self.outcomes for c in o.conditions] if self.outcomes is not None else list(self.conditions or [])
 
 
 class DerivedValueSelector(DelimitedSelector):
@@ -405,7 +433,7 @@ def console_selections(kind: str, selector: dict[str, Any]) -> list[ConsoleSelec
     if kind != "categorical_predicate":
         return []
     found: list[ConsoleSelection] = []
-    for c in CategoricalPredicateSelector.model_validate(selector).conditions:
+    for c in CategoricalPredicateSelector.model_validate(selector).all_conditions:
         for side in (c.left, c.right):
             if isinstance(side, ConsoleOperand):
                 found.append(side.console)
