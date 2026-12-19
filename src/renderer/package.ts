@@ -3,9 +3,10 @@
 import { brandHtml } from "./brand";
 import { ApiError, host, Info, isBackendDown, pkg } from "./api";
 import { backendProblem, TITLES } from "./backend";
+import { llmButton } from "./llm";
 import { withProgress } from "./progress";
 import { Wizard } from "./repro/wizard";
-import { settingsDialog } from "./settings";
+import { BACKEND_CONFIG_SAVED, settingsDialog } from "./settings";
 import { loadUiState, UiState } from "./state";
 import type { Document, PackageSummary, Resource } from "./types";
 import { $, esc, trackBadge } from "./util";
@@ -15,7 +16,7 @@ document.querySelector("#app")!.innerHTML = `
   ${brandHtml()}
   <button id="library-btn" class="ghost" title="All reproductions">← Library</button>
   <div class="package-heading"><span id="paper-title"></span><span id="package-track" hidden></span></div>
-  <nav id="route"></nav>
+  <nav id="route" aria-label="Workflow steps"></nav>
   <button id="settings-btn" title="Settings">⚙ Settings</button>
 </header>
 <div id="banner" class="banner" hidden></div>
@@ -86,12 +87,25 @@ const wizard = new Wizard({
   status,
 });
 
+// Changed models or profiles: save the workflow first (beforeunload's save isn't awaited), then reload, so the steps'
+// model pickers and profiles are read again.
+let leaving = false;
+let reloading = false;
+async function saveAndReload() {
+  if (reloading) return;
+  reloading = true;
+  if (!restoring) await host.saveState(state).catch(() => {});
+  leaving = true;
+  location.reload();
+}
+$("#settings-btn").before(llmButton("", () => void saveAndReload()).button);
 $("#settings-btn").addEventListener("click", () => settingsDialog((reconnect) => {
-  if (reconnect) return location.reload();
+  if (reconnect) return void saveAndReload();
   status("Settings saved");
   if (summary?.track === "original_code") void wizard.render();
 }));
-let leaving = false;
+// A saved backend configuration may define other profiles, from any Settings link (header, report step, banner).
+window.addEventListener(BACKEND_CONFIG_SAVED, () => void saveAndReload());
 $("#library-btn").addEventListener("click", async () => {
   if (!restoring) await host.saveState(state).catch(() => {});
   leaving = true;

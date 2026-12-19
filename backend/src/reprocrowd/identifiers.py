@@ -49,6 +49,35 @@ def doi(raw: str) -> str:
     return ident.value
 
 
+_ORCID = re.compile(r"^([0-9]{4})-?([0-9]{4})-?([0-9]{4})-?([0-9]{3}[0-9X])$")  # ASCII digits only
+
+
+def orcid_problem(raw: str | None) -> str | None:
+    """Why ``raw`` isn't a usable ORCID iD (None if it is): its form, or its ISO 7064 MOD 11-2 check digit."""
+    if not raw or not raw.strip():
+        return "no ORCID iD is given"
+    s = re.sub(r"^https?://(www\.)?(sandbox\.)?orcid\.org/", "", raw.strip(), flags=re.I).upper()
+    m = _ORCID.match(s)
+    if not m:
+        return f"{raw!r} isn't an ORCID iD (0000-0000-0000-0000)"
+    digits = "".join(m.groups())
+    total = 0
+    for d in digits[:-1]:
+        total = (total + int(d)) * 2
+    check = (12 - total % 11) % 11
+    if digits[-1] != ("X" if check == 10 else str(check)):
+        return f"{raw!r} isn't a valid ORCID iD: its last character doesn't match the check digit; check for a typo"
+    return None
+
+
+def orcid(raw: str) -> str:
+    """An ORCID iD in its canonical form (0000-0000-0000-000X), from the bare iD or its orcid.org URL; checksum verified."""
+    if problem := orcid_problem(raw):
+        raise ApiError(422, "orcid_invalid", problem)
+    s = re.sub(r"^https?://(www\.)?(sandbox\.)?orcid\.org/", "", raw.strip(), flags=re.I).upper().replace("-", "")
+    return f"{s[0:4]}-{s[4:8]}-{s[8:12]}-{s[12:16]}"
+
+
 def openalex_key(ident: Identifier) -> str:
     """The id form used in https://api.openalex.org/works/<key>."""
     return ident.value if ident.scheme == "openalex" else f"{ident.scheme}:{ident.value}"
@@ -74,6 +103,11 @@ def _clean_doi(raw: str) -> str | None:
         return doi(s)
     except ApiError:
         return None
+
+
+def explicit_dois(text: str) -> list[str]:
+    """Every explicit DOI (``doi:``, ``doi.org/``) in ``text``, in order."""
+    return [found for m in _DOI_EXPLICIT.finditer(text) if (found := _clean_doi(m.group(1)))]
 
 
 def extract_doi_from_text(text: str, *, explicit_only: bool = False) -> str | None:

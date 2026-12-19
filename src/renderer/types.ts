@@ -123,6 +123,22 @@ export interface Action extends Referenced {
 }
 export type Item = Target | Action;
 
+/** Whether a record's model was on the project's vetted-model list, and which list version decided it.
+ * The reported model is checked when the CLI output identifies one, else the requested one. */
+export interface ModelVetting {
+  list_version: string;
+  /** The model passed to the CLI. */
+  requested?: string | null;
+  /** The model identified from the CLI output (named by Claude stream-json and Antigravity, inferred from Claude's
+   * modelUsage); null for Codex, OpenCode and ambiguous modelUsage. */
+  reported?: string | null;
+  /** The reported model differs from the requested one (a Claude tier alias, case, [1m], a provider prefix or a date suffix
+   * is no difference); null unless both are known. */
+  mismatch?: boolean | null;
+  vetted: boolean;
+  entry?: string | null;
+}
+
 export interface LlmCall {
   id: string;
   task: string;
@@ -131,6 +147,8 @@ export interface LlmCall {
   model: string;
   /** Primary model inferred from Claude’s modelUsage. Unknown for ambiguous counts or unsupported formats. */
   model_used?: string | null;
+  /** The model checked against the vetted-model list when the record was made; absent in older records. */
+  vetting?: ModelVetting | null;
   effort: string;
   template: "default" | "custom";
   instructions: string;
@@ -279,6 +297,8 @@ export interface Job {
   stderr: string;
   /** The model the agent CLI reports having run; null if it doesn't say. */
   model_used?: string | null;
+  /** The model checked against the vetted-model list when the record was made; absent in older records. */
+  vetting?: ModelVetting | null;
   result?:
     | { type: "codegen"; commit_before?: string | null; commit_after?: string | null; changed_files: string[]; todo: TodoStatus; git_note?: string | null }
     | { type: "run"; entrypoints?: { id: string; artifacts: Record<string, string> }[]; command: string; log: string; results_file: boolean; output_errors: string[]; output_warnings: string[]; commit_after?: string | null; runs?: number; determinism?: DeterminismCheck | null; claim_determinism?: DeterminismCheck | null; isolation?: RunIsolation | null; failure_hints?: FailureHint[] }
@@ -313,7 +333,7 @@ export interface CompareRow {
 }
 export interface CompareSettings { rounding: "reported" | number; threshold: number }
 export interface ComparisonBasis { results_sha256: string; results_schema_sha256: string; created_at: string; policy: ComparePolicy }
-export type ComparePolicy = "reprocrowd-compare/8" | "reprocrowd-compare/7" | "reprocrowd-compare/6" | "reprocrowd-compare/5" | "reprocrowd-compare/4" | "reprocrowd-compare/3" | "reprocrowd-compare/2";
+export type ComparePolicy = "reprocrowd-compare/9" | "reprocrowd-compare/8" | "reprocrowd-compare/7" | "reprocrowd-compare/6" | "reprocrowd-compare/5" | "reprocrowd-compare/4" | "reprocrowd-compare/3" | "reprocrowd-compare/2";
 export interface Comparison { policy: ComparePolicy | null; rounding_mode: "either_direction_at_ties" | "half_even_exact_binary" | null; basis?: ComparisonBasis | null; settings: CompareSettings; summary: Record<string, number>; table_cells?: TableCellCounts | null; rows: CompareRow[]; output_errors: string[]; output_warnings: string[] }
 
 export interface FileEntry { path: string; size: number; modified: number; resource: string | null; kind: string | null }
@@ -338,6 +358,76 @@ export interface ReportResult {
   interpretation_stale?: boolean;
   descriptive?: string | null;
   descriptive_stale?: boolean;
+  /** Recreation: the first attempt and the informed revisions (attempts.json). */
+  attempts?: AttemptsSummary | null;
+}
+
+// ---------- Track B attempts (attempts.json) ----------
+
+export type BlindingStatus = "blinded" | "partial" | "unverified" | "not_blinded" | "not_recorded";
+export type RevisionBasis = "ambiguity" | "departure" | "correction";
+
+export interface RevisionChange {
+  basis: RevisionBasis;
+  targets: string[];
+  note: string;
+  refs?: Ref[];
+}
+
+export interface Blinding {
+  status: BlindingStatus;
+  summary: string;
+  file_mask: string | null;
+  withheld_files: string[];
+  redacted_values: string[];
+  short_values_visible: string[];
+  leaks: { where: string; target: string; value: string }[];
+  limits: string[];
+}
+
+export interface AttemptBrief {
+  number: number;
+  kind: "first" | "revision";
+  blinding_status: BlindingStatus;
+  run_status: "succeeded" | "run_failed" | "outputs_invalid" | "no_run" | null;
+  matched: number | null;
+  within: number | null;
+  total: number | null;
+  frozen: boolean;
+  rationale: string | null;
+  changes: RevisionChange[];
+  repeat_runs: number;
+  edited_outside_agent: boolean | null;
+}
+
+export interface TargetChange {
+  target: string;
+  description: string;
+  first: string | null;
+  latest: string | null;
+  change: "gained" | "lost" | "unchanged" | "added" | "removed";
+  changed_in: number | null;
+  lost_in: number[];
+}
+
+export interface AttemptsSummary {
+  headline: string;
+  first: AttemptBrief | null;
+  latest: AttemptBrief | null;
+  revisions: number;
+  attempts: AttemptBrief[];
+  scope_changed: boolean;
+  added: string[];
+  removed: string[];
+  changes: TargetChange[];
+  rationale_missing: number[];
+  stage: "first" | "revision";
+}
+
+export interface AttemptsView {
+  record: { recorded_from_start: boolean; attempts: { number: number; kind: string; frozen: boolean; runs: { job: string }[]; agent_jobs: { job: string; blinding: Blinding }[] }[] } | null;
+  summary: AttemptsSummary | null;
+  stage: "first" | "revision";
 }
 
 export type OverallAssessment =
@@ -416,6 +506,8 @@ export interface Interpretation {
     profile: string;
     model: string;
     model_used?: string | null;
+    /** The model checked against the vetted-model list when the record was made; absent in older records. */
+    vetting?: ModelVetting | null;
     effort: string;
     template: "default" | "custom";
     instructions: string;
@@ -439,7 +531,7 @@ export type CodeQuotesPolicy = "included" | "withheld";
 /** Subset of descriptive.json read by the desktop Step 7 card (full contract in backend/schemas/descriptive.schema.json). */
 export interface DescriptiveSummary {
   basis: { code_quotes: CodeQuotesPolicy };
-  provenance: { profile: string; model: string; model_used?: string | null; generated_at: string };
+  provenance: { profile: string; model: string; model_used?: string | null; vetting?: ModelVetting | null; generated_at: string };
   coverage: { paper_sources: string[]; paper_complete: boolean; scripts: { path: string }[]; omitted: { path: string; reason: string }[]; complete: boolean; budgets?: DescriptiveBudgets | null };
   summary: string;
   counts: Record<DescriptiveRowStatus, number>;
@@ -450,7 +542,7 @@ export interface DescriptiveBudgets { paper: number; code: number; script: numbe
 export interface DescriptiveRequest extends InterpretationRequest { paper_budget?: number; code_budget?: number }
 export interface DescriptiveView { descriptive: DescriptiveSummary; stale: boolean; stale_reason: string | null; in_report: boolean }
 
-export type ProvenanceClass = "unmodified_author_code" | "technical_adaptation" | "code_correction" | "translated" | "reconstructed";
+export type ProvenanceClass = "unmodified_author_code" | "technical_adaptation" | "approved_change" | "translated" | "translated_with_approved_change" | "reconstructed";
 export type BlockerCode = "no_author_code" | "unsupported_language" | "missing_runtime" | "missing_dependency" | "missing_input" |
   "private_data" | "license_restricted" | "entrypoint_failed" | "inaccessible_output" | "isolation_unavailable" |
   "rds_requires_sandbox" | "unverified_extraction" | "not_computed_by_code";
@@ -639,7 +731,8 @@ export interface FigureAttestation {
 }
 export type ClaimStatus = "verified" | "verified_within_rounding" | "different_specification" | "unverifiable_blocked" | "failed_verification";
 export type ClaimCounts = Record<ClaimStatus, number>;
-export type PackageStatus = "reproduced_original" | "reproduced_with_technical_adaptations" | "reproduced_with_code_corrections" | "partial_reproduction" |
+export type PackageStatus = "reproduced_original" | "reproduced_with_technical_adaptations" | "reproduced_with_translation" | "reproduced_with_approved_changes" |
+  "reproduced_with_translation_and_approved_changes" | "partial_reproduction" |
   "blocked" | "failed_reproduction" | "inconclusive" | "stale_or_invalid";
 export interface ClaimVerdict {
   target_id: string;
@@ -663,12 +756,12 @@ export interface ClaimVerdict {
 }
 export interface PackageVerdict {
   schema_version: "1.0";
-  policy: "reprocrowd-verdict/1";
+  policy: "reprocrowd-verdict/2";
   track: "original_code";
   package_status: PackageStatus;
   reason: string;
   basis: {
-    policy: "reprocrowd-verdict/1";
+    policy: "reprocrowd-verdict/2";
     compare_policy: string;
     results_schema_sha256: string | null;
     target_set_sha256: string | null;
@@ -695,7 +788,7 @@ export interface ProvisionalClaim extends ClaimVerdict { confirmation: Confirmat
 /** provisional.json / GET …/verdict/provisional: preliminary, machine-confirmed; never certified. */
 export interface ProvisionalVerdict {
   schema_version: "1.0";
-  policy: "reprocrowd-provisional/1";
+  policy: "reprocrowd-provisional/2";
   track: "original_code";
   package_status: PackageStatus;
   reason: string;
@@ -739,6 +832,10 @@ export interface ZenodoDeposit {
   excluded: string[];
   community: string | null;
   creators: { name: string; orcid?: string | null; affiliation?: string | null }[];
+  /** Who took responsibility for publishing (set when published). identity "supplied": entered by them, not confirmed by ORCID sign-in. */
+  submitter?: { name: string; orcid: string; identity: "supplied" } | null;
+  /** The submitter's declaration for a paper from a local file, as it stood when the files were uploaded. */
+  paper_sharing?: import("./api").PaperSharing | null;
   note: string;
   created_at: string;
   published_at: string | null;

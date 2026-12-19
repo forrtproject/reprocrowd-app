@@ -87,11 +87,15 @@ api_key = ""
 [llm]
 default_profile = "fixture"
 [llm.profiles.fixture]
-argv = ["{exe}", "{path(HERE / 'fake_llm.py')}", "scenario"]
+argv = ["{exe}", "{path(HERE / 'fake_llm.py')}", "scenario", "--model", "{{model}}", "--effort", "{{effort}}"]
+model = "fake-1"
+effort = "low"
 [agent]
 default_profile = "fixture"
 [agent.profiles.fixture]
-argv = ["{exe}", "{path(HERE / 'fake_agent.py')}", "python-ok", "--tools", "{{tools}}"]
+argv = ["{exe}", "{path(HERE / 'fake_agent.py')}", "python-ok", "--model", "{{model}}", "--effort", "{{effort}}", "--tools", "{{tools}}"]
+model = "fake-agent-1"
+effort = "low"
 ''')
     old_config = os.environ.get("REPROCROWD_CONFIG")
     stages = []
@@ -205,6 +209,7 @@ argv = ["{exe}", "{path(HERE / 'fake_agent.py')}", "python-ok", "--tools", "{{to
             comparison = request("compare", "GET", p + "/comparison")
             evidence = request("evidence", "GET", p + "/evidence")
             report = request("report", "PUT", p + "/report", {"threshold": 5})
+            attempts = request("attempts", "GET", p + "/attempts")
             archive = request("archive", "PUT", p + "/archive")
             preview = request("deposit-preview", "POST", p + "/deposits:preview", {"creators": [{"name": "Fixture Author"}]})
             validation = request("validation", "GET", p + "/validation")
@@ -223,7 +228,10 @@ argv = ["{exe}", "{path(HERE / 'fake_agent.py')}", "python-ok", "--tools", "{{to
                               "hashes": hashes, "policy": comparison["policy"], "rounding_mode": comparison["rounding_mode"],
                               "summary": comparison["summary"], "rows": comparison["rows"], "settings": comparison["settings"],
                               "run": {k: run[k] for k in ("status", "exit_code")}, "stale": evidence["stale"], "results_match_run": evidence["results_match_run"],
-                              "target_evidence": evidence["targets"], "valid": validation["valid"], "deposit_metadata": preview["metadata"]}
+                              "target_evidence": evidence["targets"], "valid": validation["valid"], "deposit_metadata": preview["metadata"],
+                              # The blinded first attempt, frozen by the comparison (no times or ids in the summary).
+                              "attempts": attempts["summary"]}
+                assert attempts["summary"]["first"]["matched"] == 3 and attempts["record"]["attempts"][0]["frozen"]
                 assertions = {"all_targets_match": True, "evidence_current": True, "package_valid": True, "no_publication": True}
             else:
                 printed = sorted(str(r.get("expected_text")) for r in comparison["rows"] if r.get("type") == "number")

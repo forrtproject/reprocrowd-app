@@ -25,7 +25,7 @@ import zlib
 from pathlib import Path
 from typing import Any, Literal
 
-from . import childenv, files, gitrepo, jobs, evidence, original_code, recreation
+from . import attempts, blinding, childenv, files, gitrepo, jobs, evidence, original_code, recreation
 from .compare import check_output, compare
 from .config import settings
 from .errors import conflict
@@ -507,7 +507,8 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
         raise conflict("script_missing", "create the master script first (PUT …/script)")
     jobs.ensure_idle(pkg)
     targets = frozen_targets(pkg)
-    boundary = recreation.access(pkg)
+    # An analysis never reads the expected values: the targets, the article, the comparison and the report are hidden too.
+    boundary = blinding.masked(recreation.access(pkg), pkg)
     argv = run_argv(tpl.command)  # before anything is cleaned up or committed: a missing program changes nothing
     jid = jobs.new_id(pkg)
     pkg.path(RESULTS).unlink(missing_ok=True)
@@ -592,11 +593,14 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
                 else:
                     det = _compare_runs(run1_state["results_bytes"], run1_state["outputs"], r2_bytes, r2_outputs,
                                         elapsed, job.status == "succeeded").model_copy(update={"invalid_runs": [], "run1_output_errors": run1_errors})
-        after = gitrepo.commit(pkg, f"Run ({jid}, {job.status}, exit {job.exit_code})") if use_git else None
-        return RunResult(commit_before=before, snapshot=before_snapshot, results_sha256=evidence.digest(pkg, RESULTS),
-                         log_sha256=evidence.digest(pkg, job.stdout), command=tpl.command, log=job.stdout, results_file=exists,
-                         output_errors=errors, output_warnings=warnings, commit_after=after, runs=runs, determinism=det,
-                         isolation=final_isolation, failure_hints=hints)
+        result = RunResult(commit_before=before, snapshot=before_snapshot, results_sha256=evidence.digest(pkg, RESULTS),
+                           log_sha256=evidence.digest(pkg, job.stdout), command=tpl.command, log=job.stdout, results_file=exists,
+                           output_errors=errors, output_warnings=warnings, runs=runs, determinism=det,
+                           isolation=final_isolation, failure_hints=hints)
+        if job.status in ("succeeded", "failed", "timeout"):  # a cancelled or interrupted run is no attempt's outcome
+            attempts.record_run(pkg, job, result)
+        result.commit_after = gitrepo.commit(pkg, f"Run ({jid}, {job.status}, exit {job.exit_code})") if use_git else None
+        return result
 
     return jobs.start(pkg, jid=jid, type="run", argv=argv, exec_argv=exec_argv, stdin="", timeout_s=settings().run_timeout_s,
                       events_format="text", profile=None, request={"template": tpl.id, "command": tpl.command, "runs": runs, "code_context": boundary.backend},
@@ -778,7 +782,7 @@ def load_plan(pkg: Package) -> AnalysisPlan | None:
         return None
 
 
-def comparison(pkg: Package, st: CompareSettings) -> Comparison:
+def comparison(pkg: Package, st: CompareSettings, reveal: Literal["comparison_revealed", "report"] = "comparison_revealed") -> Comparison:
     targets = frozen_targets(pkg)
     track_a = pkg.load().reprocrowd.track == "original_code"
     if not pkg.path(RESULTS).exists():
@@ -791,6 +795,8 @@ def comparison(pkg: Package, st: CompareSettings) -> Comparison:
         layouts = original_code.table_layouts(original_code.load_spec(pkg)) if track_a else {}
     except ValueError as e:
         raise conflict("package_invalid", f"{original_code.FILE} can't be read: {e}")
+    if not track_a:
+        attempts.reveal(pkg, reveal)  # freezes the first attempt before anyone sees how it did
     plan = None if track_a else load_plan(pkg)
     result = compare(targets, raw, st, root=pkg.root, table_layouts=layouts, plan=plan, trusted_intervals=track_a)
     result.basis = ComparisonBasis(policy=CURRENT_POLICY, results_sha256=evidence.digest(pkg, RESULTS), results_schema_sha256=evidence.digest(pkg, "results_schema.json"), created_at=now())

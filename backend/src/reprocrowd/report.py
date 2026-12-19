@@ -10,16 +10,18 @@ from typing import Any
 from jinja2 import Environment, PackageLoader, StrictUndefined
 from markupsafe import Markup, escape
 
-from . import descriptive, evidence, interpretation, jobs, licensing, lint, original_code, publication_archive, repairs, verdict
+from . import attempts, descriptive, evidence, interpretation, jobs, licensing, lint, original_code, publication_archive, repairs, verdict
 from .errors import conflict
 from .figures import listing as figure_listing
 from .package import Package, atomic_write
 from .providers import model_label
+from . import vetted_models
 from .run import RESULTS, comparison, frozen_targets
 from .schemas.common import now
 from . import provenance
-from .extractions import Passages
+from .extractions import Passages, refuse_replaced_extractions
 from .extractions import get as get_extraction
+from .schemas.attempts import BLINDING_LABELS, REVISION_BASIS_LABELS
 from .schemas.comparison import STATUS_LABEL, CompareSettings, Comparison
 from .compare import declared_intervals, table_cell_counts
 from .schemas.curation import Ref
@@ -339,6 +341,18 @@ def reconcile(pkg: Package) -> None:
         log.exception("could not reconcile report.html with opt-in assessments")
 
 
+_ATTEMPTS_MARK = re.compile(r"<!--rc:attempts (\S+)-->")
+_CHANGE_LABELS = {"gained": "now matches", "lost": "stopped matching", "added": "added to the targets", "removed": "removed from the targets",
+                  "unchanged": "unchanged"}
+_RUN_LABELS = {"succeeded": "succeeded", "run_failed": "failed", "outputs_invalid": "invalid outputs", "no_run": "not run"}
+
+
+def shown_attempts(html: str) -> str | None:
+    """The attempts.json digest a report shows (None: it shows none)."""
+    m = _ATTEMPTS_MARK.search(html)
+    return None if m is None or m.group(1) == "none" else m.group(1)
+
+
 def _last_run(pkg: Package):
     return evidence.latest_run(pkg)
 
@@ -353,7 +367,8 @@ def write_report(pkg: Package, st: CompareSettings) -> dict[str, Any]:
 
 def _write_recreation(pkg: Package, st: CompareSettings) -> dict[str, Any]:
     tpl = current_template(pkg)
-    cmp = comparison(pkg, st)  # raises script_missing / results_missing
+    cmp = comparison(pkg, st, "report")  # raises script_missing / results_missing; freezes the first attempt before comparing
+    attempts.refilter(pkg)
     execution = evidence.write(pkg)
     targets = frozen_targets(pkg)
     plan = AnalysisPlan.model_validate(pkg.read_json("analysis_plan.json"))
@@ -369,7 +384,9 @@ def _write_recreation(pkg: Package, st: CompareSettings) -> dict[str, Any]:
     with pkg.edit() as m:
         _put_report(pkg, m, html)
         pkg.write_json(m, "comparison", COMPARISON, cmp, schema="comparison", meta=OtherMeta(kind="report", added_at=now()))
-    return _result(cmp, numeric, interp=interp, interp_stale=interp_stale)
+    out = _result(cmp, numeric, interp=interp, interp_stale=interp_stale)
+    out["attempts"] = attempts.summarize(pkg)
+    return out
 
 
 def _result(cmp: Comparison | None, numeric: list, *, interp: Interpretation | None = None, interp_stale: str | None = None,
@@ -550,7 +567,7 @@ def _original_context(pkg: Package, targets: list, spec, v: PackageVerdict, prov
     shown = prov if prov is not None and prov.machine_confirmed else v
     nodes = [provenance.TargetNode(t.id, t.description, c.status, verdict.STATUS_LABEL[c.status]) for t, c in zip(targets, shown.claims)]
     strict = verdict.strict_table_rows(pkg, targets, spec)
-    return nodes, {"spec": spec, "status_label": verdict.STATUS_LABEL, "package_label": verdict.PACKAGE_LABEL,
+    return nodes, {"spec": spec, "status_label": verdict.STATUS_LABEL, "package_label": verdict.PACKAGE_LABEL, "provenance_label": verdict.PROVENANCE_LABEL,
                    "strict_tables": strict, "strict_cells": table_cell_counts(list(strict.values())) if strict else None,
                    "ports": [e for e in spec.entrypoints if e.ported_from and e.port_approved_by] if spec else []}
 
@@ -572,6 +589,8 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
     work: dict[str, Any] = pkg.read_json("metadata/openalex.json") if m.get("metadata-openalex") else {}
     inventory = exported if exported is not None else m
     files = {r.path for r in inventory.resources}
+    # the copy uploaded without the inputs (publication_archive): its report says so instead of listing them
+    inputs_left_out = sum(r.path not in files for r in m.by_kind("input")) if exported is not None else 0
     # original crops (targets/figures/, see figures.py) and the reproduction's files, linked by relative path
     originals = {f["target"]: f for f in figure_listing(pkg)}
     figures = {t.id: {"original": f"targets/figures/{t.id}.png" if f"targets/figures/{t.id}.png" in files else None, "reproduced": None,
@@ -585,7 +604,7 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
 
     for kind in ("targets", "actions"):
         for run in Curation(pkg, kind).load().llm_runs:
-            llm_runs.append({"kind": kind, "id": run.id, "model": run.call.model, "model_used": run.call.model_used, "effort": run.call.effort, "profile": run.call.profile,
+            llm_runs.append({"kind": kind, "id": run.id, "model": run.call.model, "model_used": run.call.model_used, "vetting": run.call.vetting, "effort": run.call.effort, "profile": run.call.profile,
                              "entries": len(run.entries), "rejected": len(run.rejected), "disabled": run.disabled})
     docs = {}
     for r in m.by_kind("extraction"):
@@ -638,8 +657,13 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
     disclosure = repairs.disclosure(pkg, spec) if v is not None else {"patches": [], "ports": []}
     code_checks = lint.check_package(pkg)
     validation = validate_package(pkg, code_checks=code_checks)
+    attempts_file = attempts.load(pkg) if v is None else None
+    attempts_summary = attempts.summarize(pkg, attempts_file, {t.id: t.description for t in targets}) if attempts_file else None
+    first_jobs = [j for j in attempts_file.attempts[0].agent_jobs if j.status != "not_started"] if attempts_summary else []
+    attempts_blinding = next((j.blinding for j in first_jobs if j.blinding.status == attempts_file.attempts[0].blinding_status),
+                             first_jobs[-1].blinding if first_jobs else None)
     env = Environment(loader=PackageLoader("reprocrowd", "templates"), undefined=StrictUndefined, autoescape=True, trim_blocks=True, lstrip_blocks=True)
-    env.filters.update(model_label=model_label, plain_reason=plain_reason, prose=prose, id_ranges=id_ranges, status_groups=status_groups, shortdate=shortdate, shorthash=shorthash, filesize=_filesize)
+    env.filters.update(model_label=model_label, vetting_label=vetted_models.label, plain_reason=plain_reason, prose=prose, id_ranges=id_ranges, status_groups=status_groups, shortdate=shortdate, shorthash=shorthash, filesize=_filesize)
     return env.get_template("_report.html.j2").render(
         title=_report_title(m, work, docs, pkg), identifiers=m.reprocrowd.identifiers,
         authors=", ".join(a.get("author", {}).get("display_name", "") for a in work.get("authorships", [])),
@@ -653,7 +677,9 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         interp_labels=_INTERP_LABELS, desc_labels=_DESC_LABELS, desc_dims=DIMENSION_ORDER,
         css=Markup((Path(__file__).parent / "templates" / "_report.css").read_text(encoding="utf-8")), passage_list=passage_list,
         passage_anchors={f"{d['extraction']}:{d['id']}" for d in passage_list}, paper_export=paper, inventory=_inventory(inventory), checked_claims=checked, figure_claims=figure_claims,
-        blocked_groups=sorted(blocked_groups.items(), key=lambda kv: -len(kv[1])), disclosure=disclosure, **context)
+        blocked_groups=sorted(blocked_groups.items(), key=lambda kv: -len(kv[1])), disclosure=disclosure, inputs_left_out=inputs_left_out,
+        attempts=attempts_summary, attempts_file=attempts_file, attempts_blinding=attempts_blinding, attempts_sha=evidence.digest(pkg, attempts.FILE),
+        blinding_labels=BLINDING_LABELS, basis_labels=REVISION_BASIS_LABELS, change_labels=_CHANGE_LABELS, run_labels=_RUN_LABELS, **context)
 
 
 def _inventory(m) -> list[dict[str, Any]]:
@@ -708,6 +734,8 @@ def write_archive(pkg: Package) -> ArchiveInfo:
         if not report.valid:
             raise conflict("package_invalid", "the package doesn't validate; fix it before archiving",
                            {"errors": [e.model_dump(exclude_none=True) for e in report.errors][:50]})
+        refuse_replaced_extractions(pkg)
+        patch = repairs.patch_record(pkg) if v is not None else None  # before anything is written: refused if it can't be replayed
         with pkg.edit() as m:  # inputs.json: the input list in the package database's format
             entries = [InputEntry(path=r.path, role=r.reprocrowd.role, note=r.reprocrowd.note, used=r.reprocrowd.used,
                                   archive=m.get(r.reprocrowd.archive).path if r.reprocrowd.archive and m.get(r.reprocrowd.archive) else None)
@@ -725,7 +753,7 @@ def write_archive(pkg: Package) -> ArchiveInfo:
         else:
             plan = AnalysisPlan.model_validate(pkg.read_json("analysis_plan.json"))
         return publication_archive.build(pkg, m, targets, plan,
-                                         lambda paper, exported: render_html(pkg, paper=paper, exported=exported))
+                                         lambda paper, exported: render_html(pkg, paper=paper, exported=exported), patch=patch)
 
 
 def require_archive_matches(pkg: Package) -> Path:
@@ -797,6 +825,8 @@ def recorded_comparison(pkg: Package) -> Comparison:
             raise conflict("report_stale", "scripts or inputs changed since the report; regenerate the report and archive")
     if saved.basis is None:
         raise conflict("report_stale", "this report predates recorded comparisons; regenerate the report and archive")
+    if pkg.load().reprocrowd.track != "original_code" and pkg.path(REPORT).is_file() and shown_attempts(pkg.path(REPORT).read_text(encoding="utf-8")) != evidence.digest(pkg, attempts.FILE):
+        raise conflict("report_stale", "the record of attempts changed since the report; regenerate the report and archive")
     if (saved.basis.results_sha256 != evidence.digest(pkg, RESULTS) or
             saved.basis.results_schema_sha256 != evidence.digest(pkg, "results_schema.json")):
         raise conflict("report_stale", "results or targets changed; regenerate the report and archive")

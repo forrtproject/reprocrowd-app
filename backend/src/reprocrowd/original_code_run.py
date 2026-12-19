@@ -49,6 +49,7 @@ class Repeat:
 @dataclass
 class Attempt:
     snapshot: dict[str, str] | None = None
+    staged_sha256: dict[str, str] = field(default_factory=dict)  # what the first repeat staged, by workspace path
     commit_before: str | None = None
     environment: dict[str, Any] | None = None
     preserved: dict[str, dict[str, str]] = field(default_factory=dict)
@@ -341,10 +342,12 @@ def _provenance(record: EntrypointRunRecord, ep: EntrypointSpec, prior: dict[str
     for dependency in deps:
         ids.update(dependency.applied_patch_ids)
     record.applied_patch_ids = sorted(ids)
-    if ep.ported_from is not None or any(d.provenance == "translated" for d in deps):
-        record.provenance = "translated"
-    elif any(patches[p].output_changing for p in ids):
-        record.provenance = "code_correction"
+    translated = ep.ported_from is not None or any(d.provenance in ("translated", "translated_with_approved_change") for d in deps)
+    changed = any(patches[p].output_changing for p in ids)
+    if translated:  # both facts are kept: a translation that also rests on an approved change says so
+        record.provenance = "translated_with_approved_change" if changed else "translated"
+    elif changed:
+        record.provenance = "approved_change"
     else:
         record.provenance = "technical_adaptation" if ids else "unmodified_author_code"
 
@@ -452,6 +455,7 @@ def _run_repeat(
     sentinels = scratch / "sentinels"
     sentinels.mkdir()
     initial = _stage(pkg, workspace, staged, expected, patched, ctx)
+    attempt.staged_sha256 = attempt.staged_sha256 or dict(initial)
     staged_hashes = set(initial.values())
     baseline = initial
 
@@ -695,6 +699,7 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool) -> Job:
                     "job_id": jid, "status": job.status, "exit_code": job.exit_code, "snapshot": attempt.snapshot,
                     "isolation": isolation.model_dump(mode="json", exclude_none=True) if isolation else None,
                     "environment_snapshot": attempt.environment, "quarantined_preexisting": quarantined, "applied_patches": applied,
+                    "staged_sha256": attempt.staged_sha256,
                     "runs": [{"run": r.number, "entrypoints": [ep.model_dump(mode="json", exclude_none=True)
                                                                for ep in r.entrypoints.values()],
                               "extractions": r.extractions, "extraction_file": f"jobs/{jid}/extraction_run{r.number}.json",
@@ -707,7 +712,7 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool) -> Job:
                              log=job.stdout, log_sha256=evidence.digest(pkg, job.stdout), runs=runs, isolation=isolation,
                              attempt_file=attempt_file, extraction_file=extraction_file, claim_determinism=det,
                              entrypoints=list(latest.entrypoints.values()), quarantined_preexisting=quarantined,
-                             applied_patches=applied, environment_snapshot=attempt.environment,
+                             applied_patches=applied, staged_sha256=attempt.staged_sha256, environment_snapshot=attempt.environment,
                              output_errors=output_errors, output_warnings=output_warnings)
 
         return jobs.start_custom(pkg, jid=jid, type="run", argv=[], stdin="", timeout_s=cfg.run_timeout_s, events_format="text",

@@ -293,8 +293,10 @@
               "enum": [
                 "unmodified_author_code",
                 "technical_adaptation",
-                "code_correction",
-                "translated"
+                "approved_change",
+                "translated",
+                "translated_with_approved_change",
+                "code_correction"
               ],
               "type": "string"
             },
@@ -303,6 +305,7 @@
             }
           ],
           "default": null,
+          "description": "the entrypoint's provenance, ProvenanceClass of the verdict; code_correction: approved_change, as runs recorded it before reprocrowd-verdict/2",
           "title": "Provenance"
         },
         "applied_patch_ids": {

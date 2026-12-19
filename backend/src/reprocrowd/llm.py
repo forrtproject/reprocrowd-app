@@ -23,9 +23,9 @@ from string import Template
 from threading import Event
 from typing import Any
 
-from . import providers, sandbox, recreation
+from . import providers, sandbox, recreation, vetted_models
 from . import childenv
-from .config import ISOLATION_ENV, LlmProfile, expand_argv, isolate_argv, settings
+from .config import ISOLATION_ENV, LlmProfile, expand_argv, isolate_argv, resolve_effort, resolve_model, settings
 from .errors import ApiError
 from .package import Package, atomic_write, dump_json
 from .schemas import json_schema
@@ -41,10 +41,9 @@ def profile(name: str | None) -> tuple[str, LlmProfile]:
     return name, p
 
 
-def build_argv(p: LlmProfile, read_files: bool, model: str | None = None) -> list[str]:
-    """Substitute {model}/{effort}; an empty value drops the placeholder argument and the flag before it.
-    ``model`` overrides the profile's model (e.g. a model chosen from the CLI's available ones)."""
-    return expand_argv(p.argv, {"model": model if model is not None else p.model, "effort": p.effort}) + (p.read_files_argv if read_files else [])
+def build_argv(p: LlmProfile, read_files: bool, model: str, effort: str) -> list[str]:
+    """Substitute {model} and {effort}, already resolved (config.resolve_model, config.resolve_effort)."""
+    return expand_argv(p.argv, {"model": model, "effort": effort}) + (p.read_files_argv if read_files else [])
 
 
 def resolve_argv(argv: list[str]) -> list[str]:
@@ -85,9 +84,10 @@ def render(template: str, values: dict[str, str], required: tuple[str, ...] = ()
 def command(profile_name: str | None, *, read_files: bool = False, schema: str | None = None, model: str | None = None) -> tuple[str, LlmProfile, list[str], str | None]:
     """The profile's name, the profile, the exact command line, and the output schema if the CLI gets one.
     ``schema``: name of the output's JSON Schema; passed to the CLI if the profile supports structured output.
-    ``model`` overrides the profile's model (a model chosen from the CLI's available ones)."""
+    ``model`` overrides the profile's model (a model chosen from the CLI's available ones); a run without either is
+    refused (config.resolve_model), and so is a profile without an effort level (config.resolve_effort)."""
     name, p = profile(profile_name)
-    argv = build_argv(p, read_files, model)
+    argv = build_argv(p, read_files, resolve_model(name, p, model), resolve_effort(name, p))
     structured = schema if schema and p.json_schema_argv else None
     if structured:
         argv += expand_argv(p.json_schema_argv, {"schema": cli_schema(structured)})
@@ -131,8 +131,9 @@ def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, templ
         schema: str | None = None, model: str | None = None, cwd: Path | None = None, cancel: Event | None = None) -> LlmCall:
     """``cwd``: where the CLI starts; default the package folder."""
     name, p, argv, structured = command(profile_name, read_files=read_files, schema=schema, model=model)
-    requested_model = model if model is not None else p.model
+    requested_model = resolve_model(name, p, model)
     boundary = recreation.access(pkg)
+    boundary.require_login(argv)
     call_id, folder = _new_call_folder(pkg, task)
     (folder / "prompt.txt").write_text(prompt, encoding="utf-8")
     started, t0 = now(), time.monotonic()
@@ -140,8 +141,9 @@ def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, templ
     def record(out: str, err: str, code: int | None) -> LlmCall:
         (folder / "stdout.txt").write_text(out, encoding="utf-8")
         (folder / "stderr.txt").write_text(err, encoding="utf-8")
-        call = LlmCall(id=call_id, task=task, profile=name, argv=argv, model=requested_model,
-                       model_used=providers.model_used(out, p.output, requested_model), effort=p.effort, template=template,
+        used = providers.model_used(out, p.output, requested_model)
+        call = LlmCall(id=call_id, task=task, profile=name, argv=argv, model=requested_model, model_used=used,
+                       effort=resolve_effort(name, p), vetting=vetted_models.check(requested_model, used), template=template,
                        instructions=instructions, prompt=prompt, output=out, output_format=p.output, output_schema=structured, started_at=started,
                        duration_ms=int((time.monotonic() - t0) * 1000), exit_code=code)
         atomic_write(folder / "call.json", dump_json(call))
@@ -159,7 +161,7 @@ def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, templ
     if managed_windows:
         sandbox.assign_to_job_object(proc)
     try:
-        out, err = _communicate(proc, prompt, p.timeout_s, cancel)
+        out, err = _communicate(proc, providers.stdin(prompt, p.output), p.timeout_s, cancel)
     except (subprocess.TimeoutExpired, _CallCancelled) as e:
         # An automated Windows call may be a command shim with descendants holding the output pipes.
         try:

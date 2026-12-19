@@ -2,6 +2,7 @@
 edited since the report and archive were made."""
 import json
 import zipfile
+from datetime import timedelta
 
 import httpx
 import pytest
@@ -62,7 +63,8 @@ def test_an_edited_comparison_is_not_published_track_b(client, pkg, gh, what):  
     accepted(client, P)
 
 
-def test_an_existing_draft_is_not_published_after_an_edit(client, pkg):
+def test_an_existing_draft_is_not_published_after_an_edit(client, pkg, monkeypatch):
+    from reprocrowd import publication_archive
     from reprocrowd.package import Registry
 
     P = f"/v1/packages/{pkg}"
@@ -77,6 +79,10 @@ def test_an_existing_draft_is_not_published_after_an_edit(client, pkg):
         problem(client.post(f"{P}/deposits/{d.json()['id']}:publish", json={"zenodo_token": "t"}), 409, "report_stale")
         assert not z["publish"].called
         # regenerating the report and the ZIP is the way out: the old draft holds another ZIP, a new deposit is accepted
+        # The report recomputes comparison.json, undoing the edit, so only the export time tells the two ZIPs apart. It
+        # has one-second resolution: a clock a minute ahead keeps a fast run from rebuilding the draft's ZIP byte for byte.
+        later = publication_archive.now() + timedelta(minutes=1)
+        monkeypatch.setattr(publication_archive, "now", lambda: later)
         assert client.put(P + "/report", json={}).status_code in (200, 201)
         assert client.put(P + "/archive").status_code in (200, 201)
         problem(client.post(f"{P}/deposits/{d.json()['id']}:publish", json={"zenodo_token": "t"}), 409, "archive_stale")

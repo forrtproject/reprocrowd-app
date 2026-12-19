@@ -426,11 +426,11 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await win.click("#update-banner [data-upd=dismiss]");
   assert.ok(await win.locator("#update-banner").isHidden(), "Later hides the update banner");
 
-  step("new from file: a local Markdown paper is parsed, and can't be deposited on Zenodo");
+  step("new from file: a local Markdown paper is parsed, and needs a declaration before it is published");
   const paperMd = path.join(userData, "local-paper.md");
   fs.writeFileSync(paperMd, "# A Local Manuscript\n\n## Methods\n\nWe ran a t-test on 40 participants. Data are at https://osf.io/abcde/.\n\n## Results\n\nThe effect was 2.31.\n");
   await win.click("#file-btn");
-  assert.match(await win.locator(".dlg-new").innerText(), /can't be deposited on Zenodo/);
+  assert.match(await win.locator(".dlg-new").innerText(), /declare that you may share its results/);
   await win.fill(".dlg-new [name=file]", paperMd);
   await win.fill(".dlg-new [name=folder]", path.join(packagesRoot, "local-paper"));
   await Promise.all([win.waitForEvent("load"), win.click("#nf-create:not([disabled])")]);
@@ -440,13 +440,14 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   assert.deepEqual((await P(`/extractions/${local}`)).data.sections.map((s) => s.title), ["Methods", "Results"]);
   await win.locator("#route button").nth(6).click();
   await win.waitForSelector("#rp-report");
-  // both the Zenodo and the GitHub pilot card refuse a paper from a local file
+  // both the Zenodo and the GitHub pilot card wait for the declaration for a paper from a local file
   const checklists = await win.locator(".checklist").allInnerTexts();
   assert.equal(checklists.length, 2, "the Zenodo and the GitHub pilot checklists");
-  for (const t of checklists) assert.match(t, /comes from a file on your computer/);
+  for (const t of checklists) assert.match(t, /Your declaration for the paper file/);
+  assert.match(await win.locator(".submit-card", { hasText: "Paper source" }).innerText(), /permission to share this reproduction's results/);
   assert.equal(await win.locator("#rp-deposit:not([disabled]), #rp-pilot:not([disabled])").count(), 0);
-  await assert.rejects(call("depositPreview", { note: "" }), /local_paper_text/);
-  await shot("09-local-file-not-deposited");
+  await assert.rejects(call("depositPreview", { note: "" }), /paper_sharing_undeclared/);
+  await shot("09-local-file-needs-declaration");
 
   step("library: sort and filter");
   await Promise.all([win.waitForEvent("load"), win.click("#library-btn")]);

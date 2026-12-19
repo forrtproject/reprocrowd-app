@@ -15,8 +15,25 @@ from typing import Any, Iterable, Iterator
 
 from .config import AgentProfile, LlmProfile
 
-PROTOCOLS = {"llm": ("text", "claude-json", "opencode-json", "codex-json"),
-             "agent": ("claude-stream-json", "opencode-json", "codex-json", "text")}
+PROTOCOLS = {"llm": ("text", "claude-json", "opencode-json", "codex-json", "agy-stream-json"),
+             "agent": ("claude-stream-json", "opencode-json", "codex-json", "agy-stream-json", "text")}
+
+
+def stdin(prompt: str, protocol: str) -> str:
+    """What the CLI is sent on stdin. Most take the prompt as it is; Antigravity's agy reads stdin only as stream-json
+    messages (--input-format stream-json), so the prompt becomes one user message."""
+    if protocol == "agy-stream-json":
+        return json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
+    return prompt
+
+
+def _agy_result(out: "str | Iterable[str]") -> dict | None:
+    """Antigravity's final ``result`` event (the last one, if there are several)."""
+    found = None
+    for ev in _events(out):
+        if ev.get("event") == "result" and isinstance(ev.get("result"), dict):
+            found = ev["result"]
+    return found
 
 
 def exec_restriction(profile: AgentProfile, tools: list[str] | None = None) -> str:
@@ -86,6 +103,12 @@ def answer(out: str, protocol: str) -> str | dict | list:
         messages = [it["text"] for ev in _events(out) if ev.get("type") == "item.completed"
                     and isinstance(it := ev.get("item"), dict) and it.get("type") == "agent_message" and isinstance(it.get("text"), str)]
         return messages[-1] if messages else ""
+    if protocol == "agy-stream-json":
+        # The result event: the schema-checked object when --json-schema was given, else the response text.
+        res = _agy_result(out) or {}
+        if isinstance(res.get("structured_output"), (dict, list)):
+            return res["structured_output"]
+        return str(res.get("response") or "")
     return out
 
 
@@ -93,7 +116,8 @@ def answer(out: str, protocol: str) -> str | dict | list:
 # answers and turn status, never tool calls or their outputs, which can hold any file the agent read.
 _KEPT = {"opencode-json": lambda ev: ev.get("type") in ("text", "step_finish", "error", "session_error"),
          "codex-json": lambda ev: ev.get("type") in ("turn.completed", "turn.failed")
-         or (ev.get("type") == "item.completed" and isinstance(ev.get("item"), dict) and ev["item"].get("type") == "agent_message")}
+         or (ev.get("type") == "item.completed" and isinstance(ev.get("item"), dict) and ev["item"].get("type") == "agent_message"),
+         "agy-stream-json": lambda ev: ev.get("event") == "result"}
 
 
 def recorded_output(out: str, protocol: str) -> str:
@@ -113,6 +137,12 @@ def _message(part: Any, fallback: str) -> str:
 
 def model_used(out: str | Iterable[str], protocol: str, requested: str = "") -> str | None:
     """Identify the Claude session or primary response model. Never substitute the request for missing output."""
+    if protocol == "agy-stream-json":
+        for ev in _events(out):
+            if ev.get("event") == "init" and isinstance(ev.get("init"), dict):
+                name = ev["init"].get("model")
+                return (name.strip() or None) if isinstance(name, str) else None
+        return None
     if protocol == "claude-stream-json":
         for ev in _events(out):
             if ev.get("type") == "system" and ev.get("subtype") == "init":
@@ -162,6 +192,13 @@ def terminal_error(out: "str | Iterable[str]", protocol: str) -> str | None:
             return "no result envelope in the output"
         if env.get("is_error") or env.get("subtype") not in (None, "success"):
             return str(env.get("result") or env.get("subtype"))[:1000]
+        return None
+    if protocol == "agy-stream-json":
+        # A failed tool step is recoverable (the agent goes on); the run fails when the result event says so. Output
+        # without a result event is opaque, as for the other streams: extraction then finds no answer.
+        res = _agy_result(out)
+        if res is not None and res.get("status") != "SUCCESS":
+            return _message(res.get("error") or res.get("finished_reason"), str(res.get("status") or "error"))
         return None
     events = _events(out)
     if protocol == "claude-stream-json":

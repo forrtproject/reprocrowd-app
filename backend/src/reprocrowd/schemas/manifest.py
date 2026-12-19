@@ -172,6 +172,16 @@ class Resource(Model):
         return v
 
 
+class ArchiveCopy(Model):
+    """A copy of the ZIP that leaves a group of files out, made with it: its own file list, licences and report."""
+
+    path: str = Field(description="package-relative, under archive/ (not itself a resource)")
+    bytes: int
+    sha256: str
+    manifest_sha256: str = Field(description="hash of the datapackage.json inside the copy")
+    files: int
+
+
 class ArchiveInfo(Model):
     """The last ZIP of the package (PUT …/archive)."""
 
@@ -202,6 +212,8 @@ class ArchiveInfo(Model):
     paper_access: Literal["open", "closed"] | None = Field(default=None, description="null for older archives that must be recreated")
     pdf_status: Literal["annotated", "no_licensed_pdf", "pdf_unavailable"] | None = None
     annotated_passages: int | None = Field(default=None, ge=0)
+    without_inputs: ArchiveCopy | None = Field(default=None, description="the copy uploaded when the inputs are left out (none if the "
+                                                                          "package has no inputs, or the ZIP predates such copies)")
 
     @model_validator(mode="after")
     def _paper_access_status(self):
@@ -236,8 +248,30 @@ class Submission(Model):
 
 class ZenodoCreator(Model):
     name: str = Field(min_length=1, description='"Family, Given"')
-    orcid: str | None = Field(default=None, pattern=r"^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$")
+    orcid: str | None = Field(default=None, pattern=r"^[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]$",
+                              description="checked for its form here; publishing also checks the check digit of the responsible submitter's")
     affiliation: str | None = None
+
+    @field_validator("orcid", mode="before")
+    @classmethod
+    def _orcid_form(cls, v):
+        """The iD in its canonical form from its orcid.org URL, without hyphens or with a lower-case x; the check digit is
+        checked when the record is published."""
+        if not isinstance(v, str):
+            return v
+        s = re.sub(r"^https?://(www\.)?(sandbox\.)?orcid\.org/", "", v.strip(), flags=re.I).upper()
+        m = re.fullmatch(r"([0-9]{4})-?([0-9]{4})-?([0-9]{4})-?([0-9]{3}[0-9X])", s)
+        return "-".join(m.groups()) if m else (v.strip() or None)
+
+
+class Submitter(Model):
+    """The person who takes responsibility for publishing the record: the first creator. Responsibility for the
+    submission, not a review: it doesn't mark any output, mapping or figure as checked by a person."""
+
+    name: str = Field(min_length=1)
+    orcid: str = Field(pattern=r"^[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]$", description="checksum verified")
+    identity: Literal["supplied"] = Field(default="supplied", description="supplied: the submitter entered the ORCID iD; no ORCID "
+                                          "sign-in confirmed that it is theirs (ReproCrowd has no ORCID sign-in, which needs a registered ORCID client)")
 
 
 class ZenodoDeposit(Model):
@@ -260,6 +294,10 @@ class ZenodoDeposit(Model):
     excluded: list[str] = Field(default_factory=list, description="the resources that were left out")
     community: str | None = None
     creators: list[ZenodoCreator]
+    submitter: Submitter | None = Field(default=None, description="who took responsibility for publishing the record; set when it is "
+                                        "published (null: a draft, or a record published before this was recorded)")
+    paper_sharing: PaperSharing | None = Field(default=None, description="the declaration for a paper from a local file that the draft "
+                                               "describes; publishing refuses the draft if the declaration has changed since")
     note: str = ""
     created_at: datetime
     published_at: datetime | None = None
@@ -305,6 +343,66 @@ class GithubPilot(Model):
     checked_at: datetime | None = Field(default=None, description="when the pilots repository was last asked about this run")
 
 
+class DoiCheck(Model):
+    """How the paper file a reproduction was made from compares with its DOI's OpenAlex record (#76): the DOI the file
+    names, the title and the authors' family names in its opening text. A check, not proof: the submitter confirms."""
+
+    status: Literal["match", "uncertain", "mismatch", "unavailable"] = Field(
+        description="match: the file names the DOI, or shows the title and an author and no other DOI; mismatch: it names another DOI "
+                    "and not this one (perhaps another version, such as a preprint), or shows neither the title nor any author; uncertain: in between; unavailable: the file's text couldn't be read")
+    doi: str
+    doi_in_file: Literal["same", "other", "none"] = Field(description="the DOI in the file's metadata or opening text")
+    other_doi: str | None = None
+    title_found: bool
+    authors_found: int = Field(ge=0)
+    authors_checked: int = Field(ge=0, description="family names of up to the first ten authors")
+    fulltexts: list[str] = Field(description="the local full texts checked: those marked as the article (document_role); else "
+                                             "those with no role; else all of them")
+
+
+class PaperSource(Model):
+    """A paper that has no DOI, as the submitter identified and confirmed it. No DOI is made up for it."""
+
+    title: str = Field(min_length=1, max_length=1000)
+    authors: list[str] = Field(default_factory=list, max_length=200)
+    year: int | None = Field(default=None, ge=1000, le=9999)
+    venue: str | None = Field(default=None, max_length=500)
+    url: str | None = Field(default=None, pattern=r"^https?://\S+$", max_length=2000, description="where the paper is available")
+    version: str = Field(min_length=1, max_length=200, description="which version the file is, in the submitter's words "
+                                                                   "(e.g. version of record, accepted manuscript)")
+
+
+class PaperSharing(Model):
+    """The submitter's declaration for a reproduction made from their own copy of the paper (a local file, #131): they
+    have permission to share its results. It covers the results only: the paper file is never uploaded, and the inputs
+    follow their own licences. Bound to the full texts and the DOI it was made for; a change makes it out of date."""
+
+    results_permission: Literal[True] = Field(description="the submitter declared permission to share the reproduction's results")
+    fulltexts: dict[str, Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]] = Field(
+        min_length=1, description="local full text name → its hash when declared")
+    doi: str | None = Field(default=None, description="the DOI the file was checked against; null: identified by source instead")
+    check: DoiCheck | None = Field(default=None, description="the DOI check at the time of the declaration")
+    mismatch_confirmed: bool = Field(default=False, description="the submitter confirmed the file is the DOI's paper although the check "
+                                                                "found a mismatch")
+    source: PaperSource | None = None
+    version: str | None = Field(default=None, min_length=1, max_length=200,
+                                description="with a DOI: which version of the paper the file is, in the submitter's words (e.g. accepted "
+                                            "manuscript); without one it is part of ``source``")
+    declared_at: datetime
+
+    @model_validator(mode="after")
+    def _identified(self):
+        if (self.doi is None) == (self.source is None):
+            raise ValueError("a declaration names either the DOI or the paper's source")
+        if (self.doi is not None) != (self.version is not None):
+            raise ValueError("a declaration for a DOI names the file's version; one by source names it in the source")
+        if self.doi is not None and (self.check is None or self.check.doi != self.doi):
+            raise ValueError("a declaration for a DOI records the file's check against that DOI")
+        if self.check is not None and self.check.status == "mismatch" and not self.mismatch_confirmed:
+            raise ValueError("a declaration despite a mismatch records the submitter's confirmation")
+        return self
+
+
 class PackageMeta(Model):
     track: Literal["recreation", "original_code"] | None = Field(default=None, description="None: older package with unspecified workflow; recreation is not certified blinding")
     version: Literal["1.0"] = "1.0"
@@ -322,6 +420,8 @@ class PackageMeta(Model):
     reproduction_id: str | None = Field(default=None, pattern=r"^repro-[0-9a-f]{10}$",
                                         description="identity of this reproduction on pilot destinations (one GitHub issue); set on the first pilot submission")
     pilots: list[GithubPilot] = Field(default_factory=list, description="GitHub pilot submissions, one per run key")
+    paper_sharing: PaperSharing | None = Field(default=None, description="for a paper from a local file: the submitter's declaration "
+                                               "that its results may be shared (needed to publish)")
 
 
 class Manifest(Model):

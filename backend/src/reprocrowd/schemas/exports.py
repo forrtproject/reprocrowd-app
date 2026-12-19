@@ -65,14 +65,14 @@ class OutputResult(Model):
     id: str = Field(description="target id")
     value: OutputValue = Field(default=None, description="number/categorical targets; unrounded")
     table: list[list[OutputValue]] | None = Field(default=None, description="table targets; same layout as expected")
-    unit: Literal["%", "proportion"] | None = Field(default=None, description="number targets reported in %: the scale of value")
+    unit: Literal["%", "proportion"] | None = Field(default=None, description="scalar number targets reported in %: the scale of value. Table cells are compared as written, without unit scaling")
     interval: tuple[str, str] | None = Field(
         default=None, description="number targets: [low, high], decimal strings, when the value is known only to its printed precision (a "
         "value printed to a console, or derived from rounded values): the true value lies in this closed range. If only part of the "
         "range matches, an equality or approximation agrees when the range contains the paper's printed value and differs "
         "if the ranges only touch at a rounding tie. Other partial overlaps are inconclusive at the printed precision. "
         "Set only by the app for Track A's console and derived values: results a recreation script writes must omit it (an output "
-        "error, and the value is compared as written). See reprocrowd-compare/8 for the separate exploratory tolerance.")
+        "error, and the value is compared as written). The comparison policy in docs/contracts.md describes the separate exploratory tolerance.")
     file: str | None = Field(default=None, description="figure targets: package-relative image path")
     step: str | None = Field(default=None, description="plan step that produced it")
     note: str | None = None
@@ -108,9 +108,29 @@ class InputEntry(Model):
 
 
 class InputsList(Model):
-    """inputs.json: the input files (also in datapackage.json), in the package database's format."""
+    """inputs.json: the input files (also in datapackage.json), in the package database's format. A copy that leaves the
+    inputs out lists none: excluded-files.json identifies them."""
 
     inputs: list[InputEntry]
+
+
+class ExcludedFile(Model):
+    name: str
+    path: str
+    kind: str
+    group: str = Field(description="the group of files it was left out with (inputs)")
+    bytes: int = Field(ge=0)
+    hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    origin: dict | None = Field(default=None, description="where the file came from, as the package records it")
+
+
+class ExcludedFiles(Model):
+    """excluded-files.json: in a copy of the ZIP that leaves files out, the files of the package it doesn't hold. Their contents
+    and notes are not in the copy; their paths and hashes still appear where the reproduction describes how it was made
+    (evidence/execution.json, original_code.json, repairs/patch.json, report.html)."""
+
+    note: str
+    files: list[ExcludedFile]
 
 
 class LicenseEntry(Model):

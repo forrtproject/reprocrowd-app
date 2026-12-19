@@ -157,17 +157,18 @@ def test_ported_run_disclosure_report_and_archive(confined, pkg_a, tmp_path):
     assert job["result"]["snapshot"]["ports/model.py"] == digest(pkg_a, "ports/model.py")
     v = verdict_of(confined, url)
     assert (v["package_status"], claim(v)["status"], claim(v)["provenance"], v["provenance_counts"]) == (
-        "reproduced_with_code_corrections", "verified", "translated", {"translated": 1})
+        "reproduced_with_translation", "verified", "translated", {"translated": 1})
     assert input_bytes(pkg_a) == before
 
     notes = pkg_a.path("REPRODUCTION-NOTES.txt").read_text()
     for text in ("E01", "inputs/proj/model.do " + digest(pkg_a, "inputs/proj/model.do"), "ports/model.py " + digest(pkg_a, "ports/model.py"), "Stata is unavailable", "approved by: LW, 20"):
         assert text in notes, text
     assert "[code omitted]" in notes and not any(line in notes for line in STATA.splitlines())
-    assert report(confined, url)["package_status"] == "reproduced_with_code_corrections"
+    assert report(confined, url)["package_status"] == "reproduced_with_translation"
     html = pkg_a.path("report.html").read_text()
-    for text in ("Reproduced (code corrections or translations)", "Translated scripts", "translated from", "ports/model.py"):
-        assert text in html
+    for text in ("Reproduced (approved translation of the authors&#39; code)", "Translated scripts", "translated from", "ports/model.py", "provenance: approved translation"):
+        assert text in html, text
+    assert "correction" not in html.lower()
     r = confined.put(url + "/archive")
     assert r.status_code == 201, r.text
     names = set(zipfile.ZipFile(pkg_a.path(r.json()["path"])).namelist())
@@ -177,7 +178,7 @@ def test_ported_run_disclosure_report_and_archive(confined, pkg_a, tmp_path):
     assert confined.get(url + "/validation").json()["valid"]
     from reprocrowd.pilot_copy import _from_zip
     s, code = _from_zip(pkg_a.path(r.json()["path"]).read_bytes())
-    assert s["verdict"]["package_status"] == "reproduced_with_code_corrections" and code == "MIT"
+    assert s["verdict"]["package_status"] == "reproduced_with_translation" and code == "MIT"
 
 
 def test_a_wrong_port_fails(confined, pkg_a, tmp_path):
@@ -188,8 +189,8 @@ def test_a_wrong_port_fails(confined, pkg_a, tmp_path):
     assert (v["package_status"], claim(v)["status"], claim(v)["provenance"]) == ("failed_reproduction", "failed_verification", "translated")
 
 
-def test_provenance_goes_downstream_with_precedence(confined, pkg_a, tmp_path):
-    """E03 depends on the translation and is patched: ported comes first. E01 ran before it."""
+def test_provenance_goes_downstream_and_keeps_both_facts(confined, pkg_a, tmp_path):
+    """E03 depends on the translation and has an approved change: it keeps both facts, and so does the package. E01 ran before it."""
     tree = {"b.py": "x = 1\n" + writes(two__csv="n\n42\n"), "c.py": writes(three__csv="n\n42\n")}
     url, names = package(confined, pkg_a, tmp_path, tree=tree, targets=[target(42)] * 3, entrypoints=[
         ported(id="E02", depends_on=["E01"]), py("inputs/proj/c.py"), py("inputs/proj/b.py", id="E03", depends_on=["E02"])],
@@ -197,9 +198,29 @@ def test_provenance_goes_downstream_with_precedence(confined, pkg_a, tmp_path):
     approve(confined, url, propose((confined, url + "/repairs", names, pkg_a), "b.py", (1, "x = 2"), category="bugfix"))
     assert approve_port(confined, pkg_a, url, "E02").status_code == 200
     result = run_job(confined, pkg_a, url, runs=2)["result"]
-    assert [(r["id"], r["provenance"]) for r in result["entrypoints"]] == [("E01", "unmodified_author_code"), ("E02", "translated"), ("E03", "translated")]
+    assert [(r["id"], r["provenance"]) for r in result["entrypoints"]] == [
+        ("E01", "unmodified_author_code"), ("E02", "translated"), ("E03", "translated_with_approved_change")]
     v = verdict_of(confined, url)
-    assert v["package_status"] == "reproduced_with_code_corrections" and v["provenance_counts"] == {"unmodified_author_code": 1, "translated": 2}
+    assert v["package_status"] == "reproduced_with_translation_and_approved_changes"
+    assert v["provenance_counts"] == {"unmodified_author_code": 1, "translated": 1, "translated_with_approved_change": 1}
+    report(confined, url)
+    html = pkg_a.path("report.html").read_text()
+    assert "Reproduced (approved translation, and approved changes that may affect results)" in html and "correction" not in html.lower()
+    # a run recorded before reprocrowd-verdict/2 let the translation hide the change: the verdict still finds it in the applied patches
+    def as_before(x):
+        if isinstance(x, dict):
+            return {k: "translated" if k == "provenance" and v == "translated_with_approved_change" else as_before(v) for k, v in x.items()}
+        return [as_before(v) for v in x] if isinstance(x, list) else x
+
+    jid = evidence.latest_run(pkg_a).id
+    for path in [pkg_a.path(f"jobs/{jid}.json"), *pkg_a.path(f"jobs/{jid}").glob("*.json")]:
+        path.write_text(json.dumps(as_before(json.loads(path.read_text()))))
+    assert "translated_with_approved_change" not in pkg_a.path(f"jobs/{jid}.json").read_text()
+    old = verdict_of(confined, url)
+    assert (old["package_status"], old["provenance_counts"]) == (v["package_status"], v["provenance_counts"]), old["reason"]
+    ev = confined.get(url + "/evidence").json()  # the published evidence names it as the verdict does
+    assert [e["provenance"] for e in ev["entrypoints"]] == ["unmodified_author_code", "translated", "translated_with_approved_change"]
+    assert [t["provenance"] for t in ev["targets"]] == ["translated", "translated_with_approved_change", "unmodified_author_code"]
 
 
 def test_all_enabled_by_default_order_taints_later_steps(confined, pkg_a, tmp_path):
@@ -218,7 +239,7 @@ def ran(confined, pkg_a, tmp_path):
     url, _ = package(confined, pkg_a, tmp_path)
     assert approve_port(confined, pkg_a, url).status_code == 200
     run_job(confined, pkg_a, url, runs=2)
-    assert verdict_of(confined, url)["package_status"] == "reproduced_with_code_corrections"
+    assert verdict_of(confined, url)["package_status"] == "reproduced_with_translation"
     return confined, pkg_a, url
 
 
@@ -239,7 +260,19 @@ def test_a_draft_beside_it_changes_nothing(ran):
     client, pkg, url = ran
     write_port(pkg, "print(1)\n", "draft.py")
     files.sync(pkg)
-    assert verdict_of(client, url)["package_status"] == "reproduced_with_code_corrections"
+    assert verdict_of(client, url)["package_status"] == "reproduced_with_translation"
+
+
+def test_a_report_from_before_the_translation_status_must_be_regenerated(ran):
+    """verdict.json of reprocrowd-verdict/1 gave a translation and an approved change one status: nothing publishes it."""
+    client, pkg, url = ran
+    report(client, url)
+    old = read(pkg, "verdict.json") | {"policy": "reprocrowd-verdict/1", "package_status": "reproduced_with_code_corrections"}
+    old["basis"]["policy"] = "reprocrowd-verdict/1"
+    pkg.path("verdict.json").write_text(json.dumps(old))
+    assert client.get(url + "/evidence").json()["verdict_summary"] is None  # shown as out of date, not an error
+    problem(client.put(url + "/archive"), 409, "report_stale")
+    assert report(client, url)["package_status"] == "reproduced_with_translation" and client.put(url + "/archive").status_code == 201
 
 
 def test_verbatim_and_compat_stay_what_they_were(confined, pkg_a, tmp_path):
