@@ -412,15 +412,37 @@ def _put_report(pkg: Package, m, html: str) -> None:
     pkg.put(m, pkg.describe("report", REPORT, type="file", format="html", mediatype="text/html", meta=OtherMeta(kind="report", added_at=now())))
 
 
+def _finished_attempt(pkg: Package) -> bool:
+    """Whether the latest run is a finished attempt of the authors' code: some script ran, and it wasn't cancelled or interrupted
+    (those, and a run the runner refused before any script, get no report)."""
+    from .schemas.jobs import RunResult
+
+    run = evidence.latest_run(pkg)
+    return bool(run and run.status not in ("running", "cancelled", "interrupted") and isinstance(run.result, RunResult) and run.result.entrypoints)
+
+
 def _write_original_code(pkg: Package, st: CompareSettings) -> dict[str, Any]:
-    """The verdict first: it never depends on the comparison's settings, nor on files written here. A blocked package gets a
-    report without results and without a comparison."""
+    """The verdict first: it never depends on the comparison's settings, nor on files written here.
+
+    The comparison needs the results of a run. A blocked package that was never run gets a report without results (a leftover
+    results.json is removed, as a run would) and without a comparison; so does a finished run that extracted nothing, whose
+    verdict says what is missing. Before any run, a package that isn't blocked has nothing to report (results_missing)."""
     targets = frozen_targets(pkg)  # raises script_missing
     v = verdict.evaluate(pkg)
+    if v.basis.attempt_job_id is None and v.package_status == "blocked" and pkg.path(RESULTS).is_file():
+        with pkg.edit() as m:  # not from any run: it would publish a comparison of results nobody computed
+            if (r := next((x for x in m.resources if x.path == RESULTS), None)):
+                pkg.remove(m, r.name)
+            pkg.path(RESULTS).unlink(missing_ok=True)
+        v = verdict.evaluate(pkg)
     prov = verdict.provisional(pkg, v)
     cmp = None
-    if pkg.path(RESULTS).is_file() or v.package_status != "blocked":
-        cmp = comparison(pkg, st)  # raises results_missing
+    if pkg.path(RESULTS).is_file():
+        cmp = comparison(pkg, st)
+    elif (not _finished_attempt(pkg)) if evidence.latest_run(pkg) else v.package_status != "blocked":
+        # a blocked package that was never run gets its report; once there is a run, only a finished attempt does (a cancelled
+        # run blocks every target, but it reports nothing)
+        raise conflict("results_missing", f"{RESULTS} doesn't exist; run the authors’ code first")
     try:
         spec = original_code.load_spec(pkg)
     except ValueError as e:
@@ -706,6 +728,10 @@ def write_archive(pkg: Package) -> ArchiveInfo:
         if not m.get("report"):
             raise conflict("report_missing", "create the report first (PUT …/report)")
         cmp, v = recorded(pkg)  # with provisional.json, archived and labelled as preliminary and machine-confirmed
+        if cmp is None and v is not None and v.package_status != "blocked":
+            # an inconclusive verdict is a finding when results were compared; a run that extracted none has nothing to share
+            raise conflict("results_missing", "the run extracted no results for the targets, so its report stays local; fix the scripts or "
+                                              "the mappings and run again")
         current_interp = interpretation.require_current_if_present(pkg, cmp=cmp, v=v)
         current_desc = descriptive.require_current(pkg)
         html_on_disk = pkg.path(REPORT).read_text(encoding="utf-8")
@@ -762,11 +788,11 @@ def archive_path(pkg: Package) -> Path:
 
 def recorded(pkg: Package) -> tuple[Comparison | None, PackageVerdict | None]:
     """What the report publishes, refused (``report_stale``) if the package has moved on: the comparison, and for original code
-    the verdict. A blocked original-code package has no results, so no comparison."""
+    the verdict. An original-code package without results (blocked, or a run that extracted nothing) has no comparison."""
     if pkg.load().reprocrowd.track != "original_code":
         return recorded_comparison(pkg), None
     v = recorded_verdict(pkg)
-    if v.package_status == "blocked" and v.basis.results_sha256 is None:
+    if v.basis.results_sha256 is None:  # blocked, or a run that extracted nothing
         if pkg.path(COMPARISON).exists():
             raise conflict("report_stale", "there is a comparison but no results; regenerate the report and archive")
         return None, v

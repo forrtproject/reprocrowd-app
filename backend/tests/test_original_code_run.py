@@ -335,6 +335,7 @@ def test_cancel_custom_step_records_partial_attempt_and_releases_package(portabl
     assert job["status"] == "cancelled" and job["result"]["entrypoints"][0]["status"] == "cancelled"
     assert not pkg_a.path("outputs/results.json").exists()
     assert portable.get("/v1/jobs").json() == []
+    problem(portable.put(url + "/report", json={}), 409, "results_missing")  # a cancelled run gets no report, although it blocks every target
 
 
 def test_required_step_timeout_keeps_prior_step_extraction(portable, pkg_a, tmp_path, monkeypatch):

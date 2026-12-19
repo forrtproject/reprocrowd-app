@@ -951,6 +951,12 @@ def _auto_report(state: dict | None) -> None:
         o = state.get("outcome") or {}
         typer.echo(f"completed: {o.get('report')}" + (f"; verdict {o['package_status']}" if o.get("package_status") else f"; {o.get('reproduced')} reproduced")
                    + (f"; figures awaiting visual attestation: {', '.join(o['figures_pending'])}" if o.get("figures_pending") else ""), err=True)
+        if o.get("unmapped"):
+            typer.echo(f"no mapping: {', '.join(o['unmapped'])}", err=True)
+        for x in o.get("not_extracted") or []:
+            typer.echo(f"not extracted: {x['target_id']} (expected {x.get('artifact_relpath') or 'output'} from {x.get('entrypoint') or 'the scripts'})", err=True)
+        if o.get("hint"):
+            typer.echo(f"next: {o['hint']}", err=True)
     raise typer.Exit(AUTO_EXIT.get(state["status"], 1) if state else 1)
 
 

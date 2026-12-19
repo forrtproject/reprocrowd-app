@@ -405,7 +405,33 @@ def test_results_are_needed_unless_blocked(confined, pkg_a, tmp_path):
     run_job(confined, pkg_a, url, runs=2)  # runs, but writes nothing
     v = verdict_of(confined, url)
     assert (v["package_status"], claim(v)["blocker_code"]) == ("inconclusive", "artifact_missing")
+    # a finished attempt gets its local report, which says what is missing and invents no comparison
+    r = report(confined, url)
+    assert (r["package_status"], r["comparison"]) == ("inconclusive", None) and not pkg_a.path("comparison.json").exists()
+    assert "The run did not produce res.csv, the file the mapping reads (from E01)." in pkg_a.path("report.html").read_text()
+    assert read(pkg_a, "verdict.json")["basis"].get("results_sha256") is None
+    problem(confined.put(url + "/archive"), 409, "results_missing")  # nothing to share
+    jid = latest(confined, url)
+    job = read(pkg_a, f"jobs/{jid}.json")
+    pkg_a.path(f"jobs/{jid}.json").write_text(json.dumps(job | {"status": "cancelled"}))  # a cancelled run gets no report
     problem(confined.put(url + "/report", json={}), 409, "results_missing")
+    assert pkg_a.path("evidence/execution.json").exists() and confined.get(url + "/evidence").json()["stale"] == []
+
+
+def test_a_blocked_report_leaves_out_results_no_run_computed(confined, pkg_a, tmp_path):
+    from reprocrowd.schemas.manifest import OtherMeta
+    from reprocrowd.schemas.common import now
+
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": "x = 1\n"}, entrypoints=[], mappings=[])
+    with pkg_a.edit() as m:  # left over, from no run: e.g. an earlier configuration
+        pkg_a.write_json(m, "results", "outputs/results.json", {"results": [{"id": "T001", "value": 42}]}, schema=None, meta=OtherMeta(kind="output", added_at=now()))
+    pkg_a.path("comparison.json").write_text("{}")
+    v = verdict_of(confined, url)
+    assert v["package_status"] == "blocked" and v["basis"]["attempt_job_id"] is None
+    assert report(confined, url)["comparison"] is None
+    assert not pkg_a.path("outputs/results.json").exists() and not pkg_a.path("comparison.json").exists()
+    assert all(r.path != "outputs/results.json" for r in pkg_a.load().resources)
+    assert confined.put(url + "/archive").status_code == 201
 
 
 def test_all_failed_entrypoints_block_unmapped_targets(confined, pkg_a, tmp_path):
