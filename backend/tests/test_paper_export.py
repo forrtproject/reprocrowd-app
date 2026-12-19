@@ -159,6 +159,9 @@ def test_cited_text_hashes_and_gate_at_archive_build(client, pkg, tmp_path):
     assert client.patch(path + "/targets/T003", json={"refs": [{"extraction": REF[0]["extraction"], "id": "tab1"}]}).is_success
     assert client.patch(path + "/actions/A01", json={"refs": ref}).is_success
     assert client.put(path + "/script", json={"template": "python"}).is_success
+    assert "[withheld: reports T001]" in (root / "analysis.py").read_text()  # the blinded first attempt's scaffold
+    assert client.post(path + "/attempts", json={"rationale": "hand-written revision"}).status_code == 201
+    assert client.put(path + "/script", json={"template": "python"}).is_success  # an informed revision quotes the passage
     generated = (root / "analysis.py").read_text()
     header = generated[generated.index("# Source text:"):].split("# Depends on:")[0]
     (root / "analysis.py").write_text(header + SCRIPT + f"\nprint({QUOTE!r})\n")

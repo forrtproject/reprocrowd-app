@@ -501,6 +501,8 @@ class _Pass:
             if e.code == "exec_restriction_unsupported":
                 raise _pause(e.code, e.message, place="settings", hint="Choose an agent profile that can run editing-only (Claude Code, Codex or "
                              "OpenCode presets), or implement the script yourself (step 5) and resume.")
+            if e.code in ("model_missing", "model_not_passed", "effort_missing", "effort_not_passed"):
+                raise _pause(e.code, e.message, place="settings", hint="Set the agent profile's model and effort level and make its arguments pass {model} and {effort}, then resume.")
             raise
         left = scripts.todo_status(self.pkg, tpl).remaining
         if job.status != "succeeded":
@@ -569,8 +571,9 @@ class _Pass:
 
 
 PLACES: dict[str, Place] = {
-    "exec_restriction_unsupported": "settings", "unknown_profile": "settings", "script_missing": "script", "nothing_to_script": "actions",
+    "exec_restriction_unsupported": "settings", "unknown_profile": "settings", "model_missing": "settings", "model_not_passed": "settings", "effort_missing": "settings", "effort_not_passed": "settings", "script_missing": "script", "nothing_to_script": "actions",
     "unknown_template": "script", "program_not_found": "run", "original_code_blocked": "original_code", "port_unapproved": "original_code",
     "port_stale": "original_code", "patch_stale": "original_code", "staging_collision": "original_code", "isolation_unavailable": "run",
     "llm_call_failed": "settings", "llm_timeout": "settings", "llm_output_invalid": "targets", "results_missing": "run", "job_running": "run",
+    "blinding_leak": "codegen", "run_required": "run",
 }

@@ -19,7 +19,8 @@ OK = {"verified", "verified_within_rounding"}
 FACTS = dict(
     invalid=[None, "stale"], blocker=[None, ("missing_runtime", "Stata is unavailable.")],
     unverified=[None, ("copied_from_workspace", "copied"), ("incomplete_table_extraction", "cells")],
-    provenance=["unmodified_author_code", "technical_adaptation", "code_correction", "translated", "reconstructed", None],
+    provenance=["unmodified_author_code", "technical_adaptation", "approved_change", "translated", "translated_with_approved_change", "reconstructed",
+                "code_correction", None],
     shipped_intermediate=[False, True], different=[None, "other sample"], figure=[None, "pending", "match", "mismatch"],
     row=["match", "within", "deviation", "missing", "unparsable", "figure", None],
     basis=["exact", "rounded", "tie", "bound_satisfied", "categorical_exact", None])
@@ -44,7 +45,7 @@ def test_every_claim_gets_the_first_tier_that_applies():
             assert (d.tier, d.status) == (5, "different_specification") and f.different in d.reason
         # whatever else is true, these can never come out verified
         if d.status in OK:
-            assert f.provenance in ("unmodified_author_code", "technical_adaptation", "code_correction", "translated") and not f.shipped_intermediate and not f.different
+            assert f.provenance in ("unmodified_author_code", "technical_adaptation", "approved_change", "translated", "translated_with_approved_change") and not f.shipped_intermediate and not f.different
             assert f.row in ("match", "figure") and (f.figure == "match" if f.row == "figure" else f.basis is not None)
             assert (d.status == "verified_within_rounding") == (d.basis in ("rounded", "tie"))
         if d.status == "failed_verification":
@@ -70,11 +71,11 @@ def package_states():
             if unverifiable < 0:
                 continue
             for blocked in range(unverifiable + 1):
-                for problem, no_code, has_run, confined, determinism, compat, other, documented in product(
+                for problem, no_code, has_run, confined, determinism, compat, other, translated, changed in product(
                         (None, "stale"), (None, "no_author_code"), (True, False), (True, False, None),
-                        ("identical", "numerically_close", "different", "failed", None), (False, True), (False, True), (False, True)):
+                        ("identical", "numerically_close", "different", "failed", None), (False, True), (False, True), (False, True), (False, True)):
                     yield PackageFacts(problem, no_code, total, verified, rounded, different, unverifiable, failed, blocked, has_run, confined,
-                                       determinism, compat, other, documented)
+                                       determinism, compat, other, translated, changed)
 
 
 def conditions(f: PackageFacts) -> dict[str, bool]:
@@ -88,9 +89,11 @@ def conditions(f: PackageFacts) -> dict[str, bool]:
         "blocked": f.problem is None and blocked,
         "failed_reproduction": live and f.failed >= 1,
         "inconclusive": live and f.failed == 0 and (f.total == 0 or not sound or ok == 0),
-        "reproduced_original": live and sound and every and not f.compat and not f.documented,
-        "reproduced_with_technical_adaptations": live and sound and every and f.compat and not f.documented,
-        "reproduced_with_code_corrections": live and sound and every and f.documented,
+        "reproduced_original": live and sound and every and not f.compat and not f.translated and not f.changed,
+        "reproduced_with_technical_adaptations": live and sound and every and f.compat and not f.translated and not f.changed,
+        "reproduced_with_translation": live and sound and every and f.translated and not f.changed,
+        "reproduced_with_approved_changes": live and sound and every and f.changed and not f.translated,
+        "reproduced_with_translation_and_approved_changes": live and sound and every and f.translated and f.changed,
         "partial_reproduction": live and sound and f.failed == 0 and 1 <= ok < f.total,
     }
 
@@ -110,11 +113,17 @@ def test_package_verdict_is_total_and_mutually_exclusive():
     (PackageFacts(total=1, verified=1, confined=None), "inconclusive"),  # fails closed
     (PackageFacts(total=1, verified=1, determinism=None), "inconclusive"),  # one run
     (PackageFacts(total=2, verified=1, failed=1, confined=False), "failed_reproduction"),
-    (PackageFacts(total=2, verified=1, failed=1, documented=True), "failed_reproduction"),
-    (PackageFacts(total=1, verified=1, documented=True, compat=True), "reproduced_with_code_corrections"),
-    (PackageFacts(total=1, verified=1, documented=True, confined=False), "inconclusive"),
-    (PackageFacts(total=1, verified=1, documented=True, determinism="different"), "inconclusive"),
-    (PackageFacts(total=2, verified=1, unverifiable=1, documented=True), "partial_reproduction"),
+    (PackageFacts(total=2, verified=1, failed=1, translated=True), "failed_reproduction"),  # a translation whose output disagrees
+    (PackageFacts(total=1, verified=1, translated=True), "reproduced_with_translation"),  # an equivalent port, no changes
+    (PackageFacts(total=1, verified=1, translated=True, compat=True), "reproduced_with_translation"),
+    (PackageFacts(total=1, verified=1, changed=True), "reproduced_with_approved_changes"),  # a change alone
+    (PackageFacts(total=1, verified=1, changed=True, compat=True), "reproduced_with_approved_changes"),
+    (PackageFacts(total=2, verified=2, translated=True, changed=True), "reproduced_with_translation_and_approved_changes"),  # mixed
+    (PackageFacts(total=1, verified=1, compat=True), "reproduced_with_technical_adaptations"),  # a technical change alone
+    (PackageFacts(total=1, verified=1, changed=True, confined=False), "inconclusive"),
+    (PackageFacts(total=1, verified=1, translated=True, determinism="different"), "inconclusive"),
+    (PackageFacts(total=2, verified=1, unverifiable=1, changed=True), "partial_reproduction"),
+    (PackageFacts(total=2, verified=1, different=1, translated=True), "partial_reproduction"),  # a different specification stays apart
     (PackageFacts(total=2, different=2), "inconclusive"),
     (PackageFacts(total=2, unverifiable=2, blocked=1), "inconclusive"),
     (PackageFacts(total=2, unverifiable=2, blocked=2, confined=False), "blocked"),
@@ -124,6 +133,24 @@ def test_package_verdict_is_total_and_mutually_exclusive():
 ])
 def test_package_edge_cases(f, status):
     assert decide_package(f)[0] == status
+
+
+@pytest.mark.parametrize("recorded,patches,expected", [
+    ("unmodified_author_code", [], "unmodified_author_code"),
+    ("technical_adaptation", ["P01"], "technical_adaptation"),
+    ("approved_change", ["P02"], "approved_change"),
+    ("code_correction", ["P02"], "approved_change"),  # as runs before reprocrowd-verdict/2 recorded it
+    ("translated", [], "translated"),
+    ("translated", ["P01"], "translated"),  # a technical patch upstream of a port leaves it a translation
+    ("translated", ["P02"], "translated_with_approved_change"),  # an older run hid the change behind the translation
+    ("translated_with_approved_change", ["P02"], "translated_with_approved_change"),
+    (None, [], None),
+])
+def test_claim_provenance_keeps_a_translation_and_an_approved_change(recorded, patches, expected):
+    from reprocrowd.schemas.jobs import EntrypointRunRecord
+    rec = EntrypointRunRecord(id="E01", path="a.py", staged_path="a.py", runner="python", status="succeeded", provenance=recorded,
+                              applied_patch_ids=patches)
+    assert verdict.claim_provenance(rec, {"P02"}) == expected
 
 
 # ---------- match basis ----------

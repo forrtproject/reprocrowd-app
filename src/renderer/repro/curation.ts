@@ -2,10 +2,10 @@
 // backend: items added by hand, plus LLM runs whose entries keep the LLM's version and store the user's changes on
 // top (restorable). Two views: Reader, the paper with each item as a card next to the passage it comes from (marking
 // sentences there leads to new items), and Table, manual items first, then one group per LLM run.
-import { ApiError, CLI_LABELS, cliModel, cliOf, modelCompatible, host, LlmModel, LlmModels, pkg } from "../api";
+import { ApiError, CLI_LABELS, cliModel, cliOf, modelCompatible, host, LlmModel, LlmModels, pkg, profileModelOption } from "../api";
 import { refText } from "../doc";
 import { COMPARATORS, type Action, type CurationFile, type Document, type Item, type LlmEntry, type LlmProfile, type LlmRun, type PromptPreview, type Resource, type Target } from "../types";
-import { choose, commandLine, confirmDialog, esc, list, modal, modelLabel, seconds, showError, showPrompt, trunc, when } from "../util";
+import { choose, commandLine, confirmDialog, esc, list, modal, modelLabel, seconds, showError, showPrompt, trunc, vettingLabel, when } from "../util";
 import { ACTION_PRESETS, Preset, ScopeTree, TARGET_PRESETS } from "./scope";
 import { AlignedItem, AlignedView } from "./aligned";
 import type { Step, Wizard } from "./wizard";
@@ -615,8 +615,8 @@ export class CurationStep implements Step {
       <div class="grid2"><section class="picker"></section>
       <section>
         <p class="hint">${isT ? "The LLM reads the marked part of the text source (nothing marked: the whole document) and returns one target per reported result, with references to the sentences, tables and figures it comes from." : "The LLM turns the marked methods text (nothing marked: the whole document) into ordered analysis steps, linked to the input files of step 1 and the targets of step 2."}</p>
-        <label>LLM profile <select name="profile">${this.profiles.map((p) => `<option value="${esc(p.name)}" ${p.name === defaultProfile ? "selected" : ""}>${esc(p.name)}: ${esc(p.model || "default model")}${p.effort ? `, effort ${esc(p.effort)}` : ""}</option>`).join("")}</select></label>
-        <label class="model-row" hidden>Model <select name="model"><option value="">(profile default)</option></select></label>
+        <label>LLM profile <select name="profile">${this.profiles.map((p) => `<option value="${esc(p.name)}" ${p.name === defaultProfile ? "selected" : ""}>${esc(p.name)}: ${esc(p.model || "no model")}${p.effort ? `, effort ${esc(p.effort)}` : ", no effort"}</option>`).join("")}</select></label>
+        <label class="model-row" hidden>Model <select name="model"></select></label>
         <p class="hint model-notice"></p>
         <div class="claude-login" hidden><p class="hint"><span class="cli-name">Claude Code</span> is installed but not signed in.</p><button type="button" id="claude-login">Log in…</button><p class="hint login-msg"></p></div>
         <p class="hint">Command (configured in the backend): <code class="argv"></code></p><p class="hint availability"></p>
@@ -633,7 +633,7 @@ export class CurationStep implements Step {
     const showArgv = () => {
       const profile = this.profiles.find((p) => p.name === profileSel.value);
       form.querySelector(".argv")!.textContent = profile ? commandLine(profile.argv) : "";
-      form.querySelector(".availability")!.textContent = profile?.available === false ? "Executable not found. Install and sign into the CLI, or update its command in Settings." : "";
+      form.querySelector(".availability")!.textContent = profile?.available === false ? "Executable not found. Install and sign into the CLI, or update its command (LLM button → its CLI's row → Edit…)." : "";
     };
     let models: LlmModels | undefined;
     const fillModels = () => {
@@ -644,12 +644,14 @@ export class CurationStep implements Step {
       claudeLogin.hidden = !(m.needsLogin ?? (m.claudeNeedsLogin ? ["claude"] : [])).includes(cli as LlmModel["cli"]);
       claudeLogin.querySelector(".cli-name")!.textContent = CLI_LABELS[cli] ?? cli;
       const byProv = new Map<string, LlmModel[]>();
-      for (const x of m.available) if (!m.disabled.includes(x.id) && modelCompatible(x, this.profiles.find((p) => p.name === profileSel.value)?.argv)) {
+      for (const x of m.available) if (modelCompatible(x, this.profiles.find((p) => p.name === profileSel.value)?.argv)) {
         const a = byProv.get(x.provider) ?? [];
         a.push(x);
         byProv.set(x.provider, a);
       }
-      modelSel.innerHTML = `<option value="">(profile default)</option>${[...byProv.entries()]
+      const profileModel = this.profiles.find((p) => p.name === profileSel.value)?.model;
+      modelSel.required = !profileModel; // without a model of its own, the profile runs only with one picked here
+      modelSel.innerHTML = `${profileModelOption(profileModel)}${[...byProv.entries()]
         .map(([p, arr]) => `<optgroup label="${esc(p)}">${arr.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}</optgroup>`)
         .join("")}`;
       modelRow.hidden = false;
@@ -657,7 +659,7 @@ export class CurationStep implements Step {
       if (st.llmModel && [...modelSel.options].some((x) => x.value === st.llmModel)) modelSel.value = st.llmModel;
       else if (st.llmModel) {
         st.llmModel = "";
-        form.querySelector<HTMLElement>(".model-notice")!.textContent = "Saved model cleared: it is turned off on the start page or not offered for this profile's CLI. Choose a model for this profile.";
+        form.querySelector<HTMLElement>(".model-notice")!.textContent = "Saved model cleared: this profile's CLI doesn't offer it. Choose a model for this profile.";
       }
       showArgv();
     };
@@ -720,7 +722,7 @@ function callDetails(run: LlmRun<Item>, kind: Kind) {
   modal("dlg-wide", `<h3>LLM ${esc(run.id)} · ${esc(kind)}</h3>
     <div class="kv">
       <span>Text source</span><span><code>${esc(run.request.extraction ?? "")}</code> · scope: ${esc(!scope || (!scope.sections?.length && !scope.items?.length) ? "whole document" : [...(scope.sections ?? []), ...(scope.items ?? [])].join(", "))}</span>
-      <span>Profile</span><span>${esc(c.profile)} · ${esc(modelLabel(c.model, c.model_used))} · effort ${esc(c.effort || "default")}</span>
+      <span>Profile</span><span>${esc(c.profile)} · ${esc(modelLabel(c.model, c.model_used))} · effort ${esc(c.effort || "default")} · ${esc(vettingLabel(c.vetting))}</span>
       <span>Command</span><code>${esc(commandLine(c.argv))}</code>
       <span>When</span><span>${esc(when(c.started_at))} · ${seconds(c.duration_ms)} · exit ${c.exit_code ?? "?"}</span>
       <span>Prompt</span><span>${c.template} template${c.instructions ? ` + instructions: ${esc(c.instructions)}` : ""}${c.output_schema ? ` · structured output (${esc(c.output_schema)})` : ""}</span>

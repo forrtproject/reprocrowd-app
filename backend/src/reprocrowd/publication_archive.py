@@ -121,6 +121,7 @@ def build(pkg: Package, m: Manifest, targets, plan, render, *, patch: RepairPatc
     exported.reprocrowd.submissions = []
     exported.reprocrowd.deposits = []
     exported.reprocrowd.pilots = []
+    exported.reprocrowd.paper_sharing = None  # the submitter's declaration: disclosed in the record's description, not the ZIP
     exported.reprocrowd.interpretation_revision = 0
     exported.reprocrowd.descriptive_revision = 0
     exported.resources = []

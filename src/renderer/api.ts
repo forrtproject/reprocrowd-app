@@ -2,8 +2,8 @@
 // bridge. Errors keep the backend's problem details (code, detail, extra members) so callers can react to specific
 // problems.
 import type {
-  AcquirePreview, AcquireResult, AttestationCreate, DependencyInstallScope, DescriptiveRequest, DescriptiveView, DiscoveryReport, EntrypointSpec, FigureAttestation,
-  GithubPilot, InterpretationPrompt, InterpretationRequest, InterpretationView, OriginalCodeSpec, PackageSummary, PackageTrack, PackageVerdict, PortApproval, ProvisionalVerdict, PromptPreview, RepairApproval, RepairPatch, RepairsFile, ResultsSchema, RunIsolationStatus,
+  AcquirePreview, AcquireResult, AttemptsView, AttestationCreate, DependencyInstallScope, DescriptiveRequest, DescriptiveView, DiscoveryReport, EntrypointSpec, FigureAttestation,
+  GithubPilot, InterpretationPrompt, InterpretationRequest, InterpretationView, OriginalCodeSpec, PackageSummary, PackageTrack, PackageVerdict, PortApproval, ProvisionalVerdict, PromptPreview, RepairApproval, RepairPatch, RepairsFile, ResultsSchema, RevisionChange, RunIsolationStatus,
   ZenodoDeposit,
 } from "./types";
 
@@ -66,7 +66,7 @@ export interface BackendStatus {
   configFile: string;
   userConfigFile: string;
 }
-export interface LlmModel { cli: "claude" | "opencode" | "codex" | "t3"; provider: string; id: string; name: string }
+export interface LlmModel { cli: "claude" | "opencode" | "codex" | "t3" | "agy"; provider: string; id: string; name: string }
 /** Model availability belongs to a CLI, independently of its output parser. Never auto-route. */
 /** The CLI a command runs, by the executable's name (no promise about wrappers). */
 export function cliOf(argv: string[] | undefined): string {
@@ -76,12 +76,21 @@ export function cliOf(argv: string[] | undefined): string {
 export function modelCompatible(model: LlmModel | undefined, argv: string[] | undefined): boolean {
   return !!model && cliOf(argv) === model.cli;
 }
-export const CLI_LABELS: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
+export const CLI_LABELS: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode", t3: "T3 Code", agy: "Antigravity" };
 
-export interface LlmModels { available: LlmModel[]; disabled: string[]; claudeNeedsLogin: boolean; needsLogin: LlmModel["cli"][] }
-/** The model as its CLI takes it: Claude Code and Codex models are listed as `claude/<alias>` and `codex/<slug>` (each
- * its own family), but their --model/-m takes the bare name; OpenCode's ids (`provider/model`) are used as they are. */
-export const cliModel = (id: string) => id.replace(/^(claude|codex)\//, "");
+/** installed: the supported CLIs found on PATH (absent from an older main process). */
+export interface LlmModels { available: LlmModel[]; claudeNeedsLogin: boolean; needsLogin: LlmModel["cli"][]; installed?: LlmModel["cli"][]; loginUnknown?: LlmModel["cli"][] }
+/** The model as its CLI takes it: Claude Code, Codex and Antigravity models are listed as `claude/<name>`, `codex/<slug>`
+ * and `agy/<id>` (each its own family), but their --model/-m takes the bare name; OpenCode's ids (`provider/model`) are
+ * used as they are. */
+export const cliModel = (id: string) => id.replace(/^(claude|codex|agy)\//, "");
+/** The first entry of a per-run model picker: the profile's own model, or, when the profile names none, a prompt to
+ * choose one. Runs never fall back on a CLI's default model (the backend refuses them: model_missing). The text is
+ * escaped here, so callers can insert it as it is. */
+export const profileModelOption = (model: string | undefined) => {
+  const text = model ? `profile's model (${cliModel(model)})` : "choose a model (the profile names none)";
+  return `<option value="">${text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</option>`;
+};
 export interface Config {
   packagesRoot: string;
   editorCmd: string;
@@ -117,6 +126,23 @@ export const JATS_ONLY = "Starting from a DOI requires JATS XML full text from E
 export interface Work { doi: string; title: string | null; authors: string[]; year: number | null; venue: string | null; license: string | null; open_access: boolean | null }
 export interface ZenodoRecord { id: number | string | null; doi: string | null; title: string | null; creators: string[]; published: string | null; url: string }
 export interface ZenodoAccount { sandbox: boolean; hasToken: boolean; creator: Creator; community: string }
+export interface WorkCandidate { doi: string; title: string | null; year: number | null; authors: string[]; venue: string | null; score: number }
+export interface DoiCheck {
+  status: "match" | "uncertain" | "mismatch" | "unavailable";
+  doi: string; doi_in_file: "same" | "other" | "none"; other_doi: string | null;
+  title_found: boolean; authors_found: number; authors_checked: number; fulltexts: string[];
+}
+export interface PaperSource { title: string; authors: string[]; year: number | null; venue: string | null; url: string | null; version: string }
+/** For a paper from a local file: the declaration publishing needs (#131), and the file's check against its DOI (#76). */
+export interface PaperSharing {
+  results_permission: true; fulltexts: Record<string, string>; doi: string | null; check: DoiCheck | null; mismatch_confirmed: boolean; source: PaperSource | null;
+  version: string | null; declared_at: string;
+}
+export interface PaperSharingStatus {
+  required: boolean; fulltexts: string[]; doi: string | null; metadata: boolean; check: DoiCheck | null;
+  declaration: PaperSharing | null;
+  current: boolean; stale_reason: string | null;
+}
 export interface DepositPreview {
   metadata: Record<string, any>;
   contents: {
@@ -131,6 +157,9 @@ export interface DepositPreview {
     unusable_without_inputs: string | null;
   };
   exclude: string[];
+  /** The responsible submitter (the first creator) if their ORCID iD is valid; else why the draft can't be published yet. */
+  submitter: { name: string; orcid: string; identity: "supplied" } | null;
+  submitter_problem: string | null;
 }
 /** A pilot issue for a paper in the pilots repository (anyone's reproduction of it). */
 export interface PilotRecord {
@@ -205,6 +234,10 @@ export const pkg = {
   previewDescriptive: (req: DescriptiveRequest = {}) => pkg.post<PromptPreview>("/descriptive:preview", req),
   runDescriptive: (req: DescriptiveRequest = {}) => data(pkg.put<DescriptiveView>("/descriptive", req)),
   deleteDescriptive: () => pkg.del("/descriptive"),
+  /** Track B: the blinded first attempt and the informed revisions. */
+  attempts: () => pkg.get<AttemptsView>("/attempts"),
+  openRevision: (rationale: string, changes: RevisionChange[]) => pkg.post("/attempts", { rationale, changes }),
+  setRationale: (attempt: number, rationale: string, changes: RevisionChange[]) => pkg.put(`/attempts/${attempt}/rationale`, { rationale, changes }),
 };
 
 export const host = {
@@ -219,6 +252,7 @@ export const host = {
   openExample: (id: string) => call<string>("openExample", id),
   packageDeposits: (id: string) => call<ZenodoDeposit[]>("packageDeposits", id),
   lookupDoi: (doi: string) => call<Work>("lookupDoi", doi),
+  searchWorks: (opts: { title: string; year?: number; author?: string }) => call<WorkCandidate[]>("searchWorks", opts),
   zenodoRecords: (doi: string) => call<ZenodoRecord[]>("zenodoRecords", doi),
   pilotRecords: (doi: string) => call<PilotRecord[]>("pilotRecords", doi),
   suggestFolder: (name: string) => call<string>("suggestFolder", name),
@@ -244,7 +278,6 @@ export const host = {
     confirmSettings: (patch: { editorCmd?: string; backendCmd?: string }, backendConfig?: string) => call<void>("confirmSettings", patch, backendConfig),
     setConfig: (patch: { packagesRoot?: string; editorCmd?: string; backendCmd?: string; checkUpdates?: boolean; autoUpdate?: boolean; zenodo?: { sandbox?: boolean; community?: string; creator?: Partial<Creator> }; github?: { repo?: string } }) => call<void>("setConfig", patch),
     llmModels: (refresh?: boolean) => call<LlmModels>("llmModels", refresh),
-    setLlmModels: (disabled: string[]) => call<void>("setLlmModels", disabled),
     claudeLogin: () => call<string>("claudeLogin"),
     cliLogin: (cli: string) => call<string>("cliLogin", cli),
   setZenodoToken: (server: "zenodo" | "sandbox", token: string | null) => call<void>("setZenodoToken", server, token),
@@ -254,6 +287,8 @@ export const host = {
   runIsolation: () => host.service<RunIsolationStatus>("/v1/run-isolation"),
   saveSandboxEnforcement: (enforce: boolean) => call<string>("saveSandboxEnforcement", enforce),
   saveDependencyInstallScope: (scope: DependencyInstallScope) => call<string>("saveDependencyInstallScope", scope),
+  /** Make a profile the default for text parsing (llm) or code generation (agent); restarts the backend. */
+  setDefaultProfile: (kind: "llm" | "agent", name: string) => call<void>("setDefaultProfile", kind, name),
   runningJobs: () => call<unknown[]>("runningJobs"),
   commandFound: (command: string) => call<boolean>("commandFound", command),
   checkGithubToken: (repo?: string) => call<GithubCheck>("checkGithubToken", repo),

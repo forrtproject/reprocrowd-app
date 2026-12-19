@@ -357,7 +357,7 @@ def _checked(pkg: Package, *, target_file: str, edits: list[LineEdit], category:
 def propose_repair(pkg: Package, data: dict[str, Any]) -> RepairPatch:
     """``data``: target_file, edits, category, rationale, and optionally working_dir, target_input_resource and
     output_changing (default: whether the category can change results). Verified technical adaptations
-    (``output_changing = False``) are auto-approved and disclosed in REPRODUCTION-NOTES.txt; code corrections
+    (``output_changing = False``) are auto-approved and disclosed in REPRODUCTION-NOTES.txt; changes that may affect results
     remain ``proposed`` until a person approves them."""
     require_track(pkg)
     category = data["category"]

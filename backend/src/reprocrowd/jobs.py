@@ -24,7 +24,7 @@ from typing import Any, BinaryIO, Callable, Iterable, Iterator, Mapping
 from pydantic import BaseModel
 
 from .errors import ApiError, conflict, not_found
-from . import childenv, providers, sandbox
+from . import childenv, providers, sandbox, vetted_models
 from .config import ISOLATION_ENV
 from .llm import resolve_argv
 from .package import Package, atomic_write, dump_json
@@ -35,6 +35,7 @@ log = logging.getLogger("reprocrowd.jobs")
 _procs: dict[str, subprocess.Popen | None] = {}  # present even between steps
 _cancelled: set[str] = set()
 _interrupted: set[str] = set()  # ended by stop_all
+_closing: set[str] = set()  # records of jobs the service died under, being closed as interrupted by load()
 _finishing: set[str] = set()
 _guard = threading.Lock()
 KILL_GRACE_S = 5
@@ -72,13 +73,23 @@ def load(pkg: Package, jid: str) -> Job:
     if not jid.startswith("job-") or not p.exists():
         raise not_found("job", jid)
     job = Job.model_validate_json(p.read_bytes())
-    if job.status == "running":
+    if job.status != "running":
+        return job
+    key = _key(pkg, jid)
+    with _guard:
+        if key in _procs or key in _closing:
+            return job
+        job = Job.model_validate_json(p.read_bytes())  # it may have just ended: the watcher saves before it deregisters
+        if job.status != "running":
+            return job
+        _closing.add(key)  # claimed: the log may be long, so it is read outside the lock, and nobody else closes this record
+    try:
+        job.status, job.finished_at = "interrupted", now()  # the service stopped while it ran
+        _vet(pkg, job)  # whatever log the CLI wrote before the service stopped
+        save(pkg, job)  # one write: a record never says interrupted without its vetting
+    finally:
         with _guard:
-            if _key(pkg, jid) not in _procs:
-                job = Job.model_validate_json(p.read_bytes())  # it may have just ended: the watcher saves before it deregisters
-                if job.status == "running":
-                    job.status, job.finished_at = "interrupted", now()  # the service stopped while it ran
-                    save(pkg, job)
+            _closing.discard(key)
     return job
 
 
@@ -153,6 +164,7 @@ def start(pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str,
             if cleanup is not None:
                 cleanup()
             job.status, job.finished_at, job.error = "failed", now(), f"could not start: {e}"
+            _vet(pkg, job)
             save(pkg, job)
             raise ApiError(502, "job_start_failed", f"could not start {argv[0]}: {e}", {"job": jid})
         _procs[_key(pkg, jid)] = proc
@@ -219,15 +231,7 @@ def _watch(pkg: Package, job: Job, proc: subprocess.Popen, stdin: str, timeout_s
         out.close(), err.close()
         job.status, job.exit_code = status, code
         _finish(key, job, t0, finish)
-        if job.events_format == "claude-stream-json":
-            # Optional metadata must never prevent Track A's post-job checks or change the job outcome.
-            path = pkg.path(job.stdout)
-            try:
-                if path.is_file() and path.resolve() == path:
-                    with path.open(encoding="utf-8", errors="replace") as stream:
-                        job.model_used = providers.model_used(stream, job.events_format)
-            except (OSError, RuntimeError) as e:
-                log.warning("job %s: could not read the session model: %s", job.id, e)
+        _vet(pkg, job)
     except Exception as e:  # never leave a record that says "running" for a job that ended
         log.exception("job %s: watcher failed", job.id)
         job.status = "failed" if job.status == "running" else job.status
@@ -239,6 +243,23 @@ def _watch(pkg: Package, job: Job, proc: subprocess.Popen, stdin: str, timeout_s
             except Exception:
                 log.exception("job %s: cleanup failed", job.id)
         _settle(pkg, key, job)
+
+
+def _vet(pkg: Package, job: Job) -> None:
+    """Agent jobs: read the session model from the log, when the CLI reports one, and check it and the model passed to the
+    CLI (the request's) against the vetted-model list. Every path that ends a job calls this."""
+    if job.events_format in ("claude-stream-json", "agy-stream-json"):
+        # Optional metadata must never prevent Track A's post-job checks or change the job outcome.
+        try:
+            path = pkg.path(job.stdout)  # a recorded path may be unsafe (an edited or foreign record)
+            if path.is_file() and path.resolve() == path:
+                with path.open(encoding="utf-8", errors="replace") as stream:
+                    job.model_used = providers.model_used(stream, job.events_format)
+        except (ApiError, OSError, RuntimeError) as e:
+            log.warning("job %s: could not read the session model: %s", job.id, e)
+    if job.profile:
+        requested = job.request.get("model")
+        job.vetting = vetted_models.check(requested if isinstance(requested, str) else None, job.model_used)
 
 
 def _stop_status(key: str) -> JobStatus | None:

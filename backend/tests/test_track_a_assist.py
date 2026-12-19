@@ -27,7 +27,7 @@ def assist(confined, pkg_a, monkeypatch):
     monkeypatch.setattr(discovery, "LocalProbe", lambda libs=None: FakeProbe(missing=("stata",)))
 
     def go(code="", expect=202, events="text", **body):
-        profile = AgentProfile(argv=[sys.executable, "-c", HEAD + code, "{tools}"], events=events, timeout_s=30)
+        profile = AgentProfile(argv=[sys.executable, "-c", HEAD + code, "--model", "{model}", "--effort", "{effort}", "{tools}"], model="fake-agent-1", effort="low", events=events, timeout_s=30)
         monkeypatch.setitem(settings().agent_profiles, "test", profile)
         r = confined.post(f"/v1/packages/{pkg_a.id}/jobs", json={"type": "original_code_assist", "profile": "test"} | body)
         assert r.status_code == expect, r.text
@@ -122,11 +122,11 @@ def test_a_profile_that_cant_be_restricted_is_refused(confined, pkg_a, monkeypat
 
 def test_no_exec_settings_apply_only_without_install(confined, pkg_a, monkeypatch):
     monkeypatch.setattr(discovery, "LocalProbe", lambda libs=None: FakeProbe())
-    monkeypatch.setitem(settings().agent_profiles, "cli", AgentProfile(argv=["x"], no_exec_argv=["--no-shell"], no_exec_env={"DENY": "1"}))
+    monkeypatch.setitem(settings().agent_profiles, "cli", AgentProfile(argv=["x", "-m", "{model}", "-e", "{effort}"], model="m-1", effort="low", no_exec_argv=["--no-shell"], no_exec_env={"DENY": "1"}))
     url = f"/v1/packages/{pkg_a.id}/jobs:preview"
     off = confined.post(url, json={"type": "original_code_assist", "profile": "cli"}).json()
     on = confined.post(url, json={"type": "original_code_assist", "profile": "cli", "allow_install": True}).json()
-    assert (off["argv"], off["env"]) == (["x", "--no-shell"], {"DENY": "1"}) and (on["argv"], on["env"]) == (["x"], {})
+    assert (off["argv"], off["env"]) == (["x", "-m", "m-1", "-e", "low", "--no-shell"], {"DENY": "1"}) and (on["argv"], on["env"]) == (["x", "-m", "m-1", "-e", "low"], {})
 
 
 def test_git_is_needed(assist, study, monkeypatch):
@@ -272,7 +272,7 @@ def test_what_the_user_does_meanwhile_is_kept(confined, assist, study, pkg_a, tm
     """The app changes the manifest together with the files; an agent can't."""
     url, _ = study
     marker = tmp_path / "go"
-    profile = AgentProfile(argv=[sys.executable, "-c", HEAD + f"import time\nwhile not Path({str(marker)!r}).exists(): time.sleep(0.05)\n", "{tools}"], events="text", timeout_s=30)
+    profile = AgentProfile(argv=[sys.executable, "-c", HEAD + f"import time\nwhile not Path({str(marker)!r}).exists(): time.sleep(0.05)\n", "{tools}", "--model", "{model}", "--effort", "{effort}"], model="m-1", effort="low", events="text", timeout_s=30)
     monkeypatch.setitem(settings().agent_profiles, "test", profile)
     job = confined.post(url + "/jobs", json={"type": "original_code_assist", "profile": "test"}).json()
     add_inputs(confined, pkg_a, tmp_path, {"late.csv": "x\n"}, name="late")
@@ -486,7 +486,7 @@ def test_the_entrypoint_of_an_unconfirmed_mapping_can_change(confined, assist, s
 def test_cancelled_agents_are_checked_too(confined, assist, study, pkg_a, monkeypatch):
     url, _ = study
     before = input_bytes(pkg_a)
-    profile = AgentProfile(argv=[sys.executable, "-c", HEAD + "import time\nPath('inputs/proj/a.py').write_text('x')\nprint('changed', flush=True)\ntime.sleep(60)", "{tools}"], events="text", timeout_s=30)
+    profile = AgentProfile(argv=[sys.executable, "-c", HEAD + "import time\nPath('inputs/proj/a.py').write_text('x')\nprint('changed', flush=True)\ntime.sleep(60)", "{tools}", "--model", "{model}", "--effort", "{effort}"], model="m-1", effort="low", events="text", timeout_s=30)
     monkeypatch.setitem(settings().agent_profiles, "test", profile)
     jid = confined.post(url + "/jobs", json={"type": "original_code_assist", "profile": "test"}).json()["id"]
     import time
@@ -528,6 +528,6 @@ Path('original_code.json').write_text(json.dumps(s))
     s["mappings"][0]["confirmed_by"] = "LW"
     assert confined.put(url + "/original-code", json=s).json()["entrypoints"][1]["port_approved_by"] == "LW"
     run_job(confined, pkg_a, url, runs=2)
-    assert verdict_of(confined, url)["package_status"] == "reproduced_with_code_corrections"
+    assert verdict_of(confined, url)["package_status"] == "reproduced_with_translation"
     report(confined, url)
     assert confined.put(url + "/archive").status_code == 201 and files.sync(pkg_a) == {"added": [], "updated": [], "removed": []}
