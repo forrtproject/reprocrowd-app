@@ -6,7 +6,7 @@ from typing import Annotated, Any, Literal, Union
 
 from pydantic import Field
 
-from .common import Model
+from .common import Model, ModelVetting
 
 JobType = Literal["codegen", "run", "install_deps", "original_code_assist"]
 JobStatus = Literal["running", "succeeded", "failed", "cancelled", "timeout", "interrupted"]
@@ -116,7 +116,10 @@ class EntrypointRunRecord(Model):
     log_path: str | None = None
     artifacts: dict[str, str] = Field(default_factory=dict)
     copied_from_workspace: list[str] = Field(default_factory=list)
-    provenance: Literal["unmodified_author_code", "technical_adaptation", "code_correction", "translated"] | None = None
+    provenance: Literal["unmodified_author_code", "technical_adaptation", "approved_change", "translated", "translated_with_approved_change",
+                        "code_correction"] | None = Field(default=None, description=(
+        "the entrypoint's provenance, ProvenanceClass of the verdict; code_correction: approved_change, as runs recorded it before "
+        "reprocrowd-verdict/2"))
     applied_patch_ids: list[str] = Field(default_factory=list)
 
 
@@ -134,7 +137,9 @@ class FailureHint(Model):
 class RunResult(Model):
     commit_before: str | None = Field(default=None, description="git commit of the package just before the run")
     snapshot: dict[str, str] | None = Field(default=None, description='package path -> "sha256:<hex>" of the targets, plan, scripts/code and used inputs at launch; null for older runs. '
-                                                         'original_code.json: "launch-sha256:<hex>" of its content without blockers and suggested_blockers')
+                                                         'original_code.json: "launch2-sha256:<hex>" of its content without blockers, suggested_blockers and the source locator '
+                                                         '(older runs: "launch-sha256:<hex>" or the bytes\' hash); results_schema.json: "launch-sha256:<hex>" of its content without '
+                                                         'the selection (older runs: the bytes\' hash)')
     results_sha256: str | None = Field(default=None, description='"sha256:<hex>" of outputs/results.json at finish; null if none was written')
     log_sha256: str | None = Field(default=None, description='"sha256:<hex>" of the complete run log at finish')
     type: Literal["run"] = "run"
@@ -153,6 +158,8 @@ class RunResult(Model):
     entrypoints: list[EntrypointRunRecord] = Field(default_factory=list)
     quarantined_preexisting: dict[str, str] = Field(default_factory=dict)
     applied_patches: list[dict[str, Any]] = Field(default_factory=list)
+    staged_sha256: dict[str, str] = Field(default_factory=dict, description="original code: each file as it was staged in the run's "
+                                          "workspace (with any approved repairs), by its path there; empty for older runs")
     environment_snapshot: dict[str, Any] | None = None
     claim_determinism: DeterminismCheck | None = None
 
@@ -210,7 +217,8 @@ class Job(Model):
     exit_code: int | None = None
     stdout: str = Field(description="package-relative path of the raw stdout")
     stderr: str
-    events_format: Literal["claude-stream-json", "opencode-json", "codex-json", "text"]
+    events_format: Literal["claude-stream-json", "opencode-json", "codex-json", "agy-stream-json", "text"]
     model_used: str | None = Field(default=None, description="session model reported by the agent CLI, if known")
+    vetting: ModelVetting | None = Field(default=None, description="the model checked against the vetted-model list when the record was made; absent in records made before the list")
     result: JobResult | None = None
     error: str | None = None

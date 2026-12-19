@@ -155,6 +155,9 @@ def test_previews_show_what_a_call_sends_and_store_nothing(client, pkg):
     call = client.post(P + "/targets/runs", json=body).json()["call"]
     assert (call["prompt"], call["argv"]) == (target_preview["prompt"], target_preview["argv"])
     assert (call["model"], call["model_used"]) == ("fake-1", "fake-1-2026")  # asked for, and what the CLI says it ran
+    from reprocrowd import vetted_models
+    assert call["vetting"] == {"list_version": vetted_models.CURRENT, "requested": "fake-1", "reported": "fake-1-2026", "mismatch": True,
+                               "vetted": False, "entry": None}  # both recorded; the report is checked, and names another model
     row, = client.get(P + "/usage").json()["calls"]
     assert (row["id"], row["model"], row["model_used"], row["usage"]) == (call["id"], "fake-1", "fake-1-2026", None)
     assert client.post(P + "/extractions", json=reconcile).status_code == 201
@@ -164,6 +167,16 @@ def test_previews_show_what_a_call_sends_and_store_nothing(client, pkg):
     problem(client.post(P + "/targets/runs:preview", json={**body, "scope": {"items": ["sec7.p1.s1"]}}), 422, "unknown_ids")
     problem(client.post(P + "/targets/runs:preview", json={**body, "extraction": "ex-none"}), 404, "not_found")
     problem(client.post(P + "/targets/runs:preview", json={**body, "profile": "none"}), 400, "unknown_profile")
+    # A profile without a model runs only with one picked for the run; a blank pick doesn't count (no CLI default).
+    from reprocrowd.config import settings
+    settings().llm_profiles["blank"] = settings().llm_profiles["ok"].model_copy(update={"model": ""})
+    for extra in ({}, {"model": ""}):
+        problem(client.post(P + "/targets/runs:preview", json={**body, "profile": "blank", **extra}), 409, "model_missing")
+        problem(client.post(P + "/targets/runs", json={**body, "profile": "blank", **extra}), 409, "model_missing")
+    assert client.post(P + "/targets/runs:preview", json={**body, "profile": "blank", "model": "picked"}).json()["model"] == "picked"
+    settings().llm_profiles["lazy"] = settings().llm_profiles["ok"].model_copy(update={"effort": ""})
+    problem(client.post(P + "/targets/runs:preview", json={**body, "profile": "lazy"}), 409, "effort_missing")
+    problem(client.post(P + "/targets/runs", json={**body, "profile": "lazy"}), 409, "effort_missing")
     problem(client.post(P + "/extractions:preview", json={**reconcile, "sources": ["ft-none"]}), 404, "not_found")
 
 
@@ -346,7 +359,7 @@ def test_targets(client, pkg):
 
     # non-destructive edits
     r = client.patch(T + "/T003", json={"description": "t(38)", "unit": "t"})
-    assert r.json()["item"]["description"] == "t(38)" and r.json()["origin"] == {"source": "llm", "run": "run1", "edited": True, "disabled": False}
+    assert r.json()["item"]["description"] == "t(38)" and r.json()["origin"] == {"source": "llm", "run": "run1", "edited": True, "disabled": False, "disabled_reason": None}
     raw = client.get(T, params={"view": "raw"}).json()
     entry = raw["llm_runs"][0]["entries"][0]
     assert entry["base"]["description"] == "t statistic" and entry["edit"] == {"description": "t(38)", "unit": "t"}

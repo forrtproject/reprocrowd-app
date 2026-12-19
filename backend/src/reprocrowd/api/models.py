@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, create_model, mode
 
 from .. import deps
 from ..activity import PackageActivity
+from ..schemas.attempts import AttemptsFile, AttemptsSummary, RevisionChange
 from ..schemas.common import Identifier, Model
 from ..schemas.comparison import TableCellCounts
 from ..schemas.curation import Action, ActionFields, Comparator, Ref, Target, TargetFields, TargetType
@@ -15,7 +16,7 @@ from ..schemas.descriptive import Descriptive
 from ..schemas.interpretation import Interpretation
 from ..schemas.manifest import DocumentRole
 from ..schemas.jobs import Job, TodoStatus
-from ..schemas.manifest import ZenodoCreator, Resource, Role
+from ..schemas.manifest import DoiCheck, PaperSharing, PaperSource, Resource, Role, Submitter, ZenodoCreator
 from ..schemas.original_code import SHA256, ClaimStatus, ExtractionMapping, LineEdit, OriginalCodeSpec, PackageStatus, PatchCategory
 
 
@@ -39,7 +40,7 @@ class LlmProfileView(BaseModel):
     model: str
     effort: str
     timeout_s: int
-    output: str = Field(description="how stdout is read (text, claude-json, opencode-json, codex-json); whether the profile takes a chosen model")
+    output: str = Field(description="how stdout is read (text, claude-json, opencode-json, codex-json, agy-stream-json); whether the profile takes a chosen model")
 
 
 class PromptPreview(BaseModel):
@@ -324,6 +325,7 @@ class Origin(BaseModel):
     run: str | None = None
     edited: bool | None = Field(default=None, description="LLM entries: the user changed fields")
     disabled: bool | None = None
+    disabled_reason: str | None = Field(default=None, description="LLM entries: why the entry (or its whole run) was left out, if given")
 
 
 class TargetView(BaseModel):
@@ -438,8 +440,10 @@ class AttestationCreate(Req):
     verdict: Literal["match", "mismatch"]
     attested_by: str = Field(min_length=1, description="who compared the two figures")
     note: str = ""
-    expected_reproduced_figure_sha256: str | None = Field(default=None, description="the reproduced figure as the person saw it; another one is refused")
-    expected_original_figure_sha256: str | None = Field(default=None, description="the original figure as the person saw it; another one is refused")
+    expected_attempt_job_id: str = Field(min_length=1, description="the run whose figure the person reviewed; a newer run is refused, even with identical bytes")
+    expected_reproduced_figure_sha256: str = Field(pattern=SHA256, description="the reproduced figure as the person saw it; another one is refused")
+    expected_original_figure_sha256: str | None = Field(pattern=SHA256, description="the original figure as the person saw it, or null when there "
+                                                        "was none and they compared with the paper; required, and anything else is refused")
 
 
 class ActionView(BaseModel):
@@ -463,12 +467,15 @@ class RunCreate(Req):
 
 class RunPatch(Req):
     disabled: bool
+    disabled_reason: str | None = Field(default=None, max_length=500, description="why the run is left out (optional; only with disabled: true)")
 
 
 def _patch_model(name: str, fields: type[BaseModel]) -> type[BaseModel]:
     """All fields of the item optional, plus ``disabled``: a JSON merge patch body."""
     defs: dict[str, Any] = {k: (Optional[f.annotation], None) for k, f in fields.model_fields.items()}
     defs["disabled"] = (Optional[bool], Field(default=None, description="LLM entries only: exclude from the effective list"))
+    defs["disabled_reason"] = (Optional[str], Field(default=None, max_length=500, description="LLM entries only: why the entry is left out "
+                                                                                                "(optional; shown under “What was not checked” in the report)"))
     return create_model(name, __config__=ConfigDict(extra="forbid"), __doc__="JSON merge patch (RFC 7396) of the item's fields.", **defs)
 
 
@@ -529,6 +536,22 @@ class CodegenJobCreate(Req):
     allow_exec: bool = Field(default=True, description="let the agent run the analysis (the profile's exec_tools)")
     instructions: str = Field(default="", description="added to the agent prompt")
     model: str | None = Field(default=None, description="override the profile's model, e.g. a model chosen from the CLI's available ones")
+    blind: bool = Field(default=True, description=(
+        "first attempt of a recreation: withhold the expected values from the agent (blinded files in jobs/blind/, OS file mask, "
+        "search). false starts it without blinding, recorded as not_blinded. Revisions, after the comparison was revealed, are never blinded"))
+
+
+class RevisionCreate(Req):
+    """Why an informed revision is made, and the basis of each change."""
+
+    rationale: str | None = Field(default=None, max_length=8000, description="why this revision was made")
+    changes: list[RevisionChange] = Field(default_factory=list)
+
+
+class AttemptsView(BaseModel):
+    record: AttemptsFile | None = Field(description="attempts.json; null before any coding-agent job or run")
+    summary: AttemptsSummary | None
+    stage: Literal["first", "revision"] = Field(description="what a coding agent started now would be")
 
 
 class RunJobCreate(Req):
@@ -632,6 +655,7 @@ class ReportResult(BaseModel):
     interpretation_stale: bool = Field(default=False, description="true when an earlier interpretation.json exists but is out of date")
     descriptive: str | None = Field(default=None, description="path of descriptive.json if an opt-in Track A descriptive check exists and is current")
     descriptive_stale: bool = Field(default=False, description="true when an earlier descriptive.json exists but is out of date")
+    attempts: AttemptsSummary | None = Field(default=None, description="recreation: the first attempt and the informed revisions (attempts.json)")
 
 
 class LlmPassRequest(Req):
@@ -664,7 +688,7 @@ class InterpretationPrompt(BaseModel):
     template: Literal["default", "custom"]
     instructions: str = Field(description="custom instructions included in the prompt; empty if none")
     profile: str
-    model: str = Field(description='model passed to the CLI; "" = the CLI default')
+    model: str = Field(description='model passed to the CLI; runs without one are refused, so it is empty only in records made before that')
     effort: str
     argv: list[str]
     started_at: datetime
@@ -768,8 +792,49 @@ class DepositCreate(DepositOptions, ZenodoAuth):
                                                      "Default: leave a draft to look at on Zenodo first")
 
 
+class PaperSharingStatus(BaseModel):
+    required: bool = Field(description="the paper's text came from a local file, so publishing needs a declaration")
+    fulltexts: list[str] = Field(description="the local full texts")
+    doi: str | None
+    metadata: bool = Field(description="the OpenAlex record of the DOI has been fetched (the check needs it)")
+    check: DoiCheck | None = Field(description="the file compared with the DOI's record, now")
+    declaration: PaperSharing | None
+    current: bool = Field(description="the declaration is for the current full texts and DOI")
+    stale_reason: str | None = None
+
+
+class PaperSharingDeclare(Req):
+    results_permission: bool = Field(description="I have permission to share this reproduction's results (must be true)")
+    mismatch_confirmed: bool = Field(default=False, description="the file is the DOI's paper although the check found a mismatch")
+    source: PaperSource | None = Field(default=None, description="only for a paper without a DOI: what it is and which version the file is")
+    version: str | None = Field(default=None, max_length=200, description="only for a paper with a DOI (required then): which version "
+                                                                          "of the paper the file is, e.g. accepted manuscript")
+
+
+class WorkSearch(Req):
+    title: str = Field(min_length=1, max_length=1000, description="sent to OpenAlex")
+    year: int | None = Field(default=None, ge=1000, le=9999, description="sent to OpenAlex as a filter")
+    author: str | None = Field(default=None, max_length=300, description="not sent: only ranks the results")
+
+
+class WorkCandidate(BaseModel):
+    doi: str
+    title: str | None
+    year: int | None
+    authors: list[str]
+    venue: str | None
+    score: float = Field(description="how well the title (and author) agree, 0–1.2")
+
+
+class DepositPublish(ZenodoAuth):
+    submitter: ZenodoCreator | None = Field(default=None, description="the person taking responsibility for publishing (name and ORCID iD); "
+                                           "becomes the record's first creator. Default: the draft's first creator")
+
+
 class DepositPreview(BaseModel):
     metadata: dict[str, Any] = Field(description="the Zenodo metadata that would be sent")
+    submitter: Submitter | None = Field(default=None, description="the responsible submitter (the first creator), if their ORCID iD is valid")
+    submitter_problem: str | None = Field(default=None, description="why the deposit can be uploaded as a draft but not published yet")
     contents: dict[str, Any] = Field(description="groups of files that can be left out, the paper's license and the default; files: every "
                                                 "file of the package {path, bytes, group (null: always uploaded), flags: reasons it may not "
                                                 "belong in a public record, e.g. a hidden file or what looks like a key in its first 2 MB, checked: false when its "

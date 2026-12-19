@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from conftest import FIXTURES
-from reprocrowd import jobs
+from reprocrowd import jobs, vetted_models
 from test_api import problem
 
 
@@ -45,6 +45,20 @@ def test_service_shutdown_ends_running_jobs(client, pkg):
     assert client.get("/v1/jobs").json() == []
 
 
+def test_an_agent_job_that_cannot_start_is_still_vetted(client, pkg, monkeypatch):
+    ready_package(client, pkg)
+    P = f"/v1/packages/{pkg}"
+
+    def no_such_cli(*args, **kwargs):
+        raise FileNotFoundError("no such CLI")
+
+    monkeypatch.setattr(jobs, "_spawn", no_such_cli)
+    problem(client.post(P + "/jobs", json={"type": "codegen", "model": "claude-opus-5-5"}), 502, "job_start_failed")
+    job, = client.get(P + "/jobs").json()
+    assert job["status"] == "failed" and job["vetting"] == {"list_version": vetted_models.CURRENT, "requested": "claude-opus-5-5", "reported": None,
+                                                            "mismatch": None, "vetted": True, "entry": "opus"}
+
+
 def test_todo_count_skips_header(client, pkg):
     root = ready_package(client, pkg)
     script = (root / "analysis.R").read_text()
@@ -72,6 +86,14 @@ def test_codegen_job(client, pkg):
     job = wait(client, pkg, job["id"])
     assert job["status"] == "succeeded" and job["exit_code"] == 0, job
     assert (job["request"]["model"], job["model_used"]) == ("fake-alias", "fake-agent-1")  # asked for; what the CLI's session-start event says ran
+    assert job["vetting"] == {"list_version": vetted_models.CURRENT, "requested": "fake-alias", "reported": "fake-agent-1", "mismatch": True,
+                              "vetted": False, "entry": None}  # the reported model is checked, and differs from the request
+    assert client.get(P + "/evidence").json()["codegen"]["vetting"] == job["vetting"]
+    record = root / "jobs" / f"{job['id']}.json"
+    older = {k: v for k, v in json.loads(record.read_text()).items() if k != "vetting"}  # a job recorded before the list
+    record.write_text(json.dumps(older))
+    assert "vetting" not in client.get(P + "/evidence").json()["codegen"]
+    record.write_text(json.dumps({**older, "vetting": job["vetting"]}))
 
     res = job["result"]
     # the fake agent leaves the package-loading marker and the last step
@@ -160,7 +182,7 @@ def test_codegen_live_stream_cancel_and_timeout(client, pkg):
     assert [j["status"] for j in client.get(P + "/jobs").json()] == ["cancelled", "timeout", "failed"]
 
 
-def test_codegen_needs_script_and_interrupted_jobs(client, pkg, tmp_path):
+def test_codegen_needs_script_and_interrupted_jobs(client, pkg, tmp_path, monkeypatch):
     problem(client.post(f"/v1/packages/{pkg}/jobs", json={"type": "codegen"}), 409, "script_missing")
     root = Path(client.get(f"/v1/packages/{pkg}").json()["path"])
     (root / "jobs").mkdir()
@@ -168,6 +190,25 @@ def test_codegen_needs_script_and_interrupted_jobs(client, pkg, tmp_path):
            "stdout": "jobs/job-old-1/stdout.log", "stderr": "jobs/job-old-1/stderr.log", "events_format": "text"}
     (root / "jobs" / "job-old-1.json").write_text(json.dumps(rec))
     assert client.get(f"/v1/packages/{pkg}/jobs/job-old-1").json()["status"] == "interrupted"
+    agent = {**rec, "id": "job-old-2", "profile": "claude-opus", "request": {"model": "claude-opus-5-5"}, "events_format": "claude-stream-json",
+             "stdout": "jobs/job-old-2/stdout.log"}
+    (root / "jobs" / "job-old-2").mkdir()
+    (root / "jobs" / "job-old-2" / "stdout.log").write_text(json.dumps({"type": "system", "subtype": "init", "model": "claude-sonnet-5-5"}) + "\n")
+    (root / "jobs" / "job-old-2.json").write_text(json.dumps(agent))
+    job = client.get(f"/v1/packages/{pkg}/jobs/job-old-2").json()  # an agent job the service died under is vetted from its log when closed
+    assert job["status"] == "interrupted" and job["model_used"] == "claude-sonnet-5-5"
+    assert (job["vetting"]["requested"], job["vetting"]["reported"], job["vetting"]["mismatch"], job["vetting"]["vetted"]) == (
+        "claude-opus-5-5", "claude-sonnet-5-5", True, False)
+    (root / "jobs" / "job-old-4.json").write_text(json.dumps({**agent, "id": "job-old-4"}))
+    saved = []
+    real_save = jobs.save
+    monkeypatch.setattr(jobs, "save", lambda pkg_, job_: (saved.append((job_.status, job_.vetting is not None)), real_save(pkg_, job_)))
+    assert client.get(f"/v1/packages/{pkg}/jobs/job-old-4").json()["status"] == "interrupted"
+    assert saved == [("interrupted", True)]  # one write: never interrupted without its vetting
+    monkeypatch.undo()
+    (root / "jobs" / "job-old-3.json").write_text(json.dumps({**agent, "id": "job-old-3", "stdout": "../outside.log"}))
+    job = client.get(f"/v1/packages/{pkg}/jobs/job-old-3").json()  # an unsafe recorded log path costs only the reported model
+    assert job["status"] == "interrupted" and job["model_used"] is None and job["vetting"]["requested"] == "claude-opus-5-5"
 
 
 def test_poll_overlapping_the_end_of_a_job_keeps_its_outcome(tmp_path, monkeypatch):

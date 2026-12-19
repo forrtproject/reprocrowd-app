@@ -29,14 +29,14 @@ def _p(path: Path) -> str:
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
-    agent = lambda name, mode, extra="": (f'[agent.profiles.{name}]\nargv = ["{EXE}", "{_p(HERE / "fake_agent.py")}", "{mode}"{extra}]\n'
-                                          f'events = "claude-stream-json"\ntimeout_s = 30\n')
+    agent = lambda name, mode, extra="": (f'[agent.profiles.{name}]\nargv = ["{EXE}", "{_p(HERE / "fake_agent.py")}", "{mode}", "--model", "{{model}}", "--effort", "{{effort}}"{extra}]\n'
+                                          f'model = "fake-agent-1"\neffort = "low"\nevents = "claude-stream-json"\ntimeout_s = 30\n')
     cfg = tmp_path / "config.toml"
     cfg.write_text(
         f'[server]\nregistry = "{_p(tmp_path / "registry.json")}"\n[openalex]\napi_key = ""\n'
-        f'[llm]\ndefault_profile = "scenario"\n[llm.profiles.scenario]\nargv = ["{EXE}", "{_p(HERE / "fake_llm.py")}", "scenario"]\ntimeout_s = 30\n'
-        f'[llm.profiles.fail]\nargv = ["{EXE}", "{_p(HERE / "fake_llm.py")}", "fail"]\ntimeout_s = 30\n'
-        f'[llm.profiles.sleep]\nargv = ["{EXE}", "{_p(HERE / "fake_llm.py")}", "sleep"]\ntimeout_s = 30\n'
+        f'[llm]\ndefault_profile = "scenario"\n[llm.profiles.scenario]\nargv = ["{EXE}", "{_p(HERE / "fake_llm.py")}", "scenario", "--model", "{{model}}", "--effort", "{{effort}}"]\nmodel = "fake-1"\neffort = "low"\ntimeout_s = 30\n'
+        f'[llm.profiles.fail]\nargv = ["{EXE}", "{_p(HERE / "fake_llm.py")}", "fail", "--model", "{{model}}", "--effort", "{{effort}}"]\nmodel = "fake-1"\neffort = "low"\ntimeout_s = 30\n'
+        f'[llm.profiles.sleep]\nargv = ["{EXE}", "{_p(HERE / "fake_llm.py")}", "sleep", "--model", "{{model}}", "--effort", "{{effort}}"]\nmodel = "fake-1"\neffort = "low"\ntimeout_s = 30\n'
         '[agent]\ndefault_profile = "python"\n'
         + agent("python", "python-ok", ', "--tools", "{tools}"') + agent("fail", "fail", ', "--tools", "{tools}"')
         + agent("slow", "slow", ', "--tools", "{tools}"') + agent("noexec", "python-ok"))
@@ -114,9 +114,10 @@ def test_recreation_full_run_needs_consent_and_reaches_the_report(client, tmp_pa
     run = client.get(url + "/jobs/" + s["outcome"]["run_job"]).json()
     assert run["request"]["runs"] == 2 and run["result"]["determinism"]["status"] == "identical"
     html = (root / "report.html").read_text()
-    assert "fake-agent-1 (requested CLI default)" in html and "CLI default (model unknown)" in html
+    # Every call named its model: the agent's matches what it reports, the text-only extraction's is the request alone.
+    assert "fake-agent-1" in html and "requested fake-1" in html and "CLI default" not in html
     code = client.get(url + "/evidence").json()["codegen"]
-    assert (code["model"], code["model_used"]) == ("", "fake-agent-1")
+    assert (code["model"], code["model_used"]) == ("fake-agent-1", "fake-agent-1")
     # nothing was extracted twice, nothing deposited or archived
     assert len(runs(client, url, "targets")) == 1 and len(runs(client, url, "actions")) == 1
     assert job_types(client, url) == [("codegen", "succeeded"), ("run", "succeeded")]

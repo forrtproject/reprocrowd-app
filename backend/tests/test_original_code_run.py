@@ -215,9 +215,9 @@ def test_semantic_patch_propagates_through_workspace_steps(portable, pkg_a, tmp_
     result = run_job(portable, pkg_a, url)["result"]
     assert [r["id"] for r in result["entrypoints"]] == ["E01", "E02", "E03"]
     for record in result["entrypoints"]:
-        assert (record["provenance"], record["applied_patch_ids"]) == ("code_correction", [patch])
+        assert (record["provenance"], record["applied_patch_ids"]) == ("approved_change", [patch])
     assert "res.csv" not in result["entrypoints"][1]["artifacts"]
-    assert read(pkg_a, result["extraction_file"])["entries"][0]["provenance"] == "code_correction"
+    assert read(pkg_a, result["extraction_file"])["entries"][0]["provenance"] == "approved_change"
 
 
 def test_missing_stata_records_blocker_in_partial_attempt(portable, pkg_a, tmp_path, monkeypatch):

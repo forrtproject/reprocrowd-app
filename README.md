@@ -29,25 +29,45 @@ This builds the app with a bundled Python backend and installs it to the Linux a
 
 For AI-assisted steps, install and sign in to at least one supported CLI:
 [Claude Code](https://claude.com/claude-code) (`claude auth login`),
-[Codex CLI](https://developers.openai.com/codex) (`codex login`), or
-[OpenCode](https://opencode.ai) (`opencode auth login`). ReproCrowd reuses that login and never
-asks for API keys. Claude Code and Codex use your subscription unless `ANTHROPIC_API_KEY`,
-`OPENAI_API_KEY`, or `CODEX_API_KEY` is exported in the launch environment (which bills the API key);
-API-key providers in OpenCode are billed per use. To run analyses, install the runtimes the paper
+[Codex CLI](https://developers.openai.com/codex) (`codex login`),
+[OpenCode](https://opencode.ai) (`opencode auth login`), or Antigravity's CLI (`agy login`).
+ReproCrowd reuses that login and never asks for API keys. Claude Code and Codex use your
+subscription unless `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `CODEX_API_KEY` is exported in the
+launch environment (which bills the API key); API-key providers in OpenCode are billed per use.
+Antigravity keeps its sign-in in the system keyring, which the recreation (Track B) sandbox on Linux
+and macOS doesn't expose: there it runs only with `GEMINI_API_KEY` set (billed per use), so pick
+another CLI for those steps or use Antigravity for original-code (Track A) reproductions. To run analyses, install the runtimes the paper
 requires (R, Python, Stata, etc.).
 
 ### Choosing an AI tool
 
-1. Start the app. The start page lists detected models per CLI, lets you disable models you do not
-   want to use, and prompts you to sign in if Claude Code or Codex is installed but logged out.
-2. Open **⚙ Settings → Backend → Coding and extraction profiles…** to add or edit a preset
-   (**Claude Code**, **Codex CLI**, **OpenCode**, or a custom plain-text CLI). Saving restarts the
-   backend and rolls back automatically if startup fails; no model is called while editing.
-3. Inside a reproduction, pick a profile and model in steps 2–3 (extraction), step 4/5 (coding agent), and
+1. Start the app. The **LLM** button next to Settings shows a light: green when a CLI
+   is installed, signed in and run by a profile (OpenCode must also list at least one
+   model); yellow when CLIs are installed but none is usable yet (not signed in, sign-in
+   not confirmed, no profile runs it), or when the backend couldn't list its profiles;
+   red when none is installed. It opens a dialog: at the top the light again, with two
+   dropdowns choosing the profile **text parsing** (extracting targets and analysis steps)
+   and **code generation** use by default; below, each CLI's state, with a button that
+   opens Claude Code's, Codex's or Antigravity's login. T3 Code is listed when installed,
+   for its model list only: ReproCrowd has no preset for it, and its steps don't support it.
+2. Open a CLI's row (▸) to see the profiles that run it, with their model and effort and
+   an **Edit…** button. Out of the box Claude Code runs as `claude-opus` (Opus 5.5, high
+   effort) for both text parsing and code generation; Codex uses GPT-6.2-Sol and
+   Antigravity Gemini Neon, also at high effort. Claude Code's models are
+   offered by version (Opus 5.5, Sonnet 5.5, Haiku 5.5, …), not as "opus"/"sonnet", so a
+   run says which version it asked for; Fable models need usage credits on top of a
+   subscription. With Claude Code on Amazon Bedrock or Google Vertex AI, set your provider's
+   model IDs in the profiles instead. OpenCode offers its free models and the providers you signed in to.
+3. **+ Add profile** (or **Edit…**) opens the profile form. Pick the operation (code
+   generation or extraction), choose a preset (**Claude Code**, **Codex CLI**,
+   **OpenCode**, **Antigravity** or another plain-text CLI) and save. Profiles for any other
+   command-line tool are listed under **Other CLIs**, the table's last row. Saving restarts the backend and rolls back automatically
+   if startup fails; no model is called while editing.
+4. Inside a reproduction, pick a profile and model in steps 2–3 (extraction), step 4/5 (coding agent), and
    step 7 (optional interpretive assessment and Track A descriptive reproducibility check). **Show prompt** previews the exact command and prompt
    without running it. Unticking **Allow running the analysis** lets the agent read and edit files
    but not run code (Claude Code: `--disallowedTools Bash`; OpenCode: a permission setting; Codex:
-   no shell, read-only file tools). None of these is an OS sandbox; see
+   no shell, read-only file tools; Antigravity: a deny rule for commands). None of these is an OS sandbox; see
    [contracts](docs/contracts.md#providers-small-profiles-one-process-contract).
 
 ### Linux notes
@@ -78,8 +98,9 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
 - **Library & starting a reproduction**: your reproductions. **New from DOI** looks up a paper in
   OpenAlex, checks for existing Zenodo records and GitHub pilots, and fetches JATS XML from Europe
   PMC or PLOS. **New from file** starts from a local PDF, DOCX, or Markdown file without JATS XML
-  (local-file reproductions cannot be deposited on Zenodo or submitted as GitHub pilots).
-  **Open a package folder…** adds an existing package.
+  (add the paper's DOI if it has one: it is checked against the file; publishing a local-file
+  reproduction needs your declaration that you may share its results, and GitHub pilots need the
+  DOI). **Open a package folder…** adds an existing package.
   Adding a DOI can fetch metadata from OpenAlex. AI features, including both automation modes,
   can send paper text and project material to your chosen provider before analysis execution.
   Check that you can share the material with that provider.
@@ -139,9 +160,10 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
     a scientific certificate. See
     [the contract](docs/contracts.md#github-pilots-and-output-licences).
   - **Deposit on Zenodo**: uploads the ZIP as a **draft** with a reserved DOI, listing your
-    name and optional ORCID as creator metadata. The app does not authenticate the ORCID.
-    Review the draft on Zenodo before publishing. Publishing registers the DOI and makes
-    the record public and permanent: a published record can't be deleted. The ZIP omits the original
+    name (and ORCID iD, if given) as creator metadata. Review the draft on Zenodo before
+    publishing. Publishing needs your ORCID iD: you take responsibility for the record, which
+    says you entered the iD, as the app does not authenticate it. Publishing registers the DOI
+    and makes the record public and permanent: a published record can't be deleted. The ZIP omits the original
     paper files. It can include an annotated PDF from an eligible licensed location. Check the full
     input list before sharing, including unused files and author code. Excluding inputs removes the
     files but can retain notes, names and hashes.
@@ -150,8 +172,9 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
   GitHub pilots repository, packages folder, code editor, execution sandbox and package-install
   scope, and backend configuration (profiles, GROBID/Docling, OpenAlex key).
 
-LLM calls and coding agents run the commands configured in Settings → Backend → **Coding and
-extraction profiles…** (Claude Code by default). Selecting a model never switches profiles silently.
+LLM calls and coding agents run the commands configured as profiles (Claude Code by default). The
+**LLM** button lists them under each CLI, where **+ Add profile** and **Edit…** change them without
+writing TOML. Selecting a model never switches profiles silently.
 Master scripts and original code run using your installed R, Python, or Stata runtimes.
 
 See [docs/contracts.md](docs/contracts.md) for printed-precision comparison, recreation versus
@@ -180,7 +203,8 @@ test/           contracts.mjs, e2e.mjs, quit-early.mjs, smoke.mjs
 ```
 
 The test scripts set `REPROCROWD_HIDDEN=1`: the app's windows render (and can be
-screenshotted) without appearing, and on macOS it gets no Dock icon or focus.
+screenshotted) without appearing, and on macOS it gets no Dock icon or focus. On Linux they
+render offscreen, because a window that is never shown gets too few frames for Playwright's clicks.
 
 The backend is chosen at start: Settings → Backend (Advanced: start command); else the
 bundled Python runtime (`build/backend`, or `resources/backend` when

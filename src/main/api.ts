@@ -14,7 +14,7 @@ import { changedCommands, confirmCommands, confirmToolSettings, preconfirmComman
 import { detectLlmModels, LlmModel } from "./models";
 import { openInTerminal, searchPath, spawnDetached, splitCommand, which } from "./processes";
 import { get, post, request, ResponseType, ServiceError } from "./service";
-import { loadSettings, saveSettings, secretStorageKind, serverOf, setSecret, getSecret, userData, zenodoKey, ZenodoServer } from "./settings";
+import { applyTheme, loadSettings, saveSettings, secretStorageKind, serverOf, setSecret, getSecret, userData, zenodoKey, ZenodoServer } from "./settings";
 import * as updater from "./updater";
 import type { PackageTrack, RunIsolationStatus } from "../renderer/types";
 
@@ -393,6 +393,9 @@ export function makeApi(wc: WebContents) {
     },
     packageDeposits: async (id: string) => get<any[]>(`/v1/packages/${enc(id)}/deposits`),
     lookupDoi,
+    /** Works in OpenAlex that may be a paper without a known DOI: only the title and year are sent (the author only ranks). */
+    searchWorks: async (opts: { title: string; year?: number; author?: string }) =>
+      post("/v1/works:search", { title: String(opts.title), ...(opts.year ? { year: Number(opts.year) } : {}), ...(opts.author ? { author: String(opts.author) } : {}) }, 30_000),
     jatsAvailability: async (doi: string) => get<any>("/v1/jats", { doi }, 60_000),
     /** Whether a local PDF will be converted with Docling (tables keep their structure) or read as plain text, and
      * the state of the app's own Docling install (made on request: installDocling). */
@@ -521,6 +524,8 @@ export function makeApi(wc: WebContents) {
     openUrl: openOutside,
 
     // ---------- settings, backend, Zenodo account ----------
+    /** Just the saved appearance, without the token and keychain lookups of getConfig. */
+    getTheme: async () => loadSettings().theme,
     getConfig: async () => {
       const s = loadSettings();
       return {
@@ -538,13 +543,11 @@ export function makeApi(wc: WebContents) {
       await confirmCommands(win(), settingsCommands(before, patch));
       const after = saveSettings(patch);
       if (before.autoUpdate !== after.autoUpdate) updater.applyUpdateSettings();
+      if (before.theme !== after.theme) applyTheme(after.theme);
       // The backend gets the Zenodo choices and its start command at start.
       if (before.backendCmd !== after.backendCmd || before.zenodo.sandbox !== after.zenodo.sandbox || before.zenodo.community !== after.zenodo.community) await backend.restart().catch(() => {});
     },
-    llmModels: async (refresh?: boolean) => ({ ...(await detectLlmModels(refresh)), disabled: loadSettings().llmDisabled }),
-    setLlmModels: async (disabled: string[]) => {
-      saveSettings({ llmDisabled: disabled });
-    },
+    llmModels: async (refresh?: boolean) => detectLlmModels(refresh),
     claudeLogin: async () => cliLogin("claude"),
     cliLogin: async (cli: string) => cliLogin(cli),
     setZenodoToken: async (server: ZenodoServer, token: string | null) => {
@@ -573,6 +576,7 @@ export function makeApi(wc: WebContents) {
       return post("/v1/zenodo:verify-token", { zenodo_token: t, sandbox }, 20_000);
     },
     profileConfig: async () => backend.profileConfig(),
+    setDefaultProfile: async (kind: "llm" | "agent", name: string) => { await backend.setDefault(kind, name); },
     /** Whether a profile's command is installed; no model call. */
     commandFound: async (command: string) => !!which(String(command ?? "").trim()),
     saveProfile: (kind: Parameters<typeof backend.saveProfile>[0], name: string, profile: Parameters<typeof backend.saveProfile>[2]) => backend.saveProfile(kind, name, profile, (previous, next) => confirmCommands(win(), changedCommands(previous, next))),
@@ -743,7 +747,9 @@ export function makeApi(wc: WebContents) {
       const d = await get<any>(`${base()}/deposits/${dep}`);
       const token = await zenodoToken(d.sandbox);
       if (!token) throw new ServiceError(`No Zenodo token for ${d.sandbox ? "the sandbox" : "zenodo.org"}; add one in Settings.`, { status: 400, code: "zenodo_token_missing" });
-      return post(`${base()}/deposits/${dep}:${action}`, { zenodo_token: token }, 600_000);
+      // Publishing: the Settings' creator is the responsible submitter (the backend checks their ORCID iD).
+      const submitter = action === "publish" ? creators()?.[0] : undefined;
+      return post(`${base()}/deposits/${dep}:${action}`, { zenodo_token: token, ...(submitter ? { submitter } : {}) }, 600_000);
     },
 
     // ---------- GitHub pilots, for the window's package (the token is added here) ----------
@@ -768,6 +774,7 @@ export type Api = ReturnType<typeof makeApi>;
 const LOGINS: Record<string, { label: string; args: string[] }> = {
   claude: { label: "Claude Code", args: ["auth", "login"] },
   codex: { label: "Codex", args: ["login"] },
+  agy: { label: "Antigravity", args: ["login"] },
 };
 function cliLogin(cli: string): string {
   const login = Object.hasOwn(LOGINS, cli) ? LOGINS[cli] : undefined;

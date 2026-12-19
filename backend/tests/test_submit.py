@@ -24,12 +24,28 @@ def ready(client, pkg):
     return root
 
 
+def as_retrieved(client, pkg):
+    """Mark the package's full text as retrieved for its DOI (as the app fetches the JATS XML from Europe PMC) rather
+    than added from a local file, which publishing only takes with the submitter's declaration; then recreate the ZIP."""
+    from reprocrowd.package import Registry
+    from reprocrowd.schemas.manifest import UrlOrigin
+
+    with Registry().get(pkg).edit() as m:
+        for r in m.by_kind("fulltext"):
+            r.reprocrowd.origin = UrlOrigin(url=f"https://www.ebi.ac.uk/europepmc/{r.name}", candidate="c1", label="Europe PMC")
+    assert client.put(f"/v1/packages/{pkg}/archive").status_code == 200
+
+
 @respx.mock
 def test_submit(client, pkg):
     mock_openalex()
     P = f"/v1/packages/{pkg}"
     problem(client.post(P + "/submissions", json={}), 409, "run_not_succeeded")
     root = ready(client, pkg)
+    upload = respx.post("http://db.test/api/uploads").mock(return_value=httpx.Response(201, json=UPLOAD))
+    problem(client.post(P + "/submissions", json={}), 409, "paper_sharing_undeclared")  # a local paper file, undeclared
+    assert not upload.called
+    as_retrieved(client, pkg)
     inputs = json.loads((root / "inputs.json").read_text())
     assert inputs == {"inputs": []}  # written with the archive, in the database's format
     schema = json.loads((root / "results_schema.json").read_text())
@@ -69,6 +85,11 @@ def test_submit(client, pkg):
 
     # any change after the archive makes it stale
     assert client.post(P + "/fulltexts", json={"path": str(FIXTURES / "paper.jats.xml")}).status_code == 201
+    problem(client.post(P + "/submissions", json={}), 409, "paper_sharing_undeclared")  # a local file, first
+    from reprocrowd.package import Registry
+    from reprocrowd.schemas.manifest import UrlOrigin
+    with Registry().get(pkg).edit() as m:
+        m.get("ft-paper-jats").reprocrowd.origin = UrlOrigin(url="https://www.ebi.ac.uk/europepmc/jats", candidate="c1", label="Europe PMC")
     problem(client.post(P + "/submissions", json={}), 409, "archive_stale")
     # a new used input also no longer matches the report's recorded execution evidence
     client.post(P + "/inputs", json={"path": str(root / "results_schema.json")})
@@ -96,6 +117,7 @@ def test_submit_with_database_token(client, pkg):
     mock_openalex()
     P = f"/v1/packages/{pkg}"
     root = ready(client, pkg)
+    as_retrieved(client, pkg)
     published = {**UPLOAD, "status": "submitted", "package": {"id": "p9", "url": "http://db.test/packages/p9"}}
     upload = respx.post("http://db.test/api/uploads").mock(return_value=httpx.Response(201, json=published))
     r = client.post(P + "/submissions", json={"note": "", "database_token": "tok-123"})

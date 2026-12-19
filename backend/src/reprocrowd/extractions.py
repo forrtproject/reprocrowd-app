@@ -12,11 +12,88 @@ from . import formats, llm
 from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
 from .formats.builder import build_document
 from .fulltexts import get as get_fulltext
-from .package import Package, slug
+from .package import Package, dump_json, slug
 from .schemas import json_schema
 from .schemas.document import Document, DocumentDraft, DocumentSource, ref_kind
 from .schemas.manifest import ExtractionMeta, Resource
 from .schemas.common import now
+
+
+FROZEN = (("results_schema.json", "results"), ("analysis_plan.json", "steps"))
+
+
+def _cited(item: dict) -> set:
+    refs = item.get("refs")
+    return {r.get("extraction") for r in refs if isinstance(r, dict)} if isinstance(refs, list) else set()
+
+
+def _frozen_cites(pkg: Package, rel: str, key: str) -> list[tuple[str, set]]:
+    """Each frozen item with the extractions it cites: the targets or plan steps, and in results_schema.json the left-out targets
+    and the extraction runs its selection records (the report names them). Raises if the file can't be read."""
+    data = pkg.read_json(rel)
+    items = data[key]
+    if not isinstance(items, list):
+        raise TypeError(key)
+    out = [(f"{rel}:{i.get('id')}", _cited(i)) for i in items if isinstance(i, dict)]
+    selection = data.get("selection") if rel == "results_schema.json" else None
+    if selection is not None:
+        left_out, runs = (selection.get("left_out", []), selection.get("extraction_runs", [])) if isinstance(selection, dict) else (None, None)
+        if not isinstance(left_out, list) or not isinstance(runs, list):
+            raise TypeError("selection")
+        out += [(f"{rel}:selection:{i.get('id')}", _cited(i)) for i in left_out if isinstance(i, dict)]
+        out += [(f"{rel}:selection:{r.get('run')}", {r.get("extraction")}) for r in runs if isinstance(r, dict)]
+    return out
+
+
+def users(pkg: Package, name: str) -> list[str]:
+    """What cites passages of an extraction: curated targets and actions (left-out ones included), and the targets, left-out
+    targets and extraction runs frozen in results_schema.json and the plan steps in analysis_plan.json, which can outlive a
+    curated item. Call under the package lock."""
+    from .curation import CURATIONS, Curation  # avoid import cycle
+
+    out = [i.id for kind in CURATIONS for i, _ in Curation(pkg, kind).effective(include_disabled=True)
+           if any(ref.extraction == name for ref in i.refs)]
+    # a model's item keeps the refs it was extracted with under a person's edit, and dropping the edit restores them
+    out += [e.base.id for kind in CURATIONS for run in Curation(pkg, kind).load().llm_runs for e in run.entries
+            if any(ref.extraction == name for ref in e.base.refs)]
+    for rel, key in FROZEN:
+        if not pkg.path(rel).is_file():
+            continue
+        try:
+            cites = _frozen_cites(pkg, rel, key)
+        except (OSError, ValueError, KeyError, TypeError):
+            out.append(f"{rel} (unreadable)")  # it may cite the extraction: refuse until it is fixed or frozen again
+            continue
+        out += [label for label, names in cites if name in names]
+    return list(dict.fromkeys(out))
+
+
+def replaced_after_freezing(pkg: Package) -> list[str]:
+    """Cited extractions written after the targets or the plan that cite them were frozen: their passage ids may now point at
+    other text. Packages from before extractions were protected (#172) can be in this state; they can't be shared."""
+    m = pkg.load()
+    order = {r.name: i for i, r in enumerate(m.resources)}  # Package.put moves a rewritten resource to the end
+    out: list[str] = []
+    for rel, key in FROZEN:
+        frozen = next((r for r in m.resources if r.path == rel), None)
+        if frozen is None or not pkg.path(rel).is_file():
+            continue
+        try:
+            cited = set().union(*(names for _, names in _frozen_cites(pkg, rel, key)))
+        except (OSError, ValueError, KeyError, TypeError):  # unreadable: package validation reports it when archiving
+            continue
+        out += [n for n in sorted(c for c in cited if isinstance(c, str))
+                if (r := m.get(n)) is not None and r.reprocrowd.kind == "extraction"
+                and (r.reprocrowd.added_at, order[r.name]) > (frozen.reprocrowd.added_at, order[frozen.name])]  # times have whole seconds
+    return list(dict.fromkeys(out))
+
+
+def refuse_replaced_extractions(pkg: Package) -> None:
+    """Archiving and sharing refuse a package whose frozen citations may point at other text."""
+    if moved := replaced_after_freezing(pkg):
+        raise conflict("extraction_replaced", f"{', '.join(moved)} changed after the targets or the plan citing it were frozen, so "
+                       "their citations may point at other text. Check the citations, then recreate the script (Track B) or the "
+                       "package", {"extractions": moved})
 
 
 def _store(pkg: Package, name: str, doc: Document, meta: ExtractionMeta, replace: bool) -> Resource:
@@ -26,6 +103,14 @@ def _store(pkg: Package, name: str, doc: Document, meta: ExtractionMeta, replace
             raise conflict("extraction_exists", f"extraction {name} exists; replace it explicitly (PUT)")
         if existing and existing.reprocrowd.kind != "extraction":
             raise conflict("name_taken", f"{name} is not an extraction")
+        # Refs are passage ids: replacing the text under them would move every citation to other words. Checked here, under
+        # the same lock as the write, so a reference added while a reconcile call ran counts too. The same text is no change.
+        same = existing is not None and (p := pkg.path(existing.path)).is_file() and p.read_bytes() == dump_json(doc)
+        if same:
+            return existing  # nothing changes, not even when it was written (see replaced_after_freezing)
+        if existing and (used := users(pkg, name)):
+            raise conflict("in_use", f"{name} is cited by {', '.join(used[:20])}; its text can't be replaced. Create a new extraction "
+                           "instead, or remove the references first", {"used_by": used})
         rel = existing.path if existing else pkg.free_path(f"extractions/{name}.json")
         return pkg.write_json(m, name, rel, doc, schema="document", meta=meta)
 
@@ -67,6 +152,16 @@ def reconcile_prompt(pkg: Package, sources: list[str], *, prompt: str | None, in
 def reconcile(pkg: Package, sources: list[str], *, prompt: str | None, instructions: str, profile: str | None,
               name: str | None = None, replace: bool = False, model: str | None = None) -> Resource:
     fts, text = reconcile_prompt(pkg, sources, prompt=prompt, instructions=instructions)
+    if name is not None:  # refuse before paying for the call; _store checks again under the lock of the write
+        with pkg.locked():
+            existing = pkg.load().get(name)
+            if existing and not replace:
+                raise conflict("extraction_exists", f"extraction {name} exists; replace it explicitly (PUT)")
+            if existing and existing.reprocrowd.kind != "extraction":
+                raise conflict("name_taken", f"{name} is not an extraction")
+            if existing and (used := users(pkg, name)):
+                raise conflict("in_use", f"{name} is cited by {', '.join(used[:20])}; its text can't be replaced. Create a new "
+                               "extraction instead, or remove the references first", {"used_by": used})
     call = llm.run(pkg, "reconcile", text, profile_name=profile, template="custom" if prompt is not None else "default",
                    instructions=instructions, read_files=True, schema=RECONCILE_SCHEMA, model=model)
     # From here on the call succeeded; anything wrong is the output's fault (llm_output_invalid).
@@ -129,14 +224,12 @@ class Passages:
 
 
 def delete(pkg: Package, name: str) -> None:
-    from .curation import CURATIONS, Curation  # avoid import cycle
-
-    get(pkg, name)
-    users = [i.id for kind in CURATIONS for i, _ in Curation(pkg, kind).effective(include_disabled=True)
-             if any(ref.extraction == name for ref in i.refs)]
-    if users:
-        raise conflict("in_use", f"{name} is referenced by {', '.join(users)}", {"used_by": users})
     with pkg.edit() as m:
+        r = m.get(name)  # the manifest alone: a missing or broken file can still be removed
+        if r is None or r.reprocrowd.kind != "extraction":
+            raise not_found("extraction", name)
+        if used := users(pkg, name):
+            raise conflict("in_use", f"{name} is referenced by {', '.join(used[:20])}", {"used_by": used})
         pkg.remove(m, name)
 
 

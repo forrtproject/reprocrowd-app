@@ -68,7 +68,7 @@ def test_agent_and_run_cannot_read_author_code(client, pkg, tmp_path, monkeypatc
     script = PROBE + """
 Path("probe.txt").write_text("done")
 """
-    monkeypatch.setitem(settings().agent_profiles, "probe", AgentProfile(argv=[sys.executable, "-c", script, "{tools}"], events="text"))
+    monkeypatch.setitem(settings().agent_profiles, "probe", AgentProfile(argv=[sys.executable, "-c", script, "{tools}", "--model", "{model}", "--effort", "{effort}"], model="m-1", effort="low", events="text"))
     response = client.post(url + "/jobs", json={"type": "codegen", "profile": "probe", "allow_exec": allow_exec})
     assert response.status_code == 202, response.text
     job = wait(client, pkg, response.json()["id"])
@@ -104,7 +104,7 @@ assert 'original method' not in sys.stdin.read()
         action | {"key": "dependent", "depends_on": ["hidden"]},
     ]}
     script += f"print({json.dumps(answer)!r})"
-    monkeypatch.setitem(settings().llm_profiles, "probe", LlmProfile(argv=[sys.executable, "-c", script]))
+    monkeypatch.setitem(settings().llm_profiles, "probe", LlmProfile(argv=[sys.executable, "-c", script, "--model", "{model}", "--effort", "{effort}"], model="m-1", effort="low"))
     r = client.post(url + "/actions/runs", json={"profile": "probe", "extraction": "ex-paper-tei"})
     assert r.is_success, r.text
     assert len(r.json()["entries"]) == 1
@@ -226,6 +226,24 @@ def test_linux_recreation_run_uses_private_network_and_runtime_mounts(tmp_path):
     assert "--unshare-net" in cmd and "--unshare-net" not in access.wrap(["opencode", "run"])
     assert "--bind / /" not in " ".join(cmd)
     assert ["--ro-bind", str(data), str(data)] == cmd[cmd.index(str(data)) - 1:cmd.index(str(data)) + 2]
+
+
+def test_keyring_signin_cli_needs_an_api_key_inside_the_sandbox(monkeypatch):
+    from reprocrowd.errors import ApiError
+    from reprocrowd.recreation import Access
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    for backend in ("linux_bwrap", "macos_sandbox_exec"):
+        with pytest.raises(ApiError) as e:
+            Access(backend, [], []).require_login(["/opt/bin/agy", "--model", "m"])
+        assert e.value.code == "isolation_unavailable" and "GEMINI_API_KEY" in e.value.message
+        Access(backend, [], []).require_login(["agy"], {"GEMINI_API_KEY": "k"})
+        Access(backend, [], []).require_login(["codex", "exec"])
+    # Without an OS sandbox the CLI reaches the keyring as usual.
+    for backend in ("original_code", "data_only"):
+        Access(backend, [], []).require_login(["agy"])
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    Access("linux_bwrap", [], []).require_login(["agy"])
 
 
 def test_scoped_writer_survives_extra_codex_flags(client, pkg, monkeypatch):

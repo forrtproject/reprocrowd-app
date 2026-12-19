@@ -19,6 +19,55 @@ class Paper(Model):
     identifiers: dict[str, str] = Field(default_factory=dict)
 
 
+class LeftOutTarget(Model):
+    """A target that was extracted but left out before the check: enough to identify it, without its reported value."""
+
+    id: str
+    type: Literal["number", "categorical", "table", "figure"]
+    description: str
+    refs: list[Ref] = Field(default_factory=list)
+    where: list[str] = Field(default_factory=list, description="titles of the sections, figures or tables its refs are in, cut to their first eight words")
+    left_out: Literal["entry", "run"] = Field(description="entry: this target was left out; run: its whole LLM run was")
+    run: str = Field(description="the LLM run that extracted it")
+    reason: str | None = Field(default=None, description="why it was left out, as the person gave it; null: no reason given")
+
+
+class PassageRef(Model):
+    id: str = Field(description="a section, figure or table id of the extraction")
+    title: str = Field(description="the section title, or the figure's or table's label")
+
+
+class ExtractionScope(Model):
+    """What one LLM run that extracted targets was shown of its extraction."""
+
+    run: str
+    extraction: str
+    whole_document: bool = Field(description="the run was shown the whole extraction")
+    sections: list[str] = Field(default_factory=list, description="sections chosen for the run (empty for the whole document)")
+    items: list[str] = Field(default_factory=list, description="single sentences, figures or tables chosen for the run")
+    not_shown: list[PassageRef] | None = Field(default=None, description="sections (not shown in full), figures and tables of the extraction "
+                                                                          "the run was not shown; null: not known (the extraction can no longer be read)")
+    left_out: bool = Field(default=False, description="the whole run was left out")
+
+    @model_validator(mode="after")
+    def _whole_means_no_choice(self):
+        if self.whole_document != (not self.sections and not self.items):
+            raise ValueError("whole_document is true exactly when no sections or items were chosen")
+        return self
+
+
+class TargetSelection(Model):
+    """Which extracted targets were checked, recorded when the targets were frozen. Selecting everything that was extracted cannot
+    show that extraction found every result in the paper: that stays unknown."""
+
+    policy: Literal["reprocrowd-selection/1"] = "reprocrowd-selection/1"
+    selected: list[str] = Field(description="ids of the targets checked (the results)")
+    by_hand: list[str] = Field(default_factory=list, description="selected targets added by hand or imported, not extracted by a model run")
+    left_out: list[LeftOutTarget] = Field(default_factory=list, description="extracted targets left out before the check; deleted "
+                                                                             "targets leave no record")
+    extraction_runs: list[ExtractionScope] = Field(default_factory=list, description="the LLM runs that extracted targets and what they were shown")
+
+
 class ResultsSchema(Model):
     """results_schema.json: the enabled targets at the time the master script was created. The list is called
     "results", as in the package database's format."""
@@ -28,12 +77,16 @@ class ResultsSchema(Model):
     results: list[Target] = Field(description="the targets")
     target_set_sha256: str | None = Field(default=None, description="hash of the targets alone (set when they are frozen without a master script)")
     disabled_targets: list[str] = Field(default_factory=list, description="ids of targets disabled when the targets were frozen")
+    selection: TargetSelection | None = Field(default=None, description="which extracted targets were checked and which were left out, "
+                                                                     "and why; null: recorded before this was kept")
 
     @model_serializer(mode="wrap")
     def _omit_empty(self, handler):
         data = handler(self)  # files written by the script step keep their format
         if not data.get("disabled_targets"):
             data.pop("disabled_targets", None)
+        if data.get("selection") is None:
+            data.pop("selection", None)
         return data
 
 
@@ -65,14 +118,14 @@ class OutputResult(Model):
     id: str = Field(description="target id")
     value: OutputValue = Field(default=None, description="number/categorical targets; unrounded")
     table: list[list[OutputValue]] | None = Field(default=None, description="table targets; same layout as expected")
-    unit: Literal["%", "proportion"] | None = Field(default=None, description="number targets reported in %: the scale of value")
+    unit: Literal["%", "proportion"] | None = Field(default=None, description="scalar number targets reported in %: the scale of value. Table cells are compared as written, without unit scaling")
     interval: tuple[str, str] | None = Field(
         default=None, description="number targets: [low, high], decimal strings, when the value is known only to its printed precision (a "
         "value printed to a console, or derived from rounded values): the true value lies in this closed range. If only part of the "
         "range matches, an equality or approximation agrees when the range contains the paper's printed value and differs "
         "if the ranges only touch at a rounding tie. Other partial overlaps are inconclusive at the printed precision. "
         "Set only by the app for Track A's console and derived values: results a recreation script writes must omit it (an output "
-        "error, and the value is compared as written). See reprocrowd-compare/8 for the separate exploratory tolerance.")
+        "error, and the value is compared as written). The comparison policy in docs/contracts.md describes the separate exploratory tolerance.")
     file: str | None = Field(default=None, description="figure targets: package-relative image path")
     step: str | None = Field(default=None, description="plan step that produced it")
     note: str | None = None
@@ -108,9 +161,29 @@ class InputEntry(Model):
 
 
 class InputsList(Model):
-    """inputs.json: the input files (also in datapackage.json), in the package database's format."""
+    """inputs.json: the input files (also in datapackage.json), in the package database's format. A copy that leaves the
+    inputs out lists none: excluded-files.json identifies them."""
 
     inputs: list[InputEntry]
+
+
+class ExcludedFile(Model):
+    name: str
+    path: str
+    kind: str
+    group: str = Field(description="the group of files it was left out with (inputs)")
+    bytes: int = Field(ge=0)
+    hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    origin: dict | None = Field(default=None, description="where the file came from, as the package records it")
+
+
+class ExcludedFiles(Model):
+    """excluded-files.json: in a copy of the ZIP that leaves files out, the files of the package it doesn't hold. Their contents
+    and notes are not in the copy; their paths and hashes still appear where the reproduction describes how it was made
+    (evidence/execution.json, original_code.json, repairs/patch.json, report.html)."""
+
+    note: str
+    files: list[ExcludedFile]
 
 
 class LicenseEntry(Model):

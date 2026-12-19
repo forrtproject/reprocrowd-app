@@ -497,7 +497,7 @@ export class OriginalCodeStep implements Step {
       <h3>Assist with coding agent</h3>
       <div class="form-row">
         <label>Profile <select id="oc-agent-profile" ${disabled}>
-          ${this.profiles.map((profile) => `<option value="${esc(profile.name)}" ${profile === p ? "selected" : ""}>${esc(profile.name)} · ${esc(profile.model || "default")}</option>`).join("")}
+          ${this.profiles.map((profile) => `<option value="${esc(profile.name)}" ${profile === p ? "selected" : ""}>${esc(profile.name)} · ${esc(profile.model || "no model")}</option>`).join("")}
         </select></label>
         <label>Model <select id="oc-agent-model" ${disabled}>${agentModelOptions(this.models, p)}</select></label>
       </div>
@@ -505,13 +505,13 @@ export class OriginalCodeStep implements Step {
         Allow package installation
       </label>
       <p class="hint">Editing-only by default: drafts repairs and translations without modifying <code>inputs/</code>. <a href="#" id="oc-assist-info">Permissions &amp; safety…</a></p>
-      ${!p ? `<p class="hint">Configure a coding agent in Settings → Backend.</p>`
-        : p.available === false ? `<p class="warn">Executable not found on PATH. Check the command in Settings → Backend.</p>`
+      ${!p ? `<p class="hint">Add a coding-agent profile with the LLM button (open a CLI's row, then + Add profile).</p>`
+        : p.available === false ? `<p class="warn">Executable not found on PATH. Check the command (LLM button → its CLI's row → Edit…).</p>`
         : editingUnsupported ? `<p class="warn">Choose a profile that supports editing-only mode.</p>` : ""}
       <label>Extra instructions <textarea id="oc-agent-instructions" rows="2" ${disabled} placeholder="optional">${esc(this.instructions)}</textarea></label>
       <div class="actions">
         <button id="oc-agent-prompt" ${disabled || !p || editingUnsupported ? "disabled" : ""}>Show prompt</button>
-        <button id="oc-agent-run" class="primary" ${disabled || !p?.available || editingUnsupported ? "disabled" : ""}>Run agent…</button>
+        <button id="oc-agent-run" class="primary llm-action" ${this.assist.running ? `aria-busy="true"` : ""} ${disabled || !p?.available || editingUnsupported ? "disabled" : ""}>${this.assist.running ? "Agent running…" : "Run agent…"}</button>
         <button id="oc-agent-stop" ${updating || !this.assist.running ? "disabled" : ""}>Stop</button>
       </div>
       ${j ? `<div class="log-head"><h4>Agent activity</h4>${statusBadge(j)}</div>
@@ -553,12 +553,12 @@ export class OriginalCodeStep implements Step {
       return this.w.busy("original-code", "Starting the original-code assistant", async () => {
         const p = await preview(req);
         const access = req.allow_install ? commandAccess : RESTRICTION_LABELS[p.exec_restriction];
-        const ok = await confirmDialog("Run the original-code assistant?", `
+        const ok = (await choose("Run the original-code assistant?", `
           <div class="kv">
-            <span>Profile</span><span>${esc(p.profile)} · ${esc(p.model || "default")}</span>
+            <span>Profile</span><span>${esc(p.profile)} · ${esc(p.model || "no model")}</span>
             <span>Command</span><code>${esc(commandLine(p.argv))}</code>
             <span>Permissions</span><span>${esc(access)}</span>
-          </div>`, "Run agent");
+          </div>`, [["cancel", "Cancel"], ["ok", "Run agent", "primary llm-action"]])) === "ok";
         if (ok) await this.assist.start(req);
       });
     });
@@ -574,8 +574,8 @@ export class OriginalCodeStep implements Step {
   private async approve(patch: RepairPatch) {
     const composed = patch.composed_plan_fingerprint;
     if (!composed) return;
-    const reviewer = await reviewDecision(`Approve ${patch.output_changing ? "code correction" : "technical adaptation"} ${patch.id}`, patchDetails(patch),
-      [["approve", patch.output_changing ? "Approve code correction" : "Approve technical adaptation"]]);
+    const reviewer = await reviewDecision(`Approve ${patch.output_changing ? "change that may affect results" : "technical adaptation"} ${patch.id}`, patchDetails(patch),
+      [["approve", patch.output_changing ? "Approve change" : "Approve technical adaptation"]]);
     if (!reviewer) return;
     await this.w.busy("original-code", "Approving repair", () => pkg.approveRepair(patch.id, {
       expected_plan_fingerprint: patch.plan_fingerprint,
@@ -685,7 +685,7 @@ const PATCH_CATEGORY_LABELS: Record<string, string> = {
 
 function patchDetails(p: RepairPatch) {
   const cat = PATCH_CATEGORY_LABELS[p.category] ?? p.category.replaceAll("_", " ");
-  return `<p><code>${esc(p.target_file)}</code> · ${esc(cat)} · ${p.output_changing ? "Code correction (may change outputs)" : "Technical adaptation"}</p>
+  return `<p><code>${esc(p.target_file)}</code> · ${esc(cat)} · ${p.output_changing ? "Change that may affect results" : "Technical adaptation"}</p>
     <p>${esc(p.rationale)}</p>
     ${p.edits.map((e) => `<p class="small">Lines ${e.start_line}–${e.end_line}</p><pre class="code-view"><code>${
       esc([...e.expected_lines.map((line) => `- ${line}`), ...e.replacement_lines.map((line) => `+ ${line}`)].join("\n"))
@@ -699,7 +699,7 @@ function patchHtml(p: RepairPatch, disabled: string) {
     <summary><b>${esc(p.id)}</b> <code>${esc(p.target_file)}</code> <span class="badge">${esc(badge)}</span></summary>
     ${patchDetails(p)}
     ${p.attested_by ? `<p class="small">${autoApproved ? "Auto-approved technical adaptation" : `Reviewed by ${esc(p.attested_by)}`} · ${esc(when(p.attested_at))}</p>` : ""}
-    <div class="actions">${p.status === "proposed" ? `<button data-repair="${esc(p.id)}" data-action="approve" ${disabled || !p.composed_plan_fingerprint ? "disabled" : ""}>${p.output_changing ? "Approve code correction…" : "Approve technical adaptation…"}</button>` : ""}
+    <div class="actions">${p.status === "proposed" ? `<button data-repair="${esc(p.id)}" data-action="approve" ${disabled || !p.composed_plan_fingerprint ? "disabled" : ""}>${p.output_changing ? "Approve change…" : "Approve technical adaptation…"}</button>` : ""}
       <button data-repair="${esc(p.id)}" data-action="reject" ${disabled}>${p.status === "approved" ? "Withdraw approval" : "Reject"}</button></div>
     ${p.status === "proposed" && !p.composed_plan_fingerprint ? `<p class="hint">This proposal no longer applies to the current file and approved repairs.</p>` : ""}
   </details>`;

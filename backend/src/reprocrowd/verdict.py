@@ -1,4 +1,4 @@
-"""The fail-closed verdict on an original-code package (verdict.json, policy ``reprocrowd-verdict/1``).
+"""The fail-closed verdict on an original-code package (verdict.json, policy ``reprocrowd-verdict/2``).
 
 Independent of the exploratory comparison: it compares again, strictly (reported rounding, no tolerance), and takes everything
 else from the backend's own records of the latest run. ``decide_claim`` and ``decide_package`` hold the two decision tables as
@@ -45,16 +45,25 @@ STATUS_LABEL: dict[str, str] = {
     "unverifiable_blocked": "∅ not checked", "failed_verification": "✗ did not reproduce"}
 PACKAGE_LABEL: dict[str, str] = {
     "reproduced_original": "Reproduced (unmodified author code)", "reproduced_with_technical_adaptations": "Reproduced (technical adaptations only)",
-    "reproduced_with_code_corrections": "Reproduced (code corrections or translations)",
+    "reproduced_with_translation": "Reproduced (approved translation of the authors' code)",
+    "reproduced_with_approved_changes": "Reproduced (with approved changes that may affect results)",
+    "reproduced_with_translation_and_approved_changes": "Reproduced (approved translation, and approved changes that may affect results)",
     "partial_reproduction": "Partially reproduced", "blocked": "Blocked", "failed_reproduction": "Did not reproduce", "inconclusive": "Inconclusive",
     "stale_or_invalid": "Stale or invalid"}
 NOT_REPRODUCED = "did not reproduce in this environment"
 #: Blockers a person declares because the code can't show it; the others follow from the inputs and the run.
 DECLARABLE = {"private_data", "license_restricted", "missing_input", "inaccessible_output", "not_computed_by_code"}
 _STRICT = CompareSettings(rounding="reported", threshold=0)
-_VALID_PROVENANCE = {"unmodified_author_code", "technical_adaptation", "code_correction", "translated"}
-#: Approved by a person and disclosed, but not the authors' code as they wrote it.
-_CORRECTED = {"code_correction", "translated"}
+#: Reader-facing names of a claim's provenance (ProvenanceClass). An approved change records a change to the code, not an error by its authors.
+PROVENANCE_LABEL: dict[str, str] = {
+    "unmodified_author_code": "unmodified author code", "technical_adaptation": "technical adaptation",
+    "approved_change": "approved change that may affect results", "translated": "approved translation",
+    "translated_with_approved_change": "approved translation with an approved change that may affect results", "reconstructed": "reconstructed",
+    "code_correction": "approved change that may affect results"}  # as runs recorded an approved change before reprocrowd-verdict/2
+_VALID_PROVENANCE = {"unmodified_author_code", "technical_adaptation", "approved_change", "translated", "translated_with_approved_change"}
+#: Approved by a person and disclosed, but not the authors' code as they wrote it: a translation, an output-changing change, or both.
+_TRANSLATED = {"translated", "translated_with_approved_change"}
+_CHANGED = {"approved_change", "translated_with_approved_change"}
 #: Patch categories that change the statistical specification itself rather than fixing portability/dependencies.
 _SPEC_CHANGING_PATCHES = {"estimator_change", "data_filter_change"}
 
@@ -127,6 +136,25 @@ def decide_claim(f: ClaimFacts) -> Decision:
     return blocked(3, "unverified_extraction", "The comparison has no usable basis.")
 
 
+def changing_patch_ids(applied: list[dict[str, Any]]) -> set[str]:
+    """The approved patches of a run that may change its output (any not recorded as mechanical)."""
+    return {p["id"] for p in applied if p.get("output_changing") is not False}
+
+
+def claim_provenance(rec: EntrypointRunRecord, output_changing_patch_ids: set[str]) -> str | None:
+    """A claim's provenance (ProvenanceClass) from its entrypoint's run record, keeping both facts of a translation that also rests
+    on an approved output-changing patch. Runs recorded before ``reprocrowd-verdict/2`` named an approved change
+    ``code_correction`` and let a translation hide it; the run's applied patches still show it."""
+    if rec.provenance is None:
+        return None
+    changed = rec.provenance in ("code_correction", *_CHANGED) or any(p in output_changing_patch_ids for p in rec.applied_patch_ids)
+    if rec.provenance in _TRANSLATED:
+        return "translated_with_approved_change" if changed else "translated"
+    if changed:
+        return "approved_change"
+    return rec.provenance
+
+
 # ---------- the package ----------
 
 
@@ -148,7 +176,8 @@ class PackageFacts:
     determinism: str | None = "identical"
     compat: bool = False  # a verified claim rests on a compatibility patch
     other_provenance: bool = False  # a verified claim has no usable provenance
-    documented: bool = False  # a verified claim rests on an approved output-changing patch or an approved translation
+    translated: bool = False  # a verified claim rests on an approved translation
+    changed: bool = False  # a verified claim rests on an approved patch that may change the output
     incomplete: str | None = None
 
 
@@ -180,8 +209,13 @@ def decide_package(f: PackageFacts) -> tuple[PackageStatus, str]:
         return "inconclusive", "No target could be verified."
     if f.other_provenance:
         return "inconclusive", "The provenance of a verified target is not established."
-    if ok == f.total and f.documented:
-        return "reproduced_with_code_corrections", f"{every} verified, with approved code corrections or translations."
+    if ok == f.total and f.translated and f.changed:
+        return ("reproduced_with_translation_and_approved_changes",
+                f"{every} verified, with an approved translation and approved changes that may affect results.")
+    if ok == f.total and f.translated:
+        return "reproduced_with_translation", f"{every} verified, with an approved translation of the authors' code."
+    if ok == f.total and f.changed:
+        return "reproduced_with_approved_changes", f"{every} verified, with approved changes to the code that may affect results."
     if ok == f.total:
         return (("reproduced_with_technical_adaptations", f"{every} verified, with technical adaptations only.") if f.compat
                 else ("reproduced_original", f"{every} verified with the authors' unmodified code."))
@@ -228,7 +262,7 @@ NOTHING_COMPARED = "Every number the table prints is marked as not produced by t
 def table_facts(t: Target, out: OutputResult, layout: TableCellsSelector | None = None) -> tuple[str | None, str, MatchBasis | None, bool]:
     """(why cells are missing, row status, basis, whether a bound is satisfied), from the raw cells in the comparison's alignment."""
     exp, rep = t.expected, out.table or []
-    (cells, _, _), row_off, col_off = align_table(exp, rep, _STRICT, layout)
+    (cells, _, _), row_off, col_off = align_table(exp, rep, _STRICT, layout, t.description)
     numeric: list[MatchBasis] = []
     texts = 0
     missing = wrong = False
@@ -289,6 +323,8 @@ def checked_attempt(pkg: Package, job: Job) -> tuple[dict[str, Any], list[Output
         raise ValueError("the repeat count disagrees with the job")
     if (attempt["status"], attempt["exit_code"], attempt["applied_patches"]) != (job.status, job.exit_code, result.applied_patches):
         raise ValueError("the attempt and job disagree about completion or repairs")
+    if attempt.get("staged_sha256", {}) != result.staged_sha256:
+        raise ValueError("the attempt and job disagree about the staged files")
     isolation = result.isolation.model_dump(mode="json", exclude_none=True) if result.isolation else None
     if attempt["isolation"] != isolation or (isolation and isolation.get("confined") and any(
             not (r["isolation"] or {}).get("confined") for r in runs)):
@@ -485,6 +521,7 @@ class _Context:
     outputs: dict[str, OutputResult]
     attested: list[FigureAttestation]
     spec_changing_patch_ids: set[str]
+    output_changing_patch_ids: set[str]
     table_layouts: dict[str, TableCellsSelector]
     #: The provisional layer: a model's unconfirmed mappings count as confirmed, the assistant's suggested blockers as accepted.
     machine: bool = False
@@ -590,7 +627,7 @@ def _claim(c: _Context, t: Target, invalid: str | None) -> tuple[ClaimVerdict, D
     entrypoints = {m.entrypoint} if m else {e.id for e in c.spec.entrypoints if t.id in e.produces_targets} if c.spec else set()
     x, row, out = c.extractions.get(t.id), c.rows.get(t.id), c.outputs.get(t.id)
     rec = c.records.get(m.entrypoint) if m else None
-    provenance = rec.provenance if rec and rec.status == "succeeded" else None
+    provenance = claim_provenance(rec, c.output_changing_patch_ids) if rec and rec.status == "succeeded" else None
     spec_changing = bool(rec and any(pid in c.spec_changing_patch_ids for pid in rec.applied_patch_ids))
     found_blocker, suggested = _blocker_for(c, t, entrypoints), None
     blocker, declared = found_blocker or (None, False)
@@ -708,7 +745,7 @@ def _compute(pkg: Package, ev: ExecutionEvidence | None = None, *, machine: bool
     attested = _read(lambda: attestations.load(pkg), bad)
     found = None if bad else _read(lambda: basis(pkg), bad)
     result = run.result if run and isinstance(run.result, RunResult) else None
-    records, extractions, rows, outputs, spec_changing_patch_ids = {}, {}, {}, {}, set()
+    records, extractions, rows, outputs, spec_changing_patch_ids, output_changing_patch_ids = {}, {}, {}, {}, set(), set()
     confined: bool | None = None
     targets = frozen.results if frozen else []
     incomplete = None
@@ -728,6 +765,7 @@ def _compute(pkg: Package, ev: ExecutionEvidence | None = None, *, machine: bool
             _check_copies(pkg, spec, attempt)
             if attempt["applied_patches"]:
                 spec_changing_patch_ids = {p["id"] for p in attempt["applied_patches"] if p.get("category") in _SPEC_CHANGING_PATCHES}
+                output_changing_patch_ids = changing_patch_ids(attempt["applied_patches"])
             runs = attempt["runs"]
             incomplete = _incomplete(spec, run, runs)
             records = {r.id: r for r in result.entrypoints}
@@ -751,7 +789,7 @@ def _compute(pkg: Package, ev: ExecutionEvidence | None = None, *, machine: bool
     if problem is None and run is not None and spec is not None:
         blockers += _run_blockers(pkg, spec, records)
     c = _Context(pkg, spec, target_set_sha256(targets) if frozen else None, run, no_code, records, extractions, rows, outputs,
-                 attested.figures if attested else [], spec_changing_patch_ids, layouts, machine)
+                 attested.figures if attested else [], spec_changing_patch_ids, output_changing_patch_ids, layouts, machine)
     decided = [_claim(c, t, problem) for t in targets]
     claims = [v for v, _, _ in decided]
     count = Counter(v.status for v in claims)
@@ -762,7 +800,7 @@ def _compute(pkg: Package, ev: ExecutionEvidence | None = None, *, machine: bool
         different=count["different_specification"], unverifiable=count["unverifiable_blocked"], failed=count["failed_verification"],
         blocked=sum(d.tier == 2 for _, d, _ in decided), has_run=run is not None, confined=confined, determinism=determinism,
         compat=any(v.provenance == "technical_adaptation" for v in good), other_provenance=any(v.provenance not in _VALID_PROVENANCE for v in good),
-        incomplete=incomplete, documented=any(v.provenance in _CORRECTED for v in good)))
+        incomplete=incomplete, translated=any(v.provenance in _TRANSLATED for v in good), changed=any(v.provenance in _CHANGED for v in good)))
     return PackageVerdict(package_status=status, reason=reason, basis=found or VerdictBasis(compare_policy=CURRENT_POLICY, created_at=now()), total_targets=len(claims),
                           disabled_targets=frozen.disabled_targets if frozen else [], counts={s: count[s] for s in STATUSES},
                           figures_pending_visual=sum(v.blocker_code == "figure_pending_visual" for v in claims),

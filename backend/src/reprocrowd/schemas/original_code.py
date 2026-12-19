@@ -24,7 +24,12 @@ from .manifest import CONTROL_CHARS, unsafe_parts
 
 SHA256 = r"^sha256:[0-9a-f]{64}$"
 
-ProvenanceClass = Literal["unmodified_author_code", "technical_adaptation", "code_correction", "translated", "reconstructed"]
+#: A claim's provenance: what was run to compute it, from the run and patch records of its entrypoint and everything upstream.
+#: ``approved_change``: a person approved a repair that may change the output (replacing a package that no longer exists, say);
+#: it records a change to the code, not an error by its authors. ``translated``: an approved translation (ported script).
+#: ``translated_with_approved_change``: both, for the same value. Technical adaptations alone are ``technical_adaptation``.
+ProvenanceClass = Literal["unmodified_author_code", "technical_adaptation", "approved_change", "translated", "translated_with_approved_change",
+                          "reconstructed"]
 BlockerCode = Literal[
     "no_author_code", "unsupported_language", "missing_runtime", "missing_dependency", "missing_input", "private_data",
     "license_restricted", "entrypoint_failed", "inaccessible_output", "isolation_unavailable", "rds_requires_sandbox",
@@ -605,6 +610,75 @@ class RepairsFile(Model):
     last_patch: int = Field(default=0, ge=0, description="highest patch number ever issued")
 
 
+# ---------- repairs/patch.json (archived) ----------
+
+REPAIR_PATCH_POLICY = "reprocrowd-repair-patch/1"
+
+
+class OriginalLocator(Model):
+    """Where an original file can be obtained independently: the repository it was fetched from (``FetchedOrigin``)."""
+
+    repo: str | None = None
+    id: str | None = None
+    url: str | None = None
+    path: str | None = Field(default=None, description="the file's path in that repository or deposit")
+    commit: str | None = None
+
+
+class BundleLocator(Model):
+    """The source deposit recorded in original_code.json (``source_bundle``), without its licence or fingerprints."""
+
+    source_url: str | None = None
+    repository: str | None = None
+    record_id: str | None = None
+    commit: str | None = None
+    archive_name: str | None = None
+    archive_sha256: str | None = None
+
+
+class ByteEdit(Model):
+    """Replace ``length`` bytes at ``offset`` of the original (0-based, in the original's bytes) with ``replacement``, written in
+    the file's encoding. Edits are in order and don't overlap. Each repaired hunk is diffed against the original, so no deleted text
+    and no text a repair left in place is quoted."""
+
+    offset: int = Field(ge=0)
+    length: int = Field(ge=0)
+    replacement: str
+    line: int = Field(ge=1, description="the line of the original the edit starts in (1-based; for readers)")
+
+
+class PatchedFile(Model):
+    path: str = Field(description="the original's path in the package (inputs/…)")
+    staged_path: str = Field(description="where the repaired file was in the run's workspace")
+    source: OriginalLocator | None = Field(default=None, description="where this file was fetched from, if it was")
+    original_sha256: str = Field(pattern=SHA256)
+    original_bytes: int = Field(ge=0)
+    result_sha256: str = Field(pattern=SHA256, description="the file as staged, with every approved patch applied")
+    result_bytes: int = Field(ge=0)
+    encoding: Literal["utf-8", "latin-1"]
+    patches: list[str] = Field(description="the patches of REPRODUCTION-NOTES.txt applied to this file")
+    edits: list[ByteEdit] = Field(min_length=1)
+
+    @field_validator("path", "staged_path")
+    @classmethod
+    def _paths(cls, v: str) -> str:
+        return safe_relative(v)
+
+
+class RepairPatchRecord(Model):
+    """repairs/patch.json (archived): every change made to the authors' files before they ran, as a patch any reader can apply
+    to the originals with repairs/apply_patch.py, whether or not the originals are in the ZIP."""
+
+    policy: Literal["reprocrowd-repair-patch/1"] = REPAIR_PATCH_POLICY
+    status: Literal["patched", "none"]
+    statement: str
+    run: str | None = Field(default=None, description="the run that executed these changes (its job id)")
+    author_root: str = Field(description="the package folder whose contents make up the run's workspace")
+    source_bundle: BundleLocator | None = Field(default=None, description="where the authors' deposit can be obtained, as recorded")
+    instructions: list[str] = Field(default_factory=list)
+    files: list[PatchedFile] = Field(default_factory=list)
+
+
 # ---------- discovery ----------
 
 
@@ -674,11 +748,12 @@ class AttestationsFile(Model):
 
 # ---------- verdict ----------
 
-VerdictPolicy = Literal["reprocrowd-verdict/1"]
+VerdictPolicy = Literal["reprocrowd-verdict/2"]
 ClaimStatus = Literal["verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification"]
 MatchBasis = Literal["exact", "rounded", "tie", "bound_satisfied", "categorical_exact", "categorical_predicate", "figure_attested"]
-PackageStatus = Literal["reproduced_original", "reproduced_with_technical_adaptations", "reproduced_with_code_corrections", "partial_reproduction",
-                        "blocked", "failed_reproduction", "inconclusive", "stale_or_invalid"]
+PackageStatus = Literal["reproduced_original", "reproduced_with_technical_adaptations", "reproduced_with_translation", "reproduced_with_approved_changes",
+                        "reproduced_with_translation_and_approved_changes", "partial_reproduction", "blocked", "failed_reproduction",
+                        "inconclusive", "stale_or_invalid"]
 
 
 class ClaimVerdict(Model):
@@ -706,7 +781,7 @@ class ClaimVerdict(Model):
 class VerdictBasis(Model):
     """What the verdict was computed from. A verdict whose basis no longer matches the package is out of date."""
 
-    policy: VerdictPolicy = "reprocrowd-verdict/1"
+    policy: VerdictPolicy = "reprocrowd-verdict/2"
     compare_policy: str = "reprocrowd-compare/4"
     results_schema_sha256: str | None = None
     target_set_sha256: str | None = None
@@ -722,7 +797,7 @@ class PackageVerdict(Model):
     exploratory comparison is kept apart from it, in comparison.json."""
 
     schema_version: Literal["1.0"] = "1.0"
-    policy: VerdictPolicy = "reprocrowd-verdict/1"
+    policy: VerdictPolicy = "reprocrowd-verdict/2"
     track: Literal["original_code"] = "original_code"
     package_status: PackageStatus
     reason: str
@@ -744,7 +819,7 @@ class PackageVerdict(Model):
 
 # ---------- provisional verdict ----------
 
-ProvisionalPolicy = Literal["reprocrowd-provisional/1"]
+ProvisionalPolicy = Literal["reprocrowd-provisional/2"]
 #: Who stands behind what a claim's provisional status rests on: a person (who wrote, confirmed or declared it) or a model.
 Confirmation = Literal["person", "machine"]
 
@@ -766,7 +841,7 @@ class ProvisionalVerdict(Model):
     labelled as machine-confirmed and not reviewed by a person."""
 
     schema_version: Literal["1.0"] = "1.0"
-    policy: ProvisionalPolicy = "reprocrowd-provisional/1"
+    policy: ProvisionalPolicy = "reprocrowd-provisional/2"
     track: Literal["original_code"] = "original_code"
     package_status: PackageStatus = Field(description="the preliminary status, machine-confirmed items counted")
     reason: str

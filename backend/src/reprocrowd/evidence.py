@@ -17,25 +17,59 @@ def digest(pkg: Package, path: str) -> str | None:
     return f"sha256:{sha256_file(p)}" if p.is_file() else None
 
 
-#: Fields of original_code.json that change no run: blockers say why claims can't be checked, and the verdict reads the
-#: current ones. Editing, accepting or dismissing them leaves the run current (the report still goes stale), unless the run
-#: was recorded with the hash of the file's bytes (before launch hashes existed): any change to the bytes makes that run stale.
+#: Fields of a launched file that change no run. Editing them leaves the run current (the report still goes stale), unless the
+#: run was recorded with the hash of the file's bytes (before launch hashes existed): any change to the bytes makes that run stale.
+#: original_code.json: blockers say why claims can't be checked, and the verdict reads the current ones; the source bundle's
+#: locator says where the authors' deposit can be obtained (repairs/patch.json names it).
 NOT_LAUNCHED = ("blockers", "suggested_blockers")
+NOT_LAUNCHED_SOURCE = ("source_url", "repository", "record_id", "commit", "archive_name", "archive_sha256")
+#: results_schema.json: the selection records which extracted targets were left out and why, which no script reads.
+NOT_LAUNCHED_SCHEMA = ("selection",)
+
+
+def _launched(data: dict) -> dict:
+    out = {k: v for k, v in data.items() if k not in NOT_LAUNCHED}
+    if isinstance(out.get("source_bundle"), dict):
+        out["source_bundle"] = {k: v for k, v in out["source_bundle"].items() if k not in NOT_LAUNCHED_SOURCE}
+    return out
+
+
+def _json(pkg: Package, path: str) -> dict | None:
+    try:
+        data = json.loads(pkg.path(path).read_bytes())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _spec(pkg: Package) -> dict | None:
+    return _json(pkg, "original_code.json")
 
 
 def launch_digest(pkg: Package, path: str) -> str | None:
-    """The hash of what a run is launched from: the bytes, except for original_code.json, whose hash leaves out
-    NOT_LAUNCHED (falling back to the bytes if it can't be read as a JSON object)."""
+    """The hash of what a run is launched from: the bytes, except for original_code.json and results_schema.json, whose hash
+    leaves out what changes no run (falling back to the bytes if the file can't be read as a JSON object)."""
     h = digest(pkg, path)
-    if h is None or path != "original_code.json":
+    if h is None or path not in ("original_code.json", "results_schema.json") or (data := _json(pkg, path)) is None:
         return h
     try:
-        data = json.loads(pkg.path(path).read_bytes())
-        if not isinstance(data, dict):
-            return h
-        return "launch-" + canonical_sha256({k: v for k, v in data.items() if k not in NOT_LAUNCHED})
-    except ValueError:  # not JSON, or not hashable as JSON (NaN)
+        if path == "original_code.json":
+            return "launch2-" + canonical_sha256(_launched(data))
+        return "launch-" + canonical_sha256({k: v for k, v in data.items() if k not in NOT_LAUNCHED_SCHEMA})
+    except ValueError:  # not hashable as JSON (NaN)
         return h
+
+
+def _earlier_launch_digests(pkg: Package) -> set[str]:
+    """What runs recorded before the current launch hash hold for original_code.json while it is unchanged: the bytes' hash,
+    or the hash without blockers only."""
+    out = {h} if (h := digest(pkg, "original_code.json")) else set()
+    if (data := _spec(pkg)) is not None:
+        try:
+            out.add("launch-" + canonical_sha256({k: v for k, v in data.items() if k not in NOT_LAUNCHED}))
+        except ValueError:
+            pass
+    return out
 
 
 def snapshot(pkg: Package) -> dict[str, str]:
@@ -54,7 +88,7 @@ def snapshot(pkg: Package) -> dict[str, str]:
     paths |= {r.path for r in m.resources if (r.reprocrowd.kind in ("script", "code") and not r.path.startswith("inputs/") or
               r.reprocrowd.kind == "input" and recreation.selected(pkg, r)) and
               not r.path.startswith(("outputs/", "evidence/"))}
-    return {p: h for p in sorted(paths) if (h := digest(pkg, p)) is not None}
+    return {p: h for p in sorted(paths) if (h := launch_digest(pkg, p)) is not None}
 
 
 def latest_run(pkg: Package):
@@ -94,8 +128,11 @@ def collect(pkg: Package) -> ExecutionEvidence:
         result = run.result
         if result and result.type == "run" and result.snapshot is not None:
             current = ev.launch_basis if ev.launch_basis is not None else snapshot(pkg)
-            # runs recorded before NOT_LAUNCHED hold the bytes' hash of original_code.json: still current while the bytes are
-            ev.stale = [p for p, h in result.snapshot.items() if current.get(p) != h and not (p == "original_code.json" and digest(pkg, p) == h)]
+            # older runs hold an earlier hash of original_code.json, and runs from before the selection was left out the bytes'
+            # hash of results_schema.json: still current while it gives the same
+            earlier = _earlier_launch_digests(pkg) if not result.snapshot.get("original_code.json", "").startswith("launch2-") else set()
+            ev.stale = [p for p, h in result.snapshot.items() if current.get(p) != h and not (p == "original_code.json" and h in earlier)
+                        and not (p == "results_schema.json" and digest(pkg, p) == h)]
             ev.added_since_run = sorted(set(current) - set(result.snapshot))
             ev.stale_hashes = {p: current.get(p) for p in sorted(set(ev.stale) | set(ev.added_since_run))}
             ev.stale_reason = None
@@ -118,6 +155,8 @@ def collect(pkg: Package) -> ExecutionEvidence:
                       "exec_restriction": cg.request.get("exec_restriction", "unknown"),
                       "code_context": cg.request.get("code_context", "unknown"),
                       "code_files_on_disk": cg.request.get("code_files_on_disk", [])}
+        if cg.vetting:  # absent for jobs recorded before the vetted-model list, so their evidence is unchanged
+            ev.codegen["vetting"] = cg.vetting.model_dump(mode="json")
     if ev.track == "original_code":
         _original_code(pkg, ev, run)
         return ev
@@ -152,11 +191,16 @@ def _original_code(pkg: Package, ev: ExecutionEvidence, run) -> None:
 
     result = run.result if run and run.result and run.result.type == "run" else None
     entries: dict[str, dict] = {}
+    provenance: dict[str, str | None] = {}
     if result:
         ev.environment_snapshot, ev.claim_determinism = result.environment_snapshot, result.claim_determinism
         # without the rationales, which can quote the authors' code: REPRODUCTION-NOTES.txt discloses them with such lines removed
         ev.applied_patches = [{k: v for k, v in p.items() if k != "rationale"} for p in result.applied_patches]
-        ev.entrypoints = [e.model_copy(update={"error": verdict.public_text(pkg, e.error) if e.error else None}) for e in result.entrypoints]
+        changing = verdict.changing_patch_ids(result.applied_patches)
+        # provenance as the verdict names it: runs recorded before reprocrowd-verdict/2 used older names and let a translation hide a change
+        ev.entrypoints = [e.model_copy(update={"error": verdict.public_text(pkg, e.error) if e.error else None,
+                                               "provenance": verdict.claim_provenance(e, changing)}) for e in result.entrypoints]
+        provenance = {e.id: e.provenance for e in ev.entrypoints}
         try:
             entries = {x["target_id"]: x for x in pkg.read_json(result.extraction_file or "")["entries"]}
         except (ApiError, OSError, ValueError, KeyError, TypeError):
@@ -175,7 +219,8 @@ def _original_code(pkg: Package, ev: ExecutionEvidence, run) -> None:
             artifact_relpath=m.artifact_relpath if m else None,
             artifact_sha256=x.get("artifact_sha256") if x and isinstance(x.get("artifact_sha256"), str) else None,
             copied_from_workspace=x.get("copied_from_workspace") if x and isinstance(x.get("copied_from_workspace"), bool) else None,
-            provenance=x.get("provenance") if x and isinstance(x.get("provenance"), str) else None,
+            provenance=(provenance[x["entrypoint"]] if isinstance(x.get("entrypoint"), str) and x["entrypoint"] in provenance else x.get("provenance"))
+            if x and isinstance(x.get("provenance"), str) else None,
             error_code=x.get("error_code") if x and isinstance(x.get("error_code"), str) else None))
 
 

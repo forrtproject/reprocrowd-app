@@ -17,7 +17,10 @@ import time
 from fastapi.testclient import TestClient
 
 HERE = Path(__file__).parent
-PROTOCOLS = ("text", "claude-json", "claude-stream-json", "opencode-json", "codex-json")
+PROTOCOLS = ("text", "claude-json", "claude-stream-json", "opencode-json", "codex-json", "agy-stream-json")
+# Every run names its model and effort (config.resolve_model/resolve_effort); the fakes ignore the flags after their own arguments.
+MODEL = {"model": "fake-1", "effort": "low"}
+MODEL_ARGS = ["--model", "{model}", "--effort", "{effort}"]
 
 
 def run_conformance(profile_overrides: dict | None = None, protocols: tuple[str, ...] = PROTOCOLS) -> dict:
@@ -57,8 +60,8 @@ def run_conformance(profile_overrides: dict | None = None, protocols: tuple[str,
                     raise TimeoutError(jid)
                 for protocol in protocols:
                     for case in ("success", "mixed", "malformed", "nonzero", "timeout", *(["terminal-error"] if protocol != "text" else [])):
-                        argv = [sys.executable, str(HERE / f"{protocol}.py"), case]
-                        fields = {"timeout_s": 1 if case == "timeout" else 10, **overrides.get(protocol, {})}
+                        argv = [sys.executable, str(HERE / f"{protocol}.py"), case, *MODEL_ARGS]
+                        fields = {"timeout_s": 1 if case == "timeout" else 10, **MODEL, **overrides.get(protocol, {})}
                         # A malformed log alone is not a failed coding process: no semantic
                         # completion claim is inferred from opaque text, only process status.
                         if protocol != "claude-stream-json":
@@ -78,8 +81,8 @@ def run_conformance(profile_overrides: dict | None = None, protocols: tuple[str,
                                 record(protocol, "agent", "error-at-exit-zero", 0, job["exit_code"])
                     if protocol != "claude-json" and os.name == "posix":
                         lockfile = root / "package" / f"{protocol}.lock"
-                        argv = [sys.executable, str(HERE / f"{protocol}.py"), "cancel", str(lockfile)]
-                        settings().agent_profiles["fixture"] = AgentProfile(argv=argv, events=protocol, timeout_s=15)
+                        argv = [sys.executable, str(HERE / f"{protocol}.py"), "cancel", str(lockfile), *MODEL_ARGS]
+                        settings().agent_profiles["fixture"] = AgentProfile(argv=argv, events=protocol, timeout_s=15, **MODEL)
                         response = client.post(p + "/jobs", json={"type": "codegen", "profile": "fixture"})
                         assert response.status_code == 202, response.text
                         deadline = time.monotonic() + 5

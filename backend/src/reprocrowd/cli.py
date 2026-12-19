@@ -21,6 +21,7 @@ import typer
 import typer.core
 
 from .providers import model_label
+from .vetted_models import label as vetting_label
 
 app = typer.Typer(help="Client of the ReproCrowd API. Every command is one HTTP request and prints the JSON response; "
                   "errors go to stderr with exit code 1. Start the service with `rc serve`.",
@@ -204,6 +205,44 @@ def metadata_fetch(pkg: str, id: Optional[str] = typer.Option(None, "--id"), ove
 @meta.command("show")
 def metadata_show(pkg: str):
     out(call("GET", f"/packages/{pkg}/metadata"))
+
+
+@meta.command("search")
+def metadata_search(title: str = typer.Option(..., "--title", help="sent to OpenAlex"),
+                    year: Optional[int] = typer.Option(None, "--year", help="sent to OpenAlex"),
+                    author: Optional[str] = typer.Option(None, "--author", help="not sent; only ranks the results")):
+    """Look for a paper's DOI by its title (only the title and year are sent to OpenAlex). Use one with `metadata fetch --id DOI --overwrite`."""
+    out(call("POST", "/works:search", {"title": title, "year": year, "author": author}))
+
+
+sharing_cli = typer.Typer(help="Publishing a reproduction made from your own copy of the paper (a local file).", no_args_is_help=True)
+app.add_typer(sharing_cli, name="sharing")
+
+
+@sharing_cli.command("show")
+def sharing_show(pkg: str):
+    """Whether publishing needs a declaration, the file's check against its DOI, and the declaration."""
+    out(call("GET", f"/packages/{pkg}/paper-sharing"))
+
+
+@sharing_cli.command("declare")
+def sharing_declare(pkg: str,
+                    permission: bool = typer.Option(False, "--permission", help="I have permission to share this reproduction's results"),
+                    confirm_mismatch: bool = typer.Option(False, "--confirm-mismatch", help="the file is the DOI's paper although the check disagrees"),
+                    title: Optional[str] = typer.Option(None, "--title", help="no DOI: the paper's title"),
+                    version: Optional[str] = typer.Option(None, "--version", help="which version of the paper the file is (e.g. accepted manuscript)"),
+                    author: Optional[list[str]] = typer.Option(None, "--author", help="no DOI: an author (repeatable)"),
+                    year: Optional[int] = typer.Option(None, "--year"), venue: Optional[str] = typer.Option(None, "--venue"),
+                    url: Optional[str] = typer.Option(None, "--url", help="no DOI: where the paper is available")):
+    """Declare that the reproduction's results may be shared (not the paper file, which is never uploaded)."""
+    source = {"title": title, "version": version, "authors": author or [], "year": year, "venue": venue, "url": url} if any((title, author, year, venue, url)) else None
+    out(call("PUT", f"/packages/{pkg}/paper-sharing", {"results_permission": permission, "mismatch_confirmed": confirm_mismatch, "source": source,
+                                                       **({"version": version} if version and source is None else {})}))
+
+
+@sharing_cli.command("withdraw")
+def sharing_withdraw(pkg: str):
+    call("DELETE", f"/packages/{pkg}/paper-sharing")
 
 
 # ---------- full texts ----------
@@ -392,10 +431,15 @@ def curation_commands(kind: str) -> typer.Typer:
 
     @t.command("edit", help="Change fields (LLM entries keep their original; restore undoes) or disable/enable.")
     def edit(pkg: str, item_id: str, set_: list[str] = typer.Option([], "--set", help="field=value (JSON-parsed), repeatable"),
-             disabled: Optional[bool] = typer.Option(None, "--disable/--enable", help="LLM entries only")):
+             disabled: Optional[bool] = typer.Option(None, "--disable/--enable", help="LLM entries only"),
+             reason: Optional[str] = typer.Option(None, help="with --disable: why it is left out (shown in the report)")):
         body = key_values(set_)
+        if reason is not None and disabled is False:
+            raise typer.BadParameter("--reason goes with --disable")
         if disabled is not None:
             body["disabled"] = disabled
+        if reason is not None:
+            body["disabled_reason"] = reason
         out(call("PATCH", f"/packages/{pkg}/{kind}/{item_id}", body))
 
     @t.command("restore")
@@ -409,10 +453,13 @@ def curation_commands(kind: str) -> typer.Typer:
         out(call("DELETE", f"/packages/{pkg}/{kind}/{item_id}"))
 
     @t.command("runs")
-    def runs(pkg: str, run: Optional[str] = typer.Argument(None), disabled: Optional[bool] = typer.Option(None, "--disable/--enable")):
+    def runs(pkg: str, run: Optional[str] = typer.Argument(None), disabled: Optional[bool] = typer.Option(None, "--disable/--enable"),
+             reason: Optional[str] = typer.Option(None, help="with --disable: why the run is left out (shown in the report)")):
         """List LLM runs, show one, or enable/disable a whole run."""
+        if reason is not None and not (run and disabled):
+            raise typer.BadParameter("--reason needs a RUN and --disable")
         if run and disabled is not None:
-            out(call("PATCH", f"/packages/{pkg}/{kind}/runs/{run}", {"disabled": disabled}))
+            out(call("PATCH", f"/packages/{pkg}/{kind}/runs/{run}", {"disabled": disabled, "disabled_reason": reason}))
         else:
             out(call("GET", f"/packages/{pkg}/{kind}/runs" + (f"/{run}" if run else "")))
 
@@ -501,7 +548,7 @@ def summarize(job: dict) -> None:
     res = job.get("result") or {}
     typer.echo(f"\n{job['id']}: {job['status']} (exit {job.get('exit_code')}, {(job.get('duration_ms') or 0) / 1000:.0f} s)", err=True)
     if job.get("type") in ("codegen", "original_code_assist"):
-        typer.echo(f"Model: {model_label(job['request'].get('model'), job.get('model_used'))}", err=True)
+        typer.echo(f"Model: {model_label(job['request'].get('model'), job.get('model_used'))} · {vetting_label(job.get('vetting'))}", err=True)
     if res.get("type") == "codegen":
         typer.echo(f"TODO(LLM): markers left: {res['todo']['remaining']}; changed: {', '.join(res['changed_files']) or '—'}; "
                    f"commit {res.get('commit_after') or '—'}", err=True)
@@ -539,9 +586,12 @@ def start_job(pkg: str, body: dict, follow_: bool) -> None:
 @app.command()
 def codegen(pkg: str, profile: Optional[str] = typer.Option(None, help="agent profile (rc agents)"),
             exec_: bool = typer.Option(True, "--exec/--no-exec", help="let the agent run the analysis"),
-            instructions: str = "", follow_: bool = typer.Option(True, "--follow/--detach", help="print progress until the agent ends")):
+            instructions: str = "", follow_: bool = typer.Option(True, "--follow/--detach", help="print progress until the agent ends"),
+            blind: bool = typer.Option(True, "--blind/--no-blind", help="first attempt: withhold the expected values from the agent "
+                                       "(--no-blind is recorded as not blinded; revisions are never blinded)")):
     """Let the coding agent implement the master script's TODO(LLM): markers (a job)."""
-    job = call("POST", f"/packages/{pkg}/jobs", {"type": "codegen", "profile": profile, "allow_exec": exec_, "instructions": instructions})
+    job = call("POST", f"/packages/{pkg}/jobs", {"type": "codegen", "profile": profile, "allow_exec": exec_, "instructions": instructions,
+                                                 "blind": blind})
     if not follow_:
         out(job)
         return
@@ -610,7 +660,7 @@ def check_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="machin
 
 @app.command("usage")
 def usage_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="per-call usage and measured totals")):
-    """Show requested and reported models and count Codex and OpenCode tokens, including retries."""
+    """Show requested and reported models and count Codex, OpenCode and Antigravity tokens, including retries."""
     data = call("GET", f"/packages/{pkg}/usage")
     if json_:
         out(data)
@@ -657,7 +707,8 @@ def _comparison_options(rounding: str, threshold: float) -> dict:
 @app.command("compare")
 def compare_cmd(pkg: str, rounding: str = typer.Option("reported", help='"reported" or 0–10 decimals'),
                 threshold: float = typer.Option(5, help="% deviation counted as within tolerance"), as_json: bool = typer.Option(False, "--json")):
-    """Compare the reproduced results with the targets."""
+    """Compare the reproduced results with the targets. For a recreation this reveals the comparison, which freezes the first
+    attempt (rc attempts show)."""
     c = call("GET", f"/packages/{pkg}/comparison", params=_comparison_options(rounding, threshold))
     if as_json:
         out(c)
@@ -687,12 +738,18 @@ app.add_typer(fig, name="figures")
 @fig.command("attest")
 def figures_attest(pkg: str, target: str, verdict: str = typer.Option(..., help="match or mismatch"),
                    by: str = typer.Option(..., "--by", help="who compared the two figures"), note: str = "",
-                   reproduced_sha256: Optional[str] = typer.Option(None, help="the reproduced figure you looked at; another one is refused"),
-                   original_sha256: Optional[str] = typer.Option(None, help="the original figure you looked at; another one is refused")):
-    """Original code: record how the latest run's figure compares with the original."""
+                   run: str = typer.Option(..., "--run", help="the run whose figure you reviewed (shown by `rc verdict`)"),
+                   reproduced_sha256: str = typer.Option(..., help="the reproduced figure you reviewed: sha256:<hex> of outputs/figures/<TARGET>.* (as the comparison lists it)"),
+                   original_sha256: Optional[str] = typer.Option(None, help="the original figure you reviewed: sha256:<hex> of targets/figures/<TARGET>.png"),
+                   paper: bool = typer.Option(False, "--paper", help="there was no crop: you compared with the figure in the paper")):
+    """Original code: record how the latest run's figure compares with the original.
+
+    Name what you reviewed: the run, the reproduced figure, and either the crop or --paper. If any of them changed since, it is refused."""
+    if paper == (original_sha256 is not None):
+        raise typer.BadParameter("give either --original-sha256 (the crop you reviewed) or --paper (no crop, compared with the paper)")
     out(call("PUT", f"/packages/{pkg}/figures/{target}/attestation", {
-        "verdict": verdict, "attested_by": by, "note": note, "expected_reproduced_figure_sha256": reproduced_sha256,
-        "expected_original_figure_sha256": original_sha256}))
+        "verdict": verdict, "attested_by": by, "note": note, "expected_attempt_job_id": run,
+        "expected_reproduced_figure_sha256": reproduced_sha256, "expected_original_figure_sha256": original_sha256}))
 
 
 @fig.command("attestations")
@@ -837,6 +894,21 @@ def repairs_approve(pkg: str, patch: str, by: str = typer.Option(..., "--by", he
 def repairs_reject(pkg: str, patch: str):
     """Reject a repair, or withdraw its approval."""
     out(call("POST", f"/packages/{pkg}/repairs/{patch}:reject"))
+
+
+@rp.command("replay")
+def repairs_replay(patch_file: Path = typer.Argument(..., help="repairs/patch.json from an unpacked reproduction ZIP"),
+                   source: Optional[list[Path]] = typer.Option(None, "--source", help="folder with the original files (repeatable; default: "
+                                                               "the unpacked ZIP above repairs/, with its inputs/)"),
+                   out_dir: Optional[Path] = typer.Option(None, "--out", help="new, empty folder for the repaired files"),
+                   check: bool = typer.Option(False, help="verify only; write nothing")):
+    """Recreate the repaired scripts a published run executed, offline (no service needed): the same as python repairs/apply_patch.py."""
+    from . import apply_patch
+
+    sources = source or [patch_file.resolve().parent.parent]
+    args = ["--patch", str(patch_file), *[a for s in sources for a in ("--source", str(s))]]
+    args += ["--check"] if check else ["--out", str(out_dir)] if out_dir else []
+    raise typer.Exit(apply_patch.main(args))
 
 
 # ---------- automated workflow ----------
@@ -1110,6 +1182,67 @@ def paper_run(paths: list[str] = typer.Argument(..., help="one or more paper fol
     raise typer.Exit(1 if 1 in codes else 3 if 3 in codes else 0)
 
 
+attempts_cli = typer.Typer(help="Track B: the blinded first attempt and the informed revisions after the comparison (attempts.json).",
+                           no_args_is_help=True)
+app.add_typer(attempts_cli, name="attempts")
+
+
+def _changes(change: list[str]) -> list[dict]:
+    out = []
+    for c in change:
+        basis, _, rest = c.partition(":")
+        targets, _, note = rest.partition(":")
+        if basis not in ("ambiguity", "departure", "correction") or not note.strip():
+            raise typer.BadParameter(f"--change BASIS:TARGETS:NOTE with BASIS ambiguity, departure or correction: {c!r}")
+        out.append({"basis": basis, "targets": [t for t in targets.split(",") if t], "note": note.strip()})
+    return out
+
+
+_CHANGE_HELP = ("BASIS:TARGETS:NOTE, repeatable. BASIS: ambiguity (the paper leaves it open), departure (departs from a method the paper "
+                "states) or correction (fixes a coding error); TARGETS: comma-separated ids, may be empty")
+
+
+@attempts_cli.command("show")
+def attempts_show(pkg: str, as_json: bool = typer.Option(False, "--json", help="the record and its summary")):
+    """First-attempt and latest counts, per-target changes and each revision's rationale."""
+    v = call("GET", f"/packages/{pkg}/attempts")
+    if as_json:
+        out(v)
+        return
+    s = v["summary"]
+    if not s:
+        typer.echo("No attempts recorded yet. A coding agent started now joins the "
+                   + ("first attempt; the record will say whether it was blinded (earlier code generation or runs make it 'not recorded')."
+                      if v["stage"] == "first" else "next revision."))
+        return
+    typer.echo(s["headline"])
+    for b in s["attempts"]:
+        label = "first attempt" if b["kind"] == "first" else f"revision {b['number'] - 1}"
+        counts = f"{b['matched']} of {b['total']} matched" if b["matched"] is not None else (b["run_status"] or "no outcome yet")
+        why = "" if b["kind"] == "first" else f" · {b['rationale'] or 'no rationale recorded'}"
+        typer.echo(f"  {b['number']}. {label} ({b['blinding_status']}): {counts}{why}")
+    for c in s["changes"]:
+        if c["change"] != "unchanged" or c["lost_in"]:
+            lost = ", ".join(str(n - 1) for n in c["lost_in"] if not (c["change"] == "lost" and n == c["changed_in"]))
+            typer.echo(f"  {c['target']}: {c['first'] or '—'} → {c['latest'] or '—'} ({c['change']}"
+                       f"{', revision ' + str(c['changed_in'] - 1) if c['changed_in'] else ''}"
+                       f"{'; stopped matching in revision ' + lost if lost else ''})")
+
+
+@attempts_cli.command("revise")
+def attempts_revise(pkg: str, rationale: str = typer.Option(..., help="why this revision is made"),
+                    change: list[str] = typer.Option([], help=_CHANGE_HELP)):
+    """Open an informed revision with its rationale (freezes an open first attempt as it stands)."""
+    out(call("POST", f"/packages/{pkg}/attempts", {"rationale": rationale, "changes": _changes(change)}))
+
+
+@attempts_cli.command("rationale")
+def attempts_rationale(pkg: str, number: int, rationale: str = typer.Option(..., help="why this revision was made"),
+                       change: list[str] = typer.Option([], help=_CHANGE_HELP)):
+    """Record (or replace) the rationale of revision NUMBER (the attempt number; the first attempt is 1)."""
+    out(call("PUT", f"/packages/{pkg}/attempts/{number}/rationale", {"rationale": rationale, "changes": _changes(change)}))
+
+
 @app.command("verdict")
 def verdict_cmd(pkg: str, as_json: bool = typer.Option(False, "--json", help="the whole verdict"),
                 provisional: bool = typer.Option(False, "--provisional", help="the preliminary, machine-confirmed verdict instead (never certified)")):
@@ -1131,6 +1264,8 @@ def verdict_cmd(pkg: str, as_json: bool = typer.Option(False, "--json", help="th
         out(v)
         return
     typer.echo(f"{v['package_status']}: {v['reason']}")
+    if v["basis"].get("attempt_job_id"):
+        typer.echo(f"run {v['basis']['attempt_job_id']}")
     typer.echo("  ".join(f"{k}: {n}/{v['total_targets']}" for k, n in v["counts"].items()))
     for c in v["claims"]:
         basis = f" [{c['match_basis']}]" if c.get("match_basis") else ""
@@ -1195,7 +1330,7 @@ def interpret_show(pkg: str, as_json: bool = typer.Option(False, "--json", help=
     it = data["interpretation"]
     if data.get("stale"):
         typer.echo(f"WARNING: STALE — {data.get('stale_reason')}", err=True)
-    typer.echo(f"[{it['overall_assessment']}] (opt-in LLM-assisted · {it['provenance']['profile']} / {model_label(it['provenance']['model'], it['provenance'].get('model_used'))})")
+    typer.echo(f"[{it['overall_assessment']}] (opt-in LLM-assisted · {it['provenance']['profile']} / {model_label(it['provenance']['model'], it['provenance'].get('model_used'))} · {vetting_label(it['provenance'].get('vetting'))})")
     typer.echo(it["executive_summary"])
     if it["claim_assessments"]:
         typer.echo("\nClaim assessments:")
@@ -1293,7 +1428,7 @@ def descriptive_show(pkg: str, as_json: bool = typer.Option(False, "--json", hel
         typer.echo("An analysis marked “not found” may be in an omitted script.")
     c = d["counts"]
     typer.echo(
-        f"Descriptive check ({d['provenance']['profile']} / {model_label(d['provenance']['model'], d['provenance'].get('model_used'))} · code quotes {d['basis']['code_quotes']}): "
+        f"Descriptive check ({d['provenance']['profile']} / {model_label(d['provenance']['model'], d['provenance'].get('model_used'))} · {vetting_label(d['provenance'].get('vetting'))} · code quotes {d['basis']['code_quotes']}): "
         f"{c['consistent']} consistent in the material inspected, {c['differs']} differs, {c['not_found_in_code']} not found, {c['unclear']} unclear"
     )
     typer.echo(d["summary"])
@@ -1477,11 +1612,25 @@ def zen_refresh(pkg: str, dep: str):
 
 
 @zen.command("publish")
-def zen_publish(pkg: str, dep: str, yes: bool = typer.Option(False, "--yes", help="don't ask")):
-    """Publish a draft deposit (registers the DOI; it can't be deleted afterwards)."""
+def zen_publish(pkg: str, dep: str, yes: bool = typer.Option(False, "--yes", help="don't ask"),
+                creator: Optional[str] = typer.Option(None, "--creator", help='responsible submitter, "Family, Given" (default: the draft\'s first creator)'),
+                orcid: Optional[str] = typer.Option(None, "--orcid", help="the responsible submitter's ORCID iD (required to publish)"),
+                affiliation: Optional[str] = typer.Option(None, "--affiliation", help="the responsible submitter's affiliation")):
+    """Publish a draft deposit (registers the DOI; it can't be deleted afterwards). The responsible submitter needs an ORCID iD."""
+    d = call("GET", f"/packages/{pkg}/deposits/{dep}")
+    first = (d.get("creators") or [{}])[0]
+    if orcid and not creator and not first.get("name"):
+        raise typer.BadParameter("name the responsible submitter with --creator")
+    same = not creator or creator == first.get("name")  # the draft's first creator: keep what isn't given again
+    base = {k: v for k, v in first.items() if k in ("orcid", "affiliation") and v} if same else {}
+    sub = {**base, "name": creator or first.get("name"), **({"orcid": orcid} if orcid else {}),
+           **({"affiliation": affiliation} if affiliation else {})} if orcid or creator or affiliation else None
+    who = sub or first
+    typer.echo(f"Record: {d.get('title')}\n  {d.get('url')} (reserved DOI {d.get('doi')})\n"
+               f"Responsible submitter: {who.get('name')} (ORCID iD {who.get('orcid') or 'missing'}; entered by you, not confirmed by ORCID sign-in)", err=True)
     if not yes:
         typer.confirm("Publishing registers the DOI, and the record can't be deleted afterwards. Publish?", abort=True)
-    out(call("POST", f"/packages/{pkg}/deposits/{dep}:publish", _zauth(), timeout=None))
+    out(call("POST", f"/packages/{pkg}/deposits/{dep}:publish", _zauth({"submitter": sub} if sub else None), timeout=None))
 
 
 @zen.command("discard")

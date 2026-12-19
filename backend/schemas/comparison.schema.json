@@ -322,6 +322,7 @@
         "policy": {
           "default": "reprocrowd-compare/4",
           "enum": [
+            "reprocrowd-compare/9",
             "reprocrowd-compare/8",
             "reprocrowd-compare/7",
             "reprocrowd-compare/6",
@@ -410,6 +411,7 @@
       "anyOf": [
         {
           "enum": [
+            "reprocrowd-compare/9",
             "reprocrowd-compare/8",
             "reprocrowd-compare/7",
             "reprocrowd-compare/6",

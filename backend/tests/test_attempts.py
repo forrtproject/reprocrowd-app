@@ -1,0 +1,325 @@
+"""Track B: the blinded first attempt, its freeze when the comparison is revealed, and informed revisions (#90)."""
+import json
+import zipfile
+from decimal import Decimal
+from pathlib import Path
+
+from test_api import problem
+from test_jobs import wait
+from test_run import package_with_targets
+
+from reprocrowd import blinding, recreation
+from reprocrowd.package import Registry
+from reprocrowd.schemas.curation import Target
+
+MASKED = ("macos_sandbox_exec", "linux_bwrap")
+EXPECTED = ("2.31", "512.4")
+
+
+def P(pkg):
+    return f"/v1/packages/{pkg}"
+
+
+def attempts(client, pkg):
+    return client.get(P(pkg) + "/attempts").json()
+
+
+def run(client, pkg, runs=1):
+    job = wait(client, pkg, client.post(P(pkg) + "/jobs", json={"type": "run", "runs": runs}).json()["id"])
+    return job
+
+
+def first_attempt(client, pkg) -> Path:
+    """A package whose blinded first attempt the probe agent wrote; returns the package root."""
+    root = package_with_targets(client, pkg)
+    job = wait(client, pkg, client.post(P(pkg) + "/jobs", json={"type": "codegen", "profile": "probe"}).json()["id"])
+    assert job["status"] == "succeeded", job
+    return root
+
+
+def test_the_first_attempt_gets_no_expected_values(client, pkg):
+    root = package_with_targets(client, pkg)
+    preview = client.post(P(pkg) + "/jobs:preview", json={"type": "codegen", "profile": "probe"}).json()
+    assert "first, blinded attempt" in preview["prompt"] and "jobs/blind/targets.json" in preview["prompt"]
+    assert "results_schema.json: the reproduction targets" not in preview["prompt"]
+    job = wait(client, pkg, client.post(P(pkg) + "/jobs", json={"type": "codegen", "profile": "probe"}).json()["id"])
+    assert job["status"] == "succeeded", job
+
+    sent = (root / "jobs" / job["id"] / "stdin.txt").read_text()
+    blind_files = {k: (root / v).read_text() for k, v in blinding.FILES.items()}
+    for text in (sent, *blind_files.values()):
+        assert not any(v in text for v in EXPECTED), text
+    targets = {t["id"]: t for t in json.loads(blind_files["targets"])["results"]}
+    assert set(targets) == {"T001", "T002", "T003", "T004"}
+    assert all("expected" not in t and "printed" not in t and "refs" not in t for t in targets.values())
+    assert targets["T003"]["table_layout"] == [["Group", "M"], ["A", None]]
+    # The master script's source-text comments withhold the passage the targets cite.
+    assert "[withheld: reports T001" in (root / "analysis.py").read_text() or "[withheld" in sent
+
+    rec = attempts(client, pkg)
+    assert rec["stage"] == "first"
+    first = rec["record"]["attempts"][0]
+    b = first["agent_jobs"][0]["blinding"]
+    assert first["kind"] == "first" and not first["frozen"]
+    assert b["provided"] and {d["path"] for d in b["provided"]} == set(blinding.FILES.values())
+    assert b["limits"] and "prompt" in {d["path"] for d in b["scanned"]}
+    probe = json.loads((root / "probe.json").read_text())
+    if b["file_mask"] in MASKED:
+        assert b["status"] in ("blinded", "partial") and "results_schema.json" in b["withheld_files"]
+        assert probe["jobs/blind/targets.json"] and not probe["results_schema.json"] and not probe["targets.json"]
+    else:  # no OS file mask: never called blinded
+        assert b["status"] == "unverified"
+
+
+def test_reveal_freezes_the_first_attempt_and_repeat_runs_stay_in_it(client, pkg):
+    root = first_attempt(client, pkg)
+    # The agent wrote outputs/results.json itself, without a run: not comparable in the first attempt.
+    problem(client.get(P(pkg) + "/comparison"), 409, "run_required")
+    job = run(client, pkg)
+    assert job["status"] == "succeeded", job
+    if job["request"]["code_context"] in MASKED:  # analysis runs never read the expected values
+        assert (root / "outputs" / "probe.txt").read_text() == "hidden"
+    job2 = run(client, pkg, runs=2)
+    assert job2["status"] == "succeeded"
+    first = attempts(client, pkg)["record"]["attempts"][0]
+    assert [r["repeat"] for r in first["runs"]] == [False, True] and not first["frozen"]
+
+    c = client.get(P(pkg) + "/comparison").json()
+    assert c["summary"] == {"match": 3, "missing": 1}
+    rec = attempts(client, pkg)
+    first = rec["record"]["attempts"][0]
+    assert first["frozen"] and first["outcome"]["reason"] == "comparison_revealed"
+    assert first["outcome"]["matched"] == 3 and first["outcome"]["total"] == 3 and first["outcome"]["run_job"] == job2["id"]
+    assert first["edited_outside_agent"] is False
+    assert rec["stage"] == "revision" and rec["summary"]["headline"].endswith("3 of 3 matched. No informed revisions.")
+    # Now a coding agent is informed: no blinded prompt.
+    preview = client.post(P(pkg) + "/jobs:preview", json={"type": "codegen", "profile": "probe"}).json()
+    assert "results_schema.json: the reproduction targets" in preview["prompt"]
+    # An unchanged run after the freeze is a repeat run, not a revision.
+    run(client, pkg)
+    rec = attempts(client, pkg)["record"]
+    assert len(rec["attempts"]) == 1 and rec["attempts"][0]["runs"][-1]["repeat"]
+    # Going back to a draft the first attempt ran before the freeze is a revision, not a repeat of the frozen attempt.
+    script = root / "analysis.py"
+    frozen_code = script.read_text()
+    script.write_text(frozen_code + "\n# draft\n")
+    run(client, pkg)
+    script.write_text(frozen_code + "\n# draft\n# again\n")
+    run(client, pkg)
+    script.write_text(frozen_code + "\n# draft\n")
+    run(client, pkg)
+    kinds = [(a["kind"], len(a["runs"])) for a in attempts(client, pkg)["record"]["attempts"]]
+    assert kinds == [("first", 3), ("revision", 1), ("revision", 1), ("revision", 1)]
+
+
+def test_revisions_show_gains_losses_scope_and_rationale(client, pkg):
+    root = first_attempt(client, pkg)
+    run(client, pkg)
+    client.get(P(pkg) + "/comparison")
+    script = root / "analysis.py"
+    script.write_text(script.read_text().replace("2.3149", "2.5"))
+    assert run(client, pkg)["status"] == "succeeded"
+    s = attempts(client, pkg)["summary"]
+    assert s["revisions"] == 1 and s["rationale_missing"] == [2]
+    assert s["headline"].endswith("After 1 informed revision: 2 of 3 matched.")
+    lost = {c["target"]: c for c in s["changes"] if c["change"] != "unchanged"}
+    assert lost == {"T001": lost["T001"]} and lost["T001"]["change"] == "lost" and lost["T001"]["changed_in"] == 2
+    problem(client.put(P(pkg) + "/attempts/1/rationale", json={"rationale": "x"}), 409, "first_attempt")
+    problem(client.put(P(pkg) + "/attempts/2/rationale", json={"rationale": "x", "changes": [{"basis": "ambiguity", "targets": ["T999"], "note": "n"}]}),
+            422, "invalid_reference")
+    r = client.put(P(pkg) + "/attempts/2/rationale", json={"rationale": "The paper does not say how the CI is computed.",
+                                                          "changes": [{"basis": "ambiguity", "targets": ["T001"], "note": "Wald instead of profile CI"}]})
+    assert r.status_code == 200 and r.json()["changes"][0]["basis"] == "ambiguity"
+    assert script.read_text().count("2.5") and attempts(client, pkg)["record"]["attempts"][1]["outcome"]["script_diff"].count("+")
+
+    # A changed target set is a scope change, shown with its own denominator.
+    assert client.post(P(pkg) + "/targets", json={"type": "number", "description": "extra", "expected": 9.99, "decimals": 2,
+                                                  "refs": [{"extraction": "ex-paper-tei", "id": "sec3.p1.s1"}]}).status_code == 201
+    assert client.put(P(pkg) + "/script", json={"template": "python", "on_modified": "keep"}).is_success
+    run(client, pkg)
+    s = attempts(client, pkg)["summary"]
+    assert s["scope_changed"] and s["added"] == ["T005"] and "scope changed: 1 target added" in s["headline"]
+
+    # An explicit revision with its rationale; the coding agent joins it, informed.
+    a = client.post(P(pkg) + "/attempts", json={"rationale": "Try the stated exclusion rule", "changes": [
+        {"basis": "departure", "targets": ["T001"], "note": "drops outliers although the paper keeps them"}]})
+    assert a.status_code == 201 and a.json()["number"] == 4
+    job = wait(client, pkg, client.post(P(pkg) + "/jobs", json={"type": "codegen", "profile": "probe"}).json()["id"])
+    rec = attempts(client, pkg)["record"]["attempts"]
+    assert rec[3]["agent_jobs"][0]["job"] == job["id"] and rec[3]["blinding_status"] == "not_blinded"
+    run(client, pkg)
+
+    rep = client.put(P(pkg) + "/report", json={})
+    assert rep.is_success, rep.text
+    assert rep.json()["attempts"]["first"]["matched"] == 3
+    # T001 matches again in the latest, but its regression in revision 1 stays visible.
+    t001, = [c for c in rep.json()["attempts"]["changes"] if c["target"] == "T001"]
+    assert t001["change"] == "unchanged" and t001["lost_in"] == [2]
+    html = (root / "report.html").read_text()
+    assert "First attempt and revisions" in html and "Departs from a method the paper states" in html
+    assert "After 3 informed revisions" in html and "added to the targets" in html
+    assert "Stopped matching in revision 1; matches again in the latest" in html
+    archive = client.put(P(pkg) + "/archive")
+    assert archive.is_success, archive.text
+    with zipfile.ZipFile(root / archive.json()["path"]) as z:
+        shared = json.loads(z.read("attempts.json"))
+        assert len(shared["attempts"]) == 4 and "First attempt and revisions" in z.read("report.html").decode()
+        # The shared diffs show analysis code only: never the local agent prompt, notes or data the agent left.
+        diffs = "".join(a["outcome"].get("script_diff") or "" for a in shared["attempts"] if a.get("outcome"))
+        assert "analysis.py" in diffs and "probe.json" not in diffs and "AGENT_PROMPT.md" not in diffs
+    # The record changed after the report: the report must be regenerated first.
+    client.put(P(pkg) + "/attempts/2/rationale", json={"rationale": "edited later"})
+    problem(client.put(P(pkg) + "/archive"), 409, "report_stale")
+
+
+def test_a_failed_first_attempt_is_preserved(client, pkg):
+    root = first_attempt(client, pkg)
+    (root / "analysis.py").write_text("raise SystemExit('boom')\n")
+    assert run(client, pkg)["status"] == "failed"
+    problem(client.get(P(pkg) + "/comparison"), 409, "results_missing")
+    assert client.post(P(pkg) + "/attempts", json={"rationale": "fix the crash", "changes": [
+        {"basis": "correction", "note": "the script exited early"}]}).status_code == 201
+    s = attempts(client, pkg)["summary"]
+    assert s["first"]["run_status"] == "run_failed" and s["first"]["matched"] is None
+    assert "no results (the run failed)" in s["headline"]
+    assert attempts(client, pkg)["record"]["attempts"][0]["frozen"]
+
+
+def test_a_leak_in_the_prompt_is_refused_and_unblinded_runs_are_recorded(client, pkg):
+    package_with_targets(client, pkg)
+    err = problem(client.post(P(pkg) + "/jobs", json={"type": "codegen", "profile": "probe", "instructions": "Aim for 512.4 ms."}), 409, "blinding_leak")
+    assert err["leaks"][0]["where"] == "prompt" and err["leaks"][0]["target"] == "T003"
+    job = wait(client, pkg, client.post(P(pkg) + "/jobs", json={"type": "codegen", "profile": "probe", "blind": False,
+                                                                "instructions": "Aim for 512.4 ms."}).json()["id"])
+    assert job["request"]["blind"] == "not_blinded"
+    first = attempts(client, pkg)["record"]["attempts"][0]
+    assert first["blinding_status"] == "not_blinded"
+
+
+def test_without_an_os_mask_the_attempt_is_never_called_blinded(client, pkg, monkeypatch):
+    package_with_targets(client, pkg)
+    monkeypatch.setattr("reprocrowd.codegen.recreation.access", lambda pkg: recreation.Access("data_only", [], []))
+    wait(client, pkg, client.post(P(pkg) + "/jobs", json={"type": "codegen", "profile": "probe"}).json()["id"])
+    b = attempts(client, pkg)["record"]["attempts"][0]["agent_jobs"][0]["blinding"]
+    assert b["status"] == "unverified" and b["withheld_files"] == [] and "not called blinded" in b["summary"]
+
+
+def test_code_written_without_the_agent_is_not_recorded_as_blinded(client, pkg):
+    root = package_with_targets(client, pkg)
+    (root / "analysis.py").write_text((Path(__file__).with_name("probe_analysis.py")).read_text())
+    run(client, pkg)
+    assert attempts(client, pkg)["record"]["recorded_from_start"]  # the run being recorded is not earlier history
+    client.get(P(pkg) + "/comparison")
+    s = attempts(client, pkg)["summary"]
+    assert s["first"]["blinding_status"] == "not_recorded" and "blinding not recorded" in s["headline"]
+
+
+def test_any_comparison_freezes_the_first_attempt_even_without_recorded_work(client, pkg):
+    root = package_with_targets(client, pkg)
+    (root / "outputs").mkdir(exist_ok=True)
+    (root / "outputs" / "results.json").write_text(json.dumps({"results": [{"id": "T001", "value": 2.31}]}))
+    assert client.get(P(pkg) + "/comparison").is_success  # results written by hand, no job at all
+    rec = attempts(client, pkg)
+    assert rec["stage"] == "revision" and rec["record"]["attempts"][0]["frozen"]
+    assert rec["record"]["attempts"][0]["blinding_status"] == "not_recorded"
+    # A coding agent after it is informed, never a blinded first attempt.
+    job = wait(client, pkg, client.post(P(pkg) + "/jobs", json={"type": "codegen", "profile": "probe"}).json()["id"])
+    rec = attempts(client, pkg)["record"]
+    assert rec["attempts"][-1]["kind"] == "revision" and rec["attempts"][-1]["agent_jobs"][0]["job"] == job["id"]
+    assert rec["attempts"][-1]["blinding_status"] == "not_blinded"
+
+
+def test_results_subsections_are_withheld():
+    from types import SimpleNamespace as NS
+
+    doc = NS(sections=[NS(id="sec1", level=1, title="Methods"), NS(id="sec2", level=1, title="Results"),
+                       NS(id="sec3", level=2, title="Study 1"), NS(id="sec4", level=3, title="Primary outcome"),
+                       NS(id="sec5", level=1, title="General Discussion"), NS(id="sec6", level=2, title="Implications"),
+                       NS(id="sec7", level=1, title="Data availability")])
+    view = blinding.BlindView.__new__(blinding.BlindView)
+    view.passages, view._results = NS(doc=lambda name: doc), {}
+    assert view.results_sections("ex") == {"sec2", "sec3", "sec4", "sec5", "sec6"}
+
+
+def test_values_are_matched_as_printed_numbers():
+    ref = [{"extraction": "ex", "id": "sec1.p1.s1"}]
+    targets = [Target(id="T001", type="number", description="m", expected=0.17, printed=".170", refs=ref),
+               Target(id="T002", type="number", description="p", expected=0.001, comparator="<", refs=ref),
+               Target(id="T003", type="table", description="t", expected=[["Group", "M", "N"], ["A", "512.40", "12"]], refs=ref)]
+    values = {v.printed: v for v in blinding.withheld_values(targets)}
+    assert values[".170"].distinctive and values["512.40"].distinctive
+    assert not values["0.001"].distinctive and not values["12"].distinctive
+    r = blinding.Redactor(list(values.values()))
+    assert r("M = 0.17 (SD = 2), RT 512.4 ms, R 4.2.1, T001, n = 12") == "M = [withheld] (SD = 2), RT [withheld] ms, R 4.2.1, T001, n = 12"
+    assert r.short_seen == {"12"} and r.redacted == {".170", "512.40"}
+    assert [v.value for v in r.find("value −0.170 and 1,234")] == [Decimal("0.170")]
+    assert r("RT 512.4ms, 512.40ms") == "RT [withheld]ms, [withheld]ms"  # a unit attached to the number
+    # The same value printed twice: the distinctive printing decides (1 alone would stay visible).
+    same = blinding.withheld_values([Target(id="T004", type="table", description="t", expected=[["G", "M"], ["A", "1"], ["B", "1.00"]], refs=ref)])
+    assert [(v.printed, v.distinctive) for v in same] == [("1.00", True)]
+    # Each number of a compound cell, and of a row label, is withheld.
+    compound = blinding.withheld_values([Target(id="T005", type="table", description="t",
+                                                expected=[["G", "M (SD)"], ["A (n = 123)", "512.4 (12.3)"]], refs=ref)])
+    assert {v.printed for v in compound if v.distinctive} == {"123", "512.4", "12.3"}
+
+
+def test_a_cited_caption_withholds_its_table(client, pkg):
+    root = package_with_targets(client, pkg)
+    doc = json.loads((root / "extractions/ex-paper-tei.json").read_text())
+    table = doc["tables"][0]
+    caption = table["caption"][0]["id"]
+    assert client.patch(P(pkg) + "/targets/T003", json={"refs": [{"extraction": "ex-paper-tei", "id": caption}]}).is_success
+    view = blinding.BlindView(recreation_pkg(pkg))
+    assert f"[withheld: reports T003]" in view.paper().split(f"[{table['id']}]")[1].split("\n## ")[0]
+
+
+def recreation_pkg(pkg):
+    return Registry().get(pkg)
+
+
+def test_original_code_packages_have_no_attempts(client, pkg):
+    with Registry().get(pkg).edit() as m:
+        m.reprocrowd.track = "original_code"
+    problem(client.get(P(pkg) + "/attempts"), 409, "track_mismatch")
+
+
+def test_bubblewrap_hides_single_files(tmp_path):
+    (tmp_path / "inputs").mkdir()
+    secret = tmp_path / "results_schema.json"
+    secret.write_text("{}")
+    argv = recreation.Access("linux_bwrap", [], [tmp_path / "inputs", secret]).wrap(["agent"])
+    i = argv.index(str(secret))
+    assert argv[i - 2:i + 1] == ["--ro-bind", "/dev/null", str(secret)]
+
+
+def test_a_package_reported_before_the_record_has_no_blinded_first_attempt(client, pkg):
+    root = package_with_targets(client, pkg)
+    (root / "outputs").mkdir(exist_ok=True)
+    (root / "outputs" / "results.json").write_text(json.dumps({"results": [{"id": "T001", "value": 2.31}]}))
+    (root / "report.html").write_text("<html>an older version's report</html>")
+    assert client.get(P(pkg) + "/comparison").is_success
+    assert not (root / "attempts.json").exists()  # viewing it changes nothing, so the older report stays current
+    rec = attempts(client, pkg)
+    assert rec["stage"] == "revision" and rec["record"] is None
+    job = wait(client, pkg, client.post(P(pkg) + "/jobs", json={"type": "codegen", "profile": "probe"}).json()["id"])
+    rec = attempts(client, pkg)
+    first, latest = rec["record"]["attempts"][0], rec["record"]["attempts"][-1]
+    assert first["frozen"] and first["blinding_status"] == "not_recorded" and not rec["record"]["recorded_from_start"]
+    assert latest["kind"] == "revision" and latest["agent_jobs"][0]["job"] == job["id"]
+    assert "comparisons were shown before this record began" in rec["summary"]["headline"]
+    run(client, pkg)  # the revision's outcome is reported, with no first-attempt counts to compare against
+    s = attempts(client, pkg)["summary"]
+    assert s["revisions"] == 1 and "After 1 informed revision: 3 of 3 matched." in s["headline"] and not s["changes"]
+
+
+def test_a_cli_refused_inside_the_sandbox_is_refused_before_blinding(client, pkg, monkeypatch):
+    import sys
+    package_with_targets(client, pkg)
+    # The probe agent stands in for a CLI that keeps its sign-in in the keyring (agy).
+    monkeypatch.setitem(recreation.KEYRING_LOGIN, Path(sys.executable).stem.lower(), ("Probe", "PROBE_KEY"))
+    monkeypatch.delenv("PROBE_KEY", raising=False)
+    monkeypatch.setattr("reprocrowd.codegen.recreation.access", lambda pkg: recreation.Access("linux_bwrap", [], []))
+    def prepare(*a, **kw): raise AssertionError("blinding prepared for a CLI that is refused")
+    monkeypatch.setattr("reprocrowd.codegen.blinding.prepare", prepare)
+    problem(client.post(P(pkg) + "/jobs", json={"type": "codegen", "profile": "probe"}), 409, "isolation_unavailable")
+    assert not (attempts(client, pkg).get("record") or {}).get("attempts")

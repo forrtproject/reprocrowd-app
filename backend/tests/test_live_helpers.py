@@ -37,6 +37,8 @@ def test_ledger_cap_and_counting(tmp_path):
         live.Ledger(None, 0.1).check("run")
     out = '{"type":"step_finish","part":{"cost":0.01,"tokens":{"input":10,"output":2,"reasoning":1,"cache":{"read":5}}}}\nnoise\n'
     assert live.reported_cost(out) == 0.01 and live.tokens(out) == {"input": 10, "output": 3, "cache_read": 5}
+    agy = '{"event":"result","result":{"status":"SUCCESS","usage":{"input_tokens":7,"output_tokens":4,"thinking_tokens":2,"cache_read_tokens":30}}}\n'
+    assert live.tokens(agy) == {"input": 7, "output": 4, "cache_read": 30}  # thinking is already inside output
     entry = live.Ledger(path, 0.3).record("test", "fixture", datetime(2026, 11, 16, 7, tzinfo=timezone.utc), 0.01, {}, "x")
     assert entry["peak"] and entry["counted_usd"] == 0.02
     assert json.loads(path.read_text())["total_counted_usd"] == 0.62

@@ -2,6 +2,7 @@
 Order: the deterministic headline, then the opt-in interpretive assessment (if any) in its own advisory section, then the full results
 (for Track A also the opt-in descriptive check), then a numbered appendix. -#}
 {% import "_report_macros.j2" as rm with context %}
+{% import "_report_coverage.html.j2" as cov with context %}
 {% set ns = namespace(i=0) %}
 {% set track_a = verdict is not none %}
 {% set has_interp = interpretation is not none or interpretation_stale %}
@@ -11,8 +12,9 @@ Order: the deterministic headline, then the opt-in interpretive assessment (if a
 {% if track_a %}
 {% set toc = [("summary", "Verdict", "")] + ([("interpretive-assessment", "Interpretive assessment", "ai")] if has_interp else []) + [("targets", "Results", "")] + ([("descriptive-reproducibility", "Descriptive reproducibility", "ai")] if has_desc else []) + [("code", "Code and changes", ""), ("environment", "Environment", ""), ("exploratory", "Exploratory comparison", ""), ("evidence", "Execution evidence", "")] %}
 {% else %}
-{% set toc = [("summary", "Results at a glance", "")] + ([("interpretive-assessment", "Interpretive assessment", "ai")] if has_interp else []) + [("results", "All results", ""), ("method", "How it was run", ""), ("plan", "Analysis plan", "")] %}
+{% set toc = [("summary", "Results at a glance", "")] + ([("interpretive-assessment", "Interpretive assessment", "ai")] if has_interp else []) + ([("attempts", "First attempt and revisions", "")] if attempts else []) + [("results", "All results", ""), ("method", "How it was run", ""), ("plan", "Analysis plan", "")] %}
 {% endif %}
+{% set toc = toc + ([("what-was-not-checked", "What was not checked", "")] if coverage is not none else []) %}
 {% set toc = toc + ([("passages", "Source passages", "")] if passage_list else []) + [("provenance", "Provenance", ""), ("files", "Sources and files", "")] %}
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -38,10 +40,12 @@ Order: the deterministic headline, then the opt-in interpretive assessment (if a
 <section id="summary"><h2>{{ rm.num(ns) }}Results at a glance</h2>
 <p class="src-note">Deterministic comparison · <code>comparison.json</code> · policy {{ cmp.policy }} · rounding mode {{ cmp.rounding_mode }}</p>
 <div class="headline"><div>
-<p class="verdict-line">{% if numeric %}{{ n_match }} of {{ numeric }} results match the paper{% if cmp.table_cells and cmp.table_cells.total %} · {{ cmp.table_cells.matched }} of {{ cmp.table_cells.total }} table cells{% endif %}{% else %}No results to compare automatically{% endif %}</p>
+<p class="verdict-line">{% if numeric %}{{ n_match }} of {{ numeric }} selected results compared automatically match the paper{% if cmp.table_cells and cmp.table_cells.total %} · {{ cmp.table_cells.matched }} of {{ cmp.table_cells.total }} table cells{% endif %}{% else %}No results to compare automatically{% endif %}</p>
+{{ cov.scope() }}
 <p class="prose">Numbers, text, and tables are compared automatically{% if n_fig %}; {{ n_fig }} figure{{ "s" if n_fig != 1 }} {{ "are" if n_fig != 1 else "is" }} compared visually (see <a href="#results">All results</a>){% endif %}. Numbers are compared {{ "at the precision printed in the paper" if settings.rounding == "reported" else "rounded to " ~ settings.rounding ~ " decimals" }}. Text comparisons ignore case and extra whitespace. {% if n_within %}Another {{ n_within }} {{ "is" if n_within == 1 else "are" }} within {{ settings.threshold }}% of the printed value (exploratory tolerance; does not count as a match).{% else %}Deviations above {{ settings.threshold }}% are flagged.{% endif %}</p>
 <ul class="caveats">
 {% if evidence.determinism %}<li>Determinism check ({{ evidence.determinism.runs }} runs): {{ evidence.determinism.status }}. {{ evidence.determinism.summary }}</li>{% endif %}
+{% if attempts %}<li>{{ attempts.headline }} <a href="#attempts">See the attempts.</a></li>{% endif %}
 {% if evidence.track == "recreation" %}<li>Machine-confirmed means the app compared the submitted values with their targets. It records no human confirmation that each value belongs to the right target.</li>{% endif %}
 <li>{% if cmp.output_errors %}<span class="warn"><code>outputs/results.json</code> does not have the required format</span> (see below).{% else %}<code>outputs/results.json</code> has the required format.{% endif %}</li>
 <li>Package validation {% if validation.valid %}passed{% else %}<span class="warn">found {{ validation.errors|length }} error{{ "s" if validation.errors|length != 1 }}</span>{% endif %}{% if validation.warnings %}, with {{ validation.warnings|length }} warning{{ "s" if validation.warnings|length != 1 }}{% endif %}.</li>
@@ -52,9 +56,10 @@ Order: the deterministic headline, then the opt-in interpretive assessment (if a
 {% if off %}<h3>Results that did not match ({{ off|length }})</h3>
 {{ rm.cmp_table(off, anchor=false, with_trace=false, link=true) }}
 <p class="src-note" style="margin-top:.5rem">Each ID links to its full entry under <a href="#results">All results</a>.</p>
-{% elif cmp.rows and not n_fig %}<p>Every result matches.</p>{% elif numeric %}<p>Every result that is compared automatically matches; the figures are compared visually.</p>{% endif %}
+{% elif cmp.rows and not n_fig %}<p>Every selected result matches.</p>{% elif numeric %}<p>Every selected result that is compared automatically matches; the figures are compared visually.</p>{% endif %}
 </section>
 {% include "_report_interpretation.html.j2" %}
+{% include "_report_attempts.html.j2" %}
 <section id="results"><h2>{{ rm.num(ns) }}All results</h2>
 <p class="src-note">Deterministic comparison · rounding {{ "as reported in the paper" if settings.rounding == "reported" else settings.rounding ~ " decimals" }} · deviations above {{ settings.threshold }}% flagged{% if evidence.track == "recreation" %} · matches are machine-confirmed{% endif %}</p>
 {% if cmp.rows %}{{ rm.cmp_table(cmp.rows, who="machine" if evidence.track == "recreation" else none) }}{% else %}<p>There are no results to compare.</p>{% endif %}
@@ -70,7 +75,7 @@ Order: the deterministic headline, then the opt-in interpretive assessment (if a
 {% endif %}
 {% if run and run.request.get("code_context") in ("macos_sandbox_exec", "linux_bwrap") %}The OS restricted the analysis to selected study inputs.{% elif run and run.request.get("code_context") == "data_only" %}No excluded inputs were present. OS input isolation was unavailable.{% else %}No input isolation was recorded for this run.{% endif %}</div>{% else %}{{ evidence.track or "unspecified (older package)" }}{% endif %}</dd>
 <dt>Pipeline</dt><dd>{{ tpl.label }} · <code>{{ tpl.command }}</code></dd>
-{% if codegen %}<dt>Code generation</dt><dd>Agent profile <code>{{ codegen.profile }}</code> · {{ codegen.request.get("model")|model_label(codegen.model_used) }}<div class="sub">Job {{ codegen.id }} · {{ codegen.status }}{% if codegen.result %} · {{ codegen.result.todo.remaining }} TODO markers left{% endif %}</div></dd>{% endif %}
+{% if codegen %}<dt>Code generation</dt><dd>Agent profile <code>{{ codegen.profile }}</code> · {{ codegen.request.get("model")|model_label(codegen.model_used) }} · {{ codegen.vetting|vetting_label }}<div class="sub">Job {{ codegen.id }} · {{ codegen.status }}{% if codegen.result %} · {{ codegen.result.todo.remaining }} TODO markers left{% endif %}</div></dd>{% endif %}
 <dt>Last run</dt><dd>{% if run %}{{ run.status|capitalize }} (exit {{ run.exit_code }}) in {{ "%.1f"|format((run.duration_ms or 0) / 1000) }} s on {{ run.created_at|shortdate }}{% else %}Not run through ReproCrowd{% endif %}{% if not evidence.run %}<div class="sub">No recorded run in the evidence.</div>{% endif %}</dd>
 <dt>Changed since the run</dt><dd>{% if evidence.stale is none %}Not known ({{ evidence.stale_reason }}){% else %}<ul><li>Inputs and scripts: {{ evidence.stale|join(", ") if evidence.stale else "none" }}</li><li>Files added: {{ evidence.added_since_run|join(", ") if evidence.added_since_run else "none" }}</li><li>Results file matches the recorded run: {{ "not known" if evidence.results_match_run is none else "yes" if evidence.results_match_run else "no" }}</li></ul>{% endif %}</dd>
 {% if evidence.isolation %}<dt>Clean room</dt><dd><ul>
@@ -98,6 +103,8 @@ Order: the deterministic headline, then the opt-in interpretive assessment (if a
 {% endfor %}{% if not plan.steps %}<p>No steps.</p>{% endif %}
 </section>
 {% endif %}
+
+{{ cov.section(ns) }}
 
 {% if passage_list %}
 <section id="passages" class="appendix"><h2>{{ rm.num(ns) }}Source passages</h2>
@@ -141,15 +148,16 @@ if (dag) dag.querySelectorAll(".node").forEach((g) => g.addEventListener("click"
 </tbody></table></div>{% endif %}
 {% if llm_runs %}<h3>LLM extraction of targets and actions</h3>
 <div class="tw"><table><thead><tr><th>Run</th><th>Profile · model · effort</th><th class="n">Accepted</th><th class="n">Rejected</th></tr></thead><tbody>
-{% for x in llm_runs %}<tr><td>{{ x.kind }} {{ x.id }}{% if x.disabled %} (disabled){% endif %}</td><td>{{ x.profile }} · {{ x.model|model_label(x.model_used) }} · {{ x.effort or "default" }}</td><td class="n">{{ x.entries }}</td><td class="n">{{ x.rejected }}</td></tr>{% endfor %}
+{% for x in llm_runs %}<tr><td>{{ x.kind }} {{ x.id }}{% if x.disabled %} (disabled){% endif %}</td><td>{{ x.profile }} · {{ x.model|model_label(x.model_used) }} · {{ x.effort or "default" }} · {{ x.vetting|vetting_label }}</td><td class="n">{{ x.entries }}</td><td class="n">{{ x.rejected }}</td></tr>{% endfor %}
 </tbody></table></div>{% endif %}
 {% if assistants %}<h3>Original-code assistant</h3>
 <p class="src-note">The assistant can propose changes. Job status describes the assistant’s work. See the verdict for the results of running the authors’ code.</p>
 <div class="tw"><table><thead><tr><th>Job</th><th>Profile · model</th><th>Status</th></tr></thead><tbody>
-{% for j in assistants %}<tr><td>{{ j.id }}</td><td>{{ j.profile }} · {{ j.request.get("model")|model_label(j.model_used) }}</td><td>{{ j.status }}</td></tr>{% endfor %}
+{% for j in assistants %}<tr><td>{{ j.id }}</td><td>{{ j.profile }} · {{ j.request.get("model")|model_label(j.model_used) }} · {{ j.vetting|vetting_label }}</td><td>{{ j.status }}</td></tr>{% endfor %}
 </tbody></table></div>{% endif %}
 <h3>Package files</h3>
 <p class="prose src-note" style="margin:0 0 .4rem">Every file of the package is listed with its SHA-256 in <code>datapackage.json</code> (a Frictionless Data Package).</p>
+{% if inputs_left_out %}<p class="prose src-note" style="margin:0 0 .4rem"><b>This copy leaves out {{ inputs_left_out }} input file{{ "s" if inputs_left_out != 1 }}</b> (data and code of the original study) and their notes. <code>excluded-files.json</code> lists each with its hash and where it came from; where this report describes how the results were produced, it still names them.</p>{% endif %}
 <dl class="facts">{% for g in inventory %}<dt>{{ g.label }}</dt><dd>{{ g.count }} file{{ "s" if g.count != 1 }}, {{ g.size }}{% if g.count > 1 %}<ul>{% for folder, c in g.folders[:4] %}<li><code>{{ folder }}</code>{% if g.folders|length > 1 or c > 1 %} ({{ c }}){% endif %}</li>{% endfor %}{% if g.folders|length > 4 %}<li>and {{ g.folders|length - 4 }} more folders</li>{% endif %}</ul>{% else %}<ul>{% for folder, c in g.folders %}<li><code>{{ folder }}</code></li>{% endfor %}</ul>{% endif %}</dd>{% endfor %}</dl>
 <details class="print-collapse"><summary>Every file with size and SHA-256 ({{ resources|length }})</summary>
 <div class="tw"><table class="inv"><thead><tr><th>Path</th><th>Kind</th><th>Note</th><th class="n">Size</th><th>SHA-256</th></tr></thead><tbody>
