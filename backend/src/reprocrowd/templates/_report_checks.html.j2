@@ -11,7 +11,7 @@ This package's own descriptive badge sits between rc:descriptive markers, so tak
 {%- macro source(c) -%}{% if c.other %}<span class="from">From this paper's {{ "recreation (Track B)" if other.track == "recreation" else "original-code (Track A)" }} package <code>{{ other.package_id }}</code>, as of {{ other.taken_at|shortdate }}{% if not other.has_report %}{% elif paper_export %} · details in that package's own report{% else %} · <a href="../{{ other.folder|urlencode }}/report.html">its report</a>{% endif %}</span>{% endif %}{%- endmacro -%}
 
 {#- Under this package's own badge: what was left out before the check and the link to What was not checked. The badge line
-gives the selected and checked counts (Track B's counts a result it could not check as no match, so the line adds them); the full scope line stays by the check's headline (_report_coverage.html.j2). -#}
+gives the selected and checked counts (Track B's badge line treats a result it could not check as a non-match, so this line adds that count); the full scope line stays by the check's headline (_report_coverage.html.j2). -#}
 {%- macro scope_brief() -%}{% set c = coverage %}{% if c is not none %}
 <p class="scope-line">Scope: {% if c.recorded %}{% if c.left_out %}{{ cov.plural(c.left_out, "extracted result was", "extracted results were") }} left out before checking · {% elif c.selection.extraction_runs %}every extracted result was selected · {% else %}every selected result was added by hand or imported · {% endif %}
 {%- elif c.left_out %}{{ cov.plural(c.left_out, "result was", "results were") }} left out before checking · {% else %}whether any results were left out was not recorded · {% endif %}
