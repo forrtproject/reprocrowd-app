@@ -68,7 +68,7 @@ def test_agent_and_run_cannot_read_author_code(client, pkg, tmp_path, monkeypatc
     script = PROBE + """
 Path("probe.txt").write_text("done")
 """
-    monkeypatch.setitem(settings().agent_profiles, "probe", AgentProfile(argv=[sys.executable, "-c", script, "{tools}"], events="text"))
+    monkeypatch.setitem(settings().agent_profiles, "probe", AgentProfile(argv=[sys.executable, "-c", script, "{tools}", "--model", "{model}", "--effort", "{effort}"], model="m-1", effort="low", events="text"))
     response = client.post(url + "/jobs", json={"type": "codegen", "profile": "probe", "allow_exec": allow_exec})
     assert response.status_code == 202, response.text
     job = wait(client, pkg, response.json()["id"])
@@ -104,7 +104,7 @@ assert 'original method' not in sys.stdin.read()
         action | {"key": "dependent", "depends_on": ["hidden"]},
     ]}
     script += f"print({json.dumps(answer)!r})"
-    monkeypatch.setitem(settings().llm_profiles, "probe", LlmProfile(argv=[sys.executable, "-c", script]))
+    monkeypatch.setitem(settings().llm_profiles, "probe", LlmProfile(argv=[sys.executable, "-c", script, "--model", "{model}", "--effort", "{effort}"], model="m-1", effort="low"))
     r = client.post(url + "/actions/runs", json={"profile": "probe", "extraction": "ex-paper-tei"})
     assert r.is_success, r.text
     assert len(r.json()["entries"]) == 1

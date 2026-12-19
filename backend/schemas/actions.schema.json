@@ -117,7 +117,7 @@
           "type": "array"
         },
         "model": {
-          "description": "model passed to the CLI; \"\" = the CLI default",
+          "description": "model passed to the CLI; runs without one are refused, so it is empty only in records made before that",
           "title": "Model",
           "type": "string"
         },
@@ -135,7 +135,7 @@
           "title": "Model Used"
         },
         "effort": {
-          "description": "effort level passed to the CLI; \"\" = the CLI default",
+          "description": "effort level passed to the CLI; runs without one are refused, so it is empty only in records made before that",
           "title": "Effort",
           "type": "string"
         },

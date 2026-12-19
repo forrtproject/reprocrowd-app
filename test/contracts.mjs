@@ -229,13 +229,19 @@ for (const kind of ['llm', 'agent']) assert.equal(configuredProfiles(DEFAULT_USE
 const { execRestriction } = await load('src/renderer/api.ts');
 const shipped = configuredProfiles(DEFAULT_USER_CONFIG).agent;
 assert.deepEqual(Object.fromEntries(Object.entries(shipped).map(([n, p]) => [n, execRestriction(p)])),
-  { 'claude-opus': 'cli_settings', 'claude-sonnet': 'cli_settings', opencode: 'cli_settings', codex: 'cli_settings', antigravity: 'cli_settings' });
+  { 'claude-opus': 'cli_settings', opencode: 'cli_settings', codex: 'cli_settings', antigravity: 'cli_settings' });
 assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), 'tool_allowlist'); // an older Claude profile: allowlist only
-// Out of the box: Claude Code with Opus 5.5 and Sonnet 5.5 at high effort, for both tasks; Sonnet parses, Opus codes.
+// Out of the box: Claude Code with Opus 5.5 at high effort for both tasks; Codex and Antigravity at high effort too.
+// OpenCode ships with no model or effort: its models depend on the user's providers, so the user sets both.
 {
   const cfg = configuredProfiles(DEFAULT_USER_CONFIG), raw = parse(DEFAULT_USER_CONFIG);
-  for (const kind of ['llm', 'agent']) assert.deepEqual(['claude-opus', 'claude-sonnet'].map((n) => [cfg[kind][n].model, cfg[kind][n].effort]), [['claude-opus-5-5', 'high'], ['claude-sonnet-5-5', 'high']]);
-  assert.deepEqual([raw.llm.default_profile, raw.agent.default_profile], ['claude-sonnet', 'claude-opus']);
+  for (const kind of ['llm', 'agent']) {
+    assert.deepEqual(Object.keys(cfg[kind]).filter((n) => n.startsWith('claude')), ['claude-opus']);
+    assert.deepEqual([cfg[kind]['claude-opus'].model, cfg[kind].codex.model, cfg[kind].antigravity.model], ['claude-opus-5-5', 'gpt-6.2-sol', 'gemini-4-neon-high']);
+    assert(['claude-opus', 'codex', 'antigravity'].every((n) => cfg[kind][n].effort === 'high'));
+    assert.deepEqual([cfg[kind].opencode.model, cfg[kind].opencode.effort], ['', '']);
+  }
+  assert.deepEqual([raw.llm.default_profile, raw.agent.default_profile], ['claude-opus', 'claude-opus']);
 }
 // An earlier version's unedited Claude profiles become today's two; edited ones and everything else stay.
 {
@@ -246,8 +252,8 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
   const agentTools = 'tools = ["Read", "Write", "Edit", "Glob", "Grep"]\nexec_tools = ["Bash(Rscript:*)", "Bash(R:*)", "Bash(python:*)", "Bash(python3:*)", "Bash(snakemake:*)", "Bash(pip:*)", "Bash(ls:*)"]\n';
   const old = `# mine\n[openalex]\nmailto = "a@b.c"\n\n[llm]\ndefault_profile = "claude-fast"\n\n[llm.profiles.claude]\nargv = ${llmArgv}\n${llmExtra}output = "claude-json"\nmodel = "sonnet"\neffort = "medium"\ntimeout_s = 1800\n\n[llm.profiles.claude-fast]\nargv = ${llmArgv}\n${llmExtra}output = "claude-json"\nmodel = "haiku"\neffort = "low"\ntimeout_s = 600\n\n# agents\n[agent]\ndefault_profile = "claude"\n\n[agent.profiles.claude]\nargv = ${agentArgv}\nno_exec_argv = ["--disallowedTools", "Bash"]\n${agentTools}model = "sonnet"\neffort = "high"\ntimeout_s = 7200\nevents = "claude-stream-json"\n`;
   const up = upgradeShippedProfiles(old, DEFAULT_USER_CONFIG), cfg = parse(up);
-  for (const kind of ['llm', 'agent']) assert.deepEqual(Object.keys(cfg[kind].profiles).sort(), ['claude-opus', 'claude-sonnet']);
-  assert.deepEqual([cfg.llm.default_profile, cfg.agent.default_profile], ['claude-sonnet', 'claude-opus']);
+  for (const kind of ['llm', 'agent']) assert.deepEqual(Object.keys(cfg[kind].profiles).sort(), ['claude-opus']);
+  assert.deepEqual([cfg.llm.default_profile, cfg.agent.default_profile], ['claude-opus', 'claude-opus']);
   assert(up.includes('# mine') && up.includes('# agents') && cfg.openalex.mailto === 'a@b.c');
   assert.equal(upgradeShippedProfiles(up, DEFAULT_USER_CONFIG), null); // once is enough
   const edited = old.replace('effort = "medium"', 'effort = "max"'); // a changed profile is the user's: kept, and stays the default it was
@@ -262,6 +268,13 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
   assert.equal(tools.agent.default_profile, 'claude');
   // the agent profile as shipped before its no-analysis setting existed is unedited as well
   assert(!parse(upgradeShippedProfiles(old.replace('no_exec_argv = ["--disallowedTools", "Bash"]\n', ''), DEFAULT_USER_CONFIG)).agent.profiles.claude);
+  // the claude-sonnet profiles shipped until Opus became the default go too, and the text-parsing default moves to claude-opus
+  const sonnet = (kind, body) => `\n[${kind}.profiles.claude-sonnet]\n${body}model = "claude-sonnet-5-5"\neffort = "high"\n`;
+  const withSonnet = DEFAULT_USER_CONFIG.replace('default_profile = "claude-opus"', 'default_profile = "claude-sonnet"')
+    + sonnet('llm', `argv = ${llmArgv}\n${llmExtra}output = "claude-json"\ntimeout_s = 1800\n`)
+    + sonnet('agent', `argv = ${agentArgv}\nno_exec_argv = ["--disallowedTools", "Bash"]\n${agentTools}timeout_s = 7200\nevents = "claude-stream-json"\n`);
+  const moved = parse(upgradeShippedProfiles(withSonnet, DEFAULT_USER_CONFIG));
+  assert(!moved.llm.profiles['claude-sonnet'] && !moved.agent.profiles['claude-sonnet'] && moved.llm.default_profile === 'claude-opus');
 }
 // Setting a task's default changes only its default_profile line; comments and other tables stay.
 {
@@ -272,8 +285,8 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
   const added = setDefaultProfile(cfg, 'agent', 'c'); // no [agent] table yet: written correctly, if not in place
   assert.equal(parse(added).agent.default_profile, 'c'); assert.equal(parse(added).llm.default_profile, 'a');
   assert.throws(() => setDefaultProfile(cfg, 'agent', 'a'), /no code-generation profile named/);
-  assert.equal(parse(setDefaultProfile(DEFAULT_USER_CONFIG, 'agent', 'claude-sonnet')).agent.default_profile, 'claude-sonnet');
-  assert(setDefaultProfile(DEFAULT_USER_CONFIG, 'agent', 'claude-sonnet').includes('# Code generation: the profile picked'));
+  assert.equal(parse(setDefaultProfile(DEFAULT_USER_CONFIG, 'agent', 'codex')).agent.default_profile, 'codex');
+  assert(setDefaultProfile(DEFAULT_USER_CONFIG, 'agent', 'codex').includes('# Code generation: the profile picked'));
 }
 const presets = await load('src/renderer/profiles.ts'); // the Settings presets agree with the shipped defaults
 assert.deepEqual([...shipped.codex.no_exec_argv], presets.CODEX_NO_EXEC);

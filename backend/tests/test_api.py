@@ -164,6 +164,16 @@ def test_previews_show_what_a_call_sends_and_store_nothing(client, pkg):
     problem(client.post(P + "/targets/runs:preview", json={**body, "scope": {"items": ["sec7.p1.s1"]}}), 422, "unknown_ids")
     problem(client.post(P + "/targets/runs:preview", json={**body, "extraction": "ex-none"}), 404, "not_found")
     problem(client.post(P + "/targets/runs:preview", json={**body, "profile": "none"}), 400, "unknown_profile")
+    # A profile without a model runs only with one picked for the run; a blank pick doesn't count (no CLI default).
+    from reprocrowd.config import settings
+    settings().llm_profiles["blank"] = settings().llm_profiles["ok"].model_copy(update={"model": ""})
+    for extra in ({}, {"model": ""}):
+        problem(client.post(P + "/targets/runs:preview", json={**body, "profile": "blank", **extra}), 409, "model_missing")
+        problem(client.post(P + "/targets/runs", json={**body, "profile": "blank", **extra}), 409, "model_missing")
+    assert client.post(P + "/targets/runs:preview", json={**body, "profile": "blank", "model": "picked"}).json()["model"] == "picked"
+    settings().llm_profiles["lazy"] = settings().llm_profiles["ok"].model_copy(update={"effort": ""})
+    problem(client.post(P + "/targets/runs:preview", json={**body, "profile": "lazy"}), 409, "effort_missing")
+    problem(client.post(P + "/targets/runs", json={**body, "profile": "lazy"}), 409, "effort_missing")
     problem(client.post(P + "/extractions:preview", json={**reconcile, "sources": ["ft-none"]}), 404, "not_found")
 
 

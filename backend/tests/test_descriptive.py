@@ -28,7 +28,7 @@ FIXTURE_DIR = Path(__file__).parent / "fixtures" / "descriptive"
 def _add_fake_profiles(monkeypatch):
     for mode in ("ok", "badschema", "badref", "badpath", "badline", "nonverbatim", "leakline", "crossfile", "structured"):
         prof = LlmProfile(
-            argv=[sys.executable, FAKE_LLM, mode],
+            argv=[sys.executable, FAKE_LLM, mode, "--model", "{model}", "--effort", "{effort}"],
             model=f"fake-{mode}",
             effort="low",
             timeout_s=30,
@@ -601,7 +601,7 @@ def _custom_profile(monkeypatch, name: str, payload: dict):
     monkeypatch.setitem(
         settings().llm_profiles,
         name,
-        LlmProfile(argv=[sys.executable, "-c", script], model=f"custom-{name}", effort="low", timeout_s=30, output="text"),
+        LlmProfile(argv=[sys.executable, "-c", script, "--model", "{model}", "--effort", "{effort}"], model=f"custom-{name}", effort="low", timeout_s=30, output="text"),
     )
 
 

@@ -45,9 +45,9 @@ class LlmCall(Model):
     task: Literal["reconcile", "targets", "actions", "interpretation", "descriptive"]
     profile: str = Field(description="name of the LLM profile in the service config")
     argv: list[str] = Field(description="the exact command line that was run (prompt goes to stdin)")
-    model: str = Field(description='model passed to the CLI; "" = the CLI default')
+    model: str = Field(description='model passed to the CLI; runs without one are refused, so it is empty only in records made before that')
     model_used: str | None = Field(default=None, description="primary model identified from the CLI's modelUsage, if known")
-    effort: str = Field(description='effort level passed to the CLI; "" = the CLI default')
+    effort: str = Field(description="effort level passed to the CLI; runs without one are refused, so it is empty only in records made before that")
     template: Literal["default", "custom"] = Field(description="whether the built-in prompt template or a caller-supplied one was used")
     instructions: str = Field(default="", description="extra instructions appended to the template")
     prompt: str = Field(description="the full prompt sent")

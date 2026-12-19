@@ -63,6 +63,10 @@ CATALOG: dict[str, tuple[int, str]] = {
     "unknown_ids": (422, "Ids are not in the extraction"),
     # LLM calls
     "unknown_profile": (400, "No LLM profile with this name is configured"),
+    "model_missing": (409, "Neither the profile nor the request names a model; runs never use a CLI's default model"),
+    "model_not_passed": (409, "The profile's command line has no {model} placeholder, so the CLI would use its own default"),
+    "effort_missing": (409, "The profile names no effort level; runs never use a CLI's default effort"),
+    "effort_not_passed": (409, "The profile's command line has no {effort} placeholder, so the CLI would use its own default"),
     "llm_call_failed": (502, "The LLM command could not start or exited with an error"),
     "llm_timeout": (504, "The LLM call exceeded the profile's timeout"),
     "llm_call_cancelled": (409, "The LLM call was cancelled"),

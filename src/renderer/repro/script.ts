@@ -497,7 +497,7 @@ export class OriginalCodeStep implements Step {
       <h3>Assist with coding agent</h3>
       <div class="form-row">
         <label>Profile <select id="oc-agent-profile" ${disabled}>
-          ${this.profiles.map((profile) => `<option value="${esc(profile.name)}" ${profile === p ? "selected" : ""}>${esc(profile.name)} · ${esc(profile.model || "default")}</option>`).join("")}
+          ${this.profiles.map((profile) => `<option value="${esc(profile.name)}" ${profile === p ? "selected" : ""}>${esc(profile.name)} · ${esc(profile.model || "no model")}</option>`).join("")}
         </select></label>
         <label>Model <select id="oc-agent-model" ${disabled}>${agentModelOptions(this.models, p)}</select></label>
       </div>
@@ -555,7 +555,7 @@ export class OriginalCodeStep implements Step {
         const access = req.allow_install ? commandAccess : RESTRICTION_LABELS[p.exec_restriction];
         const ok = await confirmDialog("Run the original-code assistant?", `
           <div class="kv">
-            <span>Profile</span><span>${esc(p.profile)} · ${esc(p.model || "default")}</span>
+            <span>Profile</span><span>${esc(p.profile)} · ${esc(p.model || "no model")}</span>
             <span>Command</span><code>${esc(commandLine(p.argv))}</code>
             <span>Permissions</span><span>${esc(access)}</span>
           </div>`, "Run agent");
