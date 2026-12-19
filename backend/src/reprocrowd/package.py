@@ -12,7 +12,6 @@ import os
 import re
 import tempfile
 import time
-import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Literal
@@ -21,6 +20,7 @@ from pydantic import BaseModel
 
 from .config import settings
 from .errors import ApiError, conflict, not_found
+from .locks import FileLock, file_lock, package_lock
 from .schemas import SCHEMAS, json_schema_text, schema_path
 from .schemas.common import Identifier, now
 from .schemas.curation import ActionsFile, TargetsFile
@@ -28,8 +28,6 @@ from .schemas.manifest import CONTROL_CHARS, Manifest, OtherMeta, PackageMeta, R
 
 MANIFEST = "datapackage.json"
 CONTROL = re.compile(f"[{CONTROL_CHARS}]")
-_locks: dict[str, threading.RLock] = {}
-_locks_guard = threading.Lock()
 _saved: dict[str, bytes] = {}  # package folder → its manifest as this service last wrote it
 
 
@@ -76,8 +74,12 @@ def dump_json(data: BaseModel | Any) -> bytes:
 class Package:
     def __init__(self, pid: str, root: Path):
         self.id, self.root = pid, root
-        with _locks_guard:
-            self._lock = _locks.setdefault(str(root), threading.RLock())
+
+    @property
+    def _lock(self) -> FileLock:
+        """A file lock, so a package is changed by one process at a time (the app's service, rc, a script), not only one
+        thread. Looked up at each use: it is named after the folder, which may not exist yet when this object is made."""
+        return package_lock(self.root)
 
     # ---------- manifest ----------
 
@@ -225,10 +227,9 @@ class Registry:
 
     def __init__(self, path: Path | None = None):
         self.file = (path or settings().registry).expanduser().resolve()
-        # API requests construct separate Registry instances for the same file.
+        # API requests construct separate Registry instances for the same file, and other processes share it too.
         # Serialize the whole read-modify-write, not just the atomic rename.
-        with _locks_guard:
-            self._lock = _locks.setdefault(str(self.file), threading.RLock())
+        self._lock = file_lock(self.file.with_name(self.file.name + ".lock"))
 
     def _read(self) -> dict[str, str]:
         try:

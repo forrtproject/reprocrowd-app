@@ -34,6 +34,12 @@ def _own_temp_folder(tmp_path_factory):
         yield
 
 
+@pytest.fixture(autouse=True)
+def _lock_dir(tmp_path_factory, monkeypatch):
+    # Package locks are files in a per-user folder; keep the tests' out of the real one (subprocesses inherit this too).
+    monkeypatch.setenv("REPROCROWD_LOCK_DIR", str(tmp_path_factory.mktemp("locks")))
+
+
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     cfg = tmp_path / "config.toml"
