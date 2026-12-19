@@ -35,7 +35,15 @@ def section(html: str) -> str:
 
 
 def scope_line(html: str) -> str:
-    return re.sub(r"\s+", " ", html.split('<p class="scope-line">')[1].split("</p>")[0])
+    """The scope line by the recreation's headline (the summary's short one comes first)."""
+    return re.sub(r"\s+", " ", html.split('<section id="recreation">')[1].split('<p class="scope-line">')[1].split("</p>")[0])
+
+
+def summary_scope(html: str) -> str:
+    """The short scope line under this package's own badge in the summary."""
+    s = html.split('<section id="summary">')[1].split("</section>")[0]
+    assert s.count('<p class="scope-line">') == 1
+    return re.sub(r"\s+", " ", s.split('<p class="scope-line">')[1].split("</p>")[0])
 
 
 # ---------- Track B ----------
@@ -87,6 +95,8 @@ def test_a_perfect_subset_says_what_was_left_out_and_why(client, pkg):
     assert f"{n} of {n} selected results compared automatically match the paper" in html
     assert scope_line(html).startswith(f"Scope: {n} selected results · 1 more extracted result was left out")
     assert 'href="#what-was-not-checked">What was not checked</a>' in scope_line(html)
+    assert html.count('<p class="scope-line">') == 2  # the headline's, and the summary's short one
+    assert summary_scope(html) == 'Scope: 1 extracted result was left out before checking · <a href="#what-was-not-checked">What was not checked</a>'
     s = section(html)
     assert 'id="left-out-T002"' in s and "Reason: a robustness check, outside the main claims" in s and "p value" in s
     assert "Selected but not checked (0)" in s and "None: every selected result was checked." in s
@@ -195,8 +205,8 @@ def test_track_a_states_its_scope_and_what_was_not_checked(confined, pkg_a, tmp_
     assert after == before  # coverage changes no verdict
 
     html = pkg_a.path("report.html").read_text()
-    summary = html.split('<section id="summary">')[1].split("</section>")[0]
-    assert html.count('<p class="scope-line">') == 1 and '<p class="scope-line">' in summary  # the summary states the scope once; the headline links from its sentence
+    assert html.count('<p class="scope-line">') == 1  # only the summary's short line; the headline links from its sentence
+    assert summary_scope(html) == 'Scope: 1 extracted result was left out before checking · <a href="#what-was-not-checked">What was not checked</a>'
     line = headline(html)
     assert line.startswith("Of 2 selected results reported in the paper")
     assert line.endswith('1 more extracted result was left out before checking. <a href="#what-was-not-checked">What was not checked</a>')

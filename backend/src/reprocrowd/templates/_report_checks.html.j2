@@ -1,6 +1,6 @@
 {#- The three checks of a paper as badges: the summary at the top of every report, the badge that heads each check's section,
 and a short section for a check the other track's package reports. Context: checks (report._checks), other (other_track.json),
-coverage (the scope line of #206 sits under this package's own computational or recreation badge, so the summary links to what
+coverage (a short scope line sits under this package's own computational or recreation badge, so the summary links to what
 was not checked).
 This package's own descriptive badge sits between rc:descriptive markers, so taking the descriptive check out of the report
 (report.strip_block) takes its badge out too; the other track's badges are never marked. -#}
@@ -10,11 +10,19 @@ This package's own descriptive badge sits between rc:descriptive markers, so tak
 
 {%- macro source(c) -%}{% if c.other %}<span class="from">From this paper's {{ "recreation (Track B)" if other.track == "recreation" else "original-code (Track A)" }} package <code>{{ other.package_id }}</code>, as of {{ other.taken_at|shortdate }}{% if not other.has_report %}{% elif paper_export %} · details in that package's own report{% else %} · <a href="../{{ other.folder|urlencode }}/report.html">its report</a>{% endif %}</span>{% endif %}{%- endmacro -%}
 
+{#- Under this package's own badge: what was left out before the check and the link to What was not checked. The badge line
+already gives the selected and checked counts; the full scope line stays by the check's headline (_report_coverage.html.j2). -#}
+{%- macro scope_brief() -%}{% set c = coverage %}{% if c is not none %}
+<p class="scope-line">Scope: {% if c.recorded %}{% if c.left_out %}{{ cov.plural(c.left_out, "extracted result was", "extracted results were") }} left out before checking · {% elif c.selection.extraction_runs %}every extracted result was selected · {% endif %}
+{%- elif c.left_out %}{{ cov.plural(c.left_out, "result was", "results were") }} left out before checking · {% else %}whether any results were left out was not recorded · {% endif %}
+<a href="#what-was-not-checked">What was not checked</a></p>
+{% endif %}{%- endmacro -%}
+
 {%- macro row(c) -%}
 <li class="check">{% if c.anchor %}<a class="badge" href="#{{ c.anchor }}">{{ badge_svg(c.badge) }}</a>{% else %}<span class="badge">{{ badge_svg(c.badge) }}</span>{% endif %}
 <div><p class="check-name">{% if c.anchor %}<a href="#{{ c.anchor }}">{{ badge_kind[c.badge.kind] }}</a>{% else %}{{ badge_kind[c.badge.kind] }}{% endif %} · {{ tag(c.badge) }}</p>
 <p class="check-line">{{ c.badge.line }}</p>{{ source(c) }}
-{%- if c.badge.kind == ("computational" if verdict is not none else "recreation") and coverage is defined %}{{ cov.scope() }}{% endif %}</div></li>
+{%- if c.badge.kind == ("computational" if verdict is not none else "recreation") and coverage is defined %}{{ scope_brief() }}{% endif %}</div></li>
 {%- endmacro -%}
 
 {#- The report's one caveat about AI work: which checks rest on an AI model's work no person has reviewed, and, while the
