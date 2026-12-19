@@ -13,6 +13,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          fetch-depth: 0  # the frozen-schema check compares with the base branch
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -29,6 +30,18 @@ jobs:
       - run: npm run build
         working-directory: desktop
       - run: uv run --project backend reprocrowd-schemas check backend
+      - name: Frozen schemas are never changed or removed
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          base=$(git merge-base "origin/$BASE_REF" HEAD)
+          changed=$(git diff --name-only --diff-filter=MDR "$base" HEAD -- backend/schemas/frozen)
+          if [ -n "$changed" ]; then
+            echo "::error::A frozen schema describes packages already written with that version; bump the version instead of changing it:"
+            echo "$changed"
+            exit 1
+          fi
       - run: uv run --project backend pytest backend/tests -q -n auto --dist worksteal
       - run: npm run test:providers
         working-directory: desktop
