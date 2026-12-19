@@ -708,10 +708,7 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
     first_jobs = [j for j in attempts_file.attempts[0].agent_jobs if j.status != "not_started"] if attempts_summary else []
     attempts_blinding = next((j.blinding for j in first_jobs if j.blinding.status == attempts_file.attempts[0].blinding_status),
                              first_jobs[-1].blinding if first_jobs else None)
-    env = Environment(loader=PackageLoader("reprocrowd", "templates"), undefined=StrictUndefined, autoescape=True, trim_blocks=True, lstrip_blocks=True)
-    env.globals.update(badge_svg=badges.svg, badge_level=badges.LEVEL_LABEL, badge_kind=badges.KIND_LABEL, package_label=verdict.PACKAGE_LABEL)
-    env.filters.update(model_label=model_label, vetting_label=vetted_models.label, plain_reason=plain_reason, prose=prose, id_ranges=id_ranges, status_groups=status_groups, shortdate=shortdate, shorthash=shorthash, filesize=_filesize)
-    return env.get_template("_report.html.j2").render(
+    return template_env().get_template("_report.html.j2").render(
         title=_report_title(m, work, docs, pkg), identifiers=m.reprocrowd.identifiers,
         authors=", ".join(a.get("author", {}).get("display_name", "") for a in work.get("authorships", [])),
         generated_at=now().isoformat(), evidence=execution, cmp=cmp, settings=st, labels=STATUS_LABEL, targets={t.id: t for t in targets},
@@ -727,6 +724,14 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         blocked_groups=sorted(blocked_groups.items(), key=lambda kv: -len(kv[1])), disclosure=disclosure, inputs_left_out=inputs_left_out,
         attempts=attempts_summary, attempts_file=attempts_file, attempts_blinding=attempts_blinding, attempts_sha=evidence.digest(pkg, attempts.FILE),
         blinding_labels=BLINDING_LABELS, basis_labels=REVISION_BASIS_LABELS, change_labels=_CHANGE_LABELS, run_labels=_RUN_LABELS, coverage=cov, why_not=coverage_mod.WHY_NOT, **context)
+
+
+def template_env() -> Environment:
+    """The report templates' environment: strict, autoescaped, with the report's filters and globals."""
+    env = Environment(loader=PackageLoader("reprocrowd", "templates"), undefined=StrictUndefined, autoescape=True, trim_blocks=True, lstrip_blocks=True)
+    env.globals.update(badge_svg=badges.svg, badge_level=badges.LEVEL_LABEL, badge_kind=badges.KIND_LABEL, package_label=verdict.PACKAGE_LABEL)
+    env.filters.update(model_label=model_label, vetting_label=vetted_models.label, plain_reason=plain_reason, prose=prose, id_ranges=id_ranges, status_groups=status_groups, shortdate=shortdate, shorthash=shorthash, filesize=_filesize)
+    return env
 
 
 def _checks(context: dict[str, Any], cmp: Comparison | None) -> list[dict[str, Any]]:

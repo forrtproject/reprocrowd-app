@@ -7,7 +7,7 @@ from reprocrowd import badges
 
 
 def verdict(status, total=4, machine=0, **counts):
-    return NS(package_status=status, total_targets=total, machine_confirmed=machine,
+    return NS(package_status=status, total_targets=total, machine_confirmed=machine, reason="",
               counts={"verified": 0, "verified_within_rounding": 0, "failed_verification": 0, "different_specification": 0,
                       "unverifiable_blocked": 0, **counts})
 
@@ -24,10 +24,13 @@ def test_computational_reads_the_verdict_the_report_leads_with():
     certified = verdict("blocked", unverifiable_blocked=4)
     machine = verdict("partial_reproduction", machine=2, verified=2, unverifiable_blocked=2)
     b = badges.computational(certified, machine)
-    assert (b.level, b.machine, b.line) == ("partial", True, "2 of 4 results reproduced, 2 could not be checked.")
+    assert (b.level, b.machine, b.line, b.certified) == ("partial", True, "2 of 4 results reproduced, 2 could not be checked.", "blocked")
     # a machine verdict no model's work decides is the certified one: not labelled machine-generated
     b = badges.computational(certified, verdict("blocked", unverifiable_blocked=4))
-    assert (b.level, b.machine, b.line) == ("not_assessed", False, "Blockers prevented checking any of the paper's results.")
+    assert (b.level, b.machine, b.line, b.certified) == ("not_assessed", False, "Blockers prevented checking any of the paper's results.", None)
+    # inconclusive is not assessed, though results reproduced: the line says why
+    b = badges.computational(NS(**(vars(verdict("inconclusive", verified=4)) | {"reason": "The code ran outside a sandbox."})), None)
+    assert (b.level, b.line) == ("not_assessed", "Inconclusive: The code ran outside a sandbox. 4 of 4 results reproduced.")
     b = badges.computational(verdict("failed_reproduction", verified=1, failed_verification=1, different_specification=1, unverifiable_blocked=1), None)
     assert b.line == "1 of 4 results reproduced, 1 did not, 1 computed differently from the paper, 1 could not be checked."
 
@@ -66,3 +69,38 @@ def test_every_level_has_artwork_without_ids():
         for level in badges.LEVEL_LABEL:
             art = badges.svg(badges.not_assessed(kind, "x").model_copy(update={"level": level}))
             assert art.startswith("<svg") and ' id="' not in art  # inlined several times on one page
+
+
+def caveat(*kinds, marked=False, certified=None):
+    """The summary's caveat for checks of these kinds resting on AI work (descriptive marked as this package's own)."""
+    from reprocrowd import report
+    env = report.template_env()
+    checks = [{"badge": badges.not_assessed(k, "x").model_copy(update={"machine": k in kinds, "certified": certified if k == "computational" else None}),
+               "marked": marked and k == "descriptive"} for k in ("computational", "descriptive", "recreation")]
+    return env.from_string('{% import "_report_checks.html.j2" as chk with context %}{{ chk.caveat() }}').render(checks=checks, provisional=None)
+
+
+@pytest.mark.parametrize("kinds, left", [
+    (("descriptive",), ""),  # the whole caveat goes
+    (("computational", "descriptive"), "computational reproducibility."),
+    (("descriptive", "recreation"), "recreation."),
+    (("computational", "descriptive", "recreation"), "computational reproducibility · recreation.")])
+def test_a_withdrawn_descriptive_check_leaves_the_caveat_whole(kinds, left):
+    from reprocrowd import report
+    html = caveat(*kinds, marked=True)
+    assert html.count('<p class="machine-caveat">') == 1
+    stripped = report.strip_block(html, "descriptive", "Removed.")
+    assert "descriptive" not in stripped
+    if left:
+        assert f"not reviewed by a person:</b> {left}" in stripped
+    else:
+        assert "machine-caveat" not in stripped
+
+
+def test_the_caveat_names_only_the_checks_resting_on_ai_work():
+    assert caveat() == ""  # nothing rests on AI work: no caveat
+    html = caveat("recreation")
+    assert "not reviewed by a person:</b> recreation.</p>" in html and "certified" not in html
+    html = caveat("computational", certified="partial_reproduction")
+    assert "its certified verdict is <b>partially reproduced</b>" in html
+    assert "its certified verdict is <b>some new status</b>" in caveat("computational", certified="some_new_status")  # no crash

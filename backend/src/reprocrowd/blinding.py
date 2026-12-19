@@ -43,7 +43,7 @@ WITHHELD_FIELDS = ["expected", "printed", "comparator", "decimals", "refs (the p
 RESULTS_SECTION = re.compile(r"\b(abstract|results?|findings|discussion|conclusions?|summary|highlights)\b", re.I)
 #: Top-level entries that hold expected values or the article, hidden from analysis runs and from the first attempt's agent.
 SENSITIVE = ("results_schema.json", "targets.json", "actions.json", "analysis_plan.json", "attempts.json", "comparison.json",
-             "report.html", "verdict.json", "provisional.json", "interpretation.json", "descriptive.json", "licenses.json",
+             "report.html", "verdict.json", "provisional.json", "interpretation.json", "descriptive.json", "other_track.json", "licenses.json",
              "inputs.json", "datapackage.json", "README.md", "attestations.json", "original_code.json", "repairs.json",
              "REPRODUCTION-NOTES.txt", "extractions", "fulltext", "fulltexts", "metadata", "figures", "evidence")
 _SENSITIVE_KINDS = {"fulltext", "extraction", "figure", "curation", "export", "report", "metadata"}

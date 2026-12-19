@@ -24,7 +24,7 @@ reproducibility, recreation; a check the other track's package reports gets a sh
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%93%91%3C/text%3E%3C/svg%3E">
 <style>{{ css }}</style></head><body><main>
 <header>
-<p class="kicker">{% if track_a and provisional is not none and provisional.machine_confirmed %}Machine-generated reproduction report · not reviewed by a person{% else %}Computational reproduction report{% endif %}</p>
+<p class="kicker">{% if track_a and provisional is not none and provisional.machine_confirmed %}Machine-generated reproduction report · not reviewed by a person{% else %}Reproduction report{% endif %}</p>
 <h1>{{ title }}</h1>
 <p class="byline">{% if authors %}<span>{{ authors }}</span>{% endif %}{% for k, v in identifiers.items() %}<span>{{ k }} {% if k == "doi" %}<a href="https://doi.org/{{ v }}">{{ v }}</a>{% else %}{{ v }}{% endif %}</span>{% endfor %}</p>
 <p class="byline"><span>{% if track_a %}Authors' original code{% elif evidence.track == "recreation" %}Track B · recreation from the paper{% else %}Track unspecified (older package){% endif %}</span><span>Generated {{ generated_at|shortdate }} by ReproCrowd</span>{% if interpretation is not none %}<!--rc:interpretation--><span>Includes an LLM-assisted interpretive assessment</span><!--/rc:interpretation-->{% endif %}{% if descriptive is not none %}<!--rc:descriptive--><span>Includes a machine-assessed (LLM) descriptive reproducibility check</span><!--/rc:descriptive-->{% endif %}</p>

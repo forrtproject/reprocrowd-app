@@ -40,6 +40,18 @@
         "certified": {
           "anyOf": [
             {
+              "enum": [
+                "reproduced_original",
+                "reproduced_with_technical_adaptations",
+                "reproduced_with_translation",
+                "reproduced_with_approved_changes",
+                "reproduced_with_translation_and_approved_changes",
+                "partial_reproduction",
+                "blocked",
+                "failed_reproduction",
+                "inconclusive",
+                "stale_or_invalid"
+              ],
               "type": "string"
             },
             {
@@ -97,6 +109,11 @@
       "title": "Current",
       "type": "boolean"
     },
+    "has_report": {
+      "description": "it had a report.html then (the report links to it, except in the ZIP)",
+      "title": "Has Report",
+      "type": "boolean"
+    },
     "badges": {
       "description": "original_code: computational and descriptive; recreation: recreation. Not assessed while the result is not current",
       "items": {
@@ -112,6 +129,7 @@
     "folder",
     "taken_at",
     "current",
+    "has_report",
     "badges"
   ],
   "type": "object"

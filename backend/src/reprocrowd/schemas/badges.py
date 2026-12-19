@@ -7,6 +7,7 @@ from typing import Literal
 from pydantic import Field
 
 from .common import Model
+from .original_code import PackageStatus
 
 BadgeKind = Literal["computational", "descriptive", "recreation"]
 BadgeLevel = Literal["earned", "partial", "not_earned", "not_assessed"]
@@ -21,7 +22,7 @@ class Badge(Model):
     level: BadgeLevel
     line: str = Field(description="one sentence on what earned this level")
     machine: bool = Field(description="rests on an AI model's work that no person has reviewed")
-    certified: str | None = Field(default=None, description="computational, while machine-generated: the status of the certified verdict "
+    certified: PackageStatus | None = Field(default=None, description="computational, while machine-generated: the status of the certified verdict "
                                                             "(verdict.json), which stands until a person reviews the model's work")
 
 
@@ -35,5 +36,6 @@ class OtherTrack(Model):
     folder: str = Field(description="its sub-folder in the paper folder (one path component)")
     taken_at: datetime
     current: bool = Field(description="its recorded result was current then (the checks archiving makes passed)")
+    has_report: bool = Field(description="it had a report.html then (the report links to it, except in the ZIP)")
     badges: list[Badge] = Field(description="original_code: computational and descriptive; recreation: recreation. Not assessed while "
                                             "the result is not current")

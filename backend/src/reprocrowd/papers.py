@@ -20,7 +20,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from . import badges, descriptive, metadata, report, verdict
+from . import badges, descriptive, jobs, metadata, report, verdict
 from .config import settings
 from .errors import ApiError, conflict, not_found
 from .package import MANIFEST, Package, Registry, Track, atomic_write, dump_json, sha256_file, slug
@@ -151,10 +151,8 @@ def result(pkg: Package) -> TrackResult:
                        provisional=existing(verdict.PROVISIONAL_FILE) if track == "original_code" else None, descriptive=desc)
 
 
-def other_track(pkg: Package) -> TrackResult | None:
-    """The other track's package for the same paper, with its current result; None when the package isn't in a paper folder
-    (``paper.json`` in its parent folder, listing it for its own track), the paper lists no other track, or that folder holds
-    no registered package of the other track. Packages without a track are never paired."""
+def _sibling(pkg: Package) -> Package | None:
+    """The other track's registered package for the same paper (see other_track)."""
     try:
         track = pkg.load().reprocrowd.track
     except (ApiError, OSError, ValueError):
@@ -167,7 +165,14 @@ def other_track(pkg: Package) -> TrackResult | None:
     folder = paper.folder(paper_root, track) if paper is not None else None
     if paper is None or folder is None or folder.resolve() != pkg_root:
         return None
-    other = _track_package(paper, paper_root, OTHER[track])
+    return _track_package(paper, paper_root, OTHER[track])
+
+
+def other_track(pkg: Package) -> TrackResult | None:
+    """The other track's package for the same paper, with its current result; None when the package isn't in a paper folder
+    (``paper.json`` in its parent folder, listing it for its own track), the paper lists no other track, or that folder holds
+    no registered package of the other track. Packages without a track are never paired."""
+    other = _sibling(pkg)
     try:
         return result(other) if other is not None else None
     except (ApiError, OSError, ValueError):  # removed or broken since it was found
@@ -177,31 +182,42 @@ def other_track(pkg: Package) -> TrackResult | None:
 def snapshot(pkg: Package) -> OtherTrack | None:
     """The other track's badges for this package's report, or None when there is no other track. Reads the other package
     (and takes its lock), so call it before taking this package's lock: two reports written at once could otherwise deadlock."""
-    other = other_track(pkg)
-    if other is None:
+    sibling = _sibling(pkg)
+    if sibling is None:
         return None
-    folder = Path(other.path).name
-    if other.track == "original_code":
-        bs = [badges.not_assessed("computational", "Its recorded verdict isn't current."), badges.not_assessed("descriptive", "Not run.")]
-        if other.current and other.verdict:
+    with sibling.locked():  # its files read as one state
+        try:
+            other = result(sibling)
+        except (ApiError, OSError, ValueError):  # removed or broken since it was found
+            return None
+        missing = "There is no report yet." if other.report is None else None
+
+        def read(kind, model, path, stale: str, parse):
+            if not other.current or not path:
+                return badges.not_assessed(kind, missing or stale)
             try:
-                v = PackageVerdict.model_validate_json(Path(other.verdict).read_bytes())
+                return parse(model.model_validate_json(Path(path).read_bytes()))
+            except (OSError, ValueError):
+                log.warning("%s of %s unreadable", path, other.id, exc_info=True)
+                return badges.not_assessed(kind, "Its recorded result can't be read.")
+
+        if other.track == "original_code":
+            def computational(v: PackageVerdict):
                 prov = ProvisionalVerdict.model_validate_json(Path(other.provisional).read_bytes()) if other.provisional else None
-                bs[0] = badges.computational(v, prov)
-                if other.descriptive:
-                    bs[1] = badges.descriptive(Descriptive.model_validate_json(Path(other.descriptive).read_bytes()))
-            except (OSError, ValueError):
-                log.warning("result of %s unreadable", other.id, exc_info=True)
-                bs = [badges.not_assessed("computational", "Its recorded verdict can't be read."), bs[1]]
-    else:
-        bs = [badges.not_assessed("recreation", "Its recorded comparison isn't current.")]
-        if other.current and other.comparison:
+                return badges.computational(v, prov)
+
+            bs = [read("computational", PackageVerdict, other.verdict, "Its recorded verdict isn't current.", computational)]
+            # the descriptive check doesn't depend on the run or the report: current while descriptive.json is
             try:
-                bs = [badges.recreation(Comparison.model_validate_json(Path(other.comparison).read_bytes()))]
+                bs.append(badges.descriptive(Descriptive.model_validate_json(Path(other.descriptive).read_bytes())) if other.descriptive
+                          else badges.not_assessed("descriptive", "Not run."))
             except (OSError, ValueError):
-                log.warning("comparison of %s unreadable", other.id, exc_info=True)
-                bs = [badges.not_assessed("recreation", "Its recorded comparison can't be read.")]
-    return OtherTrack(package_id=other.id, track=other.track, folder=folder, taken_at=now(), current=other.current, badges=bs)
+                log.warning("descriptive check of %s unreadable", other.id, exc_info=True)
+                bs.append(badges.not_assessed("descriptive", "Its descriptive check can't be read."))
+        else:
+            bs = [read("recreation", Comparison, other.comparison, "Its recorded comparison isn't current.", badges.recreation)]
+    return OtherTrack(package_id=other.id, track=other.track, folder=Path(other.path).name, taken_at=now(), current=other.current,
+                      has_report=other.report is not None, badges=bs)
 
 
 def update_other(pkg: Package) -> None:
@@ -213,12 +229,14 @@ def update_other(pkg: Package) -> None:
         if other is None or other.report is None:
             return
         sibling = Registry().get(other.id)
-        fresh = snapshot(sibling)  # reads this package
+        fresh = snapshot(sibling)  # reads this package; outside the sibling's lock, as write_report takes it
         if fresh is None:
             return
         with sibling.locked():
+            jobs.ensure_idle(sibling)
             stored = report.stored_other_track(sibling)
-            if stored is not None and stored.model_dump(exclude={"taken_at"}) == fresh.model_dump(exclude={"taken_at"}):
+            if stored is not None and (stored.taken_at > fresh.taken_at  # a later update got there first
+                                       or stored.model_dump(exclude={"taken_at"}) == fresh.model_dump(exclude={"taken_at"})):
                 return
             html = report.render_html(sibling, other=fresh)
             with sibling.edit() as m:

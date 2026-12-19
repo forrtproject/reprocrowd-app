@@ -199,6 +199,21 @@ def test_other_track_is_current_after_the_report_and_stale_after_an_edit(client,
     assert other["current"] is False and other["stale_reason"] and other["verdict"] == str(pkg.path("verdict.json"))
 
 
+def test_a_report_written_before_the_other_track_has_one_links_nothing(client, tmp_path, sandboxed):
+    paper = make_paper(client, tmp_path)
+    url, pkg = configure_track_a(client, paper["packages"]["original_code"]["id"], tmp_path)
+    post(client, url, action="start", allow_execution=True)
+    assert settle(client, url)["status"] == "completed"
+    other = json.loads(pkg.path("other_track.json").read_text())
+    assert (other["track"], other["has_report"], other["current"]) == ("recreation", False, False)
+    assert [(b["kind"], b["level"], b["line"]) for b in other["badges"]] == [("recreation", "not_assessed", "There is no report yet.")]
+    html = pkg.path("report.html").read_text()
+    assert "../recreation/report.html" not in html and 'class="check-stub"' not in html
+    # other_track.json is generated: damaged, it changes nothing about the verdict
+    pkg.path("other_track.json").write_text("{ not json")
+    assert client.get(url + "/verdict").json()["package_status"] == "reproduced_original"
+
+
 def test_track_b_in_a_paper_needs_the_os_sandbox(client, tmp_path, monkeypatch):
     """The sibling Track A package (the authors' code) can only be kept from Track B by the OS mask: without it, Track B pauses."""
     paper = make_paper(client, tmp_path)
@@ -338,18 +353,25 @@ def test_each_report_shows_the_three_checks_of_both_tracks(client, tmp_path, san
     for html in (html_a, html_b):
         assert html.count('<p class="machine-caveat">') == 1 and "machine-generated, not reviewed" not in html
         assert "Until a person reviews" not in html
-    assert "no person has reviewed: <!--rc:descriptive-->descriptive reproducibility · <!--/rc:descriptive-->recreation." in html_a
-    assert "no person has reviewed: descriptive reproducibility · recreation." in html_b  # B's copy of A's check isn't marked
+    assert "not reviewed by a person:</b> <!--rc:descriptive-->descriptive reproducibility · <!--/rc:descriptive-->recreation.</p>" in html_a
+    assert "not reviewed by a person:</b> descriptive reproducibility · recreation.</p>" in html_b  # B's copy of A's check isn't marked
     stripped = report.strip_block(html_a, "descriptive", "Removed.")
     assert 'aria-label="Descriptive' not in stripped and stripped.count('<li class="check">') == 2
-    assert "no person has reviewed: recreation." in stripped
+    assert "not reviewed by a person:</b> recreation.</p>" in stripped
 
     arc = client.put(f"/v1/packages/{a.id}/archive", json={})
     assert arc.status_code == 201, arc.text
     with zipfile.ZipFile(a.root / arc.json()["path"]) as z:
         assert json.loads(z.read("other_track.json")) == other_a and "schemas/other-track.schema.json" in z.namelist()
         shared = z.read("report.html").decode()
-    assert 'aria-label="Recreation — earned"' in shared and "../" not in shared
+    assert 'aria-label="Recreation — earned"' in shared and "../" not in shared and "details in that package's own report" in shared
+
+    # removing A's descriptive check takes it out of B's report too: its badge, its section and the caveat
+    assert client.delete(f"/v1/packages/{a.id}/descriptive").status_code == 204
+    other_b = json.loads(b.path("other_track.json").read_text())
+    assert (other_b["badges"][1]["level"], other_b["badges"][1]["line"]) == ("not_assessed", "Not run.")
+    html_b = b.path("report.html").read_text()
+    assert 'id="descriptive" class="check-stub"' not in html_b and "not reviewed by a person:</b> recreation.</p>" in html_b
 
 
 def test_an_edited_comparison_is_not_current(client, tmp_path, sandboxed):

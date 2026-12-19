@@ -54,6 +54,8 @@ def computational(v: PackageVerdict, prov: ProvisionalVerdict | None) -> Badge:
         if k.get("unverifiable_blocked"):
             parts.append(f"{k['unverifiable_blocked']} could not be checked")
         line = ", ".join(parts) + "."
+        if s == "inconclusive" and shown.reason:  # not assessed, though results reproduced: say why
+            line = f"Inconclusive: {shown.reason.rstrip('.')}. {line[0].upper()}{line[1:]}"
     machine = shown is prov
     return Badge(kind="computational", level=level, line=line, machine=machine, certified=v.package_status if machine else None)
 
