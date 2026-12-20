@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from reprocrowd.schemas import SCHEMAS
-from reprocrowd.schemas.export import FROZEN, frozen_path, main, substance, version_problems
+from reprocrowd.schemas import SCHEMAS, json_schema_text
+from reprocrowd.schemas.export import FROZEN, _canonical, frozen_path, main, substance, version_problems
 
 BACKEND = Path(__file__).resolve().parents[1]
 
@@ -74,14 +74,24 @@ def test_self_referring_definitions_are_compared_without_recursing_forever():
     assert substance(tree) == substance(renamed)
 
 
-def test_a_bump_adds_a_frozen_copy_and_keeps_the_old_one(root, monkeypatch, capsys):
+@pytest.fixture
+def fresh_schema_texts():
+    """json_schema_text caches by name; a test that changes SCHEMAS needs texts made from the changed entries."""
+    json_schema_text.cache_clear()
+    yield
+    json_schema_text.cache_clear()
+
+
+def test_a_bump_adds_a_frozen_copy_and_keeps_the_old_one(root, monkeypatch, fresh_schema_texts):
     old = frozen_path(root, "target-llm-output")
     before = old.read_bytes()
     monkeypatch.setitem(SCHEMAS, "target-llm-output", dataclasses.replace(SCHEMAS["target-llm-output"], prompt_version="2"))
+    json_schema_text.cache_clear()
     assert version_problems(root, write=False) == ["target-llm-output 2: no frozen copy yet; run export"]
     (root / "schemas").mkdir(exist_ok=True)
     assert main(["export", str(root)]) == 0
-    assert frozen_path(root, "target-llm-output").name == "2.schema.json" and frozen_path(root, "target-llm-output").exists()
+    new = frozen_path(root, "target-llm-output")
+    assert new.name == "2.schema.json" and "prompt format 2" in json.loads(new.read_text())["title"]
     assert old.read_bytes() == before
     assert main(["check", str(root)]) == 0
 
@@ -92,3 +102,27 @@ def test_check_fails_on_a_missing_frozen_copy(root, capsys):
     frozen_path(root, "comparison").unlink()
     assert main(["check", str(root)]) == 1
     assert "comparison 1.0: no frozen copy yet; run export" in capsys.readouterr().err
+
+
+def test_json_values_python_counts_as_equal_are_different_shapes():
+    assert _canonical({"const": True}) != _canonical({"const": 1})
+    assert _canonical({"enum": [1]}) != _canonical({"enum": [1.0]})
+
+
+def test_renaming_a_discriminated_definition_is_not_a_shape_change():
+    def union(a: str, b: str) -> dict:
+        return {"$defs": {a: {"type": "object", "properties": {"kind": {"const": "a"}}},
+                          b: {"type": "object", "properties": {"kind": {"const": "b"}}}},
+                "oneOf": [{"$ref": f"#/$defs/{a}"}, {"$ref": f"#/$defs/{b}"}],
+                "discriminator": {"propertyName": "kind", "mapping": {"a": f"#/$defs/{a}", "b": f"#/$defs/{b}"}}}
+
+    assert _canonical(union("A", "B")) == _canonical(union("First", "Second"))
+    swapped = union("A", "B")
+    swapped["discriminator"]["mapping"] = {"a": "#/$defs/B", "b": "#/$defs/A"}
+    assert _canonical(swapped) != _canonical(union("A", "B"))
+
+
+def test_the_manifest_is_bumped_by_its_own_version_field(root):
+    edit_frozen(root, "datapackage", lambda s: s["properties"].pop("name"))
+    [problem] = version_problems(root, write=False)
+    assert "bump reprocrowd.version (PackageMeta)" in problem

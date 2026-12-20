@@ -5,9 +5,9 @@
     reprocrowd-schemas docs   [BACKEND_ROOT]     write docs/schemas.md and docs/openapi.json
 
 Versions follow shape changes (issue #245): schemas/frozen/<name>/<version>.schema.json holds each schema as it was when its
-version was first exported. A schema that differs from the frozen copy of its version in substance (anything but titles,
-descriptions, examples, the names of shared definitions and the order of required fields) needs a version bump: the model's
-schema_version, or a prompt format's version in SCHEMAS. Frozen copies are never changed or removed; CI checks that too.
+version was first exported. A schema that differs from the frozen copy of its version in substance (anything but the title,
+description and examples annotations, the names of shared definitions and the order of required fields) needs a version bump:
+the model's schema_version (datapackage.json: reprocrowd.version), or a prompt format's version in SCHEMAS. Frozen copies are never changed or removed; CI checks that too.
 """
 from __future__ import annotations
 
@@ -131,6 +131,8 @@ def substance(schema: dict[str, Any]) -> Any:
                 continue
             if k in _NAME_MAPS and isinstance(v, dict):
                 out[k] = {field: walk(sub, stack) for field, sub in v.items()}
+            elif k == "discriminator" and isinstance(v, dict) and isinstance(v.get("mapping"), dict):
+                out[k] = {**v, "mapping": {tag: walk({"$ref": r}, stack) for tag, r in v["mapping"].items()}}
             elif k in _DATA:
                 out[k] = v
             elif k == "required" and isinstance(v, list):
@@ -140,6 +142,11 @@ def substance(schema: dict[str, Any]) -> Any:
         return out
 
     return walk(schema, ())
+
+
+def _canonical(schema: dict[str, Any]) -> str:
+    """The substance as JSON text, so values Python counts as equal but JSON doesn't (true and 1, 1 and 1.0) stay apart."""
+    return json.dumps(substance(schema), sort_keys=True, ensure_ascii=False)
 
 
 def version_problems(root: Path, *, write: bool) -> list[str]:
@@ -155,8 +162,9 @@ def version_problems(root: Path, *, write: bool) -> list[str]:
             else:
                 problems.append(f"{name} {entry.version}: no frozen copy yet; run export")
             continue
-        if substance(json.loads(path.read_text(encoding="utf-8"))) != substance(json.loads(text)):
-            where = "its version in SCHEMAS" if entry.kind == "prompt" else "the model's schema_version"
+        if _canonical(json.loads(path.read_text(encoding="utf-8"))) != _canonical(json.loads(text)):
+            where = ("its version in SCHEMAS" if entry.kind == "prompt" else "reprocrowd.version (PackageMeta)" if name == "datapackage"
+                     else "the model's schema_version")
             problems.append(f"{name} {entry.version}: the shape changed without a version bump; bump {where} "
                             f"(frozen copy: {path.relative_to(root).as_posix()})")
     return problems

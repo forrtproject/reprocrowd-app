@@ -36,7 +36,7 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           base=$(git merge-base "origin/$BASE_REF" HEAD)
-          changed=$(git diff --name-only --diff-filter=MDR "$base" HEAD -- backend/schemas/frozen)
+          changed=$(git diff --name-only --diff-filter=MDRT "$base" HEAD -- backend/schemas/frozen)
           if [ -n "$changed" ]; then
             echo "::error::A frozen schema describes packages already written with that version; bump the version instead of changing it:"
             echo "$changed"

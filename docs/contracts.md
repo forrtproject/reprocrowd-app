@@ -143,7 +143,7 @@ Every schema in `backend/schemas/` has a kind in `SCHEMAS` (`backend/src/reprocr
 
 New packages get copies of the package and prompt schemas only.
 
-Versions follow shapes. `backend/schemas/frozen/<name>/<version>.schema.json` keeps each schema as it was when its version was first exported, and is never changed or removed. `reprocrowd-schemas check` fails when a schema differs in substance from the frozen copy of its version: anything but titles, descriptions, examples, the names of shared definitions and the order of required fields. The frozen copies start from the shapes of 2026-12-20, so a version whose shape changed before then (the pre-#36 `targets.json` and `actions.json`) has no frozen copy of its older shape.
+Versions follow shapes. `backend/schemas/frozen/<name>/<version>.schema.json` keeps each schema as it was when its version was first exported, and is never changed or removed. `reprocrowd-schemas check` fails when a schema differs in substance from the frozen copy of its version. Only the `title`, `description` and `examples` annotations, the names of shared definitions and the order of required fields don't count; fields that happen to be called `title` or `description` do. The frozen copies start from the shapes of 2026-12-20, so a version whose shape changed before then (the pre-#36 `targets.json` and `actions.json`) has no frozen copy of its older shape.
 
 ## Shareable archives
 
