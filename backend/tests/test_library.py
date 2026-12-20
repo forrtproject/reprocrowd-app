@@ -72,7 +72,10 @@ def test_a_reproduction_from_paper_to_report(ws, tmp_path):
     assert record.status == "succeeded" and record.result.determinism.status == "identical", running.output()
     assert [j.id for j in pkg.jobs()] == [coding.id, running.id] and pkg.job(running.id).record() == record
 
-    assert pkg.compare(threshold=5).summary["match"] == 3  # a whole number is fine too
+    compared = pkg.compare()
+    assert compared.summary["match"] == 3 and compared.settings.threshold == 5
+    assert pkg.compare(threshold=2).settings.threshold == 2  # a whole number is fine
+    pkg.compare()
     assert pkg.evidence().results_match_run
     assert pkg.write_report() == pkg.path / "report.html" and "fake-agent-1" in (pkg.path / "report.html").read_text(encoding="utf-8")
     assert pkg.activity().compared.matched == 3 and pkg.validate().valid
@@ -152,7 +155,7 @@ def test_invalid_values_are_api_errors(ws, tmp_path):
                   lambda: pkg.compare(threshold=-1), lambda: pkg.compare(threshold="bad"), lambda: pkg.write_report(threshold=None)):
         with pytest.raises(ApiError) as e:
             wrong()
-        assert (e.value.status, e.value.code) == (422, "request_invalid") and e.value.details["errors"]
+        assert (e.value.status, e.value.code) == (422, "request_invalid") and {"loc", "msg", "type"} == set(e.value.details["errors"][0])
 
 
 def test_the_public_names_are_spelt_out():
