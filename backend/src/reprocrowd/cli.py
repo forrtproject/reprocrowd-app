@@ -142,7 +142,7 @@ def serve(host: Optional[str] = None, port: Optional[int] = None, reload: bool =
         import multipart  # noqa: F401
         import uvicorn
     except ImportError as e:
-        typer.echo(f"rc serve needs packages that aren't installed ({e.name}). Install them with: pip install 'reprocrowd[server]'", err=True)
+        typer.echo(f"rc serve needs packages that aren't installed ({e.name}). Install them with: pip install \"reprocrowd[server]\"", err=True)
         raise typer.Exit(1)
 
     from . import sandbox

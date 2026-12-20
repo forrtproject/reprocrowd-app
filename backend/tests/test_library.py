@@ -288,4 +288,4 @@ print(ws.create_package(folder / "pkg").validate().valid)
                                       capture_output=True, text=True, timeout=60)
     assert rc("--help").returncode == 0
     serve = rc("serve")
-    assert serve.returncode == 1 and "pip install 'reprocrowd[server]'" in serve.stderr and "Traceback" not in serve.stderr
+    assert serve.returncode == 1 and 'pip install "reprocrowd[server]"' in serve.stderr and "Traceback" not in serve.stderr
