@@ -68,11 +68,11 @@ def check_study_inputs(source: Path) -> None:
                           "(--role code), then add only study data separately for recreation.")
 
     def check_file(path: Path, rel: Path) -> None:
+        if not path.is_file():
+            return  # let the importer report a missing file before classifying its name
         is_archive = path.suffix.lower() in ARCHIVE_SUFFIXES
         if not is_archive or path != source:
             check(rel)
-        if not path.is_file():
-            return  # the importer reports a missing source
         if not is_archive and not zipfile.is_zipfile(path):
             return
         if not is_archive and path.suffix.lower()[1:] not in ZIP_DOCUMENTS:

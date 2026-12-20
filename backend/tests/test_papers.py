@@ -444,7 +444,9 @@ def test_paper_check_selection_and_independent_freshness(client, tmp_path, rc):
     assert paper["selected"] == ["descriptive"]
     assert paper["checks"]["computational"]["status"] == "skipped"
     assert paper["checks"]["descriptive"]["status"] == "blocked"
+    assert "Add readable paper text" in paper["checks"]["descriptive"]["detail"]
     assert rc("paper", "fulltext", str(root), str(FIXTURES / "scenario.jats.xml")).exit_code == 0
+    assert "Add or select readable author scripts" in papers.summary(root).checks["descriptive"].detail
     code = tmp_path / "analysis.py"
     code.write_text("print('authors only')\n")
     added = rc("paper", "input", str(root), str(code), "--role", "data")
@@ -603,6 +605,8 @@ def test_paper_import_uses_visible_members_and_checks_archive_content(client, tm
     assert "recreation" in ws.add_paper_input(root, tmp_path / "data.xlsx")
     r = client.post("/v1/papers/inputs", params={"path": str(root)}, json={"path": str(root / "paper.json")})
     assert r.status_code == 400 and r.json()["code"] == "invalid_path"
+    r = client.post("/v1/papers/inputs", params={"path": str(root)}, json={"path": str(tmp_path / "missing.R")})
+    assert r.status_code == 400 and r.json()["code"] == "not_a_file"
 
 
 def test_linked_paper_requires_allowed_target(client, tmp_path, monkeypatch):
@@ -625,13 +629,14 @@ def test_partial_fulltext_error_names_completed_track_and_recovery(client, tmp_p
 
     def fail_second(pkg, name):
         if pkg.path.name == "recreation":
-            raise ApiError(409, "parse_failed", "cannot parse")
+            raise ApiError(409, "parse_failed", "cannot parse", {"reason": "missing text"})
         return parse(pkg, name)
 
     monkeypatch.setattr(PackageHandle, "parse_fulltext", fail_second)
     with pytest.raises(ApiError, match="Parse ft-scenario-jats in smith-2020-recreation") as exc:
         Workspace().add_paper_fulltext(root, FIXTURES / "scenario.jats.xml")
     assert exc.value.details["completed"] == {"original_code": "ex-scenario-jats"}
+    assert exc.value.details["cause"] == {"reason": "missing text"}
 
 
 def test_read_only_paper_displays_recorded_evidence_and_preflights_fulltext(client, tmp_path, sandboxed):

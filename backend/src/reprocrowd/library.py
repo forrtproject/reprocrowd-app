@@ -162,7 +162,8 @@ class Workspace:
                 done = {k: v.name for k, v in added.items()}
                 retry = f"Parse {ft.name} in {record.id}" if ft else f"Add the full text to {record.id}"
                 raise ApiError(e.status, e.code, f"Completed workspaces: {', '.join(done) or 'none'}. {retry} separately. {e.message}",
-                               {"completed": done, "failed_track": track, "fulltext": ft.name if ft else None}) from e
+                               {"completed": done, "failed_track": track, "fulltext": ft.name if ft else None,
+                                "cause": e.details}) from e
         if not added:
             raise not_found("package", paper.path)
         return added
@@ -187,7 +188,8 @@ class Workspace:
                 except ApiError as e:
                     if not added:
                         raise
-                    raise ApiError(e.status, e.code, f"Already added to the author workspace. Add to {record.id} separately: {e.message}") from e
+                    raise ApiError(e.status, e.code, f"Already added to the author workspace. Add to {record.id} separately: {e.message}",
+                                   e.details) from e
         if not added:
             raise not_found("package", "no registered original_code package" if authors else paper.path)
         return added

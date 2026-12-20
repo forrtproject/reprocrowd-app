@@ -384,7 +384,9 @@ def select_checks(body: M.PaperChecks):
 
 @api.post("/papers/inputs", tags=["papers"], status_code=201, response_model=dict[str, list[Resource]],
           summary="Add study inputs to both packages or scripts to original code only",
-          responses=errors("not_found", "paper_invalid", "path_not_allowed", "invalid_path", "not_a_file", "invalid_archive", "job_running"))
+          responses=errors("not_found", "paper_invalid", "path_not_allowed", "invalid_path", "not_a_file", "invalid_archive",
+                           "archive_too_large", "directory_too_large", "directory_empty", "invalid_filename", "request_invalid",
+                           "job_running", "package_read_only"))
 def paper_input(path: Annotated[str, Query(min_length=1)], body: M.InputCreate):
     return Workspace().add_paper_input(path, body.path, role=body.role, note=body.note, unpack=body.unpack)
 
