@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
+from contextvars import copy_context
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Iterable, Iterator, Mapping
@@ -298,7 +299,7 @@ def start(pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str,
             cleanup()
         raise failure
     _close_orphans(pkg, jid)
-    threading.Thread(target=_watch, args=(pkg, job, proc, stdin, timeout_s, finish, out, err),
+    threading.Thread(target=copy_context().run, args=(_watch, pkg, job, proc, stdin, timeout_s, finish, out, err),
                      kwargs={"resolved_argv": resolved_argv, "proc_env": proc_env, "merge_stderr": merge_stderr,
                              "runs": max(1, runs), "between_runs": between_runs, "cleanup": cleanup, "cwd": workdir}, daemon=True).start()
     return job
@@ -574,7 +575,7 @@ def start_custom(
             _settle(pkg, key, job)
 
     initial = job.model_copy()
-    threading.Thread(target=watch, daemon=True).start()
+    threading.Thread(target=copy_context().run, args=(watch,), daemon=True).start()
     return initial
 
 

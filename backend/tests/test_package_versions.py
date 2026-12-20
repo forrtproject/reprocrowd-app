@@ -5,20 +5,29 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import zipfile
 from pathlib import Path
 
+import httpx
 import pytest
+from jsonschema import Draft202012Validator
 
-from reprocrowd import versions
+from reprocrowd import __version__, cli, versions
 from reprocrowd.errors import ApiError
 from reprocrowd.package import Package, sha256_file
 from reprocrowd.schemas.curation import TargetsFile
-from reprocrowd.schemas.manifest import Manifest
+from reprocrowd.schemas import SCHEMAS
+from reprocrowd.schemas.export import FROZEN
+from reprocrowd.schemas.manifest import RelatedPackage
+from reprocrowd.writer import HEADER
 from test_jobs import wait
 from test_run import SCRIPT, package_with_targets
 
-PRE_36 = Path(__file__).parent / "fixtures" / "versions" / "pre-sentence-ids.targets.json"
+VERSIONS = Path(__file__).parent / "fixtures" / "versions"
+PRE_36 = VERSIONS / "pre-sentence-ids.targets.json"
+BACKEND = Path(__file__).resolve().parents[1]
+EXAMPLES = BACKEND.parent / "desktop" / "resources" / "examples"
 
 
 def _root(client, pkg) -> Path:
@@ -140,7 +149,7 @@ def test_a_newer_paper_json_says_to_update(client, tmp_path):
 
 @pytest.fixture
 def reader_for_0_9(monkeypatch):
-    """A stand-in for the first real reader: targets 0.9 is 1.0 without the version."""
+    """A stand-in for a reader of another file than the manifest: targets 0.9 is 1.0 under another version."""
     monkeypatch.setitem(versions.READERS, "targets", {"0.9": lambda d: TargetsFile.model_validate({**d, "schema_version": "1.0"})})
 
 
@@ -153,7 +162,6 @@ def test_an_older_version_with_a_reader_opens_read_only(client, pkg, reader_for_
 
     v = client.get(f"/v1/packages/{pkg}").json()["version"]
     assert v["access"] == "read_only" and v["files"][0]["readable"] == ["0.9", "1.0"]
-    # Reading the files through their readers comes with the first real reader (the datapackage bump of point 4).
     for r in _writes(client, pkg):
         assert r.status_code == 409 and r.json()["code"] == "package_read_only", r.text
     report = client.get(f"/v1/packages/{pkg}/validation").json()
@@ -179,7 +187,8 @@ def test_versions_compare_as_numbers_and_trailing_zeros_dont_count():
 
 def test_a_file_without_a_version_is_at_the_first_one():
     assert versions.file_version("comparison", "comparison.json", {"rows": []}) is None
-    assert versions.file_version("datapackage", "datapackage.json", {"reprocrowd": {}}) is None
+    old = versions.file_version("datapackage", "datapackage.json", {"reprocrowd": {}})
+    assert old is not None and old.version == "1.0" and old.state == "readable"
 
 
 def test_an_unreadable_version_is_unsupported():
@@ -190,6 +199,7 @@ def test_an_unreadable_version_is_unsupported():
 def test_a_file_that_isnt_an_object_is_damaged_not_old():
     assert versions.file_version("results-output", "outputs/results.json", []) is None
     assert versions.file_version("datapackage", "datapackage.json", {"reprocrowd": "x"}) is None
+    assert versions.file_version("datapackage", "datapackage.json", {}) is None
 
 
 def test_symlinks_escaping_paths_and_fifos_are_ignored_by_version_check(client, pkg, tmp_path):
@@ -343,16 +353,6 @@ def test_registered_non_regular_manifest_is_refused_without_hanging(client, pkg,
 # ---------- a read-only package is shown, never written ----------
 
 
-@pytest.fixture
-def manifest_reader_for_0_9(monkeypatch):
-    """datapackage.json 0.9: 1.0 under another version, read through a stand-in reader."""
-
-    def reader(data):
-        return Manifest.model_validate({**data, "reprocrowd": {**data["reprocrowd"], "version": "1.0"}})
-
-    monkeypatch.setitem(versions.READERS, "datapackage", {"0.9": reader})
-
-
 def _finished(client, pkg) -> None:
     """A run that succeeded, ready for its report and ZIP."""
     root = package_with_targets(client, pkg)
@@ -362,10 +362,10 @@ def _finished(client, pkg) -> None:
 
 
 def _older_manifest(root: Path) -> None:
-    _set(root / "datapackage.json", lambda m: m["reprocrowd"].update(version="0.9"))
+    _set(root / "datapackage.json", lambda m: m["reprocrowd"].update(version="1.0"))
 
 
-def test_a_read_only_package_shows_its_report_and_hands_out_its_zip(client, pkg, tmp_path, manifest_reader_for_0_9):
+def test_a_read_only_package_shows_its_report_and_hands_out_its_zip(client, pkg, tmp_path):
     _finished(client, pkg)
     root = _root(client, pkg)
     assert client.put(f"/v1/packages/{pkg}/report", json={}).status_code == 201
@@ -387,7 +387,7 @@ def test_a_read_only_package_shows_its_report_and_hands_out_its_zip(client, pkg,
     assert _snapshot(root) == before
 
 
-def test_a_zip_whose_manifest_is_at_an_older_version_is_read_through_the_reader(client, pkg, tmp_path, manifest_reader_for_0_9):
+def test_a_zip_whose_manifest_is_at_an_older_version_is_read_through_the_reader(client, pkg, tmp_path):
     """The ZIP was made together with the package, so its datapackage.json is at the older version too."""
     _finished(client, pkg)
     root = _root(client, pkg)
@@ -397,14 +397,14 @@ def test_a_zip_whose_manifest_is_at_an_older_version_is_read_through_the_reader(
     with zipfile.ZipFile(path) as z:
         members = {n: z.read(n) for n in z.namelist()}
     inner = json.loads(members["datapackage.json"])
-    inner["reprocrowd"]["version"] = "0.9"
+    inner["reprocrowd"]["version"] = "1.0"
     members["datapackage.json"] = json.dumps(inner).encode()
     with zipfile.ZipFile(path, "w") as z:
         for n, data in members.items():
             z.writestr(n, data)
 
     def older(m):
-        m["reprocrowd"]["version"] = "0.9"
+        m["reprocrowd"]["version"] = "1.0"
         m["reprocrowd"]["archive"].update(bytes=path.stat().st_size, sha256=sha256_file(path),
                                           manifest_sha256=hashlib.sha256(members["datapackage.json"]).hexdigest())
 
@@ -413,7 +413,7 @@ def test_a_zip_whose_manifest_is_at_an_older_version_is_read_through_the_reader(
     assert r.status_code == 200 and r.content == path.read_bytes(), r.text
 
 
-def test_listing_a_read_only_package_leaves_the_record_of_an_interrupted_job_alone(client, pkg, manifest_reader_for_0_9):
+def test_listing_a_read_only_package_leaves_the_record_of_an_interrupted_job_alone(client, pkg):
     root = _root(client, pkg)
     jobs_dir = root / "jobs"
     jobs_dir.mkdir(exist_ok=True)
@@ -429,3 +429,121 @@ def test_listing_a_read_only_package_leaves_the_record_of_an_interrupted_job_alo
     events = client.get(f"/v1/packages/{pkg}/jobs/job-0001/events", headers={"Accept": "text/event-stream"}).text  # following it ends
     assert "event: end" in events
     assert _snapshot(root) == before
+
+
+# ---------- every version bump ships its reader and a sample (point 5) ----------
+
+
+def _older_versions() -> list[tuple[str, str]]:
+    out = []
+    for name, entry in SCHEMAS.items():
+        if entry.kind in ("package", "paper"):
+            found = [f.name.removesuffix(".schema.json") for f in (BACKEND / FROZEN / name).glob("*.schema.json")]
+            out += [(name, v) for v in sorted(found) if v != entry.version]
+    return out
+
+
+@pytest.mark.parametrize("name,version", _older_versions())
+def test_every_older_version_has_a_reader_and_a_sample(name, version):
+    assert version in versions.READERS.get(name, {}), f"no reader for {name} {version} (versions.READERS)"
+    assert (VERSIONS / f"{name}-{version}").exists(), f"no sample of {name} {version} in {VERSIONS}"
+
+
+def test_the_1_0_manifest_reader_loses_nothing():
+    stored = json.loads((VERSIONS / "datapackage-1.0" / "datapackage.json").read_text())
+    frozen = json.loads((BACKEND / FROZEN / "datapackage" / "1.0.schema.json").read_text())
+    assert list(Draft202012Validator(frozen).iter_errors(stored)) == []
+    shown = versions.read("datapackage", stored).model_dump(mode="json", exclude_none=True)
+    assert shown["reprocrowd"].pop("version") == "1.1" and stored["reprocrowd"].pop("version") == "1.0"
+    assert shown["reprocrowd"].pop("related") == []
+    assert shown == stored
+
+
+def test_a_1_0_package_opens_read_only_and_stays_byte_identical(client, tmp_path):
+    root = shutil.copytree(VERSIONS / "datapackage-1.0", tmp_path / "old")
+    before = _snapshot(root)
+    r = client.post("/v1/packages", json={"path": str(root), "adopt": True})
+    assert r.status_code == 201, r.text
+    pid, v = r.json()["id"], r.json()["version"]
+    assert v["access"] == "read_only" and [(f["path"], f["version"], f["readable"]) for f in v["files"]] == [("datapackage.json", "1.0", ["1.0", "1.1"])]
+    assert "opens read-only" in v["message"] and v["written_by"] is None
+    P = f"/v1/packages/{pid}"
+    assert [t["item"]["description"] for t in client.get(P + "/targets").json()] == ["Mean improvement"]
+    assert [x["name"] for x in client.get(P + "/inputs").json()] == ["in-scores.csv"]
+    assert client.get(P + "/deposits").json()[0]["doi"] == "10.5281/zenodo.1"
+    assert client.get(P + "/extractions").status_code == client.get(P + "/pilots").status_code == 200
+    report = client.get(P + "/validation").json()
+    assert report["valid"] and [w["stage"] for w in report["warnings"]] == ["version"]
+    for r in _writes(client, pid):
+        assert r.status_code == 409 and r.json()["code"] == "package_read_only", r.text
+    assert _snapshot(root) == before
+
+
+@pytest.mark.parametrize("example", sorted(d.name for d in EXAMPLES.iterdir() if d.is_dir()))
+def test_the_bundled_examples_are_at_the_current_versions(example):
+    """An example at an older version would open read-only. A bump updates it, with a new revision in example.json, so that
+    someone who opened the old one gets the new one next to it."""
+    v = versions.check(EXAMPLES / example)
+    assert v.access == "writable", v.message
+    assert json.loads((EXAMPLES / example / "example.json").read_text())["revision"] >= 2
+
+
+# ---------- who wrote the package (point 4) ----------
+
+
+def test_every_write_records_the_backend_and_the_front_end_that_asked(client, pkg):
+    P, stamp = f"/v1/packages/{pkg}", lambda: {k: client.get(P + "/manifest").json()["reprocrowd"].get(k) for k in ("written_by", "front_end")}
+    ours = {"name": "ReproCrowd", "version": __version__}
+    assert stamp() == {"written_by": ours, "front_end": None}
+    target = {"type": "number", "description": "n", "expected": "1", "unreferenced": True, "note": "n"}
+    assert client.post(P + "/targets", json=target, headers={HEADER: "my-script/2.1"}).status_code == 201
+    assert stamp() == {"written_by": ours, "front_end": {"name": "my-script", "version": "2.1"}}
+    assert client.get(P).json()["version"]["written_by"] == ours
+    assert client.post(P + "/targets", json=target, headers={HEADER: "notebook"}).status_code == 201
+    assert stamp()["front_end"] == {"name": "notebook"}
+    assert client.post(P + "/targets", json=target).status_code == 201  # only the last writer is kept
+    assert stamp()["front_end"] is None
+    before = _snapshot(_root(client, pkg))
+    r = client.post(P + "/targets", json=target, headers={HEADER: "not a name/1/2"})
+    assert r.status_code == 422 and HEADER in r.json()["detail"], r.text
+    assert _snapshot(_root(client, pkg)) == before
+
+
+def test_a_job_writes_for_the_front_end_that_started_it(client, pkg):
+    root = package_with_targets(client, pkg)
+    (root / "analysis.py").write_text(SCRIPT)
+    P = f"/v1/packages/{pkg}"
+    job = client.post(P + "/jobs", json={"type": "run"}, headers={HEADER: "desktop/9.9.9"}).json()["id"]
+    assert wait(client, pkg, job)["status"] == "succeeded"
+    assert client.get(P + "/manifest").json()["reprocrowd"]["front_end"] == {"name": "desktop", "version": "9.9.9"}
+
+
+def test_the_zip_names_the_backend_that_made_it(client, pkg):
+    _finished(client, pkg)
+    P = f"/v1/packages/{pkg}"
+    assert client.put(P + "/report", json={}).status_code == 201
+    info = client.put(P + "/archive", headers={HEADER: "rc/0.1.0"}).json()
+    with zipfile.ZipFile(_root(client, pkg) / info["path"]) as z:
+        meta = json.loads(z.read("datapackage.json"))["reprocrowd"]
+    assert meta["written_by"]["version"] == __version__ and meta["front_end"] == {"name": "rc", "version": "0.1.0"}
+
+
+def test_rc_names_itself(monkeypatch):
+    sent = {}
+    monkeypatch.setitem(cli._state, "url", "http://backend.test/v1")
+
+    def request(method, url, **kw):
+        sent.update(kw["headers"])
+        return httpx.Response(200, json=[], request=httpx.Request(method, url))
+
+    monkeypatch.setattr(cli.httpx, "request", request)
+    cli.call("GET", "/packages")
+    assert sent[HEADER] == f"rc/{__version__}"
+
+
+def test_a_related_package_is_named_by_its_doi_or_its_folder_and_content():
+    assert RelatedPackage(doi="10.5281/zenodo.1").relation == "earlier_reproduction"
+    assert RelatedPackage(path="/home/jo/ReproCrowd/old", manifest_sha256="0" * 64).path == "old"
+    for wrong in ({}, {"path": "old"}, {"manifest_sha256": "0" * 64}):
+        with pytest.raises(ValueError, match="named by its DOI"):
+            RelatedPackage(**wrong)

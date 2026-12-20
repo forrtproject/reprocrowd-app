@@ -96,7 +96,9 @@
           "enum": [
             "reconcile",
             "targets",
-            "actions"
+            "actions",
+            "interpretation",
+            "descriptive"
           ],
           "title": "Task",
           "type": "string"
@@ -115,14 +117,39 @@
           "type": "array"
         },
         "model": {
-          "description": "model passed to the CLI; \"\" = the CLI default",
+          "description": "model passed to the CLI; runs without one are refused, so it is empty only in records made before that",
           "title": "Model",
           "type": "string"
         },
+        "model_used": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "primary model identified from the CLI's modelUsage, if known",
+          "title": "Model Used"
+        },
         "effort": {
-          "description": "effort level passed to the CLI; \"\" = the CLI default",
+          "description": "effort level passed to the CLI; runs without one are refused, so it is empty only in records made before that",
           "title": "Effort",
           "type": "string"
+        },
+        "vetting": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelVetting"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the model checked against the vetted-model list when the record was made; absent in records made before the list"
         },
         "template": {
           "description": "whether the built-in prompt template or a caller-supplied one was used",
@@ -145,7 +172,7 @@
           "type": "string"
         },
         "output": {
-          "description": "raw stdout of the call",
+          "description": "stdout of the call. In run records kept with the package (targets.json, actions.json) event-stream CLIs keep only answer and turn-status events; the raw stdout is in llm-calls/<id>/stdout.txt",
           "title": "Output",
           "type": "string"
         },
@@ -155,7 +182,9 @@
           "enum": [
             "text",
             "claude-json",
-            "opencode-json"
+            "opencode-json",
+            "codex-json",
+            "agy-stream-json"
           ],
           "title": "Output Format",
           "type": "string"
@@ -193,6 +222,20 @@
           ],
           "default": null,
           "title": "Exit Code"
+        },
+        "workspace": {
+          "anyOf": [
+            {
+              "const": "staged",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "staged: the CLI started in a temporary copy of the project's permitted files, outside the project, because no OS sandbox could mask it; other files on the computer stayed readable. Absent: no staged workspace was used (the CLI started in the project folder, or in a folder the step chose itself)",
+          "title": "Workspace"
         }
       },
       "required": [
@@ -236,6 +279,20 @@
           "default": false,
           "title": "Disabled",
           "type": "boolean"
+        },
+        "disabled_reason": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "why the entry was left out (optional; cleared when it is used again)",
+          "title": "Disabled Reason"
         }
       },
       "required": [
@@ -257,6 +314,20 @@
           "description": "true: none of the run's entries are effective",
           "title": "Disabled",
           "type": "boolean"
+        },
+        "disabled_reason": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "why the whole run was left out (optional; cleared when it is used again)",
+          "title": "Disabled Reason"
         },
         "request": {
           "additionalProperties": true,
@@ -290,6 +361,82 @@
         "entries"
       ],
       "title": "LlmRun[Action]",
+      "type": "object"
+    },
+    "ModelVetting": {
+      "additionalProperties": false,
+      "description": "Whether the model behind a record was on the project's vetted-model list, and which list version decided it. The\nreported model is the one checked when the CLI output identifies one; otherwise the requested model is.",
+      "properties": {
+        "list_version": {
+          "description": "version of the vetted-model list checked against (docs/contracts.md lists every version)",
+          "title": "List Version",
+          "type": "string"
+        },
+        "requested": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the model passed to the CLI",
+          "title": "Requested"
+        },
+        "reported": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the model identified from the CLI output: named by Claude's stream-json and Antigravity's init event, inferred from Claude's modelUsage. None when the output does not identify it (Codex, OpenCode, ambiguous modelUsage)",
+          "title": "Reported"
+        },
+        "mismatch": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "whether the reported model differs from the requested one. Case, a bracketed CLI option, a provider prefix, a dated snapshot suffix and a Claude tier alias ('opus' reported as 'claude-opus-5-5') are no difference; None unless both are known",
+          "title": "Mismatch"
+        },
+        "vetted": {
+          "description": "whether the checked model matched an entry of that list version",
+          "title": "Vetted",
+          "type": "boolean"
+        },
+        "entry": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the list entry it matched, exactly when vetted",
+          "title": "Entry"
+        }
+      },
+      "required": [
+        "list_version",
+        "vetted"
+      ],
+      "title": "ModelVetting",
       "type": "object"
     },
     "Ref": {

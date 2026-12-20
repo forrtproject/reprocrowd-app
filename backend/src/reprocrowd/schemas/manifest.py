@@ -13,7 +13,7 @@ from typing import Annotated, Literal, Union
 
 from pydantic import AliasChoices, ConfigDict, Field, field_validator, model_validator
 
-from .common import Identifier, Model
+from .common import Identifier, Model, Producer, Program
 
 RESOURCE_NAME = r"^[a-z0-9][a-z0-9._-]*$"
 #: Line breaks and other control characters, which no package path may contain: paths end up in generated code (a
@@ -403,9 +403,35 @@ class PaperSharing(Model):
         return self
 
 
+class RelatedPackage(Model):
+    """Another reproduction this one refers to: by its DOI once published, else by its folder's name and content."""
+
+    relation: Literal["earlier_reproduction"] = Field(default="earlier_reproduction", description="an earlier reproduction of the same "
+                                                      "paper, after which this one was started anew; nothing was carried over from it")
+    doi: str | None = Field(default=None, min_length=1, description="of its published Zenodo record")
+    path: str | None = Field(default=None, min_length=1, description="name of its folder when this reproduction was started. Only the "
+                             "name: a full path would publish the user's folder layout with the package")
+    manifest_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$", description="hash of its datapackage.json at that "
+                                        "time, which holds the hash of every file it lists")
+
+    @field_validator("path")
+    @classmethod
+    def _name_only(cls, v: str | None) -> str | None:
+        return v if v is None else PureWindowsPath(v).name or v  # splits on both / and \
+
+    @model_validator(mode="after")
+    def _identified(self):
+        if self.doi is None and (self.path is None or self.manifest_sha256 is None):
+            raise ValueError("a related package is named by its DOI, or by its folder and the hash of its datapackage.json")
+        return self
+
+
 class PackageMeta(Model):
     track: Literal["recreation", "original_code"] | None = Field(default=None, description="None: older package with unspecified workflow; recreation is not certified blinding")
-    version: Literal["1.0"] = "1.0"
+    version: Literal["1.1"] = "1.1"
+    written_by: Producer | None = Field(default=None, description="the backend that last wrote this file; null: not recorded (a package "
+                                        "from before 1.1, shown read-only)")
+    front_end: Program | None = Field(default=None, description="the program that asked the backend for the last write, if it named itself")
     created_at: datetime
     identifier: Identifier | None = Field(default=None, description="identifier the package was created for")
     identifiers: dict[str, str] = Field(default_factory=dict, description="all identifiers known from OpenAlex (doi, openalex, pmid, pmcid)")
@@ -417,6 +443,7 @@ class PackageMeta(Model):
                                       "a generation that started at another revision is refused")
     submissions: list[Submission] = Field(default_factory=list)
     deposits: list[ZenodoDeposit] = Field(default_factory=list, description="Zenodo deposits")
+    related: list[RelatedPackage] = Field(default_factory=list, description="other reproductions this one refers to")
     reproduction_id: str | None = Field(default=None, pattern=r"^repro-[0-9a-f]{10}$",
                                         description="identity of this reproduction on pilot destinations (one GitHub issue); set on the first pilot submission")
     pilots: list[GithubPilot] = Field(default_factory=list, description="GitHub pilot submissions, one per run key")

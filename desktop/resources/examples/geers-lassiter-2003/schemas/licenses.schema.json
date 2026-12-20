@@ -120,6 +120,12 @@
   "additionalProperties": false,
   "description": "licenses.json (written with the archive): which licence applies to which file. Our licence covers only our own\ncontribution; third-party articles, data and code keep their original terms.",
   "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
     "policy": {
       "const": "reprocrowd-licensing/1",
       "description": "version of the licence policy",

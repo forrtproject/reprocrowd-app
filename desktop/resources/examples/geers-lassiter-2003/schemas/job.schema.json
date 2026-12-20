@@ -121,6 +121,38 @@
         "summary": {
           "title": "Summary",
           "type": "string"
+        },
+        "invalid_runs": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "recreation: runs whose outputs/results.json was missing or failed validation; such runs are not compared (status failed)",
+          "title": "Invalid Runs"
+        },
+        "run1_output_errors": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "recreation: outputs/results.json problems of run 1, checked before run 2 replaced its outputs; run 2's are the result's output_errors (or, with no file, results_file false)",
+          "title": "Run1 Output Errors"
         }
       },
       "required": [
@@ -326,8 +358,10 @@
               "enum": [
                 "unmodified_author_code",
                 "technical_adaptation",
-                "code_correction",
-                "translated"
+                "approved_change",
+                "translated",
+                "translated_with_approved_change",
+                "code_correction"
               ],
               "type": "string"
             },
@@ -336,6 +370,7 @@
             }
           ],
           "default": null,
+          "description": "the entrypoint's provenance, ProvenanceClass of the verdict; code_correction: approved_change, as runs recorded it before reprocrowd-verdict/2",
           "title": "Provenance"
         },
         "applied_patch_ids": {
@@ -478,6 +513,102 @@
       "title": "InstallDepsResult",
       "type": "object"
     },
+    "JobOwner": {
+      "additionalProperties": false,
+      "description": "The process a job runs in, named when another process asks about the job (it can't cancel it).",
+      "properties": {
+        "pid": {
+          "title": "Pid",
+          "type": "integer"
+        },
+        "host": {
+          "title": "Host",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pid",
+        "host"
+      ],
+      "title": "JobOwner",
+      "type": "object"
+    },
+    "ModelVetting": {
+      "additionalProperties": false,
+      "description": "Whether the model behind a record was on the project's vetted-model list, and which list version decided it. The\nreported model is the one checked when the CLI output identifies one; otherwise the requested model is.",
+      "properties": {
+        "list_version": {
+          "description": "version of the vetted-model list checked against (docs/contracts.md lists every version)",
+          "title": "List Version",
+          "type": "string"
+        },
+        "requested": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the model passed to the CLI",
+          "title": "Requested"
+        },
+        "reported": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the model identified from the CLI output: named by Claude's stream-json and Antigravity's init event, inferred from Claude's modelUsage. None when the output does not identify it (Codex, OpenCode, ambiguous modelUsage)",
+          "title": "Reported"
+        },
+        "mismatch": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "whether the reported model differs from the requested one. Case, a bracketed CLI option, a provider prefix, a dated snapshot suffix and a Claude tier alias ('opus' reported as 'claude-opus-5-5') are no difference; None unless both are known",
+          "title": "Mismatch"
+        },
+        "vetted": {
+          "description": "whether the checked model matched an entry of that list version",
+          "title": "Vetted",
+          "type": "boolean"
+        },
+        "entry": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the list entry it matched, exactly when vetted",
+          "title": "Entry"
+        }
+      },
+      "required": [
+        "list_version",
+        "vetted"
+      ],
+      "title": "ModelVetting",
+      "type": "object"
+    },
     "OriginalCodeAssistResult": {
       "additionalProperties": false,
       "description": "What the assistant of an original-code package left behind, after the server's checks.",
@@ -538,7 +669,7 @@
           "type": "array"
         },
         "rejected": {
-          "description": "proposals and settings that didn't pass the server's checks, and why",
+          "description": "proposals and settings that weren't admitted, and why: those that failed the server's checks, removals only a person may make (a stored mapping left out, or the entrypoint it reads), which keep the stored version, and confirmations cleared because the agent changed the script a mapping reads",
           "items": {
             "type": "string"
           },
@@ -770,7 +901,7 @@
             }
           ],
           "default": null,
-          "description": "package path -> \"sha256:<hex>\" of the targets, plan, scripts/code and used inputs at launch; null for older runs",
+          "description": "package path -> \"sha256:<hex>\" of the targets, plan, scripts/code and used inputs at launch; null for older runs. original_code.json: \"launch2-sha256:<hex>\" of its content without blockers, suggested_blockers and the source locator (older runs: \"launch-sha256:<hex>\" or the bytes' hash); results_schema.json: \"launch-sha256:<hex>\" of its content without the selection (older runs: the bytes' hash)",
           "title": "Snapshot"
         },
         "results_sha256": {
@@ -932,6 +1063,14 @@
           "title": "Applied Patches",
           "type": "array"
         },
+        "staged_sha256": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "original code: each file as it was staged in the run's workspace (with any approved repairs), by its path there; empty for older runs",
+          "title": "Staged Sha256",
+          "type": "object"
+        },
         "environment_snapshot": {
           "anyOf": [
             {
@@ -1067,6 +1206,12 @@
   "additionalProperties": false,
   "description": "jobs/<id>.json",
   "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
     "id": {
       "pattern": "^job-[0-9a-z-]+$",
       "title": "Id",
@@ -1176,10 +1321,36 @@
         "claude-stream-json",
         "opencode-json",
         "codex-json",
+        "agy-stream-json",
         "text"
       ],
       "title": "Events Format",
       "type": "string"
+    },
+    "model_used": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "session model reported by the agent CLI, if known",
+      "title": "Model Used"
+    },
+    "vetting": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ModelVetting"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "the model checked against the vetted-model list when the record was made; absent in records made before the list"
     },
     "result": {
       "anyOf": [
@@ -1226,6 +1397,18 @@
       ],
       "default": null,
       "title": "Error"
+    },
+    "owner": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/JobOwner"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "the process that ran the job; absent in records made before it was recorded"
     }
   },
   "required": [

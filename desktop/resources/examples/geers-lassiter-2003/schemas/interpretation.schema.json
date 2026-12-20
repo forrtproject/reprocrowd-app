@@ -8,7 +8,7 @@
       "description": "Stored citation, checked by the backend against the context the model was sent.",
       "properties": {
         "source": {
-          "description": "which artifact this evidence comes from",
+          "description": "which artifact this evidence comes from; verdict: the verdict the report leads with (the machine-generated one, provisional.json, while a model's unreviewed work decides some result, else verdict.json)",
           "enum": [
             "paper",
             "run_log",
@@ -245,8 +245,11 @@
       "description": "Deterministic artifacts this interpretation was generated from; any drift makes the interpretation stale.",
       "properties": {
         "policy": {
-          "const": "reprocrowd-interpretation/1",
           "default": "reprocrowd-interpretation/1",
+          "enum": [
+            "reprocrowd-interpretation/2",
+            "reprocrowd-interpretation/1"
+          ],
           "title": "Policy",
           "type": "string"
         },
@@ -313,7 +316,7 @@
             }
           ],
           "default": null,
-          "description": "canonical hash of verdict.json excluding basis timestamps",
+          "description": "canonical hash of verdict.json excluding basis timestamps, together with provisional.json while the report leads with that machine-generated verdict",
           "title": "Verdict Content Sha256"
         },
         "original_code_sha256": {
@@ -419,12 +422,38 @@
           "type": "string"
         },
         "model": {
+          "description": "requested model, passed to the CLI; runs without one are refused, so it is empty only in records made before that",
           "title": "Model",
           "type": "string"
+        },
+        "model_used": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "primary model identified from the CLI's modelUsage, if known",
+          "title": "Model Used"
         },
         "effort": {
           "title": "Effort",
           "type": "string"
+        },
+        "vetting": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelVetting"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the model checked against the vetted-model list when the record was made; absent in records made before the list"
         },
         "template": {
           "enum": [
@@ -438,6 +467,19 @@
           "default": "",
           "title": "Instructions",
           "type": "string"
+        },
+        "prompt_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "sha256 of the prompt as sent (llm-calls/<id>/prompt.txt, local only, never archived), including custom instructions; the report links that saved prompt only while it still matches",
+          "title": "Prompt Sha256"
         },
         "generated_at": {
           "format": "date-time",
@@ -468,6 +510,82 @@
         "duration_ms"
       ],
       "title": "InterpretationProvenance",
+      "type": "object"
+    },
+    "ModelVetting": {
+      "additionalProperties": false,
+      "description": "Whether the model behind a record was on the project's vetted-model list, and which list version decided it. The\nreported model is the one checked when the CLI output identifies one; otherwise the requested model is.",
+      "properties": {
+        "list_version": {
+          "description": "version of the vetted-model list checked against (docs/contracts.md lists every version)",
+          "title": "List Version",
+          "type": "string"
+        },
+        "requested": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the model passed to the CLI",
+          "title": "Requested"
+        },
+        "reported": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the model identified from the CLI output: named by Claude's stream-json and Antigravity's init event, inferred from Claude's modelUsage. None when the output does not identify it (Codex, OpenCode, ambiguous modelUsage)",
+          "title": "Reported"
+        },
+        "mismatch": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "whether the reported model differs from the requested one. Case, a bracketed CLI option, a provider prefix, a dated snapshot suffix and a Claude tier alias ('opus' reported as 'claude-opus-5-5') are no difference; None unless both are known",
+          "title": "Mismatch"
+        },
+        "vetted": {
+          "description": "whether the checked model matched an entry of that list version",
+          "title": "Vetted",
+          "type": "boolean"
+        },
+        "entry": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the list entry it matched, exactly when vetted",
+          "title": "Entry"
+        }
+      },
+      "required": [
+        "list_version",
+        "vetted"
+      ],
+      "title": "ModelVetting",
       "type": "object"
     },
     "PaperErrorCandidate": {
@@ -635,8 +753,11 @@
       "type": "string"
     },
     "policy": {
-      "const": "reprocrowd-interpretation/1",
       "default": "reprocrowd-interpretation/1",
+      "enum": [
+        "reprocrowd-interpretation/2",
+        "reprocrowd-interpretation/1"
+      ],
       "title": "Policy",
       "type": "string"
     },

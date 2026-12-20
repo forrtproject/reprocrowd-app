@@ -20,8 +20,10 @@ import httpx
 import typer
 import typer.core
 
+from . import __version__
 from .providers import model_label
 from .vetted_models import label as vetting_label
+from .writer import HEADER as FRONT_END
 
 app = typer.Typer(help="Client of the ReproCrowd API. Every command is one HTTP request and prints the JSON response; "
                   "errors go to stderr with exit code 1. Start the service with `rc serve`.",
@@ -42,7 +44,9 @@ def _main(
 def call(method: str, path: str, body: Any = None, params: dict | None = None, timeout: float | None = 60, raw: bool = False,
          upload: Path | None = None) -> Any:
     """One request. With ``upload``, the file is sent as multipart/form-data and ``body`` as its form fields."""
-    headers = {"Authorization": f"Bearer {_state['token']}"} if _state.get("token") else {}
+    headers = {FRONT_END: f"rc/{__version__}"}
+    if _state.get("token"):
+        headers["Authorization"] = f"Bearer {_state['token']}"
     if method == "PATCH":
         headers["Content-Type"] = "application/merge-patch+json"
     try:

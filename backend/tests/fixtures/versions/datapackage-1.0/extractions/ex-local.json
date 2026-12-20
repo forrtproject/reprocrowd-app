@@ -1,0 +1,31 @@
+{
+  "schema_version": "1.0",
+  "title": "Paired observations",
+  "source": {
+    "method": "parse",
+    "format": "md",
+    "fulltexts": [
+      "ft-local"
+    ]
+  },
+  "sections": [
+    {
+      "id": "sec1",
+      "title": "Results",
+      "level": 2,
+      "paragraphs": [
+        {
+          "id": "sec1.p1",
+          "sentences": [
+            {
+              "id": "sec1.p1.s1",
+              "text": "Four participants improved by 3.00 points on average."
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "figures": [],
+  "tables": []
+}

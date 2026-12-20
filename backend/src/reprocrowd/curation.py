@@ -40,8 +40,8 @@ from .schemas.curation import (
     TargetLlmItem,
     TargetsFile,
 )
-from . import __version__
-from .schemas.exports import ExtractionScope, ItemOrigin, LeftOutTarget, Paper, PassageRef, Producer, ResultsSchema, TargetSelection
+from .writer import producer
+from .schemas.exports import ExtractionScope, ItemOrigin, LeftOutTarget, Paper, PassageRef, ResultsSchema, TargetSelection
 from .schemas.manifest import Manifest, OtherMeta
 
 Kind = Literal["targets", "actions"]
@@ -658,10 +658,6 @@ def target_selection(pkg: Package) -> TargetSelection:
                                         not_shown=_not_shown(pkg, extraction, scope), left_out=r.disabled))
     return TargetSelection(selected=sorted(selected), by_hand=sorted(i.id for i in f.manual), left_out=sorted(left_out, key=lambda x: x.id),
                            extraction_runs=runs)
-
-
-def producer() -> Producer:
-    return Producer(version=__version__)
 
 
 def item_origins(pkg: Package, kind: Kind, ids: list[str]) -> list[ItemOrigin]:

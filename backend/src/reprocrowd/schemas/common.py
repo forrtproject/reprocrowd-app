@@ -17,6 +17,20 @@ class Model(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class Producer(Model):
+    """The tool that wrote a file, apart from the file's own schema_version."""
+
+    name: Literal["ReproCrowd"] = "ReproCrowd"
+    version: str
+
+
+class Program(Model):
+    """A program that uses the backend: the desktop app, rc, a script."""
+
+    name: str = Field(min_length=1, max_length=64)
+    version: str | None = Field(default=None, min_length=1, max_length=64)
+
+
 class Box(Model):
     """A rectangle on a PDF page."""
 

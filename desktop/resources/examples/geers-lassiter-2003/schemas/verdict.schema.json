@@ -5,6 +5,17 @@
   "$defs": {
     "Blocker": {
       "additionalProperties": false,
+      "description": "Why claims can't be checked. ``declared``: by a person; ``backend``: the server's own checks; ``assistant``: suggested by the\ncoding assistant and not yet accepted by a person (in ``suggested_blockers``, where it changes no verdict).",
+      "if": {
+        "properties": {
+          "code": {
+            "const": "not_computed_by_code"
+          }
+        },
+        "required": [
+          "code"
+        ]
+      },
       "properties": {
         "code": {
           "enum": [
@@ -19,7 +30,8 @@
             "inaccessible_output",
             "isolation_unavailable",
             "rds_requires_sandbox",
-            "unverified_extraction"
+            "unverified_extraction",
+            "not_computed_by_code"
           ],
           "title": "Code",
           "type": "string"
@@ -51,16 +63,54 @@
           "default": "declared",
           "enum": [
             "backend",
-            "declared"
+            "declared",
+            "assistant"
           ],
           "title": "Origin",
           "type": "string"
+        },
+        "accepted_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "set by the server: the person who accepted the assistant's suggestion",
+          "title": "Accepted By"
+        },
+        "accepted_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "set by the server",
+          "title": "Accepted At"
         }
       },
       "required": [
         "code",
         "detail"
       ],
+      "then": {
+        "properties": {
+          "target_ids": {
+            "minItems": 1
+          }
+        },
+        "required": [
+          "target_ids"
+        ]
+      },
       "title": "Blocker",
       "type": "object"
     },
@@ -142,8 +192,9 @@
               "enum": [
                 "unmodified_author_code",
                 "technical_adaptation",
-                "code_correction",
+                "approved_change",
                 "translated",
+                "translated_with_approved_change",
                 "reconstructed"
               ],
               "type": "string"
@@ -236,6 +287,47 @@
           "description": "% deviation from the printed value, whatever the status",
           "title": "Deviation"
         },
+        "derivation": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "derived_value claims: the arithmetic on the authors' output that gave the value",
+          "title": "Derivation"
+        },
+        "suggested_blocker": {
+          "anyOf": [
+            {
+              "enum": [
+                "no_author_code",
+                "unsupported_language",
+                "missing_runtime",
+                "missing_dependency",
+                "missing_input",
+                "private_data",
+                "license_restricted",
+                "entrypoint_failed",
+                "inaccessible_output",
+                "isolation_unavailable",
+                "rds_requires_sandbox",
+                "unverified_extraction",
+                "not_computed_by_code"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "unverifiable claims: the code of an assistant's suggested blocker that covers the claim and that no person has accepted; it changes nothing",
+          "title": "Suggested Blocker"
+        },
         "figure_attestation": {
           "anyOf": [
             {
@@ -323,8 +415,8 @@
       "description": "What the verdict was computed from. A verdict whose basis no longer matches the package is out of date.",
       "properties": {
         "policy": {
-          "const": "reprocrowd-verdict/1",
-          "default": "reprocrowd-verdict/1",
+          "const": "reprocrowd-verdict/2",
+          "default": "reprocrowd-verdict/2",
           "title": "Policy",
           "type": "string"
         },
@@ -428,8 +520,8 @@
       "type": "string"
     },
     "policy": {
-      "const": "reprocrowd-verdict/1",
-      "default": "reprocrowd-verdict/1",
+      "const": "reprocrowd-verdict/2",
+      "default": "reprocrowd-verdict/2",
       "title": "Policy",
       "type": "string"
     },
@@ -443,7 +535,9 @@
       "enum": [
         "reproduced_original",
         "reproduced_with_technical_adaptations",
-        "reproduced_with_code_corrections",
+        "reproduced_with_translation",
+        "reproduced_with_approved_changes",
+        "reproduced_with_translation_and_approved_changes",
         "partial_reproduction",
         "blocked",
         "failed_reproduction",
@@ -515,6 +609,14 @@
         "$ref": "#/$defs/Blocker"
       },
       "title": "Blockers",
+      "type": "array"
+    },
+    "suggested_blockers": {
+      "description": "the assistant's suggestions no person has accepted; they change no claim",
+      "items": {
+        "$ref": "#/$defs/Blocker"
+      },
+      "title": "Suggested Blockers",
       "type": "array"
     },
     "confined": {

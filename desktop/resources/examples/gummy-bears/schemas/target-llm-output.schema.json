@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://reprocrowd.example/schemas/target-llm-output.schema.json",
-  "title": "TargetLlmOutput (output of the target-extraction prompt)",
+  "title": "TargetLlmOutput (output of the target-extraction prompt; prompt format 1)",
   "$defs": {
     "TargetLlmItem": {
       "properties": {
@@ -89,6 +89,36 @@
           ],
           "default": null,
           "title": "Unit"
+        },
+        "external_id": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "leave null unless the document itself labels its results with ids",
+          "title": "External Id"
+        },
+        "options": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "categorical only: every answer the claim chooses among, the expected one verbatim among them",
+          "title": "Options"
         },
         "refs": {
           "description": "ids in brackets the result comes from",

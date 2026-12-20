@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from contextvars import copy_context
 from typing import Callable, Literal
 
 from pydantic import Field
@@ -136,7 +137,7 @@ def submit(pkg: Package, req: AutomationRequest) -> AutomationState:
         _passes[key] = p
         initial = state.model_copy(deep=True)
         try:
-            threading.Thread(target=p.drive, daemon=True, name=f"automation-{pkg.id}").start()
+            threading.Thread(target=copy_context().run, args=(p.drive,), daemon=True, name=f"automation-{pkg.id}").start()
         except Exception:
             _passes.pop(key)
             raise

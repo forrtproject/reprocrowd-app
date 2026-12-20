@@ -8,7 +8,7 @@ from typing import Literal
 from pydantic import ConfigDict, Field, StrictFloat, StrictInt, model_serializer, model_validator
 
 from ..numbers import reproduced_decimal
-from .common import Identifier, Model
+from .common import Identifier, Model, Producer
 from .curation import Ref, Target
 
 
@@ -17,13 +17,6 @@ class Paper(Model):
     title: str | None = None
     identifier: Identifier | None = None
     identifiers: dict[str, str] = Field(default_factory=dict)
-
-
-class Producer(Model):
-    """The tool that wrote a frozen file, apart from the file's own schema_version."""
-
-    name: Literal["ReproCrowd"] = "ReproCrowd"
-    version: str
 
 
 class ItemOrigin(Model):
