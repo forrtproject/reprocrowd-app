@@ -1151,7 +1151,7 @@ AUTOMATION_PAUSES = ("source_missing", "source_ambiguous", "inputs_missing", "ta
 
 @api.get("/packages/{pkg}/automation", tags=["automation"], response_model=automation.AutomationState | None, summary="The automated workflow's state",
          description="null if it never ran here. `status` running, paused (a person must act: see `problem`, with `place` and `hint`), completed "
-                     "(`outcome`: the report and, for original code, the verdict), failed, cancelled, or interrupted (the service stopped while it ran). "
+                     "(`outcome`: the report and, for original code, the verdict), failed, cancelled, or interrupted (its process stopped while it ran). "
                      "Example pause and failure codes: " + ", ".join(f"`{c}`" for c in AUTOMATION_PAUSES) +
                      ". A called step can report additional problem codes.")
 def get_automation(pkg: Pkg):
@@ -1172,7 +1172,8 @@ def post_automation(pkg: Pkg, body: automation.AutomationRequest):
 @api.post("/packages/{pkg}/automation:cancel", tags=["automation"], response_model=automation.AutomationState | None,
           summary="Cancel the automated workflow",
           description="Request cancellation of a running pass, including its current extraction call or job. If the pass has already stopped, "
-                      "returns its recorded state.")
+                      "returns its recorded state. A pass in another process can only be cancelled there (`automation_elsewhere`).",
+          responses=errors("automation_elsewhere"))
 def cancel_automation(pkg: Pkg):
     return automation.cancel(pkg)
 

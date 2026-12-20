@@ -68,6 +68,12 @@ def job_slot(root: Path) -> Path:
     return lock_dir() / f"{_package_name(root)}.job.lock"
 
 
+def automation_slot(root: Path) -> Path:
+    """Likewise, the lock file held by the process running an automated workflow in the package folder ``root``: also
+    between its jobs, when nobody holds the job slot."""
+    return lock_dir() / f"{_package_name(root)}.automation.lock"
+
+
 _held_here: set[str] = set()  # the paths of the Held locks this process has
 _held_guard = threading.Lock()  # a Held's mark changes with its OS lock; probes in this process take turns
 
