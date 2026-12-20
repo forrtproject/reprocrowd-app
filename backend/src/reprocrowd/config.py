@@ -230,10 +230,10 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
     if not path.exists():
         return Settings()
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
-    for where, names in ((raw, _SECTIONS), (raw.get("converters", {}), ("grobid", "docling"))):
+    for where, prefix, names in ((raw, "", _SECTIONS), (raw.get("converters", {}), "converters.", ("grobid", "docling"))):
         for name in names:
             if not isinstance(where.get(name, {}), dict):
-                raise ValueError(f"{name} must be a table ([{name}]), not {where[name]!r}")
+                raise ValueError(f"{prefix}{name} must be a table ([{prefix}{name}]), not {where[name]!r}")
     server, openalex, llm = raw.get("server", {}), raw.get("openalex", {}), raw.get("llm", {})
     data: dict = {**server}
     if "api_key" in openalex:
