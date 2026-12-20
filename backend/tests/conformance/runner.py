@@ -24,7 +24,7 @@ MODEL_ARGS = ["--model", "{model}", "--effort", "{effort}"]
 
 
 def run_conformance(profile_overrides: dict | None = None, protocols: tuple[str, ...] = PROTOCOLS) -> dict:
-    from reprocrowd.config import settings, AgentProfile, LlmProfile
+    from reprocrowd.config import file_settings, settings, AgentProfile, LlmProfile
     from reprocrowd.api.app import app
     overrides = profile_overrides or {}
     if any(set(value) - {"timeout_s", "model", "effort"} for value in overrides.values()) or set(overrides) - set(PROTOCOLS):
@@ -36,7 +36,7 @@ def run_conformance(profile_overrides: dict | None = None, protocols: tuple[str,
         config.write_text(f'[server]\nregistry = "{(root / "registry.json").as_posix()}"\n[openalex]\napi_key = ""\n')
         old_config = os.environ.get("REPROCROWD_CONFIG")
         os.environ["REPROCROWD_CONFIG"] = str(config)
-        settings.cache_clear()
+        file_settings.cache_clear()
         try:
             with TestClient(app) as client:
                 pkg = client.post("/v1/packages", json={"path": str(root / "package")}).json()["id"]
@@ -108,7 +108,7 @@ def run_conformance(profile_overrides: dict | None = None, protocols: tuple[str,
         finally:
             if old_config is None: os.environ.pop("REPROCROWD_CONFIG", None)
             else: os.environ["REPROCROWD_CONFIG"] = old_config
-            settings.cache_clear()
+            file_settings.cache_clear()
     return {"schema_version": "1", "fake_transports_only": True, "descendant_check": "POSIX" if os.name == "posix" else "skipped (requires POSIX)",
             "cases": results, "passed": all(row["passed"] for row in results)}
 

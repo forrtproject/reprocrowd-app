@@ -361,6 +361,11 @@ effort = "high"
 timeout_s = 1800
 ```
 
+The file is read once per process. Code using the backend as a library can give another `Settings` instead, for a block
+of code and the jobs it starts: `with config.using(load_settings(path)): …`. Several configurations can be in use at the
+same time, each in its own block or thread; a job keeps the one it was started with. Everything in the backend asks
+`config.settings()` when it needs a value, so nothing has to pass a configuration on.
+
 > **Implemented in:** `config.py`, `../../config.example.toml`.
 
 ## Code generation (jobs)

@@ -140,8 +140,8 @@ def check(token: str | None, repo: str | None = None) -> dict[str, Any]:
 
 
 FIND_CACHE_S = 60  # the public search API allows 10 requests a minute without a token
-_found: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
-_releases: dict[str, tuple[float, list[dict[str, Any]]]] = {}  # per repository, shared by the lookups of all papers
+_found: dict[tuple[str, str, str], tuple[float, list[dict[str, Any]]]] = {}
+_releases: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}  # per API and repository, shared by the lookups of all papers
 PUBLIC_TIMEOUT = 15
 
 
@@ -168,10 +168,10 @@ def find(doi: str, repo: str | None = None) -> list[dict[str, Any]]:
     releases, as the Action reads them, so an edited issue description can't add or hide any. Other people's
     reproductions of the paper are listed too: the DOI isn't a reproduction's identity."""
     repo, doi = repo or settings().github_pilots_repo, identifiers.doi(doi)
-    t = monotonic()
-    if (hit := _found.get((repo, doi))) and t - hit[0] < FIND_CACHE_S:
-        return hit[1]
     api = settings().github_api_url.rstrip("/")
+    t = monotonic()
+    if (hit := _found.get((api, repo, doi))) and t - hit[0] < FIND_CACHE_S:
+        return hit[1]
     q = {"q": f'repo:{repo} is:issue in:title,body "{doi}"', "sort": "created", "order": "desc", "per_page": 100}
     with _public_errors("/search/issues"):  # one page of 100, the most GitHub gives: each further page costs one of the 10 searches a minute
         r = _public(api).request("GET", "/search/issues", ok=(200, 422), params=q)
@@ -197,18 +197,18 @@ def find(doi: str, repo: str | None = None) -> list[dict[str, Any]]:
     for cache in (_found, _releases):
         for k in [k for k, (at, _) in cache.items() if t - at >= FIND_CACHE_S]:
             del cache[k]
-    _found[(repo, doi)] = (t, out)
+    _found[(api, repo, doi)] = (t, out)
     return out
 
 
 def _repo_releases(api: str, repo: str, t: float) -> list[dict[str, Any]]:
     """The pilots repository's releases (one request per 100 of them, of the 60 an hour GitHub allows without a token),
     read at most once a minute for all papers."""
-    if (hit := _releases.get(repo)) and t - hit[0] < FIND_CACHE_S:
+    if (hit := _releases.get((api, repo))) and t - hit[0] < FIND_CACHE_S:
         return hit[1]
     with _public_errors(f"/repos/{repo}/releases"):
         releases = list(_public(api).paged(f"/repos/{repo}/releases"))
-    _releases[repo] = (t, releases)
+    _releases[(api, repo)] = (t, releases)
     return releases
 
 

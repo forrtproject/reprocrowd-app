@@ -19,7 +19,7 @@ from typing import Any, Iterator, Mapping
 
 from . import childenv, deps, discovery, drivers, evidence, extractor, files, gitrepo, jobs, lint, original_code, repairs, sandbox
 from .compare import check_output
-from .config import config_path, settings
+from .config import private_folders, settings
 from .errors import conflict
 from .package import Package, atomic_write, dump_json, sha256_file
 from .run import RESULTS, _prepare_clean_env, interpreter_first, _preserve_user_libs, _RUNTIME_CACHE_NAMES, _RUNTIME_CACHE_DIRS, classify_failure, find_program, frozen_targets
@@ -617,7 +617,7 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool) -> Job:
             raise conflict("isolation_unavailable", cap.detail)
         if not all(_within(pkg.root, pkg.path(rel)) for rel in ("jobs", "outputs")):
             raise conflict("original_code_blocked", "The jobs and outputs directories must stay inside the package.")
-        read_deny = [pkg.root, config_path().resolve().parent, cfg.registry.expanduser().resolve().parent]
+        read_deny = [pkg.root, *private_folders()]
         use_git = gitrepo.available()
         jid = jobs.new_id(pkg)
         run_dir = pkg.path(f"jobs/{jid}")

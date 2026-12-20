@@ -58,14 +58,14 @@ def client(tmp_path, monkeypatch):
                   for name, mode, t in (("ok", "ok", 30), ("slow", "slow", 30), ("fail", "fail", 30), ("short", "slow", 1), ("probe", "probe", 30)))
     )
     monkeypatch.setenv("REPROCROWD_CONFIG", str(cfg))
-    from reprocrowd.config import settings
+    from reprocrowd.config import file_settings
 
-    settings.cache_clear()
+    file_settings.cache_clear()
     from reprocrowd.api.app import app
 
     with TestClient(app) as c:
         yield c
-    settings.cache_clear()
+    file_settings.cache_clear()
 
 
 @pytest.fixture
