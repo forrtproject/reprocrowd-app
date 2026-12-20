@@ -87,7 +87,8 @@ def test_scoped_actions_keep_only_citations_of_the_supplied_text(client, tmp_pat
     assert cited(a) == [["sec2.p1.s2"]]
     by_key = {r["item"]["key"]: r["errors"] for r in a["rejected"]}
     assert by_key["A2"] == [f"refs: 'sec2.p1.s1' is in ex-scenario-jats {OUTSIDE}"]
-    assert by_key["A3"] == ["depends_on: A9 are not keys of earlier actions"]
+    # Every problem is listed: those the text shows (recipes.extract) and those the package does (Curation).
+    assert by_key["A3"] == [f"refs: 'sec2.p1.s1' is in ex-scenario-jats {OUTSIDE}", "depends_on: A9 are not keys of earlier actions"]
 
     A = a["entries"][0]["base"]["id"]
     manual = {"kind": "analysis", "summary": "By hand", "refs": [{"extraction": "ex-scenario-jats", "id": "sec3.p1.s1"}]}
