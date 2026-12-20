@@ -1,0 +1,353 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/repair-patch.schema.json",
+  "title": "RepairPatchRecord (repairs/patch.json (archived with original-code packages: the approved repairs as a replayable patch))",
+  "$defs": {
+    "BundleLocator": {
+      "additionalProperties": false,
+      "description": "The source deposit recorded in original_code.json (``source_bundle``), without its licence or fingerprints.",
+      "properties": {
+        "source_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Url"
+        },
+        "repository": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Repository"
+        },
+        "record_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Record Id"
+        },
+        "commit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Commit"
+        },
+        "archive_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Archive Name"
+        },
+        "archive_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Archive Sha256"
+        }
+      },
+      "title": "BundleLocator",
+      "type": "object"
+    },
+    "ByteEdit": {
+      "additionalProperties": false,
+      "description": "Replace ``length`` bytes at ``offset`` of the original (0-based, in the original's bytes) with ``replacement``, written in\nthe file's encoding. Edits are in order and don't overlap. Each repaired hunk is diffed against the original, so no deleted text\nand no text a repair left in place is quoted.",
+      "properties": {
+        "offset": {
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "length": {
+          "minimum": 0,
+          "title": "Length",
+          "type": "integer"
+        },
+        "replacement": {
+          "title": "Replacement",
+          "type": "string"
+        },
+        "line": {
+          "description": "the line of the original the edit starts in (1-based; for readers)",
+          "minimum": 1,
+          "title": "Line",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "offset",
+        "length",
+        "replacement",
+        "line"
+      ],
+      "title": "ByteEdit",
+      "type": "object"
+    },
+    "OriginalLocator": {
+      "additionalProperties": false,
+      "description": "Where an original file can be obtained independently: the repository it was fetched from (``FetchedOrigin``).",
+      "properties": {
+        "repo": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Repo"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Id"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Url"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the file's path in that repository or deposit",
+          "title": "Path"
+        },
+        "commit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Commit"
+        }
+      },
+      "title": "OriginalLocator",
+      "type": "object"
+    },
+    "PatchedFile": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "description": "the original's path in the package (inputs/…)",
+          "title": "Path",
+          "type": "string"
+        },
+        "staged_path": {
+          "description": "where the repaired file was in the run's workspace",
+          "title": "Staged Path",
+          "type": "string"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OriginalLocator"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "where this file was fetched from, if it was"
+        },
+        "original_sha256": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Original Sha256",
+          "type": "string"
+        },
+        "original_bytes": {
+          "minimum": 0,
+          "title": "Original Bytes",
+          "type": "integer"
+        },
+        "result_sha256": {
+          "description": "the file as staged, with every approved patch applied",
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Result Sha256",
+          "type": "string"
+        },
+        "result_bytes": {
+          "minimum": 0,
+          "title": "Result Bytes",
+          "type": "integer"
+        },
+        "encoding": {
+          "enum": [
+            "utf-8",
+            "latin-1"
+          ],
+          "title": "Encoding",
+          "type": "string"
+        },
+        "patches": {
+          "description": "the patches of REPRODUCTION-NOTES.txt applied to this file",
+          "items": {
+            "type": "string"
+          },
+          "title": "Patches",
+          "type": "array"
+        },
+        "edits": {
+          "items": {
+            "$ref": "#/$defs/ByteEdit"
+          },
+          "minItems": 1,
+          "title": "Edits",
+          "type": "array"
+        }
+      },
+      "required": [
+        "path",
+        "staged_path",
+        "original_sha256",
+        "original_bytes",
+        "result_sha256",
+        "result_bytes",
+        "encoding",
+        "patches",
+        "edits"
+      ],
+      "title": "PatchedFile",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "repairs/patch.json (archived): every change made to the authors' files before they ran, as a patch any reader can apply\nto the originals with repairs/apply_patch.py, whether or not the originals are in the ZIP.",
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "policy": {
+      "const": "reprocrowd-repair-patch/1",
+      "default": "reprocrowd-repair-patch/1",
+      "title": "Policy",
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "patched",
+        "none"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "statement": {
+      "title": "Statement",
+      "type": "string"
+    },
+    "run": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "the run that executed these changes (its job id)",
+      "title": "Run"
+    },
+    "author_root": {
+      "description": "the package folder whose contents make up the run's workspace",
+      "title": "Author Root",
+      "type": "string"
+    },
+    "source_bundle": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BundleLocator"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "where the authors' deposit can be obtained, as recorded"
+    },
+    "instructions": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Instructions",
+      "type": "array"
+    },
+    "files": {
+      "items": {
+        "$ref": "#/$defs/PatchedFile"
+      },
+      "title": "Files",
+      "type": "array"
+    }
+  },
+  "required": [
+    "status",
+    "statement",
+    "author_root"
+  ],
+  "type": "object"
+}

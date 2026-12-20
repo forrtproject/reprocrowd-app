@@ -9,7 +9,7 @@ Two shapes:
 from __future__ import annotations
 
 import re
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, field_validator, model_validator
 
@@ -43,6 +43,9 @@ class DraftSentence(Model):
     boxes: list[Box] | None = None
 
 
+_SentenceInput = Annotated[str, Field(min_length=1)] | DraftSentence  # the JSON Schema states the shorthand too
+
+
 def _sentences(v):
     """Allow plain strings as shorthand for sentences without coordinates."""
     return [{"text": s} if isinstance(s, str) else s for s in v]
@@ -52,7 +55,8 @@ class DraftParagraph(Model):
     sentences: list[DraftSentence] = Field(min_length=1, description='sentences in order; a plain string is shorthand for {"text": ...}')
     boxes: list[Box] | None = None
 
-    _norm = field_validator("sentences", mode="before")(_sentences)
+    _norm = field_validator("sentences", mode="before",
+                            json_schema_input_type=Annotated[list[_SentenceInput], Field(min_length=1)])(_sentences)
 
 
 class DraftFigure(Model):
@@ -60,7 +64,7 @@ class DraftFigure(Model):
     caption: list[DraftSentence] = Field(default_factory=list)
     boxes: list[Box] | None = None
 
-    _norm = field_validator("caption", mode="before")(_sentences)
+    _norm = field_validator("caption", mode="before", json_schema_input_type=list[_SentenceInput])(_sentences)
 
 
 class DraftTable(DraftFigure):

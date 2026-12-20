@@ -1,8 +1,14 @@
 """Export package schemas and generate backend documentation on demand.
 
-    reprocrowd-schemas export [BACKEND_ROOT]     write schemas/*.schema.json
-    reprocrowd-schemas check  [BACKEND_ROOT]     exit 1 if the JSON Schemas are out of date
+    reprocrowd-schemas export [BACKEND_ROOT]     write schemas/*.schema.json, and a frozen copy for each new version
+    reprocrowd-schemas check  [BACKEND_ROOT]     exit 1 if the JSON Schemas are out of date or changed without a version bump
     reprocrowd-schemas docs   [BACKEND_ROOT]     write docs/schemas.md and docs/openapi.json
+
+Versions follow shape changes (issue #245): schemas/frozen/<name>/<version>.schema.json holds each schema as it was when its
+version was first exported. A schema that differs from the frozen copy of its version in substance (anything but the $schema
+and $id metadata, the title, description and examples annotations, the names of shared definitions and the order of required
+fields) needs a version bump: the model's schema_version (datapackage.json: reprocrowd.version), or a prompt format's version
+in SCHEMAS. Frozen copies are never changed or removed; CI checks that too.
 """
 from __future__ import annotations
 
@@ -91,6 +97,80 @@ def schema_outputs(root: Path) -> dict[Path, str]:
     return {root / "schemas" / f"{name}.schema.json": json_schema_text(name) for name in SCHEMAS}
 
 
+FROZEN = Path("schemas") / "frozen"
+_NOT_SUBSTANCE = {"title", "description", "examples"}
+_NAME_MAPS = {"properties", "patternProperties", "dependentSchemas"}  # keys are field names, values schemas
+_DATA = {"const", "default", "enum"}  # values are data, kept as they are
+
+
+def frozen_path(root: Path, name: str) -> Path:
+    return root / FROZEN / name / f"{SCHEMAS[name].version}.schema.json"
+
+
+def substance(schema: dict[str, Any]) -> Any:
+    """What a schema accepts and means: without $schema, $id, titles, descriptions and examples, with shared definitions inlined (so
+    renaming a model changes nothing) and required fields in a fixed order. A definition that refers to itself keeps a
+    reference, by its position in the inlining rather than its name."""
+    defs = schema.get("$defs", {})
+
+    def walk(node: Any, stack: tuple[str, ...]) -> Any:
+        if isinstance(node, list):
+            return [walk(x, stack) for x in node]
+        if not isinstance(node, dict):
+            return node
+        ref = node.get("$ref")
+        if isinstance(ref, str) and ref.startswith("#/$defs/"):
+            name = ref.removeprefix("#/$defs/")
+            if name in stack:
+                return {"$recursive": stack.index(name), **walk({k: v for k, v in node.items() if k != "$ref"}, stack)}
+            inlined = walk(defs[name], stack + (name,))
+            rest = walk({k: v for k, v in node.items() if k != "$ref"}, stack)
+            return {**inlined, **rest} if rest else inlined
+        out: dict[str, Any] = {}
+        for k, v in node.items():
+            if k in _NOT_SUBSTANCE or k in ("$defs", "$schema", "$id"):
+                continue
+            if k in _NAME_MAPS and isinstance(v, dict):
+                out[k] = {field: walk(sub, stack) for field, sub in v.items()}
+            elif k == "discriminator" and isinstance(v, dict) and isinstance(v.get("mapping"), dict):
+                out[k] = {**v, "mapping": {tag: walk({"$ref": r}, stack) for tag, r in v["mapping"].items()}}
+            elif k in _DATA:
+                out[k] = v
+            elif k == "required" and isinstance(v, list):
+                out[k] = sorted(v)
+            else:
+                out[k] = walk(v, stack)
+        return out
+
+    return walk(schema, ())
+
+
+def _canonical(schema: dict[str, Any]) -> str:
+    """The substance as JSON text, so values Python counts as equal but JSON doesn't (true and 1, 1 and 1.0) stay apart."""
+    return json.dumps(substance(schema), sort_keys=True, ensure_ascii=False)
+
+
+def version_problems(root: Path, *, write: bool) -> list[str]:
+    """Schemas whose shape changed without a version bump, or (when not writing) whose version has no frozen copy yet.
+    Writing adds the frozen copy of a new version; it never changes an existing one."""
+    problems = []
+    for name, entry in SCHEMAS.items():
+        path, text = frozen_path(root, name), json_schema_text(name)
+        if not path.exists():
+            if write:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            else:
+                problems.append(f"{name} {entry.version}: no frozen copy yet; run export")
+            continue
+        if _canonical(json.loads(path.read_text(encoding="utf-8"))) != _canonical(json.loads(text)):
+            where = ("its version in SCHEMAS" if entry.kind == "prompt" else "reprocrowd.version (PackageMeta)" if name == "datapackage"
+                     else "the model's schema_version")
+            problems.append(f"{name} {entry.version}: the shape changed without a version bump; bump {where} "
+                            f"(frozen copy: {path.relative_to(root).as_posix()})")
+    return problems
+
+
 def documentation_outputs(root: Path) -> dict[Path, str]:
     from ..api.app import app  # the HTTP API description, also served live at /openapi.json
 
@@ -122,12 +202,14 @@ def main(argv: list[str] | None = None) -> int:
             if cmd != "check":
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text, encoding="utf-8")
+    problems = [] if cmd == "docs" else version_problems(root, write=cmd == "export")
     if cmd == "check" and stale:
         print("out of date:", *map(str, stale), sep="\n  ")
-        return 1
+    if problems:
+        print("versions:", *problems, sep="\n  ", file=sys.stderr)
     if cmd != "check":
         print(f"wrote {len(stale)} file(s)")
-    return 0
+    return 1 if problems or (cmd == "check" and stale) else 0
 
 
 if __name__ == "__main__":
