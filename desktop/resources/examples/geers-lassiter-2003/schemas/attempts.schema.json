@@ -1,0 +1,666 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/attempts.schema.json",
+  "title": "AttemptsFile (attempts.json (Track B: the blinded first attempt and informed revisions))",
+  "$defs": {
+    "AgentJob": {
+      "additionalProperties": false,
+      "properties": {
+        "job": {
+          "title": "Job",
+          "type": "string"
+        },
+        "started_at": {
+          "format": "date-time",
+          "title": "Started At",
+          "type": "string"
+        },
+        "allow_exec": {
+          "title": "Allow Exec",
+          "type": "boolean"
+        },
+        "blinding": {
+          "$ref": "#/$defs/Blinding"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the job's final status, once it has ended",
+          "title": "Status"
+        },
+        "scripts_after": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "hashes of the analysis code when the job ended",
+          "title": "Scripts After",
+          "type": "object"
+        }
+      },
+      "required": [
+        "job",
+        "started_at",
+        "allow_exec",
+        "blinding"
+      ],
+      "title": "AgentJob",
+      "type": "object"
+    },
+    "Attempt": {
+      "additionalProperties": false,
+      "properties": {
+        "number": {
+          "minimum": 1,
+          "title": "Number",
+          "type": "integer"
+        },
+        "kind": {
+          "enum": [
+            "first",
+            "revision"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "opened_at": {
+          "format": "date-time",
+          "title": "Opened At",
+          "type": "string"
+        },
+        "frozen": {
+          "default": false,
+          "description": "first attempt: frozen when the comparison was revealed; revision: a later attempt exists",
+          "title": "Frozen",
+          "type": "boolean"
+        },
+        "frozen_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Frozen At"
+        },
+        "blinding_status": {
+          "description": "first attempt: the worst of its agent jobs; revisions are informed (not_blinded)",
+          "enum": [
+            "blinded",
+            "partial",
+            "unverified",
+            "not_blinded",
+            "not_recorded"
+          ],
+          "title": "Blinding Status",
+          "type": "string"
+        },
+        "rationale": {
+          "anyOf": [
+            {
+              "maxLength": 8000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "why this revision was made; null: none recorded",
+          "title": "Rationale"
+        },
+        "changes": {
+          "items": {
+            "$ref": "#/$defs/RevisionChange"
+          },
+          "title": "Changes",
+          "type": "array"
+        },
+        "rationale_recorded_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rationale Recorded At"
+        },
+        "agent_jobs": {
+          "items": {
+            "$ref": "#/$defs/AgentJob"
+          },
+          "title": "Agent Jobs",
+          "type": "array"
+        },
+        "runs": {
+          "items": {
+            "$ref": "#/$defs/AttemptRun"
+          },
+          "title": "Runs",
+          "type": "array"
+        },
+        "edited_outside_agent": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "first attempt: the analysis code that was frozen is not the code any of its agent jobs left (a person edited it)",
+          "title": "Edited Outside Agent"
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AttemptOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "number",
+        "kind",
+        "opened_at",
+        "blinding_status"
+      ],
+      "title": "Attempt",
+      "type": "object"
+    },
+    "AttemptOutcome": {
+      "additionalProperties": false,
+      "properties": {
+        "recorded_at": {
+          "format": "date-time",
+          "title": "Recorded At",
+          "type": "string"
+        },
+        "reason": {
+          "enum": [
+            "comparison_revealed",
+            "report",
+            "revision_opened",
+            "run"
+          ],
+          "title": "Reason",
+          "type": "string"
+        },
+        "run_status": {
+          "enum": [
+            "succeeded",
+            "run_failed",
+            "outputs_invalid",
+            "no_run"
+          ],
+          "title": "Run Status",
+          "type": "string"
+        },
+        "run_job": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Run Job"
+        },
+        "snapshot": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "launch snapshot of the run the outcome comes from",
+          "title": "Snapshot",
+          "type": "object"
+        },
+        "targets": {
+          "description": "ids of the frozen targets: the denominator",
+          "items": {
+            "type": "string"
+          },
+          "title": "Targets",
+          "type": "array"
+        },
+        "results_schema_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Results Schema Sha256"
+        },
+        "results_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Results Sha256"
+        },
+        "statuses": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "comparison status per target (reprocrowd-compare policy, rounding as reported, default tolerance); empty without results",
+          "title": "Statuses",
+          "type": "object"
+        },
+        "matched": {
+          "default": 0,
+          "title": "Matched",
+          "type": "integer"
+        },
+        "within": {
+          "default": 0,
+          "title": "Within",
+          "type": "integer"
+        },
+        "total": {
+          "description": "targets other than figures",
+          "title": "Total",
+          "type": "integer"
+        },
+        "script_diff": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "unified diff of the analysis code from the previous attempt, generated source-text comments left out",
+          "title": "Script Diff"
+        },
+        "script_diff_truncated": {
+          "default": false,
+          "title": "Script Diff Truncated",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "recorded_at",
+        "reason",
+        "run_status",
+        "targets",
+        "total"
+      ],
+      "title": "AttemptOutcome",
+      "type": "object"
+    },
+    "AttemptRun": {
+      "additionalProperties": false,
+      "properties": {
+        "job": {
+          "title": "Job",
+          "type": "string"
+        },
+        "status": {
+          "description": "succeeded, run_failed (the job didn't succeed) or outputs_invalid (outputs/results.json has errors)",
+          "enum": [
+            "succeeded",
+            "run_failed",
+            "outputs_invalid",
+            "no_run"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "runs": {
+          "description": "1, or 2 for a determinism check",
+          "enum": [
+            1,
+            2
+          ],
+          "title": "Runs",
+          "type": "integer"
+        },
+        "snapshot_sha256": {
+          "description": "hash of the run's launch snapshot (code, used inputs, plan, targets)",
+          "title": "Snapshot Sha256",
+          "type": "string"
+        },
+        "results_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Results Sha256"
+        },
+        "repeat": {
+          "default": false,
+          "description": "the same snapshot as an earlier run of this attempt",
+          "title": "Repeat",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "job",
+        "status",
+        "runs",
+        "snapshot_sha256"
+      ],
+      "title": "AttemptRun",
+      "type": "object"
+    },
+    "Blinding": {
+      "additionalProperties": false,
+      "description": "What a coding agent was kept from seeing, and how that was checked (policy reprocrowd-blinding/1).",
+      "properties": {
+        "policy": {
+          "const": "reprocrowd-blinding/1",
+          "default": "reprocrowd-blinding/1",
+          "title": "Policy",
+          "type": "string"
+        },
+        "status": {
+          "description": "blinded: the OS file mask hid the expected values and no withheld value was found in what the agent could read; partial: the mask held, but a withheld value (or a short one left in the text) was found; unverified: no OS file mask, so the agent could open files that hold the expected values; not_blinded: the person started the job without blinding; not_recorded: made before blinding was recorded",
+          "enum": [
+            "blinded",
+            "partial",
+            "unverified",
+            "not_blinded",
+            "not_recorded"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "summary": {
+          "description": "the status in plain words",
+          "title": "Summary",
+          "type": "string"
+        },
+        "file_mask": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "code_context of the job: macos_sandbox_exec, linux_bwrap, staged (a copy outside the project, no OS mask) or data_only (older records)",
+          "title": "File Mask"
+        },
+        "withheld_files": {
+          "description": "package paths the OS mask hid from the agent, or (file_mask staged) left out of its staged copy, where they stayed readable elsewhere on the computer",
+          "items": {
+            "type": "string"
+          },
+          "title": "Withheld Files",
+          "type": "array"
+        },
+        "withheld_fields": {
+          "description": "target fields left out of the targets the agent got",
+          "items": {
+            "type": "string"
+          },
+          "title": "Withheld Fields",
+          "type": "array"
+        },
+        "withheld_sections": {
+          "description": "sections of the article left out because they report results",
+          "items": {
+            "type": "string"
+          },
+          "title": "Withheld Sections",
+          "type": "array"
+        },
+        "withheld_passages": {
+          "description": "passages (extraction#id) that report a target, left out",
+          "items": {
+            "type": "string"
+          },
+          "title": "Withheld Passages",
+          "type": "array"
+        },
+        "redacted_values": {
+          "description": "printed values replaced by [withheld] in the text the agent got",
+          "items": {
+            "type": "string"
+          },
+          "title": "Redacted Values",
+          "type": "array"
+        },
+        "short_values_visible": {
+          "description": "values too common to replace (fewer than three significant digits, bounds), found in the text the agent got outside withheld passages",
+          "items": {
+            "type": "string"
+          },
+          "title": "Short Values Visible",
+          "type": "array"
+        },
+        "provided": {
+          "description": "the blinded files written for the agent",
+          "items": {
+            "$ref": "#/$defs/FileDigest"
+          },
+          "title": "Provided",
+          "type": "array"
+        },
+        "scanned": {
+          "description": "what was searched for withheld values: \"prompt\" and every readable text file",
+          "items": {
+            "$ref": "#/$defs/FileDigest"
+          },
+          "title": "Scanned",
+          "type": "array"
+        },
+        "not_scanned": {
+          "description": "readable paths not searched (study inputs, the agent's outputs, binary files)",
+          "items": {
+            "type": "string"
+          },
+          "title": "Not Scanned",
+          "type": "array"
+        },
+        "leaks": {
+          "items": {
+            "$ref": "#/$defs/Leak"
+          },
+          "title": "Leaks",
+          "type": "array"
+        },
+        "planner_saw_results": {
+          "default": false,
+          "description": "true if a model extracted the analysis plan from the whole article, results included; its plan text reached the agent only after redaction and the search",
+          "title": "Planner Saw Results",
+          "type": "boolean"
+        },
+        "limits": {
+          "description": "what this blinding does not cover",
+          "items": {
+            "type": "string"
+          },
+          "title": "Limits",
+          "type": "array"
+        }
+      },
+      "required": [
+        "status",
+        "summary"
+      ],
+      "title": "Blinding",
+      "type": "object"
+    },
+    "FileDigest": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "title": "FileDigest",
+      "type": "object"
+    },
+    "Leak": {
+      "additionalProperties": false,
+      "properties": {
+        "where": {
+          "description": "\"prompt\" or the package path of a file the agent could read",
+          "title": "Where",
+          "type": "string"
+        },
+        "target": {
+          "description": "the target whose withheld value was found",
+          "title": "Target",
+          "type": "string"
+        },
+        "value": {
+          "description": "the value as printed in the paper",
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "where",
+        "target",
+        "value"
+      ],
+      "title": "Leak",
+      "type": "object"
+    },
+    "Ref": {
+      "additionalProperties": false,
+      "description": "Points at one sentence, figure or table of an extraction.",
+      "properties": {
+        "extraction": {
+          "description": "resource name of the extraction, e.g. ex-grobid",
+          "title": "Extraction",
+          "type": "string"
+        },
+        "id": {
+          "description": "sentence (sec3.p2.s1, fig1.s1), figure (fig1) or table (tab1) id in that extraction",
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "extraction",
+        "id"
+      ],
+      "title": "Ref",
+      "type": "object"
+    },
+    "RevisionChange": {
+      "additionalProperties": false,
+      "properties": {
+        "basis": {
+          "description": "ambiguity: the paper leaves the choice open (cite the passage); departure: the revision departs from a method the paper states explicitly; correction: fixes a coding error without changing how the paper is read",
+          "enum": [
+            "ambiguity",
+            "departure",
+            "correction"
+          ],
+          "title": "Basis",
+          "type": "string"
+        },
+        "targets": {
+          "description": "targets the change is meant to affect",
+          "items": {
+            "type": "string"
+          },
+          "title": "Targets",
+          "type": "array"
+        },
+        "note": {
+          "maxLength": 4000,
+          "minLength": 1,
+          "title": "Note",
+          "type": "string"
+        },
+        "refs": {
+          "description": "passages of the article that support (or state) the reading",
+          "items": {
+            "$ref": "#/$defs/Ref"
+          },
+          "title": "Refs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "basis",
+        "note"
+      ],
+      "title": "RevisionChange",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "policy": {
+      "const": "reprocrowd-attempts/1",
+      "default": "reprocrowd-attempts/1",
+      "title": "Policy",
+      "type": "string"
+    },
+    "recorded_from_start": {
+      "description": "false: the package had code generation or runs before attempts were recorded",
+      "title": "Recorded From Start",
+      "type": "boolean"
+    },
+    "attempts": {
+      "items": {
+        "$ref": "#/$defs/Attempt"
+      },
+      "title": "Attempts",
+      "type": "array"
+    }
+  },
+  "required": [
+    "recorded_from_start"
+  ],
+  "type": "object"
+}

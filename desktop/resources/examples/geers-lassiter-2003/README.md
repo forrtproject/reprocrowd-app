@@ -4,6 +4,8 @@ This Track B example recreates 44 numerical results from Röseler and colleagues
 
 Run `Rscript analysis.R` from this folder with R, effectsize and jsonlite installed. We tested R 4.6.1 and effectsize 1.0.3. Results are in `outputs/results.json`. The report compares all 44 at printed precision. The identifiers retain their original numbers so that the selection is traceable.
 
+The recorded run is an informed revision. The first version of `analysis.R` read the target names from `analysis_plan.json`, which the app hides from every analysis run, so it could not be run again. The script now lists them itself. No analysis decision changed and the estimates are the same. The comparison with the paper had already been shown, so the report counts this run as a revision and the first attempt as not recorded.
+
 ## Findings
 
 26 estimates matched at printed precision. The interaction remained small, F(2, 246) = 0.913, p = .403. The comparison of the two studies was sensitive to how the effect sizes were derived. Under the assumptions below, Q(1) = 1.305, p = .253.
