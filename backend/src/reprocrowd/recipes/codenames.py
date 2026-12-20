@@ -7,15 +7,20 @@ from __future__ import annotations
 import secrets
 from importlib import resources
 
-ADJECTIVES = """amber ashen autumn brisk cloudy coastal copper cobalt dappled distant dusky foggy frosty hazel hidden humming
-indigo inland ivory linen lunar misty mossy nimble ochre quiet rustic sandy silent silver velvet windy""".split()
-NOUNS = """acorn badger beacon birch canyon cedar comet cove delta ember falcon fern fjord glacier harbor heron
-island juniper lagoon lantern maple meadow otter pebble plover quartz raven reef sparrow thicket tundra willow""".split()
+QUALITIES = """alpine autumn breezy brisk cloudy coastal dappled dewy distant drifting drowsy dusky dusty earthen evening foggy
+frosty gentle hidden humming hushed inland leafy lunar midnight misty morning mossy nimble northern polar quiet rainy roaming
+rolling rustic salty sandy silent snowy southern starry stormy sunlit tidal wandering windy winter wooded""".split()
+COLOURS = """amber ashen cerulean cinnamon clay cobalt copper coral crimson denim emerald flannel ginger granite hazel indigo ivory
+jade lavender lilac linen marble ochre olive porcelain russet saffron scarlet silver slate teal velvet""".split()  # and materials
+NOUNS = """acorn alder aspen badger beacon birch bison brook cabin canyon cavern cedar clover comet compass cove cricket curlew
+delta dune ember falcon fern finch fjord geyser glacier grove harbor hare heath heron island juniper kestrel kettle lagoon
+lantern lichen lynx maple marmot marten meadow moth orchard osprey otter pebble pine plover poppy prairie puffin quartz raven
+reef sparrow spruce thicket thistle tundra walrus willow""".split()
 
 
 def new_codename(taken: set[str]) -> str:
-    """A random adjective-noun pair that no recipe, current or retired, has used."""
-    free = [n for a in ADJECTIVES for b in NOUNS if (n := f"{a}-{b}") not in taken]
+    """A random quality-colour-noun name, e.g. ``misty-copper-heron``, that no recipe, current or retired, has used."""
+    free = [n for q in QUALITIES for c in COLOURS for b in NOUNS if (n := f"{q}-{c}-{b}") not in taken]
     return secrets.choice(free)
 
 
