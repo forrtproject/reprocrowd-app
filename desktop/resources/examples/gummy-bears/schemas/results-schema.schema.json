@@ -166,22 +166,17 @@
           "description": "the call's task (targets, actions)",
           "title": "Task"
         },
-        "template": {
+        "recipe": {
           "anyOf": [
             {
-              "enum": [
-                "default",
-                "custom"
-              ],
-              "type": "string"
+              "$ref": "#/$defs/RecipeUse"
             },
             {
               "type": "null"
             }
           ],
           "default": null,
-          "description": "the built-in prompt template or a caller-supplied one",
-          "title": "Template"
+          "description": "how the model was asked"
         },
         "profile": {
           "anyOf": [
@@ -397,6 +392,36 @@
       "title": "Producer",
       "type": "object"
     },
+    "RecipeUse": {
+      "additionalProperties": false,
+      "description": "How a model was asked for targets or actions (recipes/).",
+      "properties": {
+        "name": {
+          "description": "the recipe, e.g. targets/linen-lantern",
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "digest": {
+          "description": "hash of the prompt, the answer format and the adapter that were used; with a custom prompt not the recipe's published one",
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Digest",
+          "type": "string"
+        },
+        "custom_prompt": {
+          "default": false,
+          "description": "a caller-supplied prompt took the place of the recipe's own; its answer format and adapter were used",
+          "title": "Custom Prompt",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "digest"
+      ],
+      "title": "RecipeUse",
+      "type": "object"
+    },
     "Ref": {
       "additionalProperties": false,
       "description": "Points at one sentence, figure or table of an extraction.",
@@ -430,6 +455,9 @@
             "type": "null"
           },
           "decimals": {
+            "type": "null"
+          },
+          "role": {
             "type": "null"
           }
         }
@@ -606,6 +634,34 @@
           "description": "categorical only: every answer the claim chooses among (2–8 short, mutually exclusive strings), the paper's own (expected) among them. Track A's assistant sees them, sorted, instead of the answer, and labels its findings with them",
           "title": "Options"
         },
+        "bundle": {
+          "anyOf": [
+            {
+              "pattern": "^B\\d{3,}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the bundle it belongs to; null: it stands on its own",
+          "title": "Bundle"
+        },
+        "role": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "numbers in a bundle only: what the number is in the finding, e.g. point, interval_lower, interval_upper, se, sd, statistic, df, p_value (free text: no fixed list yet)",
+          "title": "Role"
+        },
         "id": {
           "pattern": "^T\\d{3,}$",
           "title": "Id",
@@ -618,6 +674,106 @@
         "id"
       ],
       "title": "Target",
+      "type": "object"
+    },
+    "TargetBundle": {
+      "additionalProperties": false,
+      "description": "A finding that several targets report parts of, such as an estimate with its interval and test. Bundles can be nested: a\ncomparison above its group summaries, a model above its coefficients. ``kind`` and ``measure`` are free text: there is no\nfixed list yet.",
+      "properties": {
+        "id": {
+          "pattern": "^B\\d{3,}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "pattern": "^B\\d{3,}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the enclosing bundle; null at the top level",
+          "title": "Parent"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the kind of finding, e.g. descriptive, comparison, association, model, coefficient",
+          "title": "Kind"
+        },
+        "description": {
+          "description": "what is estimated or tested",
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "measure": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "what the estimate is, e.g. mean, mean difference, odds ratio, regression coefficient",
+          "title": "Measure"
+        },
+        "method": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the test or estimator, if the paper states it",
+          "title": "Method"
+        },
+        "refs": {
+          "items": {
+            "$ref": "#/$defs/Ref"
+          },
+          "title": "Refs",
+          "type": "array"
+        },
+        "run": {
+          "anyOf": [
+            {
+              "pattern": "^run\\d+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the LLM run that created it, which may have been deleted since; null: made by hand",
+          "title": "Run"
+        }
+      },
+      "required": [
+        "id",
+        "description"
+      ],
+      "title": "TargetBundle",
       "type": "object"
     },
     "TargetSelection": {
@@ -674,8 +830,8 @@
   "description": "results_schema.json: the enabled targets at the time the master script was created. The list is called\n\"results\", as in the package database's format.",
   "properties": {
     "schema_version": {
-      "const": "1.0",
-      "default": "1.0",
+      "const": "1.1",
+      "default": "1.1",
       "title": "Schema Version",
       "type": "string"
     },
@@ -688,6 +844,14 @@
         "$ref": "#/$defs/Target"
       },
       "title": "Results",
+      "type": "array"
+    },
+    "bundles": {
+      "description": "the findings the targets belong to, and the bundles that enclose those",
+      "items": {
+        "$ref": "#/$defs/TargetBundle"
+      },
+      "title": "Bundles",
       "type": "array"
     },
     "target_set_sha256": {

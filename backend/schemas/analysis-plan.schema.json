@@ -74,22 +74,17 @@
           "description": "the call's task (targets, actions)",
           "title": "Task"
         },
-        "template": {
+        "recipe": {
           "anyOf": [
             {
-              "enum": [
-                "default",
-                "custom"
-              ],
-              "type": "string"
+              "$ref": "#/$defs/RecipeUse"
             },
             {
               "type": "null"
             }
           ],
           "default": null,
-          "description": "the built-in prompt template or a caller-supplied one",
-          "title": "Template"
+          "description": "how the model was asked"
         },
         "profile": {
           "anyOf": [
@@ -233,6 +228,36 @@
       "title": "Producer",
       "type": "object"
     },
+    "RecipeUse": {
+      "additionalProperties": false,
+      "description": "How a model was asked for targets or actions (recipes/).",
+      "properties": {
+        "name": {
+          "description": "the recipe, e.g. targets/linen-lantern",
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "digest": {
+          "description": "hash of the prompt, the answer format and the adapter that were used; with a custom prompt not the recipe's published one",
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Digest",
+          "type": "string"
+        },
+        "custom_prompt": {
+          "default": false,
+          "description": "a caller-supplied prompt took the place of the recipe's own; its answer format and adapter were used",
+          "title": "Custom Prompt",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "digest"
+      ],
+      "title": "RecipeUse",
+      "type": "object"
+    },
     "Ref": {
       "additionalProperties": false,
       "description": "Points at one sentence, figure or table of an extraction.",
@@ -260,8 +285,8 @@
   "description": "analysis_plan.json: load steps (one per used data input), the enabled actions, the results step.",
   "properties": {
     "schema_version": {
-      "const": "1.0",
-      "default": "1.0",
+      "const": "1.1",
+      "default": "1.1",
       "title": "Schema Version",
       "type": "string"
     },

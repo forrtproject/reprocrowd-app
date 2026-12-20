@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from reprocrowd import recipes
 from reprocrowd.curation import Curation
 from reprocrowd.schemas.common import LlmCall
 from reprocrowd.schemas.curation import LlmEntry, LlmRun, Target
@@ -171,7 +172,7 @@ def _left_out_llm_target(pkg, tid: str, reason: str | None) -> None:
     cur = Curation(pkg, "targets")
     with pkg.locked():
         f = cur.load()
-        call = LlmCall(id="targets-x", task="targets", profile="ok", argv=["fake"], model="fake-1", effort="low", template="default",
+        call = LlmCall(id="targets-x", task="targets", profile="ok", argv=["fake"], model="fake-1", effort="low", recipe=recipes.default("targets").use(),
                        prompt="(not kept)", output="{}", started_at=datetime.now(timezone.utc), duration_ms=1)
         t = Target.model_validate(target("9.9", description="a secondary estimate") | {"id": tid})
         f.llm_runs.append(LlmRun[Target](id="run1", request={"extraction": "ex-gone", "scope": {"sections": [], "items": []}}, call=call,

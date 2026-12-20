@@ -13,7 +13,7 @@ from unittest.mock import Mock, call
 import pytest
 from fastapi.testclient import TestClient
 
-from reprocrowd import automation, jobs, llm
+from reprocrowd import automation, jobs, llm, recipes
 from reprocrowd.errors import conflict
 from test_original_code_e2e import cell, py, writes
 from test_original_code_stage1 import add_inputs, spec, target
@@ -324,7 +324,7 @@ def test_windows_cancellation_terminates_tree_and_keeps_partial_output(client, t
     cancel.set()
 
     with pytest.raises(ApiError) as error:
-        llm.run(pkg, "targets", "fixture prompt", profile_name=None, template="default", instructions="", cancel=cancel)
+        llm.run(pkg, "targets", "fixture prompt", profile_name=None, recipe=recipes.default("targets").use(), instructions="", cancel=cancel)
     assert error.value.code == "llm_call_cancelled"
     spawn.assert_called_once()
     assert waits[0][:2] == (proc, "fixture prompt")

@@ -232,7 +232,7 @@ def test_script_step_writes_results_schema_with_its_selection(client, pkg):
 
     root = package_with_targets(client, pkg)
     frozen = json.loads((root / "results_schema.json").read_text())
-    assert set(frozen) == {"schema_version", "paper", "results", "selection", "producer", "origins"}
+    assert set(frozen) == {"schema_version", "paper", "results", "bundles", "selection", "producer", "origins"}
     assert frozen["selection"]["selected"] == frozen["selection"]["by_hand"] == ["T001", "T002", "T003", "T004"]
 
 

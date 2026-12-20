@@ -1,0 +1,333 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/analysis-plan.schema.json",
+  "title": "AnalysisPlan (analysis_plan.json)",
+  "$defs": {
+    "ItemOrigin": {
+      "additionalProperties": false,
+      "description": "Where a frozen target or plan step came from, recorded when it was frozen. Names the model call that produced a model's\nitem, never its prompt, instructions or answer, which stay in the working package.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "source": {
+          "description": "manual: added by hand or imported; model: as a model extracted it; model_edited: a model's item a person changed; unknown: not found when frozen",
+          "enum": [
+            "manual",
+            "model",
+            "model_edited",
+            "unknown"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "run": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the LLM run that extracted it",
+          "title": "Run"
+        },
+        "extraction": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the extraction the run read",
+          "title": "Extraction"
+        },
+        "llm_call": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "id of the recorded LLM call",
+          "title": "Llm Call"
+        },
+        "task": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the call's task (targets, actions)",
+          "title": "Task"
+        },
+        "recipe": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RecipeUse"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "how the model was asked"
+        },
+        "profile": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "name of the LLM profile",
+          "title": "Profile"
+        },
+        "model_requested": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the model asked for; null: the CLI's default",
+          "title": "Model Requested"
+        },
+        "model_reported": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the model the CLI reported it ran, if known",
+          "title": "Model Reported"
+        }
+      },
+      "required": [
+        "id",
+        "source"
+      ],
+      "title": "ItemOrigin",
+      "type": "object"
+    },
+    "PlanStep": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "L01… load steps, A… actions, OUT the results step",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "load",
+            "transform",
+            "analysis",
+            "results"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        },
+        "refs": {
+          "items": {
+            "$ref": "#/$defs/Ref"
+          },
+          "title": "Refs",
+          "type": "array"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the action's note: anything beyond the referenced text, or where an unreferenced action comes from",
+          "title": "Note"
+        },
+        "inputs": {
+          "description": "package-relative paths of input files",
+          "items": {
+            "type": "string"
+          },
+          "title": "Inputs",
+          "type": "array"
+        },
+        "depends_on": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Depends On",
+          "type": "array"
+        },
+        "produces": {
+          "description": "target ids",
+          "items": {
+            "type": "string"
+          },
+          "title": "Produces",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "summary"
+      ],
+      "title": "PlanStep",
+      "type": "object"
+    },
+    "Producer": {
+      "additionalProperties": false,
+      "description": "The tool that wrote a file, apart from the file's own schema_version.",
+      "properties": {
+        "name": {
+          "const": "ReproCrowd",
+          "default": "ReproCrowd",
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "title": "Producer",
+      "type": "object"
+    },
+    "RecipeUse": {
+      "additionalProperties": false,
+      "description": "How a model was asked for targets or actions (recipes/).",
+      "properties": {
+        "name": {
+          "description": "the recipe, e.g. targets/linen-lantern",
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "digest": {
+          "description": "hash of the prompt, the answer format and the adapter that were used; with a custom prompt not the recipe's published one",
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Digest",
+          "type": "string"
+        },
+        "custom_prompt": {
+          "default": false,
+          "description": "a caller-supplied prompt took the place of the recipe's own; its answer format and adapter were used",
+          "title": "Custom Prompt",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "digest"
+      ],
+      "title": "RecipeUse",
+      "type": "object"
+    },
+    "Ref": {
+      "additionalProperties": false,
+      "description": "Points at one sentence, figure or table of an extraction.",
+      "properties": {
+        "extraction": {
+          "description": "resource name of the extraction, e.g. ex-grobid",
+          "title": "Extraction",
+          "type": "string"
+        },
+        "id": {
+          "description": "sentence (sec3.p2.s1, fig1.s1), figure (fig1) or table (tab1) id in that extraction",
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "extraction",
+        "id"
+      ],
+      "title": "Ref",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "analysis_plan.json: load steps (one per used data input), the enabled actions, the results step.",
+  "properties": {
+    "schema_version": {
+      "const": "1.1",
+      "default": "1.1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "steps": {
+      "items": {
+        "$ref": "#/$defs/PlanStep"
+      },
+      "title": "Steps",
+      "type": "array"
+    },
+    "producer": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Producer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "the tool that wrote the plan; null: not recorded"
+    },
+    "origins": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/ItemOrigin"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "where each action step came from (load steps and the results step are generated); null: not recorded (every origin unknown)",
+      "title": "Origins"
+    }
+  },
+  "required": [
+    "steps"
+  ],
+  "type": "object"
+}

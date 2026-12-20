@@ -28,13 +28,14 @@ def _cited(item: dict) -> set:
 
 
 def _frozen_cites(pkg: Package, rel: str, key: str) -> list[tuple[str, set]]:
-    """Each frozen item with the extractions it cites: the targets or plan steps, and in results_schema.json the left-out targets
-    and the extraction runs its selection records (the report names them). Raises if the file can't be read."""
+    """Each frozen item with the extractions it cites: the targets or plan steps, and in results_schema.json the bundles, the
+    left-out targets and the extraction runs its selection records (the report names them). Raises if the file can't be read."""
     data = pkg.read_json(rel)
     items = data[key]
     if not isinstance(items, list):
         raise TypeError(key)
     out = [(f"{rel}:{i.get('id')}", _cited(i)) for i in items if isinstance(i, dict)]
+    out += [(f"{rel}:{b.get('id')}", _cited(b)) for b in data.get("bundles") or [] if isinstance(b, dict)]
     selection = data.get("selection") if rel == "results_schema.json" else None
     if selection is not None:
         left_out, runs = (selection.get("left_out", []), selection.get("extraction_runs", [])) if isinstance(selection, dict) else (None, None)
@@ -46,7 +47,7 @@ def _frozen_cites(pkg: Package, rel: str, key: str) -> list[tuple[str, set]]:
 
 
 def users(pkg: Package, name: str) -> list[str]:
-    """What cites passages of an extraction: curated targets and actions (left-out ones included), and the targets, left-out
+    """What cites passages of an extraction: curated targets and actions (left-out ones included), bundles, and the targets, left-out
     targets and extraction runs frozen in results_schema.json and the plan steps in analysis_plan.json, which can outlive a
     curated item. Call under the package lock."""
     from .curation import CURATIONS, Curation  # avoid import cycle
@@ -56,6 +57,7 @@ def users(pkg: Package, name: str) -> list[str]:
     # a model's item keeps the refs it was extracted with under a person's edit, and dropping the edit restores them
     out += [e.base.id for kind in CURATIONS for run in Curation(pkg, kind).load().llm_runs for e in run.entries
             if any(ref.extraction == name for ref in e.base.refs)]
+    out += [b.id for b in Curation(pkg, "targets").load().bundles if any(ref.extraction == name for ref in b.refs)]
     for rel, key in FROZEN:
         if not pkg.path(rel).is_file():
             continue

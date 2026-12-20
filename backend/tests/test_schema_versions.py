@@ -8,8 +8,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 import reprocrowd
+from reprocrowd import recipes
 from reprocrowd.schemas import SCHEMAS, json_schema
 from reprocrowd.schemas.common import LlmCall, LlmCallRecord
 from reprocrowd.schemas.manifest import Manifest, PackageMeta
@@ -55,13 +57,23 @@ def test_new_packages_copy_the_package_and_prompt_schemas_only(tmp_path):
 
 
 def test_call_json_is_versioned_but_embedded_calls_are_not():
-    call = LlmCall(id="targets-1", task="targets", profile="p", argv=["x"], model="m", effort="low", template="default", prompt="q",
+    call = LlmCall(id="targets-1", task="targets", profile="p", argv=["x"], model="m", effort="low", recipe=recipes.default("targets").use(), prompt="q",
                    output="a", started_at=datetime(2026, 1, 1, tzinfo=timezone.utc), duration_ms=1)
     record = LlmCallRecord(**dict(call))
-    assert record.model_dump()["schema_version"] == "1.0"
+    assert record.model_dump()["schema_version"] == "1.1"
     assert "schema_version" not in call.model_dump()
-    old = call.model_dump(mode="json")  # a call.json written before the field existed
-    assert LlmCallRecord.model_validate_json(json.dumps(old)).schema_version == "1.0"
+
+
+def test_a_call_names_its_recipe_or_its_template():
+    use = recipes.default("targets").use()
+    common = dict(id="x", profile="p", argv=["x"], model="m", effort="low", prompt="q", output="a",
+                  started_at=datetime(2026, 1, 1, tzinfo=timezone.utc), duration_ms=1)
+    assert LlmCall(task="targets", recipe=use, **common).template is None
+    assert LlmCall(task="reconcile", template="custom", **common).recipe is None
+    for bad in (dict(task="targets"), dict(task="actions", template="default"), dict(task="targets", recipe=use, template="default"),
+                dict(task="interpretation"), dict(task="descriptive", recipe=use)):
+        with pytest.raises(ValidationError, match="names its recipe"):
+            LlmCall(**bad, **common)
 
 
 def test_the_backend_states_one_version():

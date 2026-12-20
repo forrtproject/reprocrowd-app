@@ -73,8 +73,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 17753,
-      "hash": "sha256:6939b5648f1519f3aadf6b48b1ddbed1df0764b802bfe740adbe3d5b4ccb88ac",
+      "bytes": 23273,
+      "hash": "sha256:a0367cf7eb5426469337852f12a988add2049470b8bef4c61965fcd8ccdfb29c",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-12-12T14:18:54Z"
@@ -86,8 +86,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 14728,
-      "hash": "sha256:7b215896af0126da29806630fd7a30719aba37e04c95c13a0a6b797e4c59f137",
+      "bytes": 16189,
+      "hash": "sha256:bf62897c49f6c07f85338b93f0f1104637420306efeb714689c7cf761ed63246",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-12-12T14:18:54Z"
@@ -125,8 +125,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 19624,
-      "hash": "sha256:a79c7fbc473e74180510685c4ae004aa14ccf956d66e800ec2a3655eb8ee5bfc",
+      "bytes": 24359,
+      "hash": "sha256:25f892b81a230019b764365030257b4443b4f9010e651e3c16ee57a888532612",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-12-12T14:18:54Z"
@@ -138,8 +138,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 7706,
-      "hash": "sha256:a46f6407e3466fd85be6af23d45712fcaa56c90b8826bf7e6d3b4adec2208107",
+      "bytes": 8566,
+      "hash": "sha256:c23fbeebbc734a4fc883ec17045e2cdd9a2d4de203bcc4ccaf00f500b92e5074",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-12-12T14:18:54Z"
@@ -424,7 +424,7 @@
       "format": "json",
       "mediatype": "application/json",
       "bytes": 14505,
-      "hash": "sha256:d95d378e842b9fa7b8d2afe064472a9b73e970c44b546e82af30011ad6736b68",
+      "hash": "sha256:72066f2f913a5b79f0aef0af7cfc59da1cc73e2f1d3304a8511b220a52d1f4ef",
       "jsonSchema": "schemas/targets.schema.json",
       "reprocrowd": {
         "kind": "curation",
@@ -438,7 +438,7 @@
       "format": "json",
       "mediatype": "application/json",
       "bytes": 4430,
-      "hash": "sha256:c36cb72d0da5612ae09e4b876ee5f8b5197a9d69e574b618325493a3c0097928",
+      "hash": "sha256:aed78c6920c839ef90072b09a80f1c8116de7f735de47af204744a381f5297df",
       "jsonSchema": "schemas/actions.schema.json",
       "reprocrowd": {
         "kind": "curation",
@@ -497,7 +497,7 @@
       "format": "json",
       "mediatype": "application/json",
       "bytes": 14559,
-      "hash": "sha256:3b2c8367ac97ed75f02c5750bcc7cf16cc405cb584f11719a7acb48c4202f053",
+      "hash": "sha256:3dbd8f143664dc4f6853be0ced4f649d249a1747160fa466009168d18f5174dc",
       "jsonSchema": "schemas/results-schema.schema.json",
       "reprocrowd": {
         "kind": "export",
@@ -511,7 +511,7 @@
       "format": "json",
       "mediatype": "application/json",
       "bytes": 5712,
-      "hash": "sha256:2a54ea1d9b970ca482f7e4b386a0020c1bbc00479f0bd323b980fe21944be90d",
+      "hash": "sha256:584bd6a766161a0c2c15b722a6f4bbea7258d9defd683618063d3b906c800970",
       "jsonSchema": "schemas/analysis-plan.schema.json",
       "reprocrowd": {
         "kind": "export",
