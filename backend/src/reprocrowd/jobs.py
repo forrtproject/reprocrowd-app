@@ -132,6 +132,15 @@ def _read(p: Path) -> Job:
     raise AssertionError("unreachable")
 
 
+def _last_output(pkg: Package, job: Job) -> datetime:
+    """When a job that left no end was last heard of: its log's last change, else its start. The same on every read."""
+    try:
+        at = datetime.fromtimestamp(pkg.path(job.stdout).stat().st_mtime, timezone.utc).replace(microsecond=0)
+    except OSError:
+        return job.created_at
+    return max(at, job.created_at)
+
+
 def load(pkg: Package, jid: str) -> Job:
     p = _record_path(pkg, jid)
     if not jid.startswith("job-") or not p.exists():
@@ -156,6 +165,7 @@ def load(pkg: Package, jid: str) -> Job:
             return job
         job.status = "interrupted"  # its process stopped while it ran
         if versions.check(pkg.root).access != "writable":
+            job.finished_at = _last_output(pkg, job)  # it has ended, so whoever follows it must see an end
             return job  # a package at another version is only shown: its record stays as the process left it
         job.finished_at = now()
         _vet(pkg, job)  # whatever log the CLI wrote before the service stopped

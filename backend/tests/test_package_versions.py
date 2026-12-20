@@ -424,5 +424,8 @@ def test_listing_a_read_only_package_leaves_the_record_of_an_interrupted_job_alo
     before = _snapshot(root)
     listed = next(p for p in client.get("/v1/packages").json() if p["id"] == pkg)
     assert listed["activity"]["last_run"]["status"] == "interrupted"
-    assert client.get(f"/v1/packages/{pkg}/jobs").json()[0]["status"] == "interrupted"
+    job = client.get(f"/v1/packages/{pkg}/jobs").json()[0]
+    assert job["status"] == "interrupted" and job["finished_at"] == job["created_at"]  # it left no log to date its end by
+    events = client.get(f"/v1/packages/{pkg}/jobs/job-0001/events", headers={"Accept": "text/event-stream"}).text  # following it ends
+    assert "event: end" in events
     assert _snapshot(root) == before
