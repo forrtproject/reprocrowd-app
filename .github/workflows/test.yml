@@ -43,7 +43,7 @@ jobs:
               - '.github/workflows/test.yml'
               - '.github/actions/setup-backend/**'
               - 'backend/src/reprocrowd/{sandbox,recreation,staging,childenv,blinding}.py'
-              - 'backend/src/reprocrowd/{run,original_code_run,codegen,llm}.py'
+              - 'backend/src/reprocrowd/{run,original_code_run,codegen,llm,automation}.py'
               - 'backend/src/reprocrowd/drivers/**'
               - 'backend/tests/test_{sandbox,recreation_access,staging,drivers,attempts,run}.py'
               - 'backend/tests/test_{original_code_e2e,automation,track_a_deps,original_code_run}.py'
