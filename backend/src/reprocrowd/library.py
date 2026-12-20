@@ -29,11 +29,13 @@ from functools import wraps
 from pathlib import Path
 from typing import Any, Callable, Concatenate, Iterator, Literal, Mapping, ParamSpec, Sequence, TypeVar
 
+from pydantic import BaseModel, ValidationError
+
 from . import (activity, automation, codegen, config, curation, deps, descriptive, discovery, evidence, extractions, fulltexts, inputs,
                interpretation, jobs, lifecycle, metadata, original_code, original_code_agent, papers, report, run, scripts, usage, validation,
                verdict, versions)
 from .config import Settings
-from .errors import ApiError, invalid, not_found
+from .errors import ApiError, invalid, not_found, pydantic_errors
 from .identifiers import parse_identifier
 from .package import MANIFEST, Package, Registry, Track
 from .papers import PaperSummary
@@ -52,6 +54,15 @@ from .schemas.original_code import DiscoveryReport, OriginalCodeSpec, PackageVer
 PathLike = str | os.PathLike[str]
 P = ParamSpec("P")
 T = TypeVar("T")
+M = TypeVar("M", bound=BaseModel)
+
+
+def _valid(model: type[M], data: Any) -> M:
+    """``data`` as ``model``; an ApiError if it isn't one, like everything else a caller gets wrong."""
+    try:
+        return model.model_validate(data)
+    except ValidationError as e:
+        raise invalid("schema_invalid", f"invalid {model.__name__}", {"errors": pydantic_errors(e)}) from e
 
 
 class Workspace:
@@ -308,7 +319,7 @@ class PackageHandle:
 
     @_changes
     def set_original_code(self, spec: OriginalCodeSpec | Mapping[str, Any]) -> OriginalCodeSpec:
-        return original_code.save_spec(self._pkg, OriginalCodeSpec.model_validate(spec))
+        return original_code.save_spec(self._pkg, _valid(OriginalCodeSpec, spec))
 
     @_changes
     def discover_original_code(self) -> DiscoveryReport:
@@ -362,7 +373,7 @@ class PackageHandle:
         """Start the automated workflow, or resume a stopped one: every step up to the local report, pausing where a person is
         needed. Calls models; runs the analysis only with ``allow_execution``. ``options`` are those of
         ``schemas.automation.AutomationOptions``. Returns at once; see ``wait_for_automation``."""
-        return automation.submit(self._pkg, automation.AutomationRequest(action=action, mode=mode, allow_execution=allow_execution, **options))
+        return automation.submit(self._pkg, _valid(automation.AutomationRequest, {"action": action, "mode": mode, "allow_execution": allow_execution, **options}))
 
     @_reads
     def automation(self) -> AutomationState | None:
@@ -393,7 +404,7 @@ class PackageHandle:
     def compare(self, *, rounding: Literal["reported"] | int = "reported", threshold: float = 5) -> Comparison:
         """Compare the results with the targets. Ends the blinded first attempt. ``rounding``: to the decimals the paper reports,
         or to a number of decimals; ``threshold``: the deviation in % that still counts as within tolerance."""
-        return run.comparison(self._pkg, CompareSettings(rounding=rounding, threshold=float(threshold)))
+        return run.comparison(self._pkg, _valid(CompareSettings, {"rounding": rounding, "threshold": float(threshold)}))
 
     @_reads
     def verdict(self) -> PackageVerdict:
@@ -426,7 +437,7 @@ class PackageHandle:
     @_changes
     def write_report(self, *, rounding: Literal["reported"] | int = "reported", threshold: float = 5) -> Path:
         """Write report.html, with the comparison or verdict it shows."""
-        return self._pkg.path(report.write_report(self._pkg, CompareSettings(rounding=rounding, threshold=float(threshold)))["path"])
+        return self._pkg.path(report.write_report(self._pkg, _valid(CompareSettings, {"rounding": rounding, "threshold": float(threshold)}))["path"])
 
     @_changes
     def write_archive(self) -> Path:

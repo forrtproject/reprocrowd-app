@@ -286,9 +286,9 @@ def config_path() -> Path:
     return Path(os.environ.get("REPROCROWD_CONFIG", "~/.config/reprocrowd/config.toml")).expanduser()
 
 
-def load_settings(path: Path | None = None) -> Settings:
+def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
     """The configuration in ``path`` (default: ``config_path()``); the defaults where there is no such file."""
-    path = path or config_path()
+    path = Path(path).expanduser() if path else config_path()
     if not path.exists():
         return Settings()
     raw = tomllib.loads(path.read_text(encoding="utf-8"))

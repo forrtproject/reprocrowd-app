@@ -135,6 +135,24 @@ def test_a_job_starting_in_another_process_keeps_the_package_busy(client, pkg):
     jobs.ensure_idle(package)
 
 
+def test_a_finished_job_has_ended_once_its_process_lets_go_of_the_package(client, pkg):
+    """Its record is final a moment before: whoever waited for it could not start the next job yet."""
+    package = Registry().get(pkg)
+    job = _start_here(package)
+    jobs.wait(package, job.id, timeout=30)
+    other = subprocess.Popen([sys.executable, "-c", SLOT_ONLY, str(package.root)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             text=True, env=os.environ.copy())
+    try:
+        assert other.stdout.readline().strip() == "held"
+        progress = jobs.Progress(package, job.id)
+        progress.poll()
+        assert jobs.ended(package, job.id) is None and progress.final is None
+    finally:
+        other.communicate("\n", timeout=30)
+    progress.poll()
+    assert jobs.ended(package, job.id) == progress.final and progress.final.status == "succeeded"
+
+
 def test_a_job_started_through_a_link_is_this_process_s_through_the_real_path(client, pkg, tmp_path):
     import threading
 

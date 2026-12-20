@@ -624,6 +624,8 @@ def ended(pkg: Package, jid: str) -> Job | None:
     if job.status == "running" or not job.finished_at:
         return None
     now_running = active(pkg)  # its record is final a moment before the package is free
+    if now_running is None and _elsewhere(pkg):  # the process that ran it, or one starting the next job, still has the slot
+        return None
     return job if now_running is None or now_running.id != jid else None
 
 
@@ -638,7 +640,7 @@ def wait(pkg: Package, jid: str, timeout: float | None = 60) -> Job:
 
 
 class Progress:
-    """A job's events as they come in, whoever runs it: call ``poll`` until ``final`` is set."""
+    """A job's events as they come in, whoever runs it: call ``poll`` until ``final`` is set (the job has then ``ended``)."""
 
     def __init__(self, pkg: Package, jid: str, after: int = 0):
         job = load(pkg, jid)
@@ -648,8 +650,7 @@ class Progress:
 
     def poll(self) -> list[JobEvent]:
         """The events since the last call, numbered above ``after``."""
-        job = load(self._pkg, self._jid)  # before reading: what it wrote until it ended is then all there
-        events = [e for e in self._reader.poll(final=job.status != "running") if e.seq > self._after]
-        if job.status != "running" and job.finished_at:
-            self.final = job
+        job = ended(self._pkg, self._jid)  # before reading: what it wrote until it ended is then all there
+        events = [e for e in self._reader.poll(final=job is not None) if e.seq > self._after]
+        self.final = job
         return events
