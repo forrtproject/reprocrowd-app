@@ -30,7 +30,7 @@ from .config import ISOLATION_ENV, LlmProfile, expand_argv, isolate_argv, resolv
 from .errors import ApiError
 from .package import Package, atomic_write, dump_json
 from .schemas import json_schema
-from .schemas.common import LlmCall, now
+from .schemas.common import LlmCall, LlmCallRecord, now
 
 log = logging.getLogger(__name__)
 
@@ -167,7 +167,7 @@ def _run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, temp
                        effort=resolve_effort(name, p), vetting=vetted_models.check(requested_model, used), template=template,
                        instructions=instructions, prompt=prompt, output=out, output_format=p.output, output_schema=structured, started_at=started,
                        duration_ms=int((time.monotonic() - t0) * 1000), exit_code=code, workspace=workspace)
-        atomic_write(folder / "call.json", dump_json(call))
+        atomic_write(folder / "call.json", dump_json(LlmCallRecord(**dict(call))))
         return call
 
     try:

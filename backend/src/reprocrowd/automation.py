@@ -17,10 +17,9 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from datetime import datetime
-from typing import Any, Callable, Literal
+from typing import Callable, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from . import codegen, curation, evidence, jobs, original_code, recreation, report, run, sandbox, scripts
 from .config import settings
@@ -28,6 +27,8 @@ from .curation import Curation, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from .extractions import Scope
 from .package import Package, atomic_write, dump_json
+from .schemas.automation import (DEFAULT_TEMPLATE, AutomationOptions, AutomationOutcome, AutomationProblem, AutomationState, MissingOutput,
+                                 Mode, Place, Stage, Status)
 from .schemas.comparison import CompareSettings
 from .schemas.common import now
 from .schemas.jobs import Job
@@ -36,69 +37,6 @@ from .schemas.original_code import COMPOUND_KINDS
 log = logging.getLogger("reprocrowd.automation")
 
 FILE = "jobs/automation.json"
-DEFAULT_TEMPLATE = "python"
-
-Mode = Literal["full", "review_targets"]
-Status = Literal["running", "paused", "completed", "failed", "cancelled", "interrupted"]
-Stage = Literal["prerequisites", "targets", "review", "actions", "script", "codegen", "setup", "mappings", "consent", "run", "report", "done"]
-#: Where a client takes the person to act on a pause.
-Place = Literal["inputs", "targets", "actions", "script", "codegen", "original_code", "run", "report", "settings"]
-
-
-class AutomationProblem(BaseModel):
-    code: str = Field(description="a problem code (see /v1/problems), e.g. targets_review or execution_consent_required")
-    detail: str
-    data: dict[str, Any] = Field(default_factory=dict)
-    place: Place | None = Field(default=None, description="the wizard step where the person can act")
-    hint: str | None = Field(default=None, description="what to do next, with the rc command where there is one")
-
-
-class MissingOutput(BaseModel):
-    target_id: str
-    entrypoint: str | None = None
-    artifact_relpath: str | None = Field(default=None, description="the file the mapping reads, relative to the script's working folder")
-
-
-class AutomationOutcome(BaseModel):
-    report: str | None = None
-    run_job: str | None = None
-    run_status: str | None = Field(default=None, description="how the analysis run ended; a failed original-code attempt still gets a report")
-    matched: int | None = None
-    reproduced: str | None = None
-    package_status: str | None = Field(default=None, description="original code: the verdict's package status")
-    claim_counts: dict[str, int] | None = None
-    figures_pending: list[str] = Field(default_factory=list, description="original code: figure targets awaiting a person's visual attestation")
-    unmapped: list[str] = Field(default_factory=list, description="original code: targets no extraction mapping points to; add mappings (step 5), then run again")
-    not_extracted: list[MissingOutput] = Field(default_factory=list, description="original code: mapped targets the run extracted nothing for, "
-                                                                                 "with the file the mapping expected")
-    hint: str | None = Field(default=None, description="what to do next when the run left targets without results")
-
-
-class AutomationOptions(BaseModel):
-    extraction: str | None = Field(default=None, description="the extraction to use for targets and actions when there are several")
-    template: str | None = Field(default=None, description=f"master-script template for a new script (default {DEFAULT_TEMPLATE})")
-    llm_profile: str | None = None
-    llm_model: str | None = None
-    agent_profile: str | None = None
-    agent_model: str | None = None
-
-
-class AutomationState(BaseModel):
-    schema_version: Literal["1"] = "1"
-    mode: Mode
-    status: Status
-    stage: Stage
-    track: str | None = None
-    options: AutomationOptions = Field(default_factory=AutomationOptions)
-    job: str | None = Field(default=None, description="the job this pass started and waits for (or last waited for)")
-    jobs: dict[str, str] = Field(default_factory=dict, description="stage → the last job this automation started for it")
-    review_resumed_at: datetime | None = Field(default=None, description="when someone explicitly resumed after the target review")
-    problem: AutomationProblem | None = None
-    outcome: AutomationOutcome | None = None
-    warnings: list[str] = Field(default_factory=list)
-    cancel_requested: bool = False
-    started_at: datetime
-    updated_at: datetime
 
 
 class AutomationRequest(AutomationOptions):

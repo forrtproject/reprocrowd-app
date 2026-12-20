@@ -49,6 +49,12 @@
   "additionalProperties": false,
   "description": "inputs.json: the input files (also in datapackage.json), in the package database's format. A copy that leaves the\ninputs out lists none: excluded-files.json identifies them.",
   "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
     "inputs": {
       "items": {
         "$ref": "#/$defs/InputEntry"

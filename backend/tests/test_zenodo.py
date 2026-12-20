@@ -683,7 +683,7 @@ def test_an_upload_without_the_inputs_describes_only_what_it_holds(client, pkg, 
     listed = consistent(up)
     assert data not in up.namelist() and shown == set(up.namelist())
     assert [n for n in up.namelist() if NOTE in up.read(n).decode("utf-8", "replace")] == []
-    assert json.loads(up.read("inputs.json")) == {"inputs": []}
+    assert json.loads(up.read("inputs.json")) == {"schema_version": "1.0", "inputs": []}
     excluded = json.loads(up.read("excluded-files.json"))
     assert [(f["path"], f["kind"]) for f in excluded["files"]] == [(data, "input")] and "note" not in excluded["files"][0]
     assert listed["excluded-files.json"]["reprocrowd"]["kind"] == "export"

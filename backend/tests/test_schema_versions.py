@@ -1,0 +1,61 @@
+"""Every schema has a kind, and every stored kind a version (issue #245)."""
+from __future__ import annotations
+
+import json
+import typing
+from datetime import datetime, timezone
+
+import pytest
+
+from reprocrowd.schemas import SCHEMAS, json_schema
+from reprocrowd.schemas.common import LlmCall, LlmCallRecord
+from reprocrowd.schemas.manifest import Manifest, PackageMeta
+
+STORED = [n for n, e in SCHEMAS.items() if e.kind != "prompt"]
+PROMPTS = [n for n, e in SCHEMAS.items() if e.kind == "prompt"]
+
+
+def _version_field(name: str):
+    entry = SCHEMAS[name]
+    return PackageMeta.model_fields["version"] if entry.model is Manifest else entry.model.model_fields.get("schema_version")
+
+
+@pytest.mark.parametrize("name", STORED)
+def test_stored_files_carry_a_fixed_version_that_may_be_missing(name):
+    field = _version_field(name)
+    assert field is not None, f"{name}: a stored file needs a schema_version"
+    assert typing.get_origin(field.annotation) is typing.Literal, f"{name}: the version is one fixed value per model"
+    assert typing.get_args(field.annotation) == (SCHEMAS[name].version,)
+    assert not field.is_required(), f"{name}: a file written before the field existed is at the first version"
+    assert "schema_version" not in json_schema(name).get("required", [])
+
+
+@pytest.mark.parametrize("name", PROMPTS)
+def test_prompt_formats_are_versioned_in_the_registry_not_in_the_answer(name):
+    entry = SCHEMAS[name]
+    assert entry.prompt_version, f"{name}: a prompt format needs its version in SCHEMAS"
+    assert "schema_version" not in entry.model.model_fields, f"{name}: the model shouldn't have to write a version"
+    assert f"prompt format {entry.prompt_version}" in json_schema(name)["title"]
+
+
+def test_only_prompt_formats_have_a_prompt_version():
+    assert all(e.prompt_version is None for n, e in SCHEMAS.items() if e.kind != "prompt")
+
+
+def test_new_packages_copy_the_package_and_prompt_schemas_only(tmp_path):
+    from reprocrowd.package import init_package
+
+    init_package(tmp_path / "p", "p", None)
+    copied = {p.name.removesuffix(".schema.json") for p in (tmp_path / "p" / "schemas").iterdir()}
+    assert copied == {n for n, e in SCHEMAS.items() if e.kind in ("package", "prompt")}
+    assert "paper" not in copied and "automation" not in copied
+
+
+def test_call_json_is_versioned_but_embedded_calls_are_not():
+    call = LlmCall(id="targets-1", task="targets", profile="p", argv=["x"], model="m", effort="low", template="default", prompt="q",
+                   output="a", started_at=datetime(2026, 1, 1, tzinfo=timezone.utc), duration_ms=1)
+    record = LlmCallRecord(**dict(call))
+    assert record.model_dump()["schema_version"] == "1.0"
+    assert "schema_version" not in call.model_dump()
+    old = call.model_dump(mode="json")  # a call.json written before the field existed
+    assert LlmCallRecord.model_validate_json(json.dumps(old)).schema_version == "1.0"

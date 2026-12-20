@@ -86,6 +86,7 @@ class ComparisonBasis(Model):
 class Comparison(Model):
     """GET …/comparison, and comparison.json written with the report."""
 
+    schema_version: Literal["1.0"] = "1.0"
     policy: Policy | None = Field(default=None, description="null: an older comparison.json that recorded no policy")
     rounding_mode: RoundingMode | None = None
     basis: ComparisonBasis | None = None

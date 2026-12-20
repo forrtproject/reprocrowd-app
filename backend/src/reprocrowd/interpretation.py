@@ -42,7 +42,7 @@ from .grounding import (
 from .package import Package
 from .run import RESULTS, frozen_targets, load_plan
 from .schemas import json_schema_text
-from .schemas.common import LlmCall, now
+from .schemas.common import LlmCall, LlmCallRecord, now
 from .schemas.comparison import Comparison
 from .schemas.curation import Ref
 from .schemas.interpretation import (
@@ -86,7 +86,8 @@ _MAX_NON_MATCHING_CELLS = 25
 def _comparison_digest(cmp: Comparison | None) -> str | None:
     if cmp is None:
         return None
-    return canonical_sha256(cmp.model_dump(mode="json", exclude={"basis"}))
+    # The file's version isn't part of what was compared: assessments saved before comparison.json had one stay current.
+    return canonical_sha256(cmp.model_dump(mode="json", exclude={"basis", "schema_version"}))
 
 
 def machine_verdict(pkg: Package, v: PackageVerdict | None) -> ProvisionalVerdict | None:
@@ -776,7 +777,7 @@ def saved_prompt(pkg: Package, saved: Interpretation) -> tuple[LlmCall | None, s
         return None, "the assessment names no saved interpretation call"
     folder = pkg.path(f"llm-calls/{pv.llm_call_id}")
     try:
-        call = LlmCall.model_validate_json((folder / "call.json").read_text(encoding="utf-8"))
+        call = LlmCallRecord.model_validate_json((folder / "call.json").read_text(encoding="utf-8"))
         text = (folder / "prompt.txt").read_text(encoding="utf-8")
     except FileNotFoundError:
         return None, f"the prompt saved with this assessment is no longer in llm-calls/{pv.llm_call_id}/"

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://reprocrowd.example/schemas/descriptive-llm-output.schema.json",
-  "title": "DescriptiveLlmOutput (output of the descriptive-reproducibility prompt)",
+  "title": "DescriptiveLlmOutput (output of the descriptive-reproducibility prompt; prompt format 1)",
   "$defs": {
     "CodeCitationLlm": {
       "additionalProperties": false,

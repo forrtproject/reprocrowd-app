@@ -47,7 +47,7 @@ def test_submit(client, pkg):
     assert not upload.called
     as_retrieved(client, pkg)
     inputs = json.loads((root / "inputs.json").read_text())
-    assert inputs == {"inputs": []}  # written with the archive, in the database's format
+    assert inputs == {"schema_version": "1.0", "inputs": []}  # written with the archive, in the database's format
     schema = json.loads((root / "results_schema.json").read_text())
     assert schema["paper"]["doi"] == "10.1371/journal.pbio.1002106" and len(schema["results"]) == 4
 

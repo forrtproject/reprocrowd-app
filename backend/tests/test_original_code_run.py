@@ -104,7 +104,7 @@ invisible(dev.off())
     assert job["status"] == "succeeded", (job, log)
     assert result["isolation"]["confined"] is True
     assert result["claim_determinism"]["status"] == "identical", read(pkg_a, result["attempt_file"])
-    assert read(pkg_a, "outputs/results.json") == {"results": [
+    assert read(pkg_a, "outputs/results.json") == {"schema_version": "1.0", "results": [
         {"id": "T001", "value": 42, "step": "E01"},
         {"id": "T002", "value": 42, "step": "E01"},
         {"id": "T003", "file": "outputs/figures/T003.png", "step": "E01"},

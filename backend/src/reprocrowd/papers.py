@@ -15,9 +15,7 @@ from __future__ import annotations
 import logging
 import shutil
 import threading
-from datetime import datetime
 from pathlib import Path
-from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -30,31 +28,13 @@ from .schemas.common import Identifier, now
 from .schemas.comparison import Comparison
 from .schemas.descriptive import Descriptive
 from .schemas.original_code import PackageVerdict, ProvisionalVerdict
-from .schemas.manifest import unsafe_parts
+from .schemas.paper_folder import PaperFile
 
 log = logging.getLogger("reprocrowd.papers")
 FILE = "paper.json"
 _create_lock = threading.Lock()  # one paper folder is created at a time, so a rollback never removes another request's folders
 TRACKS: tuple[Track, ...] = ("original_code", "recreation")
 OTHER: dict[str, Track] = {"original_code": "recreation", "recreation": "original_code"}
-
-
-class PaperFile(BaseModel):
-    """``paper.json`` in a paper folder."""
-
-    model_config = {"extra": "forbid"}
-
-    schema_version: Literal["1"] = "1"
-    identifier: Identifier | None = None
-    created_at: datetime
-    packages: dict[Track, str] = Field(description="track → the sub-folder (one path component) that holds its package",
-                                       min_length=1)
-
-    def folder(self, root: Path, track: str) -> Path | None:
-        name = self.packages.get(track)  # type: ignore[call-overload]
-        if not name or name == "." or "/" in name or "\\" in name or unsafe_parts([name]):
-            return None
-        return root / name
 
 
 class TrackResult(BaseModel):

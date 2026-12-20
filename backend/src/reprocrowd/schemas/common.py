@@ -89,3 +89,10 @@ class LlmCall(Model):
                                                 "project's permitted files, outside the project, because no OS sandbox could mask "
                                                 "it; other files on the computer stayed readable. Absent: no staged workspace was used (the CLI started in the project "
                                                 "folder, or in a folder the step chose itself)")
+
+
+class LlmCallRecord(LlmCall):
+    """llm-calls/<id>/call.json: the call as recorded on its own (copies inside targets.json and actions.json carry no version
+    of their own: their file's version covers them)."""
+
+    schema_version: Literal["1.0"] = "1.0"

@@ -697,6 +697,7 @@ class RepairPatchRecord(Model):
     """repairs/patch.json (archived): every change made to the authors' files before they ran, as a patch any reader can apply
     to the originals with repairs/apply_patch.py, whether or not the originals are in the ZIP."""
 
+    schema_version: Literal["1.0"] = "1.0"
     policy: Literal["reprocrowd-repair-patch/1"] = REPAIR_PATCH_POLICY
     status: Literal["patched", "none"]
     statement: str

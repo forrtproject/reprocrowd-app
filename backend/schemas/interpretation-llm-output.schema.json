@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://reprocrowd.example/schemas/interpretation-llm-output.schema.json",
-  "title": "InterpretationLlmOutput (output of the interpretive-reporting prompt)",
+  "title": "InterpretationLlmOutput (output of the interpretive-reporting prompt; prompt format 1)",
   "$defs": {
     "ClaimAssessmentLlm": {
       "additionalProperties": false,
