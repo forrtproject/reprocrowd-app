@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -30,7 +31,7 @@ def paper(ws, tmp_path):
 def test_an_extraction_outside_a_package_writes_only_its_call(ws, paper, tmp_path):
     pkg, doc_path = paper
     before = sorted(p.relative_to(pkg.path) for p in pkg.path.rglob("*"))
-    result = ws.extract(doc_path, tmp_path / "experiment")
+    result = ws.extract(doc_path, tmp_path / "experiment")  # the default recipe for targets
 
     assert [i.refs for i in result.items] == [["sec3.p1.s1"], ["sec3.p1.s2"], ["tab1"]] and result.rejected == []
     assert result.recipe.name == "targets/linen-lantern" and result.answer["targets"]
@@ -77,9 +78,10 @@ def test_the_cli_starts_in_an_empty_folder_that_is_removed_afterwards(tmp_path, 
     (out / "answers").mkdir(parents=True)  # e.g. an answer key next to the calls
     result = Workspace(cfg).extract(doc_path, out)
     seen = json.loads((out / "llm-calls" / result.call.id / "stderr.txt").read_text())
-    assert seen["files"] == [] and seen["pwd"] == seen["cwd"]
-    assert not seen["cwd"].startswith(str(out)) and not seen["cwd"].startswith(str(doc_path.parent))
-    assert not (tmp_path / seen["cwd"]).exists()
+    cwd = Path(seen["cwd"]).resolve()
+    assert seen["files"] == [] and Path(seen["pwd"]).resolve() == cwd  # resolved: macOS's temporary folder is behind a symlink
+    assert not cwd.is_relative_to(out.resolve()) and not cwd.is_relative_to(doc_path.parent.resolve())
+    assert not cwd.exists()
     assert result.candidates == []
 
 

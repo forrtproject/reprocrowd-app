@@ -234,15 +234,17 @@ class Workspace:
                 results[kind] = {"status": "error", "problem": {"code": e.code, "detail": e.message}}
         return results
 
-    def extract(self, document: Document | PathLike, out: PathLike, *, recipe: str = "targets/linen-lantern", name: str | None = None,
+    def extract(self, document: Document | PathLike, out: PathLike, *, recipe: str | None = None, name: str | None = None,
                 sections: Sequence[str] = (), items: Sequence[str] = (), instructions: str = "", prompt: str | None = None,
                 context: Mapping[str, str] | None = None, profile: str | None = None, model: str | None = None) -> Extracted:
         """Ask a model for targets or actions in a document, outside any package, e.g. to compare recipes. Calls a model.
 
         ``document``: a parsed paper, or the path of one saved as JSON (a package's extractions/*.json); ``name``: what refs call
-        it (default the file's name without .json, or "document"). ``recipe``: the name of a registered recipe (``recipes.RECIPES``).
+        it (default the file's name without .json, or "document"). ``recipe``: the name of a registered recipe (``recipes.RECIPES``);
+        default the default for targets.
         ``out``: the folder whose llm-calls/ gets the call's record. ``context``: what an action prompt shows besides the document
         (``recipes.extract.CONTEXT``). Nothing else is written; the result has the answer, the items read from it and those rejected."""
+        recipe = recipe if recipe is not None else recipes.DEFAULTS["targets"]
         if recipe not in recipes.RECIPES:
             raise not_found("recipe", recipe)
         if isinstance(document, Document):
