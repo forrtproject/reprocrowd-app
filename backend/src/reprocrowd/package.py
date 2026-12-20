@@ -18,6 +18,7 @@ from typing import Any, Iterator, Literal
 
 from pydantic import BaseModel
 
+from . import versions
 from .config import settings
 from .errors import ApiError, conflict, not_found
 from .locks import FileLock, file_lock, held_elsewhere, job_slot, package_lock
@@ -115,6 +116,7 @@ class Package:
     def edit(self) -> Iterator[Manifest]:
         with self._lock:
             self._ensure_no_job_elsewhere()  # before the block changes anything
+            versions.ensure_writable(self.root)
             m = self.load()
             yield m
             self.save(Manifest.model_validate(m.model_dump()))  # re-validate before writing
@@ -201,13 +203,30 @@ class Package:
         m.resources = [x for x in m.resources if x.name != name]
 
     def summary(self) -> dict[str, Any]:
-        m = self.load()
+        v = versions.check(self.root)
+        dp = next((f for f in v.files if f.schema_name == "datapackage"), None)
+        if dp is not None and dp.state in ("newer", "unsupported"):  # this backend can't read the manifest's shape: only what it can be sure of
+            return self._raw_summary(v)
+        if dp is not None:
+            m = versions.read("datapackage", self.read_json(MANIFEST))
+            assert isinstance(m, Manifest)
+        else:
+            m = self.load()
         counts: dict[str, int] = {}
         for r in m.resources:
             counts[r.reprocrowd.kind] = counts.get(r.reprocrowd.kind, 0) + 1
         meta = m.reprocrowd
         return {"id": self.id, "path": str(self.root), "title": m.title, "identifier": meta.identifier,
-                "identifiers": meta.identifiers, "metadata_fetched_at": meta.metadata_fetched_at, "resources": counts, "track": meta.track}
+                "identifiers": meta.identifiers, "metadata_fetched_at": meta.metadata_fetched_at, "resources": counts, "track": meta.track,
+                "version": v}
+
+    def _raw_summary(self, v: Any) -> dict[str, Any]:
+        raw = self.read_json(MANIFEST)
+        meta = raw.get("reprocrowd") if isinstance(raw.get("reprocrowd"), dict) else {}
+        title, track = raw.get("title"), meta.get("track")
+        return {"id": self.id, "path": str(self.root), "title": title if isinstance(title, str) else None, "identifier": None,
+                "identifiers": {}, "metadata_fetched_at": None, "resources": {},
+                "track": track if track in ("recreation", "original_code") else None, "version": v}
 
 
 # ---------- creation ----------
@@ -274,7 +293,15 @@ class Registry:
             if (root / MANIFEST).exists():
                 if not adopt:
                     raise conflict("package_exists", f"{root} already contains a package; pass adopt to register it")
-                stored = Package("-", root).load().reprocrowd.track  # must be a valid manifest
+                v = versions.check(root)
+                dp = next((f for f in v.files if f.schema_name == "datapackage"), None)
+                if dp is not None and dp.state in ("newer", "unsupported"):  # registered all the same, so the app can say what to do
+                    raw = Package("-", root).read_json(MANIFEST).get("reprocrowd")
+                    stored = raw.get("track") if isinstance(raw, dict) else None
+                elif dp is not None:
+                    stored = versions.read("datapackage", Package("-", root).read_json(MANIFEST)).reprocrowd.track
+                else:
+                    stored = Package("-", root).load().reprocrowd.track  # must be a valid manifest
                 if track is not None and track != stored and not (stored is None and track == "recreation"):
                     raise conflict("track_mismatch", f"{root} is a {stored or 'package with an unspecified track'} package, not {track}", {"track": stored})
             elif root.exists() and any(root.iterdir()):

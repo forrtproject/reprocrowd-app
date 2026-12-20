@@ -47,7 +47,7 @@ from typing import Any, Iterator
 
 import httpx
 
-from . import __version__, identifiers, licensing, paper_export, paper_sharing, pilot_copy, verdict
+from . import __version__, identifiers, licensing, paper_export, paper_sharing, pilot_copy, verdict, versions
 from .config import settings
 from .database import Prepared, verify_archive_contents
 from .errors import ApiError, conflict, invalid
@@ -666,6 +666,8 @@ def refresh(pkg: Package, recs: list[GithubPilot] | None = None) -> list[GithubP
     """Mark submitted runs ``published`` once the pilots repository's Action has copied them, or record its refusal
     (public reads, no token)."""
     recs = pkg.load().reprocrowd.pilots if recs is None else recs
+    if versions.check(pkg.root).access != "writable":
+        return recs
     api = settings().github_api_url.rstrip("/")
     headers = {"Accept": "application/vnd.github+json", "User-Agent": f"ReproCrowd/{__version__}"}
     for rec in recs:

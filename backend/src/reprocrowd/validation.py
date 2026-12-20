@@ -1,5 +1,7 @@
 """Whole-package validation in one go:
 
+0. version     the versions of the stored files (versions.py): a package this backend can't read gets that one problem, and
+               the files of a read-only package are checked against their own schema copies, not the current models
 1. manifest   datapackage.json against the Manifest model
 2. frictionless  file integrity (bytes, sha256) and the Data Package descriptor
 3. jsonschema  every resource with a jsonSchema, against the schema copy in the package
@@ -18,12 +20,12 @@ from pydantic import BaseModel, ValidationError
 from .curation import CURATIONS, Context, Curation, find_cycle
 from .errors import ApiError, pydantic_errors
 from .files import untracked
-from . import lint
+from . import lint, versions
 from .package import MANIFEST, Package
 from .schemas import SCHEMAS, schema_path
 from .schemas.manifest import Manifest
 
-Stage = Literal["manifest", "frictionless", "jsonschema", "model", "semantic", "code"]
+Stage = Literal["version", "manifest", "frictionless", "jsonschema", "model", "semantic", "code"]
 
 
 class Issue(BaseModel):
@@ -49,10 +51,19 @@ def validate_package(pkg: Package, *, code_checks: lint.CodeCheckReport | None =
     def warn(stage: Stage, msg: str, res: str | None = None):
         warnings.append(Issue(stage=stage, resource=res, message=msg))
 
+    # 0. version: before anything is read with this backend's models
+    version = versions.check(pkg.root)
+    if version.access in ("unsupported", "newer"):
+        err("version", version.message)
+        return ValidationReport(valid=False, errors=errors, warnings=warnings)
+    if version.access == "read_only":
+        warn("version", version.message)
+
     # 1. manifest
     try:
-        m = Manifest.model_validate_json(pkg.path(MANIFEST).read_bytes())
-    except (ValidationError, FileNotFoundError) as e:
+        m = versions.read("datapackage", json.loads(pkg.path(MANIFEST).read_bytes()))
+        assert isinstance(m, Manifest)
+    except (ValidationError, FileNotFoundError, ValueError) as e:
         msgs = pydantic_errors(e) if isinstance(e, ValidationError) else [str(e)]
         for msg in msgs:
             err("manifest", msg)
@@ -83,7 +94,7 @@ def validate_package(pkg: Package, *, code_checks: lint.CodeCheckReport | None =
         err("frictionless", f"{e.type}: {e.note}")
 
     # 3 + 4. JSON resources against their schema and model
-    model_of = {schema_path(n): e.model for n, e in SCHEMAS.items()}
+    name_of = {schema_path(n): n for n, e in SCHEMAS.items() if e.kind == "package"}
     for r in m.resources:
         if not r.jsonSchema:
             continue
@@ -95,14 +106,16 @@ def validate_package(pkg: Package, *, code_checks: lint.CodeCheckReport | None =
             continue
         for e in jsonschema.Draft202012Validator(schema).iter_errors(data):
             err("jsonschema", f"{'/'.join(map(str, e.absolute_path)) or '(root)'}: {e.message}", r.name)
-        if model := model_of.get(r.jsonSchema):
+        if name := name_of.get(r.jsonSchema):
             try:
-                model.model_validate(data, context={"stored": True})  # as saved: checks that apply only to new saves are skipped
+                versions.read(name, data)  # an older file of a read-only package through its reader
             except ValidationError as e:
                 for msg in pydantic_errors(e):
                     err("model", msg, r.name)
     if errors:  # semantic checks assume well-formed files
         return ValidationReport(valid=False, errors=errors, warnings=warnings)
+    if version.access == "read_only":  # they read the files with this version's models, which older files don't fit
+        return ValidationReport(valid=True, errors=errors, warnings=warnings)
 
     # 5. semantic
     ctx = Context(pkg)

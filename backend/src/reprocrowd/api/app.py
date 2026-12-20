@@ -31,7 +31,7 @@ from ..schemas.attempts import Attempt
 from ..schemas.evidence import ExecutionEvidence
 from ..schemas.exports import ResultsSchema
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, ProvisionalVerdict, RepairPatch, RepairsFile
-from .. import attempts, attestations, automation, evidence, extractor, lint, providers, sandbox, usage, verdict
+from .. import attempts, attestations, automation, evidence, extractor, lint, providers, sandbox, usage, verdict, versions
 from .. import __version__, acquire, papers, converters, openalex, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
 from ..config import resolve_effort, resolve_model, settings
 from ..activity import activity as package_activity
@@ -184,7 +184,9 @@ def auth(creds: Annotated[HTTPAuthorizationCredentials | None, Security(bearer)]
 SAFE = {"GET", "HEAD", "OPTIONS"}
 
 
-def get_pkg(request: Request, pkg: Annotated[str, Path(description="package id")]) -> Package:
+def get_any_pkg(request: Request, pkg: Annotated[str, Path(description="package id")]) -> Package:
+    """The package, whatever the versions of its files: for the few endpoints that say what they are (summary, manifest,
+    validation) or only unregister it."""
     p = Registry().get(pkg)
     if request.method not in SAFE and (match := request.headers.get("if-match")):
         if match.strip() != "*" and etag(p) not in [x.strip() for x in match.split(",")]:
@@ -192,6 +194,16 @@ def get_pkg(request: Request, pkg: Annotated[str, Path(description="package id")
     return p
 
 
+def get_pkg(request: Request, p: Annotated[Package, Depends(get_any_pkg)]) -> Package:
+    """The package, if this backend can work with the versions of its files (issue #245): an older version without a reader,
+    or a newer one, is refused on every request; a read-only package (an older version with a reader) on every unsafe one."""
+    v = versions.check(p.root)
+    if v.access in ("unsupported", "newer") or (v.access == "read_only" and request.method not in SAFE):
+        raise versions.refusal(v)
+    return p
+
+
+AnyPkg = Annotated[Package, Depends(get_any_pkg)]
 Pkg = Annotated[Package, Depends(get_pkg)]
 
 
@@ -395,6 +407,9 @@ def list_packages(page: Paged):
             continue  # folder gone; still registered
     listed = []
     for p, summary in page(out):  # only the requested page reads its records
+        if summary["version"].access in ("unsupported", "newer"):  # its records may not be readable
+            listed.append(summary)
+            continue
         try:
             listed.append({**summary, "activity": package_activity(p)})
         except ApiError:
@@ -403,24 +418,24 @@ def list_packages(page: Paged):
 
 
 @api.get("/packages/{pkg}", tags=["packages"], response_model=M.PackageSummary, summary="Get a package", responses=errors("not_found", "package_missing"))
-def get_package(pkg: Pkg):
+def get_package(pkg: AnyPkg):
     return pkg.summary()
 
 
 @api.get("/packages/{pkg}/manifest", tags=["packages"], summary="The package's datapackage.json", response_model=dict[str, Any])
-def get_manifest(pkg: Pkg):
+def get_manifest(pkg: AnyPkg):
     return pkg.read_json(MANIFEST)
 
 
 @api.delete("/packages/{pkg}", tags=["packages"], status_code=204, summary="Unregister a package (files stay on disk)", responses=errors("not_found"))
-def delete_package(pkg: Pkg):
+def delete_package(pkg: AnyPkg):
     Registry().remove(pkg.id)
 
 
 @api.get("/packages/{pkg}/validation", tags=["packages"], response_model=ValidationReport, summary="Validate the whole package",
          description="Manifest model, Frictionless integrity (bytes, sha256), JSON Schema and model validation of every JSON "
                      "resource, semantic checks (references, inputs, dependency cycles, untracked files), and advisory static code checks.")
-def validate(pkg: Pkg):
+def validate(pkg: AnyPkg):
     return validate_package(pkg)
 
 

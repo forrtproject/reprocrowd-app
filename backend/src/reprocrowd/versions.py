@@ -1,0 +1,309 @@
+"""Which versions of its stored files a package holds, read before any file is validated (issue #245).
+
+A package is a reproducibility record: it is never rewritten to fit a newer format. Each stored file's version (its
+``schema_version``; ``datapackage.json``: ``reprocrowd.version``; no field: the first version) decides what this backend may do
+with the package:
+
+- ``writable``: every file is at the version this backend writes. The workflow works as usual.
+- ``read_only``: some file is at an older version that an in-memory reader in READERS shows without losing anything. The
+  package can be looked at, never changed.
+- ``unsupported``: some file is at an older version without a reader (or its version can't be read). The backend refuses to
+  work with the package, in one problem (``package_version_unsupported``) that names the file and the versions it reads.
+- ``newer``: some file is at a version newer than this backend knows. Update ReproCrowd (``package_version_newer``).
+
+Every version bump counts: there are no compatible bumps. A PR that bumps a stored file's version adds the old version's
+reader here, with a sample file a test opens read-only (see the issue, point 5).
+
+The pre-#36 shape of ``targets.json`` and ``actions.json`` says ``1.0`` like the current one; it is recognised by its ``quote``
+field and has no reader (#266).
+"""
+from __future__ import annotations
+
+import json
+import os
+import stat
+import threading
+from pathlib import Path
+from typing import Any, Callable, Literal
+
+from pydantic import BaseModel, Field, computed_field
+
+from .errors import conflict
+from .schemas import SCHEMAS, schema_path
+
+MANIFEST = "datapackage.json"
+
+Reader = Callable[[Any], BaseModel]
+# schema name → older version → reader that shows a file of that version as the current model, in memory only
+READERS: dict[str, dict[str, Reader]] = {}
+
+Access = Literal["writable", "read_only", "unsupported", "newer"]
+FileState = Literal["readable", "unsupported", "newer"]
+
+PRE_SENTENCE_IDS = "1.0, before sentence ids"  # the pre-#36 shape of targets.json / actions.json
+
+
+class StoredFileVersion(BaseModel):
+    path: str = Field(description="package-relative path")
+    schema_name: str = Field(description="the file's schema in GET /v1/schemas")
+    version: str | None = Field(description="the version the file is at; null when it can't be read")
+    current: str = Field(description="the version this backend writes")
+    readable: list[str] = Field(description="versions this backend reads: the current one, and older ones it shows read-only")
+    state: FileState = Field(description="readable: an older version shown read-only; unsupported: an older version this backend "
+                                         "can't read; newer: a version newer than this backend")
+
+
+class Producer(BaseModel):
+    name: str
+    version: str
+
+
+class PackageVersion(BaseModel):
+    """Whether this backend can work with the package, as far as the versions of its stored files go."""
+
+    access: Access = Field(description="writable: every file is at the current version; read_only: some file is older, and shown "
+                                       "without changes; unsupported: some file is at an older version this backend can't read; "
+                                       "newer: some file is newer than this backend")
+    files: list[StoredFileVersion] = Field(default_factory=list, description="the files that aren't at the current version")
+    written_by: Producer | None = Field(default=None, description="the backend that last wrote the package, if it recorded itself")
+
+    @computed_field(description="for people: what is wrong and what to do")  # type: ignore[prop-decorator]
+    @property
+    def message(self) -> str:
+        if self.access == "writable":
+            return "every file is at the current version"
+        worst = [f for f in self.files if f.state == {"read_only": "readable"}.get(self.access, self.access)]
+        f = worst[0]
+        names = ", ".join(g.path for g in worst[:3]) + (f" and {len(worst) - 3} more files" if len(worst) > 3 else "")
+        names = names if len(worst) != 2 else " and ".join(g.path for g in worst)
+        are = "are" if len(worst) > 1 else "is"
+        by = f" It was last written by {self.written_by.name} {self.written_by.version}." if self.written_by else ""
+        if f.version == PRE_SENTENCE_IDS:
+            what = f"{names} {are} in the format of ReproCrowd 0.1.1 and earlier, from before sentence ids, which this backend can't read."
+        elif f.version is None:
+            what = f"{names} {'have versions' if len(worst) > 1 else 'has a version'} this backend can't read."
+        elif self.access == "newer":
+            what = f"{names} {are} at version {f.version}, newer than this backend reads ({', '.join(f.readable)})."
+        elif self.access == "read_only":
+            what = f"{names} {are} at version {f.version}, an older version (this backend writes {f.current})."
+        else:
+            what = f"{names} {are} at version {f.version}, an older version this backend can't read (it reads {', '.join(f.readable)})."
+        if self.access == "newer":
+            return f"{what}{by} Update ReproCrowd to open the package."
+        if self.access == "read_only":
+            return f"{what}{by} The package opens read-only; to keep working on the paper, start a new reproduction of it."
+        return f"{what}{by} The package is left as it is; to work on the paper, start a new reproduction of it."
+
+
+def readable(name: str) -> list[str]:
+    """Versions of a schema this backend reads, oldest first."""
+    return sorted({SCHEMAS[name].version, *READERS.get(name, {})}, key=lambda v: _key(v) or ())
+
+
+def _key(v: Any) -> tuple[int, ...] | None:
+    """1.0 → (1,), 2.1 → (2, 1): trailing zeros don't count, so 1 and 1.0 are the same version."""
+    if not isinstance(v, str):
+        return None
+    try:
+        parts = [int(p) for p in v.split(".")]
+    except ValueError:
+        return None
+    if not parts or any(p < 0 for p in parts):
+        return None
+    while len(parts) > 1 and parts[-1] == 0:
+        parts.pop()
+    return tuple(parts)
+
+
+def _stored(name: str, data: Any) -> tuple[str | None, bool] | None:
+    """(the version a file says it is at, whether the field was there); None for a file that isn't a JSON object at all, which is
+    damaged rather than at some version (validation says so)."""
+    holder = data.get("reprocrowd", {}) if name == "datapackage" and isinstance(data, dict) else data
+    if not isinstance(holder, dict):
+        return None
+    key = "version" if name == "datapackage" else "schema_version"
+    if key not in holder:
+        return readable(name)[0], False
+    v = holder[key]
+    return (v if isinstance(v, str) else None), True
+
+
+def pre_sentence_ids(data: Any) -> bool:
+    """targets.json / actions.json in the shape from before #36: items quote the paper (``quote``) instead of citing sentence ids
+    only. Rejected items are left out: they are the model's raw output, which may carry any key."""
+    if not isinstance(data, dict):
+        return False
+    items = list(data.get("manual") or [])
+    for run in data.get("llm_runs") or []:
+        for entry in (run.get("entries") or []) if isinstance(run, dict) else []:
+            if isinstance(entry, dict):
+                items += [entry.get("base"), entry.get("edit")]
+    return any(isinstance(i, dict) and "quote" in i for i in items)
+
+
+def file_version(name: str, rel: str, data: Any) -> StoredFileVersion | None:
+    """None when the file is at the current version."""
+    current, reads = SCHEMAS[name].version, readable(name)
+    if (stored := _stored(name, data)) is None:
+        return None
+    v, _ = stored
+    if name in ("targets", "actions") and pre_sentence_ids(data):
+        return StoredFileVersion(path=rel, schema_name=name, version=PRE_SENTENCE_IDS, current=current, readable=reads, state="unsupported")
+    k = _key(v)
+    if k is not None and k == _key(current):
+        return None
+    if k is not None and k > (_key(current) or ()):
+        state: FileState = "newer"
+    elif k is not None and any(k == _key(r) for r in READERS.get(name, {})):
+        state = "readable"
+    else:
+        state = "unsupported"
+    return StoredFileVersion(path=rel, schema_name=name, version=v, current=current, readable=reads, state=state)
+
+
+def read(name: str, data: Any) -> BaseModel:
+    """A stored file as this backend's model, in memory: at the current version as it is, at an older one through its reader.
+    Raises pydantic's ValidationError when the file doesn't fit, and ValueError when no reader reads its version."""
+    model, stored = SCHEMAS[name].model, _stored(name, data)
+    k = _key(stored[0]) if stored else _key(SCHEMAS[name].version)  # not an object: the model says what is wrong
+    v = stored[0] if stored else None
+    if k is not None and k == _key(SCHEMAS[name].version) and not (name in ("targets", "actions") and pre_sentence_ids(data)):
+        return model.model_validate(data, context={"stored": True})  # as saved: checks that apply only to new saves are skipped
+    reader = next((r for ver, r in READERS.get(name, {}).items() if k is not None and _key(ver) == k), None)
+    if reader is None:
+        raise ValueError(f"no reader for {name} version {v}")
+    return reader(data)
+
+
+# ---------- the files of a package ----------
+
+_cache: dict[tuple[str, str, tuple[str, ...]], tuple[tuple[int, int, int, int], StoredFileVersion | None]] = {}  # (file, schema, readers) → stamp → version
+_cache_lock = threading.Lock()
+
+
+def _regular_stat(root_resolved: Path, path: Path) -> os.stat_result | None:
+    """lstat of a regular file contained in root_resolved; None for symlinks, FIFOs, dirs, escapes, or missing files."""
+    try:
+        st = path.lstat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    try:
+        if not path.resolve().is_relative_to(root_resolved):
+            return None
+    except OSError:
+        return None
+    return st
+
+
+def _check_file(name: str, root: Path, rel: str, root_resolved: Path | None = None) -> StoredFileVersion | None:
+    """Missing, non-regular, escaping, or unparseable files are left to validation, which says what is wrong with them."""
+    root_resolved = root_resolved or root.resolve()
+    p = root / rel
+    st = _regular_stat(root_resolved, p)
+    if st is None:
+        return None
+    stamp = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+    key = (str(p), name, tuple(sorted(READERS.get(name, ()))))
+    with _cache_lock:
+        hit = _cache.get(key)
+    if hit and hit[0] == stamp:
+        return hit[1]
+    try:
+        data = json.loads(p.read_bytes())
+    except (OSError, ValueError):
+        return None
+    out = file_version(name, rel, data)
+    with _cache_lock:
+        if len(_cache) > 4096:
+            _cache.clear()
+        _cache[key] = (stamp, out)
+    return out
+
+
+def _stored_files(root: Path, manifest: Any) -> list[tuple[str, str]]:
+    """(schema name, path) of every stored file with a version: the resources the manifest gives a schema, and the local-only
+    records it doesn't list (repairs.json, job records, model call records)."""
+    by_schema = {schema_path(n): n for n, e in SCHEMAS.items() if e.kind == "package"}
+    out: dict[str, str] = {}
+    for r in manifest.get("resources") or [] if isinstance(manifest, dict) else []:
+        if isinstance(r, dict) and isinstance(r.get("path"), str) and (name := by_schema.get(r.get("jsonSchema"))):
+            out[r["path"]] = name
+    out.setdefault("repairs.json", "repairs")
+    jobs = root / "jobs"
+    if not jobs.is_symlink() and jobs.is_dir():
+        for f in jobs.glob("*.json"):
+            if f.name != "automation.json":  # the workflow's own state: replaced when unreadable, never a reason to refuse
+                out.setdefault(f"jobs/{f.name}", "job")
+    calls = root / "llm-calls"
+    if not calls.is_symlink() and calls.is_dir():
+        for f in calls.glob("*/call.json"):
+            out.setdefault(f"llm-calls/{f.parent.name}/call.json", "llm-call")
+    return [(n, rel) for rel, n in sorted(out.items())]
+
+
+def check(root: Path) -> PackageVersion:
+    """The versions of a package's stored files. A missing or unreadable datapackage.json is left to whoever loads it."""
+    root_resolved = root.resolve()
+    manifest_path = root / MANIFEST
+    if _regular_stat(root_resolved, manifest_path) is None:
+        return PackageVersion(access="writable")
+    try:
+        manifest = json.loads(manifest_path.read_bytes())
+    except (OSError, ValueError):
+        return PackageVersion(access="writable")
+    files = [f for f in [file_version("datapackage", MANIFEST, manifest)] if f]
+    if not any(f.state == "newer" for f in files):  # a newer manifest may list its files differently: don't guess
+        files += [f for n, rel in _stored_files(root, manifest) if (f := _check_file(n, root, rel, root_resolved))]
+    states = {f.state for f in files}
+    access: Access = ("newer" if "newer" in states else "unsupported" if "unsupported" in states
+                      else "read_only" if "readable" in states else "writable")
+    meta = manifest.get("reprocrowd") if isinstance(manifest, dict) else None
+    by = meta.get("written_by") if isinstance(meta, dict) else None
+    try:
+        producer = Producer.model_validate(by) if by is not None else None
+    except ValueError:
+        producer = None
+    return PackageVersion(access=access, files=files, written_by=producer)
+
+
+# ---------- refusing ----------
+
+PROBLEMS = {
+    "read_only": ("package_read_only", "The package is at an older version and opens read-only; start a new reproduction to change it"),
+    "unsupported": ("package_version_unsupported", "The package is at an older version this backend can't read"),
+    "newer": ("package_version_newer", "The package is at a version newer than this backend; update ReproCrowd"),
+}
+
+
+def refusal(v: PackageVersion):
+    code, _ = PROBLEMS[v.access]
+    return conflict(code, v.message, {"version": v.model_dump(mode="json")})
+
+
+def ensure_readable(root: Path) -> PackageVersion:
+    """The package's version, if this backend can show it (writable or read-only)."""
+    v = check(root)
+    if v.access in ("unsupported", "newer"):
+        raise refusal(v)
+    return v
+
+
+def ensure_writable(root: Path) -> None:
+    v = check(root)
+    if v.access != "writable":
+        raise refusal(v)
+
+
+def ensure_paper_readable(path: Path) -> None:
+    """paper.json at a version this backend can't read gets the same problem as a package; any other fault is the caller's."""
+    if _regular_stat(path.parent.resolve(), path) is None:
+        return
+    try:
+        data = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return
+    f = file_version("paper", path.name, data)
+    if f is not None and f.state != "readable":
+        raise refusal(PackageVersion(access=f.state, files=[f]))
