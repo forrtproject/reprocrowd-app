@@ -406,23 +406,26 @@ class PaperSharing(Model):
 class RelatedPackage(Model):
     """Another reproduction this one refers to: by its DOI once published, else by its folder's name and content."""
 
+    model_config = ConfigDict(json_schema_extra={"oneOf": [  # the validator below, for consumers of the published schema
+        {"required": ["doi"], "properties": {"doi": {"type": "string"}, "path": {"type": "null"}, "manifest_sha256": {"type": "null"}}},
+        {"required": ["path", "manifest_sha256"],
+         "properties": {"doi": {"type": "null"}, "path": {"type": "string"}, "manifest_sha256": {"type": "string"}}}]})
+
     relation: Literal["earlier_reproduction"] = Field(default="earlier_reproduction", description="an earlier reproduction of the same "
                                                       "paper, after which this one was started anew; nothing was carried over from it")
     doi: str | None = Field(default=None, min_length=1, description="of its published Zenodo record")
-    path: str | None = Field(default=None, min_length=1, description="name of its folder when this reproduction was started. Only the "
-                             "name: a full path would publish the user's folder layout with the package")
+    path: str | None = Field(default=None, pattern=r"^[^/\\]+$", json_schema_extra={"not": {"enum": [".", ".."]}},
+                             description="name of its folder when this reproduction was started. Only the name: a full path would "
+                                         "publish the user's folder layout with the package")
     manifest_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$", description="hash of its datapackage.json at that "
                                         "time, which holds the hash of every file it lists")
 
-    @field_validator("path")
-    @classmethod
-    def _name_only(cls, v: str | None) -> str | None:
-        return v if v is None else PureWindowsPath(v).name or v  # splits on both / and \
-
     @model_validator(mode="after")
     def _identified(self):
-        if self.doi is None and (self.path is None or self.manifest_sha256 is None):
-            raise ValueError("a related package is named by its DOI, or by its folder and the hash of its datapackage.json")
+        if self.path in (".", ".."):
+            raise ValueError("path must be the name of a folder")
+        if not (self.doi is not None) == (self.path is None) == (self.manifest_sha256 is None):
+            raise ValueError("a related package is named either by its DOI, or by its folder and the hash of its datapackage.json")
         return self
 
 

@@ -8,8 +8,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 56023,
-      "hash": "sha256:868371c5de1b137495a08ee05424989112a7c1987afb57a6e4f123822fd755c0",
+      "bytes": 56844,
+      "hash": "sha256:718c7a4b99cb0ff5dcab5c9e1770428ec7d6f3bccf7a0ac7bef26b5e5fee3bc9",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-11-13T12:54:30Z"

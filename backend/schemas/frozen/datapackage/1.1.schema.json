@@ -1446,6 +1446,41 @@
     "RelatedPackage": {
       "additionalProperties": false,
       "description": "Another reproduction this one refers to: by its DOI once published, else by its folder's name and content.",
+      "oneOf": [
+        {
+          "properties": {
+            "doi": {
+              "type": "string"
+            },
+            "path": {
+              "type": "null"
+            },
+            "manifest_sha256": {
+              "type": "null"
+            }
+          },
+          "required": [
+            "doi"
+          ]
+        },
+        {
+          "properties": {
+            "doi": {
+              "type": "null"
+            },
+            "path": {
+              "type": "string"
+            },
+            "manifest_sha256": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path",
+            "manifest_sha256"
+          ]
+        }
+      ],
       "properties": {
         "relation": {
           "const": "earlier_reproduction",
@@ -1471,7 +1506,7 @@
         "path": {
           "anyOf": [
             {
-              "minLength": 1,
+              "pattern": "^[^/\\\\]+$",
               "type": "string"
             },
             {
@@ -1480,6 +1515,12 @@
           ],
           "default": null,
           "description": "name of its folder when this reproduction was started. Only the name: a full path would publish the user's folder layout with the package",
+          "not": {
+            "enum": [
+              ".",
+              ".."
+            ]
+          },
           "title": "Path"
         },
         "manifest_sha256": {

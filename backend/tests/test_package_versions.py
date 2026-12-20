@@ -17,7 +17,7 @@ from reprocrowd import __version__, cli, versions
 from reprocrowd.errors import ApiError
 from reprocrowd.package import Package, sha256_file
 from reprocrowd.schemas.curation import TargetsFile
-from reprocrowd.schemas import SCHEMAS
+from reprocrowd.schemas import SCHEMAS, json_schema_text
 from reprocrowd.schemas.export import FROZEN
 from reprocrowd.schemas.manifest import RelatedPackage
 from reprocrowd.writer import HEADER
@@ -543,8 +543,16 @@ def test_rc_names_itself(monkeypatch):
 
 
 def test_a_related_package_is_named_by_its_doi_or_its_folder_and_content():
-    assert RelatedPackage(doi="10.5281/zenodo.1").relation == "earlier_reproduction"
-    assert RelatedPackage(path="/home/jo/ReproCrowd/old", manifest_sha256="0" * 64).path == "old"
-    for wrong in ({}, {"path": "old"}, {"manifest_sha256": "0" * 64}):
-        with pytest.raises(ValueError, match="named by its DOI"):
+    """The published schema says the same as the model, and neither takes more of a path than the folder's name."""
+    meta = json.loads(json_schema_text("datapackage"))
+    schema = Draft202012Validator({**meta["$defs"]["RelatedPackage"], "$defs": meta["$defs"]})
+    doi, digest = {"doi": "10.5281/zenodo.1"}, {"manifest_sha256": "0" * 64}
+    for right in (doi, {"path": "old", **digest}, {"path": "..old", **digest}):
+        stored = RelatedPackage(**right).model_dump(mode="json")
+        assert schema.is_valid(right) and schema.is_valid(stored) and stored["relation"] == "earlier_reproduction"
+    paths = ("/home/jo/old", "C:\\Users\\jo\\old", "a/b", "/", "", ".", "..")
+    for wrong in ({}, {"path": "old"}, digest, {**doi, "path": "old"}, {**doi, **digest}, {**doi, "path": "old", **digest},
+                  *({"path": p, **digest} for p in paths)):
+        assert not schema.is_valid(wrong), wrong
+        with pytest.raises(ValueError):
             RelatedPackage(**wrong)
