@@ -58,11 +58,11 @@ M = TypeVar("M", bound=BaseModel)
 
 
 def _valid(model: type[M], data: Any) -> M:
-    """``data`` as ``model``; an ApiError if it isn't one, like everything else a caller gets wrong."""
+    """``data`` as ``model``, or the ApiError the HTTP API has for such a request."""
     try:
         return model.model_validate(data)
     except ValidationError as e:
-        raise invalid("schema_invalid", f"invalid {model.__name__}", {"errors": pydantic_errors(e)}) from e
+        raise invalid("request_invalid", f"invalid {model.__name__}", {"errors": pydantic_errors(e)}) from e
 
 
 class Workspace:
@@ -404,7 +404,7 @@ class PackageHandle:
     def compare(self, *, rounding: Literal["reported"] | int = "reported", threshold: float = 5) -> Comparison:
         """Compare the results with the targets. Ends the blinded first attempt. ``rounding``: to the decimals the paper reports,
         or to a number of decimals; ``threshold``: the deviation in % that still counts as within tolerance."""
-        return run.comparison(self._pkg, _valid(CompareSettings, {"rounding": rounding, "threshold": float(threshold)}))
+        return run.comparison(self._pkg, _valid(CompareSettings, {"rounding": rounding, "threshold": threshold}))
 
     @_reads
     def verdict(self) -> PackageVerdict:
@@ -437,7 +437,7 @@ class PackageHandle:
     @_changes
     def write_report(self, *, rounding: Literal["reported"] | int = "reported", threshold: float = 5) -> Path:
         """Write report.html, with the comparison or verdict it shows."""
-        return self._pkg.path(report.write_report(self._pkg, _valid(CompareSettings, {"rounding": rounding, "threshold": float(threshold)}))["path"])
+        return self._pkg.path(report.write_report(self._pkg, _valid(CompareSettings, {"rounding": rounding, "threshold": threshold}))["path"])
 
     @_changes
     def write_archive(self) -> Path:
