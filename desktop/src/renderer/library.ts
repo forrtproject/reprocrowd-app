@@ -8,7 +8,7 @@ import { brandHtml } from "./brand";
 import { llmButton } from "./llm";
 import { withProgress } from "./progress";
 import { BACKEND_CONFIG_SAVED, settingsDialog } from "./settings";
-import type { PackageTrack, ZenodoDeposit } from "./types";
+import type { PackageAccess, PackageTrack, PackageVersion, ZenodoDeposit } from "./types";
 import { $, choose, confirmDialog, esc, modal, pilotLabel, showError, trackBadge } from "./util";
 import type { DoclingStatus } from "./api";
 import sticker from "../../resources/hex-sticker.gif";
@@ -274,6 +274,7 @@ function statusLine(p: LibraryEntry): string {
   const a = p.activity;
   const st = stageOf(a);
   const badge = `<span class="badge stage st-${st}" title="${esc(STAGE_LABEL[st])}"><span aria-hidden="true">${STAGE_ICON[st]}</span> ${esc(STAGE_LABEL[st])}</span>`;
+  if (p.version && p.version.access !== "writable") return `<p class="small pkg-status">${versionBadge(p.version)}</p>`;
   if (!a) return `<p class="small pkg-status">${badge}</p>`;
   const run = a.last_run;
   const facts = [
@@ -282,6 +283,13 @@ function statusLine(p: LibraryEntry): string {
     a.verdict || a.compared?.total ? `${reportOutdated(a) ? `<span class="warn-inline" title="Regenerate the report to compare the latest run">report predates the last run:</span> ` : ""}${a.verdict ? verdictBadge(a.verdict) : `${a.compared!.matched} of ${a.compared!.total} targets match`}` : "",
   ].filter(Boolean);
   return `<p class="small pkg-status">${badge} <span class="muted">${facts.join(" · ")}</span></p>`;
+}
+
+const VERSION_LABEL: Record<Exclude<PackageAccess, "writable">, string> = { read_only: "Read-only: older format", unsupported: "Older format", newer: "Newer format" };
+
+/** A package at another version than this ReproCrowd writes (#245); the title says what to do. */
+function versionBadge(v: PackageVersion): string {
+  return `<span class="badge version-badge" title="${esc(v.message)}">${esc(VERSION_LABEL[v.access as Exclude<PackageAccess, "writable">])}</span>`;
 }
 
 function card(p: LibraryEntry) {
@@ -338,7 +346,7 @@ async function render() {
   const wrap = $("#lib-cards", body);
   // Deposits are fetched once per list load; sorting/filtering only redraws the cards.
   const deposits = new Map<string, ZenodoDeposit[]>();
-  for (const p of all.filter((x) => !x.missing))
+  for (const p of all.filter((x) => !x.missing && (x.version?.access === "writable" || x.version?.access === "read_only")))
     host
       .packageDeposits(p.id)
       .then((ds) => {
