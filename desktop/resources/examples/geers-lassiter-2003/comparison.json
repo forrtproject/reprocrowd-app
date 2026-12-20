@@ -3,9 +3,9 @@
   "policy": "reprocrowd-compare/9",
   "rounding_mode": "either_direction_at_ties",
   "basis": {
-    "results_sha256": "sha256:24a1e2300ff5a7d19446b91b76f34a505612134f11864d2ba551b20aea5a660b",
+    "results_sha256": "sha256:947f70af12a54a4d3a8bb6b4dd620e83e92c2ba40a6366a2dfa9cdc44b468111",
     "results_schema_sha256": "sha256:3dbd8f143664dc4f6853be0ced4f649d249a1747160fa466009168d18f5174dc",
-    "created_at": "2026-12-20T17:10:48Z",
+    "created_at": "2026-12-20T17:21:50Z",
     "policy": "reprocrowd-compare/9"
   },
   "settings": {
@@ -65,8 +65,8 @@
       "description": "F statistic for remembered expectation ANOVA",
       "status": "match",
       "expected_text": "3.90",
-      "reproduced_text": "3.90  (3.90439462203316)",
-      "deviation": 0.11268261623487179
+      "reproduced_text": "3.90  (3.90439462203315)",
+      "deviation": 0.11268261623461538
     },
     {
       "refs": [
@@ -82,8 +82,8 @@
       "description": "p-value for remembered expectation ANOVA",
       "status": "match",
       "expected_text": "0.021",
-      "reproduced_text": "0.021  (0.0213987418911595)",
-      "deviation": 1.8987709102833332
+      "reproduced_text": "0.021  (0.0213987418911597)",
+      "deviation": 1.8987709102842858
     },
     {
       "refs": [
@@ -133,8 +133,8 @@
       "description": "Overall model R-squared",
       "status": "match",
       "expected_text": "0.036",
-      "reproduced_text": "0.036  (0.0361518681253777)",
-      "deviation": 0.42185590382694443
+      "reproduced_text": "0.036  (0.0361518681253778)",
+      "deviation": 0.4218559038272222
     },
     {
       "refs": [
@@ -184,8 +184,8 @@
       "description": "ANOVA main effect of expectation F statistic",
       "status": "match",
       "expected_text": "3.00",
-      "reproduced_text": "3.00  (3.0029295128961)",
-      "deviation": 0.09765042987
+      "reproduced_text": "3.00  (3.00292951289609)",
+      "deviation": 0.09765042986966667
     },
     {
       "refs": [
@@ -354,8 +354,8 @@
       "description": "ANOVA interaction F statistic",
       "status": "deviation",
       "expected_text": "0.92",
-      "reproduced_text": "0.91  (0.912883551258496)",
-      "deviation": 0.77352703712
+      "reproduced_text": "0.91  (0.912883551258497)",
+      "deviation": 0.7735270371198913
     },
     {
       "refs": [
@@ -388,8 +388,8 @@
       "description": "ANOVA interaction eta-squared",
       "status": "match",
       "expected_text": "< 0.01",
-      "reproduced_text": "0.00715350492276075 (unrounded)",
-      "deviation": 28.4649507723925
+      "reproduced_text": "0.00715350492276076 (unrounded)",
+      "deviation": 28.4649507723924
     },
     {
       "refs": [
@@ -490,8 +490,8 @@
       "description": "Positive expectation slope p-value",
       "status": "match",
       "expected_text": "0.349",
-      "reproduced_text": "0.349  (0.349394644175184)",
-      "deviation": 0.11307856022464183
+      "reproduced_text": "0.349  (0.349394644175185)",
+      "deviation": 0.11307856022492836
     },
     {
       "refs": [
@@ -609,8 +609,8 @@
       "description": "Control group slope t statistic",
       "status": "match",
       "expected_text": "-0.420",
-      "reproduced_text": "-0.420  (-0.420193367275087)",
-      "deviation": 0.046039827401666664
+      "reproduced_text": "-0.420  (-0.420193367275086)",
+      "deviation": 0.04603982740142857
     },
     {
       "refs": [
@@ -626,8 +626,8 @@
       "description": "Control group slope p-value",
       "status": "match",
       "expected_text": "0.675",
-      "reproduced_text": "0.675  (0.67545678677786)",
-      "deviation": 0.06767211523851852
+      "reproduced_text": "0.675  (0.675456786777861)",
+      "deviation": 0.06767211523866666
     },
     {
       "refs": [
@@ -694,8 +694,8 @@
       "description": "Exploratory one-way ANOVA p-value",
       "status": "match",
       "expected_text": "0.052",
-      "reproduced_text": "0.052  (0.0515766991144223)",
-      "deviation": 0.8140401645725
+      "reproduced_text": "0.052  (0.051576699114422)",
+      "deviation": 0.8140401645730769
     },
     {
       "refs": [
@@ -728,8 +728,8 @@
       "description": "Attention-check restricted model F statistic",
       "status": "deviation",
       "expected_text": "0.94",
-      "reproduced_text": "0.92  (0.915498767924957)",
-      "deviation": 2.6065140505364894
+      "reproduced_text": "0.92  (0.915498767924961)",
+      "deviation": 2.606514050536064
     },
     {
       "refs": [
@@ -745,8 +745,8 @@
       "description": "Attention-check restricted model p-value",
       "status": "deviation",
       "expected_text": "0.459",
-      "reproduced_text": "0.473  (0.47286278524194)",
-      "deviation": 3.0202146496601308
+      "reproduced_text": "0.473  (0.472862785241938)",
+      "deviation": 3.020214649659695
     },
     {
       "refs": [
@@ -762,8 +762,8 @@
       "description": "Attention-check restricted model R-squared",
       "status": "deviation",
       "expected_text": "0.032",
-      "reproduced_text": "0.031  (0.031017560473003)",
-      "deviation": 3.070123521865625
+      "reproduced_text": "0.031  (0.0310175604730031)",
+      "deviation": 3.0701235218653125
     }
   ],
   "output_errors": [],
