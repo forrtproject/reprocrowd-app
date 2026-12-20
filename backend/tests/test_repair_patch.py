@@ -365,7 +365,8 @@ def test_the_preview_warns_before_the_inputs_are_left_out(confined, published): 
     assert c["default_exclude"] == [] and "doesn't say where the authors' original files can be obtained" in c["unusable_without_inputs"]
 
 
-def test_without_the_inputs_or_a_locator_nothing_is_uploaded(confined, published, gh):  # noqa: F811
+# gh reloads the settings, so it must run before confined patches them.
+def test_without_the_inputs_or_a_locator_nothing_is_uploaded(gh, confined, published):  # noqa: F811
     mock_openalex()
     pkg, url = published("restricted")
     before = {rel: pkg.path(rel).read_bytes() for rel in ("datapackage.json", "repairs.json", pkg.load().reprocrowd.archive.path)}
