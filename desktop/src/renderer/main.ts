@@ -11,6 +11,7 @@ import { installErrorCatcher } from "./errors";
 
 installErrorCatcher();
 
+const folder = new URLSearchParams(location.hash.slice(1)).get("paper");
 const id = new URLSearchParams(location.hash.slice(1)).get("pkg");
 document.body.classList.add(id ? "view-package" : "view-library");
 
@@ -18,8 +19,9 @@ document.body.classList.add(id ? "view-package" : "view-library");
 document.addEventListener("click", (e) => {
   if (!(e.target as HTMLElement).closest("[data-brand]")) return;
   e.preventDefault();
-  if (id) document.querySelector<HTMLButtonElement>("#library-btn")?.click();
+  if (id || folder) document.querySelector<HTMLButtonElement>("#library-btn")?.click();
 });
 
 if (id) import("./package").then((m) => m.start(id));
+else if (folder) import("./paper-home").then((m) => m.start(folder));
 else import("./library").then((m) => m.start());

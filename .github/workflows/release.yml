@@ -106,6 +106,10 @@ jobs:
       - name: Bundle the backend
         run: npm run bundle-backend
 
+      - name: Exercise paper checks with the bundled backend and macOS sandbox
+        if: runner.os == 'macOS'
+        run: npm run test:paper-checks -- --bundled
+
       - name: Build the installer
         run: npx electron-builder ${{ matrix.builder }} --publish never
         env:

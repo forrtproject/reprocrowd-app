@@ -371,9 +371,24 @@ def create_package(body: M.PackageCreate, response: Response):
           responses=errors("paper_exists", "package_exists", "folder_not_empty", "path_not_allowed", "invalid_identifier", "no_identifier",
                            "openalex_not_found", "openalex_failed"))
 def create_paper(body: M.PaperCreate, response: Response):
-    out = Workspace().create_paper(body.path, body.identifier, fetch_metadata=body.fetch_metadata)
+    out = Workspace().create_paper(body.path, body.identifier, fetch_metadata=body.fetch_metadata, checks=body.checks, starts_over=body.starts_over)
     created(response, "/v1/papers?" + urlencode({"path": out.path}))
     return out
+
+
+@api.put("/papers/checks", tags=["papers"], response_model=papers.PaperSummary, summary="Choose checks without starting them",
+         responses=errors("not_found", "paper_invalid", "path_not_allowed"))
+def select_checks(body: M.PaperChecks):
+    return Workspace().select_checks(body.path, body.checks)
+
+
+@api.post("/papers/inputs", tags=["papers"], status_code=201, response_model=dict[str, list[Resource]],
+          summary="Add study inputs to both packages or scripts to original code only",
+          responses=errors("not_found", "paper_invalid", "path_not_allowed", "invalid_path", "not_a_file", "invalid_archive",
+                           "archive_too_large", "directory_too_large", "directory_empty", "invalid_filename", "request_invalid",
+                           "job_running", "package_read_only"))
+def paper_input(path: Annotated[str, Query(min_length=1)], body: M.InputCreate):
+    return Workspace().add_paper_input(path, body.path, role=body.role, note=body.note, unpack=body.unpack)
 
 
 @api.get("/papers", tags=["papers"], response_model=papers.PaperSummary, summary="A paper folder and the result of each track",
@@ -403,6 +418,7 @@ def list_packages(page: Paged):
             continue  # folder gone; still registered
     listed = []
     for p, summary in page(out):  # only the requested page reads its records
+        summary["paper_path"] = papers.linked_root(p, summary["track"])
         if summary["version"].access in ("unsupported", "newer"):  # its records may not be readable
             listed.append(summary)
             continue
@@ -415,7 +431,8 @@ def list_packages(page: Paged):
 
 @api.get("/packages/{pkg}", tags=["packages"], response_model=M.PackageSummary, summary="Get a package", responses=errors("not_found", "package_missing"))
 def get_package(pkg: AnyPkg):
-    return pkg.summary()
+    summary = pkg.summary()
+    return {**summary, "paper_path": papers.linked_root(pkg, summary["track"])}
 
 
 @api.get("/packages/{pkg}/manifest", tags=["packages"], summary="The package's datapackage.json", response_model=dict[str, Any])

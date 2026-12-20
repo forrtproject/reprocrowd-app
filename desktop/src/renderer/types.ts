@@ -553,13 +553,21 @@ export interface InterpretationView { interpretation: Interpretation; stale: boo
 export type DescriptiveRowStatus = "consistent" | "differs" | "not_found_in_code" | "unclear";
 export type CodeQuotesPolicy = "included" | "withheld";
 /** Subset of descriptive.json read by the desktop Step 7 card (full contract in backend/schemas/descriptive.schema.json). */
+export interface AssessmentCitations {
+  paper_evidence?: { extraction?: string | null; passage?: string | null; quote?: string | null; verbatim: boolean }[];
+  code_evidence: { path: string; cell?: number | null; line_start: number; line_end: number; verbatim: boolean }[];
+}
 export interface DescriptiveSummary {
   basis: { code_quotes: CodeQuotesPolicy };
   provenance: { profile: string; model: string; model_used?: string | null; vetting?: ModelVetting | null; generated_at: string };
   coverage: { paper_sources: string[]; paper_complete: boolean; scripts: { path: string }[]; omitted: { path: string; reason: string }[]; complete: boolean; budgets?: DescriptiveBudgets | null };
   summary: string;
   counts: Record<DescriptiveRowStatus, number>;
-  code_only: { id: string }[];
+  reported_analyses: (AssessmentCitations & {
+    title: string; status: DescriptiveRowStatus; summary: string;
+    dimensions: (AssessmentCitations & { dimension: string; status: string; note?: string; paper_says: string; code_does: string })[];
+  })[];
+  code_only: (AssessmentCitations & { id: string; title: string; description: string })[];
 }
 /** Character budgets of the descriptive prompt (GET /v1/descriptive-budgets gives the configured defaults). */
 export interface DescriptiveBudgets { paper: number; code: number; script: number }
@@ -933,4 +941,25 @@ export interface AutomationRequest extends AutomationOptions {
   action: "start" | "resume";
   mode?: AutomationMode;
   allow_execution?: boolean;
+}
+
+export type Check = "computational" | "descriptive" | "recreation";
+export interface NewPaper { folder: string; checks: Check[]; path?: string; doi?: string; startsOver?: string }
+export interface Paper {
+  title?: string | null;
+  folders: Partial<Record<PackageTrack, string>>;
+  scripts: number;
+  data_files: number;
+  path: string;
+  selected: Check[];
+  packages: Record<PackageTrack, { id: string; path: string; report: string | null } | null>;
+  checks: Record<Check, {
+    status: "in_progress" | "skipped" | "blocked" | "ready" | "running" | "paused" | "stale" | "completed";
+    detail: string;
+    needs_scripts: boolean;
+    coverage?: string | null;
+    badge?: { level: "earned" | "partial" | "not_earned" | "not_assessed"; line: string; machine: boolean; certified?: string | null } | null;
+    evidence?: string | null;
+    attempts?: string | null;
+  }>;
 }

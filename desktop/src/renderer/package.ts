@@ -29,6 +29,22 @@ document.querySelector("#app")!.innerHTML = `
 
 // ---------- state ----------
 
+const params = new URLSearchParams(location.hash.slice(1));
+const paper = params.get("paper");
+if (paper) {
+  const button = document.createElement("button");
+  button.textContent = "← Paper";
+  button.id = "paper-btn";
+  button.onclick = async () => {
+    if (!restoring) await host.saveState(state).catch(() => {});
+    leaving = true;
+    await host.openLibrary();
+    location.hash = new URLSearchParams({ paper }).toString();
+    location.reload();
+  };
+  $("#library-btn").after(button);
+}
+
 let info: Info;
 let summary: (PackageSummary & { jats?: string; example?: boolean }) | undefined;
 let meta: any = null;
@@ -253,7 +269,8 @@ export async function start(id: string) {
     body.innerHTML = `<div class="opening"><div class="opening-progress" hidden></div></div>`;
     summary = await withProgress($(".opening-progress", body), host.connect());
     const track = $("#package-track");
-    track.innerHTML = trackBadge(summary.track);
+    const assessment = summary.track === "original_code" && params.get("check") === "descriptive";
+    track.innerHTML = paper ? `<span class="badge track-badge${summary.track === "original_code" ? " original-track" : ""}">${assessment ? "Descriptive" : summary.track === "original_code" ? "Computational" : "Recreation"}</span>` : trackBadge(summary.track);
     track.hidden = false;
     if (summary.version && summary.version.access !== "writable") {
       restoring = false;
@@ -262,7 +279,9 @@ export async function start(id: string) {
     const problems = [...(summary.text_notes ?? []), ...(summary.metadata_error ? [`OpenAlex metadata: ${summary.metadata_error}`] : [])];
     status(problems.join(" "), problems.length ? "error" : "info");
     meta = await pkg.get<any>("/metadata").catch(() => null);
-    if (meta?.title) $("#paper-title").textContent = meta.title;
+    info.title = meta?.title || summary.title || (paper && paper.split(/[\\/]/).pop()) || info.title;
+    $("#paper-title").textContent = info.title;
+    document.title = `ReproCrowd — ${info.title}`;
     if (summary.example) {
       const b = document.createElement("span");
       b.className = "badge example-badge";
@@ -271,7 +290,14 @@ export async function start(id: string) {
       $("#paper-title")?.after(b);
     }
     restoring = false;
-    await wizard.start();
+    if (params.get("report")) state.step = 6;
+    if (params.get("inputs")) state.step = 0;
+    if (params.has("report") || params.has("inputs")) {
+      params.delete("inputs");
+      params.delete("report");
+      history.replaceState(null, "", "#" + params.toString());
+    }
+    await wizard.start(assessment);
   } catch (e) {
     restoring = false;
     offline(e);

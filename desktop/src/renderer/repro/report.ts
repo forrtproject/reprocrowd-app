@@ -4,13 +4,19 @@
 // A GitHub pilot is the lighter, unreviewed alternative: an issue per reproduction, the files of each run in a release.
 import { ApiError, cliModel, DepositPreview, profileModelOption, host, LlmModel, LlmModels, modelCompatible, PilotAccount, PilotPreview, PilotRecord, pkg, ZenodoAccount, ZenodoRecord } from "../api";
 import { settingsDialog } from "../settings";
-import type { ArchiveInfo, DescriptiveBudgets, DescriptiveRequest, DescriptiveView, GithubPilot, InterpretationPrompt, InterpretationView, Job, LlmProfile, OverallAssessment, PackageSummary, PackageVerdict, PromptPreview, ProvisionalVerdict, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
+import type { AssessmentCitations, ArchiveInfo, DescriptiveBudgets, DescriptiveRequest, DescriptiveView, GithubPilot, InterpretationPrompt, InterpretationView, Job, LlmProfile, OverallAssessment, PackageSummary, PackageVerdict, PromptPreview, ProvisionalVerdict, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
 import { choose, confirmDialog, dataUrl, esc, modal, modelLabel, orcidProblem, pilotLabel, showError, showPrompt, sizeText, vettingLabel, when } from "../util";
 import { claimCountsHtml, claimsRest, machineCaveat, provenanceLabel, verdictBadge, verdictLabel } from "./original-code";
 import { PaperSharingPanel } from "./paper-sharing";
 import { packageImage, STATUS_LABEL, tableCellsText } from "./run";
 import { scriptFreeReport } from "./report-preview";
 import type { Step, Wizard } from "./wizard";
+
+function citations(item: AssessmentCitations) {
+  return (item.paper_evidence ?? []).map((p) => `<blockquote>${p.quote ? `“${esc(p.quote)}”` : "Quote omitted"}
+    <small>${esc([p.extraction, p.passage].filter(Boolean).join(" · "))}${!p.quote || p.verbatim ? "" : " · Check quotation"}</small></blockquote>`).join("") +
+    item.code_evidence.map((c) => `<p class="small"><code>${esc(c.path)}</code> ${c.cell ? "cell " + c.cell : ""} lines ${c.line_start}–${c.line_end}${c.verbatim ? "" : " · Check citation"}</p>`).join("");
+}
 
 /**
  * The report links its figures relative to the package folder, but the preview is a sandboxed srcdoc frame, where
@@ -85,11 +91,28 @@ export class ReportStep implements Step {
   /** A paper from a local file: the declaration publishing needs, and the file's check against its DOI. */
   private sharing: PaperSharingPanel;
 
-  constructor(private w: Wizard) {
+  constructor(private w: Wizard, private assessmentOnly = false) {
     this.sharing = new PaperSharingPanel(w);
   }
 
+  private bindDescriptive(body: HTMLElement) {
+    body.querySelector("#rp-desc-run")?.addEventListener("click", () => void this.descriptiveDialog());
+    body.querySelector("#rp-desc-show")?.addEventListener("click", () => host.reveal("descriptive.json"));
+    body.querySelector("#rp-desc-rm")?.addEventListener("click", () => this.removeDescriptive());
+  }
+
   async load() {
+    if (this.assessmentOnly) {
+      const [view, profiles, spec] = await Promise.all([
+        pkg.descriptive().catch((e) => { if (e instanceof ApiError && e.code === "descriptive_invalid") return e; throw e; }),
+        host.service<LlmProfile[]>("/v1/llm-profiles").catch(() => []),
+        pkg.originalCode().catch(() => undefined),
+      ]);
+      [this.descriptive, this.descriptiveError] = view instanceof ApiError ? [undefined, view.message] : [view, undefined];
+      this.llmProfiles = profiles;
+      this.sourceLicense = spec?.source_bundle.license_info;
+      return;
+    }
     const [manifest, deposits, pilots, jobs, validation, report, spec, interp, desc] = await Promise.all([
       pkg.get<any>("/manifest"),
       pkg.get<ZenodoDeposit[]>("/deposits"),
@@ -153,6 +176,11 @@ export class ReportStep implements Step {
   }
 
   draw(body: HTMLElement) {
+    if (this.assessmentOnly) {
+      body.innerHTML = `<div class="assessment">${this.descriptiveCard()}</div>`;
+      this.bindDescriptive(body);
+      return;
+    }
     const st = this.w.app.state;
     const archive = this.manifest?.reprocrowd.archive;
     const doi = this.doi();
@@ -282,9 +310,7 @@ export class ReportStep implements Step {
     body.querySelector("#rp-interp-show")?.addEventListener("click", () => host.reveal("interpretation.json"));
     body.querySelector("#rp-interp-prompt")?.addEventListener("click", () => void this.showInterpretationPrompt());
     body.querySelector("#rp-interp-rm")?.addEventListener("click", () => this.removeInterpretation());
-    body.querySelector("#rp-desc-run")?.addEventListener("click", () => void this.descriptiveDialog());
-    body.querySelector("#rp-desc-show")?.addEventListener("click", () => host.reveal("descriptive.json"));
-    body.querySelector("#rp-desc-rm")?.addEventListener("click", () => this.removeDescriptive());
+    this.bindDescriptive(body);
     body.querySelector("#rp-zip")!.addEventListener("click", () => this.w.busy("zip", "Creating the ZIP", () => pkg.put("/archive", {})));
     body.querySelector("#rp-zip-show")?.addEventListener("click", () => this.w.busy("zip", "Checking the ZIP", async () => {
       const checked = await pkg.get<ArchiveInfo>("/archive/status");
@@ -389,11 +415,11 @@ export class ReportStep implements Step {
               : ["warn-badge", "Consistent in the material inspected"]
             : ["sandbox", "No reported analyses listed"];
     return `<section class="card">
-      <h3>Descriptive reproducibility <span class="badge sandbox" title="Opt-in Track A LLM-assisted check; never alters comparison.json, verdict.json, or interpretation.json">Opt-in · LLM-assisted</span></h3>
+      <h3>Descriptive reproducibility <span class="badge sandbox" title="Opt-in LLM-assisted check; never alters comparison.json, verdict.json, or interpretation.json">Opt-in · LLM-assisted</span></h3>
       <p class="hint">Checks whether the authors' scripts in <code>inputs/</code> implement what the paper reports. Uses the seven dimensions of <a href="https://doi.org/10.31222/osf.io/5439n_v1">Cummins, Elson &amp; DeVito (2026)</a> and draws on Jamie Cummins’s <a href="https://github.com/JamieCummins/codebot">CodeBot</a>. Does not require running the code and never modifies <code>comparison.json</code>, <code>verdict.json</code>, or <code>interpretation.json</code>.</p>
       ${this.descriptiveError ? `<p class="warn-inline small">${esc(this.descriptiveError)}</p>` : ""}
       ${view?.stale ? `<p class="warn-inline small">${esc(view.stale_reason ?? "The stored descriptive check is out of date.")} It is hidden from <code>report.html</code> until you regenerate or remove it.</p>` : ""}
-      ${d && !view?.stale && !view?.in_report ? `<p class="hint">${this.report ? "Not yet included in <code>report.html</code>: regenerate the report to show this check in it." : "Create the report when ready to include this check in <code>report.html</code>."}</p>` : ""}
+      ${d && !view?.stale && !view?.in_report && !this.assessmentOnly ? `<p class="hint">${this.report ? "Not yet included in <code>report.html</code>: regenerate the report to show this check in it." : "Create the report when ready to include this check in <code>report.html</code>."}</p>` : ""}
       ${d && !view?.stale ? `<div class="original-note">
         <span class="badge ${badgeCls}">${badgeLabel}</span>
         ${nUnclear ? `<p class="small">“Unclear” means the evidence leaves a stated method unresolved. Each unclear dimension names the missing fact in its note.</p>` : ""}
@@ -404,6 +430,15 @@ export class ReportStep implements Step {
           ${omitted ? "An analysis marked “not found” may be in an omitted script." : ""}
         </p>
         <p>${esc(d.summary)}</p>
+        ${this.assessmentOnly ? d.reported_analyses.map((row) => `<details><summary>${esc(row.title)} · ${esc(row.status.replaceAll("_", " "))}</summary>
+          <p>${esc(row.summary)}</p>
+          ${citations(row)}
+          ${row.dimensions.map((dim) => `<h4>${esc(dim.dimension === "parameter_model" ? "Parameter / model" : dim.dimension[0].toUpperCase() + dim.dimension.slice(1))} · ${esc(dim.status.replaceAll("_", " "))}</h4>
+            <p><b>Paper</b> ${esc(dim.paper_says)}</p><p><b>Code</b> ${esc(dim.code_does)}</p>
+            ${dim.note ? `<p>${esc(dim.note)}</p>` : ""}${citations(dim)}`).join("")}
+        </details>`).join("") : ""}
+        ${this.assessmentOnly && d.code_only.length ? `<details><summary>Only in the scripts (${d.code_only.length})</summary>
+          ${d.code_only.map((item) => `<h4>${esc(item.title)}</h4><p>${esc(item.description)}</p>${citations(item)}`).join("")}</details>` : ""}
         ${d.code_only.length ? `<p class="small muted">Additional observations from the scripts (${d.code_only.length}) are listed separately and do not affect the assessment of reported analyses.</p>` : ""}
         <p class="small muted">${esc(counts)} · code quotes ${esc(d.basis.code_quotes)} · Profile <code>${esc(d.provenance.profile)}</code> · ${esc(modelLabel(d.provenance.model, d.provenance.model_used))} · ${esc(vettingLabel(d.provenance.vetting))} · ${esc(when(d.provenance.generated_at))}</p>
       </div>` : ""}

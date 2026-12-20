@@ -1090,11 +1090,21 @@ def _paper_ids(path: str, tracks: tuple[str, ...] = ("original_code", "recreatio
     return ids
 
 
+CHECK_HELP = "computational, descriptive or recreation (repeat for several)"
+
+
+@paper_app.command("select")
+def paper_select(path: str, check: list[str] = typer.Option(..., "--check", help=CHECK_HELP)):
+    """Set the checks of interest. Does not run models or scripts."""
+    out(call("PUT", "/papers/checks", {"path": abspath(path), "checks": check}))
+
+
 @paper_app.command("create")
 def paper_create(path: str, id: Optional[str] = typer.Option(None, "--id", help="DOI, OpenAlex W…, pmid:…, pmcid:…"),
+                 check: Optional[list[str]] = typer.Option(None, "--check", help=CHECK_HELP),
                  fetch: bool = typer.Option(False, help="query OpenAlex now (for both packages)")):
     """Create PATH/paper.json with a Track A package in PATH/original_code and a Track B package in PATH/recreation."""
-    out(call("POST", "/papers", {"path": abspath(path), "identifier": id, "fetch_metadata": fetch}))
+    out(call("POST", "/papers", {"path": abspath(path), "identifier": id, "fetch_metadata": fetch, "checks": check or None}))
 
 
 @paper_app.command("show")
@@ -1125,11 +1135,16 @@ def paper_fulltext(path: str, file: str, name: Optional[str] = None, parse: bool
 @paper_app.command("input")
 def paper_input(path: str, file: str, role: Optional[str] = typer.Option(None, help="data, code or other (default: guessed)"),
                 note: str = "", unpack: bool = typer.Option(True, help="unpack zip archives")):
-    """Add an input file, zip archive or directory to both packages; with --role code only to Track A. Author code that arrives in
-    an archive or directory stays outside Track B's grant (its analysis and agents never read it)."""
+    """Share study data. Scripts and --role code go only to the authors’ workspace. Add mixed projects with --role code."""
     body = {"role": role, "note": note, "unpack": unpack, "path": abspath(file)}
-    tracks = ("original_code",) if role == "code" else PAPER_TRACKS
-    out({track: call("POST", f"/packages/{pid}/inputs", body) for track, pid in _paper_ids(path, tracks).items()})
+    added = call("POST", "/papers/inputs", body, params={"path": abspath(path)})
+    from .inputs import guess_role
+
+    authors = role == "code" or (Path(file).is_file() and guess_role(file) == "code")
+    for track in ("original_code",) if authors else PAPER_TRACKS:
+        if track not in added:
+            typer.echo(f"{abspath(path)}: no registered {track} package; skipped", err=True)
+    out(added)
 
 
 _PAPER_EXIT = {"completed": 0, "current": 0, "paused": 3}
@@ -1165,15 +1180,21 @@ def _paper_descriptive(pid: str, current: dict | None, profile: Optional[str], m
     return {"package": pid, "status": "completed", "in_report": view.get("in_report")}
 
 
-def _paper_run(path: str, body: dict, tracks: tuple[str, ...], descriptive: bool, profile: Optional[str], model: Optional[str]) -> dict:
+def _paper_run(path: str, body: dict, tracks: tuple[str, ...] | None, descriptive: bool, profile: Optional[str], model: Optional[str]) -> dict:
     try:
         paper = _paper(path)
     except ProblemExit as e:
         return {"paper": abspath(path), "error": e.problem}
     out_: dict[str, Any] = {"paper": paper["path"]}
+    if tracks is None:
+        tracks = tuple("original_code" if k == "computational" else k for k in paper["selected"] if k != "descriptive")
+    if not tracks and not descriptive and not paper["selected"]:
+        return out_ | {"error": {"code": "choose_checks", "detail": "Saved choices unreadable. Use paper select or pass --check."}}
+    if not tracks and not descriptive:
+        return out_ | {"error": {"code": "choose_checks", "detail": "Use --check descriptive to opt in to the model call."}}
     for track in tracks:
         current = paper["packages"].get(track)
-        out_[track] = _paper_track(current["id"], current, body) if current else {"status": "missing", "detail": f"no registered {track} package"}
+        out_["computational" if track == "original_code" else track] = _paper_track(current["id"], current, body) if current else {"status": "missing", "detail": f"no registered {track} package"}
     if descriptive:
         a = paper["packages"].get("original_code")
         out_["descriptive"] = _paper_descriptive(a["id"], a, profile, model) if a else {"status": "missing", "detail": "no registered original_code package"}
@@ -1189,22 +1210,26 @@ def _paper_exit(result: dict) -> int:
 def paper_run(paths: list[str] = typer.Argument(..., help="one or more paper folders"),
               allow_execution: bool = typer.Option(False, "--allow-execution", help=_EXEC_HELP),
               descriptive: bool = typer.Option(False, "--descriptive", help="also run the opt-in descriptive check (an LLM call) on Track A"),
+              check: Optional[list[str]] = typer.Option(None, "--check", help=CHECK_HELP + ". Naming descriptive opts in to its model call."),
               only: Optional[str] = typer.Option(None, help="original_code or recreation: run one track"),
               mode: str = typer.Option("full", help="for a new pass: full (to the local report) or review-targets (stop after the targets)"),
               extraction: Optional[str] = None, template: Optional[str] = None, llm_profile: Optional[str] = None, llm_model: Optional[str] = None,
               agent_profile: Optional[str] = None, agent_model: Optional[str] = None):
-    """Run every check of each paper: the automated workflow of Track A, then of Track B, then (with --descriptive) the descriptive
-    check. A running pass is waited for; a paused, failed, cancelled or interrupted pass is resumed; otherwise a track whose
-    recorded result is current is skipped. Prints a JSON list (one entry per paper). Exit code: 0 all completed or current, 3 something paused (see
-    problem.code and problem.hint), 1 something failed, 2 service unreachable."""
+    """Run chosen checks or the saved execution workflows. Descriptive needs explicit opt-in on each invocation.
+    Reuses current results. Exit 3 on pauses, 1 on failures, 2 if unreachable."""
+    if check and (only or descriptive):
+        raise typer.BadParameter("use --check on its own to name all checks")
     if only not in (None, *PAPER_TRACKS):
         raise typer.BadParameter("only is original_code or recreation")
-    if only == "recreation" and descriptive:
-        raise typer.BadParameter("the descriptive check is part of Track A (original_code), not of --only recreation")
+    if check and set(check) - {"computational", "descriptive", "recreation"}:
+        raise typer.BadParameter(CHECK_HELP)
     if mode not in ("full", "review-targets"):
         raise typer.BadParameter("mode is full or review-targets")
     body = _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, llm_profile, llm_model, agent_profile, agent_model)
-    tracks = (only,) if only else PAPER_TRACKS
+    tracks = (only,) if only else None
+    if check:
+        descriptive = "descriptive" in check
+        tracks = tuple(t for k, t in (("computational", "original_code"), ("recreation", "recreation")) if k in check)
     results = []
     for path in paths:
         r = _paper_run(path, body, tracks, descriptive, llm_profile, llm_model)

@@ -3,7 +3,7 @@
 // problems.
 import type {
   AcquirePreview, AcquireResult, AttemptsView, AttestationCreate, DependencyInstallScope, DescriptiveRequest, DescriptiveView, DiscoveryReport, EntrypointSpec, FigureAttestation,
-  GithubPilot, InterpretationPrompt, InterpretationRequest, InterpretationView, OriginalCodeSpec, PackageSummary, PackageTrack, PackageVerdict, PortApproval, ProvisionalVerdict, PromptPreview, RepairApproval, RepairPatch, RepairsFile, ResultsSchema, RevisionChange, RunIsolationStatus,
+  GithubPilot, InterpretationPrompt, InterpretationRequest, InterpretationView, OriginalCodeSpec, PackageSummary, Check, NewPaper, Paper, PackageVerdict, PortApproval, ProvisionalVerdict, PromptPreview, RepairApproval, RepairPatch, RepairsFile, ResultsSchema, RevisionChange, RunIsolationStatus,
   ZenodoDeposit,
 } from "./types";
 
@@ -176,7 +176,7 @@ export interface PilotPreview {
   assets: { name: string; bytes: number | null; sha256: string | null }[]; exclude: string[]; excluded: string[];
   licenses: Record<string, string>; existing: GithubPilot | null;
 }
-export type LibraryEntry = PackageSummary & { missing: boolean; example?: boolean };
+export type LibraryEntry = PackageSummary & { paper_path?: string; missing: boolean; example?: boolean };
 
 /** A file the user picked or dropped: by path (the backend runs on this computer), or its bytes if it has none. */
 async function fileArg(file: File) {
@@ -254,6 +254,10 @@ export const host = {
   updateInfo: () => call<UpdateInfo>("updateInfo"),
   downloadUpdate: () => call<UpdateStatus>("downloadUpdate"),
   installUpdate: () => call<void>("installUpdate"),
+  createPaper: (opts: NewPaper) => call<{ folder: string; notes: string[] }>("createPaper", opts),
+  paper: (folder: string) => call<Paper>("paper", folder),
+  selectChecks: (folder: string, checks: Check[]) => call<Paper>("selectChecks", folder, checks),
+  paperInputs: (folder: string, role: "code" | "data", directory: boolean) => call<string[]>("paperInputs", folder, role, directory),
   listPackages: () => call<LibraryEntry[]>("listPackages"),
   listExamples: () => call<{ id: string; name: string; description?: string; source?: string }[]>("listExamples"),
   openExample: (id: string) => call<string>("openExample", id),
@@ -265,16 +269,14 @@ export const host = {
   suggestFolder: (name: string, beside?: string) => call<string>("suggestFolder", name, beside),
   chooseFolder: (defaultPath?: string) => call<string | null>("chooseFolder", defaultPath),
   jatsAvailability: (doi: string) => call<JatsAvailability>("jatsAvailability", doi),
-  createPackage: (opts: { doi: string; folder: string; track?: PackageTrack; startsOver?: string }) => call<{ id: string }>("createPackage", opts),
   detectDoi: (filePath: string) => call<{ doi: string | null; source: "pdf_metadata" | "text" | null }>("detectDoi", filePath),
-  createPackageFromFile: (opts: { path: string; folder: string; track?: PackageTrack; doi?: string; startsOver?: string }) => call<{ id: string; notes: string[] }>("createPackageFromFile", opts),
   doclingStatus: () => call<DoclingStatus>("doclingStatus"),
   installDocling: () => call<void>("installDocling"),
   cancelDoclingInstall: () => call<void>("cancelDoclingInstall"),
   textProgress: () => call<TextProgress | null>("textProgress"),
   cancelText: () => call<void>("cancelText"),
   chooseFile: () => call<string | null>("chooseFile"),
-  adoptFolder: () => call<string | null>("adoptFolder"),
+  adoptFolder: () => call<string | { paper: string } | null>("adoptFolder"),
   removePackage: (id: string) => call<void>("removePackage", id),
   revealPackage: (id: string) => call<void>("revealPackage", id),
   openPackage: (id: string) => call<string>("openPackage", id),

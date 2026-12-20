@@ -64,7 +64,7 @@ requires (R, Python, Stata, etc.).
    command-line tool are listed under **Other CLIs**, the table's last row. Saving restarts the backend and rolls back automatically
    if startup fails; no model is called while editing.
 4. Inside a reproduction, pick a profile and model in steps 2–3 (extraction), step 4/5 (coding agent), and
-   step 7 (optional interpretive assessment and Track A descriptive reproducibility check). **Show prompt** previews the exact command and prompt
+   step 7 (optional interpretation). For **Descriptive**, choose a model in the assessment directly from the paper. **Show prompt** previews the exact command and prompt
    without running it. Unticking **Allow running the analysis** lets the agent read and edit files
    but not run code (Claude Code: `--disallowedTools Bash`; OpenCode: a permission setting; Codex:
    no shell, read-only file tools; Antigravity: a deny rule for commands). None of these is an OS sandbox; see
@@ -109,20 +109,32 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
   on Apple silicon). **New from file** offers one-click **Install Docling** (~1.7 GB download, 2 GB
   on disk under `tools/docling`; not available on Intel Macs). A pre-installed `docling` ≥ 2.156 on
   `PATH` is reused automatically; without Docling, PDFs fall back to plain text.
-- **Two workflow tracks** across 7 numbered steps (1 Inputs → 2 Targets → 3 Analysis plan →
-  4 Script / Original code → 5 Code generation / Mappings → 6 Run & compare → 7 Report & deposit):
+- **What would you like to check?** Choose any combination when you create the paper. Use **Change checks**
+  to add or remove a choice later. These choices leave existing evidence and the selection of individual
+  results untouched. Use **Add scripts** for author material and **Add data** for inputs both workflows
+  should receive. Inside a workflow, step 1 edits that workspace alone. **← Paper** returns to the overview.
+  The author workspace (Track A) holds Computational and Descriptive evidence. Recreation has its own workspace (Track B).
+  - **Descriptive** compares the paper’s methods with the authors’ scripts, even without data or a working
+    runtime. Open the assessment to review the prompt and choose whether to send it to a model.
+    This advisory check runs no study code. Adding data leaves its findings current.
   - **Recreation** (default): rebuilds the analysis from the paper's reported methods and data;
     the app supplies selected inputs and excludes the authors' scripts. A working macOS or
     Linux sandbox enforces file restrictions. Without it, including on Windows, each step
     uses a temporary copy that omits the other projects and excluded files. The process can
     still read files elsewhere on the computer, so the report marks blinding as unverified.
-    Other projects can stay registered. Track B refuses to run if its folder contains or
+    Other projects can stay registered. Recreation refuses to run if its folder contains or
     sits inside another registered package. External editors operate outside these controls.
-  - **Original code**: discovers the authors' scripts, installs missing R/Python packages outside
+  - **Computational** discovers the authors' scripts, installs missing R/Python packages outside
     the sandbox (into an isolated per-package library by default), runs scripts inside an OS sandbox
     on macOS and Linux (Windows has no OS sandbox yet; unconfined runs cap the verdict at
     inconclusive), records approved repairs or script translations, and computes a deterministic
     reproducibility verdict.
+
+  Computational and recreation each have seven steps, from inputs and target selection through execution,
+  comparison and reporting. You approve execution separately. Each report explains what was left unchecked.
+  The paper overview keeps their evidence separate, including the first recreation and any informed revisions.
+  A standalone project with the same DOI stays separate.
+
   In step 1, **Fetch supplemental materials…** scans paper links (Zenodo, OSF, GitHub, GitLab,
   Figshare) and downloads chosen files. Nothing is downloaded until you choose all, some or none of the
   listed files; files larger than the warning threshold (50 MB, `warn_download_mb` under
@@ -156,9 +168,9 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
     Keep the report alongside its linked files. Numerical comparisons go in `comparison.json`.
     Original-code reports record `verdict.json` and a separate `provisional.json` for the
     preliminary verdict. You can add an advisory
-    **Interpretive assessment** explaining discrepancies and flagging potential false assurances, and
-    (on Track A) an opt-in **Descriptive reproducibility** check comparing the paper's methods
-    narrative against the authors' scripts in `inputs/`. When the paper has a structured extraction,
+    **Interpretive assessment** explaining discrepancies and flagging potential false assurances.
+    Open **Descriptive** directly from the paper or from the computational report to compare the
+    reported methods with the authors' scripts in `inputs/`. When the paper has a structured extraction,
     parse supplements too so they enter the check. The local report shows the optional
     interpretation below the summary. **View prompt used** opens the actual request, which
     can include manuscript text, code and logs. The
@@ -258,6 +270,7 @@ npm start                 # build and run (uses ../backend through uv if no bund
 npm run bundle-backend    # build/backend: standalone Python with reprocrowd installed
 npm run dist              # installers for this system in dist/ (with bundled backend)
 npm run test:contracts    # fast unit and contract checks (no Electron)
+npm run test:paper-checks # offline Electron paper workflow after build (python3 and OS sandbox)
 npm run test:track-a      # offline Electron check after build on macOS/Linux only (python3, Rscript and OS sandbox)
 node test/e2e.mjs         # end-to-end suite (after npm run build)
 node test/quit-early.mjs  # early-quit check (or pass a packaged binary path)

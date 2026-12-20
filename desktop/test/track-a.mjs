@@ -10,7 +10,8 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "track-a-"));
 const packagesRoot = path.join(temp, "packages");
-const folder = path.join(packagesRoot, "paired");
+const project = path.join(packagesRoot, "paired");
+const folder = path.join(project, "original_code");
 const paper = path.join(temp, "paper.md");
 const inputs = path.join(temp, "analysis");
 const env = { ...process.env, REPROCROWD_USER_DATA: temp, REPROCROWD_MULTI_INSTANCE: "1", REPROCROWD_HIDDEN: "1" };
@@ -44,10 +45,12 @@ try {
   win.on("pageerror", e => errors.push(e.message));
   await win.setViewportSize({ width: 1260, height: 840 });
   await win.click("#file-btn", { timeout: 90000 });
-  await win.check(".dlg-new [name=track][value=original_code]");
+  await win.uncheck(".dlg-new [name=check][value=recreation]");
+  await win.check(".dlg-new [name=check][value=computational]");
   await win.fill(".dlg-new [name=file]", paper);
-  await win.fill(".dlg-new [name=folder]", folder);
+  await win.fill(".dlg-new [name=folder]", project);
   await Promise.all([win.waitForEvent("load"), win.click("#nf-create:not([disabled])")]);
+  await Promise.all([win.waitForEvent("load"), win.click('[data-work="computational"]')]);
   await win.waitForSelector("#route button", { timeout: 90000 });
   await api("POST", "/inputs", { path: inputs });
   for (const [description, expected] of [["Mean improvement", "3.00"], ["Sample standard deviation of improvement", "1.83"]])
