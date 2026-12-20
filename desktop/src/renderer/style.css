@@ -508,6 +508,9 @@ body.view-library .lib-header { padding-right: 96px; }
 .examples { margin-top: 2.5rem; }
 .example-card { border-style: dashed; }
 .example-badge { background: var(--accent-soft); color: var(--accent-dark); text-transform: none; }
+.read-only-card { flex: none; }
+.read-only-card h2 { font-size: 18px; margin: 0 0 6px; }
+.read-only-card + .preview { flex: 1; }
 .version-badge { background: var(--warn-soft); color: var(--warn-ink); text-transform: none; cursor: help; }
 .lib-toolbar { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; margin: 0 0 1rem; }
 .lib-toolbar label { display: inline-flex; align-items: center; gap: .35rem; }

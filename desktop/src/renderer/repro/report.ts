@@ -15,13 +15,14 @@ import type { Step, Wizard } from "./wizard";
 /**
  * The report links its figures relative to the package folder, but the preview is a sandboxed srcdoc frame, where
  * they would resolve against the UI's own address. So the images go into the previewed HTML; report.html stays as is.
- * The saved prompt of the interpretive assessment (llm-calls/, which the files API doesn't serve) opens from its card instead.
+ * The saved prompt of the interpretive assessment (llm-calls/, which the files API doesn't serve) isn't linked: `promptHint`
+ * says where it is.
  */
-async function inlineImages(html: string): Promise<string> {
+export async function reportPreview(html: string, promptHint: string): Promise<string> {
   const doc = new DOMParser().parseFromString(html, "text/html");
   doc.querySelectorAll<HTMLAnchorElement>('a[href^="llm-calls/"]').forEach((a) => {
     const note = doc.createElement("b");
-    note.textContent = "View prompt used: use the button in the Interpretive assessment card";
+    note.textContent = `View prompt used: ${promptHint}`;
     a.replaceWith(note);
   });
   const local = [...doc.images].filter((img) => !/^[a-z][a-z0-9+.-]*:/i.test(img.getAttribute("src") ?? ""));
@@ -105,7 +106,7 @@ export class ReportStep implements Step {
     [this.pilots, this.pilotsError] = pilots instanceof Error ? [[], pilots] : [pilots, undefined];
     this.lastRun = jobs.filter((j) => j.type === "run").pop();
     this.validation = validation;
-    this.report = report && (await inlineImages(report));
+    this.report = report && (await reportPreview(report, "use the button in the Interpretive assessment card"));
     [this.interpretation, this.interpretationError] = interp instanceof ApiError ? [undefined, interp.problem?.detail ?? interp.message] : [interp, undefined];
     [this.descriptive, this.descriptiveError] = desc instanceof ApiError ? [undefined, desc.problem?.detail ?? desc.message] : [desc, undefined];
     if (!this.llmProfiles.length) this.llmProfiles = await host.service<LlmProfile[]>("/v1/llm-profiles").catch(() => []);

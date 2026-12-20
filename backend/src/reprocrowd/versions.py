@@ -30,6 +30,7 @@ from pydantic import BaseModel, Field, computed_field
 
 from .errors import conflict
 from .schemas import SCHEMAS, schema_path
+from .schemas.manifest import Manifest
 
 MANIFEST = "datapackage.json"
 
@@ -183,6 +184,21 @@ def read(name: str, data: Any) -> BaseModel:
     if reader is None:
         raise ValueError(f"no reader for {name} version {v}")
     return reader(data)
+
+
+def parse_manifest(raw: bytes) -> Manifest:
+    """datapackage.json as this backend's model: of a package, or inside a ZIP made by an earlier version. One at an older
+    version comes through its reader, for showing only: ``Package.edit()`` refuses to save it."""
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        data = None
+    f = file_version("datapackage", MANIFEST, data)
+    if f is not None and f.state == "readable":
+        m = read("datapackage", data)
+        assert isinstance(m, Manifest)
+        return m
+    return Manifest.model_validate_json(raw)
 
 
 # ---------- the files of a package ----------

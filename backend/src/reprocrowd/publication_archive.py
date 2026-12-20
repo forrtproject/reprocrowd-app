@@ -11,7 +11,7 @@ from pathlib import Path
 from lxml import html as html_doc
 from pydantic_core import to_json
 
-from . import descriptive, licensing, paper_export, zip_inventory
+from . import descriptive, licensing, paper_export, versions, zip_inventory
 from .errors import ApiError, conflict
 from .files import TEXT_SUFFIXES
 from .package import MANIFEST, Package, dump_json, sha256_file, slug
@@ -288,7 +288,7 @@ def manifest(pkg: Package, path: Path, *, without_inputs: bool = False) -> Manif
             raw = z.read(MANIFEST)
             if hashlib.sha256(raw).hexdigest() != expected:
                 raise ValueError("the ZIP's file list changed")
-            exported = Manifest.model_validate_json(raw)
+            exported = versions.parse_manifest(raw)
             if set(sizes) != {MANIFEST, *(r.path for r in exported.resources)}:
                 raise ValueError("the ZIP holds files outside its file list or is missing entries")
             if any(sizes[r.path] != r.bytes for r in exported.resources):

@@ -28,7 +28,7 @@ from typing import Any, BinaryIO, Callable, Iterable, Iterator, Mapping
 from pydantic import BaseModel
 
 from .errors import ApiError, conflict, not_found
-from . import childenv, locks, providers, sandbox, vetted_models
+from . import childenv, locks, providers, sandbox, versions, vetted_models
 from .config import ISOLATION_ENV
 from .llm import resolve_argv
 from .package import Package, atomic_write, dump_json
@@ -132,6 +132,15 @@ def _read(p: Path) -> Job:
     raise AssertionError("unreachable")
 
 
+def _last_output(pkg: Package, job: Job) -> datetime:
+    """When a job that left no end was last heard of: its log's last change, else its start. The same on every read."""
+    try:
+        at = datetime.fromtimestamp(pkg.path(job.stdout).stat().st_mtime, timezone.utc).replace(microsecond=0)
+    except (OSError, ApiError):  # no log, or a recorded path outside the package
+        return job.created_at
+    return max(at, job.created_at)
+
+
 def load(pkg: Package, jid: str) -> Job:
     p = _record_path(pkg, jid)
     if not jid.startswith("job-") or not p.exists():
@@ -154,7 +163,11 @@ def load(pkg: Package, jid: str) -> Job:
         job = _read(p)  # its process may have saved the outcome before it let go of the slot
         if job.status != "running":
             return job
-        job.status, job.finished_at = "interrupted", now()  # its process stopped while it ran
+        job.status = "interrupted"  # its process stopped while it ran
+        if versions.check(pkg.root).access != "writable":
+            job.finished_at = _last_output(pkg, job)  # it has ended, so whoever follows it must see an end
+            return job  # a package at another version is only shown: its record stays as the process left it
+        job.finished_at = now()
         _vet(pkg, job)  # whatever log the CLI wrote before the service stopped
         save(pkg, job)  # one write: a record never says interrupted without its vetting
     finally:

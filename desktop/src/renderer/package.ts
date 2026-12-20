@@ -5,12 +5,13 @@ import { ApiError, host, Info, isBackendDown, pkg } from "./api";
 import { backendProblem, TITLES } from "./backend";
 import { llmButton } from "./llm";
 import { withProgress } from "./progress";
+import { reportPreview } from "./repro/report";
 import { Wizard } from "./repro/wizard";
 import { reportProblem, summarise } from "./errors";
 import { BACKEND_CONFIG_SAVED, settingsDialog } from "./settings";
 import { loadUiState, UiState } from "./state";
-import type { Document, PackageSummary, PackageVersion, Resource } from "./types";
-import { $, esc, trackBadge } from "./util";
+import type { ArchiveInfo, Document, PackageSummary, PackageVersion, Resource } from "./types";
+import { $, esc, trackBadge, when } from "./util";
 
 document.querySelector("#app")!.innerHTML = `
 <header>
@@ -143,8 +144,55 @@ function offline(e: unknown) {
   backendProblem($(".backend-problem", el), () => location.reload());
 }
 
-/** The package is at another version than this ReproCrowd writes (#245): say so, and change nothing. A read-only view
- * comes with the first reader of an older version; until then a read-only package is shown like this as well. */
+const RECORD = "A reproduction is a record: it is never rewritten to fit a newer format. Its files stay exactly as they are.";
+
+/** An older package this ReproCrowd can read (#245): its report and the ZIP made of it, as they are. No step is offered,
+ * because each would write to the package; the backend refuses that as well. */
+async function readOnlyView(v: PackageVersion) {
+  status("");
+  $("#rp-foot").hidden = true;
+  const body = $("#rp-body");
+  body.innerHTML = `<section class="card read-only-card">
+      <h2>Made with an older version of ReproCrowd <span class="badge version-badge">Read-only</span></h2>
+      <p>${esc(v.message)}</p>
+      <p class="hint">${esc(RECORD)}</p>
+      <div class="actions"><button id="ro-report" disabled>Show report file</button><button id="ro-zip" disabled>Show ZIP</button><button id="ro-folder">Show folder</button></div>
+      <p class="small" id="ro-zip-note" role="status">Checking the ZIP…</p>
+    </section>
+    <iframe id="ro-preview" class="preview" sandbox="allow-popups" title="Report"></iframe>`;
+  const reveal = (what: string, rel?: string) => void host.reveal(rel).catch((e) => reportProblem(`Showing the ${what}`, e));
+  const reportBtn = $<HTMLButtonElement>("#ro-report"), zipBtn = $<HTMLButtonElement>("#ro-zip");
+  $("#ro-folder").addEventListener("click", () => reveal("folder"));
+  reportBtn.addEventListener("click", () => reveal("report", "report.html"));
+  const note = (text: string) => ($<HTMLIFrameElement>("#ro-preview").srcdoc = `<p style="font:15px 'Source Sans 3',system-ui;color:#6b7280;padding:2em">${esc(text)}</p>`);
+  const showReport = async () => {
+    try {
+      const html = await pkg.text("/report");
+      $<HTMLIFrameElement>("#ro-preview").srcdoc = await reportPreview(html, "it is in the package folder, under llm-calls");
+      reportBtn.disabled = false;
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "report_missing") return void note("No report was made for this reproduction.");
+      note("The report couldn't be read.");
+      reportProblem("Reading the report", e);
+    }
+  };
+  const showZip = async () => {
+    const line = $("#ro-zip-note");
+    try {
+      const zip = await pkg.get<ArchiveInfo>("/archive/status");
+      line.innerHTML = `ZIP: <code>${esc(zip.path)}</code>, as it was made ${esc(when(zip.created_at))}`;
+      zipBtn.addEventListener("click", () => reveal("ZIP", zip.path));
+      zipBtn.disabled = false;
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "archive_missing") return void (line.textContent = "No ZIP was made of this reproduction, and none can be made while it is read-only.");
+      if (!(e instanceof ApiError) || e.problem?.status !== 409) reportProblem("Checking the ZIP", e);
+      line.textContent = `The ZIP in this package can't be shared as it is: ${(e as Error).message}`;
+    }
+  };
+  await Promise.all([showReport(), showZip()]);
+}
+
+/** The package is at a version this ReproCrowd can't read (#245): say so, and change nothing. */
 function versionCard(v: PackageVersion) {
   status("");
   const el = $("#offline");
@@ -154,7 +202,7 @@ function versionCard(v: PackageVersion) {
   const title = v.access === "newer" ? "Made with a newer version of ReproCrowd" : "Made with an older version of ReproCrowd";
   const hint = v.access === "newer"
     ? "Opening it here could lose what the newer version recorded, so it stays as it is."
-    : "A reproduction is a record: it is never rewritten to fit a newer format. Its files stay exactly as they are; you can still look at them in its folder.";
+    : `${RECORD} You can still look at them in its folder.`;
   el.innerHTML = `<div class="offline-card"><h2>${esc(title)}</h2><p>${esc(v.message)}</p><p class="hint">${esc(hint)}</p>
     <div class="actions"><button class="primary" id="back-lib">← Library</button><button id="show-folder">Show folder</button></div></div>`;
   $("#back-lib").addEventListener("click", () => $("#library-btn").click());
@@ -202,7 +250,7 @@ export async function start(id: string) {
     track.hidden = false;
     if (summary.version && summary.version.access !== "writable") {
       restoring = false;
-      return versionCard(summary.version);
+      return summary.version.access === "read_only" ? await readOnlyView(summary.version) : versionCard(summary.version);
     }
     const problems = [...(summary.text_notes ?? []), ...(summary.metadata_error ? [`OpenAlex metadata: ${summary.metadata_error}`] : [])];
     status(problems.join(" "), problems.length ? "error" : "info");
