@@ -466,9 +466,22 @@ const TRACK_CHOICES = `<fieldset class="track-choices"><legend>Reproduction trac
   <p id="track-original-help" class="hint">Run the authors' scripts on their data and verify the reported results.</p>
 </fieldset>`;
 
-function newDialog() {
+/** An earlier reproduction that a new one starts over from, because this ReproCrowd can't change it (#245). */
+export interface EarlierReproduction { id: string; title: string; doi: string; track?: PackageTrack | null }
+
+/** Starts a new reproduction of the same paper, in a new folder next to the earlier one: from its DOI, or from the paper file. */
+export function startOver(earlier: EarlierReproduction) {
+  if (earlier.doi) newDialog(earlier);
+  else newFileDialog({ track: earlier.track ?? undefined, earlier });
+}
+
+const startOverHint = (e: EarlierReproduction) =>
+  `<p class="hint">Nothing is carried over from “${esc(e.title)}”, which stays as it is: the paper is read again, and its targets, plan and analysis are made anew. The new reproduction records the earlier one.</p>`;
+
+function newDialog(earlier?: EarlierReproduction) {
   const dlg = modal("dlg-new", `<form method="dialog">
-    <h3>New from DOI</h3>
+    <h3>${earlier ? "Start a new reproduction of this paper" : "New from DOI"}</h3>
+    ${earlier ? startOverHint(earlier) : ""}
     <label>DOI of the paper <span class="row"><input name="doi" placeholder="10.1371/journal.pbio.1002106 or https://doi.org/…" spellcheck="false" autofocus /><button type="button" id="nd-lookup">Look up</button></span></label>
     <div id="nd-work" class="work-box" hidden></div>
     <div id="nd-jats" hidden></div>
@@ -493,10 +506,27 @@ function newDialog() {
     q<HTMLElement>(".nd-error").hidden = !msg;
   };
   const suggest = async () => {
-    if (!folderTouched) folderIn.value = await host.suggestFolder(work?.doi || doiIn.value.trim() || "paper").catch(() => folderIn.value);
+    if (!folderTouched) folderIn.value = await host.suggestFolder(work?.doi || doiIn.value.trim() || "paper", earlier?.id).catch(() => folderIn.value);
   };
+  if (earlier) {
+    doiIn.value = earlier.doi;
+    doiIn.readOnly = true; // the same paper
+    if (earlier.track) q(`[name=track][value="${earlier.track}"]`).checked = true;
+  }
   suggest();
   folderIn.addEventListener("input", () => (folderTouched = true));
+
+  const useFile = (doi: string) => {
+    const track = q("[name=track]:checked").value as PackageTrack;
+    dlg.close("cancel");
+    newFileDialog({ doi, track, earlier });
+  };
+  /** The way on when OpenAlex can't be asked: the DOI of an earlier reproduction's paper can't be edited. */
+  const offerFile = (box: HTMLElement, doi: string) => {
+    if (!earlier) return;
+    box.insertAdjacentHTML("beforeend", `<p style="margin-top:8px"><button type="button" class="use-file">Use a local PDF / file with this DOI…</button></p>`);
+    box.querySelector(".use-file")!.addEventListener("click", () => useFile(doi));
+  };
 
   async function lookup() {
     const raw = doiIn.value.trim();
@@ -514,7 +544,9 @@ function newDialog() {
     try {
       work = await host.lookupDoi(raw);
     } catch (e) {
+      if (n !== seq) return;
       box.innerHTML = `<span class="warn-inline">${esc((e as Error).message)}</span>`;
+      offerFile(box, raw);
       return;
     }
     if (n !== seq) return;
@@ -534,18 +566,14 @@ function newDialog() {
         lookedUp = "";
         lookup();
       });
+      offerFile(jbox, work.doi);
       return;
     }
     if (n !== seq) return;
     if (!jats.available) {
       jbox.innerHTML = `<div class="refusal"><b>No JATS XML available for this DOI.</b> ${esc(JATS_ONLY)}<br><span class="small">${esc(jats.reason ?? "")}</span>
         <p style="margin-top:8px"><button type="button" id="nd-use-file">Use a local PDF / file with this DOI…</button></p></div>`;
-      jbox.querySelector("#nd-use-file")!.addEventListener("click", () => {
-        const track = q("[name=track]:checked").value as PackageTrack;
-        const doi = work!.doi;
-        dlg.close("cancel");
-        newFileDialog({ doi, track });
-      });
+      jbox.querySelector("#nd-use-file")!.addEventListener("click", () => useFile(work!.doi));
       return;
     }
     jbox.innerHTML = `<p class="ok small">✓ JATS XML available from ${esc(jats.source ?? "Europe PMC")}${jats.pmcid ? ` (${esc(jats.pmcid)})` : ""}.</p>`;
@@ -601,7 +629,7 @@ function newDialog() {
     err("");
     try {
       const track = q("[name=track]:checked").value as PackageTrack;
-      const r = await creating(dlg, () => host.createPackage({ doi: work!.doi, folder: folderIn.value.trim(), track }));
+      const r = await creating(dlg, () => host.createPackage({ doi: work!.doi, folder: folderIn.value.trim(), track, startsOver: earlier?.id }));
       dlg.close("create");
       openPackage(r.id);
     } catch (e2) {
@@ -611,6 +639,7 @@ function newDialog() {
       err((e2 as Error).message);
     }
   });
+  if (earlier) void lookup();
 }
 
 /** How a PDF will be read: with Docling, sections and tables keep their structure; without it, a PDF is plain text.
@@ -671,9 +700,11 @@ function doclingPanel(p: HTMLElement, dlg: HTMLDialogElement) {
 }
 
 /** A reproduction from a paper the user already has on disk: a PDF, DOCX or Markdown file. Auto-detects a DOI when present. */
-function newFileDialog(initial?: { doi?: string; track?: PackageTrack }) {
+function newFileDialog(initial?: { doi?: string; track?: PackageTrack; earlier?: EarlierReproduction }) {
+  const earlier = initial?.earlier;
   const dlg = modal("dlg-new", `<form method="dialog">
-    <h3>New from file</h3>
+    <h3>${earlier ? "Start a new reproduction of this paper" : "New from file"}</h3>
+    ${earlier ? startOverHint(earlier) : ""}
     <p class="hint">Extract text from a local PDF, DOCX, or Markdown file (no JATS XML required).</p>
     <p class="hint small">Add the paper's DOI if it has one: it fetches the bibliographic metadata from OpenAlex, is checked against the file, and links a published reproduction to the paper. To publish the reproduction later (Zenodo, GitHub pilots), you declare that you may share its results; the paper file itself is never uploaded. If you use AI features, your provider may receive paper text and other project material.</p>
     <label>Paper file <span class="row"><input name="file" placeholder="paper.pdf, paper.docx, or paper.md" spellcheck="false" /><button type="button" id="nf-file">Choose…</button></span></label>
@@ -720,7 +751,7 @@ function newFileDialog(initial?: { doi?: string; track?: PackageTrack }) {
   };
   const suggestFrom = async (seed: string) => {
     if (!folderTouched && seed.trim()) {
-      const suggested = await host.suggestFolder(seed).catch(() => folderIn.value);
+      const suggested = await host.suggestFolder(seed, earlier?.id).catch(() => folderIn.value);
       if (!folderTouched) folderIn.value = suggested;
       canCreate();
     }
@@ -853,6 +884,7 @@ function newFileDialog(initial?: { doi?: string; track?: PackageTrack }) {
   });
   if (initial?.doi) {
     doiIn.value = initial.doi;
+    doiIn.readOnly = !!earlier; // the same paper
     doiTouched = true;
     void lookupDoi();
   }
@@ -866,7 +898,7 @@ function newFileDialog(initial?: { doi?: string; track?: PackageTrack }) {
     try {
       const track = q("[name=track]:checked").value as PackageTrack;
       const doi = (work?.doi ?? doiIn.value.trim()) || undefined;
-      const r = await creating(dlg, () => host.createPackageFromFile({ path: fileIn.value.trim(), folder: folderIn.value.trim(), track, doi }));
+      const r = await creating(dlg, () => host.createPackageFromFile({ path: fileIn.value.trim(), folder: folderIn.value.trim(), track, doi, startsOver: earlier?.id }));
       dlg.close("create");
       // Before opening it: opening reloads the window.
       if (r.notes?.length) await choose("The paper’s text", r.notes.map((n) => `<p>${esc(n)}</p>`).join(""), [["ok", "Open the package", "primary"]]);

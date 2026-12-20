@@ -86,9 +86,8 @@ async function openOutside(url: string) {
   await shell.openExternal(url);
 }
 
-/** A free folder for a new package under the packages folder. */
-function suggestFolder(name: string): string {
-  const root = loadSettings().packagesRoot;
+/** A free folder for a new package, under `root` (default: the packages folder). */
+function suggestFolder(name: string, root = loadSettings().packagesRoot): string {
   let p = path.join(root, slug(name));
   for (let i = 2; fs.existsSync(p) && fs.readdirSync(p).length; i++) p = path.join(root, `${slug(name)}-${i}`);
   return p;
@@ -432,20 +431,21 @@ export function makeApi(wc: WebContents) {
     cancelDoclingInstall: async () => docling.cancel(),
     zenodoRecords: async (doi: string) => get<any[]>("/v1/zenodo/records", { doi, sandbox: loadSettings().zenodo.sandbox }, 20_000),
     pilotRecords: async (doi: string) => get<any[]>("/v1/github-pilots/records", { doi, repo: loadSettings().github.repo }, 20_000),
-    suggestFolder: async (name: string) => suggestFolder(name),
+    /** `beside`: a package to put the new one next to. */
+    suggestFolder: async (name: string, beside?: string) => (beside ? suggestFolder(name, path.dirname((await summary(beside)).path)) : suggestFolder(name)),
     chooseFolder: async (defaultPath?: string) => {
       const r = await dialog.showOpenDialog(win(), { title: "Folder for the package", defaultPath, properties: ["openDirectory", "createDirectory"] });
       return r.canceled ? null : r.filePaths[0];
     },
     /** A package for the paper's DOI, with its JATS XML retrieved and parsed. Undone if that fails. */
-    createPackage: (opts: { doi: string; folder: string; track?: PackageTrack }) => track(["create", "metadata", "locate", "download", "parse"], async (p) => {
+    createPackage: (opts: { doi: string; folder: string; track?: PackageTrack; startsOver?: string }) => track(["create", "metadata", "locate", "download", "parse"], async (p) => {
       const doi = normalizeDoi(opts.doi);
       if (!doi) throw new Error("A DOI is needed: the paper's JATS XML is found through it.");
       const target = path.resolve(opts.folder);
       const existed = fs.existsSync(target);
       if (existed && fs.readdirSync(target).length) throw new Error(`${target} isn't empty; choose another folder.`);
       p.to("create");
-      const created = (await request("POST", "/v1/packages", { json: { path: target, identifier: doi, track: opts.track ?? "recreation" }, timeout: 60_000 })).data as any;
+      const created = (await request("POST", "/v1/packages", { json: { path: target, identifier: doi, track: opts.track ?? "recreation", starts_over: opts.startsOver }, timeout: 60_000 })).data as any;
       try {
         p.to("metadata");
         await request("POST", `/v1/packages/${enc(created.id)}/metadata`, { json: {}, timeout: 60_000 });
@@ -464,7 +464,7 @@ export function makeApi(wc: WebContents) {
     /** A package from a local paper file (PDF, DOCX or Markdown), with its text parsed (a PDF converted with Docling
      * when it is installed). An optional DOI links the paper and fetches OpenAlex metadata. `notes`: what the user
      * should know about the text or metadata, e.g. that Docling failed, so the PDF's tables came out as plain text. */
-    createPackageFromFile: (opts: { path: string; folder: string; track?: PackageTrack; doi?: string }) => {
+    createPackageFromFile: (opts: { path: string; folder: string; track?: PackageTrack; doi?: string; startsOver?: string }) => {
       const rawDoi = opts.doi?.trim() ?? "";
       const doi = rawDoi ? normalizeDoi(rawDoi) : "";
       if (rawDoi && !doi) return Promise.reject(new Error(`“${rawDoi}” doesn't look like a DOI (10.xxxx/…).`));
@@ -474,7 +474,7 @@ export function makeApi(wc: WebContents) {
         const existed = fs.existsSync(target);
         if (existed && fs.readdirSync(target).length) throw new Error(`${target} isn't empty; choose another folder.`);
         p.to("create");
-        const created = (await request("POST", "/v1/packages", { json: { path: target, ...(doi ? { identifier: doi } : {}), track: opts.track ?? "recreation" }, timeout: 60_000 })).data as any;
+        const created = (await request("POST", "/v1/packages", { json: { path: target, ...(doi ? { identifier: doi } : {}), track: opts.track ?? "recreation", starts_over: opts.startsOver }, timeout: 60_000 })).data as any;
         const notes: string[] = [];
         try {
           if (doi) {

@@ -86,6 +86,14 @@ class PackageCreate(Req):
     identifier: str | None = Field(default=None, description="DOI, OpenAlex id (W…), pmid:…, or pmcid:…")
     fetch_metadata: bool = Field(default=False, description="query OpenAlex with the identifier right away")
     adopt: bool = Field(default=False, description="register a folder that already contains a package")
+    starts_over: str | None = Field(default=None, description="id of an earlier reproduction of the same paper, at any version: the new "
+                                    "package names it in `related` and carries nothing over from it")
+
+    @model_validator(mode="after")
+    def _new(self):
+        if self.adopt and self.starts_over is not None:
+            raise ValueError("starts_over is for a new package; an adopted one stays as it is")
+        return self
 
 
 class PaperCreate(Req):
