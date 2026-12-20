@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import sandbox
+from . import childenv, sandbox
 from .errors import conflict
 from .inputs import DATA_EXT, guess_role
 from .package import Package, Registry
@@ -32,6 +32,13 @@ AGY_STATE = [".gemini"]
 # the session D-Bus, macOS Keychain), which the sandbox does not expose. They
 # work inside it only with an API key from the environment.
 KEYRING_LOGIN = {"agy": ("Antigravity", "GEMINI_API_KEY")}
+# Claude Code keeps its macOS sign-in in the login keychain (its Linux sign-in is a
+# file under ~/.claude). sandbox-exec denies reads of the home folder, so the
+# keychain file must be readable for the CLI to sign in. The keychain API still
+# enforces per-item permissions, but the networked CLI and its children can read
+# and copy the encrypted file itself: a residual risk to host credentials, outside
+# Track B's package-isolation guarantee.
+MACOS_KEYCHAIN_LOGIN = {"claude": ["Library/Keychains/login.keychain-db"]}
 
 
 def author_code(r: Resource) -> bool:
@@ -91,6 +98,7 @@ class Access:
         # CLIs need their own login, caches and network to deliver the request.
         adapter_dir = None
         state = []
+        keychain = []
         if scratch is None:
             cli = Path(argv[0]).stem.lower()
             locations = {
@@ -100,6 +108,7 @@ class Access:
                 "agy": AGY_STATE,
             }
             state = [home / name for name in locations.get(cli, [])]
+            keychain = [home / name for name in MACOS_KEYCHAIN_LOGIN.get(childenv.cli_name(argv), [])]  # not claude.py
             runtime.extend([Path(__file__).resolve().parent, home / ".local/share/uv/python"])
             # A configured interpreter may launch a provider adapter by absolute
             # path. Only sibling Python modules need their contents exposed.
@@ -120,6 +129,8 @@ class Access:
             rules.append(f"(deny file-read-data (subpath {json.dumps(str(home), ensure_ascii=False)}))")
             for p in [root, *runtime, *state]:
                 rules.append(f"(allow file-read-data (subpath {json.dumps(str(p), ensure_ascii=False)}))")
+            for p in keychain:
+                rules.append(f"(allow file-read-data (literal {json.dumps(str(p), ensure_ascii=False)}))")
             if adapter_dir is not None:
                 # Python lists this directory to discover imports. A literal allows
                 # listing only, and the package masks below still take precedence.
