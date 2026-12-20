@@ -413,21 +413,22 @@ def test_a_zip_whose_manifest_is_at_an_older_version_is_read_through_the_reader(
     assert r.status_code == 200 and r.content == path.read_bytes(), r.text
 
 
-def test_listing_a_read_only_package_leaves_the_record_of_an_interrupted_job_alone(client, pkg):
+@pytest.mark.parametrize("log", ["jobs/job-0001/stdout.log", "../outside.log"])
+def test_listing_a_read_only_package_leaves_the_record_of_an_interrupted_job_alone(client, pkg, log):
     root = _root(client, pkg)
     jobs_dir = root / "jobs"
     jobs_dir.mkdir(exist_ok=True)
     (jobs_dir / "job-0001.json").write_text(json.dumps({
         "id": "job-0001", "type": "run", "status": "running", "argv": ["x"], "request": {}, "created_at": "2026-01-01T00:00:00Z",
-        "stdout": "jobs/job-0001/stdout.log", "stderr": "jobs/job-0001/stderr.log", "events_format": "text"}))
+        "stdout": log, "stderr": "jobs/job-0001/stderr.log", "events_format": "text"}))
     _older_manifest(root)
     before = _snapshot(root)
     listed = next(p for p in client.get("/v1/packages").json() if p["id"] == pkg)
     assert listed["activity"]["last_run"]["status"] == "interrupted"
     job = client.get(f"/v1/packages/{pkg}/jobs").json()[0]
     assert job["status"] == "interrupted" and job["finished_at"] == job["created_at"]  # it left no log to date its end by
-    events = client.get(f"/v1/packages/{pkg}/jobs/job-0001/events", headers={"Accept": "text/event-stream"}).text  # following it ends
-    assert "event: end" in events
+    events = client.get(f"/v1/packages/{pkg}/jobs/job-0001/events", headers={"Accept": "text/event-stream"}).text
+    assert ("event: end" if log.startswith("jobs/") else "invalid_path") in events  # following it ends; a log outside isn't read
     assert _snapshot(root) == before
 
 

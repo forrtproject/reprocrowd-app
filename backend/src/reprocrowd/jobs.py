@@ -137,7 +137,7 @@ def _last_output(pkg: Package, job: Job) -> datetime:
     """When a job that left no end was last heard of: its log's last change, else its start. The same on every read."""
     try:
         at = datetime.fromtimestamp(pkg.path(job.stdout).stat().st_mtime, timezone.utc).replace(microsecond=0)
-    except OSError:
+    except (OSError, ApiError):  # no log, or a recorded path outside the package
         return job.created_at
     return max(at, job.created_at)
 
