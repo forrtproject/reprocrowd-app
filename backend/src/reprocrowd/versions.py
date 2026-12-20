@@ -48,7 +48,8 @@ def _datapackage_1_0(data: Any) -> Manifest:
 def _before_benchmark(name: str) -> Reader:
     """Only the vetting union grew. Preserve the legacy snapshot (or its absence) verbatim."""
     schema = SCHEMAS[name]
-    return lambda data: schema.model.model_validate({**data, "schema_version": schema.version}, context={"stored": True})
+    return lambda data: schema.model.model_validate({**data, "schema_version": schema.version},
+                                                    context={"stored": True, "before_benchmark": True})
 
 
 # schema name → older version → reader that shows a file of that version as the current model, in memory only

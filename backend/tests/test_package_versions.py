@@ -658,8 +658,9 @@ def test_starting_over_is_refused_inside_the_earlier_package_or_without_one(clie
     assert _snapshot(_root(client, pkg)) == before
 
 
-def test_pre_benchmark_snapshots_open_read_only(client, pkg):
-    root = _root(client, pkg)
+def test_pre_benchmark_snapshots_open_read_only(client, tmp_path):
+    root = tmp_path / "historical"
+    pkg = client.post("/v1/packages", json={"path": str(root), "track": "original_code"}).json()["id"]
     for name in ("job", "llm-call", "actions", "targets", "interpretation", "descriptive"):
         version, = versions.READERS[name]
         sample, = (VERSIONS / f"{name}-{version}").glob("*.json")
@@ -668,8 +669,16 @@ def test_pre_benchmark_snapshots_open_read_only(client, pkg):
         Draft202012Validator(frozen).validate(data)
         shown = versions.read(name, data).model_dump(mode="json", exclude_none=True)
         assert shown.pop("schema_version") == SCHEMAS[name].version
-        assert data.pop("schema_version") == version
-        assert shown == data
+        assert data["schema_version"] == version
+        assert shown == {k: v for k, v in data.items() if k != "schema_version"}
+        # A newer snapshot in an old file must fail even for local-only jobs
+        # and call logs that have no manifest resource to validate separately.
+        holder = data.get("provenance", data)
+        if "llm_runs" in data:
+            holder = data["llm_runs"][0]["call"]
+        holder["vetting"] = {"requested": "fixture-1", "status": "unknown"}
+        with pytest.raises(ValueError, match="predates benchmark decisions"):
+            versions.read(name, data)
         folder = {"job": "jobs", "llm-call": "llm-calls/sample"}.get(name, "")
         (root / folder).mkdir(parents=True, exist_ok=True)
         shutil.copyfile(sample, root / folder / sample.name)
@@ -679,5 +688,11 @@ def test_pre_benchmark_snapshots_open_read_only(client, pkg):
     assert client.get(url + "/jobs/job-old-3").json()["vetting"]["entry"] == "opus"
     assert client.get(url + "/targets").status_code == 200
     assert client.get(url + "/actions").status_code == 200
-    assert all(c["vetting"]["list_version"] == "2026-12-19" for c in client.get(url + "/usage").json()["calls"])
+    for name in ("interpretation", "descriptive"):
+        view = client.get(f"{url}/{name}")
+        assert view.status_code == 200, view.text
+        assert view.json()[name]["provenance"]["vetting"]["list_version"] == "2026-12-19"
+    assert client.get(url + "/interpretation/prompt").json()["code"] == "interpretation_prompt_unavailable"
+    calls = client.get(url + "/usage").json()["calls"]
+    assert len(calls) == 2 and all(c["vetting"]["list_version"] == "2026-12-19" for c in calls)
     assert _snapshot(root) == before

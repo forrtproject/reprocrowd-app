@@ -14,7 +14,7 @@ import httpx
 from pydantic import Field
 
 from reprocrowd.schemas.common import BenchmarkSource, Model
-from reprocrowd.vetted_models import Decision, PUBLISHED, RecommendationList
+from reprocrowd.vetted_models import Decision, LEGACY, ListVersion, PUBLISHED, RecommendationList
 
 URL = "https://artificialanalysis.ai/api/v2/language/models/free"
 INDEX = "artificial_analysis_intelligence_index"
@@ -35,7 +35,7 @@ class Mapping(Model):
 class Review(Model):
     extract_sha256: str
     row_count: int
-    list_version: str
+    list_version: ListVersion
     configurations: list[Mapping]
     unresolved: dict[str, str] = Field(default_factory=dict)
 
@@ -63,6 +63,8 @@ def extract(raw: bytes):
     data = parse(raw)
     pages = data["pages"]
     require(data["source"] == URL and isinstance(pages, list) and pages, "missing source or pages")
+    require(isinstance(data["extract_date"], str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", data["extract_date"]) is not None,
+            "expected a dated extract")
     version = number(pages[0]["intelligence_index_version"])
     size = pages[0]["pagination"]["page_size"]
     require(type(size) is int and size > 0 and version > 0, "invalid metadata")
@@ -82,6 +84,7 @@ def extract(raw: bytes):
             require(row["id"] not in rows and row["slug"] not in slugs, "duplicate model")
             slugs.add(row["slug"])
             rows[row["id"]] = row
+            require(isinstance(row.get("evaluations"), dict), "invalid evaluations")
             if (score := row["evaluations"].get(INDEX)) is not None:
                 number(score)
     source = BenchmarkSource(source="Artificial Analysis Intelligence Index", index_version=str(version),
@@ -94,7 +97,7 @@ def candidate(raw: bytes, review: Review) -> RecommendationList:
     source, rows = extract(raw)
     require(hashlib.sha256(raw).hexdigest() == review.extract_sha256 and len(rows) == review.row_count,
             "review does not cover this extract")
-    require(review.list_version not in {"2026-12-19", *(x.list_version for x in PUBLISHED)}, "list version already used")
+    require(review.list_version not in {LEGACY, *(x.list_version for x in PUBLISHED)}, "list version already used")
     require(all(reason.strip() for reason in review.unresolved.values()), "missing reason for unresolved row")
     mapped = {}
     reference = None
@@ -125,14 +128,18 @@ def candidate(raw: bytes, review: Review) -> RecommendationList:
 def fetch(key_file: Path) -> bytes:
     day = datetime.now(UTC).date()
     pages = []
-    with httpx.Client(headers={"x-api-key": key_file.read_text().strip()}, timeout=45, trust_env=False) as client:
+    key = key_file.read_text().strip()
+    require(bool(key), "empty key")
+    with httpx.Client(headers={"x-api-key": key}, timeout=45, trust_env=False) as client:
         while True:
             response = client.get(URL, params={"page": len(pages) + 1})
             response.raise_for_status()
-            raw = response.content
+            raw = response.content.removeprefix(b"\xef\xbb\xbf")
             p = parse(raw)["pagination"]
             pages.append(raw)
-            require(p["page"] == len(pages) and len(pages) <= p["total_pages"], "unexpected page")
+            require(type(p["page"]) is int and type(p["total_pages"]) is int
+                    and p["page"] == len(pages) <= p["total_pages"]
+                    and p["has_more"] is (len(pages) < p["total_pages"]), "unexpected page")
             if not p["has_more"]:
                 break
     require(day == datetime.now(UTC).date(), "retry on a single UTC date")

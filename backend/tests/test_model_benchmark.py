@@ -5,7 +5,7 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from refresh_benchmark import INDEX, URL, Review, candidate
+from refresh_benchmark import INDEX, URL, Review, candidate, fetch
 from reprocrowd import vetted_models as vm
 from reprocrowd.package import dump_json
 from reprocrowd.schemas.common import ModelBenchmark
@@ -30,11 +30,11 @@ def fixture():
     return dict(source=URL, extract_date="2026-01-02", pages=pages), mappings
 
 
-def build(data, mappings, *, precise=False):
+def build(data, mappings, *, precise=False, version="fixture"):
     raw = json.dumps(data).encode()
     if precise:
         raw = raw.replace(b': 9}', b': 9.9999999999999999999999999999}')
-    review = Review(extract_sha256=hashlib.sha256(raw).hexdigest(), row_count=5, list_version="fixture", configurations=mappings)
+    review = Review(extract_sha256=hashlib.sha256(raw).hexdigest(), row_count=5, list_version=version, configurations=mappings)
     return candidate(raw, review)
 
 
@@ -70,6 +70,36 @@ def test_precise_inclusive_reference_and_exact_identities(monkeypatch):
         ModelBenchmark.model_validate(v.model_dump() | {"effort": None})
 
 
+def test_model_identity_does_not_transfer_evidence_between_configurations(monkeypatch):
+    monkeypatch.setattr(vm, "PUBLISHED", ())
+    assert not vm.check("claude-opus-5-5", "claude-opus-5-5-20261101", "high").mismatch
+    assert vm.check("claude-opus-5-5-20261101", "claude-opus-5-5-20261201", "high").mismatch
+    assert vm.check("claude-opus-5-5", "claude-opus-5-5-fast-20261101", "high").mismatch
+    monkeypatch.setattr(vm, "PUBLISHED", (build(*fixture()),))
+    for model, reported, effort in [
+        ("fixture-1", "vendor/fixture-1", "low"),
+        ("vendor/fixture-1", "fixture-1", "unmapped"),
+        ("claude-example-3", "anthropic/claude-example-3", "high"),
+        ("claude-example-3", "claude-example-3-20261101", "high"),
+    ]:
+        v = vm.check(model, reported, effort)
+        assert v.mismatch is False and v.status == "unknown"
+
+
+def test_zero_is_a_score_even_for_the_reference():
+    data, mapping = fixture()
+    data["pages"][0]["data"][2]["evaluations"][INDEX] = 0
+    assert build(data, mapping).lookup("fixture-1", "low").status == "below"
+    data["pages"][0]["data"][0]["evaluations"][INDEX] = 0
+    assert build(data, mapping).lookup("fixture-1", "low").status == "meets"
+
+
+@pytest.mark.parametrize("version", ["", "  ", "2026-12-19 ", "2026-12-19"])
+def test_list_version_must_be_new_and_unambiguous(version):
+    with pytest.raises(ValueError):
+        build(*fixture(), version=version)
+
+
 def test_no_list_is_distinct_from_legacy(monkeypatch):
     monkeypatch.setattr(vm, "PUBLISHED", ())
     v = vm.check("gpt-6.2-sol", None, "medium")
@@ -79,7 +109,8 @@ def test_no_list_is_distinct_from_legacy(monkeypatch):
 
 
 @pytest.mark.parametrize("damage", ["page", "row", "partial", "version", "duplicate", "reference", "missing", "variant", "wrong-row",
-                                    "identity", "effort", "alias", "score", "nonfinite", "reused"])
+                                    "identity", "effort", "alias", "score", "nonfinite", "reused", "date", "evaluations",
+                                    "conflicting-alias", "page-type"])
 def test_failed_refresh_leaves_published_list_alone(damage, monkeypatch):
     previous = build(*fixture()).model_copy(update={"list_version": "earlier"})
     monkeypatch.setattr(vm, "PUBLISHED", (previous,))
@@ -99,12 +130,24 @@ def test_failed_refresh_leaves_published_list_alone(damage, monkeypatch):
         case "identity": mapping[1]["slug"] = "other"
         case "effort": mapping[0]["effort"] = "high"
         case "alias": mapping[1]["aliases"] = ["fixture-2"]
+        case "conflicting-alias": mapping[2]["aliases"] = ["fixture-2"]
+        case "date": data["extract_date"] = 0
+        case "evaluations": ref["evaluations"] = None
+        case "page-type": first["pagination"]["page"] = True
         case "score": ref["evaluations"][INDEX] = True
         case "nonfinite": ref["evaluations"][INDEX] = float("nan")
         case "reused": mapping.append(mapping[0])
     with pytest.raises(ValueError):
         build(data, mapping)
     assert vm.PUBLISHED == (previous,)
+
+
+def test_empty_key_never_makes_a_request(tmp_path, respx_mock):
+    key = tmp_path / "empty"
+    key.write_text("   ")
+    with pytest.raises(ValueError, match="empty key"):
+        fetch(key)
+    assert not respx_mock.calls
 
 
 def test_private_refresh_with_mocked_free_pages(tmp_path, monkeypatch, capsys, respx_mock):
@@ -167,6 +210,7 @@ def test_report_and_usage_keep_the_reported_configuration(client, pkg, monkeypat
 
     _add_fake_profiles(monkeypatch)
     root, url = _track_b_with_report(client, pkg)
+    assert "ReproCrowd’s provisional benchmark" not in (root / "report.html").read_text()
     before = (root / "comparison.json").read_bytes()
     data, mapping = fixture()
     mapping[2]["model"] = "fake-1-2026"
@@ -180,4 +224,5 @@ def test_report_and_usage_keep_the_reported_configuration(client, pkg, monkeypat
     assert next(row for row in usage if row["stage"] == "interpretation")["vetting"] == snapshot
     html = (root / "report.html").read_text()
     assert "below benchmark (list fixture, Artificial Analysis Intelligence Index v1.1, 2026-01-02)" in html
+    assert "ReproCrowd’s provisional benchmark" in html
     assert (root / "comparison.json").read_bytes() == before

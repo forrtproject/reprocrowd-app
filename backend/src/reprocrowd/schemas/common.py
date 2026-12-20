@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, model_validator
 
 
 def now() -> datetime:
@@ -100,7 +100,9 @@ class ModelBenchmark(Model):
     benchmark: BenchmarkSource | None = None
 
     @model_validator(mode="after")
-    def _consistent(self) -> "ModelBenchmark":
+    def _consistent(self, info: ValidationInfo) -> "ModelBenchmark":
+        if info.context and info.context.get("before_benchmark"):
+            raise ValueError("this file version predates benchmark decisions")
         if not (self.requested or self.reported):
             raise ValueError("a benchmark decision needs a model")
         if (self.mismatch is None) != (self.reported is None or self.requested is None):

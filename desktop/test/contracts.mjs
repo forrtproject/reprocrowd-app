@@ -25,6 +25,7 @@ for (const [status, label] of [["meets", "meets provisional benchmark"], ["below
     benchmark: { source: 'fixture"<tag>', index_version: "1", extract_date: "2026-01-01", reference: "ref", reference_effort: "medium" } };
   const badge = statusBadge({ ...agent, vetting });
   assert.ok(badge.includes(`effort medium · ${label} (list fixture) · model mismatch`));
+  assert.match(badge, /class="model-benchmark" title="[^"]*no effect on the verdict[^"]*has not endorsed/);
   assert.ok(badge.includes("fixture&quot;&lt;tag&gt;") && !badge.includes("<tag>"));
 }
 // the preliminary layer's texts: a verb that agrees with one claim, and the step where each kind of item is confirmed

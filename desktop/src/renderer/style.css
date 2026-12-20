@@ -407,6 +407,8 @@ pre.code-view .ln.todo { background: var(--caution-strong); }
 .gen-row textarea { width: 100%; }
 .log-head { display: flex; gap: 8px; align-items: baseline; border-top: 1px solid var(--border); padding-top: 6px; }
 .log-head h4 { margin: 4px 0; flex-shrink: 0; }
+.log-head .muted { overflow-wrap: anywhere; }
+.model-benchmark { cursor: help; text-decoration: underline dotted; text-underline-offset: 3px; }
 .events { flex: 1; min-height: 160px; overflow: auto; margin: 0; background: var(--code-bg); border: 1px solid var(--border); border-radius: 5px; padding: 6px 6px 6px 10px; list-style: none; font: 12px/1.45 var(--mono); }
 .events li { padding: 1px 0; white-space: pre-wrap; word-break: break-word; }
 .ev-tool_result { color: var(--muted); }

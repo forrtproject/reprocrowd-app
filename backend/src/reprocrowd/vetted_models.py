@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, TypeAdapter, model_validator
 
@@ -12,6 +12,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "2026-12-19": ("opus", "neon", "sol"),
 }
 LEGACY = "2026-12-19"
+ListVersion = Annotated[str, Field(pattern=r"^\S+$")]
 
 
 def _tokens(model: str) -> list[str]:
@@ -57,14 +58,22 @@ class Decision(Model):
     status: Literal["meets", "below"]
 
 
+def _spelling(model: str) -> str:
+    name = model.lower()
+    if name.startswith(("claude-", "anthropic/claude-")):
+        return name.removesuffix("[1m]")
+    return name
+
+
 class RecommendationList(Model):
-    list_version: str = Field(min_length=1)
+    list_version: ListVersion
     benchmark: BenchmarkSource
     decisions: list[Decision]
 
     @model_validator(mode="after")
     def _unique(self) -> "RecommendationList":
         identities = set()
+        releases = {}
         for row in self.decisions:
             for name in [row.model, *row.aliases]:
                 key = (name, row.effort)
@@ -72,6 +81,8 @@ class RecommendationList(Model):
                         or not any(c.isdigit() for c in name.rsplit("/", 1)[-1])):
                     raise ValueError("ambiguous or unversioned configuration")
                 identities.add(key)
+                if releases.setdefault(name, row.model) != row.model:
+                    raise ValueError("a model alias must identify the same release at every effort")
         if not any((d.model, d.effort, d.status) == (self.benchmark.reference, self.benchmark.reference_effort, "meets")
                    for d in self.decisions):
             raise ValueError("the reference must qualify")
@@ -80,9 +91,7 @@ class RecommendationList(Model):
     def lookup(self, model: str, effort: str | None) -> Decision | None:
         # Never apply the looser mismatch rules to evidence. Even snapshots and
         # provider paths need reviewed mappings. [1m] is a Claude context option.
-        name = model.lower()
-        if name.startswith(("claude-", "anthropic/claude-")):
-            name = name.removesuffix("[1m]")
+        name = _spelling(model)
         return next((d for d in self.decisions if d.effort == effort and (name == d.model or name in d.aliases)), None)
 
 
@@ -90,11 +99,24 @@ class RecommendationList(Model):
 PUBLISHED: tuple[RecommendationList, ...] = ()
 
 
-def _identity(name: str) -> str:
-    """Known CLI spellings for mismatch reporting only. Keep dates and unknown namespaces."""
-    name = name.lower()
+def _identity(name: str, current: RecommendationList | None) -> str:
+    """Model identity is independent of whether the chosen effort was benchmarked."""
+    name = _spelling(name)
+    if current:
+        name = next((d.model for d in current.decisions if name in d.aliases), name)
     claude = name.removeprefix("anthropic/").removesuffix("[1m]")
     return claude if claude.startswith("claude-") or claude in CLAUDE_TIERS else name
+
+
+def _mismatch(requested: str, reported: str, current: RecommendationList | None) -> bool:
+    asked, ran = _identity(requested, current), _identity(reported, current)
+    if asked == ran:
+        return False
+    if asked in CLAUDE_TIERS:
+        return re.fullmatch(rf"claude-{asked}(-[0-9]+)+", ran) is None
+    # An undated Claude request may resolve to a dated snapshot. This does
+    # not let that snapshot inherit the undated release's benchmark score.
+    return not (asked.startswith("claude-") and re.sub(r"-[0-9]{8}$", "", ran) == asked)
 
 
 def check(requested: str | None, reported: str | None, effort: str | None) -> ModelBenchmark | None:
@@ -104,12 +126,7 @@ def check(requested: str | None, reported: str | None, effort: str | None) -> Mo
     effort = (effort or "").strip() or None
     current = PUBLISHED[-1] if PUBLISHED else None
     row = current.lookup(reported or requested or "", effort) if current else None
-    mismatch = None
-    if requested and reported:
-        asked, ran = _identity(requested), _identity(reported)
-        mismatch = asked != ran and not (asked in CLAUDE_TIERS and re.fullmatch(rf"claude-{asked}(-[0-9]+)+", ran))
-        if current and row and current.lookup(requested, effort) is row:
-            mismatch = False
+    mismatch = _mismatch(requested, reported, current) if requested and reported else None
     return ModelBenchmark(requested=requested, reported=reported, mismatch=mismatch, effort=effort,
                           status=row.status if row else "unknown", list_version=current.list_version if current else None,
                           benchmark=current.benchmark if current else None)
