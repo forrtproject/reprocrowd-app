@@ -114,7 +114,7 @@ class Package:
         doi = next((d for d in reversed(dois) if isinstance(d, str) and re.fullmatch(r"10\.\d{4,9}/\S+", d)), None)
         if doi:
             return RelatedPackage(doi=doi)
-        return RelatedPackage(path=self.root.name, manifest_sha256=hashlib.sha256(raw).hexdigest())
+        return RelatedPackage(path=re.sub(r"[/\\]", "_", self.root.name), manifest_sha256=hashlib.sha256(raw).hexdigest())
 
     def _ensure_no_job_elsewhere(self) -> None:
         """While another process runs a job here, only it changes the manifest: an original-code run's check takes any
