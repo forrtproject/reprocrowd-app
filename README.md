@@ -283,10 +283,23 @@ workflow by hand on any branch from the Actions tab; that builds without releasi
 
 ## Releases and updates
 
-Bump `version` in desktop/package.json, commit, and push a tag `v<version>`. If `backend/` changed
-since the previous tag, raise the backend's own version too (`backend/pyproject.toml`,
+Each module is released with a tag of its own:
+
+| Tag | Releases | Workflow |
+|---|---|---|
+| `v<version>` (`desktop/package.json`) | the desktop app | Release |
+| `backend-v<version>` (`backend/pyproject.toml`) | the Python package `reprocrowd`, on PyPI | Backend package |
+
+If `backend/` changed since the last release of either kind, raise the backend's version first (`backend/pyproject.toml`,
 `backend/src/reprocrowd/__init__.py`, then `uv lock` in `backend/`): packages record which backend
-wrote them, and the release fails if the version stayed the same. The Release
+wrote them, so both workflows fail if another backend was released under that version. The backend gets no GitHub
+Release: installed apps look for updates in this repository's latest one.
+
+PyPI accepts the package from the workflow itself, without a token, once its project `reprocrowd` has a trusted publisher:
+repository `forrtproject/reprocrowd-app`, workflow `pypi.yml`, environment `pypi`. Before the first release, that is a
+[pending publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/) in the account that will own the project.
+
+For the app, bump `version` in desktop/package.json, commit, and push its tag. The Release
 workflow builds the Windows installer, the Linux AppImage and the macOS dmg and
 attaches them to a GitHub Release. Installed copies check that release a little
 after start (Settings → Updates; Help → Check for Updates…):

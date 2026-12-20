@@ -4,13 +4,13 @@ A local FastAPI service and `rc` CLI for building computational-reproducibility 
 scholarly papers (recreation and original-code tracks). It follows the workflow of the ReproCrowd
 Zotero plugin without needing Zotero, and also runs behind the ReproCrowd desktop app.
 
-- Design and status: [docs/design.md](docs/design.md)
-- Package file schemas in [schemas/](schemas/)
+- Design and status: [docs/design.md](https://github.com/forrtproject/reprocrowd-app/blob/main/backend/docs/design.md)
+- Package file schemas in [schemas/](https://github.com/forrtproject/reprocrowd-app/blob/main/backend/schemas/)
 - HTTP API docs at `/docs` (Swagger UI), `/redoc`, and `/openapi.json` while the service runs
 
 ## Quick start
 
-Requires Python 3.13 or later ([which versions we support, and why](../AGENTS.md#supported-python-versions)).
+Requires Python 3.13 or later ([which versions we support, and why](https://github.com/forrtproject/reprocrowd-app/blob/main/AGENTS.md#supported-python-versions)).
 `uv sync` downloads a suitable Python if none is installed.
 
 ```sh
@@ -22,7 +22,7 @@ uv run rc serve                                            # http://127.0.0.1:87
 In another terminal with the same environment activated, the commands below illustrate individual steps.
 AI commands can send paper text or other project material to the configured provider. Check permission
 before using them. Review the report and ZIP before submission. A local paper or supplement requires
-a [sharing declaration](../docs/contracts.md#publication-responsible-submitter-and-paper-source)
+a [sharing declaration](https://github.com/forrtproject/reprocrowd-app/blob/main/docs/contracts.md#publication-responsible-submitter-and-paper-source)
 for Zenodo, GitHub pilots and the package database. Local work needs no declaration. The standalone
 service defaults to production Zenodo unless configured otherwise. Use `--sandbox` for tests.
 
@@ -85,7 +85,7 @@ Publication does not imply review of each output.
 In Track B the first comparison reveal (including `rc compare` or creating the report) freezes the
 first attempt. Rerun after changing code or analysis inputs. Before publishing, verify that the
 report and ZIP reflect that run, that you can share the included material and that you disclosed
-any interventions. See [execution evidence](../docs/contracts.md#execution-evidence).
+any interventions. See [execution evidence](https://github.com/forrtproject/reprocrowd-app/blob/main/docs/contracts.md#execution-evidence).
 
 ### Automated workflow
 
@@ -107,8 +107,8 @@ remembers the source, template and profiles, and accepts new choices on resume. 
 configuration (`rc original-code …`) and an enforced, verified OS sandbox. The workflow freezes the targets, runs the
 configured author scripts twice and writes the report and verdict. Interpretation, archives and deposits stay manual.
 To use the same commands from an agent, copy or link the
-[reprocrowd skill folder](../.agents/skills/reprocrowd/) into your agent's skills folder.
-See the [workflow contract](../docs/contracts.md#automated-workflow).
+[reprocrowd skill folder](https://github.com/forrtproject/reprocrowd-app/blob/main/.agents/skills/reprocrowd/) into your agent's skills folder.
+See the [workflow contract](https://github.com/forrtproject/reprocrowd-app/blob/main/docs/contracts.md#automated-workflow).
 
 ### One paper, both tracks
 
@@ -130,7 +130,7 @@ completed or current, 3 when something paused, and 1 when something failed. With
 sandbox, including on Windows, Track B runs in a temporary copy excluding its Track A sibling.
 The sibling remains readable elsewhere on disk. Blinding is unverified. Automated Track A still
 requires a verified OS sandbox and pauses with `isolation_unavailable` without one.
-See the [paper folder contract](../docs/contracts.md#one-paper-both-tracks-paper-folders).
+See the [paper folder contract](https://github.com/forrtproject/reprocrowd-app/blob/main/docs/contracts.md#one-paper-both-tracks-paper-folders).
 
 `rc --help` lists all commands. `REPROCROWD_URL` and `REPROCROWD_TOKEN` point the client at another service; with a service on
 another machine, `rc fulltext add … --upload` and `rc input add … --upload` send the file's content.
@@ -172,7 +172,7 @@ Configurations with the same `registry` see the same packages. Failed steps rais
 a wait longer than its `timeout` raises `TimeoutError`.
 A job that fails raises nothing; its record says so (`status`, `error`). Jobs run in the script's own process and are stopped when it ends, so
 wait for them. Sharing (Zenodo, GitHub pilots, the package database) is left to the app and `rc`. The methods are described in
-[library.py](src/reprocrowd/library.py).
+[library.py](https://github.com/forrtproject/reprocrowd-app/blob/main/backend/src/reprocrowd/library.py).
 
 The library needs only the package's own dependencies. `rc serve` also needs those of the `server` extra (`reprocrowd[server]`),
 which `uv sync` includes in a checkout.
@@ -185,7 +185,7 @@ uv run reprocrowd-schemas export      # regenerate the tracked package JSON Sche
 uv run reprocrowd-schemas docs        # generate local docs/schemas.md and docs/openapi.json
 ```
 
-The desktop, `rc` and benchmark/test clients share [these contracts](../docs/contracts.md).
+The desktop, `rc` and benchmark/test clients share [these contracts](https://github.com/forrtproject/reprocrowd-app/blob/main/docs/contracts.md).
 `rc target add`/`edit` send `expected` exactly as typed, so printed precision is kept, e.g.
 `rc target add phacking -f type=number -f description="Mean RT" -f expected=512.40 --ref ex-europepmc-jats:sec3.p1.s2`.
 Dev-only paper and provider harness commands are documented there.

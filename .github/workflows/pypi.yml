@@ -1,0 +1,80 @@
+name: Backend package
+
+# Build the backend as the Python package `reprocrowd`, check it where nothing of this repository is in reach, and publish it
+# to PyPI.
+# Triggers:
+#   - push a tag backend-v<version> matching backend/pyproject.toml (e.g. backend-v0.2.0): build, check, publish
+#   - a pull request that changes the package's metadata or this workflow: build and check
+#   - run it by hand from the Actions tab: build and check the chosen branch
+# PyPI trusts this file instead of a token (trusted publishing): the project there names this repository, pypi.yml and the
+# environment "pypi".
+# No GitHub Release is made: installed apps look for updates in this repository's latest one, which must stay the app's.
+
+on:
+  push:
+    tags: ["backend-v*"]
+  pull_request:
+    paths: [backend/pyproject.toml, backend/README.md, .github/workflows/pypi.yml, .github/scripts/backend-version.sh]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the backend is compared with those of earlier releases
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+      - name: The tag matches the backend's version, which no other backend had
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version="$(.github/scripts/backend-version.sh)"
+          [ "$GITHUB_REF_NAME" = "backend-v$version" ] || { echo "::error::Tag $GITHUB_REF_NAME doesn't match the version $version in backend/pyproject.toml."; exit 1; }
+      - run: uv build backend --out-dir dist # the wheel is built from the source archive, so that one is complete
+      - run: uvx twine==6.2.0 check --strict dist/*
+      - name: Check the wheel in an environment of its own
+        run: |
+          wheel="$(realpath dist/*.whl)"
+          cd "$RUNNER_TEMP"
+          uv venv --python 3.13 installed && . installed/bin/activate
+          uv pip install "$wheel"
+          python - "$wheel" <<'PY'
+          import sys
+          import reprocrowd
+          assert f"-{reprocrowd.__version__}-" in sys.argv[1], (reprocrowd.__version__, sys.argv[1])
+          pkg = reprocrowd.Workspace(reprocrowd.Settings(registry="registry.json")).create_package("pkg")
+          assert pkg.validate().valid
+          PY
+          rc --help > /dev/null
+          uv pip install "reprocrowd[server] @ file://$wheel"
+          rc serve --port 8771 & server=$!
+          curl --silent --show-error --fail --retry 20 --retry-delay 1 --retry-connrefused http://127.0.0.1:8771/v1/health
+          kill "$server"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: python-package
+          path: dist/
+          if-no-files-found: error
+
+  # Only this job may ask PyPI for a token; it runs nothing of the repository.
+  publish:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/reprocrowd/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: python-package
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

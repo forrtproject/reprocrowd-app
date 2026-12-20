@@ -3,10 +3,20 @@ name = "reprocrowd"
 version = "0.2.0"
 description = "Python library, CLI and REST service for building computational-reproducibility packages for papers"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     { name = "Luna Fazio", email = "bmfaziol@gmail.com" }
 ]
 requires-python = ">=3.13"
+keywords = ["reproducibility", "replication", "open science", "metascience"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering",
+    "Typing :: Typed",
+]
 dependencies = [
     "frictionless>=5.21.0",
     "httpx>=0.28.1",
@@ -29,6 +39,10 @@ server = [
     "python-multipart>=0.0.32",
     "uvicorn[standard]>=0.54.0",
 ]
+
+[project.urls]
+Repository = "https://github.com/forrtproject/reprocrowd-app"
+Issues = "https://github.com/forrtproject/reprocrowd-app/issues"
 
 [project.scripts]
 rc = "reprocrowd.cli:main"
