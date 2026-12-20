@@ -331,6 +331,15 @@ def ensure_writable(root: Path) -> None:
         raise refusal(v)
 
 
+def ensure_access(root: Path, *, write: bool) -> None:
+    """What every use of a package needs first (issue 245): a version this backend can work with. An older version without a
+    reader, or a newer one, is refused altogether; a read-only package (an older version with a reader) when it would change."""
+    if write:
+        ensure_writable(root)
+    else:
+        ensure_readable(root)
+
+
 def ensure_paper_readable(path: Path) -> None:
     """paper.json at a version this backend can't read gets the same problem as a package; any other fault is the caller's."""
     if regular_stat(path.parent.resolve(), path) is None:

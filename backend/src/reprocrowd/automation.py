@@ -298,11 +298,8 @@ class _Pass:
         self.stage(stage, job.id)
         asked = False
         while True:
-            rec = jobs.load(self.pkg, job.id)
-            if rec.status != "running" and rec.finished_at:
-                active = jobs.active(self.pkg)
-                if active is None or active.id != job.id:
-                    return rec
+            if (rec := jobs.ended(self.pkg, job.id)) is not None:
+                return rec
             if self.cancelled.is_set() and not self.interrupted and not asked:
                 asked = True
                 try:

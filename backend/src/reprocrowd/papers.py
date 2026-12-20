@@ -235,6 +235,8 @@ def update_other(pkg: Package) -> None:
 
 def summary(root: Path) -> PaperSummary:
     root = root.expanduser().resolve()
+    if not settings().path_allowed(root):
+        raise ApiError(403, "path_not_allowed", f"{root} is outside the configured allowed_roots")
     paper = read(root)
     if paper is None:
         if (root / FILE).exists():

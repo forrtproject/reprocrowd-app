@@ -31,15 +31,15 @@ from ..schemas.attempts import Attempt
 from ..schemas.evidence import ExecutionEvidence
 from ..schemas.exports import ResultsSchema
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, ProvisionalVerdict, RepairPatch, RepairsFile
-from .. import attempts, attestations, automation, evidence, extractor, lint, providers, sandbox, usage, verdict, versions, writer
-from .. import __version__, acquire, papers, converters, openalex, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
+from .. import attempts, attestations, automation, evidence, extractor, lifecycle, lint, providers, sandbox, usage, verdict, versions, writer
+from .. import __version__, acquire, papers, openalex, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
 from ..config import resolve_effort, resolve_model, settings
 from ..activity import activity as package_activity
 from ..errors import ApiError, conflict, not_found
 from ..extractions import Scope
 from ..identifiers import parse_identifier
 from ..package import MANIFEST, Package, Registry
-from ..events import EventReader, read_events
+from ..events import read_events
 from ..schemas.descriptive import DescriptiveBudgets
 from ..schemas.document import Document
 from ..schemas.comparison import Comparison, CompareSettings
@@ -81,9 +81,7 @@ async def lifespan(_app: FastAPI):
     try:
         yield
     finally:
-        await run_in_threadpool(automation.stop_all)
-        converters.stop_all()  # no PDF conversion outlives the service (it runs in its own process group)
-        await run_in_threadpool(jobs.stop_all)  # nor a job
+        await run_in_threadpool(lifecycle.stop_all)  # no workflow, conversion or job outlives the service
 
 
 app = FastAPI(
@@ -200,9 +198,7 @@ def get_any_pkg(request: Request, pkg: Annotated[str, Path(description="package 
 def get_pkg(request: Request, p: Annotated[Package, Depends(get_any_pkg)]) -> Package:
     """The package, if this backend can work with the versions of its files (issue #245): an older version without a reader,
     or a newer one, is refused on every request; a read-only package (an older version with a reader) on every unsafe one."""
-    v = versions.check(p.root)
-    if v.access in ("unsupported", "newer") or (v.access == "read_only" and request.method not in SAFE):
-        raise versions.refusal(v)
+    versions.ensure_access(p.root, write=request.method not in SAFE)
     return p
 
 
@@ -391,10 +387,7 @@ def create_paper(body: M.PaperCreate, response: Response):
          description="Reads `<path>/paper.json`. Per track: the registered package and whether its recorded result is current "
                      "(null when the folder holds no registered package of that track).", responses=errors("not_found", "paper_invalid", "path_not_allowed"))
 def get_paper(path: Annotated[str, Query(min_length=1, description="paper folder on the service's machine")]):
-    root = FsPath(path).expanduser().resolve()
-    if not settings().path_allowed(root):
-        raise ApiError(403, "path_not_allowed", f"{root} is outside the configured allowed_roots")
-    return papers.summary(root)
+    return papers.summary(FsPath(path))
 
 
 @api.get("/packages/{pkg}/other-track", tags=["papers"], response_model=papers.TrackResult | None,
@@ -1110,24 +1103,19 @@ def job_events(pkg: Pkg, job: str, request: Request, after: Annotated[int, Query
     if "text/event-stream" not in request.headers.get("accept", ""):
         return read_events(path, j.events_format, after, final=j.status != "running")
     last = int(request.headers.get("last-event-id") or after)
-    return StreamingResponse(_sse(pkg, job, path, j.events_format, last), media_type="text/event-stream",
+    return StreamingResponse(_sse(jobs.Progress(pkg, job, after=last)), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
-async def _sse(pkg: Package, jid: str, path, fmt: str, last: int):
-    reader = EventReader(path, fmt)
+async def _sse(progress: jobs.Progress):
     idle = 0.0
     while True:
-        finished = jobs.load(pkg, jid).status != "running"
-        for e in reader.poll(final=finished):
-            if e.seq > last:
-                yield f"id: {e.seq}\nevent: {e.kind}\ndata: {e.model_dump_json(exclude_none=True)}\n\n"
-                idle = 0.0
-        if finished:
-            final = jobs.load(pkg, jid)
-            if final.finished_at:
-                yield f"event: end\ndata: {final.model_dump_json(exclude_none=True)}\n\n"
-                return
+        for e in progress.poll():
+            yield f"id: {e.seq}\nevent: {e.kind}\ndata: {e.model_dump_json(exclude_none=True)}\n\n"
+            idle = 0.0
+        if progress.final:
+            yield f"event: end\ndata: {progress.final.model_dump_json(exclude_none=True)}\n\n"
+            return
         await asyncio.sleep(0.3)
         idle += 0.3
         if idle >= 15:
