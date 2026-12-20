@@ -73,7 +73,7 @@ try {
 
   console.log(`• reprocrowd from ${CLI} (locked dependencies)`);
   const req = path.join(WORK, "requirements.txt");
-  fs.writeFileSync(req, capture("uv", ["export", "--quiet", "--frozen", "--no-dev", "--no-hashes", "--no-emit-project", "--format", "requirements-txt"], { cwd: CLI }) + "\n");
+  fs.writeFileSync(req, capture("uv", ["export", "--quiet", "--frozen", "--no-dev", "--extra", "server", "--no-hashes", "--no-emit-project", "--format", "requirements-txt"], { cwd: CLI }) + "\n");
   run("uv", ["build", "--quiet", "--wheel", "--out-dir", path.join(WORK, "dist")], { cwd: CLI });
   const wheels = fs.readdirSync(path.join(WORK, "dist")).filter((f) => f.endsWith(".whl")).map((f) => path.join(WORK, "dist", f));
   if (!wheels.length) throw new Error("uv build produced no wheel");

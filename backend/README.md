@@ -174,6 +174,9 @@ A job that fails raises nothing; its record says so (`status`, `error`). Jobs ru
 wait for them. Sharing (Zenodo, GitHub pilots, the package database) is left to the app and `rc`. The methods are described in
 [library.py](src/reprocrowd/library.py).
 
+The library needs only the package's own dependencies. `rc serve` also needs those of the `server` extra (`reprocrowd[server]`),
+which `uv sync` includes in a checkout.
+
 ## Development
 
 ```sh

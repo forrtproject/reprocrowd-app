@@ -266,3 +266,29 @@ def test_the_package_exports_what_it_names():
     loaded = subprocess.run([sys.executable, "-c", "import reprocrowd, sys; print([m for m in sys.modules if m.startswith('reprocrowd.')])"],
                             capture_output=True, text=True, timeout=30)
     assert loaded.stdout.strip() == "[]", loaded.stderr
+
+
+def test_only_serving_needs_the_server_packages(tmp_path):
+    """reprocrowd without its ``server`` extra: the library and rc work, and ``rc serve`` says what is missing."""
+    block = """
+import sys
+class Missing:
+    def find_spec(self, name, path=None, target=None):
+        if name.split(".")[0] in ("fastapi", "starlette", "uvicorn", "multipart", "python_multipart"):
+            raise ModuleNotFoundError(f"No module named {name!r}", name=name)
+sys.meta_path.insert(0, Missing())
+"""
+    use = block + """
+from pathlib import Path
+from reprocrowd import Settings, Workspace
+folder = Path(sys.argv[1])
+ws = Workspace(Settings(registry=folder / "registry.json"))
+print(ws.create_package(folder / "pkg").validate().valid)
+"""
+    r = subprocess.run([sys.executable, "-c", use, str(tmp_path)], capture_output=True, text=True, timeout=60)
+    assert r.stdout.strip() == "True", r.stderr
+    rc = lambda *args: subprocess.run([sys.executable, "-c", block + "from reprocrowd.cli import main\nsys.argv = ['rc', *sys.argv[1:]]\nmain()", *args],  # noqa: E731
+                                      capture_output=True, text=True, timeout=60)
+    assert rc("--help").returncode == 0
+    serve = rc("serve")
+    assert serve.returncode == 1 and 'pip install "reprocrowd[server]"' in serve.stderr and "Traceback" not in serve.stderr
