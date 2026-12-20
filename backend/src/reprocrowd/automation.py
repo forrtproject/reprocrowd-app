@@ -6,11 +6,12 @@ pass works out from the package's files and job records what is done, does the n
 needed: missing prerequisites, a target review, original-code set-up, mappings to review, the sandbox, or consent to
 run the analysis. Sharing, interpretation and deposits are never automated.
 
-A pass runs in a thread of the service, so a client may disconnect, poll or come back after a reload. At most one pass
-runs per package (claimed atomically before any model is called). ``jobs/automation.json`` (local, not archived) keeps
-the mode, options, stage, jobs and last outcome or problem. Consent to run is never stored. A
-record that says ``running`` without a live pass (the service stopped) reads as ``interrupted``. Nothing continues
-without an explicit ``resume``.
+A pass runs in a thread of the process that started it (the service, a script), so a client may disconnect, poll or come
+back after a reload. At most one pass runs per package, in any process: the one running it holds the package's
+automation slot (locks.automation_slot), claimed before any model is called and released after the pass's last record.
+``jobs/automation.json`` (local, not archived) keeps the mode, options, stage, jobs and last outcome or problem. Consent
+to run is never stored. A record that says ``running`` while nobody holds the slot (its process stopped) reads as
+``interrupted``. Nothing continues without an explicit ``resume``.
 """
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ from typing import Callable, Literal
 
 from pydantic import Field
 
-from . import codegen, curation, evidence, jobs, original_code, recreation, report, run, sandbox, scripts
+from . import codegen, curation, evidence, jobs, locks, original_code, recreation, report, run, sandbox, scripts
 from .config import settings
 from .curation import Curation, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
@@ -63,7 +64,7 @@ def _pause(code: str, detail: str, *, place: Place | None = None, hint: str | No
 # ---------- the record ----------
 
 _lock = threading.Lock()
-_passes: dict[str, "_Pass"] = {}  # package folder → the pass running there
+_passes: dict[str, "_Pass"] = {}  # automation slot (its lock file, so every spelling of the folder is one) → the pass this process runs there
 _stopping = False
 
 
@@ -89,81 +90,116 @@ def _save(pkg: Package, state: AutomationState) -> None:
     atomic_write(pkg.path(FILE), dump_json(state))
 
 
+def _key(pkg: Package) -> str:
+    return str(locks.automation_slot(pkg.root))
+
+
+def _elsewhere(pkg: Package) -> bool:
+    """Whether another process runs a pass in the package now. Where that can't be told (no lock files), it doesn't."""
+    return locks.held_elsewhere(locks.automation_slot(pkg.root))
+
+
+def _running_elsewhere(pkg: Package) -> ApiError:
+    return conflict("automation_running", "the automated workflow is running in this package in another process; wait for it, or cancel it there",
+                    {"automation": _dump(_load(pkg)), "elsewhere": True})
+
+
 def status(pkg: Package) -> AutomationState | None:
     """The record as it is now; a pass that says ``running`` but isn't live was interrupted. Writes nothing."""
     with _lock:
-        live = str(pkg.root) in _passes
+        live = _key(pkg) in _passes
         state = _load(pkg)
     if state and state.status == "running" and not live:
-        state.status = "interrupted"
-        state.problem = AutomationProblem(code="automation_interrupted", detail="The service stopped while the automated workflow ran.",
-                                          hint="Resume it (rc automation resume) once you have checked the package.")
+        if _elsewhere(pkg):
+            return state
+        state = _load(pkg)  # its process may have saved the outcome before it let go of the slot
+        if state and state.status == "running":
+            state.status = "interrupted"
+            state.problem = AutomationProblem(code="automation_interrupted", detail="The process running the automated workflow stopped.",
+                                              hint="Resume it (rc automation resume) once you have checked the package.")
     return state
 
 
 def submit(pkg: Package, req: AutomationRequest) -> AutomationState:
-    """Claim the package for one pass and start it in a thread. Atomic: a second submit while one runs is refused."""
+    """Claim the package for one pass and start it in a thread. Atomic: a second submit while one runs, in this process or
+    another, is refused."""
     with _lock:
         if _stopping:
             raise ApiError(503, "automation_stopping", "The service is stopping. Start or resume the workflow after it restarts.")
-        key = str(pkg.root)
+        key = _key(pkg)
         if key in _passes:
             raise conflict("automation_running", "the automated workflow is already running in this package", {"automation": _dump(_load(pkg))})
-        previous = _load(pkg)
-        if previous and previous.status == "running":  # no pass is live: the service stopped while it ran
-            previous.status = "interrupted"
-        if req.action == "start" and previous and previous.status in ("paused", "interrupted"):
-            raise conflict("automation_paused", f"the automated workflow is {previous.status} "
-                           f"at {previous.stage}; resume it, or explicitly discard its record to start again",
-                           {"automation": _dump(previous)})
-        if req.action == "resume" and (previous is None or previous.status == "completed"):
-            raise conflict("automation_not_resumable", "there is no paused, interrupted, failed or cancelled automated workflow to resume",
-                           {"automation": _dump(previous)})
-        if job := jobs.active(pkg):
-            raise conflict("job_running", f"{job.id} ({job.type}) is running in this package; wait for it or cancel it", {"job": job.id})
-        track = pkg.load().reprocrowd.track
-        t = now()
-        overrides = req.model_dump(include=set(AutomationOptions.model_fields), exclude_unset=True)
-        if req.action == "start":
-            state = AutomationState(mode=req.mode, status="running", stage="prerequisites", track=track, started_at=t, updated_at=t,
-                                    options=AutomationOptions(**overrides))
-        else:
-            state = previous.model_copy(update={"status": "running", "problem": None, "outcome": None, "cancel_requested": False, "warnings": [],
-                                                "options": previous.options.model_copy(update=overrides)})
-            if previous.stage == "review" and previous.problem and previous.problem.code == "targets_review":
-                state.review_resumed_at = t  # the explicit resume after the review pause, nothing more
-        _save(pkg, state)
-        p = _Pass(pkg, state, req.allow_execution)
-        _passes[key] = p
-        initial = state.model_copy(deep=True)
+        slot = locks.hold(locks.automation_slot(pkg.root))
+        if slot is None:
+            raise _running_elsewhere(pkg)
         try:
-            threading.Thread(target=copy_context().run, args=(p.drive,), daemon=True, name=f"automation-{pkg.id}").start()
-        except Exception:
-            _passes.pop(key)
+            return _start(pkg, req, key, slot)
+        except BaseException:
+            _passes.pop(key, None)
+            slot.release()
             raise
-        return initial
+
+
+def _start(pkg: Package, req: AutomationRequest, key: str, slot: locks.Held) -> AutomationState:
+    """Under _lock and holding the package's automation slot, so a record that says ``running`` was left by a process that ended."""
+    previous = _load(pkg)
+    if previous and previous.status == "running":
+        previous.status = "interrupted"
+    if req.action == "start" and previous and previous.status in ("paused", "interrupted"):
+        raise conflict("automation_paused", f"the automated workflow is {previous.status} "
+                       f"at {previous.stage}; resume it, or explicitly discard its record to start again",
+                       {"automation": _dump(previous)})
+    if req.action == "resume" and (previous is None or previous.status == "completed"):
+        raise conflict("automation_not_resumable", "there is no paused, interrupted, failed or cancelled automated workflow to resume",
+                       {"automation": _dump(previous)})
+    jobs.ensure_idle(pkg)
+    track = pkg.load().reprocrowd.track
+    t = now()
+    overrides = req.model_dump(include=set(AutomationOptions.model_fields), exclude_unset=True)
+    if req.action == "start":
+        state = AutomationState(mode=req.mode, status="running", stage="prerequisites", track=track, started_at=t, updated_at=t,
+                                options=AutomationOptions(**overrides))
+    else:
+        state = previous.model_copy(update={"status": "running", "problem": None, "outcome": None, "cancel_requested": False, "warnings": [],
+                                            "options": previous.options.model_copy(update=overrides)})
+        if previous.stage == "review" and previous.problem and previous.problem.code == "targets_review":
+            state.review_resumed_at = t  # the explicit resume after the review pause, nothing more
+    _save(pkg, state)
+    p = _Pass(pkg, state, req.allow_execution, key, slot)
+    _passes[key] = p
+    initial = state.model_copy(deep=True)
+    threading.Thread(target=copy_context().run, args=(p.drive,), daemon=True, name=f"automation-{pkg.id}").start()
+    return initial
 
 
 def cancel(pkg: Package) -> AutomationState | None:
     """Ask a live pass to stop. A pass that has just finished keeps its record."""
     # The extraction checks this event under the same lock before saving curation.
     with pkg.locked(), _lock:
-        p = _passes.get(str(pkg.root))
+        p = _passes.get(_key(pkg))
         if p is not None:
             p.cancelled.set()
             state = p.state
             state.cancel_requested = True
             _save(pkg, state)
             return state.model_copy(deep=True)
+    if _elsewhere(pkg):
+        raise conflict("automation_elsewhere", "the automated workflow runs in another process; cancel it there", {"automation": _dump(_load(pkg))})
     return status(pkg)
 
 
 def discard(pkg: Package) -> None:
     """Forget a stopped pass without touching workflow artifacts."""
     with _lock:
-        if str(pkg.root) in _passes:
+        if _key(pkg) in _passes:
             raise conflict("automation_running", "cancel the automated workflow and let it stop before discarding its record")
-        pkg.path(FILE).unlink(missing_ok=True)
+        slot = locks.hold(locks.automation_slot(pkg.root))  # held meanwhile: no process starts a pass whose record this would remove
+        if slot is None:
+            raise _running_elsewhere(pkg)
+        try:
+            pkg.path(FILE).unlink(missing_ok=True)
+        finally:
+            slot.release()
 
 
 def stop_all() -> None:
@@ -198,8 +234,9 @@ def isolation_ready() -> tuple[bool, str]:
 
 
 class _Pass:
-    def __init__(self, pkg: Package, state: AutomationState, allow_execution: bool):
+    def __init__(self, pkg: Package, state: AutomationState, allow_execution: bool, key: str, slot: locks.Held):
         self.pkg, self.state, self.allow_execution = pkg, state, allow_execution
+        self.key, self.slot = key, slot  # kept, not looked up again: the folder may be renamed meanwhile
         self.cancelled = threading.Event()
         self.interrupted = False
         self.phase_lock = threading.Lock()
@@ -246,7 +283,8 @@ class _Pass:
                 try:
                     _save(self.pkg, self.state)
                 finally:
-                    _passes.pop(str(self.pkg.root), None)
+                    _passes.pop(self.key, None)
+                    self.slot.release()  # after the last record: whoever finds the slot free finds the outcome
 
     # ----- shared steps -----
 

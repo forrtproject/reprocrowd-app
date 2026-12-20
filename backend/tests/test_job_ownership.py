@@ -1,18 +1,19 @@
-"""A job is owned by the process that runs it: other processes see it running, can't start another job in its package or
-cancel it, and close its record only once that process has ended (issue 253)."""
+"""A job or an automated workflow is owned by the process that runs it: other processes see it running, can't start another
+in its package or cancel it, and take it for interrupted only once that process has ended (issue 253)."""
 import json
 import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
 import pytest
 
-from reprocrowd import jobs
+from reprocrowd import automation, jobs, locks
 from reprocrowd.errors import ApiError
-from reprocrowd.package import Registry
+from reprocrowd.package import Package, Registry
 
 # Runs a job in its own process until told to finish (a line on stdin) or killed.
 OWNER = """
@@ -213,3 +214,109 @@ def test_a_job_in_another_process_waits_for_an_edit_under_way(client, pkg):
     finally:
         other.communicate("\n", timeout=30)
     assert other.returncode == 0
+
+
+# ---------- automated workflows ----------
+
+# Runs a pass that waits, between its jobs, until told to finish (a line on stdin) or killed.
+PASS_OWNER = """
+import os
+import sys
+import time
+from reprocrowd import automation
+from reprocrowd.package import Registry
+
+pkg = Registry().get(sys.argv[1])
+
+def recreation(self):
+    self.stage("script")
+    print("running", os.getpid(), flush=True)
+    sys.stdin.readline()
+
+automation._Pass.recreation = recreation
+automation.submit(pkg, automation.AutomationRequest(action="start"))
+while automation._passes:
+    time.sleep(0.02)
+"""
+
+
+@pytest.fixture
+def pass_elsewhere(client, pkg):
+    """A pass of this package running in another process: (the process, its pid)."""
+    p = subprocess.Popen([sys.executable, "-c", PASS_OWNER, pkg], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=os.environ.copy())
+    line = p.stdout.readline().split()
+    assert line and line[0] == "running", p.communicate(timeout=30)
+    yield p, int(line[1])
+    if p.poll() is None:
+        p.communicate("\n", timeout=30)
+
+
+def test_an_automated_workflow_in_another_process_is_seen_running_and_left_alone(client, pkg, pass_elsewhere):
+    other, _ = pass_elsewhere
+    url = f"/v1/packages/{pkg}/automation"
+    state = client.get(url).json()
+    assert (state["status"], state["stage"]) == ("running", "script")  # between its jobs, so nobody holds the job slot
+    assert jobs.active(Registry().get(pkg)) is None
+    r = client.post(url, json={"action": "start"})
+    assert (r.status_code, r.json()["code"], r.json()["elsewhere"]) == (409, "automation_running", True)
+    r = client.post(url + ":cancel")
+    assert (r.status_code, r.json()["code"]) == (409, "automation_elsewhere")
+    r = client.delete(url)
+    assert (r.status_code, r.json()["code"]) == (409, "automation_running")
+    assert client.get(url).json() == state  # none of it touched the record
+    other.communicate("\n", timeout=30)
+    assert client.get(url).json()["status"] == "completed"
+    assert client.delete(url).status_code == 204 and client.get(url).json() is None  # the slot is free again
+
+
+def test_an_automated_workflow_whose_process_died_can_be_resumed(client, pkg, pass_elsewhere):
+    other, pid = pass_elsewhere
+    url = f"/v1/packages/{pkg}/automation"
+    os.kill(pid, signal.SIGTERM if os.name == "nt" else signal.SIGKILL)
+    other.kill()
+    other.wait(30)
+    state = client.get(url).json()
+    assert (state["status"], state["problem"]["code"]) == ("interrupted", "automation_interrupted")
+    assert client.post(url, json={"action": "start"}).json()["code"] == "automation_paused"  # not started over silently
+    assert client.post(url, json={"action": "resume"}).status_code == 202
+
+
+def test_a_refused_or_failed_start_lets_go_of_the_automation_slot(client, pkg, monkeypatch):
+    package = Registry().get(pkg)
+
+    def slot_is_free() -> bool:
+        held = locks.hold(locks.automation_slot(package.root))
+        if held:
+            held.release()
+        return held is not None
+
+    with pytest.raises(ApiError) as e:
+        automation.submit(package, automation.AutomationRequest(action="resume"))
+    assert e.value.code == "automation_not_resumable" and slot_is_free()
+
+    with monkeypatch.context() as m:
+        def no_thread(*args, **kwargs):
+            raise RuntimeError("can't start new thread")
+
+        m.setattr(automation.threading, "Thread", no_thread)
+        with pytest.raises(RuntimeError):
+            automation.submit(package, automation.AutomationRequest(action="start"))
+    assert slot_is_free() and not automation._passes
+    assert automation.status(package).status == "interrupted"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need a privilege on Windows")
+def test_a_pass_is_found_through_another_spelling_of_the_folder(client, pkg, tmp_path, monkeypatch):
+    package = Registry().get(pkg)
+    link = tmp_path / "link"
+    link.symlink_to(package.root)
+    go = threading.Event()
+    monkeypatch.setattr(automation._Pass, "recreation", lambda self: go.wait(10))
+    automation.submit(package, automation.AutomationRequest(action="start"))
+    try:
+        assert automation.status(Package(pkg, link)).status == "running"
+        with pytest.raises(ApiError) as e:
+            automation.submit(Package(pkg, link), automation.AutomationRequest(action="start"))
+        assert e.value.code == "automation_running" and "elsewhere" not in e.value.details
+    finally:
+        go.set()
