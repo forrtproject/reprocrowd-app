@@ -85,10 +85,15 @@ class Package:
     # ---------- manifest ----------
 
     def load(self) -> Manifest:
+        p = self.root / MANIFEST
+        if not p.exists() and not p.is_symlink():
+            raise ApiError(410, "package_missing", f"{p} no longer exists")
+        if versions.regular_stat(self.root.resolve(), p) is None:
+            raise ApiError(400, "not_a_file", f"{p} is not a regular file inside the package")
         try:
-            return Manifest.model_validate_json((self.root / MANIFEST).read_bytes())
+            return Manifest.model_validate_json(p.read_bytes())
         except FileNotFoundError:
-            raise ApiError(410, "package_missing", f"{self.root / MANIFEST} no longer exists")
+            raise ApiError(410, "package_missing", f"{p} no longer exists")
 
     def _ensure_no_job_elsewhere(self) -> None:
         """While another process runs a job here, only it changes the manifest: an original-code run's check takes any

@@ -154,7 +154,10 @@ PKG_PATH = re.compile(r"^/v1/packages/([^/:]+)")
 
 
 def etag(pkg: Package) -> str:
-    return '"' + hashlib.sha256(pkg.path(MANIFEST).read_bytes()).hexdigest()[:20] + '"'
+    p = pkg.path(MANIFEST)
+    if versions.regular_stat(pkg.root.resolve(), p) is None:
+        raise OSError("manifest is not a regular file inside the package")
+    return '"' + hashlib.sha256(p.read_bytes()).hexdigest()[:20] + '"'
 
 
 @app.middleware("http")

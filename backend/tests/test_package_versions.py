@@ -309,3 +309,27 @@ def test_adopting_symlink_or_fifo_manifest_is_refused(client, tmp_path):
         os.mkfifo(fifo_dir / "datapackage.json")
         r = client.post("/v1/packages", json={"path": str(fifo_dir), "adopt": True})
         assert r.status_code == 400 and r.json()["code"] == "not_a_file", r.text
+
+
+def test_registered_non_regular_manifest_is_refused_without_hanging(client, pkg, tmp_path):
+    root = _root(client, pkg)
+    manifest = root / "datapackage.json"
+    real = tmp_path / "real.json"
+    real.write_bytes(manifest.read_bytes())
+
+    manifest.unlink()
+    os.symlink(real, manifest)
+    with pytest.raises(ApiError) as exc:
+        Package(pkg, root).load()
+    assert exc.value.code == "not_a_file"
+    report = client.get(f"/v1/packages/{pkg}/validation").json()
+    assert not report["valid"] and [e["stage"] for e in report["errors"]] == ["manifest"]
+
+    if hasattr(os, "mkfifo"):
+        manifest.unlink()
+        os.mkfifo(manifest)
+        with pytest.raises(ApiError) as exc:
+            Package(pkg, root).load()
+        assert exc.value.code == "not_a_file"
+        report = client.get(f"/v1/packages/{pkg}/validation").json()
+        assert not report["valid"] and [e["stage"] for e in report["errors"]] == ["manifest"]

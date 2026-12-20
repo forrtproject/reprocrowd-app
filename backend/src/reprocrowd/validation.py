@@ -60,8 +60,12 @@ def validate_package(pkg: Package, *, code_checks: lint.CodeCheckReport | None =
         warn("version", version.message)
 
     # 1. manifest
+    manifest_path = pkg.path(MANIFEST)
+    if (manifest_path.exists() or manifest_path.is_symlink()) and versions.regular_stat(pkg.root.resolve(), manifest_path) is None:
+        err("manifest", f"{MANIFEST} is not a regular file inside the package")
+        return ValidationReport(valid=False, errors=errors, warnings=warnings)
     try:
-        m = versions.read("datapackage", json.loads(pkg.path(MANIFEST).read_bytes()))
+        m = versions.read("datapackage", json.loads(manifest_path.read_bytes()))
         assert isinstance(m, Manifest)
     except (ValidationError, FileNotFoundError, ValueError) as e:
         msgs = pydantic_errors(e) if isinstance(e, ValidationError) else [str(e)]
@@ -112,6 +116,8 @@ def validate_package(pkg: Package, *, code_checks: lint.CodeCheckReport | None =
             except ValidationError as e:
                 for msg in pydantic_errors(e):
                     err("model", msg, r.name)
+            except ValueError as e:
+                err("model", str(e), r.name)
     if errors:  # semantic checks assume well-formed files
         return ValidationReport(valid=False, errors=errors, warnings=warnings)
     if version.access == "read_only":  # they read the files with this version's models, which older files don't fit
