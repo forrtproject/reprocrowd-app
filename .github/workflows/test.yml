@@ -18,6 +18,7 @@ jobs:
     outputs:
       backend: ${{ github.event_name != 'pull_request' || steps.filter.outputs.backend == 'true' }}
       desktop: ${{ github.event_name != 'pull_request' || steps.filter.outputs.desktop == 'true' }}
+      sandbox: ${{ github.event_name != 'pull_request' || steps.filter.outputs.sandbox == 'true' }}
     steps:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         if: github.event_name == 'pull_request'
@@ -38,6 +39,14 @@ jobs:
               - *shared
               - 'desktop/**'
               - 'backend/**'
+            sandbox:
+              - '.github/workflows/test.yml'
+              - '.github/actions/setup-backend/**'
+              - 'backend/src/reprocrowd/{sandbox,recreation,staging,childenv,blinding}.py'
+              - 'backend/src/reprocrowd/{run,original_code_run,codegen,llm}.py'
+              - 'backend/src/reprocrowd/drivers/**'
+              - 'backend/tests/test_{sandbox,recreation_access,staging,drivers,attempts,run}.py'
+              - 'backend/tests/test_{original_code_e2e,automation,track_a_deps,original_code_run}.py'
   desktop:
     needs: changes
     if: needs.changes.outputs.desktop == 'true'
@@ -68,10 +77,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0  # the frozen-schema check compares with the base branch
-      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
-        with:
-          enable-cache: true
-      - run: uv sync --project backend --python 3.13 --locked
+      - uses: ./.github/actions/setup-backend
       - run: uv run --project backend reprocrowd-schemas check backend
       - name: Frozen schemas are never changed or removed
         if: github.event_name == 'pull_request'
@@ -95,6 +101,31 @@ jobs:
           path: test-output/providers/
           retention-days: 14
           if-no-files-found: ignore
+  macos-sandbox:
+    needs: changes
+    if: needs.changes.outputs.sandbox == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-backend
+      - run: >-
+          uv run --project backend pytest
+          backend/tests/test_sandbox.py
+          backend/tests/test_recreation_access.py
+          backend/tests/test_staging.py
+          backend/tests/test_drivers.py
+          backend/tests/test_attempts.py::test_the_first_attempt_gets_no_expected_values
+          backend/tests/test_run.py::test_child_environments_are_allowlisted
+          backend/tests/test_run.py::test_clean_room_isolation_and_runtime_caches
+          backend/tests/test_original_code_e2e.py::test_reproduced_original_in_a_real_sandbox
+          backend/tests/test_automation.py::test_original_code_in_a_real_sandbox
+          backend/tests/test_track_a_deps.py::test_python_library_is_read_only_in_the_sandbox
+          backend/tests/test_track_a_deps.py::test_r_library_is_read_only_in_the_sandbox
+          backend/tests/test_original_code_run.py::test_original_r_is_confined_and_repeats_in_fresh_projects
+          -q -n auto --dist worksteal -rs
   # Process cleanup on Windows (Job Objects): cancellation, timeouts, shutdown and an abrupt service stop end every
   # descendant. This is not confinement: Windows runs stay unconfined and the OS sandbox reports itself inactive there.
   windows-lifecycle:
@@ -106,13 +137,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
-        with:
-          enable-cache: true
-      - run: uv sync --project backend --python 3.13 --locked
+      - uses: ./.github/actions/setup-backend
       - run: uv run --project backend pytest backend/tests/test_windows_lifecycle.py backend/tests/test_sandbox.py backend/tests/test_locks.py backend/tests/test_job_ownership.py -v
   ci-pass:
-    needs: [changes, desktop, backend, windows-lifecycle]
+    needs: [changes, desktop, backend, macos-sandbox, windows-lifecycle]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
