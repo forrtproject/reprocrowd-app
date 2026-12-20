@@ -10,6 +10,9 @@ version was first exported. A schema that differs from the frozen copy of its ve
 and $id metadata, the title, description and examples annotations, the names of shared definitions and the order of required
 fields) needs a version bump: the model's schema_version (datapackage.json: reprocrowd.version), or a prompt format's version
 in SCHEMAS. Frozen copies are never changed or removed; CI checks that too.
+
+Extraction recipes (issue #269) are checked along with them: export writes the record of a new recipe, and check fails when a
+published one changed (see recipes/__init__.py).
 """
 from __future__ import annotations
 
@@ -18,6 +21,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from .. import recipes
 from ..config import AgentProfile, LlmProfile
 from . import SCHEMAS, json_schema, json_schema_text
 
@@ -213,13 +217,16 @@ def main(argv: list[str] | None = None) -> int:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text, encoding="utf-8")
     problems = [] if cmd == "docs" else version_problems(root, write=cmd == "export")
+    recipe_problems = [] if cmd == "docs" else recipes.problems(root, write=cmd == "export")
     if cmd == "check" and stale:
         print("out of date:", *map(str, stale), sep="\n  ")
     if problems:
         print("versions:", *problems, sep="\n  ", file=sys.stderr)
+    if recipe_problems:
+        print("recipes:", *recipe_problems, sep="\n  ", file=sys.stderr)
     if cmd != "check":
         print(f"wrote {len(stale)} file(s)")
-    return 1 if problems or (cmd == "check" and stale) else 0
+    return 1 if problems or recipe_problems or (cmd == "check" and stale) else 0
 
 
 if __name__ == "__main__":
