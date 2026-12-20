@@ -266,7 +266,13 @@ function writeConfig(port: number, token: string) {
 async function health(base: string, token: string): Promise<Health | null> {
   try {
     const r = await fetch(`${base}/v1/health`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(2000) });
-    return r.ok ? ((await r.json()) as Health) : null;
+    if (!r.ok) return null;
+    const text = await r.text();
+    try {
+      return ((JSON.parse(text) as Health | null) ?? {});
+    } catch {
+      return {}; // it answers, but isn't a backend that says what it is: no use waiting
+    }
   } catch {
     return null;
   }

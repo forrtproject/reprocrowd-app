@@ -160,7 +160,7 @@ def test_invalid_values_are_api_errors(ws, tmp_path):
 
 def test_the_public_names_are_spelt_out():
     """For type checkers, which read ``__all__`` only as literal strings."""
-    assert set(reprocrowd.__all__) == {*reprocrowd._EXPORTS, "__version__"}
+    assert set(reprocrowd.__all__) == {*reprocrowd._EXPORTS, "API_VERSION", "__version__"}
 
 
 def test_a_package_of_a_newer_version_is_left_alone(ws, tmp_path):

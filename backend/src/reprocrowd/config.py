@@ -220,12 +220,20 @@ def config_path() -> Path:
     return Path(os.environ.get("REPROCROWD_CONFIG", "~/.config/reprocrowd/config.toml")).expanduser()
 
 
+_SECTIONS = ("server", "openalex", "downloads", "llm", "converters", "database", "zenodo", "licensing", "github", "run", "descriptive", "agent")
+
+
 def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
-    """The configuration in ``path`` (default: ``config_path()``); the defaults where there is no such file."""
+    """The configuration in ``path`` (default: ``config_path()``); the defaults where there is no such file. A ValueError, such
+    as pydantic's or tomllib's, says what is wrong in it."""
     path = Path(path).expanduser() if path else config_path()
     if not path.exists():
         return Settings()
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    for where, names in ((raw, _SECTIONS), (raw.get("converters", {}), ("grobid", "docling"))):
+        for name in names:
+            if not isinstance(where.get(name, {}), dict):
+                raise ValueError(f"{name} must be a table ([{name}]), not {where[name]!r}")
     server, openalex, llm = raw.get("server", {}), raw.get("openalex", {}), raw.get("llm", {})
     data: dict = {**server}
     if "api_key" in openalex:
