@@ -34,7 +34,7 @@ from .interpretation import Interpretation, InterpretationLlmOutput
 from .jobs import Job
 from .manifest import Manifest, PackageMeta
 from .paper import PaperEvidence
-from .paper_folder import PaperFile
+from .paper_folder import PaperChecks, PaperFile
 from .original_code import AttestationsFile, OriginalCodeSpec, PackageVerdict, ProvisionalVerdict, RepairPatchRecord, RepairsFile
 
 Kind = Literal["package", "paper", "state", "prompt"]
@@ -81,6 +81,7 @@ SCHEMAS: dict[str, Schema] = {
     "results-output": Schema(ReproducedOutput, "outputs/results.json"),
     "job": Schema(Job, "jobs/<id>.json (including original-code entrypoint records)"),
     "llm-call": Schema(LlmCallRecord, "llm-calls/<id>/call.json (local only, never archived)"),
+    "paper-checks": Schema(PaperChecks, "paper-checks.json (local check choices beside paper.json, never archived)", "state"),
     "automation": Schema(AutomationState, "jobs/automation.json (the automated workflow's state; local only, never archived)", "state"),
     "attempts": Schema(AttemptsFile, "attempts.json (Track B: the blinded first attempt and informed revisions)"),
     "comparison": Schema(Comparison, "comparison.json (written with the report; also GET …/comparison)"),

@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, create_model, mode
 from .. import deps
 from ..activity import PackageActivity
 from ..versions import PackageVersion
+from ..schemas.badges import BadgeKind
 from ..schemas.attempts import AttemptsFile, AttemptsSummary, RevisionChange
 from ..schemas.common import Identifier, Model
 from ..schemas.comparison import TableCellCounts
@@ -97,13 +98,21 @@ class PackageCreate(Req):
         return self
 
 
+class PaperChecks(Req):
+    path: str
+    checks: list[BadgeKind] = Field(min_length=1)
+
+
 class PaperCreate(Req):
+    checks: list[BadgeKind] | None = Field(default=None, min_length=1)
+    starts_over: str | None = None
     path: str = Field(description="paper folder on the service's machine; created if missing, must be empty")
     identifier: str | None = Field(default=None, description="DOI, OpenAlex id (W…), pmid:…, or pmcid:…, recorded in paper.json and both packages")
     fetch_metadata: bool = Field(default=False, description="query OpenAlex with the identifier right away, for both packages")
 
 
 class PackageSummary(BaseModel):
+    paper_path: str | None = None
     track: Literal["recreation", "original_code"] | None = None
     id: str
     path: str

@@ -257,16 +257,16 @@ def test_rc_paper_runs_both_tracks_and_the_descriptive_check(client, tmp_path, s
     assert r.exit_code == 3, r.output
     [res] = json.loads(r.stdout)
     assert res["paper"] == str(root.resolve())
-    assert {t: (res[t]["status"], res[t]["problem"]["code"]) for t in ("original_code", "recreation")} == {
-        "original_code": ("paused", "execution_consent_required"), "recreation": ("paused", "execution_consent_required")}
+    assert {t: (res[t]["status"], res[t]["problem"]["code"]) for t in ("computational", "recreation")} == {
+        "computational": ("paused", "execution_consent_required"), "recreation": ("paused", "execution_consent_required")}
     assert res["descriptive"]["status"] == "completed"
-    assert "original_code paused [execution_consent_required]" in r.stderr
+    assert "computational paused [execution_consent_required]" in r.stderr
 
     # with consent the paused passes resume to their reports
     r = rc("paper", "run", str(root), "--allow-execution", "--descriptive")
     assert r.exit_code == 0, r.output
     [res] = json.loads(r.stdout)
-    assert (res["original_code"]["status"], res["original_code"]["outcome"]["package_status"]) == ("completed", "reproduced_original")
+    assert (res["computational"]["status"], res["computational"]["outcome"]["package_status"]) == ("completed", "reproduced_original")
     assert (res["recreation"]["status"], res["recreation"]["outcome"]["matched"]) == ("completed", 3)
     assert res["descriptive"]["status"] == "current"
     shown = json.loads(rc("paper", "show", str(root)).stdout)["packages"]
@@ -277,7 +277,7 @@ def test_rc_paper_runs_both_tracks_and_the_descriptive_check(client, tmp_path, s
     r = rc("paper", "run", str(root), str(tmp_path / "nowhere"), "--descriptive")
     assert r.exit_code == 1, r.output
     first, missing = json.loads(r.stdout)
-    assert [first[k]["status"] for k in ("original_code", "recreation", "descriptive")] == ["current", "current", "current"]
+    assert [first[k]["status"] for k in ("computational", "recreation", "descriptive")] == ["current", "current", "current"]
     assert missing["error"]["code"] == "not_found"
     assert [j["type"] for j in client.get(f"/v1/packages/{ids['recreation']}/jobs").json()] == ["codegen", "run"]
 
@@ -402,20 +402,24 @@ def test_an_edited_comparison_is_not_current(client, tmp_path, sandboxed):
     assert other["current"] is False and "comparison.json changed" in other["stale_reason"]
 
 
-def test_rc_paper_reports_missing_tracks_and_refuses_descriptive_without_track_a(client, tmp_path, rc):
+def test_rc_paper_reports_missing_tracks_and_independent_descriptive_errors(client, tmp_path, rc):
     paper = make_paper(client, tmp_path)
     root = paper["path"]
     r = rc("paper", "run", root, "--only", "recreation", "--descriptive")
-    assert r.exit_code == 2 and "Track A" in r.output
+    assert r.exit_code == 1
+    [out] = json.loads(r.stdout)
+    assert "computational" not in out
+    assert out["descriptive"]["problem"]["code"] == "descriptive_inputs_missing"
+    assert out["recreation"]["status"] == "paused"
     assert client.delete(f"/v1/packages/{paper['packages']['original_code']['id']}").status_code == 204
     code = tmp_path / "a.py"
     code.write_text("print(1)\n")
     r = rc("paper", "input", root, str(code), "--role", "code")
-    assert r.exit_code == 1 and "no registered original_code package" in r.stderr
+    assert r.exit_code == 1 and "not_found" in r.stderr
     r = rc("paper", "input", root, str(FIXTURES / "data.csv"))
     assert r.exit_code == 0 and set(json.loads(r.stdout)) == {"recreation"} and "no registered original_code" in r.stderr
     r = rc("paper", "run", root, "--only", "original_code")
-    assert r.exit_code == 1 and json.loads(r.stdout)[0]["original_code"]["status"] == "missing"
+    assert r.exit_code == 1 and json.loads(r.stdout)[0]["computational"]["status"] == "missing"
 
 
 def test_rc_paper_waits_for_a_running_pass_before_trusting_a_current_report(monkeypatch):
@@ -430,3 +434,133 @@ def test_rc_paper_waits_for_a_running_pass_before_trusting_a_current_report(monk
     monkeypatch.setattr(cli.time, "sleep", lambda s: None)
     got = cli._paper_track("p", {"current": True, "report": "/r"}, {"action": "start"})
     assert got["status"] == "discarded" and calls == [("GET", "/packages/p/automation")] * 2
+
+
+def test_paper_check_selection_and_independent_freshness(client, tmp_path, rc):
+    root = tmp_path / "study"
+    r = rc("paper", "create", str(root), "--check", "descriptive")
+    assert r.exit_code == 0, r.output
+    paper = json.loads(r.stdout)
+    assert paper["selected"] == ["descriptive"]
+    assert paper["checks"]["computational"]["status"] == "skipped"
+    assert paper["checks"]["descriptive"]["status"] == "blocked"
+    assert rc("paper", "fulltext", str(root), str(FIXTURES / "scenario.jats.xml")).exit_code == 0
+    code = tmp_path / "analysis.py"
+    code.write_text("print('authors only')\n")
+    added = rc("paper", "input", str(root), str(code), "--role", "data")
+    assert set(json.loads(added.stdout)) == {"original_code"}
+    assert not (root / "recreation/inputs/analysis.py").exists()
+    assert rc("paper", "run", str(root)).exit_code == 1  # saving a choice is not model consent
+    assert not (root / "original_code/descriptive.json").exists()
+    r = rc("paper", "run", str(root), "--check", "descriptive")
+    assert r.exit_code == 0, r.output
+    [out] = json.loads(r.stdout)
+    assert out["descriptive"]["status"] == "completed" and "computational" not in out
+    r = rc("paper", "select", str(root), "--check", "computational", "--check", "descriptive", "--check", "recreation")
+    assert r.exit_code == 0, r.output
+    checks = json.loads(r.stdout)["checks"]
+    assert checks["descriptive"]["badge"]["line"] and checks["descriptive"]["status"] == "completed"
+    assert checks["computational"]["status"] == checks["recreation"]["status"] == "blocked"
+    r = rc("paper", "run", str(root), "--check", "descriptive", "--check", "recreation")
+    assert r.exit_code == 3, r.output
+    [out] = json.loads(r.stdout)
+    assert out["descriptive"]["status"] == "current" and out["recreation"]["problem"]["code"] == "inputs_missing"
+    assert not (root / "original_code/jobs/automation.json").exists()
+    assert rc("paper", "input", str(root), str(FIXTURES / "data.csv")).exit_code == 0
+    checks = papers.summary(root).checks
+    assert checks["descriptive"].status == "completed"
+    assert checks["recreation"].status == "paused" and "Resume" in checks["recreation"].detail
+    (root / "original_code/inputs/analysis.py").write_text("print('changed')\n")
+    assert papers.summary(root).checks["descriptive"].status == "stale"
+    assert not (root / "recreation/attempts.json").exists()
+
+
+def test_python_paper_routing_and_legacy_links(client, tmp_path):
+    from reprocrowd import Workspace
+
+    ws = Workspace()
+    root = tmp_path / "study"
+    ws.create_paper(root, DOI)
+    original = (root / "paper.json").read_bytes()
+    (root / "paper-checks.json").unlink()  # a pre-selection folder
+    assert ws.paper(root).selected == ["computational", "recreation"]
+    ws.select_checks(root, ["descriptive", "recreation"])
+    assert (root / "paper.json").read_bytes() == original
+    ws.create_package(tmp_path / "another", DOI)
+    entries = client.get("/v1/packages").json()
+    assert [p["paper_path"] for p in entries].count(str(root.resolve())) == 2
+    assert next(p for p in entries if p["id"] == "another")["paper_path"] is None
+    ws.add_paper_fulltext(root, FIXTURES / "scenario.jats.xml")
+    code = tmp_path / "script.py"
+    code.write_text("print('independent checks')\n")
+    ws.add_paper_input(root, code)
+    assert ws.paper(root).checks["descriptive"].status == "ready"
+    outcome = ws.run_paper(root, checks=["recreation", "descriptive"])
+    assert outcome["recreation"]["status"] == "paused"
+    assert outcome["descriptive"]["status"] == "completed"
+    assert ws.run_paper(root)["recreation"]["status"] == "paused"
+    with pytest.raises(ApiError, match="outside"):
+        ws.add_paper_input(root, root / "original_code/descriptive.json")
+
+
+def test_real_blocked_run_and_independent_descriptive_evidence(client, tmp_path, sandboxed, rc):
+    from test_original_code_run import configure, run_job
+
+    paper = make_paper(client, tmp_path)
+    root = Path(paper["path"])
+    assert rc("paper", "fulltext", str(root), str(FIXTURES / "scenario.jats.xml")).exit_code == 0
+    pkg = Registry().get(paper["packages"]["original_code"]["id"])
+    url, _ = configure(client, pkg, tmp_path, {"a.py": "raise SystemExit(3)\n"}, mappings=[cell()])
+    assert run_job(client, pkg, url, runs=2)["status"] == "failed"
+    assert client.put(url + "/report", json={}).status_code == 201
+    verdict = pkg.path("verdict.json").read_bytes()
+    result = rc("paper", "run", str(root), "--check", "descriptive")
+    assert result.exit_code == 0, result.output
+    checks = papers.summary(root).checks
+    assert checks["computational"].status == "blocked"
+    assert checks["computational"].badge.level == "not_assessed"
+    assert checks["descriptive"].status == "completed"
+    assert pkg.path("verdict.json").read_bytes() == verdict
+    assert not pkg.path("comparison.json").exists()
+    assert not (root / "recreation/descriptive.json").exists()
+
+
+@pytest.mark.parametrize("archive", [False, True])
+def test_mixed_deposit_never_shared_as_study_data(client, tmp_path, archive):
+    import zipfile
+
+    paper = make_paper(client, tmp_path)
+    root = Path(paper["path"])
+    params = {"path": paper["path"]}
+    src = tmp_path / "deposit"
+    members = {"analysis.R": "print(42)", "data.csv": "n\n42", "outputs/secret.csv": "answer\n42"}
+    if archive:
+        src = src.with_suffix(".zip")
+        with zipfile.ZipFile(src, "w") as z:
+            for name, content in members.items():
+                z.writestr(name, content)
+    else:
+        for name, content in members.items():
+            (src / name).parent.mkdir(parents=True, exist_ok=True)
+            (src / name).write_text(content)
+    for role in ("data", None):
+        result = client.post("/v1/papers/inputs", params=params, json={"path": str(src), "role": role})
+        assert result.status_code == 422 and "--role code" in result.json()["detail"]
+    result = client.post("/v1/papers/inputs", params=params, json={"path": str(src), "role": "code"})
+    assert result.status_code == 201 and set(result.json()) == {"original_code"}
+    roles = {Path(r["path"]).name: r["reprocrowd"]["role"] for r in result.json()["original_code"]}
+    assert roles["analysis.R"] == "code" and roles["data.csv"] == "data"
+    assert not list((root / "recreation/inputs").rglob("*"))
+
+
+def test_bad_selection_never_runs_and_missing_recreation_is_reported(client, tmp_path, rc):
+    paper = make_paper(client, tmp_path)
+    root = Path(paper["path"])
+    (root / "paper-checks.json").write_text("bad choices")
+    r = rc("paper", "run", str(root), "--allow-execution")
+    assert r.exit_code == 1 and "unreadable" in r.stdout
+    assert not list(root.rglob("automation.json"))
+    assert rc("paper", "select", str(root), "--check", "computational").exit_code == 0
+    assert client.delete("/v1/packages/" + paper["packages"]["recreation"]["id"]).status_code == 204
+    r = rc("paper", "input", str(root), str(FIXTURES / "data.csv"))
+    assert r.exit_code == 0 and "no registered recreation" in r.stderr

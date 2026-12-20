@@ -110,19 +110,44 @@ To use the same commands from an agent, copy or link the
 [reprocrowd skill folder](../.agents/skills/reprocrowd/) into your agent's skills folder.
 See the [workflow contract](../docs/contracts.md#automated-workflow).
 
-### One paper, both tracks
+### One paper, three checks
 
-A paper folder holds a paper's Track A and Track B packages side by side, so that one command runs every check, also
-over many papers:
+Start with the checks you have materials for. If only the article and scripts are available, you can
+request the descriptive model assessment on its own. Add the data later to run an independent recreation.
+Choose checks explicitly with repeated `--check` options or save the selection with `paper select`.
 
 ```sh
-rc paper create papers/smith-2020 --id 10.1234/abcd          # paper.json + original_code/ (Track A) + recreation/ (Track B)
+rc paper create papers/smith-2020 --id 10.1234/abcd --check descriptive
 rc paper fulltext papers/smith-2020 smith-2020.jats.xml      # into both packages, parsed in both (a PDF: --convert docling)
+rc paper input papers/smith-2020 code/ --role code           # author workspace only
+rc paper run papers/smith-2020 --check descriptive           # opts in to a model call
 rc paper input papers/smith-2020 data.csv                    # into both packages
-rc paper input papers/smith-2020 code/ --role code           # Track A only
+rc paper select papers/smith-2020 --check descriptive --check recreation
+rc paper run papers/smith-2020 --check descriptive --check recreation
+rc paper select papers/smith-2020 --check computational --check recreation --check descriptive
 rc original-code discover smith-2020-original-code           # set up Track A as usual (rc original-code …)
 rc paper run papers/* --allow-execution --descriptive        # Track A, Track B, descriptive check; one JSON entry per paper
 rc paper show papers/smith-2020                              # both packages, and whether each recorded result is current
+```
+
+A bare `rc paper run PATH` uses the selected execution workflows (both by default). Opt in to descriptive
+assessment per invocation with `--check descriptive` or add it to the workflows with `--descriptive`.
+Execution needs separate consent. Run outcomes use the check keys `computational`, `descriptive` and
+`recreation`. Package references still use `original_code` and `recreation`. Add mixed folders or ZIPs with
+`--role code` and share only study data separately. The same operations are available in Python.
+
+```python
+from reprocrowd import Workspace
+
+ws = Workspace()
+root = "papers/second-study"
+ws.create_paper(root, checks=["descriptive"])
+ws.add_paper_fulltext(root, "article.md")
+ws.add_paper_input(root, "analysis.py")
+ws.select_checks(root, ["descriptive", "recreation"])
+ws.add_paper_input(root, "data.csv")
+print(ws.run_paper(root, checks=["descriptive", "recreation"]))  # calls models, pauses before execution
+print(ws.paper(root).checks)
 ```
 
 `rc paper run` skips a track whose result is current, and resumes a paused pass. It exits 0 when everything is

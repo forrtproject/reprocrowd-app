@@ -36,6 +36,37 @@ def guess_role(path: str) -> Role:
     return "other"
 
 
+def paper_source(root: Path, path: str) -> Path:
+    source = _source(path)
+    if source.is_relative_to(root) or root.is_relative_to(source):
+        raise invalid("invalid_path", "Choose source files outside the paper project, not its packages or generated results.")
+    return source
+
+
+def check_study_inputs(source: Path) -> None:
+    """Fail before importing a mixed deposit. File types cannot tell study data from author output in it."""
+    def check(rel: Path) -> None:
+        generated = {"datapackage.json", "repairs.json", "descriptive.json", "verdict.json", "original_code.json",
+                     "comparison.json", "provisional.json", "interpretation.json", "report.html", "other_track.json"}
+        if rel.suffix.lower() in ARCHIVE_SUFFIXES:
+            raise invalid("request_invalid", f"Add {rel} separately to check its contents before sharing study data.")
+        if guess_role(str(rel)) == "code" or rel.name.lower() in generated or any(
+                part.lower() in {"outputs", "repairs", "llm-calls", "jobs"} for part in rel.parts[:-1]):
+            raise invalid("request_invalid", f"{rel} looks like author code or results. Add the project under Author scripts "
+                          "(--role code), then add only study data separately for recreation.")
+
+    if source.is_dir():
+        for member in source.rglob("*"):
+            if member.is_file():
+                check(member.relative_to(source))
+    elif source.suffix.lower() == ".zip" and zipfile.is_zipfile(source):
+        with zipfile.ZipFile(source) as archive:
+            for name in archive.namelist():
+                check(Path(name.replace("\\", "/")))
+    else:
+        check(Path(source.name))
+
+
 def _register(pkg: Package, m: Manifest, rel: str, meta: InputMeta) -> Resource:
     ext = rel.rsplit(".", 1)[-1].lower() if "." in Path(rel).name else ""
     mediatype = mimetypes.guess_type(rel)[0] or "application/octet-stream"

@@ -39,6 +39,7 @@ from .errors import ApiError, invalid, not_found, request_errors
 from .identifiers import parse_identifier
 from .package import MANIFEST, Package, Registry, Track
 from .papers import PaperSummary
+from .schemas.badges import BadgeKind
 from .schemas.automation import AutomationState, Mode
 from .schemas.comparison import Comparison, CompareSettings
 from .schemas.curation import Action, LlmRun, Target
@@ -119,18 +120,102 @@ class Workspace:
         with config.using(self.settings):
             Registry().remove(id)
 
-    def create_paper(self, path: PathLike, identifier: str | None = None, *, fetch_metadata: bool = False) -> PaperSummary:
+    def create_paper(self, path: PathLike, identifier: str | None = None, *, fetch_metadata: bool = False,
+                     checks: list[BadgeKind] | None = None, starts_over: str | None = None) -> PaperSummary:
         """A paper folder with a package for each track."""
         ident = parse_identifier(identifier) if identifier else None
         if fetch_metadata and ident is None:
             raise ApiError(400, "no_identifier", "fetch_metadata needs an identifier")
         with config.using(self.settings):
-            return papers.create(Path(path), ident, fetch_metadata=fetch_metadata)
+            return papers.create(Path(path), ident, fetch_metadata=fetch_metadata, checks=checks, starts_over=starts_over)
 
     def paper(self, path: PathLike) -> PaperSummary:
         """A paper folder: its packages, and whether each one's recorded result is current."""
         with config.using(self.settings):
             return papers.summary(Path(path))
+
+    def select_checks(self, path: PathLike, checks: list[BadgeKind]) -> PaperSummary:
+        """Save the checks of interest without starting work or changing either package."""
+        with config.using(self.settings):
+            return papers.select(Path(path), checks)
+
+    def add_paper_fulltext(self, path: PathLike, file: PathLike, *, parse: bool = True) -> dict[Track, Resource]:
+        """Register the article once per workspace and return the extractions (or unparsed full texts)."""
+        paper = self.paper(path)
+        with config.using(self.settings):
+            file = inputs.paper_source(Path(paper.path), os.fspath(file))
+        added = {}
+        for track, record in paper.packages.items():
+            if record:
+                pkg = self.package(record.id)
+                ft = pkg.add_fulltext(file, role="article")
+                added[track] = pkg.parse_fulltext(ft.name) if parse and ft.format != "pdf" else ft
+        if not added:
+            raise not_found("package", paper.path)
+        return added
+
+    def add_paper_input(self, path: PathLike, file: PathLike, *, role: Role | None = None, note: str = "",
+                        unpack: bool = True) -> dict[Track, list[Resource]]:
+        """Route author material only to original code. Share study inputs even before both checks are selected."""
+        paper = self.paper(path)
+        with config.using(self.settings):
+            source = inputs.paper_source(Path(paper.path), os.fspath(file))
+            authors = role == "code" or inputs.guess_role(source.name) == "code"
+            if not authors:
+                inputs.check_study_inputs(source)
+        # A folder's routing applies to the whole project, but every member keeps its own role.
+        member_role = None if source.is_dir() else "code" if authors else role
+        added = {}
+        for track, record in paper.packages.items():
+            if record and (not authors or track == "original_code"):
+                try:
+                    added[track] = self.package(record.id).add_input(source, role=member_role, note=note, unpack=unpack)
+                except ApiError as e:
+                    if not added:
+                        raise
+                    raise ApiError(e.status, e.code, f"Already added to the author workspace. Add to {record.id} separately: {e.message}") from e
+        if not added:
+            raise not_found("package", "no registered original_code package" if authors else paper.path)
+        return added
+
+    def run_paper(self, path: PathLike, *, checks: list[BadgeKind] | None = None, allow_execution: bool = False,
+                  mode: Mode = "full", **options: str | None) -> dict[BadgeKind, dict]:
+        """Run explicit checks, or selected execution workflows. Only explicit 'descriptive' authorises its model call.
+        Wait for each pass and return each outcome independently, including pauses. Options are those of automate()."""
+        paper = self.paper(path)
+        if checks is None and paper.selected == ["descriptive"]:
+            raise invalid("request_invalid", "Opt in with checks=['descriptive'] to run the model assessment.")
+        requested = papers.selection(checks if checks is not None else [k for k in paper.selected if k != "descriptive"])
+        results = {}
+        for kind in requested:
+            record = paper.packages[papers.CHECKS[kind]]
+            if not record:
+                results[kind] = {"status": "missing"}
+                continue
+            pkg = self.package(record.id)
+            try:
+                if kind == "descriptive":
+                    if record.descriptive:
+                        results[kind] = {"status": "current"}
+                    else:
+                        pkg.describe(profile=options.get("llm_profile"), model=options.get("llm_model"))
+                        results[kind] = {"status": "completed"}
+                    continue
+                state = pkg.automation()
+                if state and state.status == "running":
+                    pass
+                elif state and state.status in ("paused", "failed", "cancelled", "interrupted"):
+                    pkg.automate("resume", allow_execution=allow_execution, **options)
+                elif record.current:
+                    results[kind] = {"status": "current", "report": record.report}
+                    continue
+                else:
+                    pkg.automate(mode=mode, allow_execution=allow_execution, **options)
+                state = pkg.wait_for_automation()
+                results[kind] = state.model_dump(mode="json") if state else {"status": "discarded"}
+            except ApiError as e:
+                results[kind] = {"status": "error", "problem": {"code": e.code, "detail": e.message}}
+        return results
 
 
 def _step(write: bool) -> Callable[[Callable[Concatenate[PackageHandle, P], T]], Callable[Concatenate[PackageHandle, P], T]]:
