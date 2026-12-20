@@ -21,7 +21,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -56,7 +56,8 @@ LIMITS = [
     "The coding agent's CLI keeps its network access and the model its prior knowledge: it could find published values elsewhere.",
     "The CLI's global instructions (CLAUDE.md, AGENTS.md) still apply and are not searched.",
     "Values are found as printed numbers: the same value written differently (a percentage as a proportion, another rounding) is not found.",
-    "Values with fewer than three significant digits, and bounds, are withheld only with the passages that report them.",
+    ("Values with fewer than three significant digits (trailing zeros not counted), and bounds, are withheld only with the "
+     "passages that report them."),
     "Categorical answers are left out of the targets but not searched for in the remaining text.",
     "Study inputs are not searched: a data file can contain a reported value (a summary table, say).",
     "Section titles decide which sections report results; a results passage under another title is withheld only if a target cites it.",
@@ -78,11 +79,19 @@ def _decimal(token: str) -> Decimal | None:
         return None
 
 
-def _distinctive(p_value: Decimal, token: str, comparator: str | None) -> bool:
+def _distinctive(value: Decimal, comparator: str | None) -> bool:
+    """Whether a value is specific enough to search for: at least three significant digits, or two with a decimal point.
+    Trailing zeros don't count. They are formatting (1.00, 15.0, 0.050, 100), and the value is matched as a number, so a
+    padded 1.00 would otherwise match every bare 1 (a list number, a step, a scale point)."""
     if comparator in ("<", "<=", ">", ">="):
         return False
-    digits = re.sub(r"[eE].*$", "", token).replace(",", "").replace(".", "").replace("-", "").replace("+", "").lstrip("0")
-    return len(digits) >= 3 or ("." in token and len(digits) >= 2)
+    with localcontext() as ctx:
+        ctx.prec = max(28, len(value.as_tuple().digits) + 2)
+        n = abs(value).normalize()
+    if not n:
+        return False
+    t = n.as_tuple()
+    return len(t.digits) >= 3 or (int(t.exponent) < 0 and len(t.digits) >= 2)
 
 
 def _number_value(raw: Any, target: str, comparator: str | None = None) -> Value | None:
@@ -91,8 +100,7 @@ def _number_value(raw: Any, target: str, comparator: str | None = None) -> Value
         p = parse_printed(text, comparator)
     except Exception:  # noqa: BLE001 - labels and text cells are not values
         return None
-    token = p.token.lstrip("+-")
-    return Value(target, p.token, abs(p.value), _distinctive(abs(p.value), token, p.comparator))
+    return Value(target, p.token, abs(p.value), _distinctive(p.value, p.comparator))
 
 
 def withheld_values(targets: Iterable[Target]) -> list[Value]:
@@ -107,7 +115,7 @@ def withheld_values(targets: Iterable[Target]) -> list[Value]:
                 v = _number_value(c, t.id)
                 # A compound cell ("512.4 (12.3)", "[0.12, 0.45]") is not one value: each number in it is.
                 found.extend([v] if v is not None else [_number_value(m.group(), t.id) for m in _NUMBER.finditer(str(c))])
-        for v in found:  # one entry per value; a distinctive printing (1.00) wins over a short one (1)
+        for v in found:  # one entry per value; a distinctive printing (512.4) wins over a bound (< 512.4)
             if v is not None and ((v.target, v.value) not in out or v.distinctive and not out[(v.target, v.value)].distinctive):
                 out[(v.target, v.value)] = v
     return list(out.values())
@@ -123,7 +131,10 @@ def numbers_in(text: str) -> Iterable[tuple[int, int, Decimal]]:
 class Redactor:
     def __init__(self, values: list[Value]):
         self.values = values
-        self.distinct = {v.value: v for v in values if v.distinctive}
+        self.distinct: dict[Decimal, list[Value]] = {}
+        for v in values:  # targets can share a value: a leak names them all
+            if v.distinctive:
+                self.distinct.setdefault(v.value, []).append(v)
         self.short = {v.value: v for v in values if not v.distinctive}
         self.redacted: set[str] = set()
         self.short_seen: set[str] = set()
@@ -136,14 +147,14 @@ class Redactor:
             if d in self.distinct:
                 out += [text[last:start], WITHHELD]
                 last = end
-                self.redacted.add(self.distinct[d].printed)
+                self.redacted.update(v.printed for v in self.distinct[d])
             elif d in self.short:
                 self.short_seen.add(self.short[d].printed)
         return "".join(out) + text[last:]
 
     def find(self, text: str) -> list[Value]:
         """Distinctive withheld values in a text (for the search)."""
-        return [self.distinct[d] for _, _, d in numbers_in(text) if d in self.distinct]
+        return [v for _, _, d in numbers_in(text) for v in self.distinct.get(d, [])]
 
 
 def _key(ref: Ref) -> str:
@@ -351,11 +362,31 @@ def _digest(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def _prompt_as_generated(pkg: Package) -> bool:
+    """AGENT_PROMPT.md is exactly what ReproCrowd would write for the first attempt now: its own wording plus the current
+    inputs' paths and notes, which the prompt search covers. An edited or stale copy (notes changed since) is searched."""
+    from .scripts import AGENT_PROMPT, agent_prompt, current_template
+
+    p, tpl = pkg.path(AGENT_PROMPT), current_template(pkg)
+    try:
+        # read_text reads CRLF as LF; a note pasted on Windows can hold CRLF in the rendering.
+        rendered = agent_prompt(pkg, tpl, blind=True).replace("\r\n", "\n").replace("\r", "\n") if tpl else ""
+        return tpl is not None and p.is_file() and p.read_text(encoding="utf-8") == rendered
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
 def _readable(pkg: Package, hidden: list[Path]) -> tuple[list[Path], list[str]]:
-    """Text files the agent can read (outside inputs/, outputs/ and hidden paths), and what isn't searched."""
+    """Text files the agent can read (outside inputs/, outputs/ and hidden paths), and what isn't searched. ReproCrowd's
+    own files hold no reported values and are not searched: its bundled schemas, and AGENT_PROMPT.md unless edited."""
+    from .scripts import AGENT_PROMPT
+
     root = pkg.root.resolve()
-    skip = [root / n for n in (".git", "inputs", "outputs", "jobs", "llm-calls", "archive", ".reprocrowd")]
-    files, not_scanned = [], []
+    skip = [root / n for n in (".git", "inputs", "outputs", "jobs", "llm-calls", "archive", ".reprocrowd", "schemas")]
+    files, not_scanned = [], ["schemas/ (ReproCrowd's bundled schemas)"]
+    if _prompt_as_generated(pkg):
+        skip.append(root / AGENT_PROMPT)
+        not_scanned.append(f"{AGENT_PROMPT} (as generated; its input paths and notes are searched with the prompt)")
     for p in sorted(root.rglob("*")):
         if not p.is_file() or p.is_symlink() or any(p.is_relative_to(h) for h in hidden):
             continue
@@ -389,15 +420,19 @@ def write_files(pkg: Package) -> None:
         atomic_write(pkg.path(FILES[key]), text.encode())
 
 
-def prepare(pkg: Package, boundary: recreation.Access, prompt: str, *, blind: bool) -> tuple[recreation.Access, Blinding]:
+def prepare(pkg: Package, boundary: recreation.Access, prompt: str, *, blind: bool,
+            written: str | None = None) -> tuple[recreation.Access, Blinding]:
     """Write the blinded files, mask the boundary, search what the agent can read. Raises 409 ``blinding_leak`` if the prompt
-    or a blinded file holds a withheld value (the person can remove it, or start without blinding)."""
+    or a blinded file holds a withheld value (the person can remove it, or start without blinding). ``written``: the parts of
+    the prompt that come from the package or the person (instructions, input paths and notes), which are searched instead of the whole
+    prompt: ReproCrowd's own wording holds no reported values, and its numbers (a numbered list) would match short ones."""
     if not blind:
         return boundary, Blinding(status="not_blinded", file_mask=boundary.backend,
                                   summary="Started without blinding: the agent could read the expected values.",
                                   planner_saw_results=planner_saw_results(pkg))
     view, texts = _texts(pkg)
-    leaks = [Leak(where="prompt", target=v.target, value=v.printed) for v in view.redact.find(prompt)]
+    searched = prompt if written is None else written
+    leaks = [Leak(where="prompt", target=v.target, value=v.printed) for v in view.redact.find(searched)]
     for key, text in texts.items():
         leaks += [Leak(where=FILES[key], target=v.target, value=v.printed) for v in view.redact.find(text)]
     if leaks:
@@ -417,7 +452,7 @@ def prepare(pkg: Package, boundary: recreation.Access, prompt: str, *, blind: bo
     readable, not_scanned = _readable(pkg, hidden) if mask or staged else ([], ["the package's other files (no OS file mask)"])
     scanned = [FileDigest(path="prompt", sha256=_digest(prompt))]
     redactor = Redactor(view.redact.values)
-    redactor(prompt)
+    redactor(searched)
     for p in readable:
         rel = p.relative_to(root).as_posix()
         text = p.read_text(encoding="utf-8")
@@ -427,7 +462,8 @@ def prepare(pkg: Package, boundary: recreation.Access, prompt: str, *, blind: bo
         redactor(text)
     for text in texts.values():
         redactor(text)
-    not_scanned = sorted({*not_scanned, "inputs/ (study inputs)", "outputs/ (the agent's own results)"})
+    wording = ["prompt: ReproCrowd's own wording (its instructions, input paths and notes are searched)"] if written is not None else []
+    not_scanned = sorted({*not_scanned, *wording, "inputs/ (study inputs)", "outputs/ (the agent's own results)"})
     short = sorted(view.redact.short_seen | redactor.short_seen)
     if staged:
         status, summary = "unverified", (
