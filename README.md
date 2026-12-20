@@ -281,7 +281,10 @@ workflow by hand on any branch from the Actions tab; that builds without releasi
 
 ## Releases and updates
 
-Bump `version` in desktop/package.json, commit, and push a tag `v<version>`: the Release
+Bump `version` in desktop/package.json, commit, and push a tag `v<version>`. If `backend/` changed
+since the previous tag, raise the backend's own version too (`backend/pyproject.toml`,
+`backend/src/reprocrowd/__init__.py`, then `uv lock` in `backend/`): packages record which backend
+wrote them, and the release fails if the version stayed the same. The Release
 workflow builds the Windows installer, the Linux AppImage and the macOS dmg and
 attaches them to a GitHub Release. Installed copies check that release a little
 after start (Settings → Updates; Help → Check for Updates…):

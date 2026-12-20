@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import json
+import tomllib
 import typing
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 
+import reprocrowd
 from reprocrowd.schemas import SCHEMAS, json_schema
 from reprocrowd.schemas.common import LlmCall, LlmCallRecord
 from reprocrowd.schemas.manifest import Manifest, PackageMeta
@@ -59,3 +62,9 @@ def test_call_json_is_versioned_but_embedded_calls_are_not():
     assert "schema_version" not in call.model_dump()
     old = call.model_dump(mode="json")  # a call.json written before the field existed
     assert LlmCallRecord.model_validate_json(json.dumps(old)).schema_version == "1.0"
+
+
+def test_the_backend_states_one_version():
+    """Packages and records name ``__version__``; the Release workflow checks the one in pyproject.toml."""
+    project = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    assert project["version"] == reprocrowd.__version__
