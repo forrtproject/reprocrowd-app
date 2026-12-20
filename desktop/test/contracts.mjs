@@ -308,6 +308,14 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
   }
   assert.deepEqual([presets.agent.empty.timeout_s, presets.llm.empty.timeout_s], [7200, 1800]);
 }
+{ // a backend with another API is refused with a reason
+  const { BACKEND_API, apiMismatch } = await load('src/main/compat.ts');
+  const backend = (await import('node:fs')).readFileSync('../backend/src/reprocrowd/__init__.py', 'utf8');
+  assert.equal(BACKEND_API, Number(backend.match(/^API_VERSION = (\d+)$/m)[1]), 'raise BACKEND_API with API_VERSION');
+  assert.equal(apiMismatch({ version: '0.2.0', api_version: BACKEND_API }, true), null);
+  assert.match(apiMismatch({ version: '9.0.0', api_version: 99 }, true), /version 9\.0\.0\) has API version 99; this app needs \d+\. .*start command/);
+  assert.match(apiMismatch({ version: '0.1.0' }, false), /doesn't state its API version.*Reinstall the app/);
+}
 assert.equal(execRestriction({ argv: ['opencode', 'run'], model: '', effort: '', timeout_s: 1, tools: [], exec_tools: [], no_exec_argv: [], no_exec_env: {} }), 'unsupported');
 const noExec = { ...codexProfile, no_exec_argv: ['--disable', 'shell_tool'], no_exec_env: { OPENCODE_PERMISSION: '{}' } };
 assert.deepEqual({ ...parse(replaceProfile(original, 'agent', 'codex', noExec)).agent.profiles.codex.no_exec_env }, { OPENCODE_PERMISSION: '{}' });

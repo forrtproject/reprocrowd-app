@@ -22,7 +22,7 @@ import typer
 import typer.core
 from pydantic import ValidationError
 
-from . import __version__
+from . import API_VERSION, __version__
 from .providers import model_label
 from .vetted_models import label as vetting_label
 from .writer import HEADER as FRONT_END
@@ -80,6 +80,11 @@ class ProblemExit(typer.Exit):
 
 
 def _check_response(response: httpx.Response) -> None:
+    theirs = response.headers.get("X-API-Version", str(API_VERSION))  # an earlier service doesn't say
+    if theirs != str(API_VERSION):
+        typer.echo(f"The service at {_state['url']} has API version {theirs}, this rc needs {API_VERSION}. Use the rc of the service's "
+                   "ReproCrowd version, or update the older of the two.", err=True)
+        raise typer.Exit(2)
     if response.is_success:
         return
     response.read()

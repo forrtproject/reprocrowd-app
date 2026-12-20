@@ -30,7 +30,8 @@ class Req(Model):
 
 class Health(BaseModel):
     status: Literal["ok"] = "ok"
-    version: str
+    version: str = Field(description="the backend's release")
+    api_version: int = Field(description="the API's compatibility version: raised when a client written for an earlier one would fail")
 
 
 class LlmProfileView(BaseModel):

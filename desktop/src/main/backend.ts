@@ -19,6 +19,7 @@ import path from "node:path";
 import { applyProfileChange, replaceDependencyInstallScope, replaceProfile, replaceSandboxEnforcement, setDefaultProfile, upgradeShippedProfiles, configuredProfiles, type ProfileKind, type Profile } from "./profiles";
 import { parse, stringify } from "smol-toml";
 import * as applog from "./applog";
+import { apiMismatch, type Health } from "./compat";
 import { DEFAULT_USER_CONFIG, shippedProfile } from "./defaults";
 import * as docling from "./docling";
 import { searchPath, splitCommand, which } from "./processes";
@@ -261,12 +262,13 @@ function writeConfig(port: number, token: string) {
   fs.writeFileSync(configFile(), stringify(cfg), { mode: 0o600 });
 }
 
-async function healthy(base: string, token: string): Promise<boolean> {
+/** What the backend says about itself once it answers. */
+async function health(base: string, token: string): Promise<Health | null> {
   try {
     const r = await fetch(`${base}/v1/health`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(2000) });
-    return r.ok;
+    return r.ok ? ((await r.json()) as Health) : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -341,9 +343,16 @@ async function start(): Promise<Running> {
       throw new Error(`Couldn't run “${argv[0]}”: ${failed.message}`);
     }
     if (me.exited !== undefined) throw new Error(`The backend stopped right away (exit code ${me.exited}).\n\n${logTail(20)}`);
-    if (await healthy(base, token)) {
+    const answer = await health(base, token);
+    if (answer) {
       await identityRecorded;
       if (cancelled()) throw new Cancelled("The backend was stopped while it was starting.");
+      const mismatch = apiMismatch(answer, kind === "custom");
+      if (mismatch) {
+        if (launching === me) launching = undefined;
+        proc.kill("SIGTERM");
+        throw new Error(mismatch);
+      }
       launching = undefined;
       running = me;
       return me;

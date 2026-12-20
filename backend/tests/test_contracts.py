@@ -16,7 +16,7 @@ from test_api import mock_openalex, problem
 from test_jobs import wait, ready_package
 from test_run import SCRIPT, package_with_targets
 from test_zenodo import ME
-from reprocrowd import sandbox
+from reprocrowd import API_VERSION, sandbox
 from reprocrowd.config import CODEX_FILES_ARGS, SHIPPED, AgentProfile, LlmProfile, Settings, settings
 from reprocrowd.config import expand_argv, load_settings, _default_agents, _default_profiles
 from reprocrowd.providers import answer, exec_restriction, terminal_error
@@ -436,6 +436,23 @@ def test_serve_names_what_is_wrong_in_the_configuration(tmp_path):
         r = subprocess.run([sys.executable, "-m", "reprocrowd", "serve", "--port", "0"], capture_output=True, text=True, timeout=60,
                            env=os.environ | {"REPROCROWD_CONFIG": str(cfg)})
         assert r.returncode == 1 and str(cfg) in r.stderr and why in r.stderr and "Traceback" not in r.stderr, r.stderr
+
+
+def test_clients_learn_the_api_version(client, monkeypatch, capsys):
+    from reprocrowd import cli
+
+    r = client.get("/v1/health")
+    assert r.json()["api_version"] == API_VERSION and r.headers["X-API-Version"] == str(API_VERSION)
+    assert client.get("/v1/packages/nope").headers["X-API-Version"] == str(API_VERSION)
+    monkeypatch.setitem(cli._state, "url", "http://127.0.0.1:1/v1")
+    answer = lambda headers: monkeypatch.setattr(cli.httpx, "request", lambda *a, **k: cli.httpx.Response(200, json=[], headers=headers))  # noqa: E731
+    for headers in ({}, {"X-API-Version": str(API_VERSION)}):  # an earlier service says nothing
+        answer(headers)
+        assert cli.call("GET", "/packages") == []
+    answer({"X-API-Version": "99"})
+    with pytest.raises(cli.typer.Exit) as e:
+        cli.call("GET", "/packages")
+    assert e.value.exit_code == 2 and "has API version 99, this rc needs" in capsys.readouterr().err
 
 
 def test_evidence_survives_bad_inputs_and_rejects_edited_logs(client, pkg):

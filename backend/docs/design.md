@@ -127,7 +127,7 @@ clients) works without special cases.
 
 | Topic | Convention |
 |---|---|
-| Versioning | Everything under `/v1`. |
+| Versioning | Everything under `/v1`. `/v1/health` (`api_version`) and the `X-API-Version` header give the compatibility version, `reprocrowd.API_VERSION`: raised when a client written for an earlier one would fail or go wrong (a route, field or code removed, renamed or given another meaning), not for additions. The app refuses to work with a backend of another version, and `rc` with a service of another. |
 | Documentation | OpenAPI 3.1 generated from the code. Swagger UI is at `/docs`, ReDoc at `/redoc`, and the spec at `/openapi.json`. Every endpoint has a summary, tags, typed request/response models and its documented error responses. |
 | Resources | Plural nouns, ids in the path: `/packages/{pkg}/targets/{id}`. Sub-resources instead of verbs: LLM runs are `…/targets/runs`, the user's overlay on an LLM entry is `…/targets/{id}/edit` (`DELETE` = restore). |
 | Methods | `POST` creates (201 + `Location`) and returns 409 if the thing exists. `PUT` replaces explicitly (metadata, extractions, script). `PATCH` is a JSON merge patch (RFC 7396; `application/merge-patch+json` or JSON). `DELETE` returns 204. |
@@ -379,7 +379,7 @@ must also work while no backend runs. The backend has the last word: `rc serve` 
 stops, and the app then restores the previous one.
 
 > **Implemented in:** `config.py`, `default-config.toml`, `../../config.example.toml`, `schemas/export.py`;
-> `desktop/src/main/defaults.ts`.
+> `desktop/src/main/defaults.ts`, `compat.ts`.
 
 ## Code generation (jobs)
 

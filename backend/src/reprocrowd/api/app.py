@@ -32,7 +32,7 @@ from ..schemas.evidence import ExecutionEvidence
 from ..schemas.exports import ResultsSchema
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, ProvisionalVerdict, RepairPatch, RepairsFile
 from .. import attempts, attestations, automation, evidence, extractor, lifecycle, lint, providers, sandbox, usage, verdict, versions, writer
-from .. import __version__, acquire, papers, openalex, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
+from .. import API_VERSION, __version__, acquire, papers, openalex, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
 from ..config import resolve_effort, resolve_model, settings
 from ..activity import activity as package_activity
 from ..errors import ApiError, conflict, not_found
@@ -165,6 +165,7 @@ async def _headers(request: Request, call_next):
     request.state.request_id = rid
     response = await call_next(request)
     response.headers["X-Request-ID"] = rid
+    response.headers["X-API-Version"] = str(API_VERSION)
     m = PKG_PATH.match(request.url.path)
     if m and response.status_code < 400:
         try:  # fails after the package itself was unregistered: no ETag then
@@ -305,7 +306,7 @@ service = APIRouter(prefix="/v1", tags=["service"])
 
 @service.get("/health", response_model=M.Health, summary="Service health")
 def health():
-    return M.Health(version=__version__)
+    return M.Health(version=__version__, api_version=API_VERSION)
 
 
 @service.get("/problems", response_model=list[ProblemType], summary="Problem types returned by this API")
