@@ -3,6 +3,7 @@
 //   backend_start_failed   the backend couldn't be started (with the end of its output)
 //   backend_unreachable    it was running, but stopped answering (crashed, or being restarted)
 //   backend_timeout        it accepted the request but didn't answer in time
+import { app } from "electron";
 import { ensure, StartError } from "./backend";
 
 export interface Problem {
@@ -54,7 +55,8 @@ export async function request(method: string, path: string, opts: RequestOptions
   }
   const url = new URL(base + path);
   for (const [k, v] of Object.entries(opts.query ?? {})) if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
-  const headers: Record<string, string> = { Accept: "application/json, application/problem+json;q=0.9, */*;q=0.5", Authorization: `Bearer ${token}` };
+  const headers: Record<string, string> = { Accept: "application/json, application/problem+json;q=0.9, */*;q=0.5", Authorization: `Bearer ${token}`,
+    "ReproCrowd-Front-End": `desktop/${app.getVersion()}` }; // recorded in a package the request writes
   let body: BodyInit | undefined;
   if (opts.form) {
     const fd = new FormData();
