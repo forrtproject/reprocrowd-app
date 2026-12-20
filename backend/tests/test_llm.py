@@ -70,7 +70,7 @@ def test_calls_in_the_same_second_get_their_own_folders(tmp_path, monkeypatch):
     monkeypatch.setattr(llm.time, "strftime", lambda fmt: "20260101T000000")
     suffixes = iter(["abcd", "abcd", "ef01"])
     monkeypatch.setattr(llm.secrets, "token_hex", lambda n: next(suffixes))
-    first, second = llm._new_call_folder(pkg, "reconcile"), llm._new_call_folder(pkg, "reconcile")
+    first, second = llm._new_call_folder(pkg.root, "reconcile"), llm._new_call_folder(pkg.root, "reconcile")
     assert [c for c, _ in (first, second)] == ["reconcile-20260101T000000-abcd", "reconcile-20260101T000000-ef01"]
     assert first[1].is_dir() and second[1].is_dir()
 
