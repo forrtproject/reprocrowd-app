@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import json
 from pathlib import Path
 
@@ -92,8 +93,11 @@ def test_check_and_export_cover_recipes(tmp_path, capsys):
 def test_new_codenames_avoid_every_published_one():
     taken = codenames.published()
     assert {r.codename for r in recipes.RECIPES.values()} <= taken
-    every = {f"{a}-{n}" for a in codenames.ADJECTIVES for n in codenames.NOUNS}
-    assert len(every) == 1024 and codenames.new_codename(every - {"amber-acorn"}) == "amber-acorn"
+    lists = (codenames.QUALITIES, codenames.COLOURS, codenames.NOUNS)
+    words = [w for words in lists for w in words]
+    assert len(words) == len(set(words))  # no word twice, so no name like copper-copper-heron
+    every = {"-".join(name) for name in itertools.product(*lists)}
+    assert codenames.new_codename(every - {"misty-copper-heron"}) == "misty-copper-heron"
 
 
 @pytest.mark.parametrize("answer", [None, [], {}, {"targets": None}, {"actions": []}])
