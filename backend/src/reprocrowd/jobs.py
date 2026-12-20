@@ -29,12 +29,13 @@ from typing import Any, BinaryIO, Callable, Iterable, Iterator, Mapping
 from pydantic import BaseModel
 
 from .errors import ApiError, conflict, not_found
+from .events import EventReader
 from . import childenv, locks, providers, sandbox, versions, vetted_models
 from .config import ISOLATION_ENV
 from .llm import resolve_argv
 from .package import Package, atomic_write, dump_json
 from .schemas.common import now
-from .schemas.jobs import Job, JobOwner, JobStatus, JobType
+from .schemas.jobs import Job, JobEvent, JobOwner, JobStatus, JobType
 
 log = logging.getLogger("reprocrowd.jobs")
 _procs: dict[str, subprocess.Popen | None] = {}  # present even between steps
@@ -617,12 +618,39 @@ def cancel(pkg: Package, jid: str) -> Job:
     return job
 
 
-def wait(pkg: Package, jid: str, timeout: float = 60) -> Job:
-    """Block until the job has finished (tests, CLI convenience)."""
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        job = load(pkg, jid)
-        if job.status != "running" and job.finished_at:
+def ended(pkg: Package, jid: str) -> Job | None:
+    """The job's last record once it has ended and let go of the package, so that the next job can start; else None."""
+    job = load(pkg, jid)
+    if job.status == "running" or not job.finished_at:
+        return None
+    now_running = active(pkg)  # its record is final a moment before the package is free
+    if now_running is None and _elsewhere(pkg):  # the process that ran it, or one starting the next job, still has the slot
+        return None
+    return job if now_running is None or now_running.id != jid else None
+
+
+def wait(pkg: Package, jid: str, timeout: float | None = 60) -> Job:
+    """Block until the job has ended (see ``ended``), in this process or another; ``timeout`` None: however long it takes."""
+    end = None if timeout is None else time.monotonic() + timeout
+    while end is None or time.monotonic() < end:
+        if (job := ended(pkg, jid)) is not None:
             return job
         time.sleep(0.05)
-    raise TimeoutError(jid)
+    raise TimeoutError(f"{jid} is still running after {timeout:g} s")
+
+
+class Progress:
+    """A job's events as they come in, whoever runs it: call ``poll`` until ``final`` is set (the job has then ``ended``)."""
+
+    def __init__(self, pkg: Package, jid: str, after: int = 0):
+        job = load(pkg, jid)
+        self._pkg, self._jid, self._after = pkg, jid, after
+        self._reader = EventReader(pkg.path(job.stdout), job.events_format)
+        self.final: Job | None = None  # the job's last record, once it has ended and all its events were returned
+
+    def poll(self) -> list[JobEvent]:
+        """The events since the last call, numbered above ``after``."""
+        job = ended(self._pkg, self._jid)  # before reading: what it wrote until it ended is then all there
+        events = [e for e in self._reader.poll(final=job is not None) if e.seq > self._after]
+        self.final = job
+        return events

@@ -1,0 +1,483 @@
+"""The backend as a Python library: the same steps as the HTTP service and ``rc``, without a server.
+
+    from reprocrowd import Workspace
+
+    ws = Workspace()  # the user's configuration file; or Workspace(settings) for another
+    pkg = ws.create_package("~/papers/phacking", "10.1371/journal.pbio.1002106")
+    pkg.add_fulltext("paper.jats.xml")
+    pkg.parse_fulltext("ft-paper-jats")
+    pkg.extract_targets("ex-paper-jats")
+    job = pkg.run()
+    for event in job.events():
+        print(event.text)
+    print(job.wait().status)
+
+A ``Workspace`` is one configuration and the packages registered there; a ``PackageHandle`` is one package, a ``JobHandle``
+one job. They hold no state of their own: every call reads the package's files, which the app, ``rc`` and other processes
+may change too. Errors are ``ApiError``, with the same ``code`` as the problem the HTTP API would return.
+
+Jobs and automated workflows run in threads of the calling process and end with it: when it exits, those still running are
+stopped and recorded as interrupted. Wait for them.
+
+Sharing (Zenodo, GitHub pilots, the package database) isn't offered here; use the app or ``rc``.
+"""
+from __future__ import annotations
+
+import os
+import time
+from functools import wraps
+from pathlib import Path
+from typing import Any, Callable, Concatenate, Iterator, Literal, Mapping, ParamSpec, Sequence, TypeVar
+
+from pydantic import BaseModel, ValidationError
+
+from . import (activity, automation, codegen, config, curation, deps, descriptive, discovery, evidence, extractions, fulltexts, inputs,
+               interpretation, jobs, lifecycle, metadata, original_code, original_code_agent, papers, report, run, scripts, usage, validation,
+               verdict, versions)
+from .config import Settings
+from .errors import ApiError, invalid, not_found, request_errors
+from .identifiers import parse_identifier
+from .package import MANIFEST, Package, Registry, Track
+from .papers import PaperSummary
+from .schemas.automation import AutomationState, Mode
+from .schemas.comparison import Comparison, CompareSettings
+from .schemas.curation import Action, LlmRun, Target
+from .schemas.descriptive import Descriptive
+from .schemas.document import Document
+from .schemas.evidence import ExecutionEvidence
+from .schemas.exports import ResultsSchema
+from .schemas.interpretation import Interpretation
+from .schemas.jobs import Job, JobEvent
+from .schemas.manifest import DocumentRole, Manifest, Resource, Role
+from .schemas.original_code import DiscoveryReport, OriginalCodeSpec, PackageVerdict
+
+PathLike = str | os.PathLike[str]
+P = ParamSpec("P")
+T = TypeVar("T")
+M = TypeVar("M", bound=BaseModel)
+
+
+def _valid(model: type[M], data: Any) -> M:
+    """``data`` as ``model``, or the ApiError the HTTP API has for such a request."""
+    try:
+        return model.model_validate(data)
+    except ValidationError as e:
+        raise invalid("request_invalid", f"invalid {model.__name__}", {"errors": request_errors(e)}) from e
+
+
+class Workspace:
+    """One configuration, and the packages in its registry. ``settings`` default to the configuration in force
+    (``config.using``, else the user's file); several workspaces with different settings can be used side by side."""
+
+    def __init__(self, settings: Settings | None = None):
+        self.settings = settings if settings is not None else config.settings()
+        lifecycle.stop_at_exit()
+
+    def create_package(self, path: PathLike, identifier: str | None = None, *, track: Track | None = None, adopt: bool = False,
+                       starts_over: str | None = None, fetch_metadata: bool = False) -> PackageHandle:
+        """A new package in ``path`` (a new or empty folder), registered here. ``identifier``: the paper's DOI, OpenAlex id, pmid:…
+        or pmcid:…; with ``fetch_metadata``, OpenAlex is asked about it. ``track``: ``recreation`` (the default) or
+        ``original_code``. ``adopt``: register a folder that already holds a package. ``starts_over``: the id of an earlier
+        reproduction of the same paper, which the new package then names."""
+        ident = parse_identifier(identifier) if identifier else None
+        if fetch_metadata and ident is None:
+            raise ApiError(400, "no_identifier", "fetch_metadata needs an identifier")
+        if adopt and starts_over is not None:
+            raise invalid("request_invalid", "starts_over is for a new package; an adopted one stays as it is")
+        with config.using(self.settings):
+            registry = Registry()
+            pkg = registry.create(Path(path), ident, adopt=adopt, track=track,
+                                  starts_over=registry.get(starts_over) if starts_over is not None else None)
+            if fetch_metadata:
+                metadata.fetch(pkg, None, overwrite=False)
+        return PackageHandle(self, pkg)
+
+    def open_package(self, path: PathLike) -> PackageHandle:
+        """The package in a folder, registered here if it isn't yet."""
+        root = Path(path).expanduser().resolve()
+        with config.using(self.settings):
+            registry = Registry()
+            for pkg in registry.list():
+                if pkg.root == root:
+                    return PackageHandle(self, pkg)
+            if not (root / MANIFEST).exists():
+                raise not_found("package", str(root))
+            return PackageHandle(self, registry.create(root, None, adopt=True))
+
+    def package(self, id: str) -> PackageHandle:
+        """The registered package with this id."""
+        with config.using(self.settings):
+            return PackageHandle(self, Registry().get(id))
+
+    def packages(self) -> list[PackageHandle]:
+        """Every registered package, including those whose folder is gone."""
+        with config.using(self.settings):
+            return [PackageHandle(self, pkg) for pkg in Registry().list()]
+
+    def unregister(self, id: str) -> None:
+        """Forget a package. Its files stay."""
+        with config.using(self.settings):
+            Registry().remove(id)
+
+    def create_paper(self, path: PathLike, identifier: str | None = None, *, fetch_metadata: bool = False) -> PaperSummary:
+        """A paper folder with a package for each track."""
+        ident = parse_identifier(identifier) if identifier else None
+        if fetch_metadata and ident is None:
+            raise ApiError(400, "no_identifier", "fetch_metadata needs an identifier")
+        with config.using(self.settings):
+            return papers.create(Path(path), ident, fetch_metadata=fetch_metadata)
+
+    def paper(self, path: PathLike) -> PaperSummary:
+        """A paper folder: its packages, and whether each one's recorded result is current."""
+        with config.using(self.settings):
+            return papers.summary(Path(path))
+
+
+def _step(write: bool) -> Callable[[Callable[Concatenate[PackageHandle, P], T]], Callable[Concatenate[PackageHandle, P], T]]:
+    """A method that runs with its workspace's configuration, on a package whose version allows it (versions.ensure_access)."""
+
+    def wrap(method: Callable[Concatenate[PackageHandle, P], T]) -> Callable[Concatenate[PackageHandle, P], T]:
+        @wraps(method)
+        def call(self: PackageHandle, /, *args: P.args, **kwargs: P.kwargs) -> T:
+            with config.using(self.workspace.settings):
+                versions.ensure_access(self._pkg.root, write=write)
+                return method(self, *args, **kwargs)
+
+        return call
+
+    return wrap
+
+
+_reads, _changes = _step(write=False), _step(write=True)
+
+
+class PackageHandle:
+    """One package of a workspace. Methods that call a model, run code or download say so; nothing else does."""
+
+    def __init__(self, workspace: Workspace, pkg: Package):
+        self.workspace, self._pkg = workspace, pkg
+
+    def __repr__(self) -> str:
+        return f"<PackageHandle {self.id!r} at {str(self.path)!r}>"
+
+    @property
+    def id(self) -> str:
+        return self._pkg.id
+
+    @property
+    def path(self) -> Path:
+        return self._pkg.root
+
+    # ---------- the package ----------
+
+    def version(self) -> versions.PackageVersion:
+        """Whether this version of ReproCrowd can change the package, only read it, or neither."""
+        return versions.check(self._pkg.root)
+
+    def validate(self) -> validation.ValidationReport:
+        """Integrity, schemas and references of the whole package."""
+        with config.using(self.workspace.settings):
+            return validation.validate_package(self._pkg)
+
+    @_reads
+    def manifest(self) -> Manifest:
+        return self._pkg.load()
+
+    @_reads
+    def activity(self) -> activity.PackageActivity:
+        """Where the package stands: its last run, comparison, verdict and report."""
+        return activity.activity(self._pkg)
+
+    @_changes
+    def fetch_metadata(self, identifier: str | None = None, *, overwrite: bool = False) -> dict[str, Any]:
+        """Ask OpenAlex about the paper. ``identifier`` defaults to the package's."""
+        return metadata.fetch(self._pkg, identifier, overwrite)
+
+    # ---------- the paper and the inputs ----------
+
+    @_reads
+    def fulltexts(self) -> list[Resource]:
+        return self._pkg.load().by_kind("fulltext")
+
+    @_changes
+    def add_fulltext(self, path: PathLike, *, name: str | None = None, role: DocumentRole | None = None) -> Resource:
+        """Copy a full text into the package: JATS, TEI, Docling JSON, PDF, DOCX or Markdown."""
+        return fulltexts.add_local(self._pkg, os.fspath(path), name, role)
+
+    @_reads
+    def fulltext_candidates(self) -> dict[str, Any]:
+        """Full texts of the paper found online (asks OpenAlex and Europe PMC)."""
+        return fulltexts.list_candidates(self._pkg)
+
+    @_changes
+    def fetch_fulltext(self, candidate: str, *, name: str | None = None, role: DocumentRole | None = None) -> Resource:
+        """Download one of ``fulltext_candidates``, by its id."""
+        return fulltexts.add_candidate(self._pkg, candidate, name, role)
+
+    @_changes
+    def convert_fulltext(self, fulltext: str, converter: Literal["grobid", "docling"], *, name: str | None = None,
+                         role: DocumentRole | None = None) -> Resource:
+        """Convert a PDF with a configured converter."""
+        return fulltexts.convert(self._pkg, fulltext, converter, name, role)
+
+    @_reads
+    def extractions(self) -> list[Resource]:
+        return self._pkg.load().by_kind("extraction")
+
+    @_changes
+    def parse_fulltext(self, fulltext: str, *, name: str | None = None, replace: bool = False) -> Resource:
+        """Parse a full text into an extraction, whose passages targets and actions refer to."""
+        return extractions.parse(self._pkg, fulltext, name, replace)
+
+    @_changes
+    def reconcile_fulltexts(self, fulltexts: Sequence[str], *, instructions: str = "", prompt: str | None = None, profile: str | None = None,
+                            model: str | None = None, name: str | None = None, replace: bool = False) -> Resource:
+        """Merge several full texts into one extraction. Calls a model."""
+        return extractions.reconcile(self._pkg, list(fulltexts), prompt=prompt, instructions=instructions, profile=profile, name=name,
+                                     replace=replace, model=model)
+
+    @_reads
+    def document(self, extraction: str) -> Document:
+        """The content of an extraction."""
+        return extractions.get(self._pkg, extraction)[1]
+
+    @_reads
+    def inputs(self) -> list[Resource]:
+        return self._pkg.load().by_kind("input")
+
+    @_changes
+    def add_input(self, path: PathLike, *, role: Role | None = None, note: str = "", unpack: bool = True) -> list[Resource]:
+        """Copy a data or code file, a folder or an archive into the package. ``role``: guessed from the file's name if None."""
+        return inputs.add(self._pkg, os.fspath(path), role, note, unpack)
+
+    # ---------- targets and actions ----------
+
+    @_reads
+    def targets(self, *, include_disabled: bool = False) -> list[Target]:
+        """The results to reproduce, with edits applied."""
+        return [t for t, _ in curation.Curation(self._pkg, "targets").effective(include_disabled)]
+
+    @_changes
+    def add_target(self, **fields: Any) -> Target:
+        """Add a target by hand. ``fields`` are those of ``schemas.curation.TargetFields``."""
+        return curation.Curation(self._pkg, "targets").add(fields)
+
+    @_changes
+    def edit_target(self, id: str, **changes: Any) -> Target:
+        """Change a target, or leave one a model extracted out with ``disabled=True``. A model's own version is kept."""
+        return curation.Curation(self._pkg, "targets").patch(id, changes)[0]
+
+    @_changes
+    def extract_targets(self, extraction: str, *, sections: Sequence[str] = (), items: Sequence[str] = (), instructions: str = "",
+                        prompt: str | None = None, profile: str | None = None, model: str | None = None) -> LlmRun:
+        """Extract targets from an extraction, or only some of its ``sections`` or passages (``items``). Calls a model."""
+        return self._extract("targets", extraction, sections, items, instructions, prompt, profile, model)
+
+    @_changes
+    def freeze_targets(self) -> ResultsSchema:
+        """Fix the enabled targets as those the analysis has to produce."""
+        return curation.freeze_targets(self._pkg)
+
+    @_reads
+    def actions(self, *, include_disabled: bool = False) -> list[Action]:
+        """The steps of the analysis, with edits applied."""
+        return [a for a, _ in curation.Curation(self._pkg, "actions").effective(include_disabled)]
+
+    @_changes
+    def add_action(self, **fields: Any) -> Action:
+        """Add an action by hand. ``fields`` are those of ``schemas.curation.ActionFields``."""
+        return curation.Curation(self._pkg, "actions").add(fields)
+
+    @_changes
+    def edit_action(self, id: str, **changes: Any) -> Action:
+        """Change an action, or leave one a model extracted out with ``disabled=True``. A model's own version is kept."""
+        return curation.Curation(self._pkg, "actions").patch(id, changes)[0]
+
+    @_changes
+    def extract_actions(self, extraction: str, *, sections: Sequence[str] = (), items: Sequence[str] = (), instructions: str = "",
+                        prompt: str | None = None, profile: str | None = None, model: str | None = None) -> LlmRun:
+        """Extract the steps of the analysis, like ``extract_targets``. Calls a model."""
+        return self._extract("actions", extraction, sections, items, instructions, prompt, profile, model)
+
+    def _extract(self, kind: str, extraction: str, sections: Sequence[str], items: Sequence[str], instructions: str, prompt: str | None,
+                 profile: str | None, model: str | None) -> LlmRun:
+        return curation.Curation(self._pkg, kind).generate(extraction, extractions.Scope(list(sections), list(items)), instructions=instructions,
+                                                           prompt=prompt, profile=profile, model=model)
+
+    # ---------- the analysis ----------
+
+    @_changes
+    def write_script(self, template: str = "python", *, on_modified: scripts.OnModified = "refuse") -> list[Path]:
+        """Write the master script and its files from a template, and freeze the targets. ``on_modified``: what to do with files
+        edited since they were written (refuse, keep, overwrite). Returns the files written."""
+        return [self._pkg.path(f) for f in scripts.write(self._pkg, template, on_modified)["files"]]
+
+    @_reads
+    def original_code(self) -> OriginalCodeSpec:
+        """How the authors' code is run and where its results are (original-code packages)."""
+        return original_code.get_spec(self._pkg)
+
+    @_changes
+    def set_original_code(self, spec: OriginalCodeSpec | Mapping[str, Any]) -> OriginalCodeSpec:
+        return original_code.save_spec(self._pkg, _valid(OriginalCodeSpec, spec))
+
+    @_changes
+    def discover_original_code(self) -> DiscoveryReport:
+        """Scan the inputs for the authors' scripts. Runs none of them."""
+        return discovery.discover(self._pkg)
+
+    @_changes
+    def generate_code(self, *, instructions: str = "", allow_exec: bool = False, blind: bool = True, profile: str | None = None,
+                      model: str | None = None) -> JobHandle:
+        """Start the coding agent on the master script. Calls a model. ``allow_exec``: the agent may also run commands.
+        ``blind``: keep the reported values from a first attempt."""
+        return self._job(codegen.start(self._pkg, profile=profile, allow_exec=allow_exec, instructions=instructions, model=model, blind=blind))
+
+    @_changes
+    def assist_original_code(self, *, instructions: str = "", allow_install: bool = False, profile: str | None = None,
+                             model: str | None = None) -> JobHandle:
+        """Start the agent that proposes how to run the authors' code. Calls a model."""
+        return self._job(original_code_agent.start(self._pkg, profile=profile, model=model, allow_install=allow_install, instructions=instructions))
+
+    @_changes
+    def install_dependencies(self, *, r: Sequence[str] = (), python: Sequence[str] = (), r_forge: Sequence[str] = (), r_github: Sequence[str] = (),
+                             allow_github: bool = False, scope: deps.Scope | None = None, from_discovery: bool = False) -> JobHandle:
+        """Install packages the authors' code needs. Downloads and runs their installers."""
+        return self._job(deps.start(self._pkg, r=list(r), python=list(python), r_forge=list(r_forge), r_github=list(r_github),
+                                    allow_github=allow_github, scope=scope, from_discovery=from_discovery))
+
+    @_changes
+    def run(self, *, runs: int = 1, allow_unconfined: bool = False) -> JobHandle:
+        """Run the analysis (recreation: the master script; original code: the authors' scripts) on this computer. ``runs=2``
+        checks that it gives the same results twice. ``allow_unconfined``: run the authors' code even where there is no
+        sandbox."""
+        return self._job(run.start(self._pkg, runs=runs, allow_unconfined=allow_unconfined))
+
+    def _job(self, job: Job) -> JobHandle:
+        return JobHandle(self, job.id)
+
+    @_reads
+    def jobs(self) -> list[JobHandle]:
+        """Every job of the package, oldest first."""
+        return [self._job(job) for job in jobs.list_jobs(self._pkg)]
+
+    @_reads
+    def job(self, id: str) -> JobHandle:
+        return self._job(jobs.load(self._pkg, id))
+
+    # ---------- the automated workflow ----------
+
+    @_changes
+    def automate(self, action: Literal["start", "resume"] = "start", *, mode: Mode = "full", allow_execution: bool = False,
+                 **options: str | None) -> AutomationState:
+        """Start the automated workflow, or resume a stopped one: every step up to the local report, pausing where a person is
+        needed. Calls models; runs the analysis only with ``allow_execution``. ``options`` are those of
+        ``schemas.automation.AutomationOptions``. Returns at once; see ``wait_for_automation``."""
+        return automation.submit(self._pkg, _valid(automation.AutomationRequest, {"action": action, "mode": mode, "allow_execution": allow_execution, **options}))
+
+    @_reads
+    def automation(self) -> AutomationState | None:
+        """The automated workflow's state; None if it never ran here."""
+        return automation.status(self._pkg)
+
+    def wait_for_automation(self, timeout: float | None = None) -> AutomationState | None:
+        """Block until the automated workflow isn't running (completed, paused, failed …). TimeoutError after ``timeout`` seconds."""
+        end = None if timeout is None else time.monotonic() + timeout
+        while (state := self.automation()) is not None and state.status == "running":
+            if end is not None and time.monotonic() >= end:
+                raise TimeoutError(f"the automated workflow of {self.id} is still running after {timeout:g} s")
+            time.sleep(0.1)
+        return state
+
+    @_changes
+    def cancel_automation(self) -> AutomationState | None:
+        return automation.cancel(self._pkg)
+
+    @_changes
+    def discard_automation(self) -> None:
+        """Forget a stopped workflow, so that a new one can start. The package's files are kept."""
+        automation.discard(self._pkg)
+
+    # ---------- results ----------
+
+    @_reads
+    def compare(self, *, rounding: Literal["reported"] | int = "reported", threshold: float = 5) -> Comparison:
+        """Compare the results with the targets. Ends the blinded first attempt. ``rounding``: to the decimals the paper reports,
+        or to a number of decimals; ``threshold``: the deviation in % that still counts as within tolerance."""
+        return run.comparison(self._pkg, _valid(CompareSettings, {"rounding": rounding, "threshold": threshold}))
+
+    @_reads
+    def verdict(self) -> PackageVerdict:
+        """The verdict on the authors' code (original-code packages)."""
+        original_code.require_track(self._pkg)
+        return verdict.evaluate(self._pkg)
+
+    @_reads
+    def evidence(self) -> ExecutionEvidence:
+        """What ran, with which files, and whether they changed since."""
+        return evidence.get(self._pkg)
+
+    @_reads
+    def usage(self) -> usage.UsageReport:
+        """Models asked for and reported per call, and the tokens where the CLI says."""
+        return usage.report(self._pkg)
+
+    @_changes
+    def interpret(self, *, instructions: str = "", prompt: str | None = None, profile: str | None = None, model: str | None = None) -> Interpretation:
+        """Write the optional interpretive assessment, which changes no verdict. Calls a model."""
+        return interpretation.generate(self._pkg, instructions=instructions, prompt=prompt, profile=profile, model=model)[0]
+
+    @_changes
+    def describe(self, *, instructions: str = "", prompt: str | None = None, profile: str | None = None, model: str | None = None,
+                 paper_budget: int | None = None, code_budget: int | None = None) -> Descriptive:
+        """Write the optional descriptive check of the authors' code against the paper. Calls a model."""
+        return descriptive.generate(self._pkg, instructions=instructions, prompt=prompt, profile=profile, model=model,
+                                    paper_budget=paper_budget, code_budget=code_budget)[0]
+
+    @_changes
+    def write_report(self, *, rounding: Literal["reported"] | int = "reported", threshold: float = 5) -> Path:
+        """Write report.html, with the comparison or verdict it shows."""
+        return self._pkg.path(report.write_report(self._pkg, _valid(CompareSettings, {"rounding": rounding, "threshold": threshold}))["path"])
+
+    @_changes
+    def write_archive(self) -> Path:
+        """Write the shareable ZIP of the package. Uploads nothing."""
+        report.write_archive(self._pkg)
+        return report.archive_path(self._pkg)
+
+
+class JobHandle:
+    """One job of a package, whoever started it."""
+
+    def __init__(self, package: PackageHandle, id: str):
+        self.package, self.id = package, id
+
+    def __repr__(self) -> str:
+        return f"<JobHandle {self.id!r} of {self.package.id!r}>"
+
+    def record(self) -> Job:
+        """The job's record as it is now: its status, result and error."""
+        return jobs.load(self.package._pkg, self.id)
+
+    def wait(self, timeout: float | None = None) -> Job:
+        """Block until the job has ended and the next one can start. Returns its record, whether it succeeded or not (``status``).
+        TimeoutError after ``timeout`` seconds; the job goes on."""
+        return jobs.wait(self.package._pkg, self.id, timeout)
+
+    def events(self, after: int = 0) -> Iterator[JobEvent]:
+        """What the job reports, as it comes in, until it has ended. ``after``: skip the events up to this number."""
+        progress = jobs.Progress(self.package._pkg, self.id, after)
+        while True:
+            yield from progress.poll()
+            if progress.final:
+                return
+            time.sleep(0.2)
+
+    def output(self) -> str:
+        """Everything the job has written so far."""
+        p = self.package._pkg.path(self.record().stdout)
+        return p.read_text(encoding="utf-8", errors="replace") if p.exists() else ""
+
+    def cancel(self) -> Job:
+        """Ask the job to stop. Only the process that started it can (``job_elsewhere``)."""
+        return jobs.cancel(self.package._pkg, self.id)

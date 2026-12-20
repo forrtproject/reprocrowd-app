@@ -31,15 +31,16 @@ from ..schemas.attempts import Attempt
 from ..schemas.evidence import ExecutionEvidence
 from ..schemas.exports import ResultsSchema
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, ProvisionalVerdict, RepairPatch, RepairsFile
-from .. import attempts, attestations, automation, evidence, extractor, lint, providers, sandbox, usage, verdict, versions, writer
-from .. import __version__, acquire, papers, converters, openalex, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
+from .. import attempts, attestations, automation, evidence, extractor, lifecycle, lint, providers, sandbox, usage, verdict, versions, writer
+from .. import __version__, acquire, papers, openalex, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
 from ..config import resolve_effort, resolve_model, settings
 from ..activity import activity as package_activity
-from ..errors import ApiError, conflict, not_found
+from ..errors import ApiError, conflict, not_found, request_errors
 from ..extractions import Scope
 from ..identifiers import parse_identifier
+from ..library import Workspace
 from ..package import MANIFEST, Package, Registry
-from ..events import EventReader, read_events
+from ..events import read_events
 from ..schemas.descriptive import DescriptiveBudgets
 from ..schemas.document import Document
 from ..schemas.comparison import Comparison, CompareSettings
@@ -81,9 +82,7 @@ async def lifespan(_app: FastAPI):
     try:
         yield
     finally:
-        await run_in_threadpool(automation.stop_all)
-        converters.stop_all()  # no PDF conversion outlives the service (it runs in its own process group)
-        await run_in_threadpool(jobs.stop_all)  # nor a job
+        await run_in_threadpool(lifecycle.stop_all)  # no workflow, conversion or job outlives the service
 
 
 app = FastAPI(
@@ -123,7 +122,7 @@ async def _api_error(request: Request, e: ApiError):
 
 @app.exception_handler(RequestValidationError)
 async def _request_invalid(request: Request, e: RequestValidationError):
-    errors = [{"loc": list(err["loc"]), "msg": err["msg"], "type": err["type"]} for err in e.errors()]
+    errors = request_errors(e)
     return problem(request, 422, "target_contradiction" if any(e["type"] == "target_contradiction" for e in errors) else "request_invalid", "the request doesn't match the API schema", {"errors": errors})
 
 
@@ -200,9 +199,7 @@ def get_any_pkg(request: Request, pkg: Annotated[str, Path(description="package 
 def get_pkg(request: Request, p: Annotated[Package, Depends(get_any_pkg)]) -> Package:
     """The package, if this backend can work with the versions of its files (issue #245): an older version without a reader,
     or a newer one, is refused on every request; a read-only package (an older version with a reader) on every unsafe one."""
-    v = versions.check(p.root)
-    if v.access in ("unsupported", "newer") or (v.access == "read_only" and request.method not in SAFE):
-        raise versions.refusal(v)
+    versions.ensure_access(p.root, write=request.method not in SAFE)
     return p
 
 
@@ -360,16 +357,10 @@ def list_templates():
                       "reproduction of the same paper, such as one at a version that can't be changed any more. With `fetch_metadata`, OpenAlex is queried with the identifier.",
           responses=errors("track_mismatch", "package_exists", "folder_not_empty", "path_not_allowed", "invalid_identifier", "not_found", "package_missing", "not_a_file", "openalex_not_found", "openalex_failed"))
 def create_package(body: M.PackageCreate, response: Response):
-    ident = parse_identifier(body.identifier) if body.identifier else None
-    pkg = Registry().create(FsPath(body.path), ident, adopt=body.adopt,
-                            track=body.track if "track" in body.model_fields_set else None,
-                            starts_over=Registry().get(body.starts_over) if body.starts_over is not None else None)
-    if body.fetch_metadata:
-        if ident is None:
-            raise ApiError(400, "no_identifier", "fetch_metadata needs an identifier")
-        metadata.fetch(pkg, None, overwrite=False)
+    pkg = Workspace().create_package(body.path, body.identifier, adopt=body.adopt, track=body.track if "track" in body.model_fields_set else None,
+                                     starts_over=body.starts_over, fetch_metadata=body.fetch_metadata)
     created(response, f"/v1/packages/{pkg.id}")
-    return pkg.summary()
+    return Registry().get(pkg.id).summary()
 
 
 @api.post("/papers", tags=["papers"], status_code=201, response_model=papers.PaperSummary, summary="Create a paper folder with both tracks",
@@ -379,10 +370,7 @@ def create_package(body: M.PackageCreate, response: Response):
           responses=errors("paper_exists", "package_exists", "folder_not_empty", "path_not_allowed", "invalid_identifier", "no_identifier",
                            "openalex_not_found", "openalex_failed"))
 def create_paper(body: M.PaperCreate, response: Response):
-    ident = parse_identifier(body.identifier) if body.identifier else None
-    if body.fetch_metadata and ident is None:
-        raise ApiError(400, "no_identifier", "fetch_metadata needs an identifier")
-    out = papers.create(FsPath(body.path), ident, fetch_metadata=body.fetch_metadata)
+    out = Workspace().create_paper(body.path, body.identifier, fetch_metadata=body.fetch_metadata)
     created(response, "/v1/papers?" + urlencode({"path": out.path}))
     return out
 
@@ -391,10 +379,7 @@ def create_paper(body: M.PaperCreate, response: Response):
          description="Reads `<path>/paper.json`. Per track: the registered package and whether its recorded result is current "
                      "(null when the folder holds no registered package of that track).", responses=errors("not_found", "paper_invalid", "path_not_allowed"))
 def get_paper(path: Annotated[str, Query(min_length=1, description="paper folder on the service's machine")]):
-    root = FsPath(path).expanduser().resolve()
-    if not settings().path_allowed(root):
-        raise ApiError(403, "path_not_allowed", f"{root} is outside the configured allowed_roots")
-    return papers.summary(root)
+    return papers.summary(FsPath(path))
 
 
 @api.get("/packages/{pkg}/other-track", tags=["papers"], response_model=papers.TrackResult | None,
@@ -1110,24 +1095,19 @@ def job_events(pkg: Pkg, job: str, request: Request, after: Annotated[int, Query
     if "text/event-stream" not in request.headers.get("accept", ""):
         return read_events(path, j.events_format, after, final=j.status != "running")
     last = int(request.headers.get("last-event-id") or after)
-    return StreamingResponse(_sse(pkg, job, path, j.events_format, last), media_type="text/event-stream",
+    return StreamingResponse(_sse(jobs.Progress(pkg, job, after=last)), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
-async def _sse(pkg: Package, jid: str, path, fmt: str, last: int):
-    reader = EventReader(path, fmt)
+async def _sse(progress: jobs.Progress):
     idle = 0.0
     while True:
-        finished = jobs.load(pkg, jid).status != "running"
-        for e in reader.poll(final=finished):
-            if e.seq > last:
-                yield f"id: {e.seq}\nevent: {e.kind}\ndata: {e.model_dump_json(exclude_none=True)}\n\n"
-                idle = 0.0
-        if finished:
-            final = jobs.load(pkg, jid)
-            if final.finished_at:
-                yield f"event: end\ndata: {final.model_dump_json(exclude_none=True)}\n\n"
-                return
+        for e in progress.poll():
+            yield f"id: {e.seq}\nevent: {e.kind}\ndata: {e.model_dump_json(exclude_none=True)}\n\n"
+            idle = 0.0
+        if progress.final:
+            yield f"event: end\ndata: {progress.final.model_dump_json(exclude_none=True)}\n\n"
+            return
         await asyncio.sleep(0.3)
         idle += 0.3
         if idle >= 15:

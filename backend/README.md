@@ -135,6 +135,45 @@ See the [paper folder contract](../docs/contracts.md#one-paper-both-tracks-paper
 `rc --help` lists all commands. `REPROCROWD_URL` and `REPROCROWD_TOKEN` point the client at another service; with a service on
 another machine, `rc fulltext add … --upload` and `rc input add … --upload` send the file's content.
 
+## Use from Python
+
+The steps are also available as a library, without `rc serve`. It uses the same configuration file, package registry and locks,
+so the app, `rc` and a script can work on the same packages.
+
+```python
+from reprocrowd import Workspace
+
+ws = Workspace()
+pkg = ws.create_package("~/papers/phacking", "10.1371/journal.pbio.1002106")   # or ws.package("phacking"), ws.open_package(folder)
+paper = pkg.add_fulltext("paper.jats.xml")
+text = pkg.parse_fulltext(paper.name)
+pkg.add_input("data.csv")
+pkg.extract_targets(text.name)          # calls the configured model, like the next one
+pkg.extract_actions(text.name)
+pkg.write_script("python")
+pkg.generate_code().wait()              # a job: .wait(), .events(), .cancel()
+job = pkg.run(runs=2)
+for event in job.events():
+    print(event.text)
+if job.wait().status == "succeeded":
+    print(pkg.compare().summary)
+    pkg.write_report()
+```
+
+Several configurations can be used in one process, for example to compare models:
+
+```python
+from reprocrowd import Workspace, load_settings
+
+workspaces = [Workspace(load_settings(path)) for path in ("opus.toml", "codex.toml")]
+```
+
+Configurations with the same `registry` see the same packages. Failed steps raise `reprocrowd.ApiError`, whose `code` is the one the HTTP API reports;
+a wait longer than its `timeout` raises `TimeoutError`.
+A job that fails raises nothing; its record says so (`status`, `error`). Jobs run in the script's own process and are stopped when it ends, so
+wait for them. Sharing (Zenodo, GitHub pilots, the package database) is left to the app and `rc`. The methods are described in
+[library.py](src/reprocrowd/library.py).
+
 ## Development
 
 ```sh
