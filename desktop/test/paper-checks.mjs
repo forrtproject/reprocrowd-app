@@ -37,7 +37,10 @@ async function launch() {
   app = await electron.launch({ args: [root], env });
   win = await app.firstWindow();
   win.on("pageerror", e => errors.push(e.message));
-  win.setDefaultTimeout(30000);
+  // The sandboxed report frame blocks embedded scripts.
+  const expected = /Failed to load resource|about:srcdoc|inline event handler/;
+  win.on("console", m => m.type() === "error" && !expected.test(m.text()) && errors.push(m.text()));
+  win.setDefaultTimeout(60000);
   await win.setViewportSize({ width: 1240, height: 820 });
   await win.waitForSelector("#lib-body h2", { timeout: 90000 });
 }
@@ -116,6 +119,11 @@ try {
   await go("#adopt-btn");
   await status("descriptive", "completed");
   await win.click("#choose-checks");
+  await win.uncheck("[name=check][value=computational]");
+  await win.uncheck("[name=check][value=descriptive]");
+  assert(await win.isDisabled("[value=save]"));
+  await win.check("[name=check][value=computational]");
+  await win.check("[name=check][value=descriptive]");
   await win.check("[name=check][value=recreation]");
   await win.click("[value=save]");
   await status("recreation", "blocked");
@@ -235,6 +243,10 @@ json.dump({"results": [{"id": "${target.id}", "value": gain}]}, open("outputs/re
   await win?.screenshot({ path: path.join(shots, "failure.png") }).catch(() => {});
   process.exitCode = 1;
 } finally {
+  // If a test fails mid-run, dismiss the native quit confirmation in this temporary profile.
+  if (process.exitCode) await app?.evaluate(({ dialog }) => {
+    dialog.showMessageBox = async () => ({ response: 0, checkboxChecked: false });
+  }).catch(() => {});
   await app?.close();
   if (!process.exitCode) fs.rmSync(temp, { recursive: true, force: true });
 }

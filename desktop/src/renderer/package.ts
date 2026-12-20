@@ -270,7 +270,7 @@ export async function start(id: string) {
     summary = await withProgress($(".opening-progress", body), host.connect());
     const track = $("#package-track");
     const assessment = summary.track === "original_code" && params.get("check") === "descriptive";
-    track.innerHTML = paper ? `<span class="badge track-badge original-track">${assessment ? "Descriptive" : summary.track === "original_code" ? "Computational" : "Recreation"}</span>` : trackBadge(summary.track);
+    track.innerHTML = paper ? `<span class="badge track-badge${summary.track === "original_code" ? " original-track" : ""}">${assessment ? "Descriptive" : summary.track === "original_code" ? "Computational" : "Recreation"}</span>` : trackBadge(summary.track);
     track.hidden = false;
     if (summary.version && summary.version.access !== "writable") {
       restoring = false;

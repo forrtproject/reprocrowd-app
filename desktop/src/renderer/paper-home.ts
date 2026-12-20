@@ -106,6 +106,10 @@ export async function start(folder: string) {
     $("#choose-checks").onclick = () => {
       const dlg = modal("dlg-new", `<form method="dialog">${choices(paper.selected)}
         <menu><button value="cancel">Cancel</button><button class="primary" value="save">Save checks</button></menu></form>`);
+      const save = dlg.querySelector<HTMLButtonElement>("[value=save]")!;
+      const validate = () => { save.disabled = !chosen(dlg).length; };
+      validate();
+      dlg.addEventListener("change", validate);
       dlg.querySelector("form")!.onsubmit = (e) => {
         if ((e.submitter as HTMLButtonElement)?.value !== "save") return;
         const list = chosen(dlg);

@@ -13,8 +13,8 @@ import { scriptFreeReport } from "./report-preview";
 import type { Step, Wizard } from "./wizard";
 
 function citations(item: AssessmentCitations) {
-  return (item.paper_evidence ?? []).map((p) => `<blockquote>“${esc(p.quote)}”
-    <small>${esc([p.extraction, p.passage].filter(Boolean).join(" · "))}${p.verbatim ? "" : " · Check quotation"}</small></blockquote>`).join("") +
+  return (item.paper_evidence ?? []).map((p) => `<blockquote>${p.quote ? `“${esc(p.quote)}”` : "Quote omitted"}
+    <small>${esc([p.extraction, p.passage].filter(Boolean).join(" · "))}${!p.quote || p.verbatim ? "" : " · Check quotation"}</small></blockquote>`).join("") +
     item.code_evidence.map((c) => `<p class="small"><code>${esc(c.path)}</code> ${c.cell ? "cell " + c.cell : ""} lines ${c.line_start}–${c.line_end}${c.verbatim ? "" : " · Check citation"}</p>`).join("");
 }
 
@@ -105,7 +105,7 @@ export class ReportStep implements Step {
     if (this.assessmentOnly) {
       const [view, profiles, spec] = await Promise.all([
         pkg.descriptive().catch((e) => { if (e instanceof ApiError && e.code === "descriptive_invalid") return e; throw e; }),
-        host.service<LlmProfile[]>("/v1/llm-profiles"),
+        host.service<LlmProfile[]>("/v1/llm-profiles").catch(() => []),
         pkg.originalCode().catch(() => undefined),
       ]);
       [this.descriptive, this.descriptiveError] = view instanceof ApiError ? [undefined, view.message] : [view, undefined];
@@ -433,7 +433,7 @@ export class ReportStep implements Step {
         ${this.assessmentOnly ? d.reported_analyses.map((row) => `<details><summary>${esc(row.title)} · ${esc(row.status.replaceAll("_", " "))}</summary>
           <p>${esc(row.summary)}</p>
           ${citations(row)}
-          ${row.dimensions.map((dim) => `<h4>${esc(dim.dimension)} · ${esc(dim.status)}</h4>
+          ${row.dimensions.map((dim) => `<h4>${esc(dim.dimension === "parameter_model" ? "Parameter / model" : dim.dimension[0].toUpperCase() + dim.dimension.slice(1))} · ${esc(dim.status.replaceAll("_", " "))}</h4>
             <p><b>Paper</b> ${esc(dim.paper_says)}</p><p><b>Code</b> ${esc(dim.code_does)}</p>
             ${dim.note ? `<p>${esc(dim.note)}</p>` : ""}${citations(dim)}`).join("")}
         </details>`).join("") : ""}

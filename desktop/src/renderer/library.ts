@@ -298,15 +298,16 @@ function card(p: LibraryEntry, members: LibraryEntry[]) {
   if (p.paper_path) {
     const doi = p.identifiers?.doi ?? (p.identifier?.scheme === "doi" ? p.identifier.value : "");
     const title = p.title || p.paper_path.split(/[\\/]/).pop();
-    return `<article class="card pkg-card" data-id="${esc(p.id)}">
+    const available = members.find((entry) => !entry.missing);
+    return `<article class="card pkg-card ${available ? "" : "missing"}" data-id="${esc(p.id)}">
       <h3 class="pkg-title">${esc(title)}</h3>
       ${doi ? `<p class="small"><a href="#" data-doi="${esc(doi)}">doi:${esc(doi)}</a></p>` : ""}
       <p class="small muted mono path" title="${esc(p.paper_path)}">${esc(p.paper_path)}</p>
-      <p class="small muted">Open the paper to see current evidence for each check.</p>
+      ${available ? '<p class="small muted">Open the paper to see current evidence for each check.</p>' : '<p class="warn-inline">Folder missing</p>'}
       ${members.map((entry) => `<p class="small deposit-line" data-dep-for="${esc(entry.id)}"></p>
         ${entry.version && entry.version.access !== "writable" ? versionBadge(entry.version) : ""}`).join("")}
-      <div class="actions"><button class="btn-primary small-btn" data-open="${esc(p.id)}">Open paper</button>
-        <button data-reveal="${esc(p.id)}">Show folder</button><button data-remove="${esc(p.id)}">Remove</button></div></article>`;
+      <div class="actions">${available ? `<button class="btn-primary small-btn" data-open="${esc(available.id)}">Open paper</button>
+        <button data-reveal="${esc(available.id)}">Show folder</button>` : ""}<button data-remove="${esc(p.id)}">Remove</button></div></article>`;
   }
   const doi = p.identifiers?.doi ?? (p.identifier?.scheme === "doi" ? p.identifier.value : "");
   const r = p.resources ?? {};

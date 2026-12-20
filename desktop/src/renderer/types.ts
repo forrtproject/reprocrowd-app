@@ -554,8 +554,8 @@ export type DescriptiveRowStatus = "consistent" | "differs" | "not_found_in_code
 export type CodeQuotesPolicy = "included" | "withheld";
 /** Subset of descriptive.json read by the desktop Step 7 card (full contract in backend/schemas/descriptive.schema.json). */
 export interface AssessmentCitations {
-  paper_evidence?: { extraction?: string; passage?: string; quote: string; verbatim: boolean }[];
-  code_evidence: { path: string; cell?: number; line_start: number; line_end: number; verbatim: boolean }[];
+  paper_evidence?: { extraction?: string | null; passage?: string | null; quote?: string | null; verbatim: boolean }[];
+  code_evidence: { path: string; cell?: number | null; line_start: number; line_end: number; verbatim: boolean }[];
 }
 export interface DescriptiveSummary {
   basis: { code_quotes: CodeQuotesPolicy };
@@ -946,7 +946,7 @@ export interface AutomationRequest extends AutomationOptions {
 export type Check = "computational" | "descriptive" | "recreation";
 export interface NewPaper { folder: string; checks: Check[]; path?: string; doi?: string; startsOver?: string }
 export interface Paper {
-  title?: string;
+  title?: string | null;
   folders: Partial<Record<PackageTrack, string>>;
   scripts: number;
   data_files: number;
@@ -957,9 +957,9 @@ export interface Paper {
     status: "in_progress" | "skipped" | "blocked" | "ready" | "running" | "paused" | "stale" | "completed";
     detail: string;
     needs_scripts: boolean;
-    coverage?: string;
-    badge?: { level: "earned" | "partial" | "not_earned" | "not_assessed"; line: string; machine: boolean; certified?: string };
-    evidence?: string;
-    attempts?: string;
+    coverage?: string | null;
+    badge?: { level: "earned" | "partial" | "not_earned" | "not_assessed"; line: string; machine: boolean; certified?: string | null } | null;
+    evidence?: string | null;
+    attempts?: string | null;
   }>;
 }

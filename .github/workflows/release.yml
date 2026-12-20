@@ -103,6 +103,10 @@ jobs:
       - name: Build renderer / main / preload
         run: npm run build
 
+      - name: Exercise paper checks with the local backend and macOS sandbox
+        if: runner.os == 'macOS'
+        run: npm run test:paper-checks
+
       - name: Bundle the backend
         run: npm run bundle-backend
 
