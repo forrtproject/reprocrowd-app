@@ -137,7 +137,13 @@ def read_text(path: Optional[Path]) -> Optional[str]:
 @app.command()
 def serve(host: Optional[str] = None, port: Optional[int] = None, reload: bool = False):
     """Run the API service (docs at /docs and /redoc)."""
-    import uvicorn
+    try:
+        import fastapi  # noqa: F401
+        import multipart  # noqa: F401
+        import uvicorn
+    except ImportError as e:
+        typer.echo(f"rc serve needs packages that aren't installed ({e.name}). Install them with: pip install 'reprocrowd[server]'", err=True)
+        raise typer.Exit(1)
 
     from . import sandbox
     from .config import settings
