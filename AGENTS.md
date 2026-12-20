@@ -77,6 +77,8 @@ Install checkout dependencies once with `npm ci` (in `desktop/`) and `uv sync --
 
 Run `npm run typecheck` locally before opening a PR. In `.github/workflows/test.yml`, changes in `desktop/` or `backend/` trigger `desktop`, and changes in `backend/`, `docs/` or the example packages trigger `backend` and the Windows process checks. Changes in `.github/` or `.gitattributes` trigger both sets of checks. `macos-sandbox` runs focused sandbox and staging tests when a PR touches the sandbox code, its tests, the workflow or the shared backend setup. Pushes to `main` run all these checks. Merge when `ci-pass` succeeds. When a test starts reading another module's files, add them to that job's filter.
 
+`.github/workflows/nightly.yml` runs the full backend suite on Ubuntu (with bubblewrap), macOS and Windows when `main` differs from the last successful run on `main`, or whenever triggered manually.
+
 ```sh
 npm run test:contracts
 npm run build
