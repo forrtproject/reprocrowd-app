@@ -1,15 +1,18 @@
-"""Service configuration (TOML). Everything executable (LLM commands) is configured here, never passed by
-API callers. Location: $REPROCROWD_CONFIG, else ~/.config/reprocrowd/config.toml; missing file = defaults."""
+"""Configuration (TOML). Everything executable (LLM commands) is configured here, never passed by API callers.
+Location: $REPROCROWD_CONFIG, else ~/.config/reprocrowd/config.toml; missing file = defaults. Code using the library can
+give another configuration instead of the file (``using``)."""
 from __future__ import annotations
 
 import json
 import os
 import tomllib
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Iterator, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 from .childenv import cli_name
 from .errors import conflict
@@ -215,6 +218,8 @@ def _default_profiles() -> dict[str, LlmProfile]:
 
 
 class Settings(BaseModel):
+    _source: Path | None = PrivateAttr(default=None)  # the file it was read from (load_settings)
+
     host: str = "127.0.0.1"
     port: int = 8770
     token: str = Field(default="", description="if set, requests need 'Authorization: Bearer <token>'")
@@ -282,10 +287,11 @@ def config_path() -> Path:
 
 
 def load_settings(path: Path | None = None) -> Settings:
+    """The configuration in ``path`` (default: ``config_path()``); the defaults where there is no such file."""
     path = path or config_path()
     if not path.exists():
         return Settings()
-    raw = tomllib.loads(path.read_text())
+    raw = tomllib.loads(path.read_text(encoding="utf-8"))
     server, openalex, llm = raw.get("server", {}), raw.get("openalex", {}), raw.get("llm", {})
     data: dict = {**server}
     if "api_key" in openalex:
@@ -322,9 +328,42 @@ def load_settings(path: Path | None = None) -> Settings:
         data["agent_default_profile"] = agent["default_profile"]
     if "profiles" in agent:
         data["agent_profiles"] = agent["profiles"]
-    return Settings.model_validate(data)
+    cfg = Settings.model_validate(data)
+    cfg._source = path.resolve()
+    return cfg
 
 
 @lru_cache
-def settings() -> Settings:
+def file_settings() -> Settings:
+    """The user's configuration file, read once per process (``file_settings.cache_clear()`` reads it again)."""
     return load_settings()
+
+
+#: The configuration of the work under way, when a caller gave one (``using``). Jobs and automated workflows run in a copy
+#: of the context that started them, so they keep their configuration after the caller has moved on to another.
+_current: ContextVar[Settings | None] = ContextVar("reprocrowd_settings", default=None)
+
+
+def settings() -> Settings:
+    """The configuration in force here: the one given with ``using``, else the user's configuration file."""
+    given = _current.get()
+    return file_settings() if given is None else given
+
+
+@contextmanager
+def using(cfg: Settings) -> Iterator[Settings]:
+    """Run the enclosed code, and the jobs it starts, with ``cfg`` instead of the user's configuration file. Other threads
+    and the code around it are unaffected, so one process can work with several configurations at once."""
+    token = _current.set(cfg)
+    try:
+        yield cfg
+    finally:
+        _current.reset(token)
+
+
+def private_folders() -> list[Path]:
+    """Folders with configuration files (tokens, API keys) and the registry, which code under analysis must not read: the
+    user's own configuration, and the one in force where it came from another file."""
+    cfg = settings()
+    files = [config_path(), *([cfg._source] if cfg._source else []), cfg.registry.expanduser()]
+    return list(dict.fromkeys(f.resolve().parent for f in files))

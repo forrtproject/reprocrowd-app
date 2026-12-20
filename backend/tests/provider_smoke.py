@@ -112,7 +112,7 @@ def restriction_probe(client, p: str, name: str, extra_out: list[str]) -> dict:
 def smoke(name: str, *, profiles_from: Path | None, model: str, effort: str, is_live: bool, ledger: live.Ledger, output: Path,
           os_sandbox: bool = True) -> dict:
     from reprocrowd import sandbox
-    from reprocrowd.config import settings
+    from reprocrowd.config import file_settings, settings
     llm_profile, agent_profile = live.profiles(name, profiles_from)
     upd = {k: v for k, v in (("model", model), ("effort", effort)) if v}
     llm_profile, agent_profile = llm_profile.model_copy(update=upd), agent_profile.model_copy(update=upd)
@@ -137,7 +137,7 @@ def smoke(name: str, *, profiles_from: Path | None, model: str, effort: str, is_
         if not os_sandbox:
             sandbox.probe_sandbox = lambda: sandbox.SandboxCapability(sys.platform, "none", False, False, "disabled for this smoke run")
         os.environ["REPROCROWD_CONFIG"] = str(config)
-        settings.cache_clear()
+        file_settings.cache_clear()
         from reprocrowd.api.app import app
         started_at = datetime.now(timezone.utc)
         unreported: list[str] = []
@@ -217,7 +217,7 @@ def smoke(name: str, *, profiles_from: Path | None, model: str, effort: str, is_
             sandbox.probe_sandbox = old_probe
             if old_config is None: os.environ.pop("REPROCROWD_CONFIG", None)
             else: os.environ["REPROCROWD_CONFIG"] = old_config
-            settings.cache_clear()
+            file_settings.cache_clear()
     scenarios = sorted((HERE.parent.parent / "test-output" / "paper-scenario").glob(f"live-{name}-{name}/scenario-*/result.json"))
     layers["fixture_completion"] = {"passed": None, "see": "scenario.py --live", "latest": str(scenarios[-1]) if scenarios else None,
                                     **({"assertions": json.loads(scenarios[-1].read_text()).get("assertions")} if scenarios else {})}

@@ -281,11 +281,11 @@ class FakeGitHub:
 @pytest.fixture
 def gh(client, monkeypatch):
     from reprocrowd import pilots
-    from reprocrowd.config import settings
+    from reprocrowd.config import file_settings
 
     cfg = Path(os.environ["REPROCROWD_CONFIG"])
     cfg.write_text(cfg.read_text() + f'\n[github]\napi_url = "{API}"\npilots_repo = "{REPO}"\n')
-    settings.cache_clear()
+    file_settings.cache_clear()
     monkeypatch.setattr(pilots, "time", SimpleNamespace(sleep=lambda s: None))  # forks are ready at once here
     monkeypatch.setattr(pilots, "RECHECK_S", 0)
     pilots._found.clear()
@@ -837,12 +837,12 @@ def test_evidence_disclosures_reach_the_record(client, pkg, gh):
 
 
 def test_records_state_the_archived_licences_not_the_current_setting(client, pkg, gh):
-    from reprocrowd.config import settings
+    from reprocrowd.config import file_settings
     P = f"/v1/packages/{pkg}"
     ready_published(client, pkg)  # archived with the default code licence (MIT)
     cfg = Path(os.environ["REPROCROWD_CONFIG"])
     cfg.write_text(cfg.read_text() + '\n[licensing]\ncode = "CC-BY-4.0"\n')
-    settings.cache_clear()
+    file_settings.cache_clear()
     assert client.post(P + "/pilots:preview", json={}).json()["licenses"]["code"] == "MIT"
     rec = client.post(P + "/pilots", json=body()).json()
     archived = {f["path"]: f for f in json.loads(gh.blob(FORK, rec["tag"], "licenses.json"))["files"]}

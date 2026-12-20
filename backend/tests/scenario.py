@@ -116,12 +116,12 @@ effort = "low"
     providers: dict = {}
     killed: list[str] = []
     metered = False
-    from reprocrowd.config import settings
+    from reprocrowd.config import file_settings, settings
     started_at = datetime.now(timezone.utc)
     started = time.monotonic()
     try:
         os.environ["REPROCROWD_CONFIG"] = str(config.resolve())
-        settings.cache_clear()
+        file_settings.cache_clear()
         from reprocrowd.api.app import app
         # Live provider setup inside try, so a refusal (API-key billing, spend cap) still restores the environment.
         for role, name in (("llm", llm), ("agent", agent)):
@@ -281,7 +281,7 @@ effort = "low"
             os.environ.pop("REPROCROWD_CONFIG", None)
         else:
             os.environ["REPROCROWD_CONFIG"] = old_config
-        settings.cache_clear()
+        file_settings.cache_clear()
     result["duration_ms"] = round((time.monotonic() - started) * 1000)
     stable = json.dumps(result["projection"], indent=2, sort_keys=True)
     result["projection_sha256"] = hashlib.sha256(stable.encode()).hexdigest()

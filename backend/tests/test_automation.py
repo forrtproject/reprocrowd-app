@@ -41,14 +41,14 @@ def client(tmp_path, monkeypatch):
         + agent("python", "python-ok", ', "--tools", "{tools}"') + agent("fail", "fail", ', "--tools", "{tools}"')
         + agent("slow", "slow", ', "--tools", "{tools}"') + agent("noexec", "python-ok"))
     monkeypatch.setenv("REPROCROWD_CONFIG", str(cfg))
-    from reprocrowd.config import settings
+    from reprocrowd.config import file_settings
 
-    settings.cache_clear()
+    file_settings.cache_clear()
     from reprocrowd.api.app import app
 
     with TestClient(app) as c:
         yield c
-    settings.cache_clear()
+    file_settings.cache_clear()
 
 
 def new_package(client, tmp_path, name="pkg", track="recreation", paper=True, data=True) -> str:
