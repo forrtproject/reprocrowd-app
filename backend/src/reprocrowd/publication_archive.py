@@ -11,7 +11,7 @@ from pathlib import Path
 from lxml import html as html_doc
 from pydantic_core import to_json
 
-from . import descriptive, licensing, paper_export, versions, zip_inventory
+from . import descriptive, licensing, paper_export, versions, writer, zip_inventory
 from .errors import ApiError, conflict
 from .files import TEXT_SUFFIXES
 from .package import MANIFEST, Package, dump_json, sha256_file, slug
@@ -117,6 +117,7 @@ def build(pkg: Package, m: Manifest, targets, plan, render, *, patch: RepairPatc
     paper, pdf, pdf_meta = paper_export.publication_pdf(pkg, rows, snippets)
     check = paper_export.VerbatimCheck(pkg)
     exported = m.model_copy(deep=True)
+    exported.reprocrowd.written_by, exported.reprocrowd.front_end = writer.producer(), writer.front_end()  # of the ZIP's own file list
     exported.reprocrowd.archive = None
     exported.reprocrowd.submissions = []
     exported.reprocrowd.deposits = []

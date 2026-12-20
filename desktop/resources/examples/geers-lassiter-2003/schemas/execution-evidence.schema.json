@@ -56,6 +56,38 @@
         "summary": {
           "title": "Summary",
           "type": "string"
+        },
+        "invalid_runs": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "recreation: runs whose outputs/results.json was missing or failed validation; such runs are not compared (status failed)",
+          "title": "Invalid Runs"
+        },
+        "run1_output_errors": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "recreation: outputs/results.json problems of run 1, checked before run 2 replaced its outputs; run 2's are the result's output_errors (or, with no file, results_file false)",
+          "title": "Run1 Output Errors"
         }
       },
       "required": [
@@ -261,8 +293,10 @@
               "enum": [
                 "unmodified_author_code",
                 "technical_adaptation",
-                "code_correction",
-                "translated"
+                "approved_change",
+                "translated",
+                "translated_with_approved_change",
+                "code_correction"
               ],
               "type": "string"
             },
@@ -271,6 +305,7 @@
             }
           ],
           "default": null,
+          "description": "the entrypoint's provenance, ProvenanceClass of the verdict; code_correction: approved_change, as runs recorded it before reprocrowd-verdict/2",
           "title": "Provenance"
         },
         "applied_patch_ids": {
@@ -729,7 +764,26 @@
         }
       ],
       "default": null,
+      "description": "the last code-generation job that succeeded and finished before the latest run started (null: none, or no run)",
       "title": "Codegen"
+    },
+    "code_origin": {
+      "anyOf": [
+        {
+          "enum": [
+            "authors_code",
+            "coding_agent_job",
+            "not_recorded"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "what the record shows about the code the latest run ran, never who wrote each line. authors_code: original code (the authors' scripts, with any disclosed changes); coding_agent_job: a code-generation job (codegen) succeeded before the run, and a person may have edited its code since; not_recorded: no such job (written by hand, outside the app, or before jobs were recorded)",
+      "title": "Code Origin"
     },
     "targets": {
       "items": {

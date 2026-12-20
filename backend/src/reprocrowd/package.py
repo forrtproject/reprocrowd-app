@@ -18,7 +18,7 @@ from typing import Any, Iterator, Literal
 
 from pydantic import BaseModel
 
-from . import versions
+from . import versions, writer
 from .config import settings
 from .errors import ApiError, conflict, not_found
 from .locks import FileLock, file_lock, held_elsewhere, job_slot, package_lock
@@ -107,6 +107,7 @@ class Package:
 
     def save(self, m: Manifest) -> None:
         self._ensure_no_job_elsewhere()
+        m.reprocrowd.written_by, m.reprocrowd.front_end = writer.producer(), writer.front_end()
         data = dump_json(m)
         atomic_write(self.root / MANIFEST, data)
         _saved[str(self.root)] = data

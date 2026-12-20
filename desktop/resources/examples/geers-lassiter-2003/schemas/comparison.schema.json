@@ -57,7 +57,8 @@
             "deviation",
             "missing",
             "figure",
-            "unparsable"
+            "unparsable",
+            "not_produced"
           ],
           "title": "Status",
           "type": "string"
@@ -74,6 +75,19 @@
           "default": null,
           "description": "% deviation of a numeric cell",
           "title": "Deviation"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "not_produced cells: why the code doesn't produce it, from the mapping",
+          "title": "Reason"
         }
       },
       "required": [
@@ -122,7 +136,7 @@
             }
           ],
           "default": null,
-          "description": "decimal exponent of the last printed digit (-2 for 0.17, 2 for 1.2e3)",
+          "description": "decimal exponent the reported value is read at: its last printed digit (-2 for 0.17, 2 for 1.2e3), or 1 for an approximate integer ending in zero (~80)",
           "title": "Quantum"
         },
         "target": {
@@ -205,6 +219,7 @@
             }
           ],
           "default": null,
+          "description": "tables: numeric cells that match",
           "title": "Matched"
         },
         "total": {
@@ -217,7 +232,21 @@
             }
           ],
           "default": null,
+          "description": "tables: numeric cells compared, all missing if the output has no table (cells the code doesn't produce are not counted)",
           "title": "Total"
+        },
+        "not_produced": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "tables: manuscript cells that print a number and that the mapping declares the code doesn't produce; not in total",
+          "title": "Not Produced"
         },
         "note": {
           "anyOf": [
@@ -254,6 +283,8 @@
               "type": "string"
             },
             {
+              "maximum": 10,
+              "minimum": 0,
               "type": "integer"
             }
           ],
@@ -291,6 +322,11 @@
         "policy": {
           "default": "reprocrowd-compare/4",
           "enum": [
+            "reprocrowd-compare/9",
+            "reprocrowd-compare/8",
+            "reprocrowd-compare/7",
+            "reprocrowd-compare/6",
+            "reprocrowd-compare/5",
             "reprocrowd-compare/4",
             "reprocrowd-compare/3",
             "reprocrowd-compare/2"
@@ -328,15 +364,64 @@
       ],
       "title": "Ref",
       "type": "object"
+    },
+    "TableCellCounts": {
+      "additionalProperties": false,
+      "description": "Numeric cells over every table target, next to the per-target counts in ``summary``.",
+      "properties": {
+        "tables": {
+          "description": "table targets with cells to compare, including tables missing from the output",
+          "minimum": 0,
+          "title": "Tables",
+          "type": "integer"
+        },
+        "matched": {
+          "description": "numeric cells that match",
+          "minimum": 0,
+          "title": "Matched",
+          "type": "integer"
+        },
+        "total": {
+          "description": "numeric cells compared; a table missing from the output counts all its numeric cells as missing",
+          "minimum": 0,
+          "title": "Total",
+          "type": "integer"
+        },
+        "not_produced": {
+          "default": 0,
+          "description": "manuscript cells that print a number, declared not produced by the code; not in total",
+          "minimum": 0,
+          "title": "Not Produced",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "tables",
+        "matched",
+        "total"
+      ],
+      "title": "TableCellCounts",
+      "type": "object"
     }
   },
   "additionalProperties": false,
   "description": "GET …/comparison, and comparison.json written with the report.",
   "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
     "policy": {
       "anyOf": [
         {
           "enum": [
+            "reprocrowd-compare/9",
+            "reprocrowd-compare/8",
+            "reprocrowd-compare/7",
+            "reprocrowd-compare/6",
+            "reprocrowd-compare/5",
             "reprocrowd-compare/4",
             "reprocrowd-compare/3",
             "reprocrowd-compare/2"
@@ -388,6 +473,18 @@
       "description": "number of targets per status",
       "title": "Summary",
       "type": "object"
+    },
+    "table_cells": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TableCellCounts"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "numeric table cells over all table targets; null without table targets"
     },
     "rows": {
       "items": {

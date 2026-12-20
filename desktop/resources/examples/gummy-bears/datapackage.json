@@ -1,5 +1,6 @@
 {
   "name": "gummy-bears",
+  "title": "Förster et al.: Gummy bear perceptions (preprint)",
   "resources": [
     {
       "name": "schema-datapackage",
@@ -7,8 +8,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 26899,
-      "hash": "sha256:909cc9460c1b5a971e531b098e409d820341c987834a61b01451c9d97691dbf0",
+      "bytes": 56844,
+      "hash": "sha256:718c7a4b99cb0ff5dcab5c9e1770428ec7d6f3bccf7a0ac7bef26b5e5fee3bc9",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-11-13T12:54:30Z"
@@ -33,8 +34,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 6681,
-      "hash": "sha256:ef16b4730865eda6576ac72d64efb48be56e972ce286c07496197f0453457d0c",
+      "bytes": 7211,
+      "hash": "sha256:1b5ea82d079658d00e21e2daea38e36f693915d72db81255e215459ecd7ee9c5",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-11-13T12:54:30Z"
@@ -46,8 +47,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 10901,
-      "hash": "sha256:f3acf310d9910468ca973159ebb9892d36edfe2ca3b1ca053fa6f0e7f2e795f0",
+      "bytes": 17753,
+      "hash": "sha256:6939b5648f1519f3aadf6b48b1ddbed1df0764b802bfe740adbe3d5b4ccb88ac",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-11-13T12:54:30Z"
@@ -59,8 +60,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 9739,
-      "hash": "sha256:8a78708da780da237dfe66c1cccb0f923251511055dfdfdb7cc46b344fcfdbaf",
+      "bytes": 14728,
+      "hash": "sha256:7b215896af0126da29806630fd7a30719aba37e04c95c13a0a6b797e4c59f137",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-11-13T12:54:30Z"
@@ -72,8 +73,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 2713,
-      "hash": "sha256:3f93632aff55e5f1bf1b986bad8d0ccda15bb61e497f885d17a0497e988c6892",
+      "bytes": 3535,
+      "hash": "sha256:7eded086c07fb0900592863ba5a9abbbb5ae17521a2272b5469b0ee743c3bf73",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-11-13T12:54:30Z"
@@ -85,8 +86,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 1930,
-      "hash": "sha256:5cfe0456915eea59beb38c2b962e5e8c89488b714250062f617f9ee6513b639d",
+      "bytes": 1947,
+      "hash": "sha256:c1ba10a804d8f3c2c72af4c43f76bf290a17059d4a94bae5a55c20cf2ca505ed",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-11-13T12:54:30Z"
@@ -98,8 +99,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 6408,
-      "hash": "sha256:7b7ee3594f626a8cb5212affb786edacfc3ffe6083bdfc5779877a342d5f8b20",
+      "bytes": 19624,
+      "hash": "sha256:a79c7fbc473e74180510685c4ae004aa14ccf956d66e800ec2a3655eb8ee5bfc",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-11-13T12:54:30Z"
@@ -111,8 +112,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 3079,
-      "hash": "sha256:14718afa2fb77d9c02a12964a07781ba3913b4631f1f102671e220731ef13fff",
+      "bytes": 7706,
+      "hash": "sha256:a46f6407e3466fd85be6af23d45712fcaa56c90b8826bf7e6d3b4adec2208107",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-11-13T12:54:30Z"
@@ -124,8 +125,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 1469,
-      "hash": "sha256:2ee0b1953aff2d7ea9282082be42664720194c22afad828780f8e9a3cc61c552",
+      "bytes": 1686,
+      "hash": "sha256:ad426c6250701b6f2dfa4207aaf423713abd73df684abe6a94402d3db513adb3",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-11-13T12:54:30Z"
@@ -137,8 +138,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 2893,
-      "hash": "sha256:f4c966d3814e08f14c97079edc873fb4e904ad902e88083c387efcf9d40f67b3",
+      "bytes": 4715,
+      "hash": "sha256:27afa926d03486dd9238f9eb82eb4ef6d57f3bcd13d767f787167d817cb4f899",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-11-13T12:54:30Z"
@@ -150,8 +151,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 7949,
-      "hash": "sha256:27b86c72e8c9110de9f2e643b83cb25614c1d1c5e86db17dee76f6cd4765bd79",
+      "bytes": 35990,
+      "hash": "sha256:908502b203e63537ed49627654baec0bb3a066a067fe98d3ce8630361c5cbe64",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-11-13T12:54:30Z"
@@ -163,8 +164,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 5764,
-      "hash": "sha256:505d5d631edf49947c8393149d1fb00ef2c6f70b28092105a829f4d30dcfeab8",
+      "bytes": 13039,
+      "hash": "sha256:c7ded9da00fc46e62b5445f40789312361888bb01b2eaec579cceac0b6a7d52a",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-11-13T12:54:30Z"
@@ -243,11 +244,18 @@
     }
   ],
   "reprocrowd": {
-    "version": "1.0",
+    "version": "1.1",
+    "written_by": {
+      "name": "ReproCrowd",
+      "version": "0.1.0"
+    },
     "created_at": "2026-11-13T12:54:30Z",
     "identifiers": {},
+    "interpretation_revision": 0,
+    "descriptive_revision": 0,
     "submissions": [],
-    "deposits": []
-  },
-  "title": "Förster et al.: Gummy bear perceptions (preprint)"
+    "deposits": [],
+    "related": [],
+    "pilots": []
+  }
 }

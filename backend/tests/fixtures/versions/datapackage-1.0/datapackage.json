@@ -1,0 +1,214 @@
+{
+  "name": "datapackage-1.0",
+  "resources": [
+    {
+      "name": "schema-document",
+      "path": "schemas/document.schema.json",
+      "type": "json",
+      "format": "json",
+      "mediatype": "application/schema+json",
+      "bytes": 8416,
+      "hash": "sha256:6f9b3a2f898de93a7f8cc7a97b82e1700317b8f9a4c66346646ddfd4b9eb40b8",
+      "reprocrowd": {
+        "kind": "schema",
+        "added_at": "2026-12-01T12:00:00Z"
+      }
+    },
+    {
+      "name": "schema-targets",
+      "path": "schemas/targets.schema.json",
+      "type": "json",
+      "format": "json",
+      "mediatype": "application/schema+json",
+      "bytes": 17753,
+      "hash": "sha256:6939b5648f1519f3aadf6b48b1ddbed1df0764b802bfe740adbe3d5b4ccb88ac",
+      "reprocrowd": {
+        "kind": "schema",
+        "added_at": "2026-12-01T12:00:00Z"
+      }
+    },
+    {
+      "name": "schema-actions",
+      "path": "schemas/actions.schema.json",
+      "type": "json",
+      "format": "json",
+      "mediatype": "application/schema+json",
+      "bytes": 14728,
+      "hash": "sha256:7b215896af0126da29806630fd7a30719aba37e04c95c13a0a6b797e4c59f137",
+      "reprocrowd": {
+        "kind": "schema",
+        "added_at": "2026-12-01T12:00:00Z"
+      }
+    },
+    {
+      "name": "actions",
+      "path": "actions.json",
+      "type": "json",
+      "format": "json",
+      "mediatype": "application/json",
+      "bytes": 120,
+      "hash": "sha256:04090c2aae70be395fa8da064af226a3e5770ca60da468542781597b0b58b34e",
+      "jsonSchema": "schemas/actions.schema.json",
+      "reprocrowd": {
+        "kind": "curation",
+        "added_at": "2026-12-01T12:00:00Z"
+      }
+    },
+    {
+      "name": "ft-local",
+      "path": "fulltext/paper.md",
+      "type": "file",
+      "format": "md",
+      "mediatype": "text/markdown",
+      "bytes": 89,
+      "hash": "sha256:ae7fee380dd0ea59b37c2ea943166c057ac87df0b31a684be2f345021af414c9",
+      "reprocrowd": {
+        "kind": "fulltext",
+        "added_at": "2026-12-01T12:00:00Z",
+        "flavor": "md",
+        "document_role": "article",
+        "origin": {
+          "type": "local",
+          "path": "paper.md"
+        },
+        "check": {
+          "passed": true,
+          "checked_at": "2026-12-20T01:31:59Z",
+          "notes": [
+            "5 line(s)"
+          ]
+        }
+      }
+    },
+    {
+      "name": "ex-local",
+      "path": "extractions/ex-local.json",
+      "type": "json",
+      "format": "json",
+      "mediatype": "application/json",
+      "bytes": 552,
+      "hash": "sha256:5192675d80f920545bf1f9bb3d77fce146b60b637de299046f1ab2d64c2f0387",
+      "jsonSchema": "schemas/document.schema.json",
+      "reprocrowd": {
+        "kind": "extraction",
+        "added_at": "2026-12-01T12:00:00Z",
+        "method": "parse",
+        "fulltexts": [
+          "ft-local"
+        ]
+      }
+    },
+    {
+      "name": "in-scores.csv",
+      "path": "inputs/scores.csv",
+      "type": "file",
+      "format": "csv",
+      "mediatype": "text/csv",
+      "bytes": 25,
+      "hash": "sha256:737490aa29cd63ecbd36860c24fd47db32c3dfce0c30631261440165b68610a4",
+      "reprocrowd": {
+        "kind": "input",
+        "added_at": "2026-12-01T12:00:00Z",
+        "role": "data",
+        "note": "raw scores",
+        "used": true,
+        "origin": {
+          "type": "local",
+          "path": "scores.csv"
+        }
+      }
+    },
+    {
+      "name": "targets",
+      "path": "targets.json",
+      "type": "json",
+      "format": "json",
+      "mediatype": "application/json",
+      "bytes": 359,
+      "hash": "sha256:7beefb0ffa1248971d028895a3264b7af16925708ae9115b17183554958751b0",
+      "jsonSchema": "schemas/targets.schema.json",
+      "reprocrowd": {
+        "kind": "curation",
+        "added_at": "2026-12-01T12:00:00Z"
+      }
+    }
+  ],
+  "reprocrowd": {
+    "track": "recreation",
+    "version": "1.0",
+    "created_at": "2026-12-01T12:00:00Z",
+    "identifier": {
+      "scheme": "doi",
+      "value": "10.1234/example"
+    },
+    "identifiers": {},
+    "archive": {
+      "path": "archive/x.zip",
+      "bytes": 1,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "created_at": "2026-12-01T12:00:00Z",
+      "manifest_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "files": 1
+    },
+    "interpretation_revision": 0,
+    "descriptive_revision": 0,
+    "submissions": [
+      {
+        "id": "sub-0001",
+        "database": "https://db.example",
+        "upload_id": "u1",
+        "finish_url": "https://db.example/u1",
+        "status_url": "https://db.example/s/u1",
+        "expires": "2026-12-01T12:00:00Z",
+        "status": "submitted",
+        "submitted_at": "2026-12-01T12:00:00Z",
+        "archive_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "note": ""
+      }
+    ],
+    "deposits": [
+      {
+        "id": "zen-0001",
+        "server": "https://zenodo.org",
+        "sandbox": false,
+        "deposition_id": 1,
+        "status": "published",
+        "title": "Reproduction",
+        "doi": "10.5281/zenodo.1",
+        "url": "https://zenodo.org/records/1",
+        "file": "x.zip",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "archive_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "exclude": [],
+        "excluded": [],
+        "creators": [
+          {
+            "name": "Doe, Jo"
+          }
+        ],
+        "note": "",
+        "created_at": "2026-12-01T12:00:00Z",
+        "published_at": "2026-12-01T12:00:00Z"
+      }
+    ],
+    "reproduction_id": "repro-0123456789",
+    "pilots": [
+      {
+        "id": "pil-0001",
+        "repo": "org/pilots",
+        "reproduction_id": "repro-0123456789",
+        "run_key": "0123456789ab",
+        "status": "submitted",
+        "tag": "repro-0123456789-0123456789ab",
+        "files_repo": "",
+        "archive_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "exclude": [],
+        "excluded": [],
+        "assets": [],
+        "synthetic": false,
+        "note": "",
+        "created_at": "2026-12-01T12:00:00Z"
+      }
+    ]
+  }
+}

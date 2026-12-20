@@ -35,8 +35,16 @@ from .schemas.manifest import Manifest
 MANIFEST = "datapackage.json"
 
 Reader = Callable[[Any], BaseModel]
+
+
+def _datapackage_1_0(data: Any) -> Manifest:
+    """1.1 added written_by, front_end and related, which a 1.0 package doesn't have."""
+    key = "reprocrowd" if "reprocrowd" in data else "metareader"
+    return Manifest.model_validate({**data, key: {**data[key], "version": "1.1"}}, context={"stored": True})
+
+
 # schema name → older version → reader that shows a file of that version as the current model, in memory only
-READERS: dict[str, dict[str, Reader]] = {}
+READERS: dict[str, dict[str, Reader]] = {"datapackage": {"1.0": _datapackage_1_0}}
 
 Access = Literal["writable", "read_only", "unsupported", "newer"]
 FileState = Literal["readable", "unsupported", "newer"]
@@ -117,10 +125,11 @@ def _key(v: Any) -> tuple[int, ...] | None:
 
 
 def manifest_meta(data: Any) -> Any:
-    """A manifest's metadata block: ``reprocrowd``, or the legacy ``metareader`` alias."""
+    """A manifest's metadata block: ``reprocrowd``, or the legacy ``metareader`` alias. None: it has neither, so it is damaged
+    rather than old."""
     if not isinstance(data, dict):
         return None
-    return data["reprocrowd"] if "reprocrowd" in data else data.get("metareader", {})
+    return data["reprocrowd"] if "reprocrowd" in data else data.get("metareader")
 
 
 def _stored(name: str, data: Any) -> tuple[str | None, bool] | None:

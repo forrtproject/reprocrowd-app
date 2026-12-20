@@ -18,7 +18,7 @@ from dataclasses import asdict
 from pathlib import Path as FsPath
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Body, Depends, FastAPI, Path, Query, Request, Response, Security
+from fastapi import APIRouter, Body, Depends, FastAPI, Header, Path, Query, Request, Response, Security
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -31,7 +31,7 @@ from ..schemas.attempts import Attempt
 from ..schemas.evidence import ExecutionEvidence
 from ..schemas.exports import ResultsSchema
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, ProvisionalVerdict, RepairPatch, RepairsFile
-from .. import attempts, attestations, automation, evidence, extractor, lint, providers, sandbox, usage, verdict, versions
+from .. import attempts, attestations, automation, evidence, extractor, lint, providers, sandbox, usage, verdict, versions, writer
 from .. import __version__, acquire, papers, converters, openalex, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
 from ..config import resolve_effort, resolve_model, settings
 from ..activity import activity as package_activity
@@ -324,7 +324,12 @@ def get_problem(code: str):
     return pt
 
 
-api = APIRouter(prefix="/v1", dependencies=[Security(auth)], responses=errors("unauthorized", "request_invalid"))
+async def front_end(reprocrowd_front_end: Annotated[str | None, Header(alias=writer.HEADER, description="The program making the request, as `name` or "
+                    "`name/version`. A package records it as the front end of its last write.")] = None) -> None:
+    writer.set_front_end(reprocrowd_front_end)  # async: what a dependency run in a thread sets wouldn't reach the endpoint
+
+
+api = APIRouter(prefix="/v1", dependencies=[Security(auth), Depends(front_end)], responses=errors("unauthorized", "request_invalid"))
 
 
 @api.get("/llm-profiles", tags=["service"], response_model=list[M.LlmProfileView], summary="Configured LLM profiles")

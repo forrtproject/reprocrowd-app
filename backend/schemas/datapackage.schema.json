@@ -1030,10 +1030,34 @@
           "title": "Track"
         },
         "version": {
-          "const": "1.0",
-          "default": "1.0",
+          "const": "1.1",
+          "default": "1.1",
           "title": "Version",
           "type": "string"
+        },
+        "written_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Producer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the backend that last wrote this file; null: not recorded (a package from before 1.1, shown read-only)"
+        },
+        "front_end": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Program"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the program that asked the backend for the last write, if it named itself"
         },
         "created_at": {
           "format": "date-time",
@@ -1111,6 +1135,14 @@
             "$ref": "#/$defs/ZenodoDeposit"
           },
           "title": "Deposits",
+          "type": "array"
+        },
+        "related": {
+          "description": "other reproductions this one refers to",
+          "items": {
+            "$ref": "#/$defs/RelatedPackage"
+          },
+          "title": "Related",
           "type": "array"
         },
         "reproduction_id": {
@@ -1357,6 +1389,156 @@
         "sha256"
       ],
       "title": "PilotAsset",
+      "type": "object"
+    },
+    "Producer": {
+      "additionalProperties": false,
+      "description": "The tool that wrote a file, apart from the file's own schema_version.",
+      "properties": {
+        "name": {
+          "const": "ReproCrowd",
+          "default": "ReproCrowd",
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "title": "Producer",
+      "type": "object"
+    },
+    "Program": {
+      "additionalProperties": false,
+      "description": "A program that uses the backend: the desktop app, rc, a script.",
+      "properties": {
+        "name": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "Program",
+      "type": "object"
+    },
+    "RelatedPackage": {
+      "additionalProperties": false,
+      "description": "Another reproduction this one refers to: by its DOI once published, else by its folder's name and content.",
+      "oneOf": [
+        {
+          "properties": {
+            "doi": {
+              "type": "string"
+            },
+            "path": {
+              "type": "null"
+            },
+            "manifest_sha256": {
+              "type": "null"
+            }
+          },
+          "required": [
+            "doi"
+          ]
+        },
+        {
+          "properties": {
+            "doi": {
+              "type": "null"
+            },
+            "path": {
+              "type": "string"
+            },
+            "manifest_sha256": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path",
+            "manifest_sha256"
+          ]
+        }
+      ],
+      "properties": {
+        "relation": {
+          "const": "earlier_reproduction",
+          "default": "earlier_reproduction",
+          "description": "an earlier reproduction of the same paper, after which this one was started anew; nothing was carried over from it",
+          "title": "Relation",
+          "type": "string"
+        },
+        "doi": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "of its published Zenodo record",
+          "title": "Doi"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "pattern": "^[^/\\\\]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "name of its folder when this reproduction was started. Only the name: a full path would publish the user's folder layout with the package",
+          "not": {
+            "enum": [
+              ".",
+              ".."
+            ]
+          },
+          "title": "Path"
+        },
+        "manifest_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "hash of its datapackage.json at that time, which holds the hash of every file it lists",
+          "title": "Manifest Sha256"
+        }
+      },
+      "title": "RelatedPackage",
       "type": "object"
     },
     "Resource": {

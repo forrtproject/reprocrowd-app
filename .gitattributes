@@ -3,3 +3,4 @@ desktop/resources/examples/** -text
 backend/docs/openapi.json linguist-generated=true
 backend/docs/schemas.md linguist-generated=true
 backend/schemas/*.schema.json linguist-generated=true
+backend/tests/fixtures/versions/** -text

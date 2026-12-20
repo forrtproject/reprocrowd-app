@@ -214,7 +214,7 @@
     },
     "Producer": {
       "additionalProperties": false,
-      "description": "The tool that wrote a frozen file, apart from the file's own schema_version.",
+      "description": "The tool that wrote a file, apart from the file's own schema_version.",
       "properties": {
         "name": {
           "const": "ReproCrowd",

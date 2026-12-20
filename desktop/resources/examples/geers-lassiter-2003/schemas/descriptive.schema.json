@@ -145,8 +145,12 @@
       "description": "Inputs and quote-redistribution policy this check was generated from; any drift makes descriptive.json stale.",
       "properties": {
         "policy": {
-          "const": "reprocrowd-descriptive/1",
           "default": "reprocrowd-descriptive/1",
+          "enum": [
+            "reprocrowd-descriptive/3",
+            "reprocrowd-descriptive/2",
+            "reprocrowd-descriptive/1"
+          ],
           "title": "Policy",
           "type": "string"
         },
@@ -190,6 +194,37 @@
       "title": "DescriptiveBasis",
       "type": "object"
     },
+    "DescriptiveBudgets": {
+      "additionalProperties": false,
+      "description": "Character budgets the prompt was built with (service config [descriptive], or the request's override).",
+      "properties": {
+        "paper": {
+          "description": "characters of paper text",
+          "minimum": 1,
+          "title": "Paper",
+          "type": "integer"
+        },
+        "code": {
+          "description": "characters of numbered author scripts in total",
+          "minimum": 1,
+          "title": "Code",
+          "type": "integer"
+        },
+        "script": {
+          "description": "characters of one numbered author script",
+          "minimum": 1,
+          "title": "Script",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "paper",
+        "code",
+        "script"
+      ],
+      "title": "DescriptiveBudgets",
+      "type": "object"
+    },
     "DescriptiveCoverage": {
       "additionalProperties": false,
       "description": "Which paper sources and author scripts were actually inspected vs omitted due to size or budget limits.",
@@ -223,6 +258,18 @@
           "description": "true only when paper_complete is true and no author scripts were omitted",
           "title": "Complete",
           "type": "boolean"
+        },
+        "budgets": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DescriptiveBudgets"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "character budgets used; null: written before they were recorded, with paper 120,000, code 200,000, per script 80,000"
         }
       },
       "required": [
@@ -246,12 +293,38 @@
           "type": "string"
         },
         "model": {
+          "description": "requested model, passed to the CLI; runs without one are refused, so it is empty only in records made before that",
           "title": "Model",
           "type": "string"
+        },
+        "model_used": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "primary model identified from the CLI's modelUsage, if known",
+          "title": "Model Used"
         },
         "effort": {
           "title": "Effort",
           "type": "string"
+        },
+        "vetting": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelVetting"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the model checked against the vetted-model list when the record was made; absent in records made before the list"
         },
         "template": {
           "enum": [
@@ -438,6 +511,82 @@
       "title": "InspectedScript",
       "type": "object"
     },
+    "ModelVetting": {
+      "additionalProperties": false,
+      "description": "Whether the model behind a record was on the project's vetted-model list, and which list version decided it. The\nreported model is the one checked when the CLI output identifies one; otherwise the requested model is.",
+      "properties": {
+        "list_version": {
+          "description": "version of the vetted-model list checked against (docs/contracts.md lists every version)",
+          "title": "List Version",
+          "type": "string"
+        },
+        "requested": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the model passed to the CLI",
+          "title": "Requested"
+        },
+        "reported": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the model identified from the CLI output: named by Claude's stream-json and Antigravity's init event, inferred from Claude's modelUsage. None when the output does not identify it (Codex, OpenCode, ambiguous modelUsage)",
+          "title": "Reported"
+        },
+        "mismatch": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "whether the reported model differs from the requested one. Case, a bracketed CLI option, a provider prefix, a dated snapshot suffix and a Claude tier alias ('opus' reported as 'claude-opus-5-5') are no difference; None unless both are known",
+          "title": "Mismatch"
+        },
+        "vetted": {
+          "description": "whether the checked model matched an entry of that list version",
+          "title": "Vetted",
+          "type": "boolean"
+        },
+        "entry": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the list entry it matched, exactly when vetted",
+          "title": "Entry"
+        }
+      },
+      "required": [
+        "list_version",
+        "vetted"
+      ],
+      "title": "ModelVetting",
+      "type": "object"
+    },
     "OmittedScript": {
       "additionalProperties": false,
       "properties": {
@@ -486,10 +635,19 @@
           "title": "Passage"
         },
         "quote": {
-          "maxLength": 500,
-          "minLength": 1,
-          "title": "Quote",
-          "type": "string"
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the paper's words; null in the shareable ZIP's copy, which doesn't redistribute the paper's text (extraction and passage still locate it)",
+          "title": "Quote"
         },
         "verbatim": {
           "description": "true if every part of quote matched the cited passage word for word (ignoring case, spacing, quote/dash style)",
@@ -498,7 +656,6 @@
         }
       },
       "required": [
-        "quote",
         "verbatim"
       ],
       "title": "PaperQuote",
@@ -590,6 +747,16 @@
   },
   "additionalProperties": false,
   "description": "descriptive.json: opt-in Track A descriptive reproducibility check (paper narrative vs authors' scripts).",
+  "if": {
+    "properties": {
+      "policy": {
+        "const": "reprocrowd-descriptive/3"
+      }
+    },
+    "required": [
+      "policy"
+    ]
+  },
   "properties": {
     "schema_version": {
       "const": "1.0",
@@ -598,8 +765,12 @@
       "type": "string"
     },
     "policy": {
-      "const": "reprocrowd-descriptive/1",
       "default": "reprocrowd-descriptive/1",
+      "enum": [
+        "reprocrowd-descriptive/3",
+        "reprocrowd-descriptive/2",
+        "reprocrowd-descriptive/1"
+      ],
       "title": "Policy",
       "type": "string"
     },
@@ -664,5 +835,94 @@
     "summary",
     "counts"
   ],
+  "then": {
+    "properties": {
+      "reported_analyses": {
+        "items": {
+          "else": {
+            "properties": {
+              "dimensions": {
+                "items": {
+                  "allOf": [
+                    {
+                      "if": {
+                        "properties": {
+                          "status": {
+                            "enum": [
+                              "differs",
+                              "unclear"
+                            ]
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "paper_evidence": {
+                            "minItems": 1
+                          },
+                          "code_evidence": {
+                            "minItems": 1
+                          }
+                        },
+                        "required": [
+                          "paper_evidence",
+                          "code_evidence"
+                        ]
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "status": {
+                            "const": "unclear"
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "note": {
+                            "pattern": "\\S",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "note"
+                        ]
+                      }
+                    }
+                  ]
+                },
+                "minItems": 1
+              },
+              "code_evidence": {
+                "minItems": 1
+              }
+            },
+            "required": [
+              "dimensions",
+              "code_evidence"
+            ]
+          },
+          "if": {
+            "properties": {
+              "status": {
+                "const": "not_found_in_code"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "dimensions": {
+                "maxItems": 0
+              },
+              "code_evidence": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      }
+    }
+  },
   "type": "object"
 }

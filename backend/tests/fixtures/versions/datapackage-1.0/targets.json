@@ -1,0 +1,20 @@
+{
+  "schema_version": "1.0",
+  "kind": "targets",
+  "manual": [
+    {
+      "refs": [],
+      "unreferenced": true,
+      "note": "Results",
+      "type": "number",
+      "printed": "3.00",
+      "description": "Mean improvement",
+      "expected": 3.0,
+      "decimals": 2,
+      "id": "T001"
+    }
+  ],
+  "llm_runs": [],
+  "last_item": 1,
+  "last_run": 0
+}

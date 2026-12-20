@@ -112,7 +112,7 @@ def test_origins_must_match_the_items_they_describe(client, pkg):
 
 
 def test_refreezing_the_same_targets_keeps_the_file_and_the_version_that_froze_them(client, tmp_path, monkeypatch):
-    from reprocrowd import curation
+    from reprocrowd import writer
     from reprocrowd.package import Registry
 
     pkg = Registry().create(tmp_path / "original", None, track="original_code")
@@ -120,7 +120,7 @@ def test_refreezing_the_same_targets_keeps_the_file_and_the_version_that_froze_t
     assert client.post(url + "/targets", json={"type": "number", "description": "m", "expected": "1.23", "unreferenced": True, "note": "n"}).status_code == 201
     assert client.post(url + "/targets:freeze").status_code == 200
     before = pkg.path("results_schema.json").read_bytes()
-    monkeypatch.setattr(curation, "__version__", "9.9.9")
+    monkeypatch.setattr(writer, "__version__", "9.9.9")
     assert client.post(url + "/targets:freeze").status_code == 200
     assert pkg.path("results_schema.json").read_bytes() == before
     assert json.loads(before)["origins"] == [{"id": "T001", "source": "manual"}]
@@ -149,12 +149,12 @@ def test_an_edit_put_back_by_hand_is_no_edit(client, pkg):
 
 
 def test_running_the_script_step_again_keeps_unchanged_frozen_files(client, pkg, monkeypatch):
-    from reprocrowd import curation
+    from reprocrowd import writer
 
     root, ids = curated_package(client, pkg)
     P = f"/v1/packages/{pkg}"
     before = {f: (root / f).read_bytes() for f in ("results_schema.json", "analysis_plan.json")}
-    monkeypatch.setattr(curation, "__version__", "9.9.9")  # a later version, with the same targets and steps
+    monkeypatch.setattr(writer, "__version__", "9.9.9")  # a later version, with the same targets and steps
     assert client.put(P + "/script", json={"template": "python", "on_modified": "overwrite"}).status_code in (200, 201)
     assert {f: (root / f).read_bytes() for f in before} == before
     assert client.patch(f"{P}/targets/{ids['manual']}", json={"description": "changed by hand"}).status_code == 200
@@ -164,12 +164,12 @@ def test_running_the_script_step_again_keeps_unchanged_frozen_files(client, pkg,
 
 
 def test_a_changed_reason_keeps_the_version_and_origins_that_froze_the_targets(client, pkg, monkeypatch):
-    from reprocrowd import curation
+    from reprocrowd import writer
 
     root, ids = curated_package(client, pkg)
     P = f"/v1/packages/{pkg}"
     before = json.loads((root / "results_schema.json").read_text())
-    monkeypatch.setattr(curation, "__version__", "9.9.9")
+    monkeypatch.setattr(writer, "__version__", "9.9.9")
     assert client.patch(f"{P}/targets/{ids['second'][0]}", json={"disabled": True, "disabled_reason": "a new reason"}).status_code == 200
     assert client.put(P + "/script", json={"template": "python", "on_modified": "overwrite"}).status_code in (200, 201)
     after = json.loads((root / "results_schema.json").read_text())
