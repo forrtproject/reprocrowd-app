@@ -75,7 +75,7 @@ Install checkout dependencies once with `npm ci` (in `desktop/`) and `uv sync --
 
 ### Standard offline checks
 
-Run `npm run typecheck` locally before opening a PR. The Linux job in `.github/workflows/test.yml` runs these checks after dependency installation.
+Run `npm run typecheck` locally before opening a PR. `.github/workflows/test.yml` runs these checks for the modules a pull request touches: `desktop` for changes in `desktop/` or `backend/`, `backend` (and the Windows process checks) for `backend/`, `docs/` or the example packages; pushes to `main` and changes in `.github/` or `.gitattributes` run everything. `ci-pass` sums them up: merge when it passes. When a test starts reading another module's files, add them to that job's filter.
 
 ```sh
 npm run test:contracts
