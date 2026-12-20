@@ -152,7 +152,7 @@ The backend reads each stored file's version before it validates the file (`vers
 - **unsupported**: some file is at an older version without a reader, or its version can't be read. Every request is refused with one problem (409 `package_version_unsupported`) naming the files, their version and the versions this backend reads. The pre-#36 shape of `targets.json` and `actions.json` says `1.0` like the current one; it is recognised by a `quote` field in an item (not in rejected items, which are the model's raw output) and has no reader (#266).
 - **newer**: some file is newer than this backend. Every request is refused (409 `package_version_newer`), saying to update ReproCrowd.
 
-Only the package summary (`GET …/packages/{pkg}`, and the list), `GET …/manifest`, `GET …/validation` (whose stage `version` gives the same message) and unregistering answer whatever the version. `paper.json` gets the same problems from `GET /papers`. `jobs/automation.json` is state, never a reason to refuse. The desktop app opens no other endpoint for such a package and fetches no text or metadata into it: it says what the message says, with the folder one click away, and the library marks the package.
+Only the package summary (`GET …/packages/{pkg}`, and the list), `GET …/manifest`, `GET …/validation` (whose stage `version` gives the same message) and unregistering answer whatever the version. `paper.json` gets the same problems from `GET /papers`. `jobs/automation.json` is state, never a reason to refuse. When opening such a package, the desktop app opens no workflow endpoint and fetches no text or metadata into it: it says what the message says, with the folder one click away, and the library marks the package.
 
 ## Shareable archives
 

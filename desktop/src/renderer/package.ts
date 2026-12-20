@@ -103,7 +103,7 @@ $("#settings-btn").before(llmButton("", () => void saveAndReload()).button);
 $("#settings-btn").addEventListener("click", () => settingsDialog((reconnect) => {
   if (reconnect) return void saveAndReload();
   status("Settings saved");
-  if (summary?.track === "original_code") void wizard.render();
+  if (summary?.track === "original_code" && (!summary.version || summary.version.access === "writable")) void wizard.render();
 }));
 // A saved backend configuration may define other profiles, from any Settings link (header, report step, banner).
 window.addEventListener(BACKEND_CONFIG_SAVED, () => void saveAndReload());
@@ -158,7 +158,7 @@ function versionCard(v: PackageVersion) {
   el.innerHTML = `<div class="offline-card"><h2>${esc(title)}</h2><p>${esc(v.message)}</p><p class="hint">${esc(hint)}</p>
     <div class="actions"><button class="primary" id="back-lib">← Library</button><button id="show-folder">Show folder</button></div></div>`;
   $("#back-lib").addEventListener("click", () => $("#library-btn").click());
-  $("#show-folder").addEventListener("click", () => void host.reveal().catch((e) => status(summarise(e), "error")));
+  $("#show-folder").addEventListener("click", () => void host.reveal().catch((e) => reportProblem("Showing the folder", e)));
 }
 
 // ---------- losing the backend while working ----------
@@ -200,7 +200,7 @@ export async function start(id: string) {
     const track = $("#package-track");
     track.innerHTML = trackBadge(summary.track);
     track.hidden = false;
-    if (summary.version.access !== "writable") {
+    if (summary.version && summary.version.access !== "writable") {
       restoring = false;
       return versionCard(summary.version);
     }

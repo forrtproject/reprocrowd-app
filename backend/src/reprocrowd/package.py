@@ -222,7 +222,8 @@ class Package:
 
     def _raw_summary(self, v: Any) -> dict[str, Any]:
         raw = self.read_json(MANIFEST)
-        meta = raw.get("reprocrowd") if isinstance(raw.get("reprocrowd"), dict) else {}
+        meta = versions.manifest_meta(raw)
+        meta = meta if isinstance(meta, dict) else {}
         title, track = raw.get("title"), meta.get("track")
         return {"id": self.id, "path": str(self.root), "title": title if isinstance(title, str) else None, "identifier": None,
                 "identifiers": {}, "metadata_fetched_at": None, "resources": {},
@@ -290,13 +291,15 @@ class Registry:
             existing = next((pid for pid, p in data.items() if Path(p) == root), None)
             if existing:
                 raise conflict("package_exists", f"{root} is already registered as {existing!r}", {"id": existing})
-            if (root / MANIFEST).exists():
+            if (root / MANIFEST).exists() or (root / MANIFEST).is_symlink():
                 if not adopt:
                     raise conflict("package_exists", f"{root} already contains a package; pass adopt to register it")
+                if versions.regular_stat(root, root / MANIFEST) is None:
+                    raise ApiError(400, "not_a_file", f"{root / MANIFEST} is not a regular file inside the package")
                 v = versions.check(root)
                 dp = next((f for f in v.files if f.schema_name == "datapackage"), None)
                 if dp is not None and dp.state in ("newer", "unsupported"):  # registered all the same, so the app can say what to do
-                    raw = Package("-", root).read_json(MANIFEST).get("reprocrowd")
+                    raw = versions.manifest_meta(Package("-", root).read_json(MANIFEST))
                     stored = raw.get("track") if isinstance(raw, dict) else None
                 elif dp is not None:
                     stored = versions.read("datapackage", Package("-", root).read_json(MANIFEST)).reprocrowd.track

@@ -115,10 +115,17 @@ def _key(v: Any) -> tuple[int, ...] | None:
     return tuple(parts)
 
 
+def manifest_meta(data: Any) -> Any:
+    """A manifest's metadata block: ``reprocrowd``, or the legacy ``metareader`` alias."""
+    if not isinstance(data, dict):
+        return None
+    return data["reprocrowd"] if "reprocrowd" in data else data.get("metareader", {})
+
+
 def _stored(name: str, data: Any) -> tuple[str | None, bool] | None:
     """(the version a file says it is at, whether the field was there); None for a file that isn't a JSON object at all, which is
     damaged rather than at some version (validation says so)."""
-    holder = data.get("reprocrowd", {}) if name == "datapackage" and isinstance(data, dict) else data
+    holder = manifest_meta(data) if name == "datapackage" else data
     if not isinstance(holder, dict):
         return None
     key = "version" if name == "datapackage" else "schema_version"
@@ -133,9 +140,12 @@ def pre_sentence_ids(data: Any) -> bool:
     only. Rejected items are left out: they are the model's raw output, which may carry any key."""
     if not isinstance(data, dict):
         return False
-    items = list(data.get("manual") or [])
-    for run in data.get("llm_runs") or []:
-        for entry in (run.get("entries") or []) if isinstance(run, dict) else []:
+    manual = data.get("manual")
+    items = list(manual) if isinstance(manual, list) else []
+    runs = data.get("llm_runs")
+    for run in runs if isinstance(runs, list) else []:
+        entries = run.get("entries") if isinstance(run, dict) else None
+        for entry in entries if isinstance(entries, list) else []:
             if isinstance(entry, dict):
                 items += [entry.get("base"), entry.get("edit")]
     return any(isinstance(i, dict) and "quote" in i for i in items)
@@ -181,7 +191,7 @@ _cache: dict[tuple[str, str, tuple[str, ...]], tuple[tuple[int, int, int, int], 
 _cache_lock = threading.Lock()
 
 
-def _regular_stat(root_resolved: Path, path: Path) -> os.stat_result | None:
+def regular_stat(root_resolved: Path, path: Path) -> os.stat_result | None:
     """lstat of a regular file contained in root_resolved; None for symlinks, FIFOs, dirs, escapes, or missing files."""
     try:
         st = path.lstat()
@@ -201,7 +211,7 @@ def _check_file(name: str, root: Path, rel: str, root_resolved: Path | None = No
     """Missing, non-regular, escaping, or unparseable files are left to validation, which says what is wrong with them."""
     root_resolved = root_resolved or root.resolve()
     p = root / rel
-    st = _regular_stat(root_resolved, p)
+    st = regular_stat(root_resolved, p)
     if st is None:
         return None
     stamp = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
@@ -247,7 +257,7 @@ def check(root: Path) -> PackageVersion:
     """The versions of a package's stored files. A missing or unreadable datapackage.json is left to whoever loads it."""
     root_resolved = root.resolve()
     manifest_path = root / MANIFEST
-    if _regular_stat(root_resolved, manifest_path) is None:
+    if regular_stat(root_resolved, manifest_path) is None:
         return PackageVersion(access="writable")
     try:
         manifest = json.loads(manifest_path.read_bytes())
@@ -259,7 +269,7 @@ def check(root: Path) -> PackageVersion:
     states = {f.state for f in files}
     access: Access = ("newer" if "newer" in states else "unsupported" if "unsupported" in states
                       else "read_only" if "readable" in states else "writable")
-    meta = manifest.get("reprocrowd") if isinstance(manifest, dict) else None
+    meta = manifest_meta(manifest)
     by = meta.get("written_by") if isinstance(meta, dict) else None
     try:
         producer = Producer.model_validate(by) if by is not None else None
@@ -272,7 +282,7 @@ def check(root: Path) -> PackageVersion:
 
 PROBLEMS = {
     "read_only": ("package_read_only", "The package is at an older version and opens read-only; start a new reproduction to change it"),
-    "unsupported": ("package_version_unsupported", "The package is at an older version this backend can't read"),
+    "unsupported": ("package_version_unsupported", "The package's format version is unsupported or can't be read by this backend"),
     "newer": ("package_version_newer", "The package is at a version newer than this backend; update ReproCrowd"),
 }
 
@@ -298,7 +308,7 @@ def ensure_writable(root: Path) -> None:
 
 def ensure_paper_readable(path: Path) -> None:
     """paper.json at a version this backend can't read gets the same problem as a package; any other fault is the caller's."""
-    if _regular_stat(path.parent.resolve(), path) is None:
+    if regular_stat(path.parent.resolve(), path) is None:
         return
     try:
         data = json.loads(path.read_bytes())

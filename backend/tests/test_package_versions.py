@@ -264,3 +264,48 @@ def test_read_only_package_refuses_edit_and_skips_get_refreshes(client, pkg, rea
     r_sub = client.get(f"/v1/packages/{pkg}/submissions/sub-0001")
     assert r_sub.status_code == 200 and r_sub.json()["status"] == "pending"
     assert _snapshot(root) == before
+
+
+def test_legacy_metareader_manifest_alias_is_version_checked(client, pkg):
+    assert versions.file_version("datapackage", "datapackage.json", {"metareader": {"version": "0.5"}}).state == "unsupported"
+    assert versions.file_version("datapackage", "datapackage.json", {"metareader": {"version": "2.0"}}).state == "newer"
+
+    root = _root(client, pkg)
+
+    def to_legacy(m):
+        meta = m.pop("reprocrowd")
+        meta["version"] = "2.0"
+        m["metareader"] = meta
+
+    _set(root / "datapackage.json", to_legacy)
+    summary = client.get(f"/v1/packages/{pkg}").json()
+    assert summary["version"]["access"] == "newer" and summary["track"] == "recreation"
+    for r in _poke(client, pkg):
+        assert r.status_code == 409 and r.json()["code"] == "package_version_newer", r.text
+
+
+def test_malformed_targets_does_not_crash_version_check(client, pkg):
+    root = _root(client, pkg)
+    (root / "targets.json").write_text(json.dumps({"schema_version": "1.0", "manual": 5, "llm_runs": "bad"}))
+    assert versions.check(root).access == "writable"
+    assert client.get("/v1/packages").status_code == 200
+    r = client.get(f"/v1/packages/{pkg}/validation")
+    assert r.status_code == 200 and not r.json()["valid"]
+
+
+def test_adopting_symlink_or_fifo_manifest_is_refused(client, tmp_path):
+    target = tmp_path / "real.json"
+    target.write_text(json.dumps({"name": "x", "reprocrowd": {"version": "1.0", "created_at": "2026-01-01T00:00:00Z"}}))
+
+    sym_dir = tmp_path / "sym"
+    sym_dir.mkdir()
+    os.symlink(target, sym_dir / "datapackage.json")
+    r = client.post("/v1/packages", json={"path": str(sym_dir), "adopt": True})
+    assert r.status_code == 400 and r.json()["code"] == "not_a_file", r.text
+
+    if hasattr(os, "mkfifo"):
+        fifo_dir = tmp_path / "fifo"
+        fifo_dir.mkdir()
+        os.mkfifo(fifo_dir / "datapackage.json")
+        r = client.post("/v1/packages", json={"path": str(fifo_dir), "adopt": True})
+        assert r.status_code == 400 and r.json()["code"] == "not_a_file", r.text

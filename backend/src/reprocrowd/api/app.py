@@ -1666,7 +1666,8 @@ def github_pilot_check(body: M.GithubAuth = Body(default_factory=M.GithubAuth)):
 
 
 @api.get("/packages/{pkg}/pilots", tags=["pilots"], response_model=list[GithubPilot], summary="GitHub pilot submissions of this package",
-         description="A `submitted` run is marked `published` here once the pilots repository has copied it (a public read of its release).")
+         description="A `submitted` run is marked `published` here once the pilots repository has copied it (a public read of its release). "
+                     "Read-only packages keep their records as they are without refreshing.")
 def list_pilots(pkg: Pkg, page: Paged):
     return page(pilots.refresh(pkg))
 

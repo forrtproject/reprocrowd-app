@@ -32,7 +32,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "folder_not_empty": (409, "The folder exists and is not empty"),
     "package_missing": (410, "The registered package folder no longer exists"),
     "package_read_only": (409, "The package is at an older version and opens read-only; start a new reproduction to change it"),
-    "package_version_unsupported": (409, "The package is at an older version this backend can't read"),
+    "package_version_unsupported": (409, "The package's format version is unsupported or can't be read by this backend"),
     "package_version_newer": (409, "The package is at a version newer than this backend; update ReproCrowd"),
     "paper_exists": (409, "The folder is already a paper folder (paper.json)"),
     "paper_invalid": (409, "The folder's paper.json can't be read"),

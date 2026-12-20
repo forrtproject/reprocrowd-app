@@ -94,7 +94,7 @@ def validate_package(pkg: Package, *, code_checks: lint.CodeCheckReport | None =
         err("frictionless", f"{e.type}: {e.note}")
 
     # 3 + 4. JSON resources against their schema and model
-    name_of = {schema_path(n): n for n, e in SCHEMAS.items() if e.kind == "package"}
+    name_of = {schema_path(n): n for n in SCHEMAS}
     for r in m.resources:
         if not r.jsonSchema:
             continue

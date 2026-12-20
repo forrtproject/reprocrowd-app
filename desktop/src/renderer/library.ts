@@ -346,7 +346,7 @@ async function render() {
   const wrap = $("#lib-cards", body);
   // Deposits are fetched once per list load; sorting/filtering only redraws the cards.
   const deposits = new Map<string, ZenodoDeposit[]>();
-  for (const p of all.filter((x) => !x.missing && (x.version?.access === "writable" || x.version?.access === "read_only")))
+  for (const p of all.filter((x) => !x.missing && (!x.version || x.version.access === "writable" || x.version.access === "read_only")))
     host
       .packageDeposits(p.id)
       .then((ds) => {

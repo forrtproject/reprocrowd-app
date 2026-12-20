@@ -664,7 +664,8 @@ def _comment(gh: GitHub, plan: Plan, rec: GithubPilot, pkg: Package) -> None:
 
 def refresh(pkg: Package, recs: list[GithubPilot] | None = None) -> list[GithubPilot]:
     """Mark submitted runs ``published`` once the pilots repository's Action has copied them, or record its refusal
-    (public reads, no token)."""
+    (public reads, no token). Non-writable (read-only) packages keep their recorded runs as they are, with no GitHub reads
+    or writes."""
     recs = pkg.load().reprocrowd.pilots if recs is None else recs
     if versions.check(pkg.root).access != "writable":
         return recs
