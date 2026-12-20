@@ -1,8 +1,8 @@
 """Targets and actions: manual items, LLM runs, and non-destructive edits (see schemas/curation.py).
 
-Both kinds share all logic; a ``Spec`` says what differs (models, id prefix, prompt). Semantic checks that no
-schema can express (references resolve, inputs exist, produced targets exist, no dependency cycles) are in
-``Context`` and are also used by validation.py.
+Both kinds share all logic; a ``Spec`` says what differs (models, id prefix), and a recipe how a model is asked (recipes/).
+Semantic checks that no schema can express (references resolve, inputs exist, produced targets exist, no dependency cycles)
+are in ``Context`` and are also used by validation.py.
 """
 from __future__ import annotations
 
@@ -16,13 +16,12 @@ from typing import Any, Literal, Sequence
 
 from pydantic import BaseModel, ValidationError
 
-from . import llm, providers, recreation
+from . import llm, providers, recipes, recreation
 from .numbers import parse_printed
 from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
 from .extractions import Passages, Scope, check_scope, listing_with_ids
 from .extractions import get as get_extraction
 from .package import Package
-from .schemas import json_schema
 from .schemas.common import now
 from .schemas.manifest import Resource
 from .schemas.curation import (
@@ -54,14 +53,13 @@ class Spec:
     item: type[BaseModel]
     fields: type[BaseModel]
     llm_item: type[BaseModel]
-    output_key: str  # list key in the LLM output
     prefix: str
     width: int
 
 
 CURATIONS: dict[str, Spec] = {
-    "targets": Spec("targets", TargetsFile, Target, TargetFields, TargetLlmItem, "targets", "T", 3),
-    "actions": Spec("actions", ActionsFile, Action, ActionFields, ActionLlmItem, "actions", "A", 2),
+    "targets": Spec("targets", TargetsFile, Target, TargetFields, TargetLlmItem, "T", 3),
+    "actions": Spec("actions", ActionsFile, Action, ActionFields, ActionLlmItem, "A", 2),
 }
 
 
@@ -377,8 +375,9 @@ class Curation:
             self._drop_figures(ids)
 
     @property
-    def output_schema(self) -> str:
-        return f"{self.spec.kind[:-1]}-llm-output"
+    def recipe(self) -> recipes.Recipe:
+        """How a model is asked for these items, and how its answer is read."""
+        return recipes.default(self.spec.kind)
 
     def render_prompt(self, extraction: str, scope: Scope, *, instructions: str, prompt: str | None) -> str:
         """The full prompt of a run; nothing is written."""
@@ -393,27 +392,28 @@ class Curation:
         document, supplied = listing_with_ids(doc, scope)
         values = {
             "document": document,
-            "schema": json.dumps(json_schema(self.output_schema), indent=1),
+            "schema": self.recipe.schema_text,
             "instructions": f"\nAdditional instructions:\n{instructions.strip()}\n" if instructions.strip() else "",
         }
         if self.spec.kind == "actions":
             values |= {"inputs": self._inputs_listing(), "targets": self._targets_listing()}
         required = ("document", "schema") + (("inputs", "targets") if self.spec.kind == "actions" else ())
-        return llm.render(prompt if prompt is not None else llm.load_prompt(self.spec.kind), values, required=required), supplied, resource.hash
+        return llm.render(prompt if prompt is not None else self.recipe.prompt, values, required=required), supplied, resource.hash
 
     def generate(self, extraction: str, scope: Scope, *, instructions: str, prompt: str | None, profile: str | None,
                  model: str | None = None, cancel: Event | None = None) -> LlmRun:
         text, supplied, source_hash = self._prompt(extraction, scope, instructions=instructions, prompt=prompt)
         call = llm.run(self.pkg, self.spec.kind, text, profile_name=profile, template="custom" if prompt is not None else "default",
-                       instructions=instructions, schema=self.output_schema, model=model, cancel=cancel)
+                       instructions=instructions, schema=self.recipe.schema, model=model, cancel=cancel)
         # The call succeeded; problems from here on are the output's fault.
         try:
             raw = llm.output_json(call)
         except ValueError as e:
             raise llm.output_invalid(call, "json", [str(e)])
-        items = raw.get(self.spec.output_key) if isinstance(raw, dict) else None
-        if not isinstance(items, list):
-            raise llm.output_invalid(call, "schema", [f"expected an object with a {self.spec.output_key!r} list"])
+        try:
+            items = self.recipe.adapter(raw).items
+        except ValueError as e:
+            raise llm.output_invalid(call, "schema", [str(e)])
         request = {"extraction": extraction, "scope": {"sections": scope.sections, "items": scope.items}}
 
         with self.pkg.locked():

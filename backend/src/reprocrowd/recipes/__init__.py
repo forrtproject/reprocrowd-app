@@ -1,0 +1,107 @@
+"""Extraction recipes: named, immutable ways of asking a model for targets or actions (issue #269).
+
+A recipe bundles a prompt, the answer format it asks for (a ``prompt`` schema in SCHEMAS) and the adapter that turns such an
+answer into items. Recipes are alternatives, not versions of one another, so they have codenames rather than numbers; what a
+recipe does is in its description. Each task has one default, set apart from the recipes: changing it renames nothing.
+
+A published recipe (one on ``main``) never changes: a different prompt, answer format or adapter is a new recipe, with a new
+codename and ``derived_from``. ``published/<task>/<codename>.json`` holds each recipe's digest; ``reprocrowd-schemas export``
+writes the record of a new recipe, ``check`` fails when a recipe no longer has the digest it was published with, and CI refuses
+changes to the records. They stay when a recipe is retired, so that no codename is used twice.
+
+To add one: put its prompt in ``prompts/``, write or pick an adapter in ``adapters/``, draw a codename with
+``python -m reprocrowd.recipes.codenames``, add it to ``_ALL`` and run ``export``.
+"""
+from __future__ import annotations
+
+import hashlib
+import inspect
+import json
+from collections import Counter
+from dataclasses import dataclass
+from importlib import resources
+from pathlib import Path
+from typing import Literal
+
+from ..schemas import json_schema
+from .adapters import Adapter, flat_actions, flat_targets
+
+Task = Literal["targets", "actions"]
+
+
+@dataclass(frozen=True)
+class Recipe:
+    task: Task
+    codename: str
+    description: str
+    prompt: str  # the template, with $placeholders
+    schema: str  # name in SCHEMAS of the answer format
+    adapter: Adapter
+    derived_from: str | None = None
+
+    @property
+    def name(self) -> str:
+        return f"{self.task}/{self.codename}"
+
+    @property
+    def schema_text(self) -> str:
+        """The answer format as the prompt shows it."""
+        return json.dumps(json_schema(self.schema), indent=1)
+
+    def digest(self) -> str:
+        """Hash of the prompt, the answer format as sent (its wording is part of the prompt) and the adapter's source file. Code
+        that every recipe's items go through afterwards, such as their validation, isn't covered."""
+        parts = {"prompt": self.prompt, "schema": self.schema_text,
+                 "adapter": {"function": self.adapter.__name__, "source": _source(self.adapter)}}
+        return "sha256:" + hashlib.sha256(json.dumps(parts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def _source(adapter: Adapter) -> str:
+    path = inspect.getsourcefile(adapter)
+    if path is None:
+        raise ValueError(f"the adapter {adapter!r} has no source file")
+    return Path(path).read_text(encoding="utf-8")  # universal newlines: the same on a Windows checkout
+
+
+def _prompt(name: str) -> str:
+    return resources.files(__name__).joinpath("prompts", f"{name}.md").read_text(encoding="utf-8")
+
+
+_ALL = (
+    Recipe("targets", "linen-lantern", "flat list, one call", _prompt("targets-flat"), "target-llm-output", flat_targets.convert),
+    Recipe("actions", "mossy-lantern", "ordered list of steps, one call", _prompt("actions"), "action-llm-output", flat_actions.convert),
+)
+RECIPES: dict[str, Recipe] = {r.name: r for r in _ALL}
+DEFAULTS: dict[Task, str] = {"targets": "targets/linen-lantern", "actions": "actions/mossy-lantern"}
+
+#: Where the records of published recipes are, from the backend's root.
+PUBLISHED = Path("src") / "reprocrowd" / "recipes" / "published"
+
+
+def default(task: Task) -> Recipe:
+    return RECIPES[DEFAULTS[task]]
+
+
+def problems(root: Path, *, write: bool, recipes: tuple[Recipe, ...] = _ALL) -> list[str]:
+    """Recipes that changed after they were published, codenames used twice, unknown origins, and (when not writing) recipes
+    without a record. Writing adds the record of a new recipe, unless a name is wrong; it never changes an existing one."""
+    names = {r.name for r in recipes} | {f"{p.parent.name}/{p.stem}" for p in (root / PUBLISHED).glob("*/*.json")}
+    registered = Counter(r.name for r in recipes)
+    codenames = Counter(n.split("/")[1] for n in names)
+    out = [f"{n}: registered more than once" for n, k in registered.items() if k > 1]
+    out += [f"{c}: the codename of more than one recipe, current or retired" for c, k in codenames.items() if k > 1]
+    out += [f"{r.name}: derived from {r.derived_from}, which is no recipe, current or retired" for r in recipes
+            if r.derived_from is not None and r.derived_from not in names - {r.name}]
+    write = write and not out
+    for r in recipes:
+        path, digest = root / PUBLISHED / r.task / f"{r.codename}.json", r.digest()
+        if not path.exists():
+            if write:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps({"recipe": r.name, "digest": digest}, indent=2) + "\n", encoding="utf-8")
+            else:
+                out.append(f"{r.name}: no record yet; run export")
+        elif json.loads(path.read_text(encoding="utf-8"))["digest"] != digest:
+            out.append(f"{r.name}: its prompt, answer format or adapter changed after it was published; keep it as it was and add a "
+                       "new recipe with a new codename")
+    return out

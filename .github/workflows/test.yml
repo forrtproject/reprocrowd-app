@@ -67,7 +67,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          fetch-depth: 0  # the frozen-schema check compares with the base branch
+          fetch-depth: 0  # the check of frozen schemas and published recipes compares with the base branch
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
         with:
           enable-cache: true
@@ -82,6 +82,18 @@ jobs:
           changed=$(git diff --name-only --diff-filter=MDRT "$base" HEAD -- backend/schemas/frozen)
           if [ -n "$changed" ]; then
             echo "::error::A frozen schema describes packages already written with that version; bump the version instead of changing it:"
+            echo "$changed"
+            exit 1
+          fi
+      - name: Records of published recipes are never changed or removed
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          base=$(git merge-base "origin/$BASE_REF" HEAD)
+          changed=$(git diff --name-only --diff-filter=MDRT "$base" HEAD -- backend/src/reprocrowd/recipes/published)
+          if [ -n "$changed" ]; then
+            echo "::error::A published recipe never changes, and its codename is never used again; add a new recipe instead:"
             echo "$changed"
             exit 1
           fi

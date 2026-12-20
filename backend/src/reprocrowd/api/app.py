@@ -799,7 +799,7 @@ def curation_routes(kind: str, fields: type, view: type, patch_model: type, blin
     def preview_run(pkg: Pkg, body: M.RunCreate):
         c = curation.Curation(pkg, kind)
         text = c.render_prompt(body.extraction, Scope(body.scope.sections, body.scope.items), instructions=body.instructions, prompt=body.prompt)
-        return _llm_preview(text, body.profile, schema=c.output_schema, model=body.model)
+        return _llm_preview(text, body.profile, schema=c.recipe.schema, model=body.model)
 
     @api.get(base + "/runs/{run}", tags=[kind], response_model=LlmRunModel, summary="Get an LLM run", responses=errors("not_found"))
     def get_run(pkg: Pkg, run: str):
