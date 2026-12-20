@@ -1,8 +1,8 @@
 """Targets and actions: manual items, LLM runs, and non-destructive edits (see schemas/curation.py).
 
-Both kinds share all logic; a ``Spec`` says what differs (models, id prefix, prompt). Semantic checks that no
-schema can express (references resolve, inputs exist, produced targets exist, no dependency cycles) are in
-``Context`` and are also used by validation.py.
+Both kinds share all logic; a ``Spec`` says what differs (models, id prefix), and a recipe how a model is asked (recipes/).
+Semantic checks that no schema can express (references resolve, inputs exist, produced targets exist, no dependency cycles)
+are in ``Context`` and are also used by validation.py.
 """
 from __future__ import annotations
 

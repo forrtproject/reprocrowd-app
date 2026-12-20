@@ -9,7 +9,7 @@ import pytest
 
 from reprocrowd import recipes
 from reprocrowd.recipes import codenames
-from reprocrowd.recipes.adapters import flat
+from reprocrowd.recipes.adapters import flat_actions, flat_targets
 from reprocrowd.schemas import SCHEMAS
 from reprocrowd.schemas.export import main
 
@@ -41,10 +41,10 @@ def test_recipes_ask_for_a_prompt_format():
 
 
 def other_adapter(answer):
-    return flat.targets(answer)
+    return flat_targets.convert(answer)
 
 
-@pytest.mark.parametrize("change", [{"prompt": FLAT.prompt + " "}, {"schema": "action-llm-output"}, {"adapter": flat.actions},
+@pytest.mark.parametrize("change", [{"prompt": FLAT.prompt + " "}, {"schema": "action-llm-output"}, {"adapter": flat_actions.convert},
                                     {"adapter": other_adapter}])
 def test_a_published_recipe_cannot_change(root, change):
     changed = dataclasses.replace(FLAT, **change)
@@ -69,8 +69,16 @@ def test_a_new_recipe_needs_a_record(root):
 def test_a_codename_is_used_once_even_after_its_recipe_is_retired(root):
     again = dataclasses.replace(recipes.default("actions"), codename=FLAT.codename)
     problems = recipes.problems(root, write=True, recipes=(again,))  # FLAT is no longer registered, but its record stays
-    assert problems == ["linen-lantern: the codename of more than one recipe, current or retired"]
-    assert recipes.problems(root, write=False, recipes=(FLAT, FLAT))[0] == "targets/linen-lantern: registered more than once"
+    assert problems[0] == "linen-lantern: the codename of more than one recipe, current or retired"
+    assert not record(root, again).exists()  # a refused recipe leaves no record behind
+    assert recipes.problems(root, write=False, recipes=(FLAT, FLAT)) == ["targets/linen-lantern: registered more than once"]
+
+
+def test_a_recipe_derives_from_one_that_exists_or_existed(root):
+    new = dataclasses.replace(FLAT, codename="amber-acorn", derived_from="targets/windy-willow")
+    [problem, _] = recipes.problems(root, write=True, recipes=(new,))
+    assert problem == "targets/amber-acorn: derived from targets/windy-willow, which is no recipe, current or retired"
+    assert recipes.problems(root, write=True, recipes=(dataclasses.replace(new, derived_from=FLAT.name),)) == []  # FLAT is retired here
 
 
 def test_check_and_export_cover_recipes(tmp_path, capsys):
@@ -91,4 +99,4 @@ def test_new_codenames_avoid_every_published_one():
 @pytest.mark.parametrize("answer", [None, [], {}, {"targets": None}, {"actions": []}])
 def test_a_flat_answer_without_its_list_is_refused(answer):
     with pytest.raises(ValueError, match="expected an object with a 'targets' list"):
-        flat.targets(answer)
+        flat_targets.convert(answer)
