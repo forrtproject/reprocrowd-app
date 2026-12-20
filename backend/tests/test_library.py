@@ -65,8 +65,9 @@ def test_a_reproduction_from_paper_to_report(ws, tmp_path):
     coding = pkg.generate_code()
     assert isinstance(coding, JobHandle) and coding.wait(60).status == "succeeded"
     running = pkg.run(runs=2)  # at once: the job before it has let go of the package
-    kinds = [e.seq for e in running.events()]
-    assert kinds == list(range(1, len(kinds) + 1))
+    events = list(running.events())
+    assert [e.seq for e in events] == list(range(1, len(events) + 1))
+    assert [e.text for e in events].count("Computed group means and their difference from inputs/data.csv.") == 2  # once per run
     record = running.wait(60)
     assert record.status == "succeeded" and record.result.determinism.status == "identical", running.output()
     assert [j.id for j in pkg.jobs()] == [coding.id, running.id] and pkg.job(running.id).record() == record
@@ -132,6 +133,33 @@ def test_only_allowed_folders_are_used(tmp_path):
         assert e.value.code == "path_not_allowed"
 
 
+def test_a_paper_json_that_links_outside_the_allowed_folders_is_not_read(tmp_path):
+    cfg = settings(tmp_path)
+    Workspace(cfg).create_paper(tmp_path / "elsewhere")
+    (tmp_path / "mine").mkdir()
+    try:
+        (tmp_path / "mine" / "paper.json").symlink_to(tmp_path / "elsewhere" / "paper.json")
+    except OSError:
+        pytest.skip("this account can't create links")
+    with pytest.raises(ApiError) as e:
+        Workspace(cfg.model_copy(update={"allowed_roots": [tmp_path / "mine"]})).paper(tmp_path / "mine")
+    assert e.value.code == "path_not_allowed"
+
+
+def test_invalid_values_are_api_errors(ws, tmp_path):
+    pkg = ws.create_package(tmp_path / "pkg", track="original_code")
+    for wrong in (lambda: pkg.set_original_code({"no_such_field": 1}), lambda: pkg.automate(no_such_option="x"), lambda: pkg.automate(mode="some"),
+                  lambda: pkg.compare(threshold=-1)):
+        with pytest.raises(ApiError) as e:
+            wrong()
+        assert (e.value.status, e.value.code) == (422, "schema_invalid") and e.value.details["errors"]
+
+
+def test_the_public_names_are_spelt_out():
+    """For type checkers, which read ``__all__`` only as literal strings."""
+    assert set(reprocrowd.__all__) == {*reprocrowd._EXPORTS, "__version__"}
+
+
 def test_a_package_of_a_newer_version_is_left_alone(ws, tmp_path):
     pkg = ws.create_package(tmp_path / "pkg")
     manifest = pkg.path / "datapackage.json"
@@ -162,6 +190,8 @@ def test_waiting_and_cancelling(ws, tmp_path):
     pkg.extract_targets("ex-scenario-jats"), pkg.extract_actions("ex-scenario-jats")
     pkg.write_script("python")
     job = pkg.generate_code(profile="slow")
+    said = next(e for e in job.events() if e.text == "I will implement the steps.")  # while the job runs
+    assert next(job.events(after=said.seq)).seq == said.seq + 1
     with pytest.raises(TimeoutError):
         job.wait(0.2)
     assert job.record().status == "running"  # waiting less long doesn't stop it

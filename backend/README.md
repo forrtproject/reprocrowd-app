@@ -168,7 +168,8 @@ from reprocrowd import Workspace, load_settings
 workspaces = [Workspace(load_settings(path)) for path in ("opus.toml", "codex.toml")]
 ```
 
-Configurations with the same `registry` see the same packages. Failed steps raise `reprocrowd.ApiError`, whose `code` is the one the HTTP API reports.
+Configurations with the same `registry` see the same packages. Failed steps raise `reprocrowd.ApiError`, whose `code` is the one the HTTP API reports;
+a wait longer than its `timeout` raises `TimeoutError`.
 A job that fails raises nothing; its record says so (`status`, `error`). Jobs run in the script's own process and are stopped when it ends, so
 wait for them. Sharing (Zenodo, GitHub pilots, the package database) is left to the app and `rc`. The methods are described in
 [library.py](src/reprocrowd/library.py).
