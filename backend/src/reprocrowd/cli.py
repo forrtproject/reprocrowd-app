@@ -704,6 +704,8 @@ def usage_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="per-ca
 
     for row in data["calls"]:
         model = model_label(row["model"], row.get("model_used"))
+        if row.get("vetting"):
+            model += " · " + vetting_label(row["vetting"])
         typer.echo(f"{row['id']}  {row['stage']}  {row['profile']}  {model}  {row['status']}  {counts(row['usage'])}")
     typer.echo(f"Measured tokens  {counts(data['totals'])}  |  {data['unmeasured']} unmeasured calls")
 

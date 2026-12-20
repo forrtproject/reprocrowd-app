@@ -6,7 +6,7 @@ from typing import Annotated, Any, Literal, Union
 
 from pydantic import Field
 
-from .common import Model, ModelVetting
+from .common import Model, Vetting
 
 JobType = Literal["codegen", "run", "install_deps", "original_code_assist"]
 JobStatus = Literal["running", "succeeded", "failed", "cancelled", "timeout", "interrupted"]
@@ -212,7 +212,7 @@ class JobOwner(Model):
 class Job(Model):
     """jobs/<id>.json"""
 
-    schema_version: Literal["1.0"] = "1.0"
+    schema_version: Literal["1.1"] = "1.1"
     id: str = Field(pattern=r"^job-[0-9a-z-]+$")
     type: JobType
     status: JobStatus
@@ -227,7 +227,7 @@ class Job(Model):
     stderr: str
     events_format: Literal["claude-stream-json", "opencode-json", "codex-json", "agy-stream-json", "text"]
     model_used: str | None = Field(default=None, description="session model reported by the agent CLI, if known")
-    vetting: ModelVetting | None = Field(default=None, description="the model checked against the vetted-model list when the record was made; absent in records made before the list")
+    vetting: Vetting | None = Field(default=None, description="advisory decision recorded at the time, absent in older records")
     result: JobResult | None = None
     error: str | None = None
     owner: JobOwner | None = Field(default=None, description="the process that ran the job; absent in records made before it was recorded")

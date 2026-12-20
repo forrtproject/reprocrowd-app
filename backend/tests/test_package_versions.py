@@ -77,7 +77,7 @@ def test_a_package_from_before_sentence_ids_gets_one_clear_problem_and_stays_byt
         assert body["code"] == "package_version_unsupported"
         assert "targets.json" in body["detail"] and "before sentence ids" in body["detail"]
         assert "start a new reproduction" in body["detail"]
-        assert body["version"]["files"][0]["readable"] == ["1.1"]
+        assert body["version"]["files"][0]["readable"] == ["1.1", "1.2"]
 
     report = client.get(f"/v1/packages/{pkg}/validation").json()
     assert not report["valid"] and [e["stage"] for e in report["errors"]] == ["version"]
@@ -131,7 +131,7 @@ def test_a_newer_package_says_to_update_and_is_still_listed(client, pkg):
 def test_a_newer_job_record_is_newer_too(client, pkg):
     root = _root(client, pkg)
     (root / "jobs").mkdir(exist_ok=True)
-    (root / "jobs" / "job-x.json").write_text(json.dumps({"schema_version": "1.1"}))
+    (root / "jobs" / "job-x.json").write_text(json.dumps({"schema_version": "1.2"}))
     (root / "jobs" / "automation.json").write_text(json.dumps({"schema_version": "7"}))  # state: replaced, never a refusal
     v = client.get(f"/v1/packages/{pkg}").json()["version"]
     assert v["access"] == "newer" and [f["path"] for f in v["files"]] == ["jobs/job-x.json"]
@@ -149,8 +149,8 @@ def test_a_newer_paper_json_says_to_update(client, tmp_path):
 
 @pytest.fixture
 def reader_for_0_9(monkeypatch):
-    """A stand-in for a reader of another file than the manifest: targets 0.9 is 1.1 under another version."""
-    monkeypatch.setitem(versions.READERS, "targets", {"0.9": lambda d: TargetsFile.model_validate({**d, "schema_version": "1.1"})})
+    """A stand-in for a reader of another file than the manifest: targets 0.9 is 1.2 under another version."""
+    monkeypatch.setitem(versions.READERS, "targets", {"0.9": lambda d: TargetsFile.model_validate({**d, "schema_version": "1.2"})})
 
 
 def test_an_older_version_with_a_reader_opens_read_only(client, pkg, reader_for_0_9):
@@ -161,7 +161,7 @@ def test_an_older_version_with_a_reader_opens_read_only(client, pkg, reader_for_
     before = _snapshot(root)
 
     v = client.get(f"/v1/packages/{pkg}").json()["version"]
-    assert v["access"] == "read_only" and v["files"][0]["readable"] == ["0.9", "1.1"]
+    assert v["access"] == "read_only" and v["files"][0]["readable"] == ["0.9", "1.2"]
     for r in _writes(client, pkg):
         assert r.status_code == 409 and r.json()["code"] == "package_read_only", r.text
     report = client.get(f"/v1/packages/{pkg}/validation").json()
@@ -301,7 +301,7 @@ def test_legacy_metareader_manifest_alias_is_version_checked(client, pkg):
 
 def test_malformed_targets_does_not_crash_version_check(client, pkg):
     root = _root(client, pkg)
-    (root / "targets.json").write_text(json.dumps({"schema_version": "1.1", "manual": 5, "llm_runs": "bad"}))
+    (root / "targets.json").write_text(json.dumps({"schema_version": "1.2", "manual": 5, "llm_runs": "bad"}))
     assert versions.check(root).access == "writable"
     assert client.get("/v1/packages").status_code == 200
     r = client.get(f"/v1/packages/{pkg}/validation")
@@ -472,7 +472,7 @@ def test_the_bump_without_readers_leaves_its_old_files_unsupported(client, tmp_p
     assert v["access"] == "unsupported"
     assert {(f["path"], f["version"], f["state"]) for f in v["files"]} == {
         ("datapackage.json", "1.0", "readable"), ("targets.json", "1.0", "unsupported"), ("actions.json", "1.0", "unsupported")}
-    assert "at version 1.0, an older version this backend can't read (it reads 1.1)" in v["message"] and "start a new reproduction" in v["message"]
+    assert "at version 1.0, an older version this backend can't read (it reads 1.1, 1.2)" in v["message"] and "start a new reproduction" in v["message"]
     assert _snapshot(root) == before
 
 
@@ -656,3 +656,28 @@ def test_starting_over_is_refused_inside_the_earlier_package_or_without_one(clie
     assert _start_over(client, tmp_path, "nope").status_code == 404 and not (tmp_path / "new").exists()
     assert _start_over(client, tmp_path, pkg, adopt=True).status_code == 422
     assert _snapshot(_root(client, pkg)) == before
+
+
+def test_pre_benchmark_snapshots_open_read_only(client, pkg):
+    root = _root(client, pkg)
+    for name in ("job", "llm-call", "actions", "targets", "interpretation", "descriptive"):
+        version, = versions.READERS[name]
+        sample, = (VERSIONS / f"{name}-{version}").glob("*.json")
+        data = json.loads(sample.read_bytes())
+        frozen = json.loads((BACKEND / FROZEN / name / f"{version}.schema.json").read_bytes())
+        Draft202012Validator(frozen).validate(data)
+        shown = versions.read(name, data).model_dump(mode="json", exclude_none=True)
+        assert shown.pop("schema_version") == SCHEMAS[name].version
+        assert data.pop("schema_version") == version
+        assert shown == data
+        folder = {"job": "jobs", "llm-call": "llm-calls/sample"}.get(name, "")
+        (root / folder).mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(sample, root / folder / sample.name)
+    before = _snapshot(root)
+    url = f"/v1/packages/{pkg}"
+    assert client.get(url).json()["version"]["access"] == "read_only"
+    assert client.get(url + "/jobs/job-old-3").json()["vetting"]["entry"] == "opus"
+    assert client.get(url + "/targets").status_code == 200
+    assert client.get(url + "/actions").status_code == 200
+    assert all(c["vetting"]["list_version"] == "2026-12-19" for c in client.get(url + "/usage").json()["calls"])
+    assert _snapshot(root) == before

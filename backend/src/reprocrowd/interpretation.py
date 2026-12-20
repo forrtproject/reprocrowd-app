@@ -23,7 +23,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from . import attestations, evidence, jobs, lint, llm, original_code, recreation, repairs, verdict
+from . import attestations, evidence, jobs, lint, llm, original_code, recreation, repairs, verdict, versions
 from .curation import canonical_sha256
 from .errors import ApiError, conflict, not_found, pydantic_errors
 from .extractions import Passages
@@ -42,7 +42,7 @@ from .grounding import (
 from .package import Package
 from .run import RESULTS, frozen_targets, load_plan
 from .schemas import json_schema_text
-from .schemas.common import LlmCall, LlmCallRecord, now
+from .schemas.common import LlmCall, now
 from .schemas.comparison import Comparison
 from .schemas.curation import Ref
 from .schemas.interpretation import (
@@ -170,7 +170,7 @@ def load(pkg: Package) -> Interpretation | None:
     p = pkg.path(FILE)
     if not p.is_file():
         return None
-    return Interpretation.model_validate(pkg.read_json(FILE))
+    return versions.read("interpretation", pkg.read_json(FILE))
 
 
 def get(pkg: Package) -> Interpretation:
@@ -777,7 +777,7 @@ def saved_prompt(pkg: Package, saved: Interpretation) -> tuple[LlmCall | None, s
         return None, "the assessment names no saved interpretation call"
     folder = pkg.path(f"llm-calls/{pv.llm_call_id}")
     try:
-        call = LlmCallRecord.model_validate_json((folder / "call.json").read_text(encoding="utf-8"))
+        call = versions.read("llm-call", json.loads((folder / "call.json").read_bytes()))
         text = (folder / "prompt.txt").read_text(encoding="utf-8")
     except FileNotFoundError:
         return None, f"the prompt saved with this assessment is no longer in llm-calls/{pv.llm_call_id}/"

@@ -1,7 +1,7 @@
 """Small types shared by several schemas."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -78,6 +78,43 @@ class ModelVetting(Model):
         return self
 
 
+class BenchmarkSource(Model):
+    """The single extract behind a published ReproCrowd recommendation."""
+
+    source: Literal["Artificial Analysis Intelligence Index"]
+    index_version: str = Field(pattern=r"^[0-9]+(?:\.[0-9]+)*$")
+    extract_date: date
+    reference: Literal["gpt-6.2-sol"]
+    reference_effort: Literal["medium"]
+
+
+class ModelBenchmark(Model):
+    """Snapshot for a release at the effort passed to the CLI. Never recomputed on read."""
+
+    requested: str | None = Field(default=None, min_length=1)
+    reported: str | None = Field(default=None, min_length=1)
+    mismatch: bool | None = None
+    effort: str | None = Field(default=None, min_length=1)
+    status: Literal["meets", "below", "unknown"]
+    list_version: str | None = Field(default=None, min_length=1)
+    benchmark: BenchmarkSource | None = None
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "ModelBenchmark":
+        if not (self.requested or self.reported):
+            raise ValueError("a benchmark decision needs a model")
+        if (self.mismatch is None) != (self.reported is None or self.requested is None):
+            raise ValueError("mismatch is set exactly when both models are known")
+        if (self.benchmark is None) != (self.list_version is None):
+            raise ValueError("a benchmark list needs its source")
+        if self.status != "unknown" and not (self.effort and self.benchmark):
+            raise ValueError("a comparison needs effort and benchmark evidence")
+        return self
+
+
+Vetting = ModelBenchmark | ModelVetting
+
+
 class RecipeUse(Model):
     """How a model was asked for targets or actions (recipes/)."""
 
@@ -104,7 +141,7 @@ class LlmCall(Model):
     model: str = Field(description='model passed to the CLI; runs without one are refused, so it is empty only in records made before that')
     model_used: str | None = Field(default=None, description="primary model identified from the CLI's modelUsage, if known")
     effort: str = Field(description="effort level passed to the CLI; runs without one are refused, so it is empty only in records made before that")
-    vetting: ModelVetting | None = Field(default=None, description="the model checked against the vetted-model list when the record was made; absent in records made before the list")
+    vetting: Vetting | None = Field(default=None, description="advisory decision recorded at the time, absent in older records")
     recipe: RecipeUse | None = Field(default=None, description="targets and actions: the recipe that was used")
     template: Literal["default", "custom"] | None = Field(default=None, description="the other tasks: whether the built-in prompt template or a "
                                                                                    "caller-supplied one was used")
@@ -134,4 +171,4 @@ class LlmCallRecord(LlmCall):
     """llm-calls/<id>/call.json: the call as recorded on its own (copies inside targets.json and actions.json carry no version
     of their own: their file's version covers them)."""
 
-    schema_version: Literal["1.1"] = "1.1"
+    schema_version: Literal["1.2"] = "1.2"

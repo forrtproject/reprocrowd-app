@@ -20,6 +20,13 @@ assert.match(statusBadge({ ...agent, request: { model: 'opus' }, model_used: 'cl
 assert.match(statusBadge({ ...agent, model_used: 'claude-haiku-5-5', vetting: { ...opus, requested: 'sonnet', reported: 'claude-haiku-5-5', mismatch: true, vetted: false, entry: null } }),
   /not on the vetted-model list \(2026-12-19\); the CLI reported claude-haiku-5-5, not the requested sonnet/);
 assert.match(statusBadge(agent), /not checked against the vetted-model list/);  // a job recorded before the list
+for (const [status, label] of [["meets", "meets provisional benchmark"], ["below", "below benchmark"], ["unknown", "no comparable benchmark available"]]) {
+  const vetting = { status, effort: "medium", list_version: "fixture", mismatch: true,
+    benchmark: { source: 'fixture"<tag>', index_version: "1", extract_date: "2026-01-01", reference: "ref", reference_effort: "medium" } };
+  const badge = statusBadge({ ...agent, vetting });
+  assert.ok(badge.includes(`effort medium · ${label} (list fixture) · model mismatch`));
+  assert.ok(badge.includes("fixture&quot;&lt;tag&gt;") && !badge.includes("<tag>"));
+}
 // the preliminary layer's texts: a verb that agrees with one claim, and the step where each kind of item is confirmed
 const { claimsRest, machineCaveat } = await load('src/renderer/repro/original-code.ts');
 assert.equal(claimsRest(1), '1 claim rests');

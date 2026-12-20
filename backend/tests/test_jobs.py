@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from conftest import FIXTURES
-from reprocrowd import jobs, vetted_models
+from reprocrowd import jobs
 from test_api import problem
 
 
@@ -56,8 +56,8 @@ def test_an_agent_job_that_cannot_start_is_still_vetted(client, pkg, monkeypatch
     monkeypatch.setattr(jobs, "_spawn", no_such_cli)
     problem(client.post(P + "/jobs", json={"type": "codegen", "model": "claude-opus-5-5"}), 502, "job_start_failed")
     job, = client.get(P + "/jobs").json()
-    assert job["status"] == "failed" and job["vetting"] == {"list_version": vetted_models.CURRENT, "requested": "claude-opus-5-5", "reported": None,
-                                                            "mismatch": None, "vetted": True, "entry": "opus"}
+    assert job["status"] == "failed" and {k: job["vetting"][k] for k in ("requested", "reported", "mismatch", "effort", "status")} == {
+        "requested": "claude-opus-5-5", "reported": None, "mismatch": None, "effort": "low", "status": "unknown"}
 
 
 def test_todo_count_skips_header(client, pkg):
@@ -87,8 +87,8 @@ def test_codegen_job(client, pkg):
     job = wait(client, pkg, job["id"])
     assert job["status"] == "succeeded" and job["exit_code"] == 0, job
     assert (job["request"]["model"], job["model_used"]) == ("fake-alias", "fake-agent-1")  # asked for; what the CLI's session-start event says ran
-    assert job["vetting"] == {"list_version": vetted_models.CURRENT, "requested": "fake-alias", "reported": "fake-agent-1", "mismatch": True,
-                              "vetted": False, "entry": None}  # the reported model is checked, and differs from the request
+    assert {k: job["vetting"][k] for k in ("requested", "reported", "mismatch", "effort", "status")} == {
+        "requested": "fake-alias", "reported": "fake-agent-1", "mismatch": True, "effort": "low", "status": "unknown"}  # the reported model is checked, and differs from the request
     assert client.get(P + "/evidence").json().get("codegen") is None  # no run yet: no code ran, so no job it rests on
     record = root / "jobs" / f"{job['id']}.json"
     later = datetime.fromisoformat(job["finished_at"].replace("Z", "+00:00")) + timedelta(seconds=1)
@@ -192,7 +192,7 @@ def test_codegen_needs_script_and_interrupted_jobs(client, pkg, tmp_path, monkey
     problem(client.post(f"/v1/packages/{pkg}/jobs", json={"type": "codegen"}), 409, "script_missing")
     root = Path(client.get(f"/v1/packages/{pkg}").json()["path"])
     (root / "jobs").mkdir()
-    rec = {"id": "job-old-1", "type": "codegen", "status": "running", "argv": ["x"], "created_at": "2026-01-01T00:00:00Z",
+    rec = {"schema_version": "1.1", "id": "job-old-1", "type": "codegen", "status": "running", "argv": ["x"], "created_at": "2026-01-01T00:00:00Z",
            "stdout": "jobs/job-old-1/stdout.log", "stderr": "jobs/job-old-1/stderr.log", "events_format": "text"}
     (root / "jobs" / "job-old-1.json").write_text(json.dumps(rec))
     assert client.get(f"/v1/packages/{pkg}/jobs/job-old-1").json()["status"] == "interrupted"
@@ -203,8 +203,8 @@ def test_codegen_needs_script_and_interrupted_jobs(client, pkg, tmp_path, monkey
     (root / "jobs" / "job-old-2.json").write_text(json.dumps(agent))
     job = client.get(f"/v1/packages/{pkg}/jobs/job-old-2").json()  # an agent job the service died under is vetted from its log when closed
     assert job["status"] == "interrupted" and job["model_used"] == "claude-sonnet-5-5"
-    assert (job["vetting"]["requested"], job["vetting"]["reported"], job["vetting"]["mismatch"], job["vetting"]["vetted"]) == (
-        "claude-opus-5-5", "claude-sonnet-5-5", True, False)
+    assert (job["vetting"]["requested"], job["vetting"]["reported"], job["vetting"]["mismatch"], job["vetting"]["status"]) == (
+        "claude-opus-5-5", "claude-sonnet-5-5", True, "unknown")
     (root / "jobs" / "job-old-4.json").write_text(json.dumps({**agent, "id": "job-old-4"}))
     saved = []
     real_save = jobs.save
@@ -222,7 +222,7 @@ def test_poll_overlapping_the_end_of_a_job_keeps_its_outcome(tmp_path, monkeypat
     pkg = SimpleNamespace(root=tmp_path, path=lambda rel: tmp_path / rel)
     jid = jobs.new_id(pkg)
     key = jobs._key(pkg, jid)
-    read = jobs.Job.model_validate_json
+    read = jobs._read
 
     def read_then_job_ends(data):
         job = read(data)
@@ -231,7 +231,7 @@ def test_poll_overlapping_the_end_of_a_job_keeps_its_outcome(tmp_path, monkeypat
             time.sleep(0.01)
         return job
 
-    monkeypatch.setattr(jobs.Job, "model_validate_json", read_then_job_ends)
+    monkeypatch.setattr(jobs, "_read", read_then_job_ends)
     jobs.start(pkg, jid=jid, type="run", argv=["/bin/sh", "-c", "exit 0"], stdin="", timeout_s=30, events_format="text",
                profile=None, request={}, finish=lambda job: None)
     polled = jobs.load(pkg, jid)

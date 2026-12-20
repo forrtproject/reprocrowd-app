@@ -3,6 +3,46 @@
   "$id": "https://reprocrowd.example/schemas/targets.schema.json",
   "title": "TargetsFile (targets.json)",
   "$defs": {
+    "BenchmarkSource": {
+      "additionalProperties": false,
+      "description": "The single extract behind a published ReproCrowd recommendation.",
+      "properties": {
+        "source": {
+          "const": "Artificial Analysis Intelligence Index",
+          "title": "Source",
+          "type": "string"
+        },
+        "index_version": {
+          "pattern": "^[0-9]+(?:\\.[0-9]+)*$",
+          "title": "Index Version",
+          "type": "string"
+        },
+        "extract_date": {
+          "format": "date",
+          "title": "Extract Date",
+          "type": "string"
+        },
+        "reference": {
+          "const": "gpt-6.2-sol",
+          "title": "Reference",
+          "type": "string"
+        },
+        "reference_effort": {
+          "const": "medium",
+          "title": "Reference Effort",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "index_version",
+        "extract_date",
+        "reference",
+        "reference_effort"
+      ],
+      "title": "BenchmarkSource",
+      "type": "object"
+    },
     "LlmCall": {
       "additionalProperties": false,
       "description": "Everything needed to understand (and repeat) one LLM call.",
@@ -85,6 +125,9 @@
         "vetting": {
           "anyOf": [
             {
+              "$ref": "#/$defs/ModelBenchmark"
+            },
+            {
               "$ref": "#/$defs/ModelVetting"
             },
             {
@@ -92,7 +135,8 @@
             }
           ],
           "default": null,
-          "description": "the model checked against the vetted-model list when the record was made; absent in records made before the list"
+          "description": "advisory decision recorded at the time, absent in older records",
+          "title": "Vetting"
         },
         "recipe": {
           "anyOf": [
@@ -336,6 +380,101 @@
         "entries"
       ],
       "title": "LlmRun[Target]",
+      "type": "object"
+    },
+    "ModelBenchmark": {
+      "additionalProperties": false,
+      "description": "Snapshot for a release at the effort passed to the CLI. Never recomputed on read.",
+      "properties": {
+        "requested": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Requested"
+        },
+        "reported": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reported"
+        },
+        "mismatch": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mismatch"
+        },
+        "effort": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Effort"
+        },
+        "status": {
+          "enum": [
+            "meets",
+            "below",
+            "unknown"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "list_version": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "List Version"
+        },
+        "benchmark": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BenchmarkSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "ModelBenchmark",
       "type": "object"
     },
     "ModelVetting": {
@@ -848,8 +987,8 @@
   "description": "targets.json",
   "properties": {
     "schema_version": {
-      "const": "1.1",
-      "default": "1.1",
+      "const": "1.2",
+      "default": "1.2",
       "title": "Schema Version",
       "type": "string"
     },

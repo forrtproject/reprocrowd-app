@@ -47,8 +47,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 24400,
-      "hash": "sha256:d0e4e03771d94ace2687f17edadb51bb531de9815258b2ae298dd6a581ac7dac",
+      "bytes": 27582,
+      "hash": "sha256:83ec23db38f367052ea9d6c2da9a61a66dad9a3292110b02e8dfbb8960cc0e23",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-11-13T12:54:30Z"
@@ -60,8 +60,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 16841,
-      "hash": "sha256:5a5d342ef9a3f1178b6cf59e8606c98dbc79ef70b706a31e01c492997ffcb147",
+      "bytes": 20023,
+      "hash": "sha256:908a93433b6ad73039273b6bcc8b13ea3ecac7f986af774f899e68179b00e5bd",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-11-13T12:54:30Z"
@@ -151,8 +151,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 35990,
-      "hash": "sha256:908502b203e63537ed49627654baec0bb3a066a067fe98d3ce8630361c5cbe64",
+      "bytes": 39156,
+      "hash": "sha256:cd3624eaf3e8ba07a0dd7640aac111eff3183a0054d9d5839c9b489a5c51480c",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-11-13T12:54:30Z"
@@ -178,7 +178,7 @@
       "format": "json",
       "mediatype": "application/json",
       "bytes": 85,
-      "hash": "sha256:33343ed2f8f7a0eb940e46b68e8fec72da35831ef26480b0d93f6c1dac0eba34",
+      "hash": "sha256:972d07d6de6575685a1ea5e7fbe52e7e2e21a3a209340cc263fdf4b5cad2378f",
       "jsonSchema": "schemas/targets.schema.json",
       "reprocrowd": {
         "kind": "curation",
@@ -192,7 +192,7 @@
       "format": "json",
       "mediatype": "application/json",
       "bytes": 85,
-      "hash": "sha256:21c7d7785e1c3df8ba15d42ee940eaed46faac0fe160649b4b780509be256d54",
+      "hash": "sha256:593e0fe052d2c4d07b7894c5464a4f7ba960ee805d91fdeecf7d69e1927c1c8e",
       "jsonSchema": "schemas/actions.schema.json",
       "reprocrowd": {
         "kind": "curation",

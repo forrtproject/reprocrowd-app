@@ -12,6 +12,7 @@ when nobody does. When the service shuts down it ends its running jobs (stop_all
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import secrets
@@ -124,7 +125,7 @@ def save(pkg: Package, job: Job) -> None:
 def _read(p: Path) -> Job:
     for attempt in range(50):
         try:
-            return Job.model_validate_json(p.read_bytes())
+            return versions.read("job", json.loads(p.read_bytes()))
         except PermissionError:
             # Windows refuses to open a file while another thread or process replaces it (atomic_write, which waits
             # likewise for readers): wait for the writer rather than fail the read.
@@ -379,7 +380,7 @@ def _watch(pkg: Package, job: Job, proc: subprocess.Popen, stdin: str, timeout_s
 
 def _vet(pkg: Package, job: Job) -> None:
     """Agent jobs: read the session model from the log, when the CLI reports one, and check it and the model passed to the
-    CLI (the request's) against the vetted-model list. Every path that ends a job calls this."""
+    CLI (the request's) against the provisional benchmark. Every path that ends a job calls this."""
     if job.events_format in ("claude-stream-json", "agy-stream-json"):
         # Optional metadata must never prevent Track A's post-job checks or change the job outcome.
         try:
@@ -391,7 +392,9 @@ def _vet(pkg: Package, job: Job) -> None:
             log.warning("job %s: could not read the session model: %s", job.id, e)
     if job.profile:
         requested = job.request.get("model")
-        job.vetting = vetted_models.check(requested if isinstance(requested, str) else None, job.model_used)
+        effort = job.request.get("effort")
+        job.vetting = vetted_models.check(requested if isinstance(requested, str) else None, job.model_used,
+                                          effort if isinstance(effort, str) else None)
 
 
 def _stop_status(key: str) -> JobStatus | None:

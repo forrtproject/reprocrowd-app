@@ -10,11 +10,23 @@ export function modelLabel(requested: string, used?: string | null): string {
   if (!used) return requested ? `requested ${requested}` : "CLI default (model unknown)";
   return used === requested ? used : `${used} (requested ${requested || "CLI default"})`;
 }
-/** Whether the model was on the vetted-model list that applied when the record was made. */
+/** Display the stored recommendation, including historical family flags. */
 export function vettingLabel(v?: ModelVetting | null): string {
   if (!v) return "not checked against the vetted-model list";
+  if ("status" in v) {
+    const status = { meets: "meets provisional benchmark", below: "below benchmark", unknown: "no comparable benchmark available" }[v.status];
+    const list = v.benchmark ? ` (list ${v.list_version})` : "";
+    return `effort ${v.effort || "unknown"} · ${status}${list}${v.mismatch ? " · model mismatch" : ""}`;
+  }
   const text = v.vetted ? `vetted model (list ${v.list_version})` : `not on the vetted-model list (${v.list_version})`;
   return v.mismatch ? `${text}; the CLI reported ${v.reported}, not the requested ${v.requested}` : text;
+}
+export function vettingHtml(v?: ModelVetting | null): string {
+  const text = esc(vettingLabel(v));
+  if (!v || !("status" in v)) return text;
+  const b = v.benchmark;
+  const source = b ? `${b.source} v${b.index_version} (${b.extract_date}), compared with ${b.reference} at ${b.reference_effort} effort.` : "No benchmark list is available.";
+  return `<span title="${esc(source)} ReproCrowd’s recommendation concerns general capability. Accuracy and repeatability on these tasks are unknown. All models remain usable.">${text}</span>`;
 }
 export const trackBadge = (track: PackageTrack | null) => track === "original_code"
   ? `<span class="badge track-badge original-track">original code</span>`

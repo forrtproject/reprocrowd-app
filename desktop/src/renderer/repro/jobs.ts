@@ -2,7 +2,7 @@
 // fetched incrementally (GET …/events?after=N) while the job runs.
 import { pkg } from "../api";
 import type { Job, JobEvent } from "../types";
-import { esc, modelLabel, nearEnd, trunc, vettingLabel } from "../util";
+import { esc, modelLabel, nearEnd, trunc, vettingHtml } from "../util";
 
 export class JobFollower {
   job?: Job;
@@ -82,6 +82,6 @@ export function appendEvents(el: HTMLElement, events: JobEvent[], asText: boolea
 export function statusBadge(j?: Job): string {
   if (!j) return "";
   const agent = j.type === "codegen" || j.type === "original_code_assist";
-  const model = agent && j.status !== "running" ? `${modelLabel(String(j.request.model ?? ""), j.model_used)} · ${vettingLabel(j.vetting)}` : "";
-  return `<span class="badge job-${j.status}">${j.status}</span>${j.exit_code != null ? ` exit ${j.exit_code}` : ""}${j.duration_ms != null ? ` · ${Math.round(j.duration_ms / 1000)} s` : ""}${model ? ` · ${esc(model)}` : ""}`;
+  const model = agent && j.status !== "running" ? `${esc(modelLabel(String(j.request.model ?? ""), j.model_used))} · ${vettingHtml(j.vetting)}` : "";
+  return `<span class="badge job-${j.status}">${j.status}</span>${j.exit_code != null ? ` exit ${j.exit_code}` : ""}${j.duration_ms != null ? ` · ${Math.round(j.duration_ms / 1000)} s` : ""}${model ? ` · ${model}` : ""}`;
 }

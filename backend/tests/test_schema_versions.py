@@ -60,7 +60,7 @@ def test_call_json_is_versioned_but_embedded_calls_are_not():
     call = LlmCall(id="targets-1", task="targets", profile="p", argv=["x"], model="m", effort="low", recipe=recipes.default("targets").use(), prompt="q",
                    output="a", started_at=datetime(2026, 1, 1, tzinfo=timezone.utc), duration_ms=1)
     record = LlmCallRecord(**dict(call))
-    assert record.model_dump()["schema_version"] == "1.1"
+    assert record.model_dump()["schema_version"] == "1.2"
     assert "schema_version" not in call.model_dump()
 
 

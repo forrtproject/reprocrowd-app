@@ -162,21 +162,32 @@ export interface Action extends Referenced {
 }
 export type Item = Target | Action;
 
-/** Whether a record's model was on the project's vetted-model list, and which list version decided it.
- * The reported model is checked when the CLI output identifies one, else the requested one. */
-export interface ModelVetting {
-  list_version: string;
+/** Decisions are recorded by the backend and never recalculated by the desktop. */
+interface ModelIdentity {
   /** The model passed to the CLI. */
   requested?: string | null;
   /** The model identified from the CLI output (named by Claude stream-json and Antigravity, inferred from Claude's
    * modelUsage); null for Codex, OpenCode and ambiguous modelUsage. */
   reported?: string | null;
-  /** The reported model differs from the requested one (a Claude tier alias, case, [1m], a provider prefix or a date suffix
-   * is no difference); null unless both are known. */
+  /** Stored model identity comparison. Null unless both names were known. */
   mismatch?: boolean | null;
+}
+export type ModelVetting = ModelIdentity & ({
+  list_version: string;
   vetted: boolean;
   entry?: string | null;
-}
+} | {
+  status: "meets" | "below" | "unknown";
+  effort: string | null;
+  list_version: string | null;
+  benchmark: {
+    source: string;
+    index_version: string;
+    extract_date: string;
+    reference: string;
+    reference_effort: string;
+  } | null;
+});
 
 /** How a model was asked for targets or actions. The digest covers what was used, a custom prompt included. */
 export interface RecipeUse { name: string; digest: string; custom_prompt: boolean }
@@ -189,7 +200,7 @@ export interface LlmCall {
   model: string;
   /** Primary model inferred from Claude’s modelUsage. Unknown for ambiguous counts or unsupported formats. */
   model_used?: string | null;
-  /** The model checked against the vetted-model list when the record was made; absent in older records. */
+  /** Advisory model decision when the record was made; absent in older records. */
   vetting?: ModelVetting | null;
   effort: string;
   /** Targets and actions. */
@@ -344,7 +355,7 @@ export interface Job {
   stderr: string;
   /** The model the agent CLI reports having run; null if it doesn't say. */
   model_used?: string | null;
-  /** The model checked against the vetted-model list when the record was made; absent in older records. */
+  /** Advisory model decision when the record was made; absent in older records. */
   vetting?: ModelVetting | null;
   result?:
     | { type: "codegen"; commit_before?: string | null; commit_after?: string | null; changed_files: string[]; todo: TodoStatus; git_note?: string | null }
@@ -530,7 +541,7 @@ export interface ScopeNote {
   evidence: EvidenceExcerpt[];
 }
 export interface Interpretation {
-  schema_version: "1.0";
+  schema_version: "1.1";
   policy: "reprocrowd-interpretation/2" | "reprocrowd-interpretation/1";
   advisory_notice: string;
   basis: {
@@ -553,7 +564,7 @@ export interface Interpretation {
     profile: string;
     model: string;
     model_used?: string | null;
-    /** The model checked against the vetted-model list when the record was made; absent in older records. */
+    /** Advisory model decision when the record was made; absent in older records. */
     vetting?: ModelVetting | null;
     effort: string;
     template: "default" | "custom";

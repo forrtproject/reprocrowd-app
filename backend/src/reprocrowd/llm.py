@@ -155,6 +155,7 @@ def _run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, temp
          boundary: recreation.Access) -> LlmCall:
     name, p, argv, structured = command(profile_name, read_files=read_files, schema=schema, model=model)
     requested_model = resolve_model(name, p, model)
+    effort = resolve_effort(name, p)
     boundary.require_login(argv)
     call_id, folder = _new_call_folder(pkg, task)
     (folder / "prompt.txt").write_text(prompt, encoding="utf-8")
@@ -165,7 +166,7 @@ def _run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, temp
         (folder / "stderr.txt").write_text(err, encoding="utf-8")
         used = providers.model_used(out, p.output, requested_model)
         call = LlmCall(id=call_id, task=task, profile=name, argv=argv, model=requested_model, model_used=used,
-                       effort=resolve_effort(name, p), vetting=vetted_models.check(requested_model, used), template=template, recipe=recipe,
+                       effort=effort, vetting=vetted_models.check(requested_model, used, effort), template=template, recipe=recipe,
                        instructions=instructions, prompt=prompt, output=out, output_format=p.output, output_schema=structured, started_at=started,
                        duration_ms=int((time.monotonic() - t0) * 1000), exit_code=code, workspace=workspace)
         atomic_write(folder / "call.json", dump_json(LlmCallRecord(**dict(call))))

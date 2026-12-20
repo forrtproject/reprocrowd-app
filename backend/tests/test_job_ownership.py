@@ -83,7 +83,7 @@ def test_starting_a_job_closes_the_records_ended_processes_left_running(client, 
     package = Registry().get(pkg)
     root = package.root
     (root / "jobs").mkdir(exist_ok=True)
-    rec = {"id": "job-old-1", "type": "run", "status": "running", "argv": ["x"], "created_at": "2026-01-01T00:00:00Z",
+    rec = {"schema_version": "1.1", "id": "job-old-1", "type": "run", "status": "running", "argv": ["x"], "created_at": "2026-01-01T00:00:00Z",
            "stdout": "jobs/job-old-1/stdout.log", "stderr": "jobs/job-old-1/stderr.log", "events_format": "text"}
     (root / "jobs" / "job-old-1.json").write_text(json.dumps(rec))
     jobs.wait(package, _start_here(package).id)
