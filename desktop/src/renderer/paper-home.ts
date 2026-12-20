@@ -1,0 +1,132 @@
+// The paper overview never opens a comparison. Only the chosen workflow binds the window to a package.
+import { host } from "./api";
+import { llmButton } from "./llm";
+import { settingsDialog } from "./settings";
+import { brandHtml } from "./brand";
+import type { Check, Paper } from "./types";
+import { $, esc, modal, showError } from "./util";
+
+const checks: { key: Check; title: string; question: string; needs: string }[] = [
+  { key: "computational", title: "Computational", question: "Do the authors’ scripts reproduce the results?", needs: "Scripts, required inputs and a suitable runtime. You approve execution separately." },
+  { key: "descriptive", title: "Descriptive", question: "Do the scripts implement the methods described?", needs: "Paper and scripts only. An optional AI assessment that runs no study code." },
+  { key: "recreation", title: "Recreation", question: "Can an independent analysis recover the results?", needs: "Paper and study data. The authors’ implementation stays separate." },
+];
+
+export function choices(selected: Check[] = ["recreation"]) {
+  return `<fieldset class="track-choices"><legend>What would you like to check?</legend>
+    ${checks.map(({ key, title, question, needs }) => `<label class="inline"><input name="check" type="checkbox" value="${key}" aria-describedby="hint-${key}" ${selected.includes(key) ? "checked" : ""} />
+      <b>${title}</b> · ${question}</label><p class="hint" id="hint-${key}">${needs}</p>`).join("")}
+    <p role="alert" class="empty-choice warn-inline">Choose at least one check.</p>
+    <p class="hint">Choose one or more. You can change these later. Selecting checks starts no models or scripts.</p>
+  </fieldset>`;
+}
+
+export const chosen = (el: HTMLElement) => Array.from(el.querySelectorAll<HTMLInputElement>("[name=check]:checked"), (x) => x.value as Check);
+
+export function openPaper(folder: string) {
+  location.hash = new URLSearchParams({ paper: folder }).toString();
+  location.reload();
+}
+
+function checkCard(paper: Paper, { key, title, question, needs }: typeof checks[number]) {
+  const { status, detail, badge, attempts, evidence, coverage } = paper.checks[key];
+  const selected = paper.selected.includes(key);
+  const pkg = paper.packages[key === "recreation" ? "recreation" : "original_code"];
+  const action = key === "descriptive" ? evidence ? "Review assessment" : "Open assessment" : "Open workflow";
+  const addScripts = key === "descriptive" && status === "blocked" && pkg && paper.checks[key].needs_scripts;
+  const level = badge ? { earned: "Earned", partial: "Partial", not_earned: "Not earned", not_assessed: "Not assessed" }[badge.level] : "";
+  return `<article class="card check-card" data-check="${key}">
+    <div><h3>${title}</h3><p>${question}</p><p class="hint">${needs}</p></div>
+    <div class="check-result"><span class="badge ${status === "blocked" || status === "stale" ? "warn-badge" : status === "ready" || badge?.level === "earned" ? "ok-badge" : ""}">${status.replace("_", " ")}</span>
+      ${level ? `<span class="small"> ${level}</span>` : ""}
+      ${badge?.machine ? '<span class="small muted"> · Machine assessed</span>' : ""}
+      ${badge ? `<p>${esc(badge.line)}</p>` : ""}
+      ${badge?.certified ? `<p>Preliminary. Official verdict: ${esc(badge.certified.replaceAll("_", " "))}.</p>` : ""}
+      ${detail ? `<p class="small">${esc(detail)}</p>` : ""}
+      ${coverage ? `<p class="small">${esc(coverage)}</p>` : ""}
+      ${attempts ? `<p class="small">${esc(attempts)}</p>` : ""}
+    </div>
+    <div class="actions">
+      ${!selected ? `<button data-add="${key}">Add ${title}</button>` : ""}
+      ${addScripts ? '<button data-input="code" class="primary">Add author scripts…</button>' :
+        selected || (key === "descriptive" && evidence) ? `<button class="primary" data-work="${key}" aria-label="${action} · ${title}" ${pkg ? "" : "disabled"}>${action}</button>` : ""}
+      ${evidence && key !== "descriptive" ? `<button data-report="${key}" aria-label="Report and coverage · ${title}">Report &amp; coverage</button>` : ""}
+    </div></article>`;
+}
+
+export async function start(folder: string) {
+  $("#app").innerHTML = `<header class="lib-header">${brandHtml()}<button id="library-btn">← Library</button><span class="spacer"></span><button id="settings-btn">⚙ Settings</button></header>
+    <main class="library container paper-home"><p role="status">Opening paper…</p></main>`;
+  $("#library-btn").onclick = () => { location.hash = ""; location.reload(); };
+  $("#settings-btn").before(llmButton("ghost", () => location.reload()).button);
+  $("#settings-btn").onclick = () => settingsDialog(() => location.reload());
+  const main = $(".paper-home");
+  let busy = false;
+  const refresh = async (notice = "", focus?: Check) => {
+    const paper = await host.paper(folder);
+    const title = paper.title || folder.split(/[\\/]/).pop()!;
+    document.title = `ReproCrowd — ${title}`;
+    const materials = (role: "code" | "data", label: string, help: string) =>
+      `<div><strong>${label}</strong> <span class="small muted">· ${role === "code" ? paper.scripts + " marked as code" : paper.data_files + " eligible for recreation"}</span><p class="hint">${help}</p>
+        <button data-input="${role}">Add ${role === "code" ? "scripts" : "data"}…</button>
+        <button data-input="${role}" data-directory aria-label="Add folder of ${label.toLowerCase()}">Add folder…</button>
+        <button class="ghost" data-manage="${role === "code" ? "computational" : "recreation"}" ${paper.packages[role === "code" ? "original_code" : "recreation"] ? "" : "disabled"}>Review files</button></div>`;
+    main.innerHTML = `<div class="paper-header"><div><h1>${esc(title)}</h1><p class="hint">${esc(paper.path)}</p></div>
+        <button id="refresh-paper">Refresh</button></div>
+      <section class="card materials" aria-label="Materials">
+        ${materials("code", "Author scripts", "For computational and descriptive checks only. Include mixed projects here.")}
+        ${materials("data", "Study data", "Shared between workflows. Add only study data here.")}
+      </section>
+      <p class="small" role="status" id="paper-notice">${esc(notice || (!paper.selected.length ? "Saved choices could not be read. Choose checks again." : ""))}</p>
+      <div class="paper-header"><h2>Checks</h2><button id="choose-checks">Change checks</button></div>
+      <section class="check-list">${checks.map((c) => checkCard(paper, c)).join("")}</section>
+      <p class="hint">Choose individual results inside each workflow. See “What was not checked” in each report for omissions. Interpretation is a separate, optional assessment.</p>`;
+    const work = (key: Check, report = false, inputs = false) => {
+      const pkg = paper.packages[key === "recreation" ? "recreation" : "original_code"]!;
+      location.hash = new URLSearchParams({ paper: folder, pkg: pkg.id, check: key, ...(report ? { report: "1" } : inputs ? { inputs: "1" } : {}) }).toString();
+      location.reload();
+    };
+    const update = async (task: () => Promise<string>, focus?: Check) => {
+      if (busy) return;
+      busy = true;
+      main.querySelectorAll("button").forEach((b) => b.disabled = true);
+      $("#paper-notice").textContent = "Updating paper…";
+      try {
+        await refresh(await task(), focus);
+      } catch (e) {
+        showError("Updating the paper", e);
+        await refresh().catch(failed);
+      } finally { busy = false; }
+    };
+    const select = (list: Check[], key?: Check) => update(async () => {
+      await host.selectChecks(folder, list);
+      return "Checks saved. Existing evidence is unchanged.";
+    }, key);
+    $("#refresh-paper").onclick = () => void update(async () => "Status refreshed.");
+    $("#choose-checks").onclick = () => {
+      const dlg = modal("dlg-new", `<form method="dialog">${choices(paper.selected)}
+        <menu><button value="cancel">Cancel</button><button class="primary" value="save">Save checks</button></menu></form>`);
+      dlg.querySelector("form")!.onsubmit = (e) => {
+        if ((e.submitter as HTMLButtonElement)?.value !== "save") return;
+        const list = chosen(dlg);
+        if (!list.length) e.preventDefault();
+        else void select(list, list[0]);
+      };
+    };
+    main.querySelectorAll<HTMLButtonElement>("[data-input]").forEach((b) => b.onclick = () => void update(async () =>
+      (await host.paperInputs(folder, b.dataset.input as "code" | "data", b.hasAttribute("data-directory"))).join(" · ")));
+    main.querySelectorAll<HTMLButtonElement>("[data-manage]").forEach((b) => b.onclick = () => work(b.dataset.manage as Check, false, true));
+    main.querySelectorAll<HTMLButtonElement>("[data-add]").forEach((b) => b.onclick = () => {
+      const key = b.dataset.add as Check;
+      void select([...paper.selected, key], key);
+    });
+    main.querySelectorAll<HTMLButtonElement>("[data-work]").forEach((b) => b.onclick = () => work(b.dataset.work as Check));
+    main.querySelectorAll<HTMLButtonElement>("[data-report]").forEach((b) => b.onclick = () => work(b.dataset.report as Check, true));
+    if (focus) main.querySelector<HTMLButtonElement>(`[data-work="${focus}"]`)?.focus();
+  };
+  function failed(e: unknown) {
+    main.innerHTML = `<p class="warn-inline" role="alert">${esc((e as Error).message)}</p><button>Retry</button>`;
+    $("button", main).onclick = () => void refresh().catch(failed);
+  }
+  await refresh().catch(failed);
+}

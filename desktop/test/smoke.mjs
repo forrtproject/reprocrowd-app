@@ -106,6 +106,7 @@ try {
   await win.fill(".dlg-new [name=file]", paperMd);
   await win.fill(".dlg-new [name=folder]", path.join(packagesRoot, "local-paper"));
   await Promise.all([win.waitForEvent("load"), win.click("#nf-create:not([disabled])")]);
+  await Promise.all([win.waitForEvent("load"), win.click('[data-work="recreation"]')]);
   await win.waitForSelector("#route button", { timeout: 120_000 });
   const { jats: local } = await call("connect");
   const doc = (await P(`/extractions/${local}`)).data;

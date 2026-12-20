@@ -84,8 +84,11 @@ export class Wizard {
   }
 
   /** Show the saved step (once the tab has restored its state). */
-  async start() {
-    if (this.originalCode) {
+  async start(assessment = false) {
+    if (assessment) {
+      this.steps.splice(0, this.steps.length, new ReportStep(this, true));
+      $("#route").hidden = $("#rp-back").hidden = $("#rp-next").hidden = true;
+    } else if (this.originalCode) {
       const setup = new OriginalCodeStep(this);
       this.steps[3] = setup;
       this.steps[4] = new LookupMappingsStep(this, setup);
@@ -121,7 +124,7 @@ export class Wizard {
     }
     if (seq !== this.seq) return; // a newer render started meanwhile
     this.draw();
-    void this.refreshStates();
+    if (this.steps.length > 1) void this.refreshStates();
   }
 
   /** Redraw the current step from what it already loaded (keeps the scroll position). */

@@ -109,8 +109,13 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
   on Apple silicon). **New from file** offers one-click **Install Docling** (~1.7 GB download, 2 GB
   on disk under `tools/docling`; not available on Intel Macs). A pre-installed `docling` ≥ 2.156 on
   `PATH` is reused automatically; without Docling, PDFs fall back to plain text.
-- **Two workflow tracks** across 7 numbered steps (1 Inputs → 2 Targets → 3 Analysis plan →
-  4 Script / Original code → 5 Code generation / Mappings → 6 Run & compare → 7 Report & deposit):
+- **What would you like to check?** Choose any combination when you create the paper. Use **Change checks**
+  to add or remove a choice later. These choices leave existing evidence and the selection of individual
+  results untouched. Use **Add scripts** for author material and **Add data** for inputs both workflows
+  should receive. Inside a workflow, step 1 edits that workspace alone. **← Paper** returns to the overview.
+  - **Descriptive** compares the paper’s methods with the authors’ scripts, even without data or a working
+    runtime. Open the assessment to review the prompt and choose whether to send it to a model.
+    This advisory check runs no study code. Adding data leaves its findings current.
   - **Recreation** (default): rebuilds the analysis from the paper's reported methods and data;
     the app supplies selected inputs and excludes the authors' scripts. A working macOS or
     Linux sandbox enforces file restrictions. Without it, including on Windows, each step
@@ -118,11 +123,17 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
     still read files elsewhere on the computer, so the report marks blinding as unverified.
     Other projects can stay registered. Track B refuses to run if its folder contains or
     sits inside another registered package. External editors operate outside these controls.
-  - **Original code**: discovers the authors' scripts, installs missing R/Python packages outside
+  - **Computational** discovers the authors' scripts, installs missing R/Python packages outside
     the sandbox (into an isolated per-package library by default), runs scripts inside an OS sandbox
     on macOS and Linux (Windows has no OS sandbox yet; unconfined runs cap the verdict at
     inconclusive), records approved repairs or script translations, and computes a deterministic
     reproducibility verdict.
+
+  Computational and recreation each have seven steps, from inputs and target selection through execution,
+  comparison and reporting. You approve execution separately. Each report explains what was left unchecked.
+  The paper overview keeps their evidence separate, including the first recreation and any informed revisions.
+  A standalone project with the same DOI stays separate.
+
   In step 1, **Fetch supplemental materials…** scans paper links (Zenodo, OSF, GitHub, GitLab,
   Figshare) and downloads chosen files. Nothing is downloaded until you choose all, some or none of the
   listed files; files larger than the warning threshold (50 MB, `warn_download_mb` under

@@ -1,0 +1,240 @@
+// Built Electron app and its own service. Only the native file chooser and provider are substitutes.
+import { _electron as electron } from "playwright-core";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), "paper-checks-"));
+const packagesRoot = path.join(temp, "papers");
+const project = path.join(packagesRoot, "Paired observations");
+const author = path.join(project, "original_code");
+const recreation = path.join(project, "recreation");
+const paper = path.join(temp, "article.md");
+const script = path.join(temp, "means.py");
+const data = path.join(temp, "scores.csv");
+const shots = path.join(root, "test-output", "paper-checks");
+fs.mkdirSync(shots, { recursive: true });
+fs.writeFileSync(paper, "# Paired observations\n\n## Methods\n\nWe computed the average improvement for four participants.\n\n## Results\n\nMean improvement was 3.00 points.\n");
+fs.writeFileSync(data, "pre,post\n5,6\n3,5\n4,8\n2,7\n");
+fs.writeFileSync(script, "import statistics\nprint(statistics.mean([1, 2, 4, 5]))\nraise SystemExit(3)\n");
+fs.writeFileSync(path.join(temp, "settings.json"), JSON.stringify({ packagesRoot, checkUpdates: false }));
+fs.writeFileSync(path.join(temp, "backend.toml"), `
+[llm]
+default_profile = "offline"
+[llm.profiles.offline]
+argv = ["python3", ${JSON.stringify(path.resolve(root, "../backend/tests/fake_llm.py"))}, "ok", "--model", "{model}", "--effort", "{effort}"]
+model = "fake-1"
+effort = "low"
+`);
+const env = { ...process.env, REPROCROWD_USER_DATA: temp, REPROCROWD_MULTI_INSTANCE: "1", REPROCROWD_HIDDEN: "1", REPROCROWD_UPDATES: "off" };
+delete env.ELECTRON_RUN_AS_NODE;
+const errors = [];
+let app, win;
+async function launch() {
+  app = await electron.launch({ args: [root], env });
+  win = await app.firstWindow();
+  win.on("pageerror", e => errors.push(e.message));
+  win.setDefaultTimeout(30000);
+  await win.setViewportSize({ width: 1240, height: 820 });
+  await win.waitForSelector("#lib-body h2", { timeout: 90000 });
+}
+async function shot(name) {
+  await win.screenshot({ path: path.join(shots, name + ".png") });
+  assert(await win.evaluate(() => document.body.scrollWidth <= innerWidth && document.querySelector("#app").scrollWidth <= innerWidth));
+  console.log(name);
+}
+async function go(selector) {
+  await Promise.all([win.waitForEvent("load"), win.click(selector)]);
+}
+async function create(folder, checks) {
+  await win.click("#file-btn");
+  await win.fill("[name=file]", paper);
+  await win.fill("[name=folder]", folder);
+  await win.uncheck("[name=check][value=recreation]");
+  assert(await win.isDisabled("#nf-create"));
+  await win.waitForSelector(".empty-choice");
+  for (const key of ["computational", "descriptive", "recreation"])
+    await win.setChecked(`[name=check][value=${key}]`, checks.includes(key));
+  await win.getByText("No DOI detected", { exact: false }).waitFor();
+  await win.locator("#nf-create").scrollIntoViewIfNeeded();
+  await shot("create-" + checks.join("-"));
+  await go("#nf-create");
+  await win.waitForSelector("#choose-checks");
+}
+async function pick(file) {
+  await app.evaluate(({ dialog }, file) => {
+    const original = dialog.showOpenDialog;
+    dialog.showOpenDialog = async () => {
+      dialog.showOpenDialog = original;
+      return { canceled: false, filePaths: [file] };
+    };
+  }, file);
+}
+async function add(role, file) {
+  await pick(file);
+  await win.click(`[data-input=${role}]:not([data-directory])`);
+  await win.locator("#paper-notice").filter({hasText: path.basename(file)}).waitFor();
+}
+const status = (check, text) => win.locator(`[data-check=${check}] .badge`).filter({hasText: text}).waitFor();
+try {
+  await launch();
+  await create(project, ["descriptive"]);
+  await status("descriptive", "blocked");
+  await add("code", script);
+  await status("descriptive", "ready");
+  assert(!fs.existsSync(path.join(recreation, "inputs", "means.py")));
+  await shot("scripts-only");
+  await go("[data-work=descriptive]");
+  await win.click("#rp-desc-run");
+  await win.selectOption("dialog [name=profile]", "offline");
+  await shot("model-consent");
+  await win.click("dialog button[value=ok]");
+  await win.waitForSelector("#rp-desc-show");
+  await shot("assessment");
+  await win.locator(".original-note details summary").first().click();
+  await win.locator(".original-note blockquote").first().scrollIntoViewIfNeeded();
+  await shot("citations");
+  await win.getByText("Only in the scripts", {exact: false}).click();
+  await win.getByText("Unreported sensitivity model").waitFor();
+  assert(!fs.existsSync(path.join(author, "verdict.json")));
+  await go("#paper-btn");
+  await status("descriptive", "completed");
+  await win.click("[data-add=computational]");
+  await status("computational", "blocked");
+  await shot("blocked-computational");
+  await app.close();
+  await launch();
+  assert.equal(await win.locator(".pkg-card[data-id]").count(), 1);
+  await shot("library");
+  await win.click("[data-remove]");
+  await win.getByRole("button", { name: "Remove", exact: true }).last().click();
+  await win.waitForSelector("[data-open]", { state: "detached" });
+  await pick(project);
+  await go("#adopt-btn");
+  await status("descriptive", "completed");
+  await win.click("#choose-checks");
+  await win.check("[name=check][value=recreation]");
+  await win.click("[value=save]");
+  await status("recreation", "blocked");
+  const mixed = path.join(temp, "mixed");
+  fs.mkdirSync(mixed);
+  fs.copyFileSync(script, path.join(mixed, "means.py"));
+  fs.copyFileSync(data, path.join(mixed, "study.csv"));
+  await pick(mixed);
+  await win.click("[data-input=data][data-directory]");
+  await win.locator(".dlg-error").filter({hasText:"Author scripts"}).waitFor();
+  await shot("error-recovery");
+  await win.click(".dlg-error button");
+  assert(!fs.existsSync(path.join(recreation, "inputs", "mixed")));
+  await add("data", data);
+  await status("recreation", "ready");
+  await status("descriptive", "completed");
+  for (const dir of [author, recreation]) assert(fs.existsSync(path.join(dir, "inputs", "scores.csv")));
+  await shot("all-materials");
+  await win.setViewportSize({ width: 960, height: 700 });
+  await shot("compact");
+  await go("[data-work=recreation]");
+  await win.click("#auto-start");
+  await win.getByText("Ask before running").waitFor();
+  await shot("execution-consent");
+  await win.getByRole("button", { name: "Cancel", exact: true }).click();
+  // Prepare a synthetic hand-written implementation through the same local API as the packaged smoke test.
+  const prepare = (method, sub, body) => win.evaluate(async args => {
+    const reply = await window.reprocrowd.call("pkg", args);
+    if (reply.err) throw new Error(reply.err);
+    return reply.ok.data;
+  }, [method, sub, body]);
+  const target = await prepare("POST", "/targets", { type: "number", description: "Mean improvement", expected: "3.00", unreferenced: true, note: "Synthetic result" });
+  await prepare("POST", "/actions", { kind: "analysis", summary: "Mean improvement", produces: [target.id], unreferenced: true, note: "Synthetic method" });
+  await prepare("PUT", "/script", { template: "python" });
+  fs.writeFileSync(path.join(recreation, "analysis.py"), `import csv, json, statistics, os
+with open("inputs/scores.csv") as f:
+    gain = statistics.mean(int(row["post"]) - int(row["pre"]) for row in csv.DictReader(f))
+os.makedirs("outputs", exist_ok=True)
+json.dump({"results": [{"id": "${target.id}", "value": gain}]}, open("outputs/results.json", "w"))
+`);
+  await win.click("[data-step='5']");
+  await win.click("#rp-run:enabled");
+  await win.getByText("results file ✓", { exact: false }).first().waitFor();
+  await win.waitForSelector("#rp-reveal-cmp:enabled");
+  await shot("unrevealed");
+  const history = path.join(recreation, "attempts.json");
+  const before = fs.readFileSync(history, "utf8");
+  assert.equal(JSON.parse(before).attempts[0].frozen, false);
+  await go("#paper-btn");
+  await go("[data-work=computational]");
+  await win.waitForSelector("#auto-start");
+  // Exercise an actual blocked computational run without changing the previously assessed source.
+  const claim = await prepare("POST", "/targets", { type: "number", description: "Mean", expected: "3.00", unreferenced: true, note: "Synthetic result" });
+  await prepare("PUT", "/original-code", {
+    source_bundle: { source_url: "https://example.org/study" }, author_root: "inputs",
+    entrypoints: [{ id: "E01", path: "means.py", runner: "python_script" }],
+    mappings: [{ target_id: claim.id, entrypoint: "E01", artifact_relpath: "res.csv", kind: "csv_cell", selector: { row: 1, column: "n" } }],
+  });
+  await win.click("[data-step='5']");
+  await win.click("#rp-run:enabled");
+  await win.locator(".original-verdict").getByText("Blocked", { exact: true }).waitFor({ timeout: 60000 });
+  assert.equal((await prepare("GET", "/verdict")).package_status, "blocked");
+  await win.click("[data-step='6']");
+  await win.click("#rp-report");
+  await win.waitForSelector("#rp-report-show");
+  await go("#paper-btn");
+  await status("computational", "blocked");
+  await status("descriptive", "completed");
+  await shot("blocked-run");
+  await go("[data-work=descriptive]");
+  await win.waitForSelector("#rp-desc-show");
+  await go("#paper-btn");
+  await status("descriptive", "completed");
+  assert.equal(fs.readFileSync(history, "utf8"), before);
+  assert(!fs.existsSync(path.join(recreation, "comparison.json")));
+  fs.appendFileSync(path.join(author, "inputs", "means.py"), "# changed\n");
+  await win.click("#refresh-paper");
+  await status("descriptive", "stale");
+  await status("recreation", "in progress");
+  await shot("stale");
+  await go("[data-work=recreation]");
+  await win.click("#rp-reveal-cmp");
+  await win.waitForSelector("#rp-reveal-cmp", { state: "detached" });
+  assert.equal(JSON.parse(fs.readFileSync(history, "utf8")).attempts[0].frozen, true);
+  await win.click("[data-step='6']");
+  await win.click("#rp-report");
+  await win.waitForSelector("#rp-report-show");
+  await go("#paper-btn");
+  await status("recreation", "completed");
+  await status("descriptive", "stale");
+  await shot("report-coverage");
+  await go("[data-report=recreation]");
+  await win.waitForSelector("#rp-report-show");
+  await go("#paper-btn");
+  await win.waitForSelector("#choose-checks");
+  await go("#library-btn");
+  await create(path.join(packagesRoot, "Independent analysis"), ["computational", "descriptive", "recreation"]);
+  await add("data", data);
+  await status("descriptive", "blocked");
+  await status("recreation", "ready");
+  await win.emulateMedia({ colorScheme: "dark" });
+  await shot("data-only");
+  await go("[data-manage=recreation]");
+  await win.waitForSelector("#route button");
+  await shot("review-inputs");
+  await go("#paper-btn");
+  await win.waitForSelector("#choose-checks");
+  await go("#library-btn");
+  await go("#examples-btn");
+  await win.waitForSelector("#route button");
+  assert.equal(await win.locator("#paper-btn").count(), 0);
+  await shot("standalone");
+  assert.deepEqual(errors, []);
+  fs.rmSync(path.join(shots, "failure.png"), { force: true });
+} catch (e) {
+  console.error(e, errors, temp, await win?.locator("body").innerText().catch(() => ""));
+  await win?.screenshot({ path: path.join(shots, "failure.png") }).catch(() => {});
+  process.exitCode = 1;
+} finally {
+  await app?.close();
+  if (!process.exitCode) fs.rmSync(temp, { recursive: true, force: true });
+}

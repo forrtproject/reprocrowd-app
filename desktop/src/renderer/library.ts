@@ -8,13 +8,14 @@ import { brandHtml } from "./brand";
 import { llmButton } from "./llm";
 import { withProgress } from "./progress";
 import { BACKEND_CONFIG_SAVED, settingsDialog } from "./settings";
-import type { PackageAccess, PackageTrack, PackageVersion, ZenodoDeposit } from "./types";
+import { choices, chosen, openPaper } from "./paper-home";
+import type { Check, PackageAccess, PackageTrack, PackageVersion, ZenodoDeposit } from "./types";
 import { $, choose, confirmDialog, esc, modal, pilotLabel, showError, trackBadge } from "./util";
 import type { DoclingStatus } from "./api";
 import sticker from "../../resources/hex-sticker.gif";
 
 const STEPS: [string, string][] = [
-  ["Choose an article", "Start from a DOI (fetches metadata and JATS XML from Europe PMC or PLOS) or a local PDF, DOCX, or Markdown file (published only with your declaration that you may share the results). Pick either Recreation or Original code."],
+  ["Choose an article", "Start from a DOI (fetches metadata and JATS XML from Europe PMC or PLOS) or a local PDF, DOCX, or Markdown file (published only with your declaration that you may share the results). Choose any combination of checks."],
   ["Run the check", "Extract reported results, then either run the authors' scripts in an OS sandbox where available or rebuild the analysis with a coding agent, and compare outputs."],
   ["Review the report", "Inspect every target, its provenance, and any caveats or repairs in report.html. Publishing on Zenodo names you, with your ORCID iD, as the responsible submitter."],
   ["Share the reproduction", "Submit a public pilot on GitHub for feedback, or deposit the reproduction package on Zenodo. A paper from a local file needs your declaration first; GitHub pilots need its DOI."],
@@ -50,8 +51,8 @@ export async function start() {
     <section class="hero"><div class="hero-grid container">
       <div class="hero-copy">
         <h1 class="hero-title">Crowdsourcing AI reproductions</h1>
-        <p class="hero-sub">Check whether a paper's reported results reproduce from its data, either by running the authors' original code or rebuilding the analysis from the methods with AI assistance under your review. Share finished reproduction packages as GitHub pilots or citable Zenodo records.</p>
-        <div class="hero-actions"><button id="new-btn" class="btn-primary">New from DOI</button><button id="file-btn" class="btn-secondary">New from file</button><button id="examples-btn" class="btn-secondary">Try an example</button><button id="adopt-btn" class="btn-secondary">Open a package folder…</button></div>
+        <p class="hero-sub">Compare a paper with the authors’ scripts, run their code or recreate the analysis independently from the data. Share finished reproduction packages as GitHub pilots or citable Zenodo records.</p>
+        <div class="hero-actions"><button id="new-btn" class="btn-primary">New from DOI</button><button id="file-btn" class="btn-secondary">New from file</button><button id="examples-btn" class="btn-secondary">Try an example</button><button id="adopt-btn" class="btn-secondary">Open a paper or package…</button></div>
         <p id="setup-note" class="notice" hidden></p>
       </div>
       <div class="hero-visual"><img src="${sticker}" alt="ReproCrowd" class="hero-sticker" /></div>
@@ -81,8 +82,9 @@ export async function start() {
   });
   $("#adopt-btn").addEventListener("click", async () => {
     try {
-      const id = await host.adoptFolder();
-      if (id) openPackage(id);
+      const item = await host.adoptFolder();
+      if (typeof item === "string") openPackage(item);
+      else if (item) openPaper(item.paper);
     } catch (e) {
       showError("Opening the folder", e);
     }
@@ -292,7 +294,20 @@ function versionBadge(v: PackageVersion): string {
   return `<span class="badge version-badge" title="${esc(v.message)}">${esc(VERSION_LABEL[v.access as Exclude<PackageAccess, "writable">])}</span>`;
 }
 
-function card(p: LibraryEntry) {
+function card(p: LibraryEntry, members: LibraryEntry[]) {
+  if (p.paper_path) {
+    const doi = p.identifiers?.doi ?? (p.identifier?.scheme === "doi" ? p.identifier.value : "");
+    const title = p.title || p.paper_path.split(/[\\/]/).pop();
+    return `<article class="card pkg-card" data-id="${esc(p.id)}">
+      <h3 class="pkg-title">${esc(title)}</h3>
+      ${doi ? `<p class="small"><a href="#" data-doi="${esc(doi)}">doi:${esc(doi)}</a></p>` : ""}
+      <p class="small muted mono path" title="${esc(p.paper_path)}">${esc(p.paper_path)}</p>
+      <p class="small muted">Open the paper to see current evidence for each check.</p>
+      ${members.map((entry) => `<p class="small deposit-line" data-dep-for="${esc(entry.id)}"></p>
+        ${entry.version && entry.version.access !== "writable" ? versionBadge(entry.version) : ""}`).join("")}
+      <div class="actions"><button class="btn-primary small-btn" data-open="${esc(p.id)}">Open paper</button>
+        <button data-reveal="${esc(p.id)}">Show folder</button><button data-remove="${esc(p.id)}">Remove</button></div></article>`;
+  }
   const doi = p.identifiers?.doi ?? (p.identifier?.scheme === "doi" ? p.identifier.value : "");
   const r = p.resources ?? {};
   const counts = [["fulltext", "full text"], ["input", "input"], ["output", "output"]]
@@ -362,20 +377,36 @@ async function render() {
 
 function renderCards(wrap: HTMLElement, all: LibraryEntry[], deposits: Map<string, ZenodoDeposit[]>) {
   const prefs = libPrefs();
-  const list = sortLib(filterLib(all, prefs), prefs.sort);
+  // Filter and sort on either workspace, then show each explicitly linked paper once.
+  const key = (p: LibraryEntry) => p.paper_path || p.id;
+  const groups = new Map<string, LibraryEntry[]>();
+  for (const p of all) groups.set(key(p), [...(groups.get(key(p)) ?? []), p]);
+  const seen = new Set<string>();
+  const list = sortLib(filterLib(all, prefs), prefs.sort).filter((p) => {
+    if (seen.has(key(p))) return false;
+    seen.add(key(p));
+    return true;
+  });
+  const total = groups.size;
+  const members = (p: LibraryEntry) => groups.get(key(p))!;
+  const open = (id: string) => {
+    const folder = all.find((p) => p.id === id)?.paper_path;
+    if (folder) openPaper(folder);
+    else openPackage(id);
+  };
   // One live region that stays in place, so a changed count is announced.
   const count = wrap.parentElement!.querySelector<HTMLElement>("#lib-count")!;
-  count.textContent = !list.length ? `No reproductions match your filter (${all.length} saved).` : list.length === all.length ? "" : `${list.length} of ${all.length} reproductions shown`;
-  wrap.innerHTML = list.length ? `<div class="cards">${list.map(card).join("")}</div>` : "";
+  count.textContent = !list.length ? `No reproductions match your filter (${total} saved).` : list.length === total ? "" : `${list.length} of ${total} reproductions shown`;
+  wrap.innerHTML = list.length ? `<div class="cards">${list.map((p) => card(p, members(p))).join("")}</div>` : "";
   wrap.querySelectorAll<HTMLElement>("[data-dep-for]").forEach((el) => {
     const ds = deposits.get(el.dataset.depFor!);
     if (ds) el.innerHTML = depositLine(ds);
   });
-  wrap.querySelectorAll<HTMLElement>("[data-open]").forEach((b) => b.addEventListener("click", () => openPackage(b.dataset.open!)));
+  wrap.querySelectorAll<HTMLElement>("[data-open]").forEach((b) => b.addEventListener("click", () => open(b.dataset.open!)));
   wrap.querySelectorAll<HTMLElement>(".pkg-title").forEach((t) =>
     t.addEventListener("click", () => {
       const c = t.closest<HTMLElement>(".pkg-card")!;
-      if (!c.classList.contains("missing")) openPackage(c.dataset.id!);
+      if (!c.classList.contains("missing")) open(c.dataset.id!);
     }),
   );
   wrap.querySelectorAll<HTMLElement>("[data-reveal]").forEach((b) => b.addEventListener("click", () => host.revealPackage(b.dataset.reveal!).catch((e) => showError("Showing the folder", e))));
@@ -387,8 +418,9 @@ function renderCards(wrap: HTMLElement, all: LibraryEntry[], deposits: Map<strin
   );
   wrap.querySelectorAll<HTMLElement>("[data-remove]").forEach((b) =>
     b.addEventListener("click", async () => {
-      if (!(await confirmDialog("Remove from the list", "<p>The package is removed from ReproCrowd's list. Its folder and files stay on disk; open it again with <b>Open a package folder…</b>.</p>", "Remove"))) return;
-      await host.removePackage(b.dataset.remove!).catch((e) => showError("Removing the package", e));
+      if (!(await confirmDialog("Remove from the list", "<p>This project and its linked workspaces leave the library. Files stay on disk. Reopen the folder with <b>Open a paper or package…</b>.</p>", "Remove"))) return;
+      const entry = all.find((p) => p.id === b.dataset.remove)!;
+      for (const item of members(entry)) await host.removePackage(item.id).catch((e) => showError("Removing the package", e));
       render();
     }),
   );
@@ -459,20 +491,13 @@ async function creating<T>(dlg: HTMLDialogElement, run: () => Promise<T>): Promi
   }
 }
 
-const TRACK_CHOICES = `<fieldset class="track-choices"><legend>Reproduction track</legend>
-  <label class="inline"><input type="radio" name="track" value="recreation" aria-describedby="track-recreation-help" checked /> <b>Recreation (from paper &amp; data)</b></label>
-  <p id="track-recreation-help" class="hint">Rebuild the analysis from the methods in the paper and the study data.</p>
-  <label class="inline"><input type="radio" name="track" value="original_code" aria-describedby="track-original-help" /> <b>Original code (run authors' scripts)</b></label>
-  <p id="track-original-help" class="hint">Run the authors' scripts on their data and verify the reported results.</p>
-</fieldset>`;
-
 /** An earlier reproduction that a new one starts over from, because this ReproCrowd can't change it (#245). */
 export interface EarlierReproduction { id: string; title: string; doi: string; track?: PackageTrack | null }
 
 /** Starts a new reproduction of the same paper, in a new folder next to the earlier one: from its DOI, or from the paper file. */
 export function startOver(earlier: EarlierReproduction) {
   if (earlier.doi) newDialog(earlier);
-  else newFileDialog({ track: earlier.track ?? undefined, earlier });
+  else newFileDialog({ earlier });
 }
 
 const startOverHint = (e: EarlierReproduction) =>
@@ -486,11 +511,11 @@ function newDialog(earlier?: EarlierReproduction) {
     <div id="nd-work" class="work-box" hidden></div>
     <div id="nd-jats" hidden></div>
     <div id="nd-records" hidden></div>
-    ${TRACK_CHOICES}
-    <label>Save the reproduction in <span class="row"><input name="folder" spellcheck="false" /><button type="button" id="nd-folder">Choose…</button></span></label>
-    <p class="hint">A new or empty folder: ReproCrowd keeps everything for this reproduction there (the paper’s text, data, code and results).</p>
+    ${choices(earlier?.track === "original_code" ? ["computational"] : undefined)}
+    <label>Paper folder <span class="row"><input name="folder" spellcheck="false" /><button type="button" id="nd-folder">Choose…</button></span></label>
+    <p class="hint">Choose a new or empty folder for this paper and its evidence.</p>
     <div class="nd-progress" hidden></div>
-    <p class="nd-error warn-inline" hidden></p>
+    <p class="nd-error warn-inline" role="alert" hidden></p>
     <menu><button value="cancel" formnovalidate>Cancel</button><button value="create" class="primary" id="nd-create" disabled>Create</button></menu></form>`);
   const q = <T extends HTMLElement = HTMLInputElement>(s: string) => dlg.querySelector<T>(s)!;
   const doiIn = q("[name=doi]");
@@ -504,6 +529,7 @@ function newDialog(earlier?: EarlierReproduction) {
   const err = (msg: string) => {
     q<HTMLElement>(".nd-error").textContent = msg;
     q<HTMLElement>(".nd-error").hidden = !msg;
+    if (msg) q(".nd-error").scrollIntoView({ block: "nearest" });
   };
   const suggest = async () => {
     if (!folderTouched) folderIn.value = await host.suggestFolder(work?.doi || doiIn.value.trim() || "paper", earlier?.id).catch(() => folderIn.value);
@@ -511,15 +537,14 @@ function newDialog(earlier?: EarlierReproduction) {
   if (earlier) {
     doiIn.value = earlier.doi;
     doiIn.readOnly = true; // the same paper
-    if (earlier.track) q(`[name=track][value="${earlier.track}"]`).checked = true;
   }
   suggest();
   folderIn.addEventListener("input", () => (folderTouched = true));
 
   const useFile = (doi: string) => {
-    const track = q("[name=track]:checked").value as PackageTrack;
+    const checks = chosen(dlg);
     dlg.close("cancel");
-    newFileDialog({ doi, track, earlier });
+    newFileDialog({ doi, checks, earlier });
   };
   /** The way on when OpenAlex can't be asked: the DOI of an earlier reproduction's paper can't be edited. */
   const offerFile = (box: HTMLElement, doi: string) => {
@@ -577,7 +602,7 @@ function newDialog(earlier?: EarlierReproduction) {
       return;
     }
     jbox.innerHTML = `<p class="ok small">✓ JATS XML available from ${esc(jats.source ?? "Europe PMC")}${jats.pmcid ? ` (${esc(jats.pmcid)})` : ""}.</p>`;
-    create.disabled = false;
+    create.disabled = !chosen(dlg).length;
     const [records, pilots] = await Promise.all([
       host.zenodoRecords(work.doi).catch(() => [] as ZenodoRecord[]),
       host.pilotRecords(work.doi).catch(() => [] as PilotRecord[]),
@@ -598,6 +623,9 @@ function newDialog(earlier?: EarlierReproduction) {
       }),
     );
   }
+  q(".track-choices").addEventListener("change", () => {
+    create.disabled = !chosen(dlg).length || !jats?.available || doiIn.value.trim() !== lookedUp;
+  });
   q("#nd-lookup").addEventListener("click", () => {
     lookedUp = "";
     lookup();
@@ -628,10 +656,11 @@ function newDialog(earlier?: EarlierReproduction) {
     create.textContent = "Creating…";
     err("");
     try {
-      const track = q("[name=track]:checked").value as PackageTrack;
-      const r = await creating(dlg, () => host.createPackage({ doi: work!.doi, folder: folderIn.value.trim(), track, startsOver: earlier?.id }));
+      const checks = chosen(dlg);
+      if (!checks.length) throw new Error("Choose at least one check.");
+      const r = await creating(dlg, () => host.createPaper({ doi: work!.doi, folder: folderIn.value.trim(), checks, startsOver: earlier?.id }));
       dlg.close("create");
-      openPackage(r.id);
+      openPaper(r.folder);
     } catch (e2) {
       if (e2 instanceof ApiError && e2.code === "cancelled") return dlg.close("cancel");
       create.disabled = false;
@@ -700,24 +729,24 @@ function doclingPanel(p: HTMLElement, dlg: HTMLDialogElement) {
 }
 
 /** A reproduction from a paper the user already has on disk: a PDF, DOCX or Markdown file. Auto-detects a DOI when present. */
-function newFileDialog(initial?: { doi?: string; track?: PackageTrack; earlier?: EarlierReproduction }) {
+function newFileDialog(initial?: { doi?: string; checks?: Check[]; earlier?: EarlierReproduction }) {
   const earlier = initial?.earlier;
   const dlg = modal("dlg-new", `<form method="dialog">
     <h3>${earlier ? "Start a new reproduction of this paper" : "New from file"}</h3>
     ${earlier ? startOverHint(earlier) : ""}
-    <p class="hint">Extract text from a local PDF, DOCX, or Markdown file (no JATS XML required).</p>
-    <p class="hint small">Add the paper's DOI if it has one: it fetches the bibliographic metadata from OpenAlex, is checked against the file, and links a published reproduction to the paper. To publish the reproduction later (Zenodo, GitHub pilots), you declare that you may share its results; the paper file itself is never uploaded. If you use AI features, your provider may receive paper text and other project material.</p>
+    <p class="hint">A DOI fetches metadata from OpenAlex. AI features may send paper text and project materials to your provider.</p>
+    <details class="small"><summary>About the DOI and sharing</summary>ReproCrowd checks the DOI against the file and links published reproductions to the paper. Publishing requires permission to share the results. The paper file stays out of deposits.</details>
     <label>Paper file <span class="row"><input name="file" placeholder="paper.pdf, paper.docx, or paper.md" spellcheck="false" /><button type="button" id="nf-file">Choose…</button></span></label>
     <label>Paper DOI <span class="muted">(optional; auto-detected when present)</span> <span class="row"><input name="doi" placeholder="10.1371/journal.pbio.1002106 or https://doi.org/…" spellcheck="false" /><button type="button" id="nf-lookup">Look up</button></span></label>
     <p id="nf-doi-note" class="hint" hidden></p>
     <div id="nf-work" class="work-box" hidden></div>
     <div id="nf-records" hidden></div>
-    ${TRACK_CHOICES}
-    <label>Save the reproduction in <span class="row"><input name="folder" spellcheck="false" /><button type="button" id="nf-folder">Choose…</button></span></label>
-    <p class="hint">A new or empty folder: ReproCrowd keeps everything for this reproduction there (the paper’s text, data, code and results).</p>
-    <div class="nf-pdf" hidden></div>
+    ${choices(initial?.checks ?? (earlier?.track === "original_code" ? ["computational"] : undefined))}
+    <label>Paper folder <span class="row"><input name="folder" spellcheck="false" /><button type="button" id="nf-folder">Choose…</button></span></label>
+    <p class="hint">Choose a new or empty folder for this paper and its evidence.</p>
+    <div class="nf-pdf-wrap" hidden><div class="nf-pdf" hidden></div></div>
     <div class="nd-progress" hidden></div>
-    <p class="nd-error warn-inline" hidden></p>
+    <p class="nd-error warn-inline" role="alert" hidden></p>
     <menu><button value="cancel" formnovalidate>Cancel</button><button value="create" class="primary" id="nf-create" disabled>Create</button></menu></form>`);
   const q = <T extends HTMLElement = HTMLInputElement>(s: string) => dlg.querySelector<T>(s)!;
   const fileIn = q("[name=file]");
@@ -734,20 +763,18 @@ function newFileDialog(initial?: { doi?: string; track?: PackageTrack; earlier?:
   let lookedUp = "";
   let lookupSeq = 0;
   let detectSeq = 0;
-  if (initial?.track) {
-    const r = dlg.querySelector<HTMLInputElement>(`[name=track][value="${initial.track}"]`);
-    if (r) r.checked = true;
-  }
   const err = (msg: string) => {
     q<HTMLElement>(".nd-error").textContent = msg;
     q<HTMLElement>(".nd-error").hidden = !msg;
+    if (msg) q(".nd-error").scrollIntoView({ block: "nearest" });
   };
   const setDoiNote = (msg: string) => {
     doiNote.textContent = msg;
     doiNote.hidden = !msg;
   };
   const canCreate = () => {
-    create.disabled = !(fileIn.value.trim() && folderIn.value.trim());
+    create.disabled = !(fileIn.value.trim() && folderIn.value.trim() && chosen(dlg).length);
+    q(".nf-pdf-wrap").hidden = !/\.pdf$/i.test(fileIn.value.trim());
   };
   const suggestFrom = async (seed: string) => {
     if (!folderTouched && seed.trim()) {
@@ -833,6 +860,7 @@ function newFileDialog(initial?: { doi?: string; track?: PackageTrack; earlier?:
       if (n === detectSeq && !doiTouched) setDoiNote("");
     }
   }
+  q(".track-choices").addEventListener("change", canCreate);
   fileIn.addEventListener("input", canCreate);
   fileIn.addEventListener("change", () => {
     const p = fileIn.value.trim();
@@ -896,13 +924,14 @@ function newFileDialog(initial?: { doi?: string; track?: PackageTrack; earlier?:
     create.textContent = "Creating…";
     err("");
     try {
-      const track = q("[name=track]:checked").value as PackageTrack;
+      const checks = chosen(dlg);
+      if (!checks.length) throw new Error("Choose at least one check.");
       const doi = (work?.doi ?? doiIn.value.trim()) || undefined;
-      const r = await creating(dlg, () => host.createPackageFromFile({ path: fileIn.value.trim(), folder: folderIn.value.trim(), track, doi, startsOver: earlier?.id }));
+      const r = await creating(dlg, () => host.createPaper({ path: fileIn.value.trim(), folder: folderIn.value.trim(), checks, doi, startsOver: earlier?.id }));
       dlg.close("create");
       // Before opening it: opening reloads the window.
-      if (r.notes?.length) await choose("The paper’s text", r.notes.map((n) => `<p>${esc(n)}</p>`).join(""), [["ok", "Open the package", "primary"]]);
-      openPackage(r.id);
+      if (r.notes?.length) await choose("The paper’s text", r.notes.map((n) => `<p>${esc(n)}</p>`).join(""), [["ok", "Open the paper", "primary"]]);
+      openPaper(r.folder);
     } catch (e2) {
       if (e2 instanceof ApiError && e2.code === "cancelled") return dlg.close("cancel");
       create.disabled = false;

@@ -203,6 +203,7 @@ try {
   await win.waitForSelector("#nd-jats .ok", { timeout: 60_000 });
   // Creating downloads the paper; Europe PMC sometimes takes most of a minute to send it.
   await Promise.all([win.waitForEvent("load", { timeout: 120_000 }), win.click("#nd-create:not([disabled])")]);
+  await Promise.all([win.waitForEvent("load"), win.click('[data-work="recreation"]')]);
   await win.waitForSelector("#route button", { timeout: 120_000 });
   await win.waitForFunction(() => document.querySelector("#paper-title")?.textContent?.match(/p-hacking/i));
   const pkgId = new URLSearchParams((await win.evaluate(() => location.hash)).slice(1)).get("pkg");
@@ -434,6 +435,7 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await win.fill(".dlg-new [name=file]", paperMd);
   await win.fill(".dlg-new [name=folder]", path.join(packagesRoot, "local-paper"));
   await Promise.all([win.waitForEvent("load"), win.click("#nf-create:not([disabled])")]);
+  await Promise.all([win.waitForEvent("load"), win.click('[data-work="recreation"]')]);
   await win.waitForSelector("#route button", { timeout: 120_000 });
   const local = (await call("connect")).jats;
   assert.deepEqual((await P("/fulltexts")).data.map((f) => [f.reprocrowd.flavor, f.reprocrowd.origin.type]), [["md", "local"]]);
