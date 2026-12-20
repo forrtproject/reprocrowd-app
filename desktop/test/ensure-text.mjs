@@ -1,5 +1,7 @@
 // Fast check of ensureText's fallback between JATS sources (Europe PMC, then PLOS), against a scripted backend.
-// Electron is stubbed and the backend's HTTP client replaced, so nothing is started.
+// Electron is stubbed and the backend's HTTP client replaced, so nothing is started. ./docling is stubbed too: its
+// pathDocling looks for a `docling` command on the PATH and in ~/.local/bin (searchPath adds that even when the PATH
+// doesn't have it), and one older than its MIN_VERSION would turn Docling off here (doclingAvailable in api.ts).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,6 +15,7 @@ const stubs = {
   setup(b) {
     b.onResolve({ filter: /^electron(-updater)?$/ }, () => ({ path: 'electron', namespace: 'stub' }));
     b.onResolve({ filter: /^\.\/service$/ }, () => ({ path: 'service', namespace: 'stub' }));
+    b.onResolve({ filter: /^\.\/docling$/ }, () => ({ path: 'docling', namespace: 'stub' }));
     b.onLoad({ filter: /^electron$/, namespace: 'stub' }, () => ({ contents: 'module.exports = globalThis.__anything;', loader: 'js' }));
     b.onLoad({ filter: /^service$/, namespace: 'stub' }, () => ({
       loader: 'js',
@@ -21,6 +24,15 @@ const stubs = {
         export const request = (method, p, opts = {}) => globalThis.__backend(method, p, opts);
         export const get = async (p, query) => (await request("GET", p, { query })).data;
         export const post = async (p, json) => (await request("POST", p, { json })).data;`,
+    }));
+    // globalThis.__docling: { path?: a `docling` command found (pathDocling's result), canInstall? }; none by default.
+    b.onLoad({ filter: /^docling$/, namespace: 'stub' }, () => ({
+      loader: 'js',
+      contents: `export const pathDocling = () => globalThis.__docling?.path;
+        export const status = () => ({ canInstall: !!globalThis.__docling?.canInstall, running: false, installed: false });
+        export const converterArgv = () => undefined;
+        export const install = async () => {};
+        export const cancel = () => {};`,
     }));
   },
 };
@@ -160,5 +172,16 @@ r = await runPdf({ docling: true, leftover: true, parseDocling: 'parse_failed' }
 assert.equal(r.name, 'ex-local');
 assert.deepEqual(r.calls.slice(2), ['POST /extractions ft-docling', 'DELETE /fulltexts/ft-docling', 'GET /v1/converters', 'POST /fulltexts docling',
   'POST /extractions ft-docling', 'DELETE /fulltexts/ft-docling', 'POST /extractions ft-local']);
+// A `docling` command too old for the backend's command line, and no way to install the app's own: not used, though
+// the backend counts it as available (it would fail).
+globalThis.__docling = { path: { exe: '/usr/bin/docling', version: '2.137.0', tooOld: true }, canInstall: false };
+r = await runPdf({ docling: true });
+assert.equal(r.name, 'ex-local');
+assert.ok(!r.calls.some((c) => c.includes('docling') || c.includes('converters')));
+// … if the app can install its own, the backend's converter (configured with that install) decides.
+globalThis.__docling.canInstall = true;
+r = await runPdf({ docling: true });
+assert.equal(r.name, 'ex-docling');
+globalThis.__docling = undefined;
 console.log('ensureText falls back between JATS sources and cleans up after a parse failure.');
-console.log('ensureText converts a local PDF with Docling when it is installed, and falls back to its text layer with a note.');
+console.log('ensureText converts a local PDF with Docling when it is installed, and falls back to its text layer with a note, and skips a `docling` command too old to run.');
