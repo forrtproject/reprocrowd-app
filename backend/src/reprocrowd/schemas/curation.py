@@ -83,6 +83,8 @@ class TargetFields(Referenced):
     model_config = ConfigDict(json_schema_extra={
         "if": {"properties": {"type": {"const": "number"}}},
         "else": {"properties": {k: {"type": "null"} for k in ("printed", "comparator", "decimals", "role")}},
+        "dependentSchemas": {"role": {"anyOf": [{"properties": {"role": {"type": "null"}}},
+                                                {"properties": {"bundle": {"type": "string"}}, "required": ["bundle"]}]}},
     })
 
     type: TargetType

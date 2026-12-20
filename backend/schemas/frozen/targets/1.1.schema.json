@@ -6,6 +6,29 @@
     "LlmCall": {
       "additionalProperties": false,
       "description": "Everything needed to understand (and repeat) one LLM call.",
+      "else": {
+        "properties": {
+          "recipe": {
+            "type": "null"
+          },
+          "template": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "template"
+        ]
+      },
+      "if": {
+        "properties": {
+          "task": {
+            "enum": [
+              "targets",
+              "actions"
+            ]
+          }
+        }
+      },
       "properties": {
         "id": {
           "description": "also the folder llm-calls/<id>/ holding prompt.txt, stdout.txt, stderr.txt",
@@ -190,6 +213,19 @@
         "started_at",
         "duration_ms"
       ],
+      "then": {
+        "properties": {
+          "recipe": {
+            "type": "object"
+          },
+          "template": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "recipe"
+        ]
+      },
       "title": "LlmCall",
       "type": "object"
     },
@@ -454,6 +490,29 @@
     },
     "Target": {
       "additionalProperties": false,
+      "dependentSchemas": {
+        "role": {
+          "anyOf": [
+            {
+              "properties": {
+                "role": {
+                  "type": "null"
+                }
+              }
+            },
+            {
+              "properties": {
+                "bundle": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "bundle"
+              ]
+            }
+          ]
+        }
+      },
       "else": {
         "properties": {
           "printed": {

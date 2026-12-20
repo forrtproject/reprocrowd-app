@@ -219,7 +219,8 @@ export interface LlmRun<T> {
   entries: LlmEntry<T>[];
   rejected?: { item: unknown; errors: string[] }[];
 }
-export interface CurationFile<T> { schema_version: string; kind: "targets" | "actions"; manual: T[]; llm_runs: LlmRun<T>[]; bundles?: TargetBundle[] }
+export interface CurationFile<T> { schema_version: string; kind: "targets" | "actions"; manual: T[]; llm_runs: LlmRun<T>[] }
+export interface TargetsFile extends CurationFile<Target> { kind: "targets"; bundles: TargetBundle[] }
 
 export interface TemplateView { id: string; label: string; language: string; command: string; master: string }
 export interface LlmProfile { available: boolean; name: string; default: boolean; argv: string[]; model: string; effort: string; timeout_s: number; output: string }

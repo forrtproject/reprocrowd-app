@@ -73,8 +73,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 23273,
-      "hash": "sha256:a0367cf7eb5426469337852f12a988add2049470b8bef4c61965fcd8ccdfb29c",
+      "bytes": 24400,
+      "hash": "sha256:d0e4e03771d94ace2687f17edadb51bb531de9815258b2ae298dd6a581ac7dac",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-12-12T14:18:54Z"
@@ -86,8 +86,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 16189,
-      "hash": "sha256:bf62897c49f6c07f85338b93f0f1104637420306efeb714689c7cf761ed63246",
+      "bytes": 16841,
+      "hash": "sha256:5a5d342ef9a3f1178b6cf59e8606c98dbc79ef70b706a31e01c492997ffcb147",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-12-12T14:18:54Z"
@@ -125,8 +125,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 24359,
-      "hash": "sha256:25f892b81a230019b764365030257b4443b4f9010e651e3c16ee57a888532612",
+      "bytes": 24834,
+      "hash": "sha256:dd0f380dcca29b46b4a7554ca81163b3720910c8c501e0342daffba20e9f10d7",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-12-12T14:18:54Z"
@@ -555,7 +555,7 @@
       "hash": "sha256:6cde58ad4436b4cfbee50f3c1383b7b957b73314f2b923a8d8dbc1e0750ac2a8",
       "reprocrowd": {
         "kind": "report",
-        "added_at": "2026-12-12T15:45:00Z"
+        "added_at": "2026-12-20T17:10:48Z"
       }
     },
     {
@@ -564,12 +564,12 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/json",
-      "bytes": 11851,
-      "hash": "sha256:d3c093427915fe1a467588ff14d18e6b3336c06207e469276af2ec763d6255a9",
+      "bytes": 11884,
+      "hash": "sha256:fbd11d3b6b8dc81a9e63e167eb9178a402109b3375821fcd45ac964e12fc21bc",
       "jsonSchema": "schemas/execution-evidence.schema.json",
       "reprocrowd": {
         "kind": "report",
-        "added_at": "2026-12-12T15:45:00Z"
+        "added_at": "2026-12-20T17:10:48Z"
       }
     },
     {
@@ -578,11 +578,11 @@
       "type": "file",
       "format": "html",
       "mediatype": "text/html",
-      "bytes": 142996,
-      "hash": "sha256:f80e7984b2f7352d2ec022632f2c2b515aba692ac795db9567f5f00c541c2723",
+      "bytes": 159437,
+      "hash": "sha256:4bcc6793846406e7805e5a15e5f68847e58c7f8c7acbac4aebffc9580e9538f1",
       "reprocrowd": {
         "kind": "report",
-        "added_at": "2026-12-12T15:45:00Z"
+        "added_at": "2026-12-20T17:10:48Z"
       }
     },
     {
@@ -591,12 +591,12 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/json",
-      "bytes": 19132,
-      "hash": "sha256:efd3c994af25a32eecad8c71205b3ac50a33a6c84387d69cc4a4442fde11ed44",
+      "bytes": 19441,
+      "hash": "sha256:d5e8a978f781c7f3cffacfc184fa48013777ec5ec55ca8b8d3c8e7d777d8cf9c",
       "jsonSchema": "schemas/comparison.schema.json",
       "reprocrowd": {
         "kind": "report",
-        "added_at": "2026-12-12T15:45:00Z"
+        "added_at": "2026-12-20T17:10:48Z"
       }
     }
   ],
@@ -605,7 +605,7 @@
     "version": "1.1",
     "written_by": {
       "name": "ReproCrowd",
-      "version": "0.1.0"
+      "version": "0.2.0"
     },
     "created_at": "2026-12-12T14:18:53Z",
     "identifiers": {},

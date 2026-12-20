@@ -446,6 +446,29 @@
     },
     "Target": {
       "additionalProperties": false,
+      "dependentSchemas": {
+        "role": {
+          "anyOf": [
+            {
+              "properties": {
+                "role": {
+                  "type": "null"
+                }
+              }
+            },
+            {
+              "properties": {
+                "bundle": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "bundle"
+              ]
+            }
+          ]
+        }
+      },
       "else": {
         "properties": {
           "printed": {

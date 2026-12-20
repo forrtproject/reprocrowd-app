@@ -670,9 +670,14 @@ def target_selection(pkg: Package) -> TargetSelection:
 def active_bundles(pkg: Package, targets: Sequence[Target]) -> list[TargetBundle]:
     """The bundles these targets are in, and those that enclose them: what is frozen with the targets."""
     bundles = Curation(pkg, "targets").load().bundles
-    if errors := bundle_errors(bundles, targets):
-        raise invalid("invalid_reference", "the bundles in targets.json don't fit together", {"errors": errors})
-    return with_ancestors(bundles, {t.bundle for t in targets if t.bundle is not None})
+    errors = bundle_errors(bundles, targets)
+    active = with_ancestors(bundles, {t.bundle for t in targets if t.bundle is not None})
+    if active:
+        ctx = Context(pkg)
+        errors += [f"{b.id}: {e}" for b in active for e in ctx.ref_errors(b.refs)]
+    if errors:
+        raise invalid("invalid_reference", "the bundles in targets.json have references that don't resolve", {"errors": errors})
+    return active
 
 
 def refrozen(before: ResultsSchema, selection: TargetSelection, bundles: list[TargetBundle]) -> ResultsSchema:

@@ -112,6 +112,29 @@
   },
   "additionalProperties": false,
   "description": "llm-calls/<id>/call.json: the call as recorded on its own (copies inside targets.json and actions.json carry no version\nof their own: their file's version covers them).",
+  "else": {
+    "properties": {
+      "recipe": {
+        "type": "null"
+      },
+      "template": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "template"
+    ]
+  },
+  "if": {
+    "properties": {
+      "task": {
+        "enum": [
+          "targets",
+          "actions"
+        ]
+      }
+    }
+  },
   "properties": {
     "id": {
       "description": "also the folder llm-calls/<id>/ holding prompt.txt, stdout.txt, stderr.txt",
@@ -302,5 +325,18 @@
     "started_at",
     "duration_ms"
   ],
+  "then": {
+    "properties": {
+      "recipe": {
+        "type": "object"
+      },
+      "template": {
+        "type": "null"
+      }
+    },
+    "required": [
+      "recipe"
+    ]
+  },
   "type": "object"
 }

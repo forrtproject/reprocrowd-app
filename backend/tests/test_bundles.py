@@ -5,11 +5,13 @@ import json
 from pathlib import Path
 
 import pytest
+from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
 from reprocrowd import recipes
 from reprocrowd.curation import Curation, load_frozen, target_set_sha256
 from reprocrowd.package import Registry
+from reprocrowd.schemas.common import LlmCall
 from reprocrowd.schemas.curation import Target, TargetBundle, TargetFields, bundle_errors, with_ancestors
 from reprocrowd.schemas.exports import ResultsSchema
 from test_jobs import wait
@@ -69,6 +71,37 @@ def test_a_role_needs_a_number_in_a_bundle():
             TargetFields(**item, role="point")
     with pytest.raises(ValidationError, match="role only applies"):
         TargetFields(**NUMBER, role="point")
+
+
+def test_the_published_schemas_refuse_what_the_models_refuse(client, pkg, curated):
+    """A role outside a bundle, and a call without (only) what names its prompt: the recipe or the template."""
+    schema = json.loads((Path(__file__).parents[1] / "schemas/targets.schema.json").read_text())
+    check = Draft202012Validator(schema)
+    data = stored(pkg)
+    assert check.is_valid(data)
+    entry = next(e for e in data["llm_runs"][0]["entries"] if e["base"]["type"] == "number" and "bundle" in e["base"])
+    entry["base"]["role"] = "point"
+    assert check.is_valid(data)
+    for outside in ({"bundle": None}, {}):
+        kept = {k: v for k, v in entry["base"].items() if k != "bundle"}
+        entry["base"] = kept | outside
+        assert not check.is_valid(data)
+        entry["base"]["role"] = None
+        assert check.is_valid(data)
+        entry["base"]["role"] = "point"
+    entry["base"].pop("role")
+    call = data["llm_runs"][0]["call"]
+    recipe = call.pop("recipe")
+    for named, ok in (({"recipe": recipe}, True), ({"recipe": recipe, "template": None}, True), ({}, False), ({"template": "default"}, False),
+                      ({"recipe": recipe, "template": "default"}, False), ({"task": "reconcile", "template": "default"}, True),
+                      ({"task": "reconcile", "recipe": recipe}, False), ({"task": "reconcile"}, False)):
+        changed = call | named
+        assert check.is_valid(data | {"llm_runs": [data["llm_runs"][0] | {"call": changed}]}) is ok, named
+        if ok:
+            LlmCall.model_validate(changed)
+        else:
+            with pytest.raises(ValidationError):
+                LlmCall.model_validate(changed)
 
 
 def test_bundle_errors_name_each_problem():
@@ -172,7 +205,26 @@ def test_an_extraction_that_a_bundle_cites_is_in_use(client, pkg, curated):
     assert "results_schema.json:B001" in client.delete(f"{P}/extractions/{EX}").json()["used_by"]
 
 
+@pytest.mark.parametrize("bundles", ["B001", {"B001": {}}, None])
+def test_frozen_bundles_that_cant_be_read_protect_the_extraction(client, pkg, curated, bundles):
+    P = curated[0]
+    assert client.post(P + "/targets:freeze").status_code == 200
+    path = Path(Registry().get(pkg).root) / "results_schema.json"
+    path.write_text(json.dumps(json.loads(path.read_text()) | {"bundles": bundles}))
+    assert "results_schema.json (unreadable)" in client.delete(f"{P}/extractions/{EX}").json()["used_by"]
+
+
 # ---------- freezing ----------
+
+
+def test_freezing_refuses_a_bundle_whose_refs_dont_resolve(client, pkg, curated):
+    P, first, _ = curated
+    missing = [{"extraction": EX, "id": "sec99.p1.s1"}, {"extraction": "ex-gone", "id": "sec1.p1.s1"}]
+    set_bundles(pkg, [bundle("B001", refs=missing), bundle("B002", "B001"), bundle("B003", refs=missing), bundle("B005")], {first[0]: "B002"})
+    r = client.post(P + "/targets:freeze")
+    assert r.status_code == 422 and r.json()["code"] == "invalid_reference"
+    assert r.json()["errors"] == [f"B001: refs: 'sec99.p1.s1' is not in {EX}", "B001: refs: no extraction 'ex-gone'"]  # B003 isn't copied
+    assert not (Path(Registry().get(pkg).root) / "results_schema.json").exists()
 
 
 def test_the_bundles_of_enabled_targets_are_frozen_with_their_ancestors(client, pkg, curated):

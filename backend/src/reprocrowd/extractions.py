@@ -35,7 +35,10 @@ def _frozen_cites(pkg: Package, rel: str, key: str) -> list[tuple[str, set]]:
     if not isinstance(items, list):
         raise TypeError(key)
     out = [(f"{rel}:{i.get('id')}", _cited(i)) for i in items if isinstance(i, dict)]
-    out += [(f"{rel}:{b.get('id')}", _cited(b)) for b in data.get("bundles") or [] if isinstance(b, dict)]
+    bundles = data.get("bundles", [])
+    if not isinstance(bundles, list):
+        raise TypeError("bundles")
+    out += [(f"{rel}:{b.get('id')}", _cited(b)) for b in bundles if isinstance(b, dict)]
     selection = data.get("selection") if rel == "results_schema.json" else None
     if selection is not None:
         left_out, runs = (selection.get("left_out", []), selection.get("extraction_runs", [])) if isinstance(selection, dict) else (None, None)

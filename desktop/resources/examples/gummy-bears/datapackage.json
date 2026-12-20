@@ -47,8 +47,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 23273,
-      "hash": "sha256:a0367cf7eb5426469337852f12a988add2049470b8bef4c61965fcd8ccdfb29c",
+      "bytes": 24400,
+      "hash": "sha256:d0e4e03771d94ace2687f17edadb51bb531de9815258b2ae298dd6a581ac7dac",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-11-13T12:54:30Z"
@@ -60,8 +60,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 16189,
-      "hash": "sha256:bf62897c49f6c07f85338b93f0f1104637420306efeb714689c7cf761ed63246",
+      "bytes": 16841,
+      "hash": "sha256:5a5d342ef9a3f1178b6cf59e8606c98dbc79ef70b706a31e01c492997ffcb147",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-11-13T12:54:30Z"
@@ -99,8 +99,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 24359,
-      "hash": "sha256:25f892b81a230019b764365030257b4443b4f9010e651e3c16ee57a888532612",
+      "bytes": 24834,
+      "hash": "sha256:dd0f380dcca29b46b4a7554ca81163b3720910c8c501e0342daffba20e9f10d7",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-11-13T12:54:30Z"

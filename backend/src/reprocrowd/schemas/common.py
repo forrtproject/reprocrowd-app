@@ -91,6 +91,12 @@ class RecipeUse(Model):
 class LlmCall(Model):
     """Everything needed to understand (and repeat) one LLM call."""
 
+    model_config = ConfigDict(json_schema_extra={
+        "if": {"properties": {"task": {"enum": ["targets", "actions"]}}},
+        "then": {"properties": {"recipe": {"type": "object"}, "template": {"type": "null"}}, "required": ["recipe"]},
+        "else": {"properties": {"recipe": {"type": "null"}, "template": {"type": "string"}}, "required": ["template"]},
+    })
+
     id: str = Field(description="also the folder llm-calls/<id>/ holding prompt.txt, stdout.txt, stderr.txt")
     task: Literal["reconcile", "targets", "actions", "interpretation", "descriptive"]
     profile: str = Field(description="name of the LLM profile in the service config")
