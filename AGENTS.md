@@ -82,11 +82,11 @@ npm run test:contracts
 npm run build
 uv run --project backend reprocrowd-schemas check backend
 uv run --project backend pytest backend/tests -q -n auto --dist worksteal
-npm run test:providers
 ```
 
 ### Additional targeted checks
 
+- Run `npm run test:providers` to repeat the fake transport checks in `test_provider_conformance.py` and save a report in `test-output/providers/`.
 - **Deterministic end-to-end offline scenario** (keeps inspectable artifacts in `test-output/paper-scenario/`): `npm run test:scenario` (run twice to confirm identical projections; `test_scenario.py` also runs this inside `npm run test:backend`).
 - **Packaged app smoke test** (offline, isolated via temp `REPROCROWD_USER_DATA` and `REPROCROWD_UPDATES=off`): `node test/smoke.mjs [path/to/ReproCrowd]` (in `desktop/`).
 - **Live checks** require explicit authorisation. Keep them out of CI and follow the billing safeguards in `docs/contracts.md`. After building, `npm run test:e2e` contacts OpenAlex. The provider and scenario examples below use a signed-in Codex CLI.
