@@ -135,6 +135,22 @@ export interface Target extends Referenced {
   unit?: string | null;
   /** Categorical: every answer the claim chooses among, the expected one among them. */
   options?: string[] | null;
+  /** The finding it belongs to, a TargetBundle's id. */
+  bundle?: string | null;
+  /** Numbers in a bundle: what the number is in the finding (free text, e.g. point, interval_lower, p_value). */
+  role?: string | null;
+}
+/** A finding that several targets report parts of, such as an estimate with its interval and test. */
+export interface TargetBundle {
+  id: string;
+  parent?: string | null;
+  kind?: string | null;
+  description: string;
+  measure?: string | null;
+  method?: string | null;
+  refs: Ref[];
+  /** The LLM run that created it, which may have been deleted since; null: made by hand. */
+  run?: string | null;
 }
 export interface Action extends Referenced {
   id: string;
@@ -162,6 +178,9 @@ export interface ModelVetting {
   entry?: string | null;
 }
 
+/** How a model was asked for targets or actions. The digest covers what was used, a custom prompt included. */
+export interface RecipeUse { name: string; digest: string; custom_prompt: boolean }
+
 export interface LlmCall {
   id: string;
   task: string;
@@ -173,7 +192,10 @@ export interface LlmCall {
   /** The model checked against the vetted-model list when the record was made; absent in older records. */
   vetting?: ModelVetting | null;
   effort: string;
-  template: "default" | "custom";
+  /** Targets and actions. */
+  recipe?: RecipeUse | null;
+  /** The other tasks. */
+  template?: "default" | "custom" | null;
   instructions: string;
   prompt: string;
   output: string;
@@ -198,6 +220,7 @@ export interface LlmRun<T> {
   rejected?: { item: unknown; errors: string[] }[];
 }
 export interface CurationFile<T> { schema_version: string; kind: "targets" | "actions"; manual: T[]; llm_runs: LlmRun<T>[] }
+export interface TargetsFile extends CurationFile<Target> { kind: "targets"; bundles: TargetBundle[] }
 
 export interface TemplateView { id: string; label: string; language: string; command: string; master: string }
 export interface LlmProfile { available: boolean; name: string; default: boolean; argv: string[]; model: string; effort: string; timeout_s: number; output: string }
@@ -664,9 +687,10 @@ export interface OriginalCodeSpec {
   allow_localhost: boolean;
 }
 export interface ResultsSchema {
-  schema_version: "1.0";
+  schema_version: "1.1";
   paper: { doi: string | null; title: string | null; identifier: Identifier | null; identifiers: Record<string, string> };
   results: Target[];
+  bundles: TargetBundle[];
   target_set_sha256: string | null;
   disabled_targets?: string[];
 }

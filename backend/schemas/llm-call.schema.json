@@ -78,10 +78,63 @@
       ],
       "title": "ModelVetting",
       "type": "object"
+    },
+    "RecipeUse": {
+      "additionalProperties": false,
+      "description": "How a model was asked for targets or actions (recipes/).",
+      "properties": {
+        "name": {
+          "description": "the recipe, e.g. targets/linen-lantern",
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "digest": {
+          "description": "hash of the prompt, the answer format and the adapter that were used; with a custom prompt not the recipe's published one",
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Digest",
+          "type": "string"
+        },
+        "custom_prompt": {
+          "default": false,
+          "description": "a caller-supplied prompt took the place of the recipe's own; its answer format and adapter were used",
+          "title": "Custom Prompt",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "digest"
+      ],
+      "title": "RecipeUse",
+      "type": "object"
     }
   },
   "additionalProperties": false,
   "description": "llm-calls/<id>/call.json: the call as recorded on its own (copies inside targets.json and actions.json carry no version\nof their own: their file's version covers them).",
+  "else": {
+    "properties": {
+      "recipe": {
+        "type": "null"
+      },
+      "template": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "template"
+    ]
+  },
+  "if": {
+    "properties": {
+      "task": {
+        "enum": [
+          "targets",
+          "actions"
+        ]
+      }
+    }
+  },
   "properties": {
     "id": {
       "description": "also the folder llm-calls/<id>/ holding prompt.txt, stdout.txt, stderr.txt",
@@ -147,14 +200,34 @@
       "default": null,
       "description": "the model checked against the vetted-model list when the record was made; absent in records made before the list"
     },
-    "template": {
-      "description": "whether the built-in prompt template or a caller-supplied one was used",
-      "enum": [
-        "default",
-        "custom"
+    "recipe": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RecipeUse"
+        },
+        {
+          "type": "null"
+        }
       ],
-      "title": "Template",
-      "type": "string"
+      "default": null,
+      "description": "targets and actions: the recipe that was used"
+    },
+    "template": {
+      "anyOf": [
+        {
+          "enum": [
+            "default",
+            "custom"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "the other tasks: whether the built-in prompt template or a caller-supplied one was used",
+      "title": "Template"
     },
     "instructions": {
       "default": "",
@@ -234,8 +307,8 @@
       "title": "Workspace"
     },
     "schema_version": {
-      "const": "1.0",
-      "default": "1.0",
+      "const": "1.1",
+      "default": "1.1",
       "title": "Schema Version",
       "type": "string"
     }
@@ -247,11 +320,23 @@
     "argv",
     "model",
     "effort",
-    "template",
     "prompt",
     "output",
     "started_at",
     "duration_ms"
   ],
+  "then": {
+    "properties": {
+      "recipe": {
+        "type": "object"
+      },
+      "template": {
+        "type": "null"
+      }
+    },
+    "required": [
+      "recipe"
+    ]
+  },
   "type": "object"
 }

@@ -12,9 +12,11 @@ with the package:
 - ``newer``: some file is at a version newer than this backend knows. Update ReproCrowd (``package_version_newer``).
 
 Every version bump counts: there are no compatible bumps. A PR that bumps a stored file's version adds the old version's
-reader here, with a sample file a test opens read-only (see the issue, point 5).
+reader here, with a sample file a test opens read-only (see the issue, point 5). The exception is the bump of targets.json,
+actions.json, call.json, results_schema.json and analysis_plan.json from 1.0 to 1.1 (#269, #288), which no release had written
+in their last 1.0 shape: their 1.0 has no reader, so a package with such a file is unsupported.
 
-The pre-#36 shape of ``targets.json`` and ``actions.json`` says ``1.0`` like the current one; it is recognised by its ``quote``
+The pre-#36 shape of ``targets.json`` and ``actions.json`` says ``1.0`` like the shape that followed it; it is recognised by its ``quote``
 field and has no reader (#266).
 """
 from __future__ import annotations
@@ -109,6 +111,11 @@ def readable(name: str) -> list[str]:
     return sorted({SCHEMAS[name].version, *READERS.get(name, {})}, key=lambda v: _key(v) or ())
 
 
+def _first(name: str) -> str:
+    """The first version of a schema, as its files write it ("1" or "1.0")."""
+    return next((v for v in readable(name) if _key(v) == (1,)), "1.0")
+
+
 def _key(v: Any) -> tuple[int, ...] | None:
     """1.0 → (1,), 2.1 → (2, 1): trailing zeros don't count, so 1 and 1.0 are the same version."""
     if not isinstance(v, str):
@@ -140,7 +147,7 @@ def _stored(name: str, data: Any) -> tuple[str | None, bool] | None:
         return None
     key = "version" if name == "datapackage" else "schema_version"
     if key not in holder:
-        return readable(name)[0], False
+        return _first(name), False
     v = holder[key]
     return (v if isinstance(v, str) else None), True
 

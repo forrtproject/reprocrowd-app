@@ -47,8 +47,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 17753,
-      "hash": "sha256:6939b5648f1519f3aadf6b48b1ddbed1df0764b802bfe740adbe3d5b4ccb88ac",
+      "bytes": 24400,
+      "hash": "sha256:d0e4e03771d94ace2687f17edadb51bb531de9815258b2ae298dd6a581ac7dac",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-11-13T12:54:30Z"
@@ -60,8 +60,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 14728,
-      "hash": "sha256:7b215896af0126da29806630fd7a30719aba37e04c95c13a0a6b797e4c59f137",
+      "bytes": 16841,
+      "hash": "sha256:5a5d342ef9a3f1178b6cf59e8606c98dbc79ef70b706a31e01c492997ffcb147",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-11-13T12:54:30Z"
@@ -99,8 +99,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 19624,
-      "hash": "sha256:a79c7fbc473e74180510685c4ae004aa14ccf956d66e800ec2a3655eb8ee5bfc",
+      "bytes": 24834,
+      "hash": "sha256:dd0f380dcca29b46b4a7554ca81163b3720910c8c501e0342daffba20e9f10d7",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-11-13T12:54:30Z"
@@ -112,8 +112,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 7706,
-      "hash": "sha256:a46f6407e3466fd85be6af23d45712fcaa56c90b8826bf7e6d3b4adec2208107",
+      "bytes": 8566,
+      "hash": "sha256:c23fbeebbc734a4fc883ec17045e2cdd9a2d4de203bcc4ccaf00f500b92e5074",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-11-13T12:54:30Z"
@@ -178,7 +178,7 @@
       "format": "json",
       "mediatype": "application/json",
       "bytes": 85,
-      "hash": "sha256:bf5f7e198f97c11d40e987437bd896d70908dde560dadf1e165af241254dd11d",
+      "hash": "sha256:33343ed2f8f7a0eb940e46b68e8fec72da35831ef26480b0d93f6c1dac0eba34",
       "jsonSchema": "schemas/targets.schema.json",
       "reprocrowd": {
         "kind": "curation",
@@ -192,7 +192,7 @@
       "format": "json",
       "mediatype": "application/json",
       "bytes": 85,
-      "hash": "sha256:121befdb1bce88c17be326eb4ca251a5e5bbe8340a4fee97a4a974f7dc43d250",
+      "hash": "sha256:21c7d7785e1c3df8ba15d42ee940eaed46faac0fe160649b4b780509be256d54",
       "jsonSchema": "schemas/actions.schema.json",
       "reprocrowd": {
         "kind": "curation",

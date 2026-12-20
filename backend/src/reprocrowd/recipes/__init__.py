@@ -18,12 +18,13 @@ import hashlib
 import inspect
 import json
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib import resources
 from pathlib import Path
 from typing import Literal
 
 from ..schemas import json_schema
+from ..schemas.common import RecipeUse
 from .adapters import Adapter, flat_actions, flat_targets
 
 Task = Literal["targets", "actions"]
@@ -54,6 +55,11 @@ class Recipe:
         parts = {"prompt": self.prompt, "schema": self.schema_text,
                  "adapter": {"function": self.adapter.__name__, "source": _source(self.adapter)}}
         return "sha256:" + hashlib.sha256(json.dumps(parts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+    def use(self, prompt: str | None = None) -> RecipeUse:
+        """The record of a run with this recipe, or with a caller's ``prompt`` in place of its own."""
+        used = self if prompt is None else replace(self, prompt=prompt)
+        return RecipeUse(name=self.name, digest=used.digest(), custom_prompt=prompt is not None)
 
 
 def _source(adapter: Adapter) -> str:

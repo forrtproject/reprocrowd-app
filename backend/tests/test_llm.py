@@ -6,7 +6,7 @@ import json
 import sys
 from datetime import datetime, timezone
 
-from reprocrowd import llm, providers
+from reprocrowd import llm, providers, recipes
 from reprocrowd.schemas.common import LlmCall
 
 
@@ -20,7 +20,7 @@ def test_custom_prompt_preserves_instructions_and_only_counts_real_placeholders(
 
 def _call(output: str, fmt: str) -> LlmCall:
     return LlmCall(id="x", task="targets", profile="opencode", argv=[], model="m", effort="",
-                   template="default", instructions="", prompt="p", output=output, output_format=fmt,
+                   recipe=recipes.default("targets").use(), instructions="", prompt="p", output=output, output_format=fmt,
                    started_at=datetime.now(timezone.utc), duration_ms=1)
 
 

@@ -30,7 +30,7 @@ from .config import ISOLATION_ENV, LlmProfile, expand_argv, isolate_argv, resolv
 from .errors import ApiError
 from .package import Package, atomic_write, dump_json
 from .schemas import json_schema
-from .schemas.common import LlmCall, LlmCallRecord, now
+from .schemas.common import LlmCall, LlmCallRecord, RecipeUse, now
 
 log = logging.getLogger(__name__)
 
@@ -130,9 +130,10 @@ def _communicate(proc: subprocess.Popen[str], prompt: str, timeout: float, cance
     raise _CallCancelled
 
 
-def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, template: str, instructions: str, read_files: bool = False,
-        schema: str | None = None, model: str | None = None, cwd: Path | None = None, cancel: Event | None = None) -> LlmCall:
-    """``cwd``: where the CLI starts; default the package folder, or, where no OS sandbox can mask a Track B project, a
+def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, instructions: str, template: str | None = None, recipe: RecipeUse | None = None,
+        read_files: bool = False, schema: str | None = None, model: str | None = None, cwd: Path | None = None, cancel: Event | None = None) -> LlmCall:
+    """``recipe``: for targets and actions; the other tasks say whether their ``template`` was the default or a custom one.
+    ``cwd``: where the CLI starts; default the package folder, or, where no OS sandbox can mask a Track B project, a
     staged copy of its permitted files and selected inputs (removed afterwards; nothing is copied back)."""
     boundary = recreation.access(pkg)  # once: the staging decision and the enforced boundary are the same
     if cwd is None and boundary.backend == "staged":
@@ -140,16 +141,16 @@ def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, templ
         boundary.require_login(argv)  # an unusable profile fails before anything is copied
         stage = staging.prepare(pkg, boundary.hidden, boundary.allowed, track=False)  # nothing comes back: no hashes
         try:
-            return _run(pkg, task, prompt, profile_name=profile_name, template=template, instructions=instructions,
+            return _run(pkg, task, prompt, profile_name=profile_name, template=template, recipe=recipe, instructions=instructions,
                         read_files=read_files, schema=schema, model=model, cwd=stage.root, cancel=cancel, workspace="staged",
                         boundary=boundary)
         finally:
             staging.cleanup(stage)
-    return _run(pkg, task, prompt, profile_name=profile_name, template=template, instructions=instructions, read_files=read_files,
+    return _run(pkg, task, prompt, profile_name=profile_name, template=template, recipe=recipe, instructions=instructions, read_files=read_files,
                 schema=schema, model=model, cwd=cwd, cancel=cancel, boundary=boundary)
 
 
-def _run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, template: str, instructions: str, read_files: bool,
+def _run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, template: str | None, recipe: RecipeUse | None, instructions: str, read_files: bool,
          schema: str | None, model: str | None, cwd: Path | None, cancel: Event | None, workspace: str | None = None,
          boundary: recreation.Access) -> LlmCall:
     name, p, argv, structured = command(profile_name, read_files=read_files, schema=schema, model=model)
@@ -164,7 +165,7 @@ def _run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, temp
         (folder / "stderr.txt").write_text(err, encoding="utf-8")
         used = providers.model_used(out, p.output, requested_model)
         call = LlmCall(id=call_id, task=task, profile=name, argv=argv, model=requested_model, model_used=used,
-                       effort=resolve_effort(name, p), vetting=vetted_models.check(requested_model, used), template=template,
+                       effort=resolve_effort(name, p), vetting=vetted_models.check(requested_model, used), template=template, recipe=recipe,
                        instructions=instructions, prompt=prompt, output=out, output_format=p.output, output_schema=structured, started_at=started,
                        duration_ms=int((time.monotonic() - t0) * 1000), exit_code=code, workspace=workspace)
         atomic_write(folder / "call.json", dump_json(LlmCallRecord(**dict(call))))

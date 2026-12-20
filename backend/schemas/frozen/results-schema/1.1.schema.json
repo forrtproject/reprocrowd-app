@@ -1,0 +1,947 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/results-schema.schema.json",
+  "title": "ResultsSchema (results_schema.json)",
+  "$defs": {
+    "ExtractionScope": {
+      "additionalProperties": false,
+      "description": "What one LLM run that extracted targets was shown of its extraction.",
+      "properties": {
+        "run": {
+          "title": "Run",
+          "type": "string"
+        },
+        "extraction": {
+          "title": "Extraction",
+          "type": "string"
+        },
+        "whole_document": {
+          "description": "the run was shown the whole extraction",
+          "title": "Whole Document",
+          "type": "boolean"
+        },
+        "sections": {
+          "description": "sections chosen for the run (empty for the whole document)",
+          "items": {
+            "type": "string"
+          },
+          "title": "Sections",
+          "type": "array"
+        },
+        "items": {
+          "description": "single sentences, figures or tables chosen for the run",
+          "items": {
+            "type": "string"
+          },
+          "title": "Items",
+          "type": "array"
+        },
+        "not_shown": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/PassageRef"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "sections (not shown in full), figures and tables of the extraction the run was not shown; null: not known (the extraction can no longer be read)",
+          "title": "Not Shown"
+        },
+        "left_out": {
+          "default": false,
+          "description": "the whole run was left out",
+          "title": "Left Out",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "run",
+        "extraction",
+        "whole_document"
+      ],
+      "title": "ExtractionScope",
+      "type": "object"
+    },
+    "Identifier": {
+      "additionalProperties": false,
+      "description": "A work identifier that OpenAlex can resolve.",
+      "properties": {
+        "scheme": {
+          "enum": [
+            "doi",
+            "openalex",
+            "pmid",
+            "pmcid"
+          ],
+          "title": "Scheme",
+          "type": "string"
+        },
+        "value": {
+          "description": "normalized: DOI lower-case without resolver prefix, OpenAlex id like W123, PMID digits, PMCID like PMC123",
+          "minLength": 1,
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "scheme",
+        "value"
+      ],
+      "title": "Identifier",
+      "type": "object"
+    },
+    "ItemOrigin": {
+      "additionalProperties": false,
+      "description": "Where a frozen target or plan step came from, recorded when it was frozen. Names the model call that produced a model's\nitem, never its prompt, instructions or answer, which stay in the working package.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "source": {
+          "description": "manual: added by hand or imported; model: as a model extracted it; model_edited: a model's item a person changed; unknown: not found when frozen",
+          "enum": [
+            "manual",
+            "model",
+            "model_edited",
+            "unknown"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "run": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the LLM run that extracted it",
+          "title": "Run"
+        },
+        "extraction": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the extraction the run read",
+          "title": "Extraction"
+        },
+        "llm_call": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "id of the recorded LLM call",
+          "title": "Llm Call"
+        },
+        "task": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the call's task (targets, actions)",
+          "title": "Task"
+        },
+        "recipe": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RecipeUse"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "how the model was asked"
+        },
+        "profile": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "name of the LLM profile",
+          "title": "Profile"
+        },
+        "model_requested": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the model asked for; null: the CLI's default",
+          "title": "Model Requested"
+        },
+        "model_reported": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the model the CLI reported it ran, if known",
+          "title": "Model Reported"
+        }
+      },
+      "required": [
+        "id",
+        "source"
+      ],
+      "title": "ItemOrigin",
+      "type": "object"
+    },
+    "LeftOutTarget": {
+      "additionalProperties": false,
+      "description": "A target that was extracted but left out before the check: enough to identify it, without its reported value.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "number",
+            "categorical",
+            "table",
+            "figure"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "refs": {
+          "items": {
+            "$ref": "#/$defs/Ref"
+          },
+          "title": "Refs",
+          "type": "array"
+        },
+        "where": {
+          "description": "titles of the sections, figures or tables its refs are in, cut to their first eight words",
+          "items": {
+            "type": "string"
+          },
+          "title": "Where",
+          "type": "array"
+        },
+        "left_out": {
+          "description": "entry: this target was left out; run: its whole LLM run was",
+          "enum": [
+            "entry",
+            "run"
+          ],
+          "title": "Left Out",
+          "type": "string"
+        },
+        "run": {
+          "description": "the LLM run that extracted it",
+          "title": "Run",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "why it was left out, as the person gave it; null: no reason given",
+          "title": "Reason"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "description",
+        "left_out",
+        "run"
+      ],
+      "title": "LeftOutTarget",
+      "type": "object"
+    },
+    "Paper": {
+      "additionalProperties": false,
+      "properties": {
+        "doi": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the paper's DOI, if known (the package database requires it)",
+          "title": "Doi"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "identifier": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Identifier"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "identifiers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Identifiers",
+          "type": "object"
+        }
+      },
+      "title": "Paper",
+      "type": "object"
+    },
+    "PassageRef": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "a section, figure or table id of the extraction",
+          "title": "Id",
+          "type": "string"
+        },
+        "title": {
+          "description": "the section title, or the figure's or table's label",
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "title": "PassageRef",
+      "type": "object"
+    },
+    "Producer": {
+      "additionalProperties": false,
+      "description": "The tool that wrote a file, apart from the file's own schema_version.",
+      "properties": {
+        "name": {
+          "const": "ReproCrowd",
+          "default": "ReproCrowd",
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "title": "Producer",
+      "type": "object"
+    },
+    "RecipeUse": {
+      "additionalProperties": false,
+      "description": "How a model was asked for targets or actions (recipes/).",
+      "properties": {
+        "name": {
+          "description": "the recipe, e.g. targets/linen-lantern",
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "digest": {
+          "description": "hash of the prompt, the answer format and the adapter that were used; with a custom prompt not the recipe's published one",
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Digest",
+          "type": "string"
+        },
+        "custom_prompt": {
+          "default": false,
+          "description": "a caller-supplied prompt took the place of the recipe's own; its answer format and adapter were used",
+          "title": "Custom Prompt",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "digest"
+      ],
+      "title": "RecipeUse",
+      "type": "object"
+    },
+    "Ref": {
+      "additionalProperties": false,
+      "description": "Points at one sentence, figure or table of an extraction.",
+      "properties": {
+        "extraction": {
+          "description": "resource name of the extraction, e.g. ex-grobid",
+          "title": "Extraction",
+          "type": "string"
+        },
+        "id": {
+          "description": "sentence (sec3.p2.s1, fig1.s1), figure (fig1) or table (tab1) id in that extraction",
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "extraction",
+        "id"
+      ],
+      "title": "Ref",
+      "type": "object"
+    },
+    "Target": {
+      "additionalProperties": false,
+      "dependentSchemas": {
+        "role": {
+          "anyOf": [
+            {
+              "properties": {
+                "role": {
+                  "type": "null"
+                }
+              }
+            },
+            {
+              "properties": {
+                "bundle": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "bundle"
+              ]
+            }
+          ]
+        }
+      },
+      "else": {
+        "properties": {
+          "printed": {
+            "type": "null"
+          },
+          "comparator": {
+            "type": "null"
+          },
+          "decimals": {
+            "type": "null"
+          },
+          "role": {
+            "type": "null"
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "type": {
+            "const": "number"
+          }
+        }
+      },
+      "properties": {
+        "refs": {
+          "items": {
+            "$ref": "#/$defs/Ref"
+          },
+          "title": "Refs",
+          "type": "array"
+        },
+        "unreferenced": {
+          "default": false,
+          "description": "set to allow an empty refs list; then note is required",
+          "title": "Unreferenced",
+          "type": "boolean"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        },
+        "type": {
+          "enum": [
+            "number",
+            "categorical",
+            "table",
+            "figure"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "printed": {
+          "anyOf": [
+            {
+              "pattern": "^[-+]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][-+]?\\d+)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "exact numeric token, without unit or comparator; preserves printed precision",
+          "title": "Printed"
+        },
+        "description": {
+          "description": "self-contained: variable, model/test, subgroup",
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "expected": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "number for number, string for categorical, rows of cell strings for table, null for figure",
+          "title": "Expected"
+        },
+        "comparator": {
+          "anyOf": [
+            {
+              "enum": [
+                "=",
+                "<",
+                "<=",
+                ">",
+                ">=",
+                "~"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "for numbers: how the paper states it (\"p < .001\" -> \"<\"); null means \"=\"",
+          "title": "Comparator"
+        },
+        "decimals": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "decimals as printed",
+          "title": "Decimals"
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unit"
+        },
+        "external_id": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "id of this result in the source it was imported from (namespace:id)",
+          "title": "External Id"
+        },
+        "options": {
+          "anyOf": [
+            {
+              "items": {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 8,
+              "minItems": 2,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "categorical only: every answer the claim chooses among (2–8 short, mutually exclusive strings), the paper's own (expected) among them. Track A's assistant sees them, sorted, instead of the answer, and labels its findings with them",
+          "title": "Options"
+        },
+        "bundle": {
+          "anyOf": [
+            {
+              "pattern": "^B\\d{3,}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the bundle it belongs to; null: it stands on its own",
+          "title": "Bundle"
+        },
+        "role": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "numbers in a bundle only: what the number is in the finding, e.g. point, interval_lower, interval_upper, se, sd, statistic, df, p_value (free text: no fixed list yet)",
+          "title": "Role"
+        },
+        "id": {
+          "pattern": "^T\\d{3,}$",
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "description",
+        "id"
+      ],
+      "title": "Target",
+      "type": "object"
+    },
+    "TargetBundle": {
+      "additionalProperties": false,
+      "description": "A finding that several targets report parts of, such as an estimate with its interval and test. Bundles can be nested: a\ncomparison above its group summaries, a model above its coefficients. ``kind`` and ``measure`` are free text: there is no\nfixed list yet.",
+      "properties": {
+        "id": {
+          "pattern": "^B\\d{3,}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "pattern": "^B\\d{3,}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the enclosing bundle; null at the top level",
+          "title": "Parent"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the kind of finding, e.g. descriptive, comparison, association, model, coefficient",
+          "title": "Kind"
+        },
+        "description": {
+          "description": "what is estimated or tested",
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "measure": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "what the estimate is, e.g. mean, mean difference, odds ratio, regression coefficient",
+          "title": "Measure"
+        },
+        "method": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the test or estimator, if the paper states it",
+          "title": "Method"
+        },
+        "refs": {
+          "items": {
+            "$ref": "#/$defs/Ref"
+          },
+          "title": "Refs",
+          "type": "array"
+        },
+        "run": {
+          "anyOf": [
+            {
+              "pattern": "^run\\d+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the LLM run that created it, which may have been deleted since; null: made by hand",
+          "title": "Run"
+        }
+      },
+      "required": [
+        "id",
+        "description"
+      ],
+      "title": "TargetBundle",
+      "type": "object"
+    },
+    "TargetSelection": {
+      "additionalProperties": false,
+      "description": "Which extracted targets were checked, recorded when the targets were frozen. Selecting everything that was extracted cannot\nshow that extraction found every result in the paper: that stays unknown.",
+      "properties": {
+        "policy": {
+          "const": "reprocrowd-selection/1",
+          "default": "reprocrowd-selection/1",
+          "title": "Policy",
+          "type": "string"
+        },
+        "selected": {
+          "description": "ids of the targets checked (the results)",
+          "items": {
+            "type": "string"
+          },
+          "title": "Selected",
+          "type": "array"
+        },
+        "by_hand": {
+          "description": "selected targets added by hand or imported, not extracted by a model run",
+          "items": {
+            "type": "string"
+          },
+          "title": "By Hand",
+          "type": "array"
+        },
+        "left_out": {
+          "description": "extracted targets left out before the check; deleted targets leave no record",
+          "items": {
+            "$ref": "#/$defs/LeftOutTarget"
+          },
+          "title": "Left Out",
+          "type": "array"
+        },
+        "extraction_runs": {
+          "description": "the LLM runs that extracted targets and what they were shown",
+          "items": {
+            "$ref": "#/$defs/ExtractionScope"
+          },
+          "title": "Extraction Runs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "selected"
+      ],
+      "title": "TargetSelection",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "results_schema.json: the enabled targets at the time the master script was created. The list is called\n\"results\", as in the package database's format.",
+  "properties": {
+    "schema_version": {
+      "const": "1.1",
+      "default": "1.1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "paper": {
+      "$ref": "#/$defs/Paper"
+    },
+    "results": {
+      "description": "the targets",
+      "items": {
+        "$ref": "#/$defs/Target"
+      },
+      "title": "Results",
+      "type": "array"
+    },
+    "bundles": {
+      "description": "the findings the targets belong to, and the bundles that enclose those",
+      "items": {
+        "$ref": "#/$defs/TargetBundle"
+      },
+      "title": "Bundles",
+      "type": "array"
+    },
+    "target_set_sha256": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "hash of the targets alone (set when they are frozen without a master script)",
+      "title": "Target Set Sha256"
+    },
+    "disabled_targets": {
+      "description": "ids of targets disabled when the targets were frozen",
+      "items": {
+        "type": "string"
+      },
+      "title": "Disabled Targets",
+      "type": "array"
+    },
+    "selection": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TargetSelection"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "which extracted targets were checked and which were left out, and why; null: recorded before this was kept"
+    },
+    "producer": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Producer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "the tool that froze the targets; null: not recorded"
+    },
+    "origins": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/ItemOrigin"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "where each result came from, in the order of results; null: not recorded (every origin unknown)",
+      "title": "Origins"
+    }
+  },
+  "required": [
+    "paper",
+    "results"
+  ],
+  "type": "object"
+}

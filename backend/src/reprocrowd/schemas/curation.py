@@ -6,11 +6,15 @@ A curated file (targets.json, actions.json) holds
   the LLM's version (``base``); user changes go into ``edit`` and ``disabled``, so they can be restored.
 - ``last_item`` / ``last_run``: the highest item and run numbers ever issued, so the ids of deleted items and runs
   are never handed out again (stopgap until ids are content-based, see issue #65).
+
+targets.json also holds ``bundles`` (with ``last_bundle``): the findings that related targets belong to (issue #288).
 """
 from __future__ import annotations
 
+from collections.abc import Iterable, Sequence
 from typing import Annotated, Any, Generic, Literal, TypeVar
 
+from ..cycles import find_cycle
 from ..numbers import normalize_number
 
 from pydantic import ConfigDict, Field, StrictInt, StringConstraints, field_validator, model_validator
@@ -70,12 +74,17 @@ def answer_key(text: str) -> str:
     return " ".join(str(text).lower().split())
 
 
+BUNDLE_ID = r"^B\d{3,}$"
+
+
 class TargetFields(Referenced):
     """A reported result the reproduction must recompute (target without id)."""
 
     model_config = ConfigDict(json_schema_extra={
         "if": {"properties": {"type": {"const": "number"}}},
-        "else": {"properties": {k: {"type": "null"} for k in ("printed", "comparator", "decimals")}},
+        "else": {"properties": {k: {"type": "null"} for k in ("printed", "comparator", "decimals", "role")}},
+        "dependentSchemas": {"role": {"anyOf": [{"properties": {"role": {"type": "null"}}},
+                                                {"properties": {"bundle": {"type": "string"}}, "required": ["bundle"]}]}},
     })
 
     type: TargetType
@@ -97,6 +106,11 @@ class TargetFields(Referenced):
         "categorical only: every answer the claim chooses among (2–8 short, mutually exclusive strings), the paper's own (expected) "
         "among them. Track A's assistant sees them, sorted, instead of the answer, and labels its findings with them"))
 
+    bundle: str | None = Field(default=None, pattern=BUNDLE_ID, description="the bundle it belongs to; null: it stands on its own")
+    role: str | None = Field(default=None, min_length=1, description=(
+        "numbers in a bundle only: what the number is in the finding, e.g. point, interval_lower, interval_upper, se, sd, statistic, df, "
+        "p_value (free text: no fixed list yet)"))
+
     @field_validator("options", mode="before")
     @classmethod
     def _no_empty_options(cls, v):
@@ -115,6 +129,8 @@ class TargetFields(Referenced):
             raise ValueError("a figure target has no expected value")
         if t != "number" and (self.comparator or self.decimals is not None):
             raise ValueError("comparator and decimals only apply to number targets")
+        if self.role is not None and (t != "number" or self.bundle is None):
+            raise ValueError("role only applies to number targets in a bundle")
         if self.options is not None:
             keys = [answer_key(o) for o in self.options]
             if t != "categorical":
@@ -128,6 +144,45 @@ class TargetFields(Referenced):
 
 class Target(TargetFields):
     id: str = Field(pattern=r"^T\d{3,}$")
+
+
+class TargetBundle(Model):
+    """A finding that several targets report parts of, such as an estimate with its interval and test. Bundles can be nested: a
+    comparison above its group summaries, a model above its coefficients. ``kind`` and ``measure`` are free text: there is no
+    fixed list yet."""
+
+    id: str = Field(pattern=BUNDLE_ID)
+    parent: str | None = Field(default=None, pattern=BUNDLE_ID, description="the enclosing bundle; null at the top level")
+    kind: str | None = Field(default=None, min_length=1, description="the kind of finding, e.g. descriptive, comparison, association, model, coefficient")
+    description: str = Field(min_length=1, description="what is estimated or tested")
+    measure: str | None = Field(default=None, min_length=1, description="what the estimate is, e.g. mean, mean difference, odds ratio, regression coefficient")
+    method: str | None = Field(default=None, min_length=1, description="the test or estimator, if the paper states it")
+    refs: list[Ref] = Field(default_factory=list)
+    run: str | None = Field(default=None, pattern=r"^run\d+$", description="the LLM run that created it, which may have been deleted since; null: made by hand")
+
+
+def with_ancestors(bundles: Iterable[TargetBundle], ids: Iterable[str]) -> list[TargetBundle]:
+    """The bundles with these ids and every bundle that encloses one, in their order."""
+    bundles = list(bundles)
+    parent = {b.id: b.parent for b in bundles}
+    keep: set[str] = set()
+    for i in ids:
+        at: str | None = i
+        while at is not None and at not in keep:
+            keep.add(at)
+            at = parent.get(at)
+    return [b for b in bundles if b.id in keep]
+
+
+def bundle_errors(bundles: Sequence[TargetBundle], targets: Iterable[Target] = ()) -> list[str]:
+    """What doesn't fit together among bundles, and between them and the targets in them. Refs need the package (curation.py)."""
+    ids = [b.id for b in bundles]
+    known = set(ids)
+    errors = [f"{i}: more than one bundle has this id" for i in sorted(known) if ids.count(i) > 1]
+    errors += [f"{b.id}: parent: no bundle {b.parent!r}" for b in bundles if b.parent is not None and b.parent not in known]
+    if cycle := find_cycle({b.id: [b.parent] if b.parent else [] for b in bundles}):
+        errors.append(f"bundles: cycle {' → '.join(cycle)}")
+    return errors + [f"{t.id}: bundle: no bundle {t.bundle!r}" for t in targets if t.bundle is not None and t.bundle not in known]
 
 
 # ---------- actions (the former analysis-plan steps) ----------
@@ -177,18 +232,20 @@ class LlmRun(Model, Generic[T]):
 class TargetsFile(Model):
     """targets.json"""
 
-    schema_version: Literal["1.0"] = "1.0"
+    schema_version: Literal["1.1"] = "1.1"
     kind: Literal["targets"] = "targets"
     manual: list[Target] = Field(default_factory=list)
     llm_runs: list[LlmRun[Target]] = Field(default_factory=list)
     last_item: int = Field(0, ge=0, description="highest item number ever issued; ids of deleted items are not reused")
     last_run: int = Field(0, ge=0, description="highest run number ever issued; numbers of deleted runs are not reused")
+    bundles: list[TargetBundle] = Field(default_factory=list, description="the findings that targets belong to")
+    last_bundle: int = Field(0, ge=0, description="highest bundle number ever issued; ids of deleted bundles are not reused")
 
 
 class ActionsFile(Model):
     """actions.json"""
 
-    schema_version: Literal["1.0"] = "1.0"
+    schema_version: Literal["1.1"] = "1.1"
     kind: Literal["actions"] = "actions"
     manual: list[Action] = Field(default_factory=list)
     llm_runs: list[LlmRun[Action]] = Field(default_factory=list)

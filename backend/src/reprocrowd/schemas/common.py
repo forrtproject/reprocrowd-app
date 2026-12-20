@@ -78,8 +78,24 @@ class ModelVetting(Model):
         return self
 
 
+class RecipeUse(Model):
+    """How a model was asked for targets or actions (recipes/)."""
+
+    name: str = Field(min_length=1, description="the recipe, e.g. targets/linen-lantern")
+    digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$", description="hash of the prompt, the answer format and the adapter that were used; "
+                                                                     "with a custom prompt not the recipe's published one")
+    custom_prompt: bool = Field(default=False, description="a caller-supplied prompt took the place of the recipe's own; its answer format "
+                                                           "and adapter were used")
+
+
 class LlmCall(Model):
     """Everything needed to understand (and repeat) one LLM call."""
+
+    model_config = ConfigDict(json_schema_extra={
+        "if": {"properties": {"task": {"enum": ["targets", "actions"]}}},
+        "then": {"properties": {"recipe": {"type": "object"}, "template": {"type": "null"}}, "required": ["recipe"]},
+        "else": {"properties": {"recipe": {"type": "null"}, "template": {"type": "string"}}, "required": ["template"]},
+    })
 
     id: str = Field(description="also the folder llm-calls/<id>/ holding prompt.txt, stdout.txt, stderr.txt")
     task: Literal["reconcile", "targets", "actions", "interpretation", "descriptive"]
@@ -89,7 +105,9 @@ class LlmCall(Model):
     model_used: str | None = Field(default=None, description="primary model identified from the CLI's modelUsage, if known")
     effort: str = Field(description="effort level passed to the CLI; runs without one are refused, so it is empty only in records made before that")
     vetting: ModelVetting | None = Field(default=None, description="the model checked against the vetted-model list when the record was made; absent in records made before the list")
-    template: Literal["default", "custom"] = Field(description="whether the built-in prompt template or a caller-supplied one was used")
+    recipe: RecipeUse | None = Field(default=None, description="targets and actions: the recipe that was used")
+    template: Literal["default", "custom"] | None = Field(default=None, description="the other tasks: whether the built-in prompt template or a "
+                                                                                   "caller-supplied one was used")
     instructions: str = Field(default="", description="extra instructions appended to the template")
     prompt: str = Field(description="the full prompt sent")
     output: str = Field(description="stdout of the call. In run records kept with the package (targets.json, actions.json) event-stream "
@@ -104,9 +122,16 @@ class LlmCall(Model):
                                                 "it; other files on the computer stayed readable. Absent: no staged workspace was used (the CLI started in the project "
                                                 "folder, or in a folder the step chose itself)")
 
+    @model_validator(mode="after")
+    def _recipe_or_template(self) -> "LlmCall":
+        by_recipe = self.task in ("targets", "actions")
+        if (self.recipe is not None) != by_recipe or (self.template is not None) == by_recipe:
+            raise ValueError("a targets or actions call names its recipe, any other call its template")
+        return self
+
 
 class LlmCallRecord(LlmCall):
     """llm-calls/<id>/call.json: the call as recorded on its own (copies inside targets.json and actions.json carry no version
     of their own: their file's version covers them)."""
 
-    schema_version: Literal["1.0"] = "1.0"
+    schema_version: Literal["1.1"] = "1.1"

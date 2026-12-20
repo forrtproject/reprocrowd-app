@@ -33,7 +33,7 @@ def curated_package(client, pkg) -> tuple[Path, dict]:
 def test_frozen_targets_and_steps_keep_their_origin(client, pkg):
     root, ids = curated_package(client, pkg)
     frozen = json.loads((root / "results_schema.json").read_text())
-    assert frozen["producer"] == {"name": "ReproCrowd", "version": __version__} and frozen["schema_version"] == "1.0"
+    assert frozen["producer"] == {"name": "ReproCrowd", "version": __version__} and frozen["schema_version"] == "1.1"
     origins = {o["id"]: o for o in frozen["origins"]}
     assert [o["id"] for o in frozen["origins"]] == [t["id"] for t in frozen["results"]]
     first, second, run1, run2 = ids["first"], ids["second"], *ids["runs"]
@@ -41,7 +41,7 @@ def test_frozen_targets_and_steps_keep_their_origin(client, pkg):
     edited, restored = origins[first[0]], origins[first[1]]
     assert (edited["source"], restored["source"]) == ("model_edited", "model")
     assert edited | {"source": "model"} == restored | {"id": first[0]}  # the same call, told apart by the edit only
-    assert (edited["run"], edited["llm_call"], edited["extraction"], edited["task"], edited["template"]) == ("run1", run1["call"]["id"], "ex-paper-tei", "targets", "default")
+    assert (edited["run"], edited["llm_call"], edited["extraction"], edited["task"], edited["recipe"]) == ("run1", run1["call"]["id"], "ex-paper-tei", "targets", run1["call"]["recipe"])
     assert (edited["model_requested"], edited["model_reported"]) == ("fake-1", "fake-1-2026")
     assert second[0] not in origins and origins[second[1]]["llm_call"] == run2["call"]["id"]  # several runs, each item traced to its own
 

@@ -856,7 +856,7 @@ def import_targets(pkg: Pkg, body: M.TargetsImport):
 @api.post("/packages/{pkg}/targets:freeze", tags=["targets"], response_model=ResultsSchema, summary="Freeze the enabled targets",
           description="Writes `results_schema.json` from the enabled targets, without actions or a master script. In an original-code "
                       "package, confirmations of extraction mappings that were given for other targets are cleared.",
-          responses=errors("job_running"))
+          responses=errors("job_running", "invalid_reference"))
 def freeze_targets(pkg: Pkg):
     return curation.freeze_targets(pkg)
 
@@ -1004,7 +1004,7 @@ def get_script(pkg: Pkg):
                      "`analysis_plan.json`, `results_schema.json`, the template's files and README.md. Returns 201 the first "
                      "time, 200 when replacing. Files edited since they were generated (e.g. by the agent) are "
                      "protected: `on_modified` = refuse (409), keep (regenerate the rest) or overwrite.",
-         responses={201: {"model": M.ScriptResult, "description": "created"}, **errors("track_mismatch", "unknown_template", "nothing_to_script", "script_modified")})
+         responses={201: {"model": M.ScriptResult, "description": "created"}, **errors("track_mismatch", "unknown_template", "nothing_to_script", "script_modified", "invalid_reference")})
 def put_script(pkg: Pkg, body: M.ScriptRequest, response: Response):
     out = scripts.write(pkg, body.template, body.on_modified)
     if out["created"]:

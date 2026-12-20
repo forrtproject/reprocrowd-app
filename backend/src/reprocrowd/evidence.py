@@ -24,8 +24,9 @@ def digest(pkg: Package, path: str) -> str | None:
 #: locator says where the authors' deposit can be obtained (repairs/patch.json names it).
 NOT_LAUNCHED = ("blockers", "suggested_blockers")
 NOT_LAUNCHED_SOURCE = ("source_url", "repository", "record_id", "commit", "archive_name", "archive_sha256")
-#: results_schema.json: the selection records which extracted targets were left out and why, which no script reads.
-NOT_LAUNCHED_SCHEMA = ("selection",)
+#: results_schema.json: the selection records which extracted targets were left out and why, the bundles which findings the targets
+#: belong to. No script reads either.
+NOT_LAUNCHED_SCHEMA = ("selection", "bundles")
 
 
 def _launched(data: dict) -> dict:
