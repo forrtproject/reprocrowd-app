@@ -60,7 +60,15 @@
         },
         "caption": {
           "items": {
-            "$ref": "#/$defs/DraftSentence"
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/DraftSentence"
+              }
+            ]
           },
           "title": "Caption",
           "type": "array"
@@ -93,7 +101,15 @@
         "sentences": {
           "description": "sentences in order; a plain string is shorthand for {\"text\": ...}",
           "items": {
-            "$ref": "#/$defs/DraftSentence"
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/DraftSentence"
+              }
+            ]
           },
           "minItems": 1,
           "title": "Sentences",
@@ -206,7 +222,15 @@
         },
         "caption": {
           "items": {
-            "$ref": "#/$defs/DraftSentence"
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/DraftSentence"
+              }
+            ]
           },
           "title": "Caption",
           "type": "array"
