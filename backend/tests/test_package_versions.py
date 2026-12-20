@@ -587,6 +587,10 @@ def test_a_published_original_is_named_by_its_doi(client, tmp_path):
     related = lambda pid: client.get(f"/v1/packages/{pid}/manifest").json()["reprocrowd"]["related"]  # noqa: E731
     assert related(_start_over(client, tmp_path, old).json()["id"]) == [{"relation": "earlier_reproduction", "doi": "10.5281/zenodo.1"}]
     published = json.loads((root / "datapackage.json").read_text())["reprocrowd"]["deposits"][0]
+    _set(root / "datapackage.json", lambda m: m["reprocrowd"].update(deposits=[  # the first draft was published last
+        {**published, "id": "zen-0004", "doi": "10.5281/zenodo.4", "published_at": "2026-03-01T00:00:00Z"},
+        {**published, "id": "zen-0005", "doi": "10.5281/zenodo.5", "published_at": "2026-02-01T00:00:00Z"}]))
+    assert related(_start_over(client, tmp_path, old, "new3").json()["id"])[0]["doi"] == "10.5281/zenodo.4"
     _set(root / "datapackage.json", lambda m: m["reprocrowd"].update(deposits=[
         {**published, "id": "zen-0002", "status": "draft"}, {**published, "id": "zen-0003", "sandbox": True}]))
     assert "doi" not in related(_start_over(client, tmp_path, old, "new2").json()["id"])[0]
@@ -598,7 +602,10 @@ def test_starting_over_from_a_package_this_backend_cannot_read(client, pkg, tmp_
     assert client.get(f"/v1/packages/{pkg}").json()["version"]["access"] == "unsupported"
     r = _start_over(client, tmp_path, pkg)
     assert r.status_code == 201, r.text
-    _set(root / "datapackage.json", lambda m: m["reprocrowd"].update(version="0.5", deposits="another shape"))
+    _set(root / "datapackage.json", lambda m: m["reprocrowd"].update(version="0.5", deposits="another shape",
+                                                                     identifier={"scheme": "doi", "value": "10.1234/example"}, identifiers=["another shape"]))
+    shown = client.get(f"/v1/packages/{pkg}").json()  # the app starts over from its DOI
+    assert shown["identifier"]["value"] == "10.1234/example" and shown["identifiers"] == {}
     assert _start_over(client, tmp_path, pkg, "new2").status_code == 201
 
 

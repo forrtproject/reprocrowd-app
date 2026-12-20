@@ -358,7 +358,7 @@ def list_templates():
           description="Creates the folder with a minimal `datapackage.json`, schema copies and empty targets/actions, "
                       "and registers it. `track`: `recreation` (Track B, the default) or `original_code` (Track A). `starts_over` names an earlier "
                       "reproduction of the same paper, such as one at a version that can't be changed any more. With `fetch_metadata`, OpenAlex is queried with the identifier.",
-          responses=errors("track_mismatch", "package_exists", "folder_not_empty", "path_not_allowed", "invalid_identifier", "not_found", "package_missing", "openalex_not_found", "openalex_failed"))
+          responses=errors("track_mismatch", "package_exists", "folder_not_empty", "path_not_allowed", "invalid_identifier", "not_found", "package_missing", "not_a_file", "openalex_not_found", "openalex_failed"))
 def create_package(body: M.PackageCreate, response: Response):
     ident = parse_identifier(body.identifier) if body.identifier else None
     pkg = Registry().create(FsPath(body.path), ident, adopt=body.adopt,

@@ -516,6 +516,18 @@ function newDialog(earlier?: EarlierReproduction) {
   suggest();
   folderIn.addEventListener("input", () => (folderTouched = true));
 
+  const useFile = (doi: string) => {
+    const track = q("[name=track]:checked").value as PackageTrack;
+    dlg.close("cancel");
+    newFileDialog({ doi, track, earlier });
+  };
+  /** The way on when OpenAlex can't be asked: the DOI of an earlier reproduction's paper can't be edited. */
+  const offerFile = (box: HTMLElement, doi: string) => {
+    if (!earlier) return;
+    box.insertAdjacentHTML("beforeend", `<p style="margin-top:8px"><button type="button" class="use-file">Use a local PDF / file with this DOI…</button></p>`);
+    box.querySelector(".use-file")!.addEventListener("click", () => useFile(doi));
+  };
+
   async function lookup() {
     const raw = doiIn.value.trim();
     if (!raw || raw === lookedUp) return;
@@ -532,7 +544,9 @@ function newDialog(earlier?: EarlierReproduction) {
     try {
       work = await host.lookupDoi(raw);
     } catch (e) {
+      if (n !== seq) return;
       box.innerHTML = `<span class="warn-inline">${esc((e as Error).message)}</span>`;
+      offerFile(box, raw);
       return;
     }
     if (n !== seq) return;
@@ -552,18 +566,14 @@ function newDialog(earlier?: EarlierReproduction) {
         lookedUp = "";
         lookup();
       });
+      offerFile(jbox, work.doi);
       return;
     }
     if (n !== seq) return;
     if (!jats.available) {
       jbox.innerHTML = `<div class="refusal"><b>No JATS XML available for this DOI.</b> ${esc(JATS_ONLY)}<br><span class="small">${esc(jats.reason ?? "")}</span>
         <p style="margin-top:8px"><button type="button" id="nd-use-file">Use a local PDF / file with this DOI…</button></p></div>`;
-      jbox.querySelector("#nd-use-file")!.addEventListener("click", () => {
-        const track = q("[name=track]:checked").value as PackageTrack;
-        const doi = work!.doi;
-        dlg.close("cancel");
-        newFileDialog({ doi, track, earlier });
-      });
+      jbox.querySelector("#nd-use-file")!.addEventListener("click", () => useFile(work!.doi));
       return;
     }
     jbox.innerHTML = `<p class="ok small">✓ JATS XML available from ${esc(jats.source ?? "Europe PMC")}${jats.pmcid ? ` (${esc(jats.pmcid)})` : ""}.</p>`;

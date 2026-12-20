@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from . import versions, writer
 from .config import settings
@@ -109,11 +109,11 @@ class Package:
         except ValueError:
             meta = None
         deposits = meta.get("deposits") if isinstance(meta, dict) else None
-        dois = [d.get("doi") for d in (deposits if isinstance(deposits, list) else [])
-                if isinstance(d, dict) and d.get("status") == "published" and d.get("sandbox") is False]  # a sandbox DOI isn't a real one
-        doi = next((d for d in reversed(dois) if isinstance(d, str) and re.fullmatch(r"10\.\d{4,9}/\S+", d)), None)
-        if doi:
-            return RelatedPackage(doi=doi)
+        published = [(str(d.get("published_at") or ""), d["doi"]) for d in (deposits if isinstance(deposits, list) else [])
+                     if isinstance(d, dict) and d.get("status") == "published" and d.get("sandbox") is False  # a sandbox DOI isn't a real one
+                     and re.fullmatch(r"10\.\d{4,9}/\S+", str(d.get("doi")))]
+        if published:
+            return RelatedPackage(doi=max(published)[1])  # the latest; the times are ISO 8601 in UTC
         return RelatedPackage(path=re.sub(r"[/\\]", "_", self.root.name), manifest_sha256=hashlib.sha256(raw).hexdigest())
 
     def _ensure_no_job_elsewhere(self) -> None:
@@ -248,8 +248,14 @@ class Package:
         meta = versions.manifest_meta(raw)
         meta = meta if isinstance(meta, dict) else {}
         title, track = raw.get("title"), meta.get("track")
-        return {"id": self.id, "path": str(self.root), "title": title if isinstance(title, str) else None, "identifier": None,
-                "identifiers": {}, "metadata_fetched_at": None, "resources": {},
+        try:
+            identifier = Identifier.model_validate(meta.get("identifier"))
+        except ValidationError:
+            identifier = None
+        identifiers = meta.get("identifiers")
+        doi = identifiers.get("doi") if isinstance(identifiers, dict) else None
+        return {"id": self.id, "path": str(self.root), "title": title if isinstance(title, str) else None, "identifier": identifier,
+                "identifiers": {"doi": doi} if isinstance(doi, str) else {}, "metadata_fetched_at": None, "resources": {},
                 "track": track if track in ("recreation", "original_code") else None, "version": v}
 
 

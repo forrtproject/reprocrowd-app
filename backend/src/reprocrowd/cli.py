@@ -177,7 +177,7 @@ def package_create(path: str, id: Optional[str] = typer.Option(None, "--id", hel
     if track not in (None, "recreation", "original_code"):
         raise typer.BadParameter("track must be recreation or original_code")
     body = {"path": abspath(path), "identifier": id, "fetch_metadata": fetch, "adopt": adopt}
-    out(call("POST", "/packages", body | ({"track": track} if track else {}) | ({"starts_over": starts_over} if starts_over else {})))
+    out(call("POST", "/packages", body | ({"track": track} if track else {}) | ({"starts_over": starts_over} if starts_over is not None else {})))
 
 
 @package.command("list")
