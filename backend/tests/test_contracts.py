@@ -433,7 +433,7 @@ def test_the_example_configuration_is_the_other_defaults():
 def test_serve_names_what_is_wrong_in_the_configuration(tmp_path):
     cfg = tmp_path / "config.toml"
     for text, why in (('[agent.profiles.mine]\nargv = ["x"]\nevents = "morse"\n', "agent_profiles.mine.events: Input should be"), ("[llm\n", "line 1"),
-                      ("server = 1\n", "server must be a table"), ('mailto = "Zo\xeb"\n', "utf-8")):
+                      ("server = 1\n", "server must be a table"), ("[converters]\ngrobid = 1\n", "[converters.grobid]"), ('mailto = "Zo\xeb"\n', "utf-8")):
         cfg.write_text(text, encoding="latin-1")
         r = subprocess.run([sys.executable, "-m", "reprocrowd", "serve", "--port", "0"], capture_output=True, text=True, timeout=60,
                            env=os.environ | {"REPROCROWD_CONFIG": str(cfg)})
