@@ -38,6 +38,7 @@ from ..activity import activity as package_activity
 from ..errors import ApiError, conflict, not_found
 from ..extractions import Scope
 from ..identifiers import parse_identifier
+from ..library import Workspace
 from ..package import MANIFEST, Package, Registry
 from ..events import read_events
 from ..schemas.descriptive import DescriptiveBudgets
@@ -356,16 +357,10 @@ def list_templates():
                       "reproduction of the same paper, such as one at a version that can't be changed any more. With `fetch_metadata`, OpenAlex is queried with the identifier.",
           responses=errors("track_mismatch", "package_exists", "folder_not_empty", "path_not_allowed", "invalid_identifier", "not_found", "package_missing", "not_a_file", "openalex_not_found", "openalex_failed"))
 def create_package(body: M.PackageCreate, response: Response):
-    ident = parse_identifier(body.identifier) if body.identifier else None
-    pkg = Registry().create(FsPath(body.path), ident, adopt=body.adopt,
-                            track=body.track if "track" in body.model_fields_set else None,
-                            starts_over=Registry().get(body.starts_over) if body.starts_over is not None else None)
-    if body.fetch_metadata:
-        if ident is None:
-            raise ApiError(400, "no_identifier", "fetch_metadata needs an identifier")
-        metadata.fetch(pkg, None, overwrite=False)
+    pkg = Workspace().create_package(body.path, body.identifier, adopt=body.adopt, track=body.track if "track" in body.model_fields_set else None,
+                                     starts_over=body.starts_over, fetch_metadata=body.fetch_metadata)
     created(response, f"/v1/packages/{pkg.id}")
-    return pkg.summary()
+    return Registry().get(pkg.id).summary()
 
 
 @api.post("/papers", tags=["papers"], status_code=201, response_model=papers.PaperSummary, summary="Create a paper folder with both tracks",
@@ -375,10 +370,7 @@ def create_package(body: M.PackageCreate, response: Response):
           responses=errors("paper_exists", "package_exists", "folder_not_empty", "path_not_allowed", "invalid_identifier", "no_identifier",
                            "openalex_not_found", "openalex_failed"))
 def create_paper(body: M.PaperCreate, response: Response):
-    ident = parse_identifier(body.identifier) if body.identifier else None
-    if body.fetch_metadata and ident is None:
-        raise ApiError(400, "no_identifier", "fetch_metadata needs an identifier")
-    out = papers.create(FsPath(body.path), ident, fetch_metadata=body.fetch_metadata)
+    out = Workspace().create_paper(body.path, body.identifier, fetch_metadata=body.fetch_metadata)
     created(response, "/v1/papers?" + urlencode({"path": out.path}))
     return out
 

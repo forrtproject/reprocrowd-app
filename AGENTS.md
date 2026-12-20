@@ -23,7 +23,7 @@ This project is in **alpha**. Fix awkward names, schemas, stored IDs, API shapes
 | `desktop/src/main/` | Electron main process (window lifecycle, backend spawning/shutdown, settings, profiles, updater, Docling helper) |
 | `desktop/src/preload/` | Electron preload bridge (`window.reprocrowd`) |
 | `desktop/src/renderer/` | Desktop UI (TypeScript + Vite, workflow steps under `desktop/src/renderer/repro/`) |
-| `backend/src/reprocrowd/` | Python FastAPI service, `rc` CLI, schemas, runners/drivers, provenance, comparison, reporting, Zenodo/pilot submission |
+| `backend/src/reprocrowd/` | Python library (`library.py`, the public API), FastAPI service, `rc` CLI, schemas, runners/drivers, provenance, comparison, reporting, Zenodo/pilot submission |
 | `backend/tests/` | Backend pytest suite, offline scenario (`scenario.py`), provider conformance fakes (`conformance/`) |
 | `desktop/test/` | JS contract tests (`contracts.mjs`, `ensure-text.mjs`, `docling-version.mjs`), packaged `smoke.mjs`, live `e2e.mjs` |
 | `desktop/scripts/` | Build (`build.mjs`), backend bundler (`bundle-backend.mjs`), Linux/macOS installer (`install.sh`), macOS signing (`sign-mac.sh`) |

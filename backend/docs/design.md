@@ -33,6 +33,8 @@ sandboxing, and provider protocols), and [TODO](#todo) below for remaining futur
 flowchart LR
   CLI["rc (Typer CLI)"] -- HTTP/JSON --> API["FastAPI app /v1"]
   other["other clients"] -- HTTP/JSON --> API
+  PY["Python code"] --> LIB["library: Workspace, PackageHandle, JobHandle"]
+  LIB -. "the same core modules<br/>as the API" .-> PKG
   API --> PKG["package: manifest + resources + registry"]
   API --> OA["openalex: metadata, candidates, downloads"]
   API --> FMT["formats: check + parse<br/>pdf · tei · jats · docling"]
@@ -46,7 +48,10 @@ flowchart LR
   CFG[/"config.toml<br/>LLM profiles, OpenAlex key, allowed roots, token"/] --> API
 ```
 
-> **Implemented in:** CLI `cli.py` · HTTP app `api/app.py`, bodies `api/models.py`, problem catalog
+The HTTP app and the library are thin layers over the same core modules: rules about packages, versions, locks and jobs
+belong in the core, so that every caller gets them.
+
+> **Implemented in:** CLI `cli.py` · library `library.py`, exported by `reprocrowd` · HTTP app `api/app.py`, bodies `api/models.py`, problem catalog
 > `api/problems.py` · package and registry `package.py` · config `config.py` · OpenAlex `openalex.py`,
 > `metadata.py`, `identifiers.py` · full texts `fulltexts.py` · formats `formats/` · extractions
 > `extractions.py` · LLM runner `llm.py`, prompts `prompts/*.md` · inputs `inputs.py` · targets/actions
