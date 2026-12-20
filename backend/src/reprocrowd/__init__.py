@@ -17,7 +17,7 @@ API_VERSION = 1
 _EXPORTS = {"Workspace": "library", "PackageHandle": "library", "JobHandle": "library", "Settings": "config", "load_settings": "config",
             "using": "config", "ApiError": "errors"}
 #: The same names spelt out: type checkers read no computed list.
-__all__ = ["Workspace", "PackageHandle", "JobHandle", "Settings", "load_settings", "using", "ApiError", "__version__"]
+__all__ = ["Workspace", "PackageHandle", "JobHandle", "Settings", "load_settings", "using", "ApiError", "API_VERSION", "__version__"]
 
 if TYPE_CHECKING:
     from .config import Settings, load_settings, using

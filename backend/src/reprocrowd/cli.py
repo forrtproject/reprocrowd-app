@@ -11,7 +11,6 @@ import math
 import os
 import sys
 import time
-import tomllib
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -79,12 +78,17 @@ class ProblemExit(typer.Exit):
         self.problem = problem
 
 
-def _check_response(response: httpx.Response) -> None:
+def _check_api(response: httpx.Response) -> None:
+    """Stop if the service speaks another version of the API."""
     theirs = response.headers.get("X-API-Version", str(API_VERSION))  # an earlier service doesn't say
     if theirs != str(API_VERSION):
         typer.echo(f"The service at {_state['url']} has API version {theirs}, this rc needs {API_VERSION}. Use the rc of the service's "
                    "ReproCrowd version, or update the older of the two.", err=True)
         raise typer.Exit(2)
+
+
+def _check_response(response: httpx.Response) -> None:
+    _check_api(response)
     if response.is_success:
         return
     response.read()
@@ -158,7 +162,7 @@ def serve(host: Optional[str] = None, port: Optional[int] = None, reload: bool =
 
     try:
         cfg = settings()
-    except (ValidationError, tomllib.TOMLDecodeError) as e:
+    except (ValueError, OSError) as e:  # pydantic's and tomllib's errors are ValueErrors
         why = "; ".join(pydantic_errors(e)) if isinstance(e, ValidationError) else str(e)
         typer.echo(f"The configuration in {config_path()} isn't valid: {why}", err=True)
         raise typer.Exit(1)
@@ -555,6 +559,7 @@ def follow(pkg: str, jid: str, after: int = 0) -> dict:
         headers["Authorization"] = f"Bearer {_state['token']}"
     final: dict = {}
     with httpx.stream("GET", f"{_state['url']}/packages/{pkg}/jobs/{jid}/events", headers=headers, timeout=None) as r:
+        _check_api(r)
         event = None
         for line in r.iter_lines():
             if line.startswith("event: "):
