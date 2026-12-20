@@ -43,6 +43,10 @@ async function launch() {
   win.setDefaultTimeout(60000);
   await win.setViewportSize({ width: 1240, height: 820 });
   await win.waitForSelector("#lib-body h2", { timeout: 90000 });
+  if (process.argv.includes("--bundled")) {
+    const status = await win.evaluate(async () => (await window.reprocrowd.call("backendStatus", [])).ok);
+    assert.equal(status.kind, "bundled");
+  }
 }
 async function shot(name) {
   await win.screenshot({ path: path.join(shots, name + ".png") });
