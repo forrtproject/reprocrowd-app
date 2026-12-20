@@ -5,9 +5,10 @@
     reprocrowd-schemas docs   [BACKEND_ROOT]     write docs/schemas.md and docs/openapi.json
 
 Versions follow shape changes (issue #245): schemas/frozen/<name>/<version>.schema.json holds each schema as it was when its
-version was first exported. A schema that differs from the frozen copy of its version in substance (anything but the title,
-description and examples annotations, the names of shared definitions and the order of required fields) needs a version bump:
-the model's schema_version (datapackage.json: reprocrowd.version), or a prompt format's version in SCHEMAS. Frozen copies are never changed or removed; CI checks that too.
+version was first exported. A schema that differs from the frozen copy of its version in substance (anything but the $schema
+and $id metadata, the title, description and examples annotations, the names of shared definitions and the order of required
+fields) needs a version bump: the model's schema_version (datapackage.json: reprocrowd.version), or a prompt format's version
+in SCHEMAS. Frozen copies are never changed or removed; CI checks that too.
 """
 from __future__ import annotations
 
@@ -107,7 +108,7 @@ def frozen_path(root: Path, name: str) -> Path:
 
 
 def substance(schema: dict[str, Any]) -> Any:
-    """What a schema accepts and means: without titles, descriptions and examples, with shared definitions inlined (so
+    """What a schema accepts and means: without $schema, $id, titles, descriptions and examples, with shared definitions inlined (so
     renaming a model changes nothing) and required fields in a fixed order. A definition that refers to itself keeps a
     reference, by its position in the inlining rather than its name."""
     defs = schema.get("$defs", {})
