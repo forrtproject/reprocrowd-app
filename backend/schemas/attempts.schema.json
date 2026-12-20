@@ -236,7 +236,7 @@
           "type": "object"
         },
         "targets": {
-          "description": "ids of the frozen targets: the denominator",
+          "description": "ids of the frozen targets, figures included; total is the denominator",
           "items": {
             "type": "string"
           },
