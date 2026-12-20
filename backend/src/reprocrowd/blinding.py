@@ -362,13 +362,16 @@ def _digest(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def _generated_prompt_unchanged(pkg: Package) -> bool:
-    """AGENT_PROMPT.md is as ReproCrowd generated it: its own text, plus input notes that the prompt search covers."""
-    from .scripts import AGENT_PROMPT
+def _prompt_as_generated(pkg: Package) -> bool:
+    """AGENT_PROMPT.md is exactly what ReproCrowd would write for the first attempt now: its own wording plus the current
+    inputs' paths and notes, which the prompt search covers. An edited or stale copy (notes changed since) is searched."""
+    from .scripts import AGENT_PROMPT, agent_prompt, current_template
 
-    r = next((r for r in pkg.load().by_kind("script") if r.path == AGENT_PROMPT), None)
-    p = pkg.path(AGENT_PROMPT)
-    return r is not None and p.is_file() and f"sha256:{sha256_file(p)}" == r.reprocrowd.generated_hash
+    p, tpl = pkg.path(AGENT_PROMPT), current_template(pkg)
+    try:
+        return tpl is not None and p.is_file() and p.read_text(encoding="utf-8") == agent_prompt(pkg, tpl, blind=True)
+    except (OSError, UnicodeDecodeError):
+        return False
 
 
 def _readable(pkg: Package, hidden: list[Path]) -> tuple[list[Path], list[str]]:
@@ -379,9 +382,9 @@ def _readable(pkg: Package, hidden: list[Path]) -> tuple[list[Path], list[str]]:
     root = pkg.root.resolve()
     skip = [root / n for n in (".git", "inputs", "outputs", "jobs", "llm-calls", "archive", ".reprocrowd", "schemas")]
     files, not_scanned = [], ["schemas/ (ReproCrowd's bundled schemas)"]
-    if _generated_prompt_unchanged(pkg):
+    if _prompt_as_generated(pkg):
         skip.append(root / AGENT_PROMPT)
-        not_scanned.append(f"{AGENT_PROMPT} (as generated; its input notes are searched with the prompt)")
+        not_scanned.append(f"{AGENT_PROMPT} (as generated; its input paths and notes are searched with the prompt)")
     for p in sorted(root.rglob("*")):
         if not p.is_file() or p.is_symlink() or any(p.is_relative_to(h) for h in hidden):
             continue
@@ -457,7 +460,8 @@ def prepare(pkg: Package, boundary: recreation.Access, prompt: str, *, blind: bo
         redactor(text)
     for text in texts.values():
         redactor(text)
-    not_scanned = sorted({*not_scanned, "inputs/ (study inputs)", "outputs/ (the agent's own results)"})
+    wording = ["prompt: ReproCrowd's own wording (its instructions, input paths and notes are searched)"] if written is not None else []
+    not_scanned = sorted({*not_scanned, *wording, "inputs/ (study inputs)", "outputs/ (the agent's own results)"})
     short = sorted(view.redact.short_seen | redactor.short_seen)
     if staged:
         status, summary = "unverified", (

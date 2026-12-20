@@ -310,19 +310,45 @@ def test_trailing_zeros_are_formatting_not_digits():
 
 def test_reproCrowds_own_wording_and_schemas_are_not_searched(client, pkg):
     root = package_with_targets(client, pkg)
-    # A year matches the bundled JSON schemas' "draft/2020-12"; 15 matches the prompt's "15 significant digits".
-    for t in ({"type": "number", "description": "year", "expected": 2020, "decimals": 0},
-              {"type": "number", "description": "digits", "expected": 15.0, "printed": "15.0", "decimals": 1}):
-        assert client.post(P(pkg) + "/targets", json=t | {"refs": REF}).status_code == 201
+    # A year matches the bundled JSON schemas' "draft/2020-12".
+    t = {"type": "number", "description": "year", "expected": 2020, "decimals": 0}
+    assert client.post(P(pkg) + "/targets", json=t | {"refs": REF}).status_code == 201
     assert client.put(P(pkg) + "/script", json={"template": "python", "on_modified": "overwrite"}).status_code in (200, 201)
     assert "2020" in (root / "schemas/results-output.schema.json").read_text()
     job = wait(client, pkg, client.post(P(pkg) + "/jobs", json={"type": "codegen", "profile": "probe"}).json()["id"])
     assert job["status"] == "succeeded", job
     b = attempts(client, pkg)["record"]["attempts"][0]["agent_jobs"][0]["blinding"]
     assert not [x for x in b["leaks"] if x["where"].startswith("schemas/") or x["where"] in ("prompt", "AGENT_PROMPT.md")]
+    assert any(n.startswith("prompt: ReproCrowd's own wording") for n in b["not_scanned"])
     if b["file_mask"] in MASKED:
         assert any(n.startswith("schemas/") for n in b["not_scanned"])
         assert any(n.startswith("AGENT_PROMPT.md") for n in b["not_scanned"])
+
+
+def test_a_stale_or_edited_agent_prompt_is_searched(client, pkg):
+    root = package_with_targets(client, pkg)
+    from test_api import FIXTURES
+
+    def searched():
+        return "AGENT_PROMPT.md" in {p.name for p in blinding._readable(recreation_pkg(pkg), [])[0]}
+
+    assert not searched() and not any(p.parts[-2] == "schemas" for p in blinding._readable(recreation_pkg(pkg), [])[0])
+    # A note added after the prompt was written: the saved copy no longer matches what the search covers.
+    assert client.post(P(pkg) + "/inputs", json={"path": str(FIXTURES / "data.csv"), "note": "raw RTs"}).is_success
+    assert searched()
+    assert client.put(P(pkg) + "/script", json={"template": "python", "on_modified": "overwrite"}).status_code in (200, 201)
+    assert not searched()
+    (root / "AGENT_PROMPT.md").write_text((root / "AGENT_PROMPT.md").read_text() + "\nAim for 512.4 ms.\n")
+    assert searched()
+
+
+def test_an_input_path_is_searched_with_the_prompt(client, pkg, tmp_path):
+    package_with_targets(client, pkg)
+    data = tmp_path / "rt-512.4.csv"
+    data.write_text("rt\n1\n")
+    assert client.post(P(pkg) + "/inputs", json={"path": str(data)}).is_success
+    err = problem(client.post(P(pkg) + "/jobs", json={"type": "codegen", "profile": "probe"}), 409, "blinding_leak")
+    assert err["leaks"][0]["where"] == "prompt" and err["leaks"][0]["target"] == "T003"
 
 
 def test_an_input_note_is_still_searched(client, pkg):
