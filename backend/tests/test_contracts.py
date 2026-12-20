@@ -1,4 +1,5 @@
 """Contract regressions shared by reports, command-line clients and benchmarks."""
+import contextlib
 import hashlib
 import json
 import os
@@ -431,8 +432,9 @@ def test_the_example_configuration_is_the_other_defaults():
 
 def test_serve_names_what_is_wrong_in_the_configuration(tmp_path):
     cfg = tmp_path / "config.toml"
-    for text, why in (('[agent.profiles.mine]\nargv = ["x"]\nevents = "morse"\n', "agent_profiles.mine.events: Input should be"), ("[llm\n", "line 1")):
-        cfg.write_text(text)
+    for text, why in (('[agent.profiles.mine]\nargv = ["x"]\nevents = "morse"\n', "agent_profiles.mine.events: Input should be"), ("[llm\n", "line 1"),
+                      ("server = 1\n", "server must be a table"), ('mailto = "Zo\xeb"\n', "utf-8")):
+        cfg.write_text(text, encoding="latin-1")
         r = subprocess.run([sys.executable, "-m", "reprocrowd", "serve", "--port", "0"], capture_output=True, text=True, timeout=60,
                            env=os.environ | {"REPROCROWD_CONFIG": str(cfg)})
         assert r.returncode == 1 and str(cfg) in r.stderr and why in r.stderr and "Traceback" not in r.stderr, r.stderr
@@ -453,6 +455,10 @@ def test_clients_learn_the_api_version(client, monkeypatch, capsys):
     with pytest.raises(cli.typer.Exit) as e:
         cli.call("GET", "/packages")
     assert e.value.exit_code == 2 and "has API version 99, this rc needs" in capsys.readouterr().err
+    stream = lambda *a, **k: contextlib.nullcontext(cli.httpx.Response(200, text="", headers={"X-API-Version": "99"}))  # noqa: E731
+    monkeypatch.setattr(cli.httpx, "stream", stream)
+    with pytest.raises(cli.typer.Exit):
+        cli.follow("pkg", "job-1")
 
 
 def test_evidence_survives_bad_inputs_and_rejects_edited_logs(client, pkg):
