@@ -652,6 +652,8 @@ export function makeApi(wc: WebContents) {
     connect: () => track(["open", "locate", "download", "parse", "metadata"], async (p) => {
       p.to("open");
       let s = await summary();
+      // A package at another version is never written to (#245): no text or metadata is fetched; the window says why.
+      if (s.version && s.version.access !== "writable") return { ...s, text_notes: [], jats: "", example: !!exampleOf(s.path) };
       const notes: string[] = [];
       const jats = await ensureText(s.id, p, (msg) => notes.push(msg));
       let metadata_error: string | undefined;

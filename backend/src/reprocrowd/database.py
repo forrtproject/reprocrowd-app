@@ -26,7 +26,7 @@ from typing import Any
 
 import httpx
 
-from . import __version__, jobs, licensing, openalex, paper_export, paper_sharing, publication_archive, verdict
+from . import __version__, jobs, licensing, openalex, paper_export, paper_sharing, publication_archive, verdict, versions
 from .config import settings
 from .errors import ApiError, conflict, not_found
 from .package import Package
@@ -242,7 +242,7 @@ def refresh(pkg: Package, sub_id: str) -> Submission:
     sub = next((s for s in pkg.load().reprocrowd.submissions if s.id == sub_id), None)
     if sub is None:
         raise not_found("submission", sub_id)
-    if sub.status in ("pending",):
+    if sub.status in ("pending",) and versions.check(pkg.root).access == "writable":
         if not sub.status_url.startswith(f"{sub.database}/api/uploads/"):
             raise ApiError(502, "database_error", f"unexpected status URL {sub.status_url}")
         r = _request("GET", sub.status_url, timeout=5)

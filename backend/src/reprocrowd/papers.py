@@ -19,7 +19,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from . import badges, descriptive, jobs, metadata, report, verdict
+from . import badges, descriptive, jobs, metadata, report, verdict, versions
 from .config import settings
 from .errors import ApiError, conflict, not_found
 from .package import MANIFEST, Package, Registry, Track, atomic_write, dump_json, sha256_file, slug
@@ -212,6 +212,8 @@ def update_other(pkg: Package) -> None:
         if other is None or other.report is None:
             return
         sibling = Registry().get(other.id)
+        if versions.check(sibling.root).access != "writable":
+            return
         fresh = snapshot(sibling)  # reads this package; outside the sibling's lock, as write_report takes it
         if fresh is None:
             return
@@ -236,6 +238,7 @@ def summary(root: Path) -> PaperSummary:
     paper = read(root)
     if paper is None:
         if (root / FILE).exists():
+            versions.ensure_paper_readable(root / FILE)
             raise conflict("paper_invalid", f"{root / FILE} can't be read; fix or remove it")
         raise not_found("paper", str(root / FILE))
     packages: dict[Track, TrackResult | None] = {}

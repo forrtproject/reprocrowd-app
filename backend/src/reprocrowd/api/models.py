@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, create_model, mode
 
 from .. import deps
 from ..activity import PackageActivity
+from ..versions import PackageVersion
 from ..schemas.attempts import AttemptsFile, AttemptsSummary, RevisionChange
 from ..schemas.common import Identifier, Model
 from ..schemas.comparison import TableCellCounts
@@ -103,6 +104,8 @@ class PackageSummary(BaseModel):
     metadata_fetched_at: datetime | None
     resources: dict[str, int] = Field(description="number of resources per kind")
     activity: PackageActivity | None = Field(default=None, description="where the package stands (last run, comparison, verdict, report, deposit); in the package list only")
+    version: PackageVersion = Field(description="whether this backend can work with the versions of the package's files: writable, "
+                                        "read_only (shown, never changed), unsupported or newer (refused by every other endpoint)")
 
 
 class MetadataRequest(Req):

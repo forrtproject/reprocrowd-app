@@ -1,0 +1,94 @@
+{
+  "schema_version": "1.0",
+  "kind": "targets",
+  "manual": [],
+  "llm_runs": [
+    {
+      "id": "run1",
+      "disabled": false,
+      "request": {
+        "extraction": "ex-jats",
+        "scope": {
+          "sections": [
+            "sec9",
+            "sec10",
+            "sec11",
+            "sec12",
+            "sec13",
+            "sec14"
+          ],
+          "items": []
+        }
+      },
+      "call": {
+        "id": "targets-20261113T001210-90b2",
+        "task": "targets",
+        "profile": "claude-fast",
+        "argv": [
+          "claude",
+          "-p",
+          "--output-format",
+          "json",
+          "--model",
+          "haiku",
+          "--effort",
+          "low",
+          "--json-schema",
+          "…"
+        ],
+        "model": "haiku",
+        "effort": "low",
+        "template": "default",
+        "instructions": "",
+        "prompt": "Extract the quantitative and categorical RESULTS reported in the following excer…",
+        "output": "…",
+        "output_format": "claude-json",
+        "output_schema": "target-llm-output",
+        "started_at": "2026-11-12T22:12:10Z",
+        "duration_ms": 47660,
+        "exit_code": 0
+      },
+      "entries": [
+        {
+          "base": {
+            "refs": [
+              {
+                "extraction": "ex-jats",
+                "id": "sec10.p1.s1"
+              }
+            ],
+            "unreferenced": false,
+            "type": "number",
+            "description": "Number of patients included in the analysis",
+            "quote": "In total, 91 patients were included in the analysis",
+            "expected": 91,
+            "decimals": 0,
+            "unit": "patients",
+            "id": "T001"
+          },
+          "disabled": false
+        },
+        {
+          "base": {
+            "refs": [
+              {
+                "extraction": "ex-jats",
+                "id": "sec10.p1.s1"
+              }
+            ],
+            "unreferenced": false,
+            "type": "number",
+            "description": "Number of female patients",
+            "quote": "47 (51.1%) were female",
+            "expected": 47,
+            "decimals": 0,
+            "unit": "patients",
+            "id": "T002"
+          },
+          "disabled": false
+        }
+      ],
+      "rejected": []
+    }
+  ]
+}

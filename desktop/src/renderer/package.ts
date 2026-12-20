@@ -9,7 +9,7 @@ import { Wizard } from "./repro/wizard";
 import { reportProblem, summarise } from "./errors";
 import { BACKEND_CONFIG_SAVED, settingsDialog } from "./settings";
 import { loadUiState, UiState } from "./state";
-import type { Document, PackageSummary, Resource } from "./types";
+import type { Document, PackageSummary, PackageVersion, Resource } from "./types";
 import { $, esc, trackBadge } from "./util";
 
 document.querySelector("#app")!.innerHTML = `
@@ -103,7 +103,7 @@ $("#settings-btn").before(llmButton("", () => void saveAndReload()).button);
 $("#settings-btn").addEventListener("click", () => settingsDialog((reconnect) => {
   if (reconnect) return void saveAndReload();
   status("Settings saved");
-  if (summary?.track === "original_code") void wizard.render();
+  if (summary?.track === "original_code" && (!summary.version || summary.version.access === "writable")) void wizard.render();
 }));
 // A saved backend configuration may define other profiles, from any Settings link (header, report step, banner).
 window.addEventListener(BACKEND_CONFIG_SAVED, () => void saveAndReload());
@@ -141,6 +141,24 @@ function offline(e: unknown) {
   }
   el.innerHTML = `<div class="offline-card"><h2>The ReproCrowd backend isn't running</h2><div class="backend-problem"></div></div>`;
   backendProblem($(".backend-problem", el), () => location.reload());
+}
+
+/** The package is at another version than this ReproCrowd writes (#245): say so, and change nothing. A read-only view
+ * comes with the first reader of an older version; until then a read-only package is shown like this as well. */
+function versionCard(v: PackageVersion) {
+  status("");
+  const el = $("#offline");
+  el.hidden = false;
+  $("#rp-body").hidden = true;
+  $("#rp-foot").hidden = true;
+  const title = v.access === "newer" ? "Made with a newer version of ReproCrowd" : "Made with an older version of ReproCrowd";
+  const hint = v.access === "newer"
+    ? "Opening it here could lose what the newer version recorded, so it stays as it is."
+    : "A reproduction is a record: it is never rewritten to fit a newer format. Its files stay exactly as they are; you can still look at them in its folder.";
+  el.innerHTML = `<div class="offline-card"><h2>${esc(title)}</h2><p>${esc(v.message)}</p><p class="hint">${esc(hint)}</p>
+    <div class="actions"><button class="primary" id="back-lib">← Library</button><button id="show-folder">Show folder</button></div></div>`;
+  $("#back-lib").addEventListener("click", () => $("#library-btn").click());
+  $("#show-folder").addEventListener("click", () => void host.reveal().catch((e) => reportProblem("Showing the folder", e)));
 }
 
 // ---------- losing the backend while working ----------
@@ -182,6 +200,10 @@ export async function start(id: string) {
     const track = $("#package-track");
     track.innerHTML = trackBadge(summary.track);
     track.hidden = false;
+    if (summary.version && summary.version.access !== "writable") {
+      restoring = false;
+      return versionCard(summary.version);
+    }
     const problems = [...(summary.text_notes ?? []), ...(summary.metadata_error ? [`OpenAlex metadata: ${summary.metadata_error}`] : [])];
     status(problems.join(" "), problems.length ? "error" : "info");
     meta = await pkg.get<any>("/metadata").catch(() => null);

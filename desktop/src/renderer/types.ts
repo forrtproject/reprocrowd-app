@@ -83,6 +83,29 @@ export interface PackageSummary {
   text_notes?: string[];
   /** In the package list only: where the package stands, from what is recorded (null: not recorded). */
   activity?: PackageActivity | null;
+  /** Whether this backend can work with the versions of the package's files (#245). */
+  version: PackageVersion;
+}
+
+/** writable: every file at the current version; read_only: some file older, shown without changes; unsupported: some file at
+ * an older version this backend can't read; newer: some file newer than this backend. Every other endpoint refuses the last two. */
+export type PackageAccess = "writable" | "read_only" | "unsupported" | "newer";
+
+export interface StoredFileVersion {
+  path: string;
+  schema_name: string;
+  version: string | null;
+  current: string;
+  readable: string[];
+  state: "readable" | "unsupported" | "newer";
+}
+
+export interface PackageVersion {
+  access: PackageAccess;
+  files: StoredFileVersion[];
+  written_by: { name: string; version: string } | null;
+  /** For people: what is wrong and what to do. */
+  message: string;
 }
 
 export interface PackageActivity {

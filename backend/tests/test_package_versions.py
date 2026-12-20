@@ -1,0 +1,335 @@
+"""The version check before validation (issue #245, point 2): a package is never rewritten to fit a newer format. An older
+version opens read-only where a reader exists, else gets one clear problem; a newer version says to update ReproCrowd."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from reprocrowd import versions
+from reprocrowd.errors import ApiError
+from reprocrowd.package import Package
+from reprocrowd.schemas.curation import TargetsFile
+
+PRE_36 = Path(__file__).parent / "fixtures" / "versions" / "pre-sentence-ids.targets.json"
+
+
+def _root(client, pkg) -> Path:
+    return Path(client.get(f"/v1/packages/{pkg}").json()["path"])
+
+
+def _snapshot(root: Path) -> dict[str, bytes]:
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def _set(path: Path, change) -> None:
+    data = json.loads(path.read_text())
+    change(data)
+    path.write_text(json.dumps(data, indent=2) + "\n")
+
+
+def _poke(client, pkg) -> list:
+    """Requests that would read or change the package, as the app makes them."""
+    return [client.get(f"/v1/packages/{pkg}/targets"), *_writes(client, pkg)]
+
+
+def _writes(client, pkg) -> list:
+    return [
+        client.post(f"/v1/packages/{pkg}/targets", json={"type": "number", "description": "n", "expected": 1, "unreferenced": True}),
+        client.put(f"/v1/packages/{pkg}/report", json={}),
+        client.post(f"/v1/packages/{pkg}:sync"),
+    ]
+
+
+# ---------- the pre-#36 format: no reader ----------
+
+
+def test_a_package_from_before_sentence_ids_gets_one_clear_problem_and_stays_byte_identical(client, pkg):
+    root = _root(client, pkg)
+    (root / "targets.json").write_bytes(PRE_36.read_bytes())
+    before = _snapshot(root)
+
+    summary = client.get(f"/v1/packages/{pkg}").json()
+    assert summary["version"]["access"] == "unsupported"
+    assert [(f["path"], f["state"]) for f in summary["version"]["files"]] == [("targets.json", "unsupported")]
+    listed = next(p for p in client.get("/v1/packages").json() if p["id"] == pkg)
+    assert listed["version"]["access"] == "unsupported"
+
+    for r in _poke(client, pkg):
+        assert r.status_code == 409, r.text
+        body = r.json()
+        assert body["code"] == "package_version_unsupported"
+        assert "targets.json" in body["detail"] and "before sentence ids" in body["detail"]
+        assert "start a new reproduction" in body["detail"]
+        assert body["version"]["files"][0]["readable"] == ["1.0"]
+
+    report = client.get(f"/v1/packages/{pkg}/validation").json()
+    assert not report["valid"] and [e["stage"] for e in report["errors"]] == ["version"]
+
+    assert client.get(f"/v1/packages/{pkg}/manifest").status_code == 200
+    assert _snapshot(root) == before
+    assert client.delete(f"/v1/packages/{pkg}").status_code == 204  # unregistering touches no file
+    assert _snapshot(root) == before
+
+
+def test_quotes_in_rejected_items_are_the_models_raw_output_not_the_old_format():
+    data = TargetsFile().model_dump(mode="json")
+    data["llm_runs"] = [{"entries": [], "rejected": [{"item": {"quote": "x"}, "errors": ["?"]}]}]
+    assert not versions.pre_sentence_ids(data)
+    assert versions.pre_sentence_ids(json.loads(PRE_36.read_text()))
+    assert versions.pre_sentence_ids({"manual": [{"id": "T001", "quote": "x"}]})
+    assert versions.pre_sentence_ids({"llm_runs": [{"entries": [{"base": {}, "edit": {"quote": "x"}}]}]})
+
+
+# ---------- newer than this backend ----------
+
+
+def test_a_newer_package_says_to_update_and_is_still_listed(client, pkg):
+    root = _root(client, pkg)
+
+    def newer(m):
+        m["reprocrowd"]["version"] = "2.0"
+        m["reprocrowd"]["written_by"] = {"name": "ReproCrowd", "version": "9.9.9"}
+        m["reprocrowd"]["something_new"] = True  # a newer manifest may have fields this backend's model forbids
+
+    _set(root / "datapackage.json", newer)
+    before = _snapshot(root)
+
+    summary = client.get(f"/v1/packages/{pkg}").json()
+    assert summary["version"]["access"] == "newer" and summary["version"]["written_by"]["version"] == "9.9.9"
+    assert summary["track"] == "recreation"
+    assert next(p for p in client.get("/v1/packages").json() if p["id"] == pkg)["version"]["access"] == "newer"
+    for r in _poke(client, pkg):
+        assert r.status_code == 409 and r.json()["code"] == "package_version_newer", r.text
+        assert "Update ReproCrowd" in r.json()["detail"] and "9.9.9" in r.json()["detail"]
+    assert [e["stage"] for e in client.get(f"/v1/packages/{pkg}/validation").json()["errors"]] == ["version"]
+
+    # Unregistered and adopted again: registered all the same, so the app can say to update.
+    assert client.delete(f"/v1/packages/{pkg}").status_code == 204
+    r = client.post("/v1/packages", json={"path": str(root), "adopt": True})
+    assert r.status_code == 201, r.text
+    assert r.json()["version"]["access"] == "newer"
+    assert _snapshot(root) == before
+
+
+def test_a_newer_job_record_is_newer_too(client, pkg):
+    root = _root(client, pkg)
+    (root / "jobs").mkdir(exist_ok=True)
+    (root / "jobs" / "job-x.json").write_text(json.dumps({"schema_version": "1.1"}))
+    (root / "jobs" / "automation.json").write_text(json.dumps({"schema_version": "7"}))  # state: replaced, never a refusal
+    v = client.get(f"/v1/packages/{pkg}").json()["version"]
+    assert v["access"] == "newer" and [f["path"] for f in v["files"]] == ["jobs/job-x.json"]
+
+
+def test_a_newer_paper_json_says_to_update(client, tmp_path):
+    assert client.post("/v1/papers", json={"path": str(tmp_path / "p")}).status_code == 201
+    _set(tmp_path / "p" / "paper.json", lambda d: d.update(schema_version="2", more=1))
+    r = client.get("/v1/papers", params={"path": str(tmp_path / "p")})
+    assert r.status_code == 409 and r.json()["code"] == "package_version_newer", r.text
+
+
+# ---------- older, with a reader: read-only ----------
+
+
+@pytest.fixture
+def reader_for_0_9(monkeypatch):
+    """A stand-in for the first real reader: targets 0.9 is 1.0 without the version."""
+    monkeypatch.setitem(versions.READERS, "targets", {"0.9": lambda d: TargetsFile.model_validate({**d, "schema_version": "1.0"})})
+
+
+def test_an_older_version_with_a_reader_opens_read_only(client, pkg, reader_for_0_9):
+    root = _root(client, pkg)
+    _set(root / "targets.json", lambda d: d.update(schema_version="0.9"))
+    # A package written at 0.9 has the 0.9 schema copy too (the hashes of both are now stale: validation reports that).
+    _set(root / "schemas" / "targets.schema.json", lambda d: d["properties"]["schema_version"].update(const="0.9", default="0.9"))
+    before = _snapshot(root)
+
+    v = client.get(f"/v1/packages/{pkg}").json()["version"]
+    assert v["access"] == "read_only" and v["files"][0]["readable"] == ["0.9", "1.0"]
+    # Reading the files through their readers comes with the first real reader (the datapackage bump of point 4).
+    for r in _writes(client, pkg):
+        assert r.status_code == 409 and r.json()["code"] == "package_read_only", r.text
+    report = client.get(f"/v1/packages/{pkg}/validation").json()
+    assert [w["stage"] for w in report["warnings"]] == ["version"]
+    assert all(e["stage"] == "frictionless" for e in report["errors"]), report["errors"]  # the edited file's hash, nothing from the models
+    assert _snapshot(root) == before
+
+
+def test_without_its_reader_the_same_file_is_unsupported(client, pkg):
+    root = _root(client, pkg)
+    _set(root / "targets.json", lambda d: d.update(schema_version="0.9"))
+    assert client.get(f"/v1/packages/{pkg}").json()["version"]["access"] == "unsupported"
+
+
+# ---------- versions ----------
+
+
+def test_versions_compare_as_numbers_and_trailing_zeros_dont_count():
+    assert versions._key("1") == versions._key("1.0") == (1,)
+    assert versions._key("1.10") > versions._key("1.9")
+    assert versions._key("x") is None and versions._key(1) is None
+
+
+def test_a_file_without_a_version_is_at_the_first_one():
+    assert versions.file_version("comparison", "comparison.json", {"rows": []}) is None
+    assert versions.file_version("datapackage", "datapackage.json", {"reprocrowd": {}}) is None
+
+
+def test_an_unreadable_version_is_unsupported():
+    f = versions.file_version("targets", "targets.json", {"schema_version": "one"})
+    assert f is not None and f.state == "unsupported" and f.version == "one"
+
+
+def test_a_file_that_isnt_an_object_is_damaged_not_old():
+    assert versions.file_version("results-output", "outputs/results.json", []) is None
+    assert versions.file_version("datapackage", "datapackage.json", {"reprocrowd": "x"}) is None
+
+
+def test_symlinks_escaping_paths_and_fifos_are_ignored_by_version_check(client, pkg, tmp_path):
+    root = _root(client, pkg)
+    outside = tmp_path / "outside.json"
+    outside.write_text(json.dumps({"schema_version": "9.9"}))
+    (root / "outputs").mkdir(exist_ok=True)
+    os.symlink(outside, root / "outputs" / "link.json")
+
+    def add_resources(m):
+        base = dict(next(r for r in m["resources"] if r.get("jsonSchema") == "schemas/targets.schema.json"))
+        m["resources"].append({**base, "name": "link-res", "path": "outputs/link.json"})
+        m["resources"].append({**base, "name": "escape-res", "path": "../outside.json"})
+
+    _set(root / "datapackage.json", add_resources)
+    assert versions.check(root).access == "writable"
+
+    if hasattr(os, "mkfifo"):
+        fifo = root / "outputs" / "pipe.json"
+        os.mkfifo(fifo)
+        _set(root / "datapackage.json", lambda m: m["resources"].append({
+            **next(r for r in m["resources"] if r.get("jsonSchema") == "schemas/targets.schema.json"),
+            "name": "fifo-res", "path": "outputs/pipe.json",
+        }))
+        assert versions.check(root).access == "writable"
+
+
+def test_an_older_unsupported_datapackage_gives_summary_and_adopts_cleanly(client, pkg):
+    root = _root(client, pkg)
+
+    def older(m):
+        m["reprocrowd"]["version"] = "0.5"
+        m["reprocrowd"]["removed_old_field"] = True
+
+    _set(root / "datapackage.json", older)
+    before = _snapshot(root)
+
+    summary = client.get(f"/v1/packages/{pkg}").json()
+    assert summary["version"]["access"] == "unsupported"
+    assert summary["track"] == "recreation"
+    assert next(p for p in client.get("/v1/packages").json() if p["id"] == pkg)["version"]["access"] == "unsupported"
+    for r in _poke(client, pkg):
+        assert r.status_code == 409 and r.json()["code"] == "package_version_unsupported", r.text
+
+    assert client.delete(f"/v1/packages/{pkg}").status_code == 204
+    r = client.post("/v1/packages", json={"path": str(root), "adopt": True})
+    assert r.status_code == 201, r.text
+    assert r.json()["version"]["access"] == "unsupported"
+    assert _snapshot(root) == before
+
+
+def test_read_only_package_refuses_edit_and_skips_get_refreshes(client, pkg, reader_for_0_9):
+    root = _root(client, pkg)
+    pilot = {
+        "id": "pil-0001", "repo": "org/pilots", "reproduction_id": "repro-0123456789",
+        "run_key": "0123456789ab", "status": "submitted", "tag": "repro-0123456789-0123456789ab",
+        "archive_sha256": "0" * 64, "created_at": "2026-01-01T00:00:00Z",
+    }
+    submission = {
+        "id": "sub-0001", "database": "http://db.test", "upload_id": "u1",
+        "finish_url": "http://db.test/finish/u1", "status_url": "http://db.test/api/uploads/u1",
+        "expires": "2026-02-01T00:00:00Z", "status": "pending",
+        "submitted_at": "2026-01-01T00:00:00Z", "archive_sha256": "0" * 64,
+    }
+    _set(root / "datapackage.json", lambda m: m["reprocrowd"].update(pilots=[pilot], submissions=[submission]))
+    _set(root / "targets.json", lambda d: d.update(schema_version="0.9"))
+    _set(root / "schemas" / "targets.schema.json", lambda d: d["properties"]["schema_version"].update(const="0.9", default="0.9"))
+    before = _snapshot(root)
+
+    with pytest.raises(ApiError) as exc:
+        with Package(pkg, root).edit():
+            pytest.fail("edit() must refuse a read-only package")
+    assert exc.value.code == "package_read_only"
+
+    r_pilots = client.get(f"/v1/packages/{pkg}/pilots")
+    assert r_pilots.status_code == 200 and r_pilots.json()[0]["status"] == "submitted"
+    r_sub = client.get(f"/v1/packages/{pkg}/submissions/sub-0001")
+    assert r_sub.status_code == 200 and r_sub.json()["status"] == "pending"
+    assert _snapshot(root) == before
+
+
+def test_legacy_metareader_manifest_alias_is_version_checked(client, pkg):
+    assert versions.file_version("datapackage", "datapackage.json", {"metareader": {"version": "0.5"}}).state == "unsupported"
+    assert versions.file_version("datapackage", "datapackage.json", {"metareader": {"version": "2.0"}}).state == "newer"
+
+    root = _root(client, pkg)
+
+    def to_legacy(m):
+        meta = m.pop("reprocrowd")
+        meta["version"] = "2.0"
+        m["metareader"] = meta
+
+    _set(root / "datapackage.json", to_legacy)
+    summary = client.get(f"/v1/packages/{pkg}").json()
+    assert summary["version"]["access"] == "newer" and summary["track"] == "recreation"
+    for r in _poke(client, pkg):
+        assert r.status_code == 409 and r.json()["code"] == "package_version_newer", r.text
+
+
+def test_malformed_targets_does_not_crash_version_check(client, pkg):
+    root = _root(client, pkg)
+    (root / "targets.json").write_text(json.dumps({"schema_version": "1.0", "manual": 5, "llm_runs": "bad"}))
+    assert versions.check(root).access == "writable"
+    assert client.get("/v1/packages").status_code == 200
+    r = client.get(f"/v1/packages/{pkg}/validation")
+    assert r.status_code == 200 and not r.json()["valid"]
+
+
+def test_adopting_symlink_or_fifo_manifest_is_refused(client, tmp_path):
+    target = tmp_path / "real.json"
+    target.write_text(json.dumps({"name": "x", "reprocrowd": {"version": "1.0", "created_at": "2026-01-01T00:00:00Z"}}))
+
+    sym_dir = tmp_path / "sym"
+    sym_dir.mkdir()
+    os.symlink(target, sym_dir / "datapackage.json")
+    r = client.post("/v1/packages", json={"path": str(sym_dir), "adopt": True})
+    assert r.status_code == 400 and r.json()["code"] == "not_a_file", r.text
+
+    if hasattr(os, "mkfifo"):
+        fifo_dir = tmp_path / "fifo"
+        fifo_dir.mkdir()
+        os.mkfifo(fifo_dir / "datapackage.json")
+        r = client.post("/v1/packages", json={"path": str(fifo_dir), "adopt": True})
+        assert r.status_code == 400 and r.json()["code"] == "not_a_file", r.text
+
+
+def test_registered_non_regular_manifest_is_refused_without_hanging(client, pkg, tmp_path):
+    root = _root(client, pkg)
+    manifest = root / "datapackage.json"
+    real = tmp_path / "real.json"
+    real.write_bytes(manifest.read_bytes())
+
+    manifest.unlink()
+    os.symlink(real, manifest)
+    with pytest.raises(ApiError) as exc:
+        Package(pkg, root).load()
+    assert exc.value.code == "not_a_file"
+    report = client.get(f"/v1/packages/{pkg}/validation").json()
+    assert not report["valid"] and [e["stage"] for e in report["errors"]] == ["manifest"]
+
+    if hasattr(os, "mkfifo"):
+        manifest.unlink()
+        os.mkfifo(manifest)
+        with pytest.raises(ApiError) as exc:
+            Package(pkg, root).load()
+        assert exc.value.code == "not_a_file"
+        report = client.get(f"/v1/packages/{pkg}/validation").json()
+        assert not report["valid"] and [e["stage"] for e in report["errors"]] == ["manifest"]
