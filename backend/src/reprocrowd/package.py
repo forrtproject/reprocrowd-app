@@ -25,7 +25,7 @@ from .locks import FileLock, file_lock, held_elsewhere, job_slot, package_lock
 from .schemas import SCHEMAS, json_schema_text, schema_path
 from .schemas.common import Identifier, now
 from .schemas.curation import ActionsFile, TargetsFile
-from .schemas.manifest import CONTROL_CHARS, Manifest, OtherMeta, PackageMeta, Resource, unsafe_parts
+from .schemas.manifest import CONTROL_CHARS, Manifest, OtherMeta, PackageMeta, RelatedPackage, Resource, unsafe_parts
 
 MANIFEST = "datapackage.json"
 CONTROL = re.compile(f"[{CONTROL_CHARS}]")
@@ -84,19 +84,37 @@ class Package:
 
     # ---------- manifest ----------
 
-    def load(self) -> Manifest:
-        """datapackage.json, at an older version through its reader (versions.READERS): such a package is only shown, edit()
-        refuses it."""
+    def manifest_bytes(self) -> bytes:
         p = self.root / MANIFEST
         if not p.exists() and not p.is_symlink():
             raise ApiError(410, "package_missing", f"{p} no longer exists")
         if versions.regular_stat(self.root.resolve(), p) is None:
             raise ApiError(400, "not_a_file", f"{p} is not a regular file inside the package")
         try:
-            raw = p.read_bytes()
+            return p.read_bytes()
         except FileNotFoundError:
             raise ApiError(410, "package_missing", f"{p} no longer exists")
-        return versions.parse_manifest(raw)
+
+    def load(self) -> Manifest:
+        """datapackage.json, at an older version through its reader (versions.READERS): such a package is only shown, edit()
+        refuses it."""
+        return versions.parse_manifest(self.manifest_bytes())
+
+    def as_earlier_reproduction(self) -> RelatedPackage:
+        """How a new reproduction of the same paper refers to this one: by the DOI of its published Zenodo record, else by its
+        folder's name and content. Read from the plain JSON, so it works whatever version the package is at."""
+        raw = self.manifest_bytes()
+        try:
+            meta = versions.manifest_meta(json.loads(raw))
+        except ValueError:
+            meta = None
+        deposits = meta.get("deposits") if isinstance(meta, dict) else None
+        dois = [d.get("doi") for d in (deposits if isinstance(deposits, list) else [])
+                if isinstance(d, dict) and d.get("status") == "published" and d.get("sandbox") is False]  # a sandbox DOI isn't a real one
+        doi = next((d for d in reversed(dois) if isinstance(d, str) and re.fullmatch(r"10\.\d{4,9}/\S+", d)), None)
+        if doi:
+            return RelatedPackage(doi=doi)
+        return RelatedPackage(path=self.root.name, manifest_sha256=hashlib.sha256(raw).hexdigest())
 
     def _ensure_no_job_elsewhere(self) -> None:
         """While another process runs a job here, only it changes the manifest: an original-code run's check takes any
@@ -284,11 +302,17 @@ class Registry:
         return Package(pid, Path(p))
 
     def create(self, root: Path, identifier: Identifier | None, adopt: bool = False, track: Track | None = None,
-               pid: str | None = None) -> Package:
+               pid: str | None = None, starts_over: Package | None = None) -> Package:
         """``track``: for a new package (default recreation). An adopted package keeps its stored track, whatever it is; asking
         for a different one is refused rather than certifying the package for a workflow it was not made with. ``pid``: the
-        id to register it under (default: the folder's name), with -2, -3 … if taken."""
+        id to register it under (default: the folder's name), with -2, -3 … if taken. ``starts_over``: an earlier reproduction
+        of the same paper, which the new package names in ``related``; nothing is copied from it and it isn't changed."""
         root = root.expanduser().resolve()
+        related = []
+        if starts_over is not None:
+            if root.is_relative_to(starts_over.root.resolve()):
+                raise ApiError(403, "path_not_allowed", f"{root} is inside the earlier reproduction's folder, which stays as it is; choose another folder")
+            related = [starts_over.as_earlier_reproduction()]
         if not settings().path_allowed(root):
             raise ApiError(403, "path_not_allowed", f"{root} is outside the configured allowed_roots")
         with self._lock:
@@ -316,6 +340,7 @@ class Registry:
                 init_package(root, root.name, identifier)
                 with Package("-", root).edit() as manifest:
                     manifest.reprocrowd.track = track or "recreation"
+                    manifest.reprocrowd.related = related
             pid = slug(pid or root.name)
             base, i = pid, 2
             while pid in data:

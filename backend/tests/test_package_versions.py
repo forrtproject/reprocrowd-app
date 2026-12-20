@@ -556,3 +556,56 @@ def test_a_related_package_is_named_by_its_doi_or_its_folder_and_content():
         assert not schema.is_valid(wrong), wrong
         with pytest.raises(ValueError):
             RelatedPackage(**wrong)
+
+
+# ---------- starting over (point 3) ----------
+
+
+def _start_over(client, tmp_path, earlier: str, name="new", **more):
+    return client.post("/v1/packages", json={"path": str(tmp_path / name), "starts_over": earlier, **more})
+
+
+def test_a_new_reproduction_names_the_earlier_one_and_carries_nothing_over(client, tmp_path):
+    root = shutil.copytree(VERSIONS / "datapackage-1.0", tmp_path / "old")
+    _set(root / "datapackage.json", lambda m: m["reprocrowd"].update(deposits=[]))
+    before = _snapshot(root)
+    old = client.post("/v1/packages", json={"path": str(root), "adopt": True}).json()["id"]
+    r = _start_over(client, tmp_path, old, identifier="10.1234/example", track="original_code")
+    assert r.status_code == 201 and r.json()["version"]["access"] == "writable" and r.json()["track"] == "original_code", r.text
+    P = f"/v1/packages/{r.json()['id']}"
+    digest = hashlib.sha256(before["datapackage.json"]).hexdigest()
+    assert client.get(P + "/manifest").json()["reprocrowd"]["related"] == [
+        {"relation": "earlier_reproduction", "path": "old", "manifest_sha256": digest}]
+    assert all(client.get(P + sub).json() == [] for sub in ("/targets", "/actions", "/inputs", "/fulltexts", "/extractions"))
+    assert _snapshot(root) == before
+
+
+def test_a_published_original_is_named_by_its_doi(client, tmp_path):
+    """The latest published record on zenodo.org; never a draft's reserved DOI nor one from the sandbox."""
+    root = shutil.copytree(VERSIONS / "datapackage-1.0", tmp_path / "old")
+    old = client.post("/v1/packages", json={"path": str(root), "adopt": True}).json()["id"]
+    related = lambda pid: client.get(f"/v1/packages/{pid}/manifest").json()["reprocrowd"]["related"]  # noqa: E731
+    assert related(_start_over(client, tmp_path, old).json()["id"]) == [{"relation": "earlier_reproduction", "doi": "10.5281/zenodo.1"}]
+    published = json.loads((root / "datapackage.json").read_text())["reprocrowd"]["deposits"][0]
+    _set(root / "datapackage.json", lambda m: m["reprocrowd"].update(deposits=[
+        {**published, "id": "zen-0002", "status": "draft"}, {**published, "id": "zen-0003", "sandbox": True}]))
+    assert "doi" not in related(_start_over(client, tmp_path, old, "new2").json()["id"])[0]
+
+
+def test_starting_over_from_a_package_this_backend_cannot_read(client, pkg, tmp_path):
+    root = _root(client, pkg)
+    (root / "targets.json").write_bytes(PRE_36.read_bytes())
+    assert client.get(f"/v1/packages/{pkg}").json()["version"]["access"] == "unsupported"
+    r = _start_over(client, tmp_path, pkg)
+    assert r.status_code == 201, r.text
+    _set(root / "datapackage.json", lambda m: m["reprocrowd"].update(version="0.5", deposits="another shape"))
+    assert _start_over(client, tmp_path, pkg, "new2").status_code == 201
+
+
+def test_starting_over_is_refused_inside_the_earlier_package_or_without_one(client, pkg, tmp_path):
+    before = _snapshot(_root(client, pkg))
+    r = _start_over(client, tmp_path, pkg, "pkg/new")
+    assert r.status_code == 403 and r.json()["code"] == "path_not_allowed", r.text
+    assert _start_over(client, tmp_path, "nope").status_code == 404 and not (tmp_path / "new").exists()
+    assert _start_over(client, tmp_path, pkg, adopt=True).status_code == 422
+    assert _snapshot(_root(client, pkg)) == before

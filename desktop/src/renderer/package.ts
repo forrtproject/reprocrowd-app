@@ -3,6 +3,7 @@
 import { brandHtml } from "./brand";
 import { ApiError, host, Info, isBackendDown, pkg } from "./api";
 import { backendProblem, TITLES } from "./backend";
+import { startOver } from "./library";
 import { llmButton } from "./llm";
 import { withProgress } from "./progress";
 import { reportPreview } from "./repro/report";
@@ -146,6 +147,9 @@ function offline(e: unknown) {
 
 const RECORD = "A reproduction is a record: it is never rewritten to fit a newer format. Its files stay exactly as they are.";
 
+const START_OVER = `<button id="start-over" class="primary">Start a new reproduction of this paper</button>`;
+const bindStartOver = () => $("#start-over").addEventListener("click", () => startOver({ id: info.key, title: info.title, doi: info.doi, track: summary?.track }));
+
 /** An older package this ReproCrowd can read (#245): its report and the ZIP made of it, as they are. No step is offered,
  * because each would write to the package; the backend refuses that as well. */
 async function readOnlyView(v: PackageVersion) {
@@ -156,10 +160,11 @@ async function readOnlyView(v: PackageVersion) {
       <h2>Made with an older version of ReproCrowd <span class="badge version-badge">Read-only</span></h2>
       <p>${esc(v.message)}</p>
       <p class="hint">${esc(RECORD)}</p>
-      <div class="actions"><button id="ro-report" disabled>Show report file</button><button id="ro-zip" disabled>Show ZIP</button><button id="ro-folder">Show folder</button></div>
+      <div class="actions">${START_OVER}<button id="ro-report" disabled>Show report file</button><button id="ro-zip" disabled>Show ZIP</button><button id="ro-folder">Show folder</button></div>
       <p class="small" id="ro-zip-note" role="status">Checking the ZIP…</p>
     </section>
     <iframe id="ro-preview" class="preview" sandbox="allow-popups" title="Report"></iframe>`;
+  bindStartOver();
   const reveal = (what: string, rel?: string) => void host.reveal(rel).catch((e) => reportProblem(`Showing the ${what}`, e));
   const reportBtn = $<HTMLButtonElement>("#ro-report"), zipBtn = $<HTMLButtonElement>("#ro-zip");
   $("#ro-folder").addEventListener("click", () => reveal("folder"));
@@ -199,12 +204,14 @@ function versionCard(v: PackageVersion) {
   el.hidden = false;
   $("#rp-body").hidden = true;
   $("#rp-foot").hidden = true;
-  const title = v.access === "newer" ? "Made with a newer version of ReproCrowd" : "Made with an older version of ReproCrowd";
-  const hint = v.access === "newer"
+  const older = v.access !== "newer"; // a newer one needs an update of ReproCrowd, not a new reproduction
+  const title = !older ? "Made with a newer version of ReproCrowd" : "Made with an older version of ReproCrowd";
+  const hint = !older
     ? "Opening it here could lose what the newer version recorded, so it stays as it is."
     : `${RECORD} You can still look at them in its folder.`;
   el.innerHTML = `<div class="offline-card"><h2>${esc(title)}</h2><p>${esc(v.message)}</p><p class="hint">${esc(hint)}</p>
-    <div class="actions"><button class="primary" id="back-lib">← Library</button><button id="show-folder">Show folder</button></div></div>`;
+    <div class="actions">${older ? START_OVER : ""}<button class="${older ? "" : "primary"}" id="back-lib">← Library</button><button id="show-folder">Show folder</button></div></div>`;
+  if (older) bindStartOver();
   $("#back-lib").addEventListener("click", () => $("#library-btn").click());
   $("#show-folder").addEventListener("click", () => void host.reveal().catch((e) => reportProblem("Showing the folder", e)));
 }

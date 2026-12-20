@@ -172,11 +172,12 @@ app.add_typer(package, name="package")
 @package.command("create")
 def package_create(path: str, id: Optional[str] = typer.Option(None, "--id", help="DOI, OpenAlex W…, pmid:…, pmcid:…"),
                    fetch: bool = typer.Option(False, help="query OpenAlex now"), adopt: bool = typer.Option(False, help="register an existing package"),
-                   track: Optional[str] = typer.Option(None, help="recreation (default) or original_code; an adopted package keeps its own")):
+                   track: Optional[str] = typer.Option(None, help="recreation (default) or original_code; an adopted package keeps its own"),
+                   starts_over: Optional[str] = typer.Option(None, "--starts-over", help="an earlier reproduction of the same paper (package id), recorded as related")):
     if track not in (None, "recreation", "original_code"):
         raise typer.BadParameter("track must be recreation or original_code")
     body = {"path": abspath(path), "identifier": id, "fetch_metadata": fetch, "adopt": adopt}
-    out(call("POST", "/packages", body | ({"track": track} if track else {})))
+    out(call("POST", "/packages", body | ({"track": track} if track else {}) | ({"starts_over": starts_over} if starts_over else {})))
 
 
 @package.command("list")
