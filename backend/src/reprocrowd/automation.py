@@ -106,17 +106,15 @@ def _running_elsewhere(pkg: Package) -> ApiError:
 
 def status(pkg: Package) -> AutomationState | None:
     """The record as it is now; a pass that says ``running`` but isn't live was interrupted. Writes nothing."""
-    with _lock:
-        live = _key(pkg) in _passes
+    with _lock:  # throughout: a pass started by another thread meanwhile would hold the slot here, and so not count as elsewhere
         state = _load(pkg)
-    if state and state.status == "running" and not live:
-        if _elsewhere(pkg):
+        if state is None or state.status != "running" or _key(pkg) in _passes or _elsewhere(pkg):
             return state
         state = _load(pkg)  # its process may have saved the outcome before it let go of the slot
-        if state and state.status == "running":
-            state.status = "interrupted"
-            state.problem = AutomationProblem(code="automation_interrupted", detail="The process running the automated workflow stopped.",
-                                              hint="Resume it (rc automation resume) once you have checked the package.")
+    if state and state.status == "running":
+        state.status = "interrupted"
+        state.problem = AutomationProblem(code="automation_interrupted", detail="The process running the automated workflow stopped.",
+                                          hint="Resume it (rc automation resume) once you have checked the package.")
     return state
 
 

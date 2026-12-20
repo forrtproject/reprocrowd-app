@@ -320,3 +320,32 @@ def test_a_pass_is_found_through_another_spelling_of_the_folder(client, pkg, tmp
         assert e.value.code == "automation_running" and "elsewhere" not in e.value.details
     finally:
         go.set()
+
+
+def test_a_pass_started_while_its_record_is_read_is_not_taken_for_interrupted(client, pkg, monkeypatch):
+    package = Registry().get(pkg)
+    go, started = threading.Event(), threading.Event()
+    monkeypatch.setattr(automation._Pass, "recreation", lambda self: go.wait(10))
+    with monkeypatch.context() as m:  # a record a stopped process left running
+        m.setattr(automation.threading, "Thread", lambda *a, **k: pytest.fail("not started"))
+        with pytest.raises(BaseException, match="not started"):
+            automation.submit(package, automation.AutomationRequest(action="start"))
+
+    def resume():
+        automation.submit(package, automation.AutomationRequest(action="resume"))
+        started.set()
+
+    real, during = automation._elsewhere, []
+
+    def probe(p):
+        if not during:
+            threading.Thread(target=resume).start()
+            during.append(started.wait(0.5))  # it has to wait until the reading is done
+        return real(p)
+
+    monkeypatch.setattr(automation, "_elsewhere", probe)
+    try:
+        assert automation.status(package).status == "interrupted" and during == [False]
+        assert started.wait(10) and automation.status(package).status == "running"
+    finally:
+        go.set()
