@@ -76,7 +76,7 @@ jobs:
       - name: A changed backend has a new version
         if: startsWith(github.ref, 'refs/tags/')
         shell: bash
-        run: ../.github/scripts/backend-version.sh
+        run: bash ../.github/scripts/backend-version.sh
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:

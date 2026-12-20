@@ -5,3 +5,5 @@ backend/docs/schemas.md linguist-generated=true
 backend/schemas/*.schema.json linguist-generated=true
 backend/schemas/config-profiles.json linguist-generated=true
 backend/tests/fixtures/versions/** -text
+# Run by bash on Windows runners too.
+.github/scripts/*.sh text eol=lf

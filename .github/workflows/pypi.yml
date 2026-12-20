@@ -4,7 +4,7 @@ name: Backend package
 # to PyPI.
 # Triggers:
 #   - push a tag backend-v<version> matching backend/pyproject.toml (e.g. backend-v0.2.0): build, check, publish
-#   - a pull request that changes the package's metadata or this workflow: build and check
+#   - a pull request that changes what is in the package, or this workflow: build and check
 #   - run it by hand from the Actions tab: build and check the chosen branch
 # PyPI trusts this file instead of a token (trusted publishing): the project there names this repository, pypi.yml and the
 # environment "pypi".
@@ -14,7 +14,7 @@ on:
   push:
     tags: ["backend-v*"]
   pull_request:
-    paths: [backend/pyproject.toml, backend/README.md, .github/workflows/pypi.yml, .github/scripts/backend-version.sh]
+    paths: ["backend/**", "!backend/tests/**", "!backend/docs/**", "!backend/schemas/**", .github/workflows/pypi.yml, .github/scripts/backend-version.sh]
   workflow_dispatch:
 
 permissions:
@@ -33,7 +33,7 @@ jobs:
       - name: The tag matches the backend's version, which no other backend had
         if: startsWith(github.ref, 'refs/tags/')
         run: |
-          version="$(.github/scripts/backend-version.sh)"
+          version="$(bash .github/scripts/backend-version.sh)"
           [ "$GITHUB_REF_NAME" = "backend-v$version" ] || { echo "::error::Tag $GITHUB_REF_NAME doesn't match the version $version in backend/pyproject.toml."; exit 1; }
       - run: uv build backend --out-dir dist # the wheel is built from the source archive, so that one is complete
       - run: uvx twine==6.2.0 check --strict dist/*

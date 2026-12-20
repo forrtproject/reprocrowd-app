@@ -47,7 +47,7 @@ This project is in **alpha**. Fix awkward names, schemas, stored IDs, API shapes
 3. **Regenerate schemas and local documentation** after changing models or routes. Use the commands above.
 4. **Add or update tests** covering the new behavior or bug fix.
 5. **Run the offline checks** listed below before committing.
-6. **Do not bump `desktop/package.json`'s `version`** in feature/fix PRs — versions are bumped only when cutting a release tag `v<version>`. The backend has its own version (`backend/pyproject.toml`, `reprocrowd.__version__`, `uv.lock`), raised once per release that changes `backend/`, of the app or of the Python package (tag `backend-v<version>`); both release workflows fail if it wasn't.
+6. **Do not bump `desktop/package.json`'s `version`** in feature/fix PRs — versions are bumped only when cutting a release tag `v<version>`. The backend has its own version (`backend/pyproject.toml`, `reprocrowd.__version__`, `uv.lock`), raised before an app release or a release of the Python package (tag `backend-v<version>`) if `backend/` changed since the last of either; both release workflows fail if it wasn't.
 
 ## What not to break
 
