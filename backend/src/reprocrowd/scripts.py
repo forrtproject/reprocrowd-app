@@ -273,3 +273,10 @@ def agent_prompt(pkg: Package, tpl: Template, instructions: str = "", *, allow_e
     if instructions.strip():
         text += f"\nAdditional instructions:\n{instructions.strip()}\n"
     return text
+
+
+def agent_prompt_written(pkg: Package, instructions: str = "") -> str:
+    """The parts of the coding agent's prompt that come from the package or the person: input notes and instructions.
+    The blinding search covers these, not ReproCrowd's own wording (blinding.prepare)."""
+    notes = [r.reprocrowd.note for r in pkg.load().by_kind("input") if recreation.selected(pkg, r) and r.reprocrowd.note]
+    return "\n".join([*notes, instructions.strip()])

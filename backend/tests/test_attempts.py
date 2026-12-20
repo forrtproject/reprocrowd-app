@@ -6,7 +6,7 @@ from pathlib import Path
 
 from test_api import problem
 from test_jobs import wait
-from test_run import package_with_targets
+from test_run import REF, package_with_targets
 
 from reprocrowd import blinding, recreation
 from reprocrowd.package import Registry
@@ -279,13 +279,58 @@ def test_values_are_matched_as_printed_numbers():
     assert r.short_seen == {"12"} and r.redacted == {".170", "512.40"}
     assert [v.value for v in r.find("value −0.170 and 1,234")] == [Decimal("0.170")]
     assert r("RT 512.4ms, 512.40ms") == "RT [withheld]ms, [withheld]ms"  # a unit attached to the number
-    # The same value printed twice: the distinctive printing decides (1 alone would stay visible).
+    # The same value printed twice, once padded: trailing zeros add no digits, so neither printing is searched for.
     same = blinding.withheld_values([Target(id="T004", type="table", description="t", expected=[["G", "M"], ["A", "1"], ["B", "1.00"]], refs=ref)])
-    assert [(v.printed, v.distinctive) for v in same] == [("1.00", True)]
+    assert [(v.printed, v.distinctive) for v in same] == [("1", False)]
+    assert blinding.Redactor(same).find("Rules: 1. Write JSON") == []
     # Each number of a compound cell, and of a row label, is withheld.
     compound = blinding.withheld_values([Target(id="T005", type="table", description="t",
                                                 expected=[["G", "M (SD)"], ["A (n = 123)", "512.4 (12.3)"]], refs=ref)])
     assert {v.printed for v in compound if v.distinctive} == {"123", "512.4", "12.3"}
+
+
+def test_trailing_zeros_are_formatting_not_digits():
+    ref = [{"extraction": "ex", "id": "sec1.p1.s1"}]
+
+    def distinctive(printed):
+        t = Target(id="T001", type="number", description="v", expected=float(printed), printed=printed, refs=ref)
+        return blinding.withheld_values([t])[0].distinctive
+
+    for printed in ("0.00", "1.0", "1.00", "2.00", "15.0", "95.0", "100", "1000", "0.50", "0.050", "1.0e-3", "25"):
+        assert not distinctive(printed), printed
+    for printed in (".170", "512.40", "512.00", "512", "123", "2.31", "2.5", "1.2e-3", "2020"):
+        assert distinctive(printed), printed
+    # A padded integer still finds the integer, and targets sharing a value are all named.
+    two = [Target(id="T001", type="number", description="n", expected=512, printed="512", refs=ref),
+           Target(id="T002", type="number", description="m", expected=512.0, printed="512.00", refs=ref)]
+    r = blinding.Redactor(blinding.withheld_values(two))
+    assert sorted(v.target for v in r.find("N = 512")) == ["T001", "T002"]
+    assert r("N = 512, M = 512.0") == "N = [withheld], M = [withheld]"
+
+
+def test_reproCrowds_own_wording_and_schemas_are_not_searched(client, pkg):
+    root = package_with_targets(client, pkg)
+    # A year matches the bundled JSON schemas' "draft/2020-12"; 15 matches the prompt's "15 significant digits".
+    for t in ({"type": "number", "description": "year", "expected": 2020, "decimals": 0},
+              {"type": "number", "description": "digits", "expected": 15.0, "printed": "15.0", "decimals": 1}):
+        assert client.post(P(pkg) + "/targets", json=t | {"refs": REF}).status_code == 201
+    assert client.put(P(pkg) + "/script", json={"template": "python", "on_modified": "overwrite"}).status_code in (200, 201)
+    assert "2020" in (root / "schemas/results-output.schema.json").read_text()
+    job = wait(client, pkg, client.post(P(pkg) + "/jobs", json={"type": "codegen", "profile": "probe"}).json()["id"])
+    assert job["status"] == "succeeded", job
+    b = attempts(client, pkg)["record"]["attempts"][0]["agent_jobs"][0]["blinding"]
+    assert not [x for x in b["leaks"] if x["where"].startswith("schemas/") or x["where"] in ("prompt", "AGENT_PROMPT.md")]
+    if b["file_mask"] in MASKED:
+        assert any(n.startswith("schemas/") for n in b["not_scanned"])
+        assert any(n.startswith("AGENT_PROMPT.md") for n in b["not_scanned"])
+
+
+def test_an_input_note_is_still_searched(client, pkg):
+    package_with_targets(client, pkg)
+    from test_api import FIXTURES
+    assert client.post(P(pkg) + "/inputs", json={"path": str(FIXTURES / "data.csv"), "note": "RTs; the mean is 512.4 ms"}).is_success
+    err = problem(client.post(P(pkg) + "/jobs", json={"type": "codegen", "profile": "probe"}), 409, "blinding_leak")
+    assert err["leaks"][0]["where"] == "prompt" and err["leaks"][0]["target"] == "T003"
 
 
 def test_a_cited_caption_withholds_its_table(client, pkg):
