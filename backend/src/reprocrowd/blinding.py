@@ -80,7 +80,7 @@ def _decimal(token: str) -> Decimal | None:
 
 
 def _distinctive(value: Decimal, comparator: str | None) -> bool:
-    """Whether a value is specific enough to search for: at least three significant digits, or two after a decimal point.
+    """Whether a value is specific enough to search for: at least three significant digits, or two with a decimal point.
     Trailing zeros don't count. They are formatting (1.00, 15.0, 0.050, 100), and the value is matched as a number, so a
     padded 1.00 would otherwise match every bare 1 (a list number, a step, a scale point)."""
     if comparator in ("<", "<=", ">", ">="):
@@ -115,7 +115,7 @@ def withheld_values(targets: Iterable[Target]) -> list[Value]:
                 v = _number_value(c, t.id)
                 # A compound cell ("512.4 (12.3)", "[0.12, 0.45]") is not one value: each number in it is.
                 found.extend([v] if v is not None else [_number_value(m.group(), t.id) for m in _NUMBER.finditer(str(c))])
-        for v in found:  # one entry per value; a distinctive printing (1.00) wins over a short one (1)
+        for v in found:  # one entry per value; a distinctive printing (512.4) wins over a bound (< 512.4)
             if v is not None and ((v.target, v.value) not in out or v.distinctive and not out[(v.target, v.value)].distinctive):
                 out[(v.target, v.value)] = v
     return list(out.values())
@@ -369,7 +369,9 @@ def _prompt_as_generated(pkg: Package) -> bool:
 
     p, tpl = pkg.path(AGENT_PROMPT), current_template(pkg)
     try:
-        return tpl is not None and p.is_file() and p.read_text(encoding="utf-8") == agent_prompt(pkg, tpl, blind=True)
+        # read_text reads CRLF as LF; a note pasted on Windows can hold CRLF in the rendering.
+        rendered = agent_prompt(pkg, tpl, blind=True).replace("\r\n", "\n").replace("\r", "\n") if tpl else ""
+        return tpl is not None and p.is_file() and p.read_text(encoding="utf-8") == rendered
     except (OSError, UnicodeDecodeError):
         return False
 
@@ -422,7 +424,7 @@ def prepare(pkg: Package, boundary: recreation.Access, prompt: str, *, blind: bo
             written: str | None = None) -> tuple[recreation.Access, Blinding]:
     """Write the blinded files, mask the boundary, search what the agent can read. Raises 409 ``blinding_leak`` if the prompt
     or a blinded file holds a withheld value (the person can remove it, or start without blinding). ``written``: the parts of
-    the prompt that come from the package or the person (instructions, input notes), which are searched instead of the whole
+    the prompt that come from the package or the person (instructions, input paths and notes), which are searched instead of the whole
     prompt: ReproCrowd's own wording holds no reported values, and its numbers (a numbered list) would match short ones."""
     if not blind:
         return boundary, Blinding(status="not_blinded", file_mask=boundary.backend,

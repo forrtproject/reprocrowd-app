@@ -310,9 +310,10 @@ def test_trailing_zeros_are_formatting_not_digits():
 
 def test_reproCrowds_own_wording_and_schemas_are_not_searched(client, pkg):
     root = package_with_targets(client, pkg)
-    # A year matches the bundled JSON schemas' "draft/2020-12".
-    t = {"type": "number", "description": "year", "expected": 2020, "decimals": 0}
-    assert client.post(P(pkg) + "/targets", json=t | {"refs": REF}).status_code == 201
+    # A year matches the bundled JSON schemas' "draft/2020-12"; 7.00 matches the prompt's numbered rule "7.".
+    for t in ({"type": "number", "description": "year", "expected": 2020, "decimals": 0},
+              {"type": "number", "description": "count", "expected": 7.0, "printed": "7.00", "decimals": 2}):
+        assert client.post(P(pkg) + "/targets", json=t | {"refs": REF}).status_code == 201
     assert client.put(P(pkg) + "/script", json={"template": "python", "on_modified": "overwrite"}).status_code in (200, 201)
     assert "2020" in (root / "schemas/results-output.schema.json").read_text()
     job = wait(client, pkg, client.post(P(pkg) + "/jobs", json={"type": "codegen", "profile": "probe"}).json()["id"])
@@ -320,12 +321,13 @@ def test_reproCrowds_own_wording_and_schemas_are_not_searched(client, pkg):
     b = attempts(client, pkg)["record"]["attempts"][0]["agent_jobs"][0]["blinding"]
     assert not [x for x in b["leaks"] if x["where"].startswith("schemas/") or x["where"] in ("prompt", "AGENT_PROMPT.md")]
     assert any(n.startswith("prompt: ReproCrowd's own wording") for n in b["not_scanned"])
+    assert "7.00" not in b["short_values_visible"], b["short_values_visible"]
     if b["file_mask"] in MASKED:
         assert any(n.startswith("schemas/") for n in b["not_scanned"])
         assert any(n.startswith("AGENT_PROMPT.md") for n in b["not_scanned"])
 
 
-def test_a_stale_or_edited_agent_prompt_is_searched(client, pkg):
+def test_a_stale_or_edited_agent_prompt_is_searched(client, pkg, tmp_path):
     root = package_with_targets(client, pkg)
     from test_api import FIXTURES
 
@@ -340,6 +342,12 @@ def test_a_stale_or_edited_agent_prompt_is_searched(client, pkg):
     assert not searched()
     (root / "AGENT_PROMPT.md").write_text((root / "AGENT_PROMPT.md").read_text() + "\nAim for 512.4 ms.\n")
     assert searched()
+    # A note pasted on Windows (CRLF) still counts as generated once the prompt is rewritten.
+    (tmp_path / "more.csv").write_text("rt\n1\n")
+    r = client.post(P(pkg) + "/inputs", json={"path": str(tmp_path / "more.csv"), "note": "two\r\nlines"})
+    assert r.is_success, r.json()
+    assert client.put(P(pkg) + "/script", json={"template": "python", "on_modified": "overwrite"}).status_code in (200, 201)
+    assert not searched()
 
 
 def test_an_input_path_is_searched_with_the_prompt(client, pkg, tmp_path):
