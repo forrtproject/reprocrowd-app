@@ -413,13 +413,14 @@ def test_a_zip_whose_manifest_is_at_an_older_version_is_read_through_the_reader(
     assert r.status_code == 200 and r.content == path.read_bytes(), r.text
 
 
-def test_listing_a_read_only_package_leaves_the_record_of_an_interrupted_job_alone(client, pkg, manifest_reader_for_0_9):
+@pytest.mark.parametrize("log", ["jobs/job-0001/stdout.log", "../outside.log"])
+def test_listing_a_read_only_package_leaves_the_record_of_an_interrupted_job_alone(client, pkg, log, manifest_reader_for_0_9):
     root = _root(client, pkg)
     jobs_dir = root / "jobs"
     jobs_dir.mkdir(exist_ok=True)
     (jobs_dir / "job-0001.json").write_text(json.dumps({
         "id": "job-0001", "type": "run", "status": "running", "argv": ["x"], "request": {}, "created_at": "2026-01-01T00:00:00Z",
-        "stdout": "jobs/job-0001/stdout.log", "stderr": "jobs/job-0001/stderr.log", "events_format": "text"}))
+        "stdout": log, "stderr": "jobs/job-0001/stderr.log", "events_format": "text"}))
     _older_manifest(root)
     before = _snapshot(root)
     listed = next(p for p in client.get("/v1/packages").json() if p["id"] == pkg)
