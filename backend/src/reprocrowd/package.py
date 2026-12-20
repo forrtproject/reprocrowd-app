@@ -85,15 +85,18 @@ class Package:
     # ---------- manifest ----------
 
     def load(self) -> Manifest:
+        """datapackage.json, at an older version through its reader (versions.READERS): such a package is only shown, edit()
+        refuses it."""
         p = self.root / MANIFEST
         if not p.exists() and not p.is_symlink():
             raise ApiError(410, "package_missing", f"{p} no longer exists")
         if versions.regular_stat(self.root.resolve(), p) is None:
             raise ApiError(400, "not_a_file", f"{p} is not a regular file inside the package")
         try:
-            return Manifest.model_validate_json(p.read_bytes())
+            raw = p.read_bytes()
         except FileNotFoundError:
             raise ApiError(410, "package_missing", f"{p} no longer exists")
+        return versions.parse_manifest(raw)
 
     def _ensure_no_job_elsewhere(self) -> None:
         """While another process runs a job here, only it changes the manifest: an original-code run's check takes any
@@ -212,11 +215,7 @@ class Package:
         dp = next((f for f in v.files if f.schema_name == "datapackage"), None)
         if dp is not None and dp.state in ("newer", "unsupported"):  # this backend can't read the manifest's shape: only what it can be sure of
             return self._raw_summary(v)
-        if dp is not None:
-            m = versions.read("datapackage", self.read_json(MANIFEST))
-            assert isinstance(m, Manifest)
-        else:
-            m = self.load()
+        m = self.load()
         counts: dict[str, int] = {}
         for r in m.resources:
             counts[r.reprocrowd.kind] = counts.get(r.reprocrowd.kind, 0) + 1
@@ -306,8 +305,6 @@ class Registry:
                 if dp is not None and dp.state in ("newer", "unsupported"):  # registered all the same, so the app can say what to do
                     raw = versions.manifest_meta(Package("-", root).read_json(MANIFEST))
                     stored = raw.get("track") if isinstance(raw, dict) else None
-                elif dp is not None:
-                    stored = versions.read("datapackage", Package("-", root).read_json(MANIFEST)).reprocrowd.track
                 else:
                     stored = Package("-", root).load().reprocrowd.track  # must be a valid manifest
                 if track is not None and track != stored and not (stored is None and track == "recreation"):

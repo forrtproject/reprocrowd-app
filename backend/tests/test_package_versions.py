@@ -2,16 +2,21 @@
 version opens read-only where a reader exists, else gets one clear problem; a newer version says to update ReproCrowd."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import zipfile
 from pathlib import Path
 
 import pytest
 
 from reprocrowd import versions
 from reprocrowd.errors import ApiError
-from reprocrowd.package import Package
+from reprocrowd.package import Package, sha256_file
 from reprocrowd.schemas.curation import TargetsFile
+from reprocrowd.schemas.manifest import Manifest
+from test_jobs import wait
+from test_run import SCRIPT, package_with_targets
 
 PRE_36 = Path(__file__).parent / "fixtures" / "versions" / "pre-sentence-ids.targets.json"
 
@@ -333,3 +338,91 @@ def test_registered_non_regular_manifest_is_refused_without_hanging(client, pkg,
         assert exc.value.code == "not_a_file"
         report = client.get(f"/v1/packages/{pkg}/validation").json()
         assert not report["valid"] and [e["stage"] for e in report["errors"]] == ["manifest"]
+
+
+# ---------- a read-only package is shown, never written ----------
+
+
+@pytest.fixture
+def manifest_reader_for_0_9(monkeypatch):
+    """datapackage.json 0.9: 1.0 under another version, read through a stand-in reader."""
+
+    def reader(data):
+        return Manifest.model_validate({**data, "reprocrowd": {**data["reprocrowd"], "version": "1.0"}})
+
+    monkeypatch.setitem(versions.READERS, "datapackage", {"0.9": reader})
+
+
+def _finished(client, pkg) -> None:
+    """A run that succeeded, ready for its report and ZIP."""
+    root = package_with_targets(client, pkg)
+    (root / "analysis.py").write_text(SCRIPT)
+    job = client.post(f"/v1/packages/{pkg}/jobs", json={"type": "run"}).json()["id"]
+    assert wait(client, pkg, job)["status"] == "succeeded"
+
+
+def _older_manifest(root: Path) -> None:
+    _set(root / "datapackage.json", lambda m: m["reprocrowd"].update(version="0.9"))
+
+
+def test_a_read_only_package_shows_its_report_and_hands_out_its_zip(client, pkg, tmp_path, manifest_reader_for_0_9):
+    _finished(client, pkg)
+    root = _root(client, pkg)
+    assert client.put(f"/v1/packages/{pkg}/report", json={}).status_code == 201
+    assert client.put(f"/v1/packages/{pkg}/archive").status_code == 201
+    report = client.get(f"/v1/packages/{pkg}/report").text
+    archive = client.get(f"/v1/packages/{pkg}/archive").content
+    _older_manifest(root)
+    before = _snapshot(root)
+
+    assert client.get(f"/v1/packages/{pkg}").json()["version"]["access"] == "read_only"
+    assert client.get(f"/v1/packages/{pkg}/report").text == report
+    assert client.get(f"/v1/packages/{pkg}/archive/status").status_code == 200
+    assert client.get(f"/v1/packages/{pkg}/archive").content == archive
+    listed = next(p for p in client.get("/v1/packages").json() if p["id"] == pkg)
+    assert listed["activity"]["report_at"]
+    for method, path in (("PUT", "report"), ("PUT", "archive"), ("POST", "deposits:preview"), ("POST", "deposits"), ("POST", "pilots")):
+        r = client.request(method, f"/v1/packages/{pkg}/{path}", json={})
+        assert r.status_code == 409 and r.json()["code"] == "package_read_only", r.text
+    assert _snapshot(root) == before
+
+
+def test_a_zip_whose_manifest_is_at_an_older_version_is_read_through_the_reader(client, pkg, tmp_path, manifest_reader_for_0_9):
+    """The ZIP was made together with the package, so its datapackage.json is at the older version too."""
+    _finished(client, pkg)
+    root = _root(client, pkg)
+    assert client.put(f"/v1/packages/{pkg}/report", json={}).status_code == 201
+    info = client.put(f"/v1/packages/{pkg}/archive").json()
+    path = root / info["path"]
+    with zipfile.ZipFile(path) as z:
+        members = {n: z.read(n) for n in z.namelist()}
+    inner = json.loads(members["datapackage.json"])
+    inner["reprocrowd"]["version"] = "0.9"
+    members["datapackage.json"] = json.dumps(inner).encode()
+    with zipfile.ZipFile(path, "w") as z:
+        for n, data in members.items():
+            z.writestr(n, data)
+
+    def older(m):
+        m["reprocrowd"]["version"] = "0.9"
+        m["reprocrowd"]["archive"].update(bytes=path.stat().st_size, sha256=sha256_file(path),
+                                          manifest_sha256=hashlib.sha256(members["datapackage.json"]).hexdigest())
+
+    _set(root / "datapackage.json", older)
+    r = client.get(f"/v1/packages/{pkg}/archive")
+    assert r.status_code == 200 and r.content == path.read_bytes(), r.text
+
+
+def test_listing_a_read_only_package_leaves_the_record_of_an_interrupted_job_alone(client, pkg, manifest_reader_for_0_9):
+    root = _root(client, pkg)
+    jobs_dir = root / "jobs"
+    jobs_dir.mkdir(exist_ok=True)
+    (jobs_dir / "job-0001.json").write_text(json.dumps({
+        "id": "job-0001", "type": "run", "status": "running", "argv": ["x"], "request": {}, "created_at": "2026-01-01T00:00:00Z",
+        "stdout": "jobs/job-0001/stdout.log", "stderr": "jobs/job-0001/stderr.log", "events_format": "text"}))
+    _older_manifest(root)
+    before = _snapshot(root)
+    listed = next(p for p in client.get("/v1/packages").json() if p["id"] == pkg)
+    assert listed["activity"]["last_run"]["status"] == "interrupted"
+    assert client.get(f"/v1/packages/{pkg}/jobs").json()[0]["status"] == "interrupted"
+    assert _snapshot(root) == before

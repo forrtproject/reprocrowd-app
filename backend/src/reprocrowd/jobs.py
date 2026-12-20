@@ -28,7 +28,7 @@ from typing import Any, BinaryIO, Callable, Iterable, Iterator, Mapping
 from pydantic import BaseModel
 
 from .errors import ApiError, conflict, not_found
-from . import childenv, locks, providers, sandbox, vetted_models
+from . import childenv, locks, providers, sandbox, versions, vetted_models
 from .config import ISOLATION_ENV
 from .llm import resolve_argv
 from .package import Package, atomic_write, dump_json
@@ -154,7 +154,10 @@ def load(pkg: Package, jid: str) -> Job:
         job = _read(p)  # its process may have saved the outcome before it let go of the slot
         if job.status != "running":
             return job
-        job.status, job.finished_at = "interrupted", now()  # its process stopped while it ran
+        job.status = "interrupted"  # its process stopped while it ran
+        if versions.check(pkg.root).access != "writable":
+            return job  # a package at another version is only shown: its record stays as the process left it
+        job.finished_at = now()
         _vet(pkg, job)  # whatever log the CLI wrote before the service stopped
         save(pkg, job)  # one write: a record never says interrupted without its vetting
     finally:
