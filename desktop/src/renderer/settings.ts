@@ -86,7 +86,7 @@ export async function settingsDialog(onSaved: (reconnect: boolean) => void, focu
         <p id="be-dependency-install-hint" class="hint" aria-live="polite"></p>
       </div>
       <details ${focus === "backend" ? "open" : ""}><summary>Configuration: LLM and coding-agent profiles, OpenAlex</summary>
-        <p class="hint">TOML matching the backend's <code>config.example.toml</code>, omitting <code>[server]</code> and <code>[database]</code>, which the app manages. LLM calls and the coding agent run the commands configured here.</p>
+        <p class="hint">TOML. <code>[server]</code> and <code>[database]</code> are managed by the app. LLM calls and the coding agent run the commands configured here.</p>
         <textarea class="mono big" name="becfg" spellcheck="false">${esc(cfg.backendConfig)}</textarea>
         <div class="actions"><button type="button" id="be-save" class="primary">Save configuration and restart</button><button type="button" id="be-reset">Reset to defaults</button></div>
       </details>

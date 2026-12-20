@@ -1,0 +1,187 @@
+{
+  "llm": {
+    "properties": {
+      "argv": {
+        "description": "command line; {model} and {effort} are substituted, the prompt goes to stdin",
+        "items": {
+          "type": "string"
+        },
+        "minItems": 1,
+        "title": "Argv",
+        "type": "array"
+      },
+      "read_files_argv": {
+        "default": [],
+        "description": "appended when the LLM must read package files (cwd = package root)",
+        "items": {
+          "type": "string"
+        },
+        "title": "Read Files Argv",
+        "type": "array"
+      },
+      "env_pass": {
+        "default": [],
+        "description": "environment variables passed on besides the defaults for its CLI (childenv); a trailing * matches a prefix, e.g. MY_GATEWAY_*",
+        "items": {
+          "type": "string"
+        },
+        "title": "Env Pass",
+        "type": "array"
+      },
+      "json_schema_argv": {
+        "default": [],
+        "description": "appended with {schema} = the task's output JSON Schema, for CLIs that constrain output to a schema (claude: --json-schema)",
+        "items": {
+          "type": "string"
+        },
+        "title": "Json Schema Argv",
+        "type": "array"
+      },
+      "output": {
+        "default": "text",
+        "description": "how to read stdout: plain text, Claude's --output-format json envelope (structured_output / result), OpenCode's run --format json event stream (the answer is the text of the text events), Codex's exec --json event stream (the answer is the last agent_message), or Antigravity's stream-json events (the answer is the result event; the prompt is sent as one stream-json user message)",
+        "enum": [
+          "text",
+          "claude-json",
+          "opencode-json",
+          "codex-json",
+          "agy-stream-json"
+        ],
+        "title": "Output",
+        "type": "string"
+      },
+      "model": {
+        "default": "",
+        "description": "model passed to the CLI as {model}; required to run (see resolve_model)",
+        "title": "Model",
+        "type": "string"
+      },
+      "effort": {
+        "default": "",
+        "description": "effort level passed to the CLI as {effort}; required to run (see resolve_effort)",
+        "title": "Effort",
+        "type": "string"
+      },
+      "timeout_s": {
+        "default": 1800,
+        "exclusiveMinimum": 0,
+        "title": "Timeout S",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "argv"
+    ],
+    "title": "LlmProfile",
+    "type": "object"
+  },
+  "agent": {
+    "description": "A headless coding agent for code generation. It runs in the package folder as a job.",
+    "properties": {
+      "argv": {
+        "description": "command line; {model}, {effort} and {tools} (comma-separated allowed tools) are substituted, the prompt goes to stdin",
+        "items": {
+          "type": "string"
+        },
+        "minItems": 1,
+        "title": "Argv",
+        "type": "array"
+      },
+      "tools": {
+        "default": [
+          "Read",
+          "Write",
+          "Edit",
+          "Glob",
+          "Grep"
+        ],
+        "description": "always allowed",
+        "items": {
+          "type": "string"
+        },
+        "title": "Tools",
+        "type": "array"
+      },
+      "exec_tools": {
+        "default": [
+          "Bash(Rscript:*)",
+          "Bash(R:*)",
+          "Bash(python:*)",
+          "Bash(python3:*)",
+          "Bash(snakemake:*)",
+          "Bash(pip:*)",
+          "Bash(ls:*)"
+        ],
+        "description": "added when the caller allows the agent to run the analysis (allow_exec)",
+        "items": {
+          "type": "string"
+        },
+        "title": "Exec Tools",
+        "type": "array"
+      },
+      "model": {
+        "default": "",
+        "description": "model passed to the CLI as {model}; required to run (see resolve_model)",
+        "title": "Model",
+        "type": "string"
+      },
+      "effort": {
+        "default": "",
+        "description": "effort level passed to the CLI as {effort}; required to run (see resolve_effort)",
+        "title": "Effort",
+        "type": "string"
+      },
+      "timeout_s": {
+        "default": 7200,
+        "exclusiveMinimum": 0,
+        "title": "Timeout S",
+        "type": "integer"
+      },
+      "events": {
+        "default": "claude-stream-json",
+        "description": "how to read the agent's stdout as events",
+        "enum": [
+          "claude-stream-json",
+          "opencode-json",
+          "codex-json",
+          "agy-stream-json",
+          "text"
+        ],
+        "title": "Events",
+        "type": "string"
+      },
+      "no_exec_argv": {
+        "default": [],
+        "description": "appended when the caller forbids running the analysis (allow_exec=false): CLI flags that remove its command-running tools while keeping its read and edit tools",
+        "items": {
+          "type": "string"
+        },
+        "title": "No Exec Argv",
+        "type": "array"
+      },
+      "env_pass": {
+        "default": [],
+        "description": "environment variables passed on besides the defaults for its CLI (childenv); a trailing * matches a prefix, e.g. MY_GATEWAY_*",
+        "items": {
+          "type": "string"
+        },
+        "title": "Env Pass",
+        "type": "array"
+      },
+      "no_exec_env": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "default": {},
+        "description": "environment added when allow_exec=false, e.g. OpenCode's OPENCODE_PERMISSION denying every tool but reading and editing",
+        "title": "No Exec Env",
+        "type": "object"
+      }
+    },
+    "required": [
+      "argv"
+    ],
+    "title": "AgentProfile",
+    "type": "object"
+  }
+}

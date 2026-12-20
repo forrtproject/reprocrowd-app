@@ -26,7 +26,7 @@ const stubs = {
 };
 // Packages stay external, so the bundle goes where node_modules resolves (test-output/, not committed).
 const outfile = path.resolve('test-output', `ensure-text-${process.pid}.mjs`);
-await build({ entryPoints: [path.resolve('src/main/api.ts')], bundle: true, outfile, format: 'esm', platform: 'node', packages: 'external', plugins: [stubs], logLevel: 'error' });
+await build({ entryPoints: [path.resolve('src/main/api.ts')], bundle: true, loader: { '.toml': 'text' }, outfile, format: 'esm', platform: 'node', packages: 'external', plugins: [stubs], logLevel: 'error' });
 let mod;
 try {
   mod = await import(pathToFileURL(outfile).href);

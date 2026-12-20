@@ -15,7 +15,7 @@ Requires Python 3.13 or later ([which versions we support, and why](../AGENTS.md
 
 ```sh
 uv sync
-cp config.example.toml ~/.config/reprocrowd/config.toml   # optional: LLM profiles, OpenAlex key, …
+cp config.example.toml ~/.config/reprocrowd/config.toml   # optional; the file says where the profiles and other defaults are
 uv run rc serve                                            # http://127.0.0.1:8770/docs
 ```
 

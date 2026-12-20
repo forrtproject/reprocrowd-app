@@ -12,6 +12,7 @@ import * as applog from "./applog";
 import * as backend from "./backend";
 import * as docling from "./docling";
 import { changedCommands, confirmCommands, confirmToolSettings, preconfirmCommands } from "./confirm";
+import { DEFAULT_USER_CONFIG, profilePresets } from "./defaults";
 import { detectLlmModels, LlmModel } from "./models";
 import { openInTerminal, searchPath, spawnDetached, splitCommand, which } from "./processes";
 import { get, post, request, ResponseType, ServiceError } from "./service";
@@ -553,7 +554,7 @@ export function makeApi(wc: WebContents) {
         secretStorage: await secretStorageKind(),
         backend: backend.status(),
         backendConfig: backend.readUserConfig(),
-        defaultBackendConfig: backend.DEFAULT_USER_CONFIG,
+        defaultBackendConfig: DEFAULT_USER_CONFIG,
       };
     },
     setConfig: async (patch: Parameters<typeof saveSettings>[0]) => {
@@ -594,6 +595,7 @@ export function makeApi(wc: WebContents) {
       return post("/v1/zenodo:verify-token", { zenodo_token: t, sandbox }, 20_000);
     },
     profileConfig: async () => backend.profileConfig(),
+    profilePresets: async () => profilePresets(),
     setDefaultProfile: async (kind: "llm" | "agent", name: string) => { await backend.setDefault(kind, name); },
     /** Whether a profile's command is installed; no model call. */
     commandFound: async (command: string) => !!which(String(command ?? "").trim()),

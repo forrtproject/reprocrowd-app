@@ -21,7 +21,7 @@ const stubs = {
   },
 };
 const outfile = path.resolve('test-output', `docling-version-${process.pid}.mjs`);
-await build({ entryPoints: [path.resolve('src/main/docling.ts')], bundle: true, outfile, format: 'esm', platform: 'node', packages: 'external', plugins: [stubs], logLevel: 'error' });
+await build({ entryPoints: [path.resolve('src/main/docling.ts')], bundle: true, loader: { '.toml': 'text' }, outfile, format: 'esm', platform: 'node', packages: 'external', plugins: [stubs], logLevel: 'error' });
 let mod;
 try {
   mod = await import(pathToFileURL(outfile).href);

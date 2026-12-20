@@ -1,21 +1,19 @@
-import { CLI_LABELS, cliModel, cliOf, execRestriction, host, modelCompatible, type ConfiguredProfile, type LlmModels } from "./api";
+import { CLI_LABELS, cliModel, cliOf, execRestriction, host, modelCompatible, type ConfiguredProfile, type LlmModels, type ProfilePresets } from "./api";
 import { confirmDialog, esc, modal, showAllSuggestions, showError } from "./util";
 
 type Kind = "llm" | "agent";
-/** Codex without its shell and sub-agents, reading through ReproCrowd's read-only file server ({python}: the backend's Python). */
-export const CODEX_NO_EXEC = ["--disable", "shell_tool", "--disable", "unified_exec", "--disable", "multi_agent", "-c", "mcp_servers.rc_files.command='{python}'",
-  "-c", 'mcp_servers.rc_files.args=["-I", "-m", "reprocrowd.mcp_files"]', "-c", 'mcp_servers.rc_files.default_tools_approval_mode="approve"'];
-/** OpenCode without command tools: every tool denied except reading and editing (its --auto approves only what is not denied). */
-export const OPENCODE_NO_EXEC = '{"*":"deny","read":"allow","edit":"allow","glob":"allow","grep":"allow","list":"allow","todowrite":"allow"}';
-/** Antigravity's agy: stream-json in and out; per-run deny rules (backend: config.agy_settings) keep it from MCP servers
- * and URLs, and add commands (no-analysis mode, extraction) and writes (extraction). */
-export const AGY_ARGV = ["agy", "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands", "--model", "{model}", "--effort", "{effort}"];
-export const AGY_SETTINGS = { agent: '{"permissions":{"deny":["mcp(*)","read_url(*)","execute_url(*)"]}}', noExec: '{"permissions":{"deny":["mcp(*)","read_url(*)","execute_url(*)","command(*)"]}}', llm: '{"permissions":{"deny":["mcp(*)","read_url(*)","execute_url(*)","command(*)","write_file(*)"]}}' };
+/** The presets: the profiles the backend ships (main/defaults.ts), by the CLI they run. "text" is an empty profile to fill in. */
+const SHIPPED = { claude: "claude-opus", codex: "codex", opencode: "opencode", agy: "antigravity" } as const;
+export function presetProfile(of: ProfilePresets[Kind], kind: Kind, type: string): ConfiguredProfile {
+  if (Object.hasOwn(SHIPPED, type)) return of.profiles[SHIPPED[type as keyof typeof SHIPPED]];
+  return { ...of.empty, argv: ["your-cli", "--model", "{model}", "--effort", "{effort}"],
+    ...(kind === "agent" ? { events: "text", tools: [], exec_tools: [] } : { output: "text" }) };
+}
 /** What the editor opens on: a saved profile (kind + name), or a new one from a preset (kind + preset + newName). */
 export type EditorStart = { kind?: Kind; name?: string; preset?: "claude" | "codex" | "opencode" | "agy" | "text"; newName?: string };
 export async function profileEditor(saved: (text: string) => void, start: EditorStart = {}) {
-  let profiles: Record<Kind, Record<string, ConfiguredProfile>>;
-  try { profiles = await host.profileConfig(); } catch (e) { return showError("Opening profiles", e); }
+  let profiles: Record<Kind, Record<string, ConfiguredProfile>>, presets: ProfilePresets;
+  try { [profiles, presets] = await Promise.all([host.profileConfig(), host.profilePresets()]); } catch (e) { return showError("Opening profiles", e); }
   const dlg = modal("dlg-profiles", `<form method="dialog">
     <h3>Coding and extraction profiles</h3>
     <p class="hint">A profile runs a CLI you installed and signed into. No model call runs while editing or saving. Commands use your account; do not put passwords or API keys in arguments.</p>
@@ -56,8 +54,7 @@ export async function profileEditor(saved: (text: string) => void, start: Editor
   const env = () => Object.fromEntries(lines("noenv").filter((l) => l.indexOf("=") > 0).map((l) => { const i = l.indexOf("="); return [l.slice(0, i).trim(), l.slice(i + 1)]; }));
   const set = (name: string, v: string | number | string[] | undefined) => { el(name).value = Array.isArray(v) ? v.join("\n") : String(v ?? ""); };
   const protocols = () => {
-    const list = kind() === "agent" ? ["claude-stream-json", "codex-json", "opencode-json", "agy-stream-json", "text"] : ["claude-json", "codex-json", "opencode-json", "agy-stream-json", "text"];
-    el("protocol").innerHTML = list.map((s) => `<option>${s}</option>`).join("");
+    el("protocol").innerHTML = presets[kind()].protocols.map((s) => `<option>${s}</option>`).join("");
   };
   const load = (name: string, p: ConfiguredProfile) => {
     const argv = Array.isArray(p.argv) ? p.argv : []; // a hand-edited profile without argv still opens, and the form asks for a command
@@ -69,23 +66,8 @@ export async function profileEditor(saved: (text: string) => void, start: Editor
     set("envpass", p.env_pass);
   };
   const preset = () => {
-    const type = value("preset"), agent = kind() === "agent";
-    const codex = ["codex", "exec", "--json", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--disable", "apps", "--disable", "plugins", "-m", "{model}", "-c", "model_reasoning_effort={effort}", "-s", agent ? "workspace-write" : "read-only"];
-    load(type, {
-      argv: type === "claude" ? agent
-        ? ["claude", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits", "--model", "{model}", "--effort", "{effort}", "--allowedTools", "{tools}"]
-        : ["claude", "-p", "--output-format", "json", "--model", "{model}", "--effort", "{effort}"]
-        : type === "codex" ? codex
-        : type === "opencode" ? ["opencode", "run", "--format", "json", "-m", "{model}", "--variant", "{effort}", ...(agent ? ["--auto"] : [])]
-        : type === "agy" ? [...AGY_ARGV, ...(agent ? ["--dangerously-skip-permissions", "--settings", AGY_SETTINGS.agent] : ["--settings", AGY_SETTINGS.llm])] : ["your-cli", "--model", "{model}", "--effort", "{effort}"],
-      // OpenCode's models and their variants depend on the user's providers: no preset, the user sets theirs.
-      model: type === "claude" ? "claude-opus-5-5" : type === "codex" ? "gpt-6.2-sol" : type === "agy" ? "gemini-4-neon-high" : "", effort: type === "claude" ? "high" : type === "codex" || type === "agy" ? "high" : "", timeout_s: agent ? 7200 : 1800,
-      ...(agent ? { events: type === "claude" ? "claude-stream-json" : type === "codex" ? "codex-json" : type === "opencode" ? "opencode-json" : type === "agy" ? "agy-stream-json" : "text", tools: type === "claude" ? ["Read", "Write", "Edit", "Glob", "Grep"] : [], exec_tools: type === "claude" ? ["Bash(Rscript:*)", "Bash(python:*)", "Bash(python3:*)"] : [],
-          no_exec_argv: type === "claude" ? ["--disallowedTools", "Bash"] : type === "codex" ? CODEX_NO_EXEC : type === "agy" ? ["--settings", AGY_SETTINGS.noExec] : [],
-          no_exec_env: type === "opencode" ? { OPENCODE_PERMISSION: OPENCODE_NO_EXEC } : {} }
-        : { output: type === "claude" ? "claude-json" : type === "codex" ? "codex-json" : type === "opencode" ? "opencode-json" : type === "agy" ? "agy-stream-json" : "text",
-          read_files_argv: type === "claude" ? ["--allowedTools", "Read"] : [], json_schema_argv: type === "claude" || type === "agy" ? ["--json-schema", "{schema}"] : [] })
-    });
+    const type = value("preset");
+    load(type, presetProfile(presets[kind()], kind(), type));
     status();
   };
   // What the current fields promise, derived like the backend does (providers.exec_restriction): no model call.

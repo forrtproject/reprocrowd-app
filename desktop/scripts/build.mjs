@@ -11,6 +11,6 @@ const run = (cmd) => execSync(cmd, { cwd: root, stdio: "inherit" });
 run("npx tsc --noEmit -p src/renderer");
 run("npx tsc --noEmit -p src/main");
 run("npx vite build --logLevel warn");
-run("npx esbuild src/main/index.ts --bundle --platform=node --format=cjs --target=node22 --external:electron --log-level=warning --outfile=build/main/index.js");
+run("npx esbuild src/main/index.ts --bundle --loader:.toml=text --platform=node --format=cjs --target=node22 --external:electron --log-level=warning --outfile=build/main/index.js");
 run("npx esbuild src/preload/index.ts --bundle --platform=node --format=cjs --target=node22 --external:electron --log-level=warning --outfile=build/preload/index.js");
 console.log("built build/{renderer,main,preload}");

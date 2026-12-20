@@ -11,6 +11,7 @@ import math
 import os
 import sys
 import time
+import tomllib
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -19,6 +20,7 @@ from typing import Any, Optional
 import httpx
 import typer
 import typer.core
+from pydantic import ValidationError
 
 from . import __version__
 from .providers import model_label
@@ -146,9 +148,15 @@ def serve(host: Optional[str] = None, port: Optional[int] = None, reload: bool =
         raise typer.Exit(1)
 
     from . import sandbox
-    from .config import settings
+    from .config import config_path, settings
+    from .errors import pydantic_errors
 
-    cfg = settings()
+    try:
+        cfg = settings()
+    except (ValidationError, tomllib.TOMLDecodeError) as e:
+        why = "; ".join(pydantic_errors(e)) if isinstance(e, ValidationError) else str(e)
+        typer.echo(f"The configuration in {config_path()} isn't valid: {why}", err=True)
+        raise typer.Exit(1)
     sandbox.contain_service()  # Windows: the Desktop app's stop ends the service abruptly; its children end with it
     # On stop, requests still running (a PDF conversion, a job's event stream) get 2 s; then the shutdown hook stops
     # conversions and jobs, within the 10 s the Desktop app waits before killing the service.

@@ -351,9 +351,9 @@ property on JSON resources (we tested this). So:
 
 ## Configuration
 
-`$REPROCROWD_CONFIG` or `~/.config/reprocrowd/config.toml` (see `config.example.toml`): server host and port,
-optional bearer token, `allowed_roots`, registry path, OpenAlex key and mailto, download size limit, and
-LLM profiles:
+`$REPROCROWD_CONFIG` or `~/.config/reprocrowd/config.toml`: server host and port, optional bearer token,
+`allowed_roots`, registry path and deposit settings (`config.example.toml`); OpenAlex key and mailto, download limits, runs
+and LLM and coding-agent profiles (`src/reprocrowd/default-config.toml`). A profile:
 
 ```toml
 [llm.profiles.claude]
@@ -371,7 +371,15 @@ of code and the jobs it starts: `with config.using(load_settings(path)): …`. S
 same time, each in its own block or thread; a job keeps the one it was started with. Everything in the backend asks
 `config.settings()` when it needs a value, so nothing has to pass a configuration on.
 
-> **Implemented in:** `config.py`, `../../config.example.toml`.
+`default-config.toml` is the only place where the shipped profiles are written down. The backend reads its default profiles
+from it. The desktop app includes the file when it is built, writes it out as a new user's `backend.toml`, and fills its
+profile form's presets from it. What a profile may hold, with its defaults, is defined by the models in `config.py`;
+`reprocrowd-schemas export` writes it to `schemas/config-profiles.json`, from which the app's form takes its checks, since it
+must also work while no backend runs. The backend has the last word: `rc serve` says what is wrong in a configuration and
+stops, and the app then restores the previous one.
+
+> **Implemented in:** `config.py`, `default-config.toml`, `../../config.example.toml`, `schemas/export.py`;
+> `desktop/src/main/defaults.ts`.
 
 ## Code generation (jobs)
 
