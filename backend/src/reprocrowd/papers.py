@@ -86,10 +86,11 @@ class PaperSummary(BaseModel):
 
 def read(root: Path) -> PaperFile | None:
     """The paper.json of a folder, or None if there is none or it can't be read."""
-    if versions.regular_stat(root.resolve(), root / FILE) is None:
-        return None
     try:
-        return PaperFile.model_validate_json((root / FILE).read_bytes())
+        path = (root / FILE).resolve()
+        if not settings().path_allowed(path) or not path.is_file():
+            return None
+        return PaperFile.model_validate_json(path.read_bytes())
     except (OSError, ValueError):
         return None
 
@@ -287,13 +288,14 @@ def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, s
         except ApiError as e:
             if e.code != "descriptive_inputs_missing":
                 raise
-            action = "Add readable author scripts." if "script" in e.message else "Add readable paper text."
-            return CheckResult(status="blocked", needs_scripts="script" in e.message, detail=action + " " + e.message.capitalize() + ".")
+            return CheckResult(status="blocked", needs_scripts="script" in e.message, detail=e.message[:1].upper() + e.message[1:] + ".")
         return CheckResult(status="ready", detail="Review the sources and choose a model to start.",
                            coverage=None if c.complete else f"Partial coverage with default limits. Scripts omitted: {len(c.omitted)}.")
 
     if state and state.status == "running":
         return CheckResult(status="running", detail=state.stage)
+    if (active := jobs.active(pkg)) and active.type == "run":
+        return CheckResult(status="running", detail="Analysis in progress.")
     if record.current:
         from . import coverage
 
@@ -314,7 +316,8 @@ def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, s
         check.coverage = f"{scope.selected} selected · {omitted} · {scope.unchecked_count} unchecked"
         return check
     if record.report:
-        return CheckResult(status="stale", detail=record.stale_reason or "Regenerate the report.")
+        reason = record.stale_reason or "Regenerate the report."
+        return CheckResult(status="stale", detail=reason[:1].upper() + reason[1:].rstrip(".") + ".")
     if not selected:
         return CheckResult(status="skipped")
     if state and state.problem:
@@ -327,8 +330,6 @@ def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, s
     from . import evidence
 
     latest = evidence.latest_run(pkg)
-    if latest and latest.status == "running":
-        return CheckResult(status="running", detail="Analysis in progress.")
     if latest or record.verdict or record.comparison:
         return CheckResult(status="in_progress", detail="Review the run and generate a report to record the outcome.")
     m = pkg.load()
@@ -372,7 +373,7 @@ def _load(root: Path) -> PaperFile:
     paper = read(root)
     if paper is None:
         if (root / FILE).exists():
-            versions.ensure_paper_readable(root / FILE)
+            versions.ensure_paper_readable((root / FILE).resolve())
             raise conflict("paper_invalid", f"{root / FILE} can't be read; fix or remove it")
         raise not_found("paper", str(root / FILE))
     return paper
@@ -407,7 +408,7 @@ def summary(root: Path) -> PaperSummary:
         pkg = _registered(folder) if track in folders else None
         kinds = [k for k, t in CHECKS.items() if t == track]
         version = versions.check(pkg.root) if pkg and pkg.root.is_dir() else None
-        if version and version.access != "writable" and pkg.summary()["track"] == track:
+        if version and version.access in ("newer", "unsupported") and pkg.summary()["track"] == track:
             packages[track] = TrackResult(id=pkg.id, track=track, path=str(pkg.root), current=False, stale_reason=version.message)
             for kind in kinds:
                 checks[kind] = CheckResult(status="blocked", detail=version.message)
@@ -427,7 +428,13 @@ def summary(root: Path) -> PaperSummary:
                 data_files = sum(r.reprocrowd.role == "data" and recreation.selected(pkg, r) for r in m.by_kind("input"))
             packages[track] = record = result(pkg)
             for kind in kinds:
-                checks[kind] = _status(pkg, record, kind, kind in selected, state)
+                check = _status(pkg, record, kind, kind in selected, state)
+                if version and version.access == "read_only":
+                    if check.status in ("completed", "stale", "blocked") and (check.evidence or check.status == "stale"):
+                        check.detail = f"Read-only. {check.detail}".strip()
+                    elif check.status != "skipped":
+                        check = CheckResult(status="blocked", detail=version.message)
+                checks[kind] = check
     return PaperSummary(path=str(root), folders=folders, title=title, identifier=paper.identifier, packages=packages, selected=selected, checks=checks,
                         scripts=scripts, data_files=data_files)
 

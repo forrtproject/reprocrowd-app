@@ -6,7 +6,7 @@ import mimetypes
 import shutil
 import zipfile
 from pathlib import Path
-from typing import Any, BinaryIO, Callable
+from typing import Any, BinaryIO, Callable, Iterator
 
 from .config import settings
 from .errors import ApiError, conflict, invalid, not_found
@@ -24,6 +24,7 @@ CODE_NAMES = {"snakefile", "makefile", "dockerfile", "_targets.r", "description"
 # What gets unpacked is decided by file type, not content: xlsx, docx, ods, npz, jar... are zip files inside too, but
 # they are single files that stay whole.
 ARCHIVE_SUFFIXES = {".zip"}
+ZIP_DOCUMENTS = {"xlsx", "docx", "ods", "odt", "pptx", "npz"}
 
 
 def guess_role(path: str) -> Role:
@@ -39,32 +40,56 @@ def guess_role(path: str) -> Role:
 def paper_source(root: Path, path: str) -> Path:
     source = _source(path)
     if source.is_relative_to(root) or root.is_relative_to(source):
-        raise invalid("invalid_path", "Choose source files outside the paper project, not its packages or generated results.")
+        raise ApiError(400, "invalid_path", "Choose source files outside the paper project, not its packages or generated results.")
     return source
+
+
+def _directory_files(src: Path) -> Iterator[Path]:
+    """The same visible regular files for routing and import. R projects can have a .here marker."""
+    for p in src.rglob("*"):
+        rel = p.relative_to(src)
+        hidden = any(part.startswith(".") for part in rel.parts[:-1]) or (rel.name.startswith(".") and rel.name != ".here")
+        if not hidden and not p.is_symlink() and p.is_file():
+            yield rel
 
 
 def check_study_inputs(source: Path) -> None:
     """Fail before importing a mixed deposit. File types cannot tell study data from author output in it."""
+    generated = {"datapackage.json", "repairs.json", "descriptive.json", "verdict.json", "original_code.json",
+                 "comparison.json", "provisional.json", "interpretation.json", "report.html", "other_track.json"}
+
     def check(rel: Path) -> None:
-        generated = {"datapackage.json", "repairs.json", "descriptive.json", "verdict.json", "original_code.json",
-                     "comparison.json", "provisional.json", "interpretation.json", "report.html", "other_track.json"}
         if rel.suffix.lower() in ARCHIVE_SUFFIXES:
             raise invalid("request_invalid", f"Add {rel} separately to check its contents before sharing study data.")
-        if guess_role(str(rel)) == "code" or rel.name.lower() in generated or any(
-                part.lower() in {"outputs", "repairs", "llm-calls", "jobs"} for part in rel.parts[:-1]):
-            raise invalid("request_invalid", f"{rel} looks like author code or results. Add the project under Author scripts "
+        folder = next((p for p in rel.parts[:-1] if p.lower() in {"outputs", "repairs", "llm-calls", "jobs"}), None)
+        if folder or guess_role(str(rel)) == "code" or rel.name.lower() in generated:
+            reason = f"is in a potential results folder ({folder})" if folder else "looks like author code or results"
+            raise invalid("request_invalid", f"{rel} {reason}. Add the project under Author scripts "
                           "(--role code), then add only study data separately for recreation.")
 
+    def check_file(path: Path, rel: Path) -> None:
+        is_archive = path.suffix.lower() in ARCHIVE_SUFFIXES
+        if not is_archive or path != source:
+            check(rel)
+        if not path.is_file():
+            return  # the importer reports a missing source
+        if not is_archive and not zipfile.is_zipfile(path):
+            return
+        if not is_archive and path.suffix.lower()[1:] not in ZIP_DOCUMENTS:
+            raise invalid("invalid_archive", f"{rel} is a ZIP archive. Give it a .zip extension and add it separately.")
+        try:
+            with zipfile.ZipFile(path) as archive:
+                for info in archive.infolist():
+                    if not info.is_dir():
+                        check(Path(info.filename.replace("\\", "/")))
+        except zipfile.BadZipFile as e:
+            raise invalid("invalid_archive", f"{rel}: {e}") from e
+
     if source.is_dir():
-        for member in source.rglob("*"):
-            if member.is_file():
-                check(member.relative_to(source))
-    elif source.suffix.lower() == ".zip" and zipfile.is_zipfile(source):
-        with zipfile.ZipFile(source) as archive:
-            for name in archive.namelist():
-                check(Path(name.replace("\\", "/")))
+        for rel in _directory_files(source):
+            check_file(source / rel, rel)
     else:
-        check(Path(source.name))
+        check_file(source, Path(source.name))
 
 
 def _register(pkg: Package, m: Manifest, rel: str, meta: InputMeta) -> Resource:
@@ -128,11 +153,7 @@ def add_directory(pkg: Package, src: Path, role: Role | None, note: str) -> list
     """Every regular file below ``src`` (hidden files and folders and symlinks are skipped, except ``.here``,
     which marks a project root for R's here package; zips stay packed)."""
     files = []
-    for p in sorted(src.rglob("*")):
-        rel = p.relative_to(src)
-        hidden = any(part.startswith(".") for part in rel.parts[:-1]) or (rel.name.startswith(".") and rel.name != ".here")
-        if hidden or p.is_symlink() or not p.is_file():
-            continue
+    for rel in sorted(_directory_files(src)):
         try:
             pkg.path(f"inputs/{rel.as_posix()}")  # before anything is copied: no line breaks etc. in the names
         except ApiError:

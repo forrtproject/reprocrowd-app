@@ -144,12 +144,25 @@ class Workspace:
         paper = self.paper(path)
         with config.using(self.settings):
             file = inputs.paper_source(Path(paper.path), os.fspath(file))
+            for record in paper.packages.values():
+                if record:
+                    versions.ensure_writable(Path(record.path))
         added = {}
         for track, record in paper.packages.items():
-            if record:
+            if not record:
+                continue
+            ft = None
+            try:
                 pkg = self.package(record.id)
                 ft = pkg.add_fulltext(file, role="article")
                 added[track] = pkg.parse_fulltext(ft.name) if parse and ft.format != "pdf" else ft
+            except ApiError as e:
+                if not added and ft is None:
+                    raise
+                done = {k: v.name for k, v in added.items()}
+                retry = f"Parse {ft.name} in {record.id}" if ft else f"Add the full text to {record.id}"
+                raise ApiError(e.status, e.code, f"Completed workspaces: {', '.join(done) or 'none'}. {retry} separately. {e.message}",
+                               {"completed": done, "failed_track": track, "fulltext": ft.name if ft else None}) from e
         if not added:
             raise not_found("package", paper.path)
         return added
@@ -160,11 +173,12 @@ class Workspace:
         paper = self.paper(path)
         with config.using(self.settings):
             source = inputs.paper_source(Path(paper.path), os.fspath(file))
-            authors = role == "code" or inputs.guess_role(source.name) == "code"
+            authors = role == "code" or (source.is_file() and inputs.guess_role(source.name) == "code")
             if not authors:
                 inputs.check_study_inputs(source)
-        # A folder's routing applies to the whole project, but every member keeps its own role.
-        member_role = None if source.is_dir() else "code" if authors else role
+        # Routing applies to the project. Classify members individually and keep ZIP containers as "other".
+        project = source.is_dir() or source.suffix.lower() in inputs.ARCHIVE_SUFFIXES
+        member_role = None if project else "code" if authors else role
         added = {}
         for track, record in paper.packages.items():
             if record and (not authors or track == "original_code"):

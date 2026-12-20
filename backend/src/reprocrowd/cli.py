@@ -1140,7 +1140,8 @@ def paper_input(path: str, file: str, role: Optional[str] = typer.Option(None, h
     added = call("POST", "/papers/inputs", body, params={"path": abspath(path)})
     from .inputs import guess_role
 
-    for track in ("original_code",) if role == "code" or guess_role(file) == "code" else PAPER_TRACKS:
+    authors = role == "code" or (Path(file).is_file() and guess_role(file) == "code")
+    for track in ("original_code",) if authors else PAPER_TRACKS:
         if track not in added:
             typer.echo(f"{abspath(path)}: no registered {track} package; skipped", err=True)
     out(added)

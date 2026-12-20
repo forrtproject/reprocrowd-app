@@ -104,7 +104,7 @@ class PaperChecks(Req):
 
 
 class PaperCreate(Req):
-    checks: list[BadgeKind] | None = Field(default=None, min_length=1)
+    checks: list[BadgeKind] | None = Field(default=None, min_length=1, description="Omit to select computational and recreation. Selection starts no work.")
     starts_over: str | None = None
     path: str = Field(description="paper folder on the service's machine; created if missing, must be empty")
     identifier: str | None = Field(default=None, description="DOI, OpenAlex id (W…), pmid:…, or pmcid:…, recorded in paper.json and both packages")

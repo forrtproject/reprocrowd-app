@@ -550,6 +550,9 @@ def test_mixed_deposit_never_shared_as_study_data(client, tmp_path, archive):
     assert result.status_code == 201 and set(result.json()) == {"original_code"}
     roles = {Path(r["path"]).name: r["reprocrowd"]["role"] for r in result.json()["original_code"]}
     assert roles["analysis.R"] == "code" and roles["data.csv"] == "data"
+    assert papers.summary(root).scripts == 1
+    if archive:
+        assert roles["deposit.zip"] == "other"
     assert not list((root / "recreation/inputs").rglob("*"))
 
 
@@ -564,3 +567,88 @@ def test_bad_selection_never_runs_and_missing_recreation_is_reported(client, tmp
     assert client.delete("/v1/packages/" + paper["packages"]["recreation"]["id"]).status_code == 204
     r = rc("paper", "input", str(root), str(FIXTURES / "data.csv"))
     assert r.exit_code == 0 and "no registered recreation" in r.stderr
+
+
+def test_paper_import_uses_visible_members_and_checks_archive_content(client, tmp_path):
+    import zipfile
+    from reprocrowd import Workspace
+
+    root = Path(make_paper(client, tmp_path)["path"])
+    ws = Workspace()
+    data = tmp_path / "description"  # matches a code filename, but is a folder
+    (data / ".git").mkdir(parents=True)
+    (data / ".git/description").write_text("Study data")
+    (data / "data.csv").write_text("n\n42")
+    (data / "alias.py").symlink_to(data / "data.csv")
+    added = ws.add_paper_input(root, data)
+    assert [r.path for r in added["recreation"]] == ["inputs/description/data.csv"]
+    (tmp_path / "data.zip").write_bytes(b"corrupt")
+    with pytest.raises(ApiError) as exc:
+        ws.add_paper_input(root, tmp_path / "data.zip")
+    assert exc.value.code == "invalid_archive"
+    with zipfile.ZipFile(tmp_path / "data.zip", "w") as archive:
+        archive.writestr("records.csv", "n\n42")
+    result = ws.add_paper_input(root, tmp_path / "data.zip", role="data")
+    for resources in result.values():
+        assert [r.reprocrowd.role for r in resources] == ["other", "data"]
+    for name in ("deposit", "disguised.csv", "data.xlsx"):
+        path = tmp_path / name
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("analysis.R", "print(42)")
+        with pytest.raises(ApiError, match="ZIP archive|Author scripts"):
+            ws.add_paper_input(root, path)
+        assert not (root / "recreation/inputs" / name).exists()
+    with zipfile.ZipFile(tmp_path / "data.xlsx", "w") as archive:
+        archive.writestr("xl/workbook.xml", "<workbook/>")
+    assert "recreation" in ws.add_paper_input(root, tmp_path / "data.xlsx")
+    r = client.post("/v1/papers/inputs", params={"path": str(root)}, json={"path": str(root / "paper.json")})
+    assert r.status_code == 400 and r.json()["code"] == "invalid_path"
+
+
+def test_linked_paper_requires_allowed_target(client, tmp_path, monkeypatch):
+    from reprocrowd.config import settings
+
+    root = Path(make_paper(client, tmp_path)["path"])
+    target = (root / "paper.json").rename(tmp_path / "linked.json")
+    (root / "paper.json").symlink_to(target)
+    assert papers.summary(root).packages["original_code"]
+    monkeypatch.setattr(type(settings()), "path_allowed", lambda self, path: path.resolve() != target.resolve())
+    assert papers.read(root) is None
+    assert client.get("/v1/papers", params={"path": str(root)}).status_code == 403
+
+
+def test_partial_fulltext_error_names_completed_track_and_recovery(client, tmp_path, monkeypatch):
+    from reprocrowd.library import PackageHandle, Workspace
+
+    root = Path(make_paper(client, tmp_path)["path"])
+    parse = PackageHandle.parse_fulltext
+
+    def fail_second(pkg, name):
+        if pkg.path.name == "recreation":
+            raise ApiError(409, "parse_failed", "cannot parse")
+        return parse(pkg, name)
+
+    monkeypatch.setattr(PackageHandle, "parse_fulltext", fail_second)
+    with pytest.raises(ApiError, match="Parse ft-scenario-jats in smith-2020-recreation") as exc:
+        Workspace().add_paper_fulltext(root, FIXTURES / "scenario.jats.xml")
+    assert exc.value.details["completed"] == {"original_code": "ex-scenario-jats"}
+
+
+def test_read_only_paper_displays_recorded_evidence_and_preflights_fulltext(client, tmp_path, sandboxed):
+    from reprocrowd import Workspace
+    from test_package_versions import _older_manifest, _snapshot
+
+    paper = make_paper(client, tmp_path)
+    root = Path(paper["path"])
+    url, pkg = configure_track_a(client, paper["packages"]["original_code"]["id"], tmp_path)
+    post(client, url, action="start", allow_execution=True)
+    assert settle(client, url)["status"] == "completed"
+    _older_manifest(root / "recreation")
+    with pytest.raises(ApiError) as exc:
+        Workspace().add_paper_fulltext(root, FIXTURES / "scenario.jats.xml")
+    assert exc.value.code == "package_read_only" and not pkg.load().by_kind("fulltext")
+    _older_manifest(pkg.root)
+    before = _snapshot(pkg.root)
+    check = papers.summary(root).checks["computational"]
+    assert check.evidence and check.status == "completed" and "Read-only" in check.detail
+    assert _snapshot(pkg.root) == before

@@ -141,7 +141,7 @@ Every schema in `backend/schemas/` has a kind in `SCHEMAS` (`backend/src/reprocr
 
 - **package**: a file in a package. A package is a reproducibility record, never rewritten to fit a newer format. The version is the file's `schema_version` (`datapackage.json`: `reprocrowd.version`), one fixed value per model; a file written before the field existed is at the first version. This includes the local-only records `repairs.json`, `jobs/<id>.json` and `llm-calls/<id>/call.json` (the copies of a call inside `targets.json` and `actions.json` are covered by their file's version).
 - **paper**: `paper.json` in a paper folder, versioned like a package file.
-- **state**: `jobs/automation.json` for the automated workflow and `paper-checks.json` for local check selection. Versioned, but not part of the record: a record this version can't read counts as no automated workflow and is replaced by the next start.
+- **state**: `jobs/automation.json` for the automated workflow and `paper-checks.json` for local check selection. These versioned files stay outside the evidence record. An unreadable automation file counts as no workflow and is replaced by the next start. Unreadable paper choices select nothing until the user saves a new selection.
 - **prompt**: the answer format a prompt asks a model for (`*-llm-output`, `document-draft`). Not a file of its own: the prompt with its schema stays in `llm-calls/<id>/prompt.txt`, the raw answer in `stdout.txt`. Versioned on its own in `SCHEMAS` as the prompt's contract (shown in the schema's title), so the model never has to write a version; a change to it makes no package unreadable.
 
 New packages get copies of the package and prompt schemas only.

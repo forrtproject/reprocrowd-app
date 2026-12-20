@@ -17,14 +17,13 @@ from pathlib import Path
 
 from . import childenv, sandbox
 from .errors import conflict
-from .inputs import DATA_EXT, guess_role
+from .inputs import DATA_EXT, ZIP_DOCUMENTS, guess_role
 from .package import Package, Registry
 from .schemas.manifest import Resource
 
 # Unknown file types, including archive containers, stay outside the grant.
 # A ZIP's extracted data members have their own registered paths.
-_DOCUMENTS = {"xlsx", "docx", "ods", "odt", "pptx", "npz"}
-_ALLOWED = DATA_EXT | _DOCUMENTS | {"pdf", "md", "rtf", "png", "jpg", "jpeg", "tif", "tiff", "wav", "mp3", "mp4"}
+_ALLOWED = DATA_EXT | ZIP_DOCUMENTS | {"pdf", "md", "rtf", "png", "jpg", "jpeg", "tif", "tiff", "wav", "mp3", "mp4"}
 _PRIVATE = (".git", "archive", "jobs", "llm-calls")
 # Antigravity's agy keeps its settings and conversations under ~/.gemini (shared with Google's other CLIs).
 AGY_STATE = [".gemini"]
@@ -57,7 +56,7 @@ def selected(pkg: Package, r: Resource) -> bool:
     # formats really are ZIPs. Check their members before granting access.
     if not zipfile.is_zipfile(p):
         return True
-    if ext not in _DOCUMENTS:
+    if ext not in ZIP_DOCUMENTS:
         return False
     try:
         with zipfile.ZipFile(p) as z:
