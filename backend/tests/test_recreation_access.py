@@ -247,7 +247,8 @@ def test_bundled_example_does_not_read_masked_files():
     code = re.sub(r"#.*", "", (root / "analysis.R").read_text(encoding="utf-8"))
     paths = re.findall(r"""["']([^"'\n]+)["']""", code)
     assert "outputs/results.json" in paths  # the pattern finds the script's paths
-    assert not [p for p in paths if p.split("/")[0] in blinding.SENSITIVE]
+    hidden = {n.lower() for n in blinding.SENSITIVE}  # case-insensitively, as on Windows and macOS
+    assert not [p for p in paths if p.replace("\\", "/").removeprefix("./").split("/")[0].lower() in hidden]
 
 
 def test_missing_used_data_prevents_plan(client, pkg, tmp_path):
