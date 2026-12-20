@@ -32,13 +32,14 @@ from typing import Any, Callable, Concatenate, Iterator, Literal, Mapping, Param
 from pydantic import BaseModel, ValidationError
 
 from . import (activity, automation, codegen, config, curation, deps, descriptive, discovery, evidence, extractions, fulltexts, inputs,
-               interpretation, jobs, lifecycle, metadata, original_code, original_code_agent, papers, report, run, scripts, usage, validation,
-               verdict, versions)
+               interpretation, jobs, lifecycle, metadata, original_code, original_code_agent, papers, recipes, report, run, scripts, usage,
+               validation, verdict, versions)
 from .config import Settings
 from .errors import ApiError, invalid, not_found, request_errors
 from .identifiers import parse_identifier
 from .package import MANIFEST, Package, Registry, Track
 from .papers import PaperSummary
+from .recipes.extract import Extracted, extract as run_recipe
 from .schemas.badges import BadgeKind
 from .schemas.automation import AutomationState, Mode
 from .schemas.comparison import Comparison, CompareSettings
@@ -232,6 +233,34 @@ class Workspace:
             except ApiError as e:
                 results[kind] = {"status": "error", "problem": {"code": e.code, "detail": e.message}}
         return results
+
+    def extract(self, document: Document | PathLike, out: PathLike, *, recipe: str = "targets/linen-lantern", name: str | None = None,
+                sections: Sequence[str] = (), items: Sequence[str] = (), instructions: str = "", prompt: str | None = None,
+                context: Mapping[str, str] | None = None, profile: str | None = None, model: str | None = None) -> Extracted:
+        """Ask a model for targets or actions in a document, outside any package, e.g. to compare recipes. Calls a model.
+
+        ``document``: a parsed paper, or the path of one saved as JSON (a package's extractions/*.json); ``name``: what refs call
+        it (default the file's name without .json, or "document"). ``recipe``: the name of a registered recipe (``recipes.RECIPES``).
+        ``out``: the folder whose llm-calls/ gets the call's record. ``context``: what an action prompt shows besides the document
+        (``recipes.extract.CONTEXT``). Nothing else is written; the result has the answer, the items read from it and those rejected."""
+        if recipe not in recipes.RECIPES:
+            raise not_found("recipe", recipe)
+        if isinstance(document, Document):
+            doc, name = document, name or "document"
+        else:
+            path = Path(document).expanduser()
+            try:
+                doc = Document.model_validate_json(path.read_bytes())
+            except OSError as e:
+                raise invalid("request_invalid", f"can't read {path}: {e}") from e
+            except ValidationError as e:
+                raise invalid("request_invalid", f"{path} is no parsed document", {"errors": request_errors(e)}) from e
+            name = name or path.name.removesuffix(".json")
+        folder = Path(out).expanduser()
+        folder.mkdir(parents=True, exist_ok=True)
+        with config.using(self.settings):
+            return run_recipe(recipes.RECIPES[recipe], doc, name, calls=folder, scope=extractions.Scope(list(sections), list(items)),
+                              instructions=instructions, template=prompt, context=context, profile=profile, model=model)
 
 
 def _step(write: bool) -> Callable[[Callable[Concatenate[PackageHandle, P], T]], Callable[Concatenate[PackageHandle, P], T]]:

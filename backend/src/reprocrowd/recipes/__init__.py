@@ -9,6 +9,9 @@ codename and ``derived_from``. ``published/<task>/<codename>.json`` holds each r
 writes the record of a new recipe, ``check`` fails when a recipe no longer has the digest it was published with, and CI refuses
 changes to the records. They stay when a recipe is retired, so that no codename is used twice.
 
+``recipes.extract`` asks a model with a recipe and reads the answer, without saving it; ``Curation.generate`` saves the result to a
+package, ``Workspace.extract`` leaves it to the caller.
+
 To add one: put its prompt in ``prompts/``, write or pick an adapter in ``adapters/``, draw a codename with
 ``python -m reprocrowd.recipes.codenames``, add it to ``_ALL`` and run ``export``.
 """
