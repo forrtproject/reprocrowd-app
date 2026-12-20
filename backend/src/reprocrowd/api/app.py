@@ -35,7 +35,7 @@ from .. import attempts, attestations, automation, evidence, extractor, lifecycl
 from .. import __version__, acquire, papers, openalex, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
 from ..config import resolve_effort, resolve_model, settings
 from ..activity import activity as package_activity
-from ..errors import ApiError, conflict, not_found
+from ..errors import ApiError, conflict, not_found, request_errors
 from ..extractions import Scope
 from ..identifiers import parse_identifier
 from ..library import Workspace
@@ -122,7 +122,7 @@ async def _api_error(request: Request, e: ApiError):
 
 @app.exception_handler(RequestValidationError)
 async def _request_invalid(request: Request, e: RequestValidationError):
-    errors = [{"loc": list(err["loc"]), "msg": err["msg"], "type": err["type"]} for err in e.errors()]
+    errors = request_errors(e)
     return problem(request, 422, "target_contradiction" if any(e["type"] == "target_contradiction" for e in errors) else "request_invalid", "the request doesn't match the API schema", {"errors": errors})
 
 

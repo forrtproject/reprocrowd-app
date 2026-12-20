@@ -35,7 +35,7 @@ from . import (activity, automation, codegen, config, curation, deps, descriptiv
                interpretation, jobs, lifecycle, metadata, original_code, original_code_agent, papers, report, run, scripts, usage, validation,
                verdict, versions)
 from .config import Settings
-from .errors import ApiError, invalid, not_found
+from .errors import ApiError, invalid, not_found, request_errors
 from .identifiers import parse_identifier
 from .package import MANIFEST, Package, Registry, Track
 from .papers import PaperSummary
@@ -62,7 +62,7 @@ def _valid(model: type[M], data: Any) -> M:
     try:
         return model.model_validate(data)
     except ValidationError as e:
-        raise invalid("request_invalid", f"invalid {model.__name__}", {"errors": [{"loc": list(x["loc"]), "msg": x["msg"], "type": x["type"]} for x in e.errors()]}) from e
+        raise invalid("request_invalid", f"invalid {model.__name__}", {"errors": request_errors(e)}) from e
 
 
 class Workspace:

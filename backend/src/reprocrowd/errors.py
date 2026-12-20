@@ -22,6 +22,11 @@ def invalid(code: str, message: str, details: Any = None) -> ApiError:
     return ApiError(422, code, message, details)
 
 
+def request_errors(e) -> list[dict[str, Any]]:
+    """The ``errors`` of ``request_invalid``, from pydantic's or FastAPI's validation error."""
+    return [{"loc": list(x["loc"]), "msg": x["msg"], "type": x["type"]} for x in e.errors()]
+
+
 def pydantic_errors(e) -> list[str]:
     """Readable messages from a pydantic ValidationError."""
     out = []
