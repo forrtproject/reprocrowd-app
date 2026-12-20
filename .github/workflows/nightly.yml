@@ -22,9 +22,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # A scheduled run checks out the same main commit named by GITHUB_SHA.
+          # A scheduled run checks out the same main commit named by GITHUB_SHA. A commit is tested once, whatever the
+          # outcome: a failed night is not repeated until main changes (rerun by hand with workflow_dispatch).
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then
-            previous=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?branch=main&status=success&per_page=1" \
+            previous=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?branch=main&status=completed&per_page=1" \
               --jq '.workflow_runs[0].head_sha // ""')
             if [ "$previous" = "$GITHUB_SHA" ]; then
               echo "Already tested $GITHUB_SHA"
