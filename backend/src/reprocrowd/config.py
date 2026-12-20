@@ -3,14 +3,13 @@ Location: $REPROCROWD_CONFIG, else ~/.config/reprocrowd/config.toml; missing fil
 give another configuration instead of the file (``using``)."""
 from __future__ import annotations
 
-import json
 import os
 import tomllib
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
-from typing import Iterator, Literal
+from typing import Any, Iterator, Literal
 
 from pydantic import BaseModel, Field, PrivateAttr
 
@@ -20,11 +19,11 @@ from .errors import conflict
 
 class LlmProfile(BaseModel):
     argv: list[str] = Field(min_length=1, description="command line; {model} and {effort} are substituted, the prompt goes to stdin")
-    read_files_argv: list[str] = Field(default_factory=list, description="appended when the LLM must read package files (cwd = package root)")
-    env_pass: list[str] = Field(default_factory=list, description="environment variables passed on besides the defaults for its CLI (childenv); "
-                                                              "a trailing * matches a prefix, e.g. MY_GATEWAY_*")
-    json_schema_argv: list[str] = Field(default_factory=list, description="appended with {schema} = the task's output JSON Schema, for CLIs "
-                                                                          "that constrain output to a schema (claude: --json-schema)")
+    read_files_argv: list[str] = Field(default=[], description="appended when the LLM must read package files (cwd = package root)")
+    env_pass: list[str] = Field(default=[], description="environment variables passed on besides the defaults for its CLI (childenv); "
+                                                        "a trailing * matches a prefix, e.g. MY_GATEWAY_*")
+    json_schema_argv: list[str] = Field(default=[], description="appended with {schema} = the task's output JSON Schema, for CLIs "
+                                                                "that constrain output to a schema (claude: --json-schema)")
     output: Literal["text", "claude-json", "opencode-json", "codex-json", "agy-stream-json"] = Field(
         default="text", description="how to read stdout: plain text, Claude's --output-format json envelope (structured_output / result), "
                                     "OpenCode's run --format json event stream (the answer is the text of the text events), Codex's "
@@ -39,20 +38,20 @@ class AgentProfile(BaseModel):
     """A headless coding agent for code generation. It runs in the package folder as a job."""
 
     argv: list[str] = Field(min_length=1, description="command line; {model}, {effort} and {tools} (comma-separated allowed tools) are substituted, the prompt goes to stdin")
-    tools: list[str] = Field(default_factory=lambda: ["Read", "Write", "Edit", "Glob", "Grep"], description="always allowed")
+    tools: list[str] = Field(default=["Read", "Write", "Edit", "Glob", "Grep"], description="always allowed")
     exec_tools: list[str] = Field(
-        default_factory=lambda: ["Bash(Rscript:*)", "Bash(R:*)", "Bash(python:*)", "Bash(python3:*)", "Bash(snakemake:*)", "Bash(pip:*)", "Bash(ls:*)"],
+        default=["Bash(Rscript:*)", "Bash(R:*)", "Bash(python:*)", "Bash(python3:*)", "Bash(snakemake:*)", "Bash(pip:*)", "Bash(ls:*)"],
         description="added when the caller allows the agent to run the analysis (allow_exec)")
     model: str = Field(default="", description="model passed to the CLI as {model}; required to run (see resolve_model)")
     effort: str = Field(default="", description="effort level passed to the CLI as {effort}; required to run (see resolve_effort)")
     timeout_s: int = Field(default=7200, gt=0)
     events: Literal["claude-stream-json", "opencode-json", "codex-json", "agy-stream-json", "text"] = Field(default="claude-stream-json", description="how to read the agent's stdout as events")
-    no_exec_argv: list[str] = Field(default_factory=list, description="appended when the caller forbids running the analysis (allow_exec=false): "
-                                                                    "CLI flags that remove its command-running tools while keeping its read and edit tools")
-    env_pass: list[str] = Field(default_factory=list, description="environment variables passed on besides the defaults for its CLI (childenv); "
-                                                              "a trailing * matches a prefix, e.g. MY_GATEWAY_*")
-    no_exec_env: dict[str, str] = Field(default_factory=dict, description="environment added when allow_exec=false, e.g. OpenCode's "
-                                                                         "OPENCODE_PERMISSION denying every tool but reading and editing")
+    no_exec_argv: list[str] = Field(default=[], description="appended when the caller forbids running the analysis (allow_exec=false): "
+                                                            "CLI flags that remove its command-running tools while keeping its read and edit tools")
+    env_pass: list[str] = Field(default=[], description="environment variables passed on besides the defaults for its CLI (childenv); "
+                                                        "a trailing * matches a prefix, e.g. MY_GATEWAY_*")
+    no_exec_env: dict[str, str] = Field(default={}, description="environment added when allow_exec=false, e.g. OpenCode's "
+                                                                "OPENCODE_PERMISSION denying every tool but reading and editing")
 
 
 # The coding CLIs run in the package folder, where a package from someone else can carry their project settings:
@@ -126,95 +125,30 @@ def expand_argv(argv: list[str], values: dict[str, str]) -> list[str]:
     return out
 
 
-# --disable apps/plugins: no ChatGPT connectors (e.g. GitHub or site-deploy actions) for an agent the app runs.
-# The prompt is read from stdin (no prompt argument), so mode flags can be appended.
-CODEX_ARGV = ["codex", "exec", "--json", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--disable", "apps", "--disable", "plugins",
-              "-m", "{model}", "-c", "model_reasoning_effort={effort}"]
-# Editing-only Codex has no shell or subagents. The backend interpreter runs a
-# package-local file server. Only recreation codegen opts into its script writer.
+# The file server an editing-only Codex reads through (no_exec_argv of the shipped profile); recreation codegen adds its script writer.
 CODEX_FILES_ARGS = 'mcp_servers.rc_files.args=["-I", "-m", "reprocrowd.mcp_files"]'
-CODEX_NO_EXEC = ["--disable", "shell_tool", "--disable", "unified_exec", "--disable", "multi_agent",
-                 "-c", "mcp_servers.rc_files.command='{python}'", "-c", CODEX_FILES_ARGS,
-                 "-c", 'mcp_servers.rc_files.default_tools_approval_mode="approve"']
-# Editing-only OpenCode: every tool denied except reading and editing. --auto approves only what is not denied.
-OPENCODE_NO_EXEC = {"OPENCODE_PERMISSION": '{"*":"deny","read":"allow","edit":"allow","glob":"allow","grep":"allow","list":"allow","todowrite":"allow"}'}
-# Antigravity's CLI (agy). It reads stdin only as stream-json messages (providers.stdin wraps the prompt), so input and
-# output are stream-json. --disable-slash-commands: text in a paper such as "/deploy" must not run one of its skills.
-AGY_ARGV = ["agy", "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands",
-            "--model", "{model}", "--effort", "{effort}"]
-# Per-run settings: deny rules win over --dangerously-skip-permissions (checked with agy 1.6.0). Every run is kept away
-# from MCP servers (plugins such as mail or Zapier) and from opening or scripting URLs; web search stays available.
-# The shipped profiles' models (each listed by its CLI: `codex debug models`, `agy models`) and effort levels. agy's model
-# names include the effort; its --effort names the same level.
-CODEX_MODEL, CODEX_EFFORT = "gpt-6.2-sol", "high"
-AGY_MODEL, AGY_EFFORT = "gemini-4-neon-high", "high"
-AGY_DENY = ["mcp(*)", "read_url(*)", "execute_url(*)"]
+
+#: What a new installation starts with: the desktop app writes it out as its user's backend.toml (and takes its profile presets
+#: from it), and its profiles are the defaults here. Each shipped profile's command is explained there.
+SHIPPED = Path(__file__).with_name("default-config.toml")
 
 
-def agy_settings(*deny: str) -> str:
-    return json.dumps({"permissions": {"deny": [*AGY_DENY, *deny]}}, separators=(",", ":"))
+@lru_cache
+def _shipped() -> dict[str, Any]:
+    return tomllib.loads(SHIPPED.read_text(encoding="utf-8"))
+
+
+def _shipped_profiles(kind: Literal["llm", "agent"]) -> dict[str, Any]:
+    """Without a configuration file, Claude Code's profile is called ``claude``; configurations and scripts name it so."""
+    return {"claude" if name == "claude-opus" else name: profile for name, profile in _shipped()[kind]["profiles"].items()}
 
 
 def _default_agents() -> dict[str, AgentProfile]:
-    return {
-        "claude": AgentProfile(
-            argv=["claude", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits",
-                  "--model", "{model}", "--effort", "{effort}", "--allowedTools", "{tools}"],
-            model="claude-opus-5-5",
-            effort="high",
-            # --allowedTools only pre-approves: Claude Code still runs commands it classes as read-only (ls, cat).
-            # Denying Bash removes command execution when the analysis must not run (checked with Claude Code 2.1.322).
-            no_exec_argv=["--disallowedTools", "Bash"],
-        ),
-        # OpenCode (https://opencode.ai) as a headless coding agent: --auto approves the tool calls it makes
-        # (Read/Write/Edit/Glob/Grep/Bash), so it can work without a terminal. --format json emits one event per
-        # line, read by events.py's opencode-json parser. Its models (and their variants, passed as the effort) depend on the user's
-        # providers, so it ships without either and runs are refused until the user sets them (resolve_model, resolve_effort).
-        "opencode": AgentProfile(
-            argv=["opencode", "run", "--format", "json", "-m", "{model}", "--variant", "{effort}", "--auto"],
-            events="opencode-json",
-            model="",
-            effort="",
-            tools=[],
-            exec_tools=[],
-            no_exec_env=OPENCODE_NO_EXEC,
-        ),
-        # Codex CLI (https://developers.openai.com/codex): exec --json emits JSONL events (events.py's codex-json parser).
-        # workspace-write: Codex's sandbox confines writes to the package. --ignore-user-config skips ~/.codex/config.toml
-        # (MCP servers, default model) but keeps the login. No-analysis mode (CODEX_NO_EXEC) removes its shell and
-        # sub-agent tools; Codex reads files only through its shell, so it gets the read-only file server instead.
-        "codex": AgentProfile(argv=CODEX_ARGV + ["-s", "workspace-write"], events="codex-json", model=CODEX_MODEL, effort=CODEX_EFFORT, tools=[], exec_tools=[], no_exec_argv=CODEX_NO_EXEC),
-        # Antigravity (agy): every tool call is approved except the denied ones. No-analysis mode repeats the settings
-        # with command(*) added: a later --settings wins or merges, so the superset applies either way.
-        "antigravity": AgentProfile(argv=AGY_ARGV + ["--dangerously-skip-permissions", "--settings", agy_settings()], events="agy-stream-json",
-                                    model=AGY_MODEL, effort=AGY_EFFORT, tools=[], exec_tools=[], no_exec_argv=["--settings", agy_settings("command(*)")]),
-    }
+    return {name: AgentProfile.model_validate(p) for name, p in _shipped_profiles("agent").items()}
 
 
 def _default_profiles() -> dict[str, LlmProfile]:
-    return {
-        "claude": LlmProfile(
-            argv=["claude", "-p", "--output-format", "json", "--model", "{model}", "--effort", "{effort}"],
-            read_files_argv=["--allowedTools", "Read"],
-            json_schema_argv=["--json-schema", "{schema}"],
-            output="claude-json",
-            model="claude-opus-5-5",
-            effort="high",
-        ),
-        # OpenCode (https://opencode.ai): the prompt goes to stdin; --format json emits one event per line and the
-        # model's answer is read from the text events. No model or effort until the user sets theirs (resolve_model, resolve_effort).
-        "opencode": LlmProfile(
-            argv=["opencode", "run", "--format", "json", "-m", "{model}", "--variant", "{effort}"],
-            output="opencode-json",
-            model="",
-            effort="",
-        ),
-        # Codex CLI, read-only sandbox: it can read the package files it is pointed to but not change them.
-        "codex": LlmProfile(argv=CODEX_ARGV + ["-s", "read-only"], output="codex-json", model=CODEX_MODEL, effort=CODEX_EFFORT),
-        # Antigravity (agy): reads the package files it is pointed to; no commands, no writes.
-        "antigravity": LlmProfile(argv=AGY_ARGV + ["--settings", agy_settings("command(*)", "write_file(*)")], json_schema_argv=["--json-schema", "{schema}"],
-                                  output="agy-stream-json", model=AGY_MODEL, effort=AGY_EFFORT),
-    }
+    return {name: LlmProfile.model_validate(p) for name, p in _shipped_profiles("llm").items()}
 
 
 class Settings(BaseModel):
@@ -286,12 +220,20 @@ def config_path() -> Path:
     return Path(os.environ.get("REPROCROWD_CONFIG", "~/.config/reprocrowd/config.toml")).expanduser()
 
 
+_SECTIONS = ("server", "openalex", "downloads", "llm", "converters", "database", "zenodo", "licensing", "github", "run", "descriptive", "agent")
+
+
 def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
-    """The configuration in ``path`` (default: ``config_path()``); the defaults where there is no such file."""
+    """The configuration in ``path`` (default: ``config_path()``); the defaults where there is no such file. A ValueError, such
+    as pydantic's or tomllib's, says what is wrong in it."""
     path = Path(path).expanduser() if path else config_path()
     if not path.exists():
         return Settings()
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    for where, prefix, names in ((raw, "", _SECTIONS), (raw.get("converters", {}), "converters.", ("grobid", "docling"))):
+        for name in names:
+            if not isinstance(where.get(name, {}), dict):
+                raise ValueError(f"{prefix}{name} must be a table ([{prefix}{name}]), not {where[name]!r}")
     server, openalex, llm = raw.get("server", {}), raw.get("openalex", {}), raw.get("llm", {})
     data: dict = {**server}
     if "api_key" in openalex:

@@ -108,6 +108,8 @@ export interface Config {
   backendConfig: string;
   defaultBackendConfig: string;
 }
+/** Per task: the profiles the app ships, an empty profile's values, and the output protocols the backend reads. */
+export type ProfilePresets = Record<"llm" | "agent", { profiles: Record<string, ConfiguredProfile>; empty: Omit<ConfiguredProfile, "argv">; protocols: string[] }>;
 export type BackendCheck = { ok: true; url: string; version: string } | { ok: false; url: string; code: string; message: string };
 export type UpdateStatus =
   | { state: "idle"; current: string }
@@ -288,6 +290,7 @@ export const host = {
     cliLogin: (cli: string) => call<string>("cliLogin", cli),
   setZenodoToken: (server: "zenodo" | "sandbox", token: string | null) => call<void>("setZenodoToken", server, token),
   verifyZenodoToken: (sandbox: boolean, token?: string) => call<{ ok: boolean; url: string; sandbox: boolean }>("verifyZenodoToken", sandbox, token),
+  profilePresets: () => call<ProfilePresets>("profilePresets"),
   profileConfig: () => call<Record<"llm" | "agent", Record<string, ConfiguredProfile>>>("profileConfig"),
   saveProfile: (kind: "llm" | "agent", name: string, profile: ConfiguredProfile) => call<string>("saveProfile", kind, name, profile),
   runIsolation: () => host.service<RunIsolationStatus>("/v1/run-isolation"),

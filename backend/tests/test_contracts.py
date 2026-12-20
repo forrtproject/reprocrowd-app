@@ -1,9 +1,15 @@
 """Contract regressions shared by reports, command-line clients and benchmarks."""
+import contextlib
 import hashlib
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
+import tomllib
 import zipfile
 
+import pytest
 import respx
 
 from conftest import FIXTURES
@@ -11,8 +17,8 @@ from test_api import mock_openalex, problem
 from test_jobs import wait, ready_package
 from test_run import SCRIPT, package_with_targets
 from test_zenodo import ME
-from reprocrowd import sandbox
-from reprocrowd.config import settings, AgentProfile, LlmProfile
+from reprocrowd import API_VERSION, sandbox
+from reprocrowd.config import CODEX_FILES_ARGS, SHIPPED, AgentProfile, LlmProfile, Settings, settings
 from reprocrowd.config import expand_argv, load_settings, _default_agents, _default_profiles
 from reprocrowd.providers import answer, exec_restriction, terminal_error
 
@@ -398,33 +404,61 @@ def test_no_exec_env_reaches_the_agent(client, pkg, monkeypatch):
     assert (root / "env-probe.txt").read_text() == "missing --model=m-1 --effort=low" and job["request"]["exec_restriction"] == "none"  # nothing restricted this run
 
 
-def test_app_default_config_matches_backend_defaults():
-    """New installs get backend.toml from src/main/backend.ts; its shipped agent/LLM profiles must run what the backend's
-    do. The app's Claude Code profile is named claude-opus; the backend's is claude."""
-    import re, tomllib
-    from pathlib import Path
-    ts = (Path(__file__).parents[2] / "desktop/src/main/backend.ts").read_text()
-    app_cfg = tomllib.loads(re.search(r"DEFAULT_USER_CONFIG = `([^`]*)`", ts).group(1))
-    app_names = {"claude": ("claude-opus",), "opencode": ("opencode",), "codex": ("codex",), "antigravity": ("antigravity",)}
-    for name, prof in _default_agents().items():
-        for app_name in app_names[name]:
-            got = AgentProfile.model_validate(app_cfg["agent"]["profiles"][app_name])
-            assert (got.argv, got.no_exec_argv, got.no_exec_env, got.events) == (prof.argv, prof.no_exec_argv, prof.no_exec_env, prof.events), app_name
-    for name in ("claude", "opencode", "codex", "antigravity"):
-        for app_name in app_names[name]:
-            got, want = LlmProfile.model_validate(app_cfg["llm"]["profiles"][app_name]), _default_profiles()[name]
-            same = ("argv", "output", "read_files_argv", "json_schema_argv")  # the command and how its answer is read
-            assert [getattr(got, f) for f in same] == [getattr(want, f) for f in same], app_name
-    assert {app_cfg["llm"]["default_profile"], app_cfg["agent"]["default_profile"]} <= set(app_cfg["llm"]["profiles"]) & set(app_cfg["agent"]["profiles"])
-    example = load_settings(Path(__file__).parents[1] / "config.example.toml")  # the documented example agrees too
-    for name, prof in _default_agents().items():
-        got = example.agent_profiles[name]
-        assert (got.argv, got.no_exec_argv, got.no_exec_env) == (prof.argv, prof.no_exec_argv, prof.no_exec_env), name
-    shared = _default_profiles().keys() & example.llm_profiles.keys()  # the example shows no Codex text-parsing profile
-    assert {"claude", "opencode", "antigravity"} <= shared
-    for name in shared:
-        got, prof = example.llm_profiles[name], _default_profiles()[name]
-        assert [getattr(got, f) for f in same] == [getattr(prof, f) for f in same], name
+def test_the_shipped_configuration_is_the_defaults():
+    """default-config.toml is what a new installation of the app starts with. Where it names a setting, it is the setting's
+    default; its profiles are the default ones, Claude Code's under another name."""
+    shipped, defaults = load_settings(SHIPPED), Settings()
+    renamed = {"claude" if n == "claude-opus" else n: p for n, p in shipped.agent_profiles.items()}
+    assert renamed == defaults.agent_profiles == _default_agents() and list(renamed) == ["claude", "opencode", "codex", "antigravity"]
+    assert {"claude" if n == "claude-opus" else n: p for n, p in shipped.llm_profiles.items()} == defaults.llm_profiles
+    assert shipped.llm_default_profile == shipped.agent_default_profile == "claude-opus"
+    assert defaults.llm_default_profile == defaults.agent_default_profile == "claude"
+    profiles = {"llm_profiles", "agent_profiles", "llm_default_profile", "agent_default_profile"}
+    assert shipped.model_dump(exclude=profiles) == defaults.model_dump(exclude=profiles)
+    known = {"llm": LlmProfile, "agent": AgentProfile}
+    for kind, model in known.items():  # an unknown field would be ignored
+        for name, p in tomllib.loads(SHIPPED.read_text(encoding="utf-8"))[kind]["profiles"].items():
+            assert set(p) <= set(model.model_fields), name
+    _default_agents()["codex"].argv.append("changed")  # each caller gets its own
+    assert "changed" not in _default_agents()["codex"].argv
+    assert CODEX_FILES_ARGS in _default_agents()["codex"].no_exec_argv  # codegen replaces this argument
+
+
+def test_the_example_configuration_is_the_other_defaults():
+    example = Path(__file__).parents[1] / "config.example.toml"
+    assert load_settings(example).model_dump() == Settings().model_dump()
+    assert not {"llm", "agent", "run", "downloads", "openalex"} & set(tomllib.loads(example.read_text(encoding="utf-8")))
+
+
+def test_serve_names_what_is_wrong_in_the_configuration(tmp_path):
+    cfg = tmp_path / "config.toml"
+    for text, why in (('[agent.profiles.mine]\nargv = ["x"]\nevents = "morse"\n', "agent_profiles.mine.events: Input should be"), ("[llm\n", "line 1"),
+                      ("server = 1\n", "server must be a table"), ("[converters]\ngrobid = 1\n", "[converters.grobid]"), ('mailto = "Zo\xeb"\n', "utf-8")):
+        cfg.write_text(text, encoding="latin-1")
+        r = subprocess.run([sys.executable, "-m", "reprocrowd", "serve", "--port", "0"], capture_output=True, text=True, timeout=60,
+                           env=os.environ | {"REPROCROWD_CONFIG": str(cfg)})
+        assert r.returncode == 1 and str(cfg) in r.stderr and why in r.stderr and "Traceback" not in r.stderr, r.stderr
+
+
+def test_clients_learn_the_api_version(client, monkeypatch, capsys):
+    from reprocrowd import cli
+
+    r = client.get("/v1/health")
+    assert r.json()["api_version"] == API_VERSION and r.headers["X-API-Version"] == str(API_VERSION)
+    assert client.get("/v1/packages/nope").headers["X-API-Version"] == str(API_VERSION)
+    monkeypatch.setitem(cli._state, "url", "http://127.0.0.1:1/v1")
+    answer = lambda headers: monkeypatch.setattr(cli.httpx, "request", lambda *a, **k: cli.httpx.Response(200, json=[], headers=headers))  # noqa: E731
+    for headers in ({}, {"X-API-Version": str(API_VERSION)}):  # an earlier service says nothing
+        answer(headers)
+        assert cli.call("GET", "/packages") == []
+    answer({"X-API-Version": "99"})
+    with pytest.raises(cli.typer.Exit) as e:
+        cli.call("GET", "/packages")
+    assert e.value.exit_code == 2 and "has API version 99, this rc needs" in capsys.readouterr().err
+    stream = lambda *a, **k: contextlib.nullcontext(cli.httpx.Response(200, text="", headers={"X-API-Version": "99"}))  # noqa: E731
+    monkeypatch.setattr(cli.httpx, "stream", stream)
+    with pytest.raises(cli.typer.Exit):
+        cli.follow("pkg", "job-1")
 
 
 def test_evidence_survives_bad_inputs_and_rejects_edited_logs(client, pkg):

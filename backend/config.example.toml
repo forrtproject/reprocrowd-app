@@ -1,5 +1,13 @@
 # ReproCrowd backend configuration. Location: $REPROCROWD_CONFIG, else ~/.config/reprocrowd/config.toml.
-# Everything executable is configured here; API callers can only choose a profile by name.
+# Everything executable is configured in this file; API callers can only choose a profile by name.
+#
+# These are the settings of a service you run yourself, with their defaults. The others are in
+# src/reprocrowd/default-config.toml, with their defaults: OpenAlex, download limits, runs, and the LLM and coding-agent
+# profiles. Copy the sections you want to change from there.
+#
+# Profiles: without any in this file you have claude, opencode, codex and antigravity, and claude is the default. Once the file
+# has an [llm.profiles.*], only its own count (likewise [agent.profiles.*]), so copy each one you use, and set default_profile to
+# one of them. There, Claude Code's is called claude-opus.
 
 [server]
 host = "127.0.0.1"
@@ -8,24 +16,13 @@ token = ""                 # if set, requests need "Authorization: Bearer <token
 registry = "~/.local/share/reprocrowd/registry.json"
 allowed_roots = []         # e.g. ["~/papers"]: local paths the service may read or create packages under
 
-[openalex]
-api_key = ""               # needed for OpenAlex cached content (PDF, GROBID TEI)
-mailto = ""
-
-[downloads]
-max_download_mb = 200
-warn_download_mb = 50       # the fetch dialog warns above this and leaves larger files unticked; 0: no warning
-max_upload_mb = 500         # multipart uploads
-max_unpack_mb = 20000       # a zip archive that unpacks to more is refused (zip bombs)
-max_unpack_files = 20000    # likewise for its number of files
-
 # PDF converters (POST …/fulltexts {source, converter}).
 [converters.grobid]
 url = ""                   # e.g. "http://localhost:8070"; empty = not configured
 timeout_s = 600
 
 [converters.docling]
-argv = ["docling", "--to", "json", "--output", "{outdir}", "{input}"]
+argv = ["docling", "--to", "json", "--image-export-mode", "placeholder", "--fail-on", "partial", "--output", "{outdir}", "{input}"]
 timeout_s = 1800
 
 # Package database for submissions (ReproCrowd Database); empty = none.
@@ -54,108 +51,3 @@ code = "MIT"               # or "CC-BY-4.0"
 api_url = "https://api.github.com"
 pilots_repo = "forrtproject/reprocrowd-pilots"
 token = ""                 # fallback for local CLI use; rc reads $REPROCROWD_GITHUB_TOKEN or `gh auth token` first
-
-# Runs of the master script (the template's command, in the user's environment).
-[run]
-timeout_s = 7200
-enforce_sandbox = true
-dependency_install_scope = "isolated"   # original code: "isolated" (a library in the package folder) or "global" (your own R and Python libraries)
-
-# Prompt budgets of the descriptive reproducibility check, in characters (a request's paper_budget/code_budget overrides
-# them for one run). Over the paper budget, small documents (supplements) and methods/results are kept first and the rest
-# is excerpted. Lower them for models with smaller context windows.
-[descriptive]
-# paper_budget = 400000    # paper text
-# code_budget = 200000     # author scripts in total
-# script_budget = 80000    # one author script; a longer one is left out whole
-
-[llm]
-default_profile = "claude"
-
-# {model} and {effort} are substituted. Every run names both: a profile without a model (unless the request picks one)
-# or effort, or whose argv lacks {model} or {effort}, is refused (409 model_missing, effort_missing, model_not_passed,
-# effort_not_passed), so a call never falls back on the CLI's own defaults.
-# The prompt is sent on stdin; the working directory is the package folder.
-# Structured output: json_schema_argv is appended with {schema} = the task's output JSON Schema, and
-# output = "claude-json" reads Claude's --output-format json envelope. Leave both out for plain-text CLIs.
-[llm.profiles.claude]
-argv = ["claude", "-p", "--output-format", "json", "--model", "{model}", "--effort", "{effort}"]
-read_files_argv = ["--allowedTools", "Read"]   # appended when the LLM must read package files (reconcile)
-json_schema_argv = ["--json-schema", "{schema}"]
-output = "claude-json"
-model = "claude-opus-5-5"
-effort = "high"
-timeout_s = 1800
-
-# OpenCode (https://opencode.ai), with the models you have there. The prompt goes to stdin; output =
-# "opencode-json" reads its `run --format json` event stream. Its models depend on your providers: set one
-# and its variant (effort) here; a run can also pick a model in the "Generate with LLM" dialog.
-[llm.profiles.opencode]
-argv = ["opencode", "run", "--format", "json", "-m", "{model}", "--variant", "{effort}"]
-output = "opencode-json"
-model = ""
-effort = ""
-timeout_s = 1800
-
-# Antigravity's CLI (agy), signed in with "agy login". It reads the prompt only as a stream-json message (the app
-# wraps it); output = "agy-stream-json" reads its events. The settings deny commands, writes, MCP servers (plugins)
-# and opening URLs. Its model names include the effort (gemini-4-neon-low, ...).
-[llm.profiles.antigravity]
-argv = ["agy", "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands", "--model", "{model}", "--effort", "{effort}", "--settings", '{"permissions":{"deny":["mcp(*)","read_url(*)","execute_url(*)","command(*)","write_file(*)"]}}']
-json_schema_argv = ["--json-schema", "{schema}"]
-output = "agy-stream-json"
-model = "gemini-4-neon-high"
-effort = "high"
-timeout_s = 1800
-
-# Coding agents for code generation (jobs). {tools} becomes the comma-separated list of tools, plus exec_tools
-# when the caller allows running the analysis (allow_exec).
-[agent]
-default_profile = "claude"
-
-[agent.profiles.claude]
-argv = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits",
-        "--model", "{model}", "--effort", "{effort}", "--allowedTools", "{tools}"]
-# Added when the analysis must not run: --allowedTools only pre-approves tools (Claude Code still runs read-only
-# commands such as ls), so Bash is denied outright.
-no_exec_argv = ["--disallowedTools", "Bash"]
-tools = ["Read", "Write", "Edit", "Glob", "Grep"]
-exec_tools = ["Bash(Rscript:*)", "Bash(R:*)", "Bash(python:*)", "Bash(python3:*)", "Bash(snakemake:*)", "Bash(pip:*)", "Bash(ls:*)"]
-model = "claude-opus-5-5"
-effort = "high"
-timeout_s = 7200
-events = "claude-stream-json"
-
-# OpenCode as a coding agent. --auto approves its tool calls; when the analysis must not run, no_exec_env denies
-# every tool except reading and editing (--auto approves only what is not denied). Set one of your models and its variant (effort).
-[agent.profiles.opencode]
-argv = ["opencode", "run", "--format", "json", "-m", "{model}", "--variant", "{effort}", "--auto"]
-no_exec_env = { OPENCODE_PERMISSION = '{"*":"deny","read":"allow","edit":"allow","glob":"allow","grep":"allow","list":"allow","todowrite":"allow"}' }
-tools = []
-exec_tools = []
-events = "opencode-json"
-
-# Codex CLI as a coding agent (workspace-write sandbox). When the analysis must not run, its shell and sub-agents are
-# removed and it reads through ReproCrowd's read-only file server ({python} = the backend's Python).
-[agent.profiles.codex]
-argv = ["codex", "exec", "--json", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--disable", "apps",
-        "--disable", "plugins", "-m", "{model}", "-c", "model_reasoning_effort={effort}", "-s", "workspace-write"]
-no_exec_argv = ["--disable", "shell_tool", "--disable", "unified_exec", "--disable", "multi_agent", "-c", "mcp_servers.rc_files.command='{python}'", "-c", 'mcp_servers.rc_files.args=["-I", "-m", "reprocrowd.mcp_files"]', "-c", 'mcp_servers.rc_files.default_tools_approval_mode="approve"']
-tools = []
-exec_tools = []
-model = "gpt-6.2-sol"
-effort = "high"
-events = "codex-json"
-
-# Antigravity (agy) as a coding agent: every tool call is approved except MCP servers (plugins) and opening URLs.
-# When the analysis must not run, no_exec_argv adds command(*) to the denied tools (deny rules win over
-# --dangerously-skip-permissions; a later --settings wins or merges, so the superset applies either way).
-[agent.profiles.antigravity]
-argv = ["agy", "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands", "--model", "{model}", "--effort", "{effort}", "--dangerously-skip-permissions", "--settings", '{"permissions":{"deny":["mcp(*)","read_url(*)","execute_url(*)"]}}']
-no_exec_argv = ["--settings", '{"permissions":{"deny":["mcp(*)","read_url(*)","execute_url(*)","command(*)"]}}']
-tools = []
-exec_tools = []
-model = "gemini-4-neon-high"
-effort = "high"
-timeout_s = 7200
-events = "agy-stream-json"

@@ -35,6 +35,7 @@ This project is in **alpha**. Fix awkward names, schemas, stored IDs, API shapes
 | Path | Committed? | How to update |
 | --- | --- | --- |
 | `backend/schemas/*.schema.json` | **Yes** — never hand-edit | Run `uv run --project backend reprocrowd-schemas export backend` (or `npm run schemas` in `desktop/`) and verify with `uv run --project backend reprocrowd-schemas check backend` |
+| `backend/schemas/config-profiles.json` | **Yes** — never hand-edit | Written by the same `export` from the profile models in `config.py`; the desktop app is built with it and with `backend/src/reprocrowd/default-config.toml` (edit that one by hand) |
 | `backend/schemas/frozen/<name>/<version>.schema.json` | **Yes** — written once by `export` for each new version, never edited or removed (CI checks) | Change a stored file's shape → bump its `schema_version` (prompt formats: their version in `SCHEMAS`) and run `export`; `check` fails on a shape change without a bump |
 | `backend/docs/schemas.md`, `backend/docs/openapi.json` | **No** (gitignored) | Generate the Markdown reference and OpenAPI snapshot locally with `uv run --project backend reprocrowd-schemas docs backend` |
 | `desktop/build/`, `desktop/dist/`, `test-output/` (also under `desktop/`) | **No** (gitignored) — never commit | Rebuilt locally via `npm run build`, `npm run bundle-backend`, `npm run dist`, or test runs |

@@ -1,6 +1,7 @@
 // Pure validation/serialization for the trusted local profile editor. No IPC or process access here.
 import { isDeepStrictEqual } from "node:util";
 import { parse, stringify, type TomlTable } from "smol-toml";
+import { profileDefaults, profileFields, type FieldSchema } from "./defaults";
 
 export type ProfileKind = "llm" | "agent";
 export type Profile = {
@@ -9,27 +10,27 @@ export type Profile = {
   read_files_argv?: string[]; json_schema_argv?: string[];
   no_exec_argv?: string[]; no_exec_env?: Record<string, string>; env_pass?: string[];
 };
+/** Whether a value is what the backend accepts for this field; the backend itself decides when it starts with the profile. */
+const fits = (v: unknown, field: FieldSchema): boolean => field.enum ? field.enum.includes(v as string)
+  : field.type === "array" ? strings(v) && v.length >= (field.minItems ?? 0)
+  : field.type === "object" ? typeof v === "object" && v !== null && !Array.isArray(v) && Object.values(v).every((x) => typeof x === "string")
+  : field.type === "integer" ? Number.isInteger(v) && (v as number) > (field.exclusiveMinimum ?? -Infinity)
+  : field.type === "string" && typeof v === "string";
+const EXPECTED: Record<string, string> = { array: "a list of text arguments", object: "NAME=value lines", integer: "a whole number above 0", string: "text" };
 const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
 
 export function replaceProfile(text: string, kind: ProfileKind, name: string, profile: Profile): string {
   if (!["llm", "agent"].includes(kind) || !/^[\w-]+$/.test(name)) throw new Error("Choose a profile name using letters, numbers, underscores or hyphens.");
   if (!strings(profile.argv) || !profile.argv.length || !profile.argv[0].trim()) throw new Error("A command and an argument list are required.");
-  if (typeof profile.model !== "string" || typeof profile.effort !== "string" || !Number.isFinite(profile.timeout_s) || profile.timeout_s <= 0) throw new Error("Model/effort must be text and timeout must be positive.");
-  const allowed = new Set(["argv", "model", "effort", "timeout_s", "env_pass", ...(kind === "llm" ? ["output", "read_files_argv", "json_schema_argv"] : ["events", "tools", "exec_tools", "no_exec_argv", "no_exec_env"])]);
-  if (Object.keys(profile).some((key) => !allowed.has(key))) throw new Error("Unrecognized profile field.");
-  const protocols = kind === "llm" ? ["text", "claude-json", "opencode-json", "codex-json", "agy-stream-json"] : ["text", "claude-stream-json", "opencode-json", "codex-json", "agy-stream-json"];
-  if (!protocols.includes(kind === "llm" ? profile.output ?? "" : profile.events ?? "")) throw new Error("Choose a supported output protocol.");
-  for (const key of ["tools", "exec_tools", "read_files_argv", "json_schema_argv", "no_exec_argv", "env_pass"] as const) {
-    if (profile[key] !== undefined && !strings(profile[key])) throw new Error(`${key} must be a list of text arguments.`);
+  const fields = profileFields(kind);
+  for (const [key, value] of Object.entries(profile)) {
+    if (!Object.hasOwn(fields, key)) throw new Error("Unrecognized profile field.");
+    if (!fits(value, fields[key])) throw new Error(fields[key].enum ? "Choose a supported output protocol." : `${key} must be ${EXPECTED[fields[key].type ?? ""] ?? "valid"}.`);
   }
   for (const n of profile.env_pass ?? []) if (!/^[A-Za-z_][A-Za-z0-9_]*\*?$/.test(n)) throw new Error(`“${n}” isn't an environment variable name (or a PREFIX_* group).`);
-  if (profile.no_exec_env !== undefined) {
-    const env = profile.no_exec_env;
-    if (typeof env !== "object" || env === null || Array.isArray(env)) throw new Error("The no-analysis environment must be NAME=value lines.");
-    for (const [k, v] of Object.entries(env)) {
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) || typeof v !== "string") throw new Error(`Invalid environment variable ${k}.`);
-      if (/KEY|TOKEN|SECRET|PASSW|AUTH|CREDENTIAL|COOKIE|SESSION/i.test(k)) throw new Error(`${k} looks like a credential; keep credentials in the CLI's own login, not in a profile.`);
-    }
+  for (const k of Object.keys(profile.no_exec_env ?? {})) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) throw new Error(`Invalid environment variable ${k}.`);
+    if (/KEY|TOKEN|SECRET|PASSW|AUTH|CREDENTIAL|COOKIE|SESSION/i.test(k)) throw new Error(`${k} looks like a credential; keep credentials in the CLI's own login, not in a profile.`);
   }
   const data = parse(text) as Record<string, any>;
   data[kind] ??= {};
@@ -162,11 +163,8 @@ const cliOf = (argv: string[]) => (argv[0] ?? "").split(/[\\/]/).pop()!.replace(
 
 export function configuredProfiles(text: string): Record<ProfileKind, Record<string, Profile>> {
   const data = parse(text) as Record<string, any>;
-  const defaults = (kind: ProfileKind) => ({ model: "", effort: "", timeout_s: kind === "agent" ? 7200 : 1800,
-    ...(kind === "agent" ? { events: "claude-stream-json", tools: ["Read", "Write", "Edit", "Glob", "Grep"], exec_tools: ["Bash(Rscript:*)", "Bash(R:*)", "Bash(python:*)", "Bash(python3:*)", "Bash(snakemake:*)", "Bash(pip:*)", "Bash(ls:*)"], no_exec_argv: [], no_exec_env: {} }
-      : { output: "text", read_files_argv: [], json_schema_argv: [] }) });
   const group = (kind: ProfileKind): Record<string, Profile> => Object.fromEntries(
-    Object.entries(data[kind]?.profiles ?? {}).map(([name, profile]) => [name, { ...defaults(kind), ...(profile as Profile) }])
+    Object.entries(data[kind]?.profiles ?? {}).map(([name, profile]) => [name, { ...profileDefaults(kind), ...(profile as Profile) }])
   );
   return { llm: group("llm"), agent: group("agent") };
 }

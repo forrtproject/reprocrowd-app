@@ -1,6 +1,7 @@
 """Export package schemas and generate backend documentation on demand.
 
-    reprocrowd-schemas export [BACKEND_ROOT]     write schemas/*.schema.json, and a frozen copy for each new version
+    reprocrowd-schemas export [BACKEND_ROOT]     write schemas/*.schema.json, and a frozen copy for each new version;
+                                                 and schemas/config-profiles.json, the profiles of the configuration
     reprocrowd-schemas check  [BACKEND_ROOT]     exit 1 if the JSON Schemas are out of date or changed without a version bump
     reprocrowd-schemas docs   [BACKEND_ROOT]     write docs/schemas.md and docs/openapi.json
 
@@ -17,6 +18,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from ..config import AgentProfile, LlmProfile
 from . import SCHEMAS, json_schema, json_schema_text
 
 
@@ -93,8 +95,16 @@ def schemas_markdown() -> str:
     return "\n".join(out).rstrip() + "\n"
 
 
+def profiles_schema() -> str:
+    """What a profile in the configuration may hold ([llm.profiles.*], [agent.profiles.*]), with its defaults. The desktop app's
+    profile form is built with it, as it must work while no backend runs. No package file: nothing to freeze or version."""
+    return json.dumps({kind: model.model_json_schema() for kind, model in (("llm", LlmProfile), ("agent", AgentProfile))},
+                      indent=2, ensure_ascii=False) + "\n"
+
+
 def schema_outputs(root: Path) -> dict[Path, str]:
-    return {root / "schemas" / f"{name}.schema.json": json_schema_text(name) for name in SCHEMAS}
+    return {root / "schemas" / f"{name}.schema.json": json_schema_text(name) for name in SCHEMAS} | {
+        root / "schemas" / "config-profiles.json": profiles_schema()}
 
 
 FROZEN = Path("schemas") / "frozen"

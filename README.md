@@ -221,6 +221,8 @@ src/main/       Electron main process
   backend.ts      launches bundled or dev backend on a free port; manages backend.toml
   service.ts      backend HTTP client (RFC 9457 problem+json errors)
   api.ts          UI IPC handlers: library, settings, package actions, Zenodo, GitHub pilots
+  defaults.ts     the starting configuration and profile fields, built in from backend/
+  compat.ts       the backend API version this app needs
   settings.ts     settings.json and keyring-encrypted Zenodo tokens (safeStorage)
   profiles.ts     TOML profile and sandbox/install-scope edits with backup and rollback
   models.ts       detected CLI model discovery and login checks

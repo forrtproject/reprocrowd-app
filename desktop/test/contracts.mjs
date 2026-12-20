@@ -4,7 +4,7 @@ import { build } from 'esbuild';
 import { parse } from 'smol-toml';
 
 async function load(file) {
-  const bundled = await build({ entryPoints: [file], bundle: true, write: false, format: 'esm', platform: 'node' });
+  const bundled = await build({ entryPoints: [file], bundle: true, write: false, loader: { '.toml': 'text' }, format: 'esm', platform: 'node' });
   return import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`);
 }
 globalThis.window = { reprocrowd: {} };
@@ -144,15 +144,12 @@ assert.deepEqual(after.openalex, before.openalex);
 assert.deepEqual(after.agent, before.agent);
 assert.deepEqual(after.llm.profiles.other, before.llm.profiles.other);
 assert.equal(after.llm.default_profile, 'other');
-assert.deepEqual({ ...configuredProfiles(text).llm.fixture }, { read_files_argv: [], json_schema_argv: [], ...profile });
+assert.deepEqual({ ...configuredProfiles(text).llm.fixture }, { read_files_argv: [], json_schema_argv: [], env_pass: [], ...profile });
 assert.equal(configuredProfiles(original).agent.existing.timeout_s, 7200);
 assert.equal(configuredProfiles(original).llm.other.model, "");
 const codexProfile = { argv: ['codex', 'exec', '--json', '-'], model: '', effort: '', timeout_s: 10, events: 'codex-json', tools: [], exec_tools: [] };
 assert.equal(parse(replaceProfile(original, 'agent', 'codex', codexProfile)).agent.profiles.codex.events, 'codex-json');
-// backend.ts imports Electron, so its default configuration is read from the source text.
-const DEFAULT_USER_CONFIG = (await import('node:fs')).readFileSync('src/main/backend.ts', 'utf8').match(/DEFAULT_USER_CONFIG = `([^`]*)`/)[1];
-const backendExample = (await import('node:fs')).readFileSync('../backend/config.example.toml', 'utf8');
-assert.deepEqual(parse(DEFAULT_USER_CONFIG).run, parse(backendExample).run);
+const { DEFAULT_USER_CONFIG, profilePresets, shippedProfile } = await load('src/main/defaults.ts');
 assert.equal(parse(DEFAULT_USER_CONFIG).run.enforce_sandbox, true);
 assert.equal(parse(DEFAULT_USER_CONFIG).run.dependency_install_scope, 'isolated');
 {
@@ -294,15 +291,30 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
   assert.equal(parse(setDefaultProfile(DEFAULT_USER_CONFIG, 'agent', 'codex')).agent.default_profile, 'codex');
   assert(setDefaultProfile(DEFAULT_USER_CONFIG, 'agent', 'codex').includes('# Code generation: the profile picked'));
 }
-const presets = await load('src/renderer/profiles.ts'); // the Settings presets agree with the shipped defaults
-assert.deepEqual([...shipped.codex.no_exec_argv], presets.CODEX_NO_EXEC);
-assert.equal(shipped.opencode.no_exec_env.OPENCODE_PERMISSION, presets.OPENCODE_NO_EXEC);
-{ // the Antigravity preset is the shipped profile, for both operations
-  const both = configuredProfiles(DEFAULT_USER_CONFIG);
-  assert.deepEqual([...both.agent.antigravity.argv], [...presets.AGY_ARGV, '--dangerously-skip-permissions', '--settings', presets.AGY_SETTINGS.agent]);
-  assert.deepEqual([...both.agent.antigravity.no_exec_argv], ['--settings', presets.AGY_SETTINGS.noExec]);
-  assert.deepEqual([...both.llm.antigravity.argv], [...presets.AGY_ARGV, '--settings', presets.AGY_SETTINGS.llm]);
-  assert.equal(execRestriction({ ...both.agent.antigravity, no_exec_env: {} }), 'cli_settings');
+{ // the form's presets are the shipped profiles, and an empty one for another CLI
+  const { presetProfile } = await load('src/renderer/profiles.ts');
+  const presets = profilePresets(), shippedNow = configuredProfiles(DEFAULT_USER_CONFIG);
+  for (const kind of ['llm', 'agent']) {
+    for (const [type, name] of [['claude', 'claude-opus'], ['codex', 'codex'], ['opencode', 'opencode'], ['agy', 'antigravity']]) {
+      assert.deepEqual(presetProfile(presets[kind], kind, type), shippedNow[kind][name]);
+    }
+    const other = presetProfile(presets[kind], kind, 'text');
+    assert.equal(other[kind === 'llm' ? 'output' : 'events'], 'text');
+    assert.equal(execRestriction(other), 'unsupported');
+    assert.doesNotThrow(() => replaceProfile(original, kind, 'mine', { ...other, model: 'm', effort: 'e' }));
+    assert(presets[kind].protocols.includes('codex-json') && presets[kind].protocols.length === 5);
+    shippedProfile(kind, 'codex').argv.push('changed'); // a new object each time
+    assert(!shippedProfile(kind, 'codex').argv.includes('changed'));
+  }
+  assert.deepEqual([presets.agent.empty.timeout_s, presets.llm.empty.timeout_s], [7200, 1800]);
+}
+{ // a backend with another API is refused with a reason
+  const { BACKEND_API, apiMismatch } = await load('src/main/compat.ts');
+  const backend = (await import('node:fs')).readFileSync('../backend/src/reprocrowd/__init__.py', 'utf8');
+  assert.equal(BACKEND_API, Number(backend.match(/^API_VERSION = (\d+)$/m)[1]), 'raise BACKEND_API with API_VERSION');
+  assert.equal(apiMismatch({ version: '0.2.0', api_version: BACKEND_API }, true), null);
+  assert.match(apiMismatch({ version: '9.0.0', api_version: 99 }, true), /version 9\.0\.0\) has API version 99; this app needs \d+\. .*start command/);
+  assert.match(apiMismatch({ version: '0.1.0' }, false), /doesn't state its API version.*Reinstall the app/);
 }
 assert.equal(execRestriction({ argv: ['opencode', 'run'], model: '', effort: '', timeout_s: 1, tools: [], exec_tools: [], no_exec_argv: [], no_exec_env: {} }), 'unsupported');
 const noExec = { ...codexProfile, no_exec_argv: ['--disable', 'shell_tool'], no_exec_env: { OPENCODE_PERMISSION: '{}' } };
