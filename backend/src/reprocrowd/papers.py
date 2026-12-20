@@ -288,11 +288,12 @@ def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, s
         except ApiError as e:
             if e.code != "descriptive_inputs_missing":
                 raise
-            scripts = "script" in e.message
-            action = "Add or select readable author scripts." if scripts else "Add readable paper text or parse the article."
-            # Keep any omitted filenames and reasons without repeating the missing-input instruction.
-            omitted = e.message.partition(" (")[2] if scripts else ""
-            return CheckResult(status="blocked", needs_scripts=scripts, detail=action + (f" ({omitted}" if omitted else ""))
+            # Extraction names such as "manuscript" can also contain "script".
+            prefix = "no readable author scripts found among used inputs"
+            if e.message.startswith(prefix):
+                return CheckResult(status="blocked", needs_scripts=True,
+                                   detail="Add or select readable author scripts." + e.message.removeprefix(prefix))
+            return CheckResult(status="blocked", detail="Add readable paper text or parse the article.")
         return CheckResult(status="ready", detail="Review the sources and choose a model to start.",
                            coverage=None if c.complete else f"Partial coverage with default limits. Scripts omitted: {len(c.omitted)}.")
 

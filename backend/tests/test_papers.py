@@ -477,6 +477,26 @@ def test_paper_check_selection_and_independent_freshness(client, tmp_path, rc):
     assert not (root / "recreation/attempts.json").exists()
 
 
+def test_unreadable_manuscript_needs_paper_text_not_scripts(client, tmp_path):
+    from reprocrowd import Workspace
+
+    ws = Workspace()
+    root = tmp_path / "study"
+    ws.create_paper(root, checks=["descriptive"])
+    manuscript = tmp_path / "manuscript.jats.xml"
+    manuscript.write_bytes((FIXTURES / "scenario.jats.xml").read_bytes())
+    extraction = ws.add_paper_fulltext(root, manuscript)["original_code"]
+    assert ws.paper(root).checks["descriptive"].needs_scripts
+    script = tmp_path / "analysis.py"
+    script.write_text("print(42)\n")
+    ws.add_paper_input(root, script)
+    assert ws.paper(root).checks["descriptive"].status == "ready"
+    (root / "original_code" / extraction.path).write_text("invalid JSON")
+    check = ws.paper(root).checks["descriptive"]
+    assert check.status == "blocked" and not check.needs_scripts
+    assert "Add readable paper text" in check.detail
+
+
 def test_python_paper_routing_and_legacy_links(client, tmp_path):
     from reprocrowd import Workspace
 
