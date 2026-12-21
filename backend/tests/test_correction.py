@@ -198,6 +198,17 @@ def test_a_reported_error_is_never_excused(tmp_path, note, issues):
     assert correction.problems(pkg, {"T001": "number"}, {}) == issues
 
 
+def test_a_reported_error_counts_next_to_a_table_in_another_layout(tmp_path):
+    pkg = Package("test", tmp_path)
+    pkg.path("outputs").mkdir()
+    row = {"id": "T001", "table": [["A", 1.5, 0.2]], "note": "A02 failed; data not available for the SD"}
+    pkg.path("outputs/results.json").write_text(json.dumps({"results": [row]}))
+    issues = correction.problems(pkg, {"T001": "table"}, {"T001": [["Group", "M", "SD"], ["A", None, None]]})
+    assert issues == {"table": ["T001"], "step": ["T001"]}
+    from reprocrowd import run
+    assert run.no_value([issues]) == ["T001"]
+
+
 @pytest.mark.parametrize("cell,invalid", [
     ("<0.08", True), ("≥ 8", True), ("≈9", True), ("~1.23", True), ("(≤0.07)", True),
     ("3.2 (<0.7)", True), ("3.2 (0.7)", False), ("= 8", False), ("Group <20", False),

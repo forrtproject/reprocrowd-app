@@ -109,8 +109,10 @@ def problems(pkg: Package, kinds: dict[str, str], layouts: dict[str, list[list[s
         note = (row.note or "").strip()
         problem = _problem(pkg, kinds[row.id], row, layouts.get(row.id, []))
         reported = bool(_STEP_ERROR.search(note) or _exceptions(note))  # an error is never excused, whatever else the note says
-        if reported or problem and not _UNAVAILABLE.search(note):
-            issues.setdefault(problem or "step", []).append(row.id)
+        if problem and (reported or not _UNAVAILABLE.search(note)):
+            issues.setdefault(problem, []).append(row.id)
+        if reported:  # also next to another problem, e.g. a table in another layout, which alone is only coverage
+            issues.setdefault("step", []).append(row.id)
             for error in sorted(_exceptions(note)):
                 issues.setdefault(error, []).append(row.id)
     if remaining:
