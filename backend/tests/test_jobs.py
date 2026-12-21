@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta
 import json
 import subprocess
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -257,7 +258,7 @@ def test_poll_overlapping_the_end_of_a_job_keeps_its_outcome(tmp_path, monkeypat
         return job
 
     monkeypatch.setattr(jobs, "_read", read_then_job_ends)
-    jobs.start(pkg, jid=jid, type="run", argv=["/bin/sh", "-c", "exit 0"], stdin="", timeout_s=30, events_format="text",
+    jobs.start(pkg, jid=jid, type="run", argv=[sys.executable, "-c", "raise SystemExit(0)"], stdin="", timeout_s=30, events_format="text",
                profile=None, request={}, finish=lambda job: None)
     polled = jobs.load(pkg, jid)
     monkeypatch.undo()

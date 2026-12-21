@@ -108,14 +108,17 @@ def test_compare_rules():
 
 
 def test_jobs_do_not_inherit_the_service_virtualenv(monkeypatch):
+    import os
     import sys
 
     from reprocrowd.jobs import job_env
 
-    monkeypatch.setenv("PATH", f"{sys.prefix}/bin:/usr/local/bin:/usr/bin")
+    venv_bin = Path(sys.prefix) / ("Scripts" if os.name == "nt" else "bin")
+    rest = os.pathsep.join(["/usr/local/bin", "/usr/bin"])
+    monkeypatch.setenv("PATH", f"{venv_bin}{os.pathsep}{rest}")
     monkeypatch.setenv("VIRTUAL_ENV", sys.prefix)
     env = job_env({"X": "1"})
-    assert env["PATH"] == "/usr/local/bin:/usr/bin" and "VIRTUAL_ENV" not in env and env["X"] == "1"
+    assert env["PATH"] == rest and "VIRTUAL_ENV" not in env and env["X"] == "1"
 
 
 def test_child_environments_are_allowlisted():

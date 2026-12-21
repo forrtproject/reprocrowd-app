@@ -2,6 +2,7 @@
 import json
 import os
 import subprocess
+import sys
 import zipfile
 
 import pytest
@@ -287,7 +288,7 @@ def test_nothing_missing(client, install, pkg_a):
 
 
 def test_cancelling_an_install(client, pkg_a, monkeypatch):
-    monkeypatch.setattr("reprocrowd.run.find_program", lambda name: ["/bin/sh", "-c", "echo started; sleep 60"])
+    monkeypatch.setattr("reprocrowd.run.find_program", lambda name: [sys.executable, "-c", "import time; print('started', flush=True); time.sleep(60)"])
     url = f"/v1/packages/{pkg_a.id}/jobs"
     jid = client.post(url, json={"type": "install_deps", "r": ["car"]}).json()["id"]
     import time
@@ -332,7 +333,7 @@ def r_library(pkg, tmp_path, name="rcdemo", version="1.2", github=None):
     (src / "NAMESPACE").write_text("export(answer)\n")
     (src / "R/a.R").write_text("answer <- function() 42\n")
     lib = deps.make_isolated_lib(pkg, "r")
-    r = subprocess.run([find_program("Rscript")[0], "--vanilla", "-e", f'install.packages("{src}", lib = "{lib}", repos = NULL, type = "source")'],
+    r = subprocess.run([find_program("Rscript")[0], "--vanilla", "-e", f'install.packages("{src.as_posix()}", lib = "{lib.as_posix()}", repos = NULL, type = "source")'],
                        capture_output=True, text=True, timeout=110, cwd=tmp_path)
     assert (lib / name / "DESCRIPTION").is_file(), r.stdout + r.stderr
     return lib

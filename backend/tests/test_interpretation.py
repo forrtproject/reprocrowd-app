@@ -328,17 +328,18 @@ def test_track_a_privacy_excludes_repairs_source_and_sanitizes_paths(confined, p
     assert "PARTICIPANT_ROW_7" not in pv["prompt"] and "ECHOED_AUTHOR_DATA" not in pv["prompt"]
 
     # Custom fake LLM echoing pkg_a.root inside an evidence quote: must be sanitized out in stored JSON.
-    script = (
-        "import json, sys; sys.stdin.read(); "
-        "print(json.dumps({"
-        "'overall_assessment': 'conclusions_supported_with_caveats', "
-        "'executive_summary': 'Approved bugfix reproduced the target.', "
-        "'claim_assessments': [{'title': 'Patched claim', 'target_ids': ['T001'], 'reproducibility': 'reproduced_with_caveat', "
-        "'category': 'specification_or_implementation_difference', 'impact': 'qualifying', 'affects_headline_conclusion': False, "
-        "'explanation': 'Depends on approved patch P01.', 'paper_refs': [], "
-        f"'evidence': [{{'source': 'reproduction_notes', 'locator': '{pkg_a.root}/REPRODUCTION-NOTES.txt', 'quote': 'Found in {pkg_a.root}/inputs/a.py'}}]}}], "
-        "'false_assurance_flags': [], 'paper_error_candidates': [], 'scope_and_limitations': []}))"
-    )
+    payload = {
+        "overall_assessment": "conclusions_supported_with_caveats",
+        "executive_summary": "Approved bugfix reproduced the target.",
+        "claim_assessments": [{
+            "title": "Patched claim", "target_ids": ["T001"], "reproducibility": "reproduced_with_caveat",
+            "category": "specification_or_implementation_difference", "impact": "qualifying", "affects_headline_conclusion": False,
+            "explanation": "Depends on approved patch P01.", "paper_refs": [],
+            "evidence": [{"source": "reproduction_notes", "locator": f"{pkg_a.root}/REPRODUCTION-NOTES.txt", "quote": f"Found in {pkg_a.root}/inputs/a.py"}],
+        }],
+        "false_assurance_flags": [], "paper_error_candidates": [], "scope_and_limitations": [],
+    }
+    script = f"import sys; sys.stdin.read(); print({json.dumps(payload)!r})"
     monkeypatch.setitem(settings().llm_profiles, "path-leak", LlmProfile(argv=[sys.executable, "-c", script, "--model", "{model}", "--effort", "{effort}"], model="m-1", effort="low", timeout_s=30, output="text"))
     r = confined.put(url + "/interpretation", json={"profile": "path-leak"})
     assert r.status_code == 201, r.text
@@ -791,9 +792,10 @@ def test_report_links_the_prompt_saved_with_its_own_assessment(client, pkg, monk
     html = (root / "report.html").read_text(encoding="utf-8")
     assert link(html) is None and "is no longer in llm-calls/" in html
 
-    # Regenerating saves a new prompt and links it again, also when it holds carriage returns (text mode translates them on disk).
+    # Regenerating saves a new prompt and links it again, also when it holds carriage returns (written without newline translation).
     third = client.put(p + "/interpretation", json={"instructions": "line one\r\nline two\rthree"}).json()["interpretation"]
     assert link((root / "report.html").read_text(encoding="utf-8")) == f"llm-calls/{third['provenance']['llm_call_id']}/prompt.txt"
+    assert b"line one\r\nline two\rthree" in (root / f"llm-calls/{third['provenance']['llm_call_id']}/prompt.txt").read_bytes()
     assert client.get(p + "/interpretation/prompt").json()["instructions"] == "line one\r\nline two\rthree"
     fourth = client.put(p + "/interpretation", json={}).json()["interpretation"]
     assert link((root / "report.html").read_text(encoding="utf-8")) == f"llm-calls/{fourth['provenance']['llm_call_id']}/prompt.txt"

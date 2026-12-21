@@ -192,12 +192,13 @@ def test_symlinks_never_reach_the_archive(client, pkg, tmp_path):
 
     # nor a FIFO, which would hang the integrity check
     (root / "outputs" / "log.txt").unlink()
-    os.mkfifo(root / "outputs" / "log.txt")
-    report = client.get(P + "/validation").json()
-    assert any("not a regular file" in e["message"] for e in report["errors"]), report
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(root / "outputs" / "log.txt")
+        report = client.get(P + "/validation").json()
+        assert any("not a regular file" in e["message"] for e in report["errors"]), report
+        (root / "outputs" / "log.txt").unlink()
 
     # the same for the JSON Schema a resource names
-    (root / "outputs" / "log.txt").unlink()
     with Registry().get(pkg).edit() as m:
         m.resources = [r for r in m.resources if r.name != "out-log"]
         schema_of = next(r for r in m.resources if r.jsonSchema)
@@ -207,9 +208,10 @@ def test_symlinks_never_reach_the_archive(client, pkg, tmp_path):
     report = client.get(P + "/validation").json()
     assert any(e["resource"] == name and "outputs/schema.json is a symbolic link" in e["message"] for e in report["errors"]), report
     (root / "outputs" / "schema.json").unlink()
-    os.mkfifo(root / "outputs" / "schema.json")
-    report = client.get(P + "/validation").json()
-    assert any(e["resource"] == name and "outputs/schema.json is not a regular file" in e["message"] for e in report["errors"]), report
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(root / "outputs" / "schema.json")
+        report = client.get(P + "/validation").json()
+        assert any(e["resource"] == name and "outputs/schema.json is not a regular file" in e["message"] for e in report["errors"]), report
 
 
 def test_report_text_helpers():

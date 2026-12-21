@@ -68,12 +68,11 @@ def test_code_context_and_noexec(client, pkg, tmp_path):
     assert "Do not run the analysis" in preview["prompt"]
     assert preview["exec_restriction"] == "tool_allowlist" and preview["available"]
     response = client.post(p + "/jobs", json=body)
-    if sandbox.probe_sandbox().available:
-        job = wait(client, pkg, response.json()["id"])
-        assert job["request"]["code_files_on_disk"] == ["inputs/authors.py"]
-        assert job["request"]["code_context"] == sandbox.probe_sandbox().backend
-    else:
-        problem(response, 409, "isolation_unavailable")
+    assert response.status_code == 202, response.text
+    job = wait(client, pkg, response.json()["id"])
+    assert job["request"]["code_files_on_disk"] == ["inputs/authors.py"]
+    cap = sandbox.probe_sandbox()
+    assert job["request"]["code_context"] == (cap.backend if cap.available else "staged")
     settings().agent_profiles["unrestricted"] = AgentProfile(argv=["missing-agent", "--auto", "-m", "{model}", "--variant", "{effort}"], model="m-1", effort="low", events="opencode-json")
     body["profile"] = "unrestricted"
     count = len(client.get(p + "/jobs").json())
@@ -94,7 +93,10 @@ def test_recorded_comparison_and_archived_evidence(client, pkg):
     job = run(client, pkg)
     assert job["status"] == "succeeded"
     ev = client.get(p + "/evidence").json()
-    assert ev["stale"] == [] and "Rplots.pdf" in ev["added_since_run"] and ev["results_match_run"]
+    if job["request"]["code_context"] == "staged":
+        assert ev["stale"] == [] and ev["added_since_run"] == [] and not (root / "Rplots.pdf").exists() and ev["results_match_run"]
+    else:
+        assert ev["stale"] == [] and "Rplots.pdf" in ev["added_since_run"] and ev["results_match_run"]
     assert ev["targets"][0]["step_evidence"] == "declared_matches_plan"
     result = client.put(p + "/report", json={"threshold": 10})
     assert result.status_code == 201, result.text
@@ -392,14 +394,19 @@ def test_run_records_drop_tool_outputs():
 
 def test_no_exec_env_reaches_the_agent(client, pkg, monkeypatch):
     import sys
-    script = "import os, pathlib, sys; sys.stdin.read(); pathlib.Path('env-probe.txt').write_text(os.environ.get('RC_NO_EXEC', 'missing') + ' ' + ' '.join(sys.argv[1:])); pathlib.Path('pwd.txt').write_text(os.environ['PWD'])"
+    script = "import os, pathlib, sys; sys.stdin.read(); pathlib.Path('env-probe.txt').write_text(os.environ.get('RC_NO_EXEC', 'missing') + ' ' + ' '.join(sys.argv[1:])); pathlib.Path('pwd.txt').write_text(os.environ['PWD'] + '\\n' + os.getcwd())"
     monkeypatch.setitem(settings().agent_profiles, "probe", AgentProfile(argv=[sys.executable, "-c", script, "--model={model}", "--effort={effort}"], model="m-1", effort="low", events="text", tools=[], exec_tools=[],
                                                                           no_exec_argv=["--no-shell"], no_exec_env={"RC_NO_EXEC": "1"}))
     root = ready_package(client, pkg)
     job = wait(client, pkg, client.post(f"/v1/packages/{pkg}/jobs", json={"type": "codegen", "profile": "probe", "allow_exec": False}).json()["id"])
     assert job["status"] == "succeeded" and job["request"]["env"] == {"RC_NO_EXEC": "1"} and job["request"]["exec_restriction"] == "cli_settings"
     assert (root / "env-probe.txt").read_text() == "1 --model=m-1 --effort=low --no-shell"
-    assert Path((root / "pwd.txt").read_text()).resolve() == root.resolve()  # OpenCode resolves relative paths from $PWD
+    pwd, cwd = (Path(line).resolve() for line in (root / "pwd.txt").read_text().splitlines())
+    assert pwd == cwd  # OpenCode resolves relative paths from $PWD
+    if job["request"]["code_context"] == "staged":
+        assert cwd != root.resolve() and cwd.name.startswith("reprocrowd-stage-")
+    else:
+        assert cwd == root.resolve()
     job = wait(client, pkg, client.post(f"/v1/packages/{pkg}/jobs", json={"type": "codegen", "profile": "probe", "allow_exec": True}).json()["id"])
     assert (root / "env-probe.txt").read_text() == "missing --model=m-1 --effort=low" and job["request"]["exec_restriction"] == "none"  # nothing restricted this run
 

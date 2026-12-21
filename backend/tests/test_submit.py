@@ -135,7 +135,7 @@ def test_submit_with_database_token(client, pkg):
 def test_file_download(client, pkg):
     P = f"/v1/packages/{pkg}"
     root = package_with_targets(client, pkg)
-    (root / "analysis.py").write_text(SCRIPT)
+    (root / "analysis.py").write_text(SCRIPT, encoding="utf-8", newline="\n")
     r = client.get(P + "/files/analysis.py")
     assert r.status_code == 200 and r.text == SCRIPT and r.headers["content-type"].startswith("text/plain")
     assert client.get(P + "/files/targets.json").json()["kind"] == "targets"

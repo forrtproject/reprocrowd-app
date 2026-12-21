@@ -1,6 +1,7 @@
 """The automated workflow (POST/GET/DELETE …/automation): both tracks, both modes, pauses, resume, retries and failures.
 Offline: the fake LLM and agent of the paper scenario, synthetic author code."""
 import json
+import os
 import subprocess
 import sys
 import time
@@ -246,24 +247,40 @@ def test_stopping_the_workflow_terminates_an_active_extraction(client, tmp_path,
     other = new_package(client, tmp_path, name="other", paper=False, data=False) if shutdown else None
     started = Queue()
     release = Event()
-    communicate = llm._communicate
+    if os.name == "nt":
+        communicate = llm.sandbox.communicate
 
-    def observe(proc, prompt, timeout, cancel):
-        started.put((proc, cancel))
-        try:
-            return communicate(proc, prompt, timeout, cancel)
-        finally:
-            if shutdown:
-                assert release.wait(10)
+        def observe(proc, prompt, *, timeout, stop):
+            started.put((proc, stop))
+            try:
+                return communicate(proc, prompt, timeout=timeout, stop=stop)
+            finally:
+                if shutdown:
+                    assert release.wait(10)
 
-    monkeypatch.setattr(llm, "_communicate", observe)
+        monkeypatch.setattr(llm.sandbox, "communicate", observe)
+    else:
+        communicate = llm._communicate
+
+        def observe(proc, prompt, timeout, cancel):
+            started.put((proc, cancel.is_set))
+            try:
+                return communicate(proc, prompt, timeout, cancel)
+            finally:
+                if shutdown:
+                    assert release.wait(10)
+
+        monkeypatch.setattr(llm, "_communicate", observe)
     post(client, url, action="start", llm_profile="sleep")
-    proc, cancel = started.get(timeout=10)
+    proc, cancelled = started.get(timeout=10)
     if shutdown:
         stop = Thread(target=automation.stop_all)
         stop.start()
         try:
-            assert cancel.wait(10)
+            deadline = time.monotonic() + 10
+            while not cancelled() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert cancelled()
             for target, action in [(other, "start"), (url, "resume")]:
                 result = post(client, target, expect=503, action=action)
                 assert result["code"] == "automation_stopping"
@@ -282,15 +299,16 @@ def test_stopping_the_workflow_terminates_an_active_extraction(client, tmp_path,
 def test_cancel_after_llm_exit_does_not_save_extracted_targets(client, tmp_path, monkeypatch):
     url = new_package(client, tmp_path)
     responded, release = Event(), Event()
-    communicate = llm._communicate
+    target = (llm.sandbox, "communicate") if os.name == "nt" else (llm, "_communicate")
+    communicate = getattr(*target)
 
-    def wait_after_response(*args):
-        response = communicate(*args)
+    def wait_after_response(*args, **kwargs):
+        response = communicate(*args, **kwargs)
         responded.set()
         assert release.wait(10)
         return response
 
-    monkeypatch.setattr(llm, "_communicate", wait_after_response)
+    monkeypatch.setattr(*target, wait_after_response)
     post(client, url, action="start")
     try:
         assert responded.wait(10)
@@ -499,9 +517,34 @@ def test_an_invalid_first_run_stops_automation_even_if_the_second_is_valid(clien
     assert any(error in e for e in det["run1_output_errors"]) and res["output_errors"] == []  # run 2 itself was valid
     # run 2's valid file is still on disk; resuming must not report from the same repeated run
     failed_job = s["problem"]["data"]["job"]
+    if not (root / "scratch-first-run-done").exists():
+        (root / "scratch-first-run-done").write_text("1")  # staged runs discard scratch files outside outputs/
     post(client, url, action="resume", allow_execution=True)
     s = settle(client, url)
     assert s["status"] == "completed" and s["outcome"]["run_job"] != failed_job  # a fresh pair, now valid both times
+
+
+def test_resume_retries_invalid_first_run_with_clean_evidence(client, tmp_path):
+    """Even with no stray files or stale evidence (e.g. staged mode), resuming after outputs_invalid starts a new run."""
+    url = new_package(client, tmp_path)
+    root = Path(client.get(url).json()["path"])
+    post(client, url, action="start")
+    assert settle(client, url)["stage"] == "consent"
+    script = root / "analysis.py"
+    script.write_text(script.read_text() + FIRST_RUN_ONLY.format(change="    _res.unlink()"))
+    client.post(url + ":sync")
+    post(client, url, action="resume", allow_execution=True)
+    s = settle(client, url)
+    assert (s["status"], s["problem"]["code"]) == ("failed", "outputs_invalid"), s
+    failed_job = s["problem"]["data"]["job"]
+    (root / "scratch-first-run-done").unlink(missing_ok=True)
+    client.post(url + ":sync")
+    ev = client.get(url + "/evidence").json()
+    assert ev["stale"] == [] and ev["added_since_run"] == [] and ev["results_match_run"] is True
+    post(client, url, action="resume", allow_execution=True)
+    s = settle(client, url)
+    assert (s["status"], s["problem"]["code"]) == ("failed", "outputs_invalid"), s
+    assert s["problem"]["data"]["job"] != failed_job
 
 
 SECOND_RUN_DELETES = """

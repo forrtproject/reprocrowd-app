@@ -375,6 +375,10 @@ class _Pass:
         )
         if latest.status != "succeeded" and not attempted_original_code:
             return None
+        if self.state.track != "original_code":
+            det = latest.result.determinism
+            if not latest.result.results_file or latest.result.output_errors or (det and det.invalid_runs):
+                return None
         ev = evidence.get(self.pkg)
         return latest if ev.results_match_run and ev.stale_reason is None and not ev.stale and not ev.added_since_run else None
 

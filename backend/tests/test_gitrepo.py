@@ -14,12 +14,12 @@ def test_commands_in_the_package_git_config_never_run(tmp_path):
     root.mkdir()
     subprocess.run(["git", "init", "-q", str(root)], check=True)
     pwned = tmp_path / "pwned"
-    cmd = f"sh -c 'echo $0 >> {pwned}'"
+    cmd = f"sh -c 'echo $0 >> {pwned.as_posix()}'"
     with (root / ".git" / "config").open("a") as f:
-        f.write(f'[core]\n\tfsmonitor = "{cmd} fsmonitor"\n\tworktree = {tmp_path / "outside"}\n[filter "x"]\n\tclean = "{cmd} filter"\n\tsmudge = cat\n'
+        f.write(f'[core]\n\tfsmonitor = "{cmd} fsmonitor"\n\tworktree = {(tmp_path / "outside").as_posix()}\n[filter "x"]\n\tclean = "{cmd} filter"\n\tsmudge = cat\n'
                 f'[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = "{cmd} gpg"\n[diff]\n\texternal = "{cmd} diff"\n')
     hook = root / ".git" / "hooks" / "pre-commit"
-    hook.write_text(f"#!/bin/sh\necho hook >> {pwned}\n")
+    hook.write_text(f"#!/bin/sh\necho hook >> {pwned.as_posix()}\n")
     hook.chmod(0o755)
     (root / ".gitattributes").write_text("* filter=x\n")
     (root / "data.csv").write_text("a\n1\n")
